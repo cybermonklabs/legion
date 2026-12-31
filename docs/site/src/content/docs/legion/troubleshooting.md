@@ -701,27 +701,26 @@ the root's status changed again, because it reached the daemon late or the opera
 or, when the controller parked it for a hold of its own, once the controller judges that a
 person's decision gives its work a next step or its walk finds the hold's cause gone or its event
 happened. The controller marks such a park with a comment on the root that begins
-`Parked by Legion while it waits on:`. First find whether the daemon relayed the decision. Its
-JSON log names the issue and the root on each of these lines but one, which the list says:
+`Parked by Legion while it waits on:`. First find whether the daemon kept the decision for the
+tree's next architect. Its JSON log names the issue and the root on each of these lines but one,
+which the list says:
 
-- `outbox parked decision sent to the controller` or `workflow: a person's decision on a parked
-  tree goes to the controller`: the daemon queued the decision for the controller, which receives
-  it once a session holds the controller's claim. A changes request's publish first asks again
-  whether the person's approval followed it; when it did, the row ends with `outbox relayed changes
-  request finished without publishing: the person's approval followed it`, which names the
-  approved version, and the controller is not told. When that approval sets the root back to
-  `todo` before the row runs, the re-admission's clear of the tree's generation ends the row
-  instead, with `workflow: a queued changes request finished unpublished at its generation's
-  clear: the person's approval followed it`, which names the approved version too.
+- `outbox parked decision kept for its tree's next start` or `workflow: a person's decision on a
+  parked tree is kept for its tree's next start`: the daemon keeps the decision, and the
+  architect of the tree's next start or catch-up is told of it. No controller is told: when the
+  decision gives the root a next step, a person sets the root to `todo`. A changes request that
+  the person's approval followed is not kept: a queued one ends with `workflow: a queued changes
+  request finished unpublished at its generation's clear: the person's approval followed it`,
+  which names the approved version.
 - `workflow: a person's approval of a parked root is older than a change of the root's status; the
   root is not queued as their handover` (a warning with `approval_seq`, `status_change_seq` and
-  `controller_told`): the root's status changed after a person approved its spec, so the approval
-  queues nothing. `approval_seq` is the Dispatch event of the approval, and `status_change_seq` is
-  the later event that changed the status. `controller_told=true` says that the controller also
-  got a parked decision whose reason says this. For a root the daemon does not record,
-  `controller_told` is `false` and the warning is the only notice. Set the root to `todo` to run it.
+  `kept`): the root's status changed after a person approved its spec, so the approval queues
+  nothing. `approval_seq` is the Dispatch event of the approval, and `status_change_seq` is the
+  later event that changed the status. `kept=true` says that the daemon kept the approval for
+  the tree's next architect. For a root the daemon does not record, `kept` is `false` and the
+  warning is all that is left of it. Set the root to `todo` to run it.
 - `outbox parked decision not relayed: the person's approval followed it`: the person approved
-  that version or a later one after the decision, so the controller is not told of a decision the
+  that version or a later one after the decision, so the daemon does not keep a decision the
   approval replaced. The line names the approved version. The same rule ends a changes request
   queued for a tree's own architect, with `outbox changes request finished without publishing:
   the person's approval followed it`, the one line here that names the issue and not the root.
@@ -729,8 +728,8 @@ JSON log names the issue and the root on each of these lines but one, which the 
   decision is an approval, and the gate holds it no more: a later changes request cleared it, or
   another document was registered on its step. The line names the approval's version.
 - `outbox parked decision not relayed: a newer changes request of its document replaced it`: a
-  later changes request of the same document is kept under the same reference, so the controller
-  is told that one and not this one. The line names the reference and the version.
+  later changes request of the same document is kept under the same reference, so the tree's
+  architect is told that one and not this one. The line names the reference and the version.
 - `outbox parked decision not relayed: it names no person`: the gate opened on a deployment that
   gates no step, so no person made the decision.
 - `outbox parked decision not relayed: its root is not parked` or `workflow: a decision on a
@@ -745,7 +744,7 @@ JSON log names the issue and the root on each of these lines but one, which the 
   of it.
 - `outbox parked decision kept for its root's start, which waits for its slot` or `workflow: a
   person's decision on a tree waiting for its slot is kept for its architect's start`: the root was
-  set to `todo` already, so no controller is told, and its architect's start names the decision.
+  set to `todo` already, and its architect's start names the decision.
   The daemon keeps the decision under the issue it was made on, so the architect it is owed to is
   the one of the tree that issue stands in now: a child handed over into a tree of its own, an
   orphaned child, a queued root adopted into a live tree, and a member of a closed or a parked
@@ -2511,12 +2510,18 @@ The record names one of these reasons for giving up a message.
 
 A message given up is terminated: JetStream does not deliver it again, and its consumer counts it
 as handled and moves past it. The daemon writes one error line, `intake: a message was given up`,
-with `consumer`, `subject`, `stream_seq`, `delivered`, `reason`, `record` (the record's id) and the
-start of the `error`. Where the record cuts the error, the lines `intake: a given-up message's error
-in full; …` with the same `record` carry the whole of it. The record stays open until a replay or a
-discard closes it. While a controller is registered, the daemon also tells it: one
-`intake-gave-up` notice goes a minute after the first give-up, counts each give-up of that minute
-(`count`), and names up to 100 of them by record id, consumer and subject (`giveUps`).
+with `consumer`, `subject`, `stream_seq`, `delivered`, `reason`, `record`, `record_kept` and the
+start of the `error`. Where the error is cut, the lines `intake: a given-up message's error in
+full; …` with the same `record` carry the whole of it.
+
+The daemon keeps a record of a give-up only when the message is an event of an issue that it
+records in a Legion tree. That record stays open until a replay or a discard closes it, and the
+issue's architect is told: one `message-refused` notice goes a minute after the issue's first
+give-up, counts each give-up of that minute and names up to 20 of them by record id, consumer and
+subject, with the commands an operator runs on them. Of every other give-up (an event of an issue
+the daemon does not record, a GitHub event, a wake report, a handoff, or a message that does not
+decode as an event of a recorded issue) the daemon keeps only the error line, with
+`record_kept=false`: no record and no notice. The controller is not told of give-ups.
 
 A give-up of a Dispatch message also has the daemon read the issue it was about from Dispatch at
 once, and apply that issue's status, `legion` label or parent, where its record shows another,
@@ -2551,18 +2556,12 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 
    `legion state --config legion.yaml --json | jq .intakeGiveUps` lists the 50 newest, each with
    the first 300 characters of its `lastError` ([Running Legion](/legion/legion/running-legion/#observe)).
-   The controller reads the counts in `read_state`'s summary, as
-   `intake give-ups <consumer> open <n> newest seq <seq>`, and the record ids in the notice.
+   The issue's architect reads the record ids in its `message-refused` notice, and the controller
+   reads the counts in `read_state`'s summary, as `intake give-ups <consumer> open <n> newest seq <seq>`.
 2. **Find the cause in the last error.** An issue event uses `notifications.dispatch.issue.<KEY>.…`.
-   A wake report uses `notifications.legion.wake`, which every project shares, or a subject of its
-   own project: `notifications.legion.<token>.wake`, where `<token>` is the project's letters and
-   digits in lower case, or the private `private.<PROJECT>.notifications.legion.wake`.
-   A notice about a message to a role uses `notifications.envoy.kept.daemon.<PROJECT>.<role>`.
-   To decode that notice, the daemon needs its `Nats-Msg-Id` header and a role-lane exception
-   as a JSON object with fields of the expected types.
    Search the daemon's log for the give-up line with `record=<id>`.
-   The controller can see the error by replaying the record by id. A replay that returns `failed`
-   leaves the record as it was. [Notice body and handling](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver)
+   A replay of the record by its id shows the error again. A replay that returns `failed`
+   leaves the record as it was.
 3. **Clear the cause.** If the database or Dispatch is unavailable, continue once it answers again.
    Retry after a rate limit clears.
    If the daemon caused the failure, hand the defect over as an issue for Legion.
@@ -2581,12 +2580,9 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 
    Read the outcome of each record. Outcomes of `applied`, `already applied` and `no fact` close
    the record. A Dispatch event that Dispatch does not store is one example of `no fact`.
-   `no fact` can also mean that somebody discarded another copy of the same wake report: a replay of
-   a consumer's records skips it and closes its record as discarded, with a reason that names the
-   other give-up.
-   A replay by the id of either record applies the wake.
-   `failed` leaves the record open with its error. A replay from the retired GitHub consumer
-   fails with an unsupported durable subject.
+   A record that an earlier release kept of another message, such as a wake report, replays and
+   discards the same way.
+   `failed` leaves the record open with its error.
    One call takes at most 100 records, the lowest stream sequences first, and `remaining` counts
    the open records left after it. Run the same call again. A record that fails stays open and comes
    first again at the next call, so once 100 records keep failing, no bulk call reaches the
@@ -2644,9 +2640,9 @@ the whole log from its start and Dispatch never rewrites a log.
 While the daemon does not record the root, a live event that still shows the root labelled and in
 `triage` reads the log too. Its preparation fails the same way, with the warning `prepare the
 issue's repository`, and the intake gives the message up at its bound
-([A message the intake gave up](#a-message-the-intake-gave-up)). A replay of that give-up fails
-the same way while the daemon does not record the root, so discard a give-up whose root stays
-unrecorded, with the reason.
+([A message the intake gave up](#a-message-the-intake-gave-up)). The daemon keeps no record of that
+give-up, because no Legion issue owns the event: the give-up line, with `record_kept=false`, is all
+that is left of it.
 
 A person ends the line, whatever its cause. Either the person moves the issue to `todo`, which
 admission takes without reading the log, or the person takes the `legion` label off. Any other

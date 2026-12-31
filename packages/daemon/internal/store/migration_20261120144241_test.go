@@ -244,6 +244,11 @@ func intakeRecords(t *testing.T, store *Store, project string, at time.Time) (op
 	ctx := t.Context()
 	records := record.NewStore()
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
+		// A give-up keeps its record only while a Legion issue owns its event.
+		if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+			values ($1, $2, $1, 'an issue whose event is given up', 'implementing', 1, 'in_progress', 'A', 1)`, project+"-208", project); err != nil {
+			return err
+		}
 		failure, err := records.NoteFailure(ctx, tx, intakeMessage(project, 41), 1, "the handler failed", at)
 		if err != nil {
 			return err

@@ -285,8 +285,8 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 		heldRows[0].WaitedSeconds != int64(resumedAt.Sub(pausedAt).Seconds()) || heldRows[0].HeldByPause != pause.ID {
 		t.Fatalf("held rows marked in the resume = %+v, want the architect's notice alone, held 1800s and marked with pause %d", heldRows, pause.ID)
 	}
-	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'controller_notice'`); got != 0 {
-		t.Fatalf("controller notices after the resume = %d, want none: a resume tells the controller nothing", got)
+	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'controller_notice' and payload->>'kind' <> $1`, string(record.TickNotice)); got != 0 {
+		t.Fatalf("controller notices other than the queued tick after the resume = %d, want none: a resume tells the controller nothing", got)
 	}
 
 	if _, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: operator, At: resumedAt}); !errors.As(err, &notPaused) {

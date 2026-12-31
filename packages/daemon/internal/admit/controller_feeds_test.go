@@ -52,10 +52,15 @@ func pauses(t *testing.T, pool *pgxpool.Pool) *pause.Service {
 // giveUpEventOf gives up a failed Dispatch event of key and answers the id of its give-up record.
 func giveUpEventOf(t *testing.T, pool *pgxpool.Pool, key string, seq uint64) int64 {
 	t.Helper()
+	return giveUpMessageOf(t, pool, "legion-go-"+testProject+"-dispatch", "notifications.dispatch.issue."+key+".issue.updated", seq)
+}
+
+// giveUpMessageOf gives up a failed message of consumer on subject and answers the id of its give-up record.
+func giveUpMessageOf(t *testing.T, pool *pgxpool.Pool, consumer, subject string, seq uint64) int64 {
+	t.Helper()
 	ctx := context.Background()
 	records := record.NewStore()
-	message := record.IntakeMessage{Project: testProject, Consumer: "legion-go-" + testProject + "-dispatch",
-		Subject: "notifications.dispatch.issue." + key + ".issue.updated", StreamSeq: seq, StoredAt: fixedNow.Add(-time.Minute),
+	message := record.IntakeMessage{Project: testProject, Consumer: consumer, Subject: subject, StreamSeq: seq, StoredAt: fixedNow.Add(-time.Minute),
 		Payload: []byte(`{"type":"issue.updated"}`), EventSource: "dispatch", EventID: fmt.Sprintf("dispatch-%d", seq)}
 	var id int64
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -70,7 +75,7 @@ func giveUpEventOf(t *testing.T, pool *pgxpool.Pool, key string, seq uint64) int
 		id = given.ID
 		return err
 	}); err != nil {
-		t.Fatalf("give up the event of %s: %v", key, err)
+		t.Fatalf("give up the message on %s: %v", subject, err)
 	}
 	return id
 }
@@ -156,6 +161,12 @@ func TestNoFactOfTheDaemonsOwnWorkQueuesAControllerNotice(t *testing.T) {
 			id := giveUpEventOf(t, pool, "LEGION-999", 42)
 			if n := countOf(t, pool, `select count(*) from intake_failures where id = $1`, id); n != 0 {
 				t.Errorf("the give-up %d of an event of an issue no one records kept its record, want none", id)
+			}
+		}},
+		{"intake-gave-up: a give-up of a GitHub event", func(t *testing.T, pool *pgxpool.Pool) {
+			id := giveUpMessageOf(t, pool, "legion-go-"+testProject+"-github", "notifications.github.acme.widgets.pull_request.7", 43)
+			if n := countOf(t, pool, `select count(*) from intake_failures where id = $1`, id); n != 0 {
+				t.Errorf("the give-up %d of a GitHub event kept its record, want none: it names no recorded Legion issue", id)
 			}
 		}},
 	} {

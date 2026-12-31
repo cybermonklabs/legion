@@ -756,8 +756,8 @@ func TestThePauseAndTheResumeLogTheirLines(t *testing.T) {
 	claims, _ := line["claims"].([]any)
 	if line["level"] != "INFO" || line["pause"] != float64(pause.ID) || line["by"] != "operator" || line["by_session"] != "" ||
 		line["reason"] != reason || line["stops"] != float64(3) ||
-		!slices.Equal(claims, []any{string(claim.ControllerToken("legion")), string(implementer), string(tester)}) || line["told_controller"] != true {
-		t.Fatalf("pause line = %v, want pause %d by the operator for %q, asking the controller, %s and %s to stop, with the controller told",
+		!slices.Equal(claims, []any{string(claim.ControllerToken("legion")), string(implementer), string(tester)}) {
+		t.Fatalf("pause line = %v, want pause %d by the operator for %q, asking the controller, %s and %s to stop",
 			line, pause.ID, reason, implementer, tester)
 	}
 
@@ -767,7 +767,7 @@ func TestThePauseAndTheResumeLogTheirLines(t *testing.T) {
 	}
 	line = resumed[0]
 	if line["level"] != "INFO" || line["pause"] != float64(pause.ID) || line["by"] != "controller" || line["by_session"] != controller.Session ||
-		line["paused_by"] != "operator" || line["paused_by_session"] != "" || line["held"] != float64(2) || line["told_controller"] != false {
+		line["paused_by"] != "operator" || line["paused_by_session"] != "" || line["held"] != float64(2) {
 		t.Fatalf("resume line = %v, want pause %d ended by the controller's session, made by the operator, holding 2 rows", line, pause.ID)
 	}
 
