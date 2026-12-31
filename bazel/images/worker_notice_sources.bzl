@@ -10,7 +10,7 @@ _NOTICE_PINS = {
     "GH_TOOL": "gh@2.98.0",
     "GOPLS_VERSION": "0.23.0",
     "GO_VERSION": "1.27.5",
-    "JJ_TOOL": "github:sjawhar/jj@0.48.0-sami.20261222-110855",
+    "JJ_TOOL": "github:sjawhar/jj@0.48.0-sami.20261231-031217",
     "KUBECTL_VERSION": "1.35.9",
     "MISE_VERSION": "v2026.8.12",
     "UV_VERSION": "0.13.5",
