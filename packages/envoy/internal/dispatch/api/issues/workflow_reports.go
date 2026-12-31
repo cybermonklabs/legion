@@ -58,6 +58,7 @@ func runReportLaunchNumber(r *http.Request) (int64, error) {
 }
 
 var (
+	ErrReportHeld       = core.Errorf(apicode.RunReportConflict, "the run already holds a report that has not been returned")
 	errReportWriteRoute = core.Errorf(apicode.RunReportConflict, "the launch was not bound for durable report submission")
 )
 
@@ -444,12 +445,12 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 				return nil, err
 			}
 			if previous.Result != "stopped" {
-				return nil, core.ErrReportHeld
+				return nil, ErrReportHeld
 			}
 		}
 	}
 	if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.Issue, write.Run); err == nil {
-		return nil, core.ErrReportHeld
+		return nil, ErrReportHeld
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -987,7 +988,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	historical := taskReport != nil && taskReport.historical
 	if !historical {
 		if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.Issue, write.Run); err == nil {
-			return write.keepRefusal(launch.Number, core.ErrReportHeld)
+			return write.keepRefusal(launch.Number, ErrReportHeld)
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
@@ -997,12 +998,15 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	if historical {
 		receipt, err := s.historicalTaskReport(write, launch, input, taskReport, afterReceipt, author)
-		if errors.Is(err, core.ErrReportHeld) {
+		if errors.Is(err, ErrReportHeld) {
 			return write.keepRefusal(launch.Number, err)
 		}
 		return receipt, err
 	}
 	receipt = report.Receipt{Issue: write.Issue, Run: write.Run, Launch: input.Launch, Session: launch.Session, Status: report.Accepted, Facts: input.Facts}
+	if taskReport != nil {
+		receipt.Notice = taskReport.Notice
+	}
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
 	needsPullIdentity := taskReport != nil && workflowstore.PlanTask(taskReport.attempt.Definition).ProducesWork()
@@ -1025,14 +1029,14 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	var noticeBasis workflowstore.TaskNoticeBasis
 	if taskReport != nil {
 		noticeBasis = taskReport.workflow.TaskNoticeBasis()
-		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
+		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.Decision, taskReport.Serial, taskReport.Failed, taskReport.Tested); err != nil {
 			return nil, core.TaskWriteError(err)
 		}
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, core.TaskWriteError(err)
 		}
-		joinOwed := taskReport.decision == report.TaskPass && core.HasJoinedMerge(taskReport.workflow)
-		reviewOwed := taskReport.decision == report.TaskWaiting && receipt.Verdict == "pass" &&
+		joinOwed := taskReport.Decision == report.TaskPass && core.HasJoinedMerge(taskReport.workflow)
+		reviewOwed := taskReport.Decision == report.TaskWaiting && receipt.Verdict == "pass" &&
 			workflowstore.PlanTask(taskReport.attempt.Definition).ReviewsWork()
 		if joinOwed || reviewOwed {
 			if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
@@ -1072,7 +1076,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 }
 
 func (s *Server) noticeTestWithoutRevision(ctx context.Context, tx pgx.Tx, issue string, task *taskReportWrite, receipt report.Receipt, placement *report.Placement) ([]model.Event, error) {
-	if task.decision != report.TaskWaiting || !workflowstore.PlanTask(task.attempt.Definition).Testing() ||
+	if task.Decision != report.TaskWaiting || !workflowstore.PlanTask(task.attempt.Definition).Testing() ||
 		workflowstore.TestedHead(placement, receipt.Commit) != "" {
 		return nil, nil
 	}

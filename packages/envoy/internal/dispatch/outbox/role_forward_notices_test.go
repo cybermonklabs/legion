@@ -492,14 +492,19 @@ func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 //
 // The settle runs as the expiry pass runs it, in the record of the notice (recordKeptForward), on
 // a connection of its own, over the forward notice of a copy that one queued attempt of a post on
-// issue T-1 carries. Before it runs, each of those rows is held in a transaction of its own: T-1's
-// owner lock; T-1's row, `for update`; the session's node, written by the store's own writer and
-// not committed; and project TT's row, `for update`. The record is followed through them
-// (lockstep.Follow): it must queue behind the owner lock before it has written the forward's
-// record, the receipt or the node, then behind T-1's row, at the receipt's append, and then behind
-// the node, at the statement that records the session, in that order, never behind the project's
-// row, and then commit the attempt sent to the session, with its one receipt and the session's
-// node, so the run followed is the one that committed.
+// issue T-1 carries. The record is a step of the server's own work (inHolderTransaction, through
+// store.Pool.InBackground), and the settle runs in that step's opening, where the receipt's append
+// only tries the owner's row (store.WriteBatch.QueueLockRows): a row that another transaction
+// holds ends the opening, which runs again some milliseconds later. So the settle never waits
+// behind T-1's row, and the test holds no such row. The step stands in line at once
+// (setStepsStandInLineAtOnce), so that it waits at the owner lock well within the record's time.
+// Before the settle runs, each other step is held in a transaction of its own: T-1's owner lock;
+// the session's node, written by the store's own writer and not committed; and project TT's row,
+// `for update`. The record is followed through them (lockstep.Follow): it must queue behind the
+// owner lock before it has written the forward's record, the receipt or the node, or locked T-1's
+// row, and then behind the node, at the statement that records the session, in that order, never
+// behind the project's row, and then commit the attempt sent to the session, with its one receipt
+// and the session's node, so the run followed is the one that committed.
 //
 // On a comment the settle reads events before the owner lock, so that table is left out of the
 // comment's list: the attempts query reads there whether a later release wrote the post
@@ -532,6 +537,7 @@ func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 			instance := uuid.New()
 			holdRow(t, rig.database, instance)
 			single := storetest.SingleConnection(t, rig.database)
+			setStepsStandInLineAtOnce(t, single.Pool)
 			var pid uint32
 			if err := single.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 				t.Fatalf("read the backend the record runs on: %v", err)
@@ -542,10 +548,6 @@ func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 				Statement: lockstep.OwnerLockStatement,
 				Unlocked:  append([]string{"kept_delivery_forwards", "issues", "graph_nodes", "graph_tuples", "outbox_kept_forward_cursor"}, kind.unlockedBeforeOwner...),
 			}, store.IssueOwner("T-1"))
-			row := lockstep.HoldRow(t, rig.database, &lockstep.Hold{
-				Name: "issue T-1's row", Step: lockstep.StepOwner, Taken: true, Kind: "issue", ID: "T-1",
-				Statement: "select project_key, pg_current_xact_id() from issues",
-			}, `select 1 from issues where key = $1 for update`, "T-1")
 			node := &lockstep.Hold{
 				Name: "the session's node row", Step: lockstep.StepNode, Taken: true,
 				Kind: graphstore.KindSession, ID: holder, Statement: "with graph_nodes_written as (",
@@ -558,9 +560,9 @@ func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 			deps.Store = single
 			done := make(chan error, 1)
 			go func() { done <- recordKeptForward(ctx, deps, instance, notice, streamID) }()
-			queued := lockstep.Follow(t, rig.database, "settleKeptForward", pid, done, []*lockstep.Hold{owner, row, node, project})
-			if want := []*lockstep.Hold{owner, row, node}; !slices.Equal(queued, want) {
-				t.Errorf("the settle queued behind %s, want %s: the owner lock, then the receipt's append, then the session it reached under the receipt",
+			queued := lockstep.Follow(t, rig.database, "settleKeptForward", pid, done, []*lockstep.Hold{owner, node, project})
+			if want := []*lockstep.Hold{owner, node}; !slices.Equal(queued, want) {
+				t.Errorf("the settle queued behind %s, want %s: the owner lock, then the session it reached under the receipt",
 					lockstep.HoldNames(queued), lockstep.HoldNames(want))
 			}
 

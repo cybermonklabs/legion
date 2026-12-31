@@ -73,7 +73,7 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 			refusal = errors.New(reason)
 		}
 	}
-	return inHolderTransaction(ctx, deps, instance, func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
+	return inHolderTransaction(ctx, deps, instance, fmt.Sprintf("forward notice %d", stored.Sequence), func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
 		var written holderWrite
 		if refusal == nil {
 			refused, err := inKeptNoticeSavepoint(ctx, tx, func() error {
