@@ -286,11 +286,13 @@ check_built() {
     if [[ $member == legion/* ]] && ! {
       [[ $member =~ ^legion/(roles/(($roles)/)?)?$ ]] ||
         [[ $member == legion/codex-role-server.js || $member == legion/THIRD_PARTY_NOTICES ]] ||
+        [[ $member =~ ^legion/lattice/((\.claude-plugin|hooks)/)?$ ]] ||
+        [[ $member == legion/lattice/.claude-plugin/plugin.json || $member == legion/lattice/hooks/hooks.json ]] ||
         [[ $member =~ ^$root/($built_plugins)/(\.claude-plugin/(plugin\.json)?|skills/.*)?$ ]] ||
         [[ $member =~ ^$root/legion/(agents/.*|hooks/(hooks\.json)?)$ ]] ||
         [[ $member =~ ^$root/(superpowers|compound-engineering)/LICENSE$ ]]
     }; then
-      fail_error "$shown is no part of a role's generated plugins, legion/roles/<role>/<plugin>: each plugin's .claude-plugin/plugin.json and skills/, legion's agents/ and hooks/hooks.json, and another plugin's LICENSE"
+      fail_error "$shown is no part of a role's generated plugins, legion/roles/<role>/<plugin>: each plugin's .claude-plugin/plugin.json and skills/, legion's agents/ and hooks/hooks.json, and another plugin's LICENSE; or of the Lattice save hook's plugin, legion/lattice: its .claude-plugin/plugin.json and hooks/hooks.json"
     fi
     if [[ $mode == -* ]]; then
       if [ "${mode:3:1}${mode:6:1}${mode:9:1}" != --- ]; then
@@ -306,7 +308,8 @@ check_built() {
     fi
   done
   for need in dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js \
-    dist/THIRD_PARTY_NOTICES legion/codex-role-server.js legion/THIRD_PARTY_NOTICES; do
+    dist/lattice-save-hook.js dist/THIRD_PARTY_NOTICES legion/codex-role-server.js legion/THIRD_PARTY_NOTICES \
+    legion/lattice/.claude-plugin/plugin.json legion/lattice/hooks/hooks.json; do
     if [ -z "${regular[$need]:-}" ]; then
       fail_error "$shown_tar lacks $need, a file every build of the plugin holds"
     fi

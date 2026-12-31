@@ -15,7 +15,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - The build makes each role's Claude Code plugin from the sources an Oh My Pi role uses: pi-shared's role skill table, pi-legion's `agents/` and the pinned community skill releases.
   `LEGION_HOOKS` and `writeLegionHooks` in `scripts/build.ts` write the Legion hooks to `legion/roles/<role>/legion/hooks/hooks.json`.
   The shared `hooks/hooks.json` is for hooks that can run on a plain install, where there is no `legion` server.
-  The Lattice save hook (`hooks/lattice-save-hook.ts`) is there too: a Claude Code role loads the plugin root and its role's plugins, but the agent program's Claude Code adapter loads the plugin root alone, and the hook does nothing outside a Lattice pod.
+  `writeLatticePlugin` writes the Lattice save hook (`hooks/lattice-save-hook.ts`) to a plugin of its own, `legion/lattice`, not to the shared hooks: the daemon adds that plugin only for a Claude Code role of a Lattice pod, to a native launch and to the agent program's Claude Code adapter, so no other pod starts the hook.
 
 - The Codex plugin is a package of its own: Codex's validator refuses a manifest naming its hooks file, so its hooks sit where Claude Code reads its own, and an npm install takes a package's root.
 

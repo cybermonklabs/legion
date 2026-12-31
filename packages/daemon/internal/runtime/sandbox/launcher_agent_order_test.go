@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -124,6 +125,51 @@ func TestAStartOfTodaysWayCarriesNoAgentOrder(t *testing.T) {
 			}
 			if len(start.Argv) < 2 || start.Argv[1] != "worker-shim" {
 				t.Errorf("a start of today's way runs %q, want its worker shim", start.Argv)
+			}
+		})
+	}
+}
+
+// The Lattice save hook's plugin, legion/lattice in the claude-envoy plugin, loads only for a Claude
+// Code role of a pod whose workspace uses Lattice, in today's way and through the agent program's
+// adapter. A pod with no Lattice block and a kept Git pod of an issue the block selects start no
+// save hook.
+func TestOnlyALatticePodsClaudeCodeRoleLoadsTheLatticeSaveHook(t *testing.T) {
+	t.Parallel()
+	hook := filepath.Join(claudePluginDir, "legion", "lattice")
+	for _, tc := range []struct {
+		name    string
+		spec    func(*testing.T) runtime.SpawnSpec
+		adapter bool
+	}{
+		{name: "today's way", spec: claudeWorkerSpec},
+		{name: "the agent program's adapter", spec: agentOrderSpec, adapter: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			loads := func(l launch, r *Runtime) bool {
+				start := launcherCommand(l, r)
+				if tc.adapter {
+					return start.Agent != nil && slices.Contains(start.Agent.PluginDirs, hook)
+				}
+				return slices.Contains(start.Argv, hook)
+			}
+			spec := tc.spec(t)
+			off := sandboxRuntime(t, SandboxConfig{})
+			if loads(launchOf(t, off, spec), off) {
+				t.Errorf("a role of a project with no Lattice block loads the Lattice save hook %s", hook)
+			}
+			on := sandboxRuntime(t, SandboxConfig{Lattice: latticeFor(spec.Repository)})
+			l := launchOf(t, on, spec)
+			if l.lattice == nil {
+				t.Fatalf("the Lattice block does not select %s, so this case proves nothing", spec.Issue)
+			}
+			if !loads(l, on) {
+				t.Errorf("a role of a Lattice pod does not load the Lattice save hook %s", hook)
+			}
+			l.kept = &keptPod{}
+			if loads(l, on) {
+				t.Errorf("a role started in a kept Git pod of an issue the Lattice block selects loads the Lattice save hook %s", hook)
 			}
 		})
 	}

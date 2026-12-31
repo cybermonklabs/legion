@@ -820,8 +820,9 @@ func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 		return keptPod{}, false
 	}
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
+	mode := s.Spec.PodTemplate.Metadata.Labels[labelWorkspace]
 	kept := keptPod{enrolled: r.enrollsIn(&spec, slot), trades: r.tradesIn(&spec, slot),
-		checker: checker, recorded: recorded, virtual: s.Spec.PodTemplate.Metadata.Labels[labelWorkspace] == workspaceVirtual}
+		checker: checker, recorded: recorded, virtual: mode == workspaceVirtual, lattice: mode == workspaceLattice}
 	if !l.runsCodex() {
 		r.keptOverlays(&kept, s, podUID, seen, l)
 	}

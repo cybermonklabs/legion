@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -422,6 +423,9 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 		Executable: claudeCodeBinary(roleStateHome(slot), l.spec.Generation), Model: l.spec.Model,
 		RoleTextFile: systemPromptPath(l.spec.Generation), PluginDirs: []string{claudePluginDir},
 		SkillInstaller: skillInstaller, NewTries: agentNewTries,
+	}
+	if l.usesLattice() {
+		order.PluginDirs = append(order.PluginDirs, claudelaunch.LatticePluginDir(claudePluginDir))
 	}
 	if l.claude.resume {
 		order.Conversation = l.claude.session

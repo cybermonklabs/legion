@@ -26,10 +26,10 @@ import (
 // These cases run the agent program as the launcher starts it for the implementer: Prepare,
 // Command and Open start the pinned ACP adapter (packages/daemon/docker/claude-code-acp), which
 // runs the pinned Claude Code (.claude-code-pin), and session/new names the built claude-envoy
-// plugin in _meta.claudeCode.options.plugins. A stand-in model asks for one tool call, and each
-// case reads the model request that carries the tool's result. No Bazel target supplies the
-// adapter, so the cases run only where these variables name the adapter, Claude Code and the
-// plugin; node and bun come from PATH.
+// plugin, and for a Lattice pod its Lattice save hook's plugin, in _meta.claudeCode.options.plugins.
+// A stand-in model asks for one tool call, and each case reads the model request that carries the
+// tool's result. No Bazel target supplies the adapter, so the cases run only where these variables
+// name the adapter, Claude Code and the plugin; node and bun come from PATH.
 const (
 	liveAdapterVariable = "LEGION_TEST_CLAUDE_ACP"
 	liveClaudeVariable  = "LEGION_TEST_CLAUDE"
@@ -246,8 +246,11 @@ type liveRun struct {
 }
 
 // run starts the program as the launcher does, gives it one prompt, and returns once the turn
-// has ended. input gives the tool's input from the working directory.
-func (p liveProgram) run(t *testing.T, tool string, input func(work string) map[string]any, prepare func(work string), lattice bool) liveRun {
+// has ended. input gives the tool's input from the working directory. withPlugin adds the Lattice
+// save hook's plugin, legion/lattice in the built plugin, to the adapter's plugins, as the daemon
+// does for a Lattice pod alone (claudelaunch.LatticePluginDir); withServer sets
+// LEGION_LATTICE_SERVER. LEGION_LATTICE_SAVE_SOCKET names the launcher stand-in in every run.
+func (p liveProgram) run(t *testing.T, tool string, input func(work string) map[string]any, prepare func(work string), withPlugin, withServer bool) liveRun {
 	t.Helper()
 	root := t.TempDir()
 	work, config, home := filepath.Join(root, "work"), filepath.Join(root, "config"), filepath.Join(root, "home")
@@ -277,13 +280,17 @@ func (p liveProgram) run(t *testing.T, tool string, input func(work string) map[
 		"DISABLE_NON_ESSENTIAL_MODEL_CALLS=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 		"LEGION_LATTICE_SAVE_SOCKET=" + launcher.socket,
 	}
-	if lattice {
+	if withServer {
 		env = append(env, "LEGION_LATTICE_SERVER="+latticeServer)
+	}
+	plugins := []string{p.plugin}
+	if withPlugin {
+		plugins = append(plugins, filepath.Join(p.plugin, "legion", "lattice"))
 	}
 	claude, err := claudecode.Prepare(claudecode.Settings{
 		Adapter: []string{p.node, p.adapter}, Claude: p.claude, Environment: env, Directory: work,
 		ConfigDir: config, Temporary: temporary, Socket: filepath.Join(temporary, "agent.sock"),
-		RoleText: roleText, Plugins: []string{p.plugin},
+		RoleText: roleText, Plugins: plugins,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -350,7 +357,7 @@ func TestTheAgentProgramRunsThePluginsLatticeSaveHook(t *testing.T) {
 	}
 
 	t.Run("a Bash call that writes and then fails gives the next model request the receipt", func(t *testing.T) {
-		run := program.run(t, "Bash", bash, nil, true)
+		run := program.run(t, "Bash", bash, nil, true, true)
 		wantWritten(t, run.work)
 		if !strings.Contains(run.next, saveLine) {
 			t.Errorf("the model request after the call lacks the receipt %q", saveLine)
@@ -371,7 +378,7 @@ func TestTheAgentProgramRunsThePluginsLatticeSaveHook(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		run := program.run(t, "Read", read, notes, true)
+		run := program.run(t, "Read", read, notes, true, true)
 		if !strings.Contains(run.next, "the notes of the task") {
 			t.Error("the model request after the Read lacks the file's text")
 		}
@@ -383,16 +390,29 @@ func TestTheAgentProgramRunsThePluginsLatticeSaveHook(t *testing.T) {
 		}
 	})
 
-	// The control: the same Bash call with the hook off (no LEGION_LATTICE_SERVER, as outside a
-	// Lattice pod). The tool writes, the launcher gets nothing, and the receipt check fails.
-	t.Run("the control: outside a Lattice pod the same Bash call sends nothing and the receipt check fails", func(t *testing.T) {
-		run := program.run(t, "Bash", bash, nil, false)
+	// The control: the same Bash call with the Lattice plugin and the hook's own guard off (no
+	// LEGION_LATTICE_SERVER). The tool writes, the launcher gets nothing, and the receipt check fails.
+	t.Run("the control: with no Lattice server the same Bash call sends nothing and the receipt check fails", func(t *testing.T) {
+		run := program.run(t, "Bash", bash, nil, true, false)
 		wantWritten(t, run.work)
 		if strings.Contains(run.next, saveLine) {
 			t.Error("the model request after the call has the receipt with the hook off")
 		}
 		if len(run.saves) != 0 {
 			t.Errorf("the launcher got %q, want nothing", run.saves)
+		}
+	})
+
+	// A pod whose workspace uses no Lattice gets no Lattice plugin, so no save hook starts, even
+	// where the pod's environment names a Lattice server and a save socket.
+	t.Run("with Lattice off the adapter loads no save hook: a Bash call sends nothing even with both Lattice variables set", func(t *testing.T) {
+		run := program.run(t, "Bash", bash, nil, false, true)
+		wantWritten(t, run.work)
+		if len(run.saves) != 0 {
+			t.Errorf("the launcher got %q, want nothing", run.saves)
+		}
+		if strings.Contains(run.next, saveLine) {
+			t.Error("the model request after the call has the receipt with no Lattice plugin")
 		}
 	})
 }

@@ -301,6 +301,8 @@ async function runWorker(options: {
     readonly after: Promise<void>
   }
   readonly env?: Readonly<Record<string, string>>
+  // Load the Lattice save hook's plugin, as the daemon does for a Lattice pod alone.
+  readonly lattice?: boolean
 }): Promise<WorkerRun> {
   const plugin = await builtPlugin()
   const root = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
@@ -434,6 +436,7 @@ async function runWorker(options: {
         "--plugin-dir",
         join(plugin, "legion", "roles", options.role ?? "implementer", source),
       ]),
+      ...(options.lattice === true ? ["--plugin-dir", join(plugin, "legion", "lattice")] : []),
       "--session-id",
       SESSION,
       "--debug",
@@ -1044,7 +1047,12 @@ const savedEvents = (run: WorkerRun): string[] =>
     .filter(({ answer }) => JSON.stringify(answer).includes(SAVE_LINE))
     .map(({ event }) => event)
 
-async function writeThenFail(env: Readonly<Record<string, string>>): Promise<WorkerRun> {
+// A Lattice pod's role loads the Lattice save hook's plugin, legion/lattice, as the daemon adds it
+// (claudelaunch.LatticePluginDir); a pod with no Lattice workspace does not.
+async function writeThenFail(
+  env: Readonly<Record<string, string>>,
+  lattice: boolean,
+): Promise<WorkerRun> {
   if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
   return runWorker({
     binary: claude,
@@ -1060,6 +1068,7 @@ async function writeThenFail(env: Readonly<Record<string, string>>): Promise<Wor
       [{ type: "text", text: "The command wrote the file and failed." }],
     ],
     env,
+    lattice,
   })
 }
 
@@ -1067,10 +1076,10 @@ test.skipIf(skipped)(
   "in a Lattice pod, a Bash call that writes and then fails gives the next model request the launcher's save receipt",
   async () => {
     const launcher = await serveLauncher()
-    const run = await writeThenFail({
-      LEGION_LATTICE_SERVER: LATTICE,
-      LEGION_LATTICE_SAVE_SOCKET: launcher.socket,
-    })
+    const run = await writeThenFail(
+      { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_SAVE_SOCKET: launcher.socket },
+      true,
+    )
 
     expect(await readFile(join(run.workspace, "written.txt"), "utf8")).toBe("saved")
     expect(carriesSave(resultTurn(run))).toBe(true)
@@ -1101,6 +1110,7 @@ test.skipIf(skipped)(
         [{ type: "text", text: "I have read the notes." }],
       ],
       env: { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_SAVE_SOCKET: launcher.socket },
+      lattice: true,
     })
 
     const next = resultTurn(run)
@@ -1111,17 +1121,35 @@ test.skipIf(skipped)(
   },
 )
 
-// The control: the same Bash call with the hook off (no LEGION_LATTICE_SERVER, as outside a
-// Lattice pod). The tool writes, the launcher gets nothing, and the receipt check fails.
+// The control: the same Bash call with the Lattice plugin loaded and the hook's own guard off (no
+// LEGION_LATTICE_SERVER). The tool writes, the launcher gets nothing, and the receipt check fails.
 test.skipIf(skipped)(
-  "the control: outside a Lattice pod the same Bash call sends no save request and the receipt check fails",
+  "the control: with no Lattice server the same Bash call sends no save request and the receipt check fails",
   async () => {
     const launcher = await serveLauncher()
-    const run = await writeThenFail({ LEGION_LATTICE_SAVE_SOCKET: launcher.socket })
+    const run = await writeThenFail({ LEGION_LATTICE_SAVE_SOCKET: launcher.socket }, true)
 
     expect(await readFile(join(run.workspace, "written.txt"), "utf8")).toBe("saved")
     expect(carriesSave(resultTurn(run))).toBe(false)
     expect(savedEvents(run)).toEqual([])
     expect(launcher.saves).toEqual([])
+  },
+)
+
+// A pod whose workspace uses no Lattice loads no Lattice plugin, so no save hook process starts,
+// even where the pod's environment names a Lattice server and a save socket: such a hook would ask.
+test.skipIf(skipped)(
+  "with Lattice off the role loads no save hook: a Bash call sends no save request even with both Lattice variables set",
+  async () => {
+    const launcher = await serveLauncher()
+    const run = await writeThenFail(
+      { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_SAVE_SOCKET: launcher.socket },
+      false,
+    )
+
+    expect(await readFile(join(run.workspace, "written.txt"), "utf8")).toBe("saved")
+    expect(launcher.saves).toEqual([])
+    expect(run.hooks.filter(({ event }) => event.startsWith("PostToolUse"))).toEqual([])
+    expect(carriesSave(resultTurn(run))).toBe(false)
   },
 )
