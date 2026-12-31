@@ -9,6 +9,7 @@ import type {
   AgentStreamSubagentsFrame,
   AgentStreamToolResult,
   AgentStreamTurnFrame,
+  AgentStreamWithdrawnMessages,
 } from "@legion/contracts";
 import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
@@ -215,6 +216,21 @@ export function applyRenderableFrame(
     { ...state, applied: { ...state.applied, [key]: frame.seq }, messages },
     frame
   );
+}
+
+export function withoutWithdrawn(
+  state: AgentConversation,
+  { ids, seq }: AgentStreamWithdrawnMessages
+): AgentConversation {
+  const named = new Set(ids);
+  const messages: AgentStreamMessage[] = [];
+  const applied = { ...state.applied };
+  for (const message of state.messages) {
+    const key = `m:${message.id}`;
+    if (named.has(message.id) && (state.applied[key] ?? 0) < seq) applied[key] = seq;
+    else messages.push(message);
+  }
+  return messages.length === state.messages.length ? state : { ...state, applied, messages };
 }
 
 function supersededIds(frame: Extract<AgentStreamFrame, { kind: "message" }>): readonly string[] {

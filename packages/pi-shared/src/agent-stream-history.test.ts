@@ -1238,7 +1238,7 @@ const failureNotice = (timestamp: number): AgentStreamEvent => ({
   timestamp,
 });
 
-test("after a Retry withdrew a notice, every answer holds the rows it holds without one, whatever room is left", async () => {
+test("after a Retry withdrew a notice, every answer is what it is without one, whatever room is left, and the replay names the notice beside its rows", async () => {
   const text = (at: number, length: number) => ({
     ...assistant(at, ""),
     content: Array.from({ length: Math.ceil(length / partChars) }, (_, index) => ({
@@ -1268,26 +1268,41 @@ test("after a Retry withdrew a notice, every answer holds the rows it holds with
       answers.push(page.frames);
       cursor = page.earlier;
     }
-    return answers;
+    return { answers, withdrawn: replay.withdrawn?.ids };
   };
-  const withdrawnIn = (answers: Awaited<ReturnType<typeof read>>) =>
-    answers.flat().flatMap((frame) => (frame.kind === "message" ? (frame.supersedes ?? []) : []));
+  const contents = (answers: readonly (readonly AgentStreamFrame[])[]) =>
+    answers.map((frames) => frames.map(({ seq: _seq, ...frame }) => frame));
   for (const later of [0, 40]) {
-    const answerOf = (answers: Awaited<ReturnType<typeof read>>) =>
-      answers.find((frames) => ids(frames).includes("a2")) ?? [];
-    const free = historyBytes - wireBytes(answerOf(await read(8_000, later, false)));
-    const seen = new Set<number>();
+    const { answers } = await read(8_000, later, false);
+    const free =
+      historyBytes - wireBytes(answers.find((frames) => ids(frames).includes("a2")) ?? []);
     for (const room of [0, 10, 25, 30, 35, 40, 60, 500]) {
       const plain = await read(8_000 + free - room, later, false);
       const retried = await read(8_000 + free - room, later, true);
-      expect([room, retried.map(ids)]).toEqual([room, plain.map(ids)]);
-      for (const frames of retried) expect(wireBytes(frames)).toBeLessThanOrEqual(historyBytes);
-      const withdrawn = withdrawnIn(retried);
-      seen.add(withdrawn.length);
-      if (room >= 60) expect(withdrawn).toEqual(["e:failed:2"]);
+      expect([room, retried.answers.map(ids)]).toEqual([room, plain.answers.map(ids)]);
+      expect(contents(retried.answers)).toEqual(contents(plain.answers));
+      expect(retried.withdrawn).toEqual(["e:failed:2"]);
+      expect(plain.withdrawn).toBeUndefined();
     }
-    expect([...seen].sort()).toEqual([0, 1]);
   }
+});
+
+test("a live withdrawal comes on the newest row, so a view that has not loaded the failed reply gets no lone turn", () => {
+  const { published, stream } = recordingPublisher();
+  stream.noteViewer();
+  const long = "x".repeat(partChars);
+  for (let at = 1; at <= 60; at += 1) {
+    stream.record(SUBJECT, assistant(at, long), false);
+    if (at === 2) stream.record(SUBJECT, failureNotice(at), false);
+  }
+  const opened = ids(stream.replay(SESSION).frames);
+  expect(opened).not.toContain("a2");
+  published.length = 0;
+  for (const notice of stream.following()) stream.withdrawFollowing(SUBJECT, notice);
+  expect(ids(published)).toEqual(["a60"]);
+  expect(published).toMatchObject([
+    { message: { parts: [{ text: long }] }, supersedes: ["e:failed:2"] },
+  ]);
 });
 
 test.each([false, true])(

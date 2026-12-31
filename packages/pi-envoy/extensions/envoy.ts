@@ -462,6 +462,7 @@ import {
   ordinaryStreamMessage,
   RUNTIME_CONTEXT_ENTRY,
   retriedFailedReplies,
+  retriedNoticeIds,
   runtimeTranscriptOrder,
   transcriptEntryId,
   transcriptMessage,
@@ -6417,6 +6418,7 @@ function installAgentStream(
       dispatchIdOf,
       whole
     );
+    ring.noteWithdrawn(retriedNoticeIds(branch));
     if (replace && !announced) ring.publishReplacement(subject);
   };
 

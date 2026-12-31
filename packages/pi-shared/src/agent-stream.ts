@@ -66,7 +66,6 @@ import {
   type TranscriptEntry,
   TranscriptRows,
   type UncountedRows,
-  withdrawing,
   withoutNotices,
 } from "./agent-stream-history";
 import {
@@ -194,6 +193,7 @@ export interface AgentStreamPublisherDeps {
 }
 
 const ORDER_UNSLICED_MESSAGES = 1_024;
+const WITHDRAWN_KEPT = 1_000;
 
 interface ImageRead {
   readonly data: string | undefined;
@@ -947,6 +947,7 @@ export class AgentStreamPublisher {
   readonly #deps: AgentStreamPublisherDeps;
   readonly #history = new Map<string, RingEntry>();
   readonly #following = new Map<string, FollowingRow>();
+  readonly #withdrawn = new Set<string>();
   #historySource: AttachedHistory | undefined;
   #historyEvicted = false;
   #order = new ConversationOrder();
@@ -1176,6 +1177,7 @@ export class AgentStreamPublisher {
   #forgetConversation(): void {
     this.#history.clear();
     this.#following.clear();
+    this.#withdrawn.clear();
     this.#settled.clear();
     this.#publishedAt.clear();
     this.#order.reset();
@@ -1491,24 +1493,31 @@ export class AgentStreamPublisher {
     return [...this.#following.values()];
   }
 
-  withdrawFollowing(subject: string, { follows, key }: FollowingRow): void {
-    let bearer = this.#history.get(follows);
-    if (bearer === undefined) {
-      for (const entry of this.#history.values()) {
-        if (entry.message.role === "toolResult" || entry.follows !== undefined) continue;
-        if (bearer === undefined || compareHistory(entry, bearer) > 0) bearer = entry;
-      }
+  noteWithdrawn(ids: Iterable<string>): void {
+    for (const id of ids) {
+      this.#withdrawn.delete(id);
+      this.#withdrawn.add(id);
     }
-    if (bearer === undefined) return;
+    for (const id of this.#withdrawn) {
+      if (this.#withdrawn.size <= WITHDRAWN_KEPT) return;
+      this.#withdrawn.delete(id);
+    }
+  }
+
+  withdrawFollowing(subject: string, { key }: FollowingRow): void {
+    const id = key.slice(2);
     this.#following.delete(key);
     this.#forget(key);
-    const entry: RingEntry = {
-      ...bearer,
-      seq: ++this.#seq,
-      withdraws: [...(bearer.withdraws ?? []), key.slice(2)],
-    };
+    this.noteWithdrawn([id]);
+    let newest: RingEntry | undefined;
+    for (const entry of this.#history.values()) {
+      if (entry.message.role === "toolResult" || entry.follows !== undefined) continue;
+      if (newest === undefined || compareHistory(entry, newest) > 0) newest = entry;
+    }
+    if (newest === undefined) return;
+    const entry: RingEntry = { ...newest, seq: ++this.#seq };
     this.#history.set(entry.key, entry);
-    this.#show(subject, entry);
+    this.#show(subject, entry, false, id);
   }
 
   supersede(subject: string, key: string, superseded: string): void {
@@ -1528,6 +1537,7 @@ export class AgentStreamPublisher {
     const follows = message.role === "event" ? stringField(message.host, "follows") : undefined;
     if (follows === undefined) return;
     this.#following.set(key, { follows, key, timestamp: message.timestamp });
+    this.#withdrawn.delete(key.slice(2));
   }
 
   #forget(key: string): void {
@@ -1538,7 +1548,7 @@ export class AgentStreamPublisher {
     this.#publishedAt.delete(key);
   }
 
-  #show(subject: string, entry: RingEntry, snapshot = false): void {
+  #show(subject: string, entry: RingEntry, snapshot = false, withdraws?: string): void {
     if (!this.watched) {
       const history = this.#attachedHistory(subject);
       if (history !== undefined) history.unwatchedThrough = entry.seq;
@@ -1560,19 +1570,22 @@ export class AgentStreamPublisher {
         ? this.#deps.now()
         : undefined;
     const history = this.#attachedHistory(subject);
-    const row = frameFor(entry, this.#cleared, {
+    const described = frameFor(entry, this.#cleared, {
       hasHistory: history !== undefined,
       images: this.#images(history),
       tools: this.#tools,
       publishedAt,
     });
-    if (row === undefined || row === null) return;
-    const described = withdrawing(row, entry.withdraws);
-    const frame =
+    if (described === undefined || described === null) return;
+    const fitted =
       this.#tools.describer !== undefined &&
       jsonBytes(described) + JSON_ARRAY_BYTES > AGENT_STREAM_LIMITS.historyBytes
         ? agentStreamFrameWithoutTools(described)
         : described;
+    const frame =
+      withdraws === undefined || fitted.kind !== "message"
+        ? fitted
+        : { ...fitted, supersedes: [...(fitted.supersedes ?? []), withdraws] };
     const timed = JSON.stringify({ ...frame, publishedAt: publishedAt ?? this.#deps.now() });
     const omitStamp =
       publishedAt !== undefined &&
@@ -1959,7 +1972,6 @@ export class AgentStreamPublisher {
       streaming: stillStreaming,
       written,
       ...(previous?.supersedes !== undefined && { supersedes: previous.supersedes }),
-      ...(previous?.withdraws !== undefined && { withdraws: previous.withdraws }),
     };
     this.#history.set(key, entry);
     if (!stillStreaming) this.#settled.add(key);
@@ -2066,7 +2078,7 @@ export class AgentStreamPublisher {
       const frame = follows && frameFor(entry, this.#cleared, presentation);
       return follows && frame ? [{ follows, frame }] : [];
     });
-    addNotices(frames, ordered, notices);
+    addNotices(frames, notices);
     const earlier =
       history === undefined
         ? undefined
@@ -2081,6 +2093,9 @@ export class AgentStreamPublisher {
       ...(this.#conversation === undefined ? {} : { conversation: this.#conversation }),
       ...(earlier === undefined ? {} : { earlier }),
       ...(unwatchedThrough === undefined ? {} : { unwatchedThrough }),
+      ...(this.#withdrawn.size > 0 && {
+        withdrawn: { ids: [...this.#withdrawn], seq: this.#seq },
+      }),
     };
   }
 

@@ -1,4 +1,4 @@
-import type { AgentStreamMessage } from "@legion/contracts";
+import type { AgentStreamMessage, AgentStreamWithdrawnMessages } from "@legion/contracts";
 
 import {
   type AgentConversation,
@@ -8,6 +8,7 @@ import {
   mergeReplay,
   resetStreamedTurns,
   transcriptKey,
+  withoutWithdrawn,
 } from "./conversation";
 import { readRenderableFrame } from "./renderable-frame";
 
@@ -454,14 +455,29 @@ function topAfterReplay(
   return shouldProbe ? { kind: "probe", previous } : { kind: previous };
 }
 
+function withoutWithdrawnRows(
+  held: HistoryTranscript,
+  withdrawn: AgentStreamWithdrawnMessages | undefined
+): HistoryTranscript {
+  if (withdrawn === undefined) return held;
+  const conversation = withoutWithdrawn(held.conversation, withdrawn);
+  if (conversation === held.conversation) return held;
+  const left = new Set(conversation.messages.map(({ id }) => id));
+  const gone = new Set(held.conversation.messages.flatMap(({ id }) => (left.has(id) ? [] : [id])));
+  const beforeReplay = held.history.beforeReplay?.filter(({ id }) => !gone.has(id));
+  return { conversation, history: { ...held.history, beforeReplay } };
+}
+
 export function acceptHistoryReplay(
-  previous: HistoryTranscript,
+  held: HistoryTranscript,
   frames: readonly unknown[],
   earlier: EarlierCursor,
   replay: number,
   responding: boolean | undefined,
-  boundary: number | undefined
+  boundary: number | undefined,
+  withdrawn?: AgentStreamWithdrawnMessages
 ): HistoryTranscript {
+  const previous = withoutWithdrawnRows(held, withdrawn);
   let history =
     boundary === undefined
       ? anchorPendingGap(previous.history, previous.conversation)

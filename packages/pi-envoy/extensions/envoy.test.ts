@@ -21296,10 +21296,15 @@ describe("envoy OMP extension", () => {
       await write("answered", answered);
       await emit("agent_end", { messages: [answered] });
       expect(failures(await replayedFrames("inbox-manual-after"))).toEqual([]);
+      const withdrawn = async (inbox: string) =>
+        (await controlAnswer({ type: "replay", v: 1 }, inbox)).withdrawn?.ids;
+      const both = ["e:omp:failed:a91", "e:omp:failed:a93"];
+      expect(await withdrawn("inbox-manual-withdrawn")).toEqual(both);
       await emit("session_shutdown", {});
 
       await failedReplyRun("manual-resumed", branch);
       expect(failures(await replayedFrames("inbox-manual-resumed"))).toEqual([]);
+      expect(await withdrawn("inbox-manual-resumed-withdrawn")).toEqual(both);
     });
 
     test("a failed reply Oh My Pi took out of its context to try again keeps its notice when no attempt follows it, live and after a resume", async () => {

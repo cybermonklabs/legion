@@ -3,6 +3,7 @@ import {
   AGENT_STREAM_PROTOCOL,
   type AgentStreamConversationFrame,
   type AgentStreamReplayNeededFrame,
+  type AgentStreamWithdrawnMessages,
 } from "@legion/contracts/agent-stream";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -170,6 +171,17 @@ function isUnwatchedWatermark(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
+function readWithdrawn(replay: object): AgentStreamWithdrawnMessages | undefined {
+  const { withdrawn } = replay as { readonly withdrawn?: unknown };
+  if (typeof withdrawn !== "object" || withdrawn === null) return undefined;
+  const { ids, seq } = withdrawn as Partial<Record<keyof AgentStreamWithdrawnMessages, unknown>>;
+  return Array.isArray(ids) &&
+    ids.every((id): id is string => typeof id === "string") &&
+    isUnwatchedWatermark(seq)
+    ? { ids, seq }
+    : undefined;
+}
+
 function readReplayNotice(value: unknown): number | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const frame = value as AgentStreamReplayNeededFrame;
@@ -290,6 +302,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             handledUnwatchedThrough = Math.max(handledUnwatchedThrough, replay.unwatchedThrough);
           }
           const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
+          const withdrawn = readWithdrawn(replay);
           if (current.picturesRestarted) current.replayedSinceRestart = true;
           stopRead();
           update((previous) => {
@@ -303,7 +316,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               earlier,
               replays,
               previous.responding,
-              boundary
+              boundary,
+              withdrawn
             );
             return {
               ...previous,

@@ -553,6 +553,11 @@ export interface AgentStreamResponder {
   readonly responding: boolean;
 }
 
+export interface AgentStreamWithdrawnMessages {
+  readonly ids: readonly string[];
+  readonly seq: number;
+}
+
 export interface AgentStreamReplay {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly session_id: string;
@@ -560,6 +565,7 @@ export interface AgentStreamReplay {
   readonly conversation?: AgentStreamConversationFrame;
   readonly earlier?: string | null;
   readonly unwatchedThrough?: number;
+  readonly withdrawn?: AgentStreamWithdrawnMessages;
   readonly transcriptSources?: TranscriptSources;
 }
 

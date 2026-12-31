@@ -914,24 +914,35 @@ export interface HeldNotice {
   readonly timestamp: number;
 }
 
+function* retriedFailures(
+  branch: readonly unknown[],
+  mayHold: (reply: Record<string, unknown>) => boolean = () => true
+): Generator<Record<string, unknown>> {
+  let replaced: ReadonlySet<string> | undefined;
+  for (const raw of branch) {
+    const entry = fields(raw);
+    const reply = entry?.type === "message" ? fields(entry.message) : undefined;
+    if (reply?.role !== "assistant" || reply.stopReason !== "error" || !mayHold(reply)) continue;
+    replaced ??= replacedReplies(branch);
+    if (replaced.has(String(entry?.id)) || reply.retryRecovery !== undefined) yield reply;
+  }
+}
+
 export function retriedFailedReplies(
   branch: readonly unknown[],
   held: readonly HeldNotice[]
 ): readonly HeldNotice[] {
-  const replaced = replacedReplies(branch);
-  const retried: HeldNotice[] = [];
-  for (const raw of branch) {
-    const entry = fields(raw);
-    const reply = entry?.type === "message" ? fields(entry.message) : undefined;
-    if (reply?.role !== "assistant" || reply.stopReason !== "error") continue;
-    const sameTime = held.filter(({ timestamp }) => timestamp === reply.timestamp);
-    if (sameTime.length === 0) continue;
-    const follows = agentStreamKey(reply);
-    const notice = sameTime.find((candidate) => candidate.follows === follows);
-    if (notice === undefined) continue;
-    if (reply.retryRecovery !== undefined || replaced.has(String(entry?.id))) retried.push(notice);
-  }
-  return retried;
+  const times = new Set<unknown>(held.map(({ timestamp }) => timestamp));
+  const byReply = new Map(held.map((notice) => [notice.follows, notice]));
+  return [...retriedFailures(branch, ({ timestamp }) => times.has(timestamp))].flatMap(
+    (reply) => byReply.get(agentStreamKey(reply) ?? "") ?? []
+  );
+}
+
+export function retriedNoticeIds(branch: readonly unknown[]): readonly string[] {
+  return [...retriedFailures(branch)].flatMap(
+    (reply) => agentStreamKey(failedReply(reply))?.slice(2) ?? []
+  );
 }
 
 export interface TranscriptProjection {
