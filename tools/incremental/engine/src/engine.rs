@@ -152,10 +152,10 @@ pub struct Engine<'a> {
     shared: HashMap<String, Vec<Told>>,
     /// The units that ended and have no record yet.
     ran: HashMap<String, Over>,
-    /// When the first of them ended, or a line came for one, since [`Engine::finish_ended`] looked at them last.
-    ended_since: Option<Instant>,
-    /// Those that get their record only once their request is done, as nobody can say before whether it is complete.
+    /// Those of them that get it only once their request is done, as nobody can say before whether it is complete.
     until_done: HashSet<String>,
+    /// When the first of the others ended, or a line came for one, since [`Engine::finish_ended`] looked at them last.
+    ended_since: Option<Instant>,
     pending: Vec<Record>,
     pending_since: Instant,
     /// When the first of the units that wait to be written was decided.
@@ -570,8 +570,8 @@ impl<'a> Engine<'a> {
             shared: HashMap::new(),
             ran: HashMap::new(),
             pending: Vec::new(),
-            ended_since: None,
             until_done: HashSet::new(),
+            ended_since: None,
             pending_since: Instant::now(),
             pending_at: None,
             vouched_in: Duration::ZERO,
@@ -3898,11 +3898,14 @@ impl<'a> Engine<'a> {
             wrote.entry(unit.clone()).or_insert(first);
         }
         let own = ran.own.take().map_or_else(Own::default, |own| *own);
-        // Another one that still runs can have changed what it saw there, which only that one's line says ([`Engine::strike`]).
-        if !(own.seen.is_empty() && own.listed.is_empty()) {
+        let is_over = !matches!(ran.ended, Ended::NotRun | Ended::Again);
+        // Another one that still runs can have changed what it saw of its own, which only that one's line says
+        // ([`Engine::strike`]).
+        let is_alone = own.seen.is_empty() && own.listed.is_empty();
+        if !(is_over && is_alone && self.held[&unit].standpoint.is_none()) {
             self.until_done.insert(unit.clone());
         }
-        let raced = if matches!(ran.ended, Ended::NotRun | Ended::Again) {
+        let raced = if !is_over {
             self.races.did_not_run(&unit);
             Vec::new()
         } else {
@@ -4210,7 +4213,7 @@ impl<'a> Engine<'a> {
 
     /// Notes that a line came with which a unit may have all that its record needs, though its request is still open.
     fn note_line(&mut self) {
-        if !self.ran.is_empty() && !self.open.is_empty() {
+        if self.ran.len() > self.until_done.len() && !self.open.is_empty() {
             self.ended_since.get_or_insert_with(Instant::now);
         }
     }
@@ -4224,11 +4227,7 @@ impl<'a> Engine<'a> {
         self.ended_since = None;
         let of_open: HashSet<&String> = self.open.values().flatten().collect();
         let has_all = |(unit, (ran, ..)): &(&String, &Over)| {
-            of_open.contains(unit)
-                && !self.until_done.contains(*unit)
-                && !matches!(ran.ended, Ended::NotRun | Ended::Again)
-                && self.held.get(*unit).is_some_and(|held| held.standpoint.is_none())
-                && self.has_lines_of(ran)
+            of_open.contains(unit) && !self.until_done.contains(*unit) && self.has_lines_of(ran)
         };
         let mut units: Vec<String> = self.ran.iter().filter(has_all).map(|(unit, _)| unit.clone()).collect();
         if units.is_empty() {
@@ -4391,13 +4390,10 @@ impl<'a> Engine<'a> {
     /// plug-in has to be asked first and cannot be now.
     pub fn write_by(&self) -> Option<Instant> {
         let asks = self.pending.iter().any(|record| record.standpoint.is_some());
-        let by = if self.pending.len() >= PENDING {
-            self.pending_since
-        } else {
-            self.pending_since + if asks { WAITS_TO_ASK } else { WAITS }.max(self.vouched_in * WAITS_TO_VOUCH)
-        };
-        let ended = self.ended_since.map(|since| since + WAITS.max(self.vouched_in * WAITS_TO_VOUCH));
-        let by = (!self.pending.is_empty()).then_some(by).into_iter().chain(ended).min();
+        let waits = if asks { WAITS_TO_ASK } else { WAITS }.max(self.vouched_in * WAITS_TO_VOUCH);
+        let by = self.pending_since + if self.pending.len() >= PENDING { Duration::ZERO } else { waits };
+        let by = (!self.pending.is_empty()).then_some(by);
+        let by = by.into_iter().chain(self.ended_since.map(|since| since + waits)).min();
         by.filter(|_| !asks || self.can_ask())
     }
 

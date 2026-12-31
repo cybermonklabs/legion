@@ -177,10 +177,15 @@ fn a_unit_with_a_standpoint_waits_until_its_request_is_done() {
     let id = begin(&mut engine, &[sees("a"), sees("b")]);
     let before = asked.get();
     engine.hear(Event::Ran(done("a", Vec::new()))).unwrap();
+    assert!(engine.write_by().is_none(), "nothing can be done for it");
     engine.flush().unwrap();
     assert_eq!((asked.get(), record(&scratch, "a")), (before, None));
     engine.hear(Event::Ran(done("b", Vec::new()))).unwrap();
     engine.hear(Event::Done(id)).unwrap();
+    assert!(
+        engine.write_by().unwrap() > Instant::now() + Duration::from_secs(30),
+        "the plug-in is asked once a minute"
+    );
     engine.close().unwrap();
     assert_eq!(record(&scratch, "a"), Some(true));
 }
