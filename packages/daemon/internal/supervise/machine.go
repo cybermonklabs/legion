@@ -3702,9 +3702,6 @@ func (m *Machine) logFarSideError(ctx context.Context, level slog.Level, msg str
 
 func (m *Machine) release(ctx context.Context) error {
 	defer m.stoppingProcess()()
-	if err := m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: m.claim.Locator}); err != nil {
-		return fmt.Errorf("release %s: %w", m.claim.Token, err)
-	}
 	return nil
 }
 
