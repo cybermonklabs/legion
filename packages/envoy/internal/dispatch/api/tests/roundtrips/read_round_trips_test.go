@@ -314,7 +314,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 			stages = append(stages, apitest.ReadStage{apitest.BeginRead}, stage, apitest.ReadStage{apitest.RollbackRead})
 		}
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", stages
-	case strings.HasPrefix(r.pattern, "/api/v2/") && r.pattern != apitest.V2CommentRoute:
+	case strings.HasPrefix(r.pattern, "/api/v2/") && r.pattern != apitest.V2CommentRoute && r.pattern != v2ArtifactAsksRoute:
 		return http.StatusBadRequest, "QUERY_KEY_UNKNOWN", nil
 	case r.pattern == apitest.MyRepliesRoute:
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", nil
@@ -342,7 +342,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 	switch r.pattern {
 	case apitest.SingleAskRoute:
 		stages[0] = append(stages[0], askAbsences...)
-	case apitest.IssueAsksRoute, artifactAsksRoute, apitest.InboxRoute:
+	case apitest.IssueAsksRoute, artifactAsksRoute, v2ArtifactAsksRoute, apitest.InboxRoute:
 		details := 1
 		if r.pattern == artifactAsksRoute || r.pattern == apitest.InboxRoute {
 			details = 2

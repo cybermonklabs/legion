@@ -7,8 +7,7 @@ none, needs no edit of a BUILD file.
 
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
-package, which they share. So does each part that _PARTS lists after the package's first plain part: a
-part whose tests need the race detector comes before it.
+package, which they share: each says plain = True.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -144,7 +143,7 @@ _NO_DATABASE = {
 }
 
 # Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
-# other package the part ends at 60 s.
+# other package the part ends at 60 s. The caller_reads groups hold tests of about the same total time.
 _PARTS = {
     group + "_test": _part(
         [group],
@@ -319,6 +318,10 @@ _PARTS = {
         ["plan_deliveries"],
         check = _SKIPS_CHECK,
     ),
+    "private_projects_lists_test": _part(
+        ["private_projects_lists"],
+        check = _SKIPS_CHECK,
+    ),
     "reads_rest_on_test": _part(
         ["reads_rest_on"],
         check = _SKIPS_CHECK,
@@ -405,6 +408,15 @@ _PARTS = {
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     ),
+    "bm25_project_access_test": _part(
+        [
+            "project_access",
+            "bm25_project_access",
+        ],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    ),
     "bm25_snapshot_grants_test": _part(
         ["snapshot_grants"],
         check = _SKIPS_CHECK,
@@ -423,6 +435,13 @@ _PARTS = {
             "either_ranker",
             "builtin_ranker",
         ],
+        check = _SKIPS_CHECK,
+        plain = True,
+        services = ["postgres17"],
+        tags = _MEMORY + ["cpu:4"],
+    ),
+    "builtin_project_access_test": _part(
+        ["project_access"],
         check = _SKIPS_CHECK,
         plain = True,
         services = ["postgres17"],
@@ -518,16 +537,18 @@ _PARTS = {
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
-    "norace_test": _part(
-        [
-            "norace",
-            "issue_list_scale",
-        ],
+    "issue_list_scale_test": _part(
+        ["issue_list_scale"],
         check = _SKIPS_CHECK,
         env = {
             "DISPATCH_API_ISSUE_LIST_CORPORA": "production",
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
         },
+        plain = True,
+    ),
+    "norace_test": _part(
+        ["norace"],
+        check = _SKIPS_CHECK,
         plain = True,
     ),
     "on_request_test": _part(
@@ -593,12 +614,14 @@ _PARTS = {
 # out, so the package's go_test keeps the test. A test of every other group leaves it.
 _KEPT_BY_THE_GO_TEST = [
     "alone",
+    "bm25_project_access",
     "bm25_ranker",
     "continued_walk",
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",
     "norace",
+    "project_access",
     "snapshot_grants",
     "source_guards",
     "term_list_walks",
@@ -642,7 +665,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         name = name,
         size = limit.size,
         timeout = limit.timeout,
-        of = plain or _go_test_name(),
+        of = (part.plain and plain) or _go_test_name(),
         args = [
             "-test.run",
             pattern,
@@ -651,7 +674,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         check = part.check,
         data = data or None,
         deadline = limit.deadline,
-        env = _ENV if name == "norace_test" and "issue_list_scale" not in groups else part.env,
+        env = part.env,
         env_inherit = part.env_inherit,
         services = part.services,
         shared = not own_build,

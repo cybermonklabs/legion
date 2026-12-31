@@ -25,6 +25,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
 		AbsentFields: commentFieldsV2("/items/*"),
 		Refusals:     core.ListRefusals(core.IssueMissingRefusal),
-		RefusalForm:  core.RefusalProblem,
 	}
 })

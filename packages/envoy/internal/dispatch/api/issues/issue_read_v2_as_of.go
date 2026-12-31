@@ -14,7 +14,7 @@ import (
 
 // IssueReadAtACutText says what the /api/v2 read of one issue answers at a past time and what it refuses there.
 const IssueReadAtACutText = "At a cut the route reads the issue from its newest state event at or before the cut, with the documents " +
-	"that existed then, and an issue made after the cut is 404 ISSUE_NOT_FOUND. include= answers blocks, " +
+	"that existed then and have not been removed since, and an issue made after the cut is 404 ISSUE_NOT_FOUND. include= answers blocks, " +
 	"comment_count, open_asks, children, progress and approval_gate from the same time: progress.tasks counts the " +
 	"task items of the primary document's newest version at the cut, and plan_needed_by and a child's plan_needs are " +
 	"absent. include= with design_gates, reach, referenced_by_count, legion, blocker_evidence, plan_needs, " +
@@ -49,14 +49,13 @@ func IssueReadAbsentFields() []asof.AbsentField {
 		{Pointer: "/components/unknown", Reason: asof.ReasonComponents, StillRequired: requiredByComponentsLine},
 		{Pointer: "/plan_needed_by", Reason: selectedPlanNeedsAtTheCut},
 		{Pointer: "/children/*/plan_needs", Reason: selectedPlanNeedsAtTheCut},
-	}, asof.StillRequiring(requiredByInboxAsk, asof.AskFields("/open_asks/*"),
-		"/open_asks/*/anchor/block_id", "/open_asks/*/approval/documents",
+	}, asof.StillRequiring(core.SharedWithInboxRow, asof.AskFields("/open_asks/*"),
+		"/open_asks/*/anchor/block_id", "/open_asks/*/approval/documents", "/open_asks/*/question",
+		"/open_asks/*/options", "/open_asks/*/multiple", "/open_asks/*/urgency",
 	), asof.DocumentFields("/artifacts/*"), asof.DocumentFields("/approval_gate/*"))
 }
 
 const requiredByComponentsLine = "The web app draws the components of an issue from a type that requires this member, and asks for no past time."
-
-const requiredByInboxAsk = "The asks of GET /api/v2/me/inbox have this member in the same type, and packages/envoy-client reads it there as always present."
 
 // IssueReadV2AtTheCut finishes the /api/v2 answer of one issue read at a past time: it counts the task
 // items of the primary document then, and leaves out what no record of that time gives.

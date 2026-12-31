@@ -21,6 +21,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.Page[messageThreadV2]{}},
 		AbsentFields: slices.Concat(messageFieldsV2("/items/*"), messageFieldsV2("/items/*/replies/*")),
 		Refusals:     core.ListRefusals(core.IssueMissingRefusal),
-		RefusalForm:  core.RefusalProblem,
 	}
 })

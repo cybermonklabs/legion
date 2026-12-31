@@ -28,6 +28,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:          v2MessageIDs(),
 		AbsentFields: []asof.AbsentField{},
 		Refusals:     core.ListRefusals(core.PositionRefusal, core.MessageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, core.ActingSessionMismatchRefusal, core.EnvoyUnreachableRefusal),
-		RefusalForm:  core.RefusalProblem,
 	}
 })

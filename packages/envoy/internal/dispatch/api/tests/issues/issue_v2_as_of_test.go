@@ -244,6 +244,52 @@ func TestAV2IssueAnswerAtACutLeavesOutExactlyTheMembersItsHeaderNames(t *testing
 	}
 }
 
+// A write with no event changes the wording of one of two open asks after the cut, so no record gives
+// the wording at the cut. The issue then leaves out that ask's question, options, multiple and
+// urgency, which the /api/v2 document requires all the same, and its header names each. The other
+// ask keeps all four.
+func TestAV2IssueAtACutNamesTheWordingOfAnAskThatNoRecordGives(t *testing.T) {
+	t.Parallel()
+	handler, database, settle := newIssueAtCutServer(t)
+	const project = "ATVW"
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A wording with no record"}, "alice")
+	issue := apitest.CreateAtCutIssue(t, handler, project, "With two open asks", nil)
+	ask := func(question string) string {
+		t.Helper()
+		return apitest.DecodeBody[model.Ask](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
+			"question": question, "options": []map[string]string{{"label": "This one"}, {"label": "That one"}},
+		}, "alice")).ID
+	}
+	changed, kept := ask("Which one was it?"), ask("Which one is it?")
+	cut := apitest.CutAfterSettling(t, database, settle)
+	apitest.SeedExec(t, database, "change the wording of one ask with no event", `update asks set question = $2 where id = $1::uuid`, changed, "Which one will it be?")
+
+	target := testserver.WithAsOf(t, "/api/v2/issues/"+issue+"?include=open_asks", cut)
+	past, named := readAsAlice[struct {
+		OpenAsks []map[string]any `json:"open_asks"`
+	}](t, handler, target)
+	given := map[string]map[string]bool{}
+	for _, read := range past.OpenAsks {
+		id, _ := read["id"].(string)
+		given[id] = map[string]bool{}
+		for _, member := range []string{"question", "options", "multiple", "urgency"} {
+			_, given[id][member] = read[member]
+		}
+	}
+	want := map[string]map[string]bool{
+		changed: {"question": false, "options": false, "multiple": false, "urgency": false},
+		kept:    {"question": true, "options": true, "multiple": true, "urgency": true},
+	}
+	if !reflect.DeepEqual(given, want) {
+		t.Errorf("GET %s gives the wording %v of its open asks, want %v", target, given, want)
+	}
+	for member := range want[changed] {
+		if pointer := "/open_asks/*/" + member; !slices.Contains(named, pointer) {
+			t.Errorf("GET %s names %v absent, want %s among them", target, named, pointer)
+		}
+	}
+}
+
 func refusalCodeOf(body []byte) string {
 	var refusal struct {
 		Code string `json:"code"`

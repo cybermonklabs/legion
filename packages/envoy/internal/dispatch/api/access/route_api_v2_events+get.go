@@ -11,11 +11,15 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/events", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read: core.AnswersAtACut(s.DeclaredRead("GET /api/v1/events/log"), "At a cut the route pages only the events written at or before the cut, and no page reaches past the largest id among them. "+
 			"An after at or above that id answers no items, however far above it is: the answer does not say how far the log reaches now. "+core.AsOfEventLogAtACut),
 		Description: "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the " +
-			"log's safe horizon. Position: id, each " +
+			"log's safe horizon. Where a project is hidden from the caller, the page leaves out its events, each event that names " +
+			"an issue of it as its second issue (a child event, result.recorded and result.retracted), each event of a direct " +
+			"conversation whose message the caller may not read, and each mark of another person on an agent that the caller may " +
+			"not see. An event it keeps names no issue, document or check result of that " +
+			"project; an agent of the project stays named by its session id. Position: id, each " +
 			"event's id. after=<id> keeps the events above it and before=<id> those below it; sort=id (the default, oldest " +
 			"first) or -id, and with no sort a before alone reads down from it, newest first. limit 1 to 1000 (default 1000) " +
 			"and offset; {items, total, limit, offset}, and total is null on this route and on the caller's dismissed threads " +
@@ -31,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:        eventLogV2Query{},
 		List:         core.ListBoundsForAPI{Default: core.MaxEventReplay, Max: core.MaxEventReplay},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.LogPage[model.Event]{}},
-		AbsentFields: asof.EventLogFields("/items"),
+		AbsentFields: asof.EventLogFields("/items/*"),
 		Refusals:     core.ListRefusals(core.PositionRefusal),
 		RefusalForm:  core.RefusalProblem,
 	}

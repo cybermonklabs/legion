@@ -35,7 +35,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		AbsentFields: slices.Concat(commentFieldsV2(""), commentFieldsV2("/replies/*"), []asof.AbsentField{
 			{Pointer: "/anchor_block", Reason: asof.ReasonAnchorBlock},
 		}),
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, CommentMissingRefusal, core.EnvoyUnreachableRefusal, core.FormNotServedAtACutRefusal},
-		RefusalForm: core.RefusalProblem,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, CommentMissingRefusal, core.EnvoyUnreachableRefusal, core.FormNotServedAtACutRefusal},
 	}
 })
