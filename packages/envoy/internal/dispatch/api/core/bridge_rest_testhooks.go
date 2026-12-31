@@ -262,6 +262,8 @@ func SideQuestionClaimQuestionForTest(v *SideQuestionClaim) string { return v.qu
 
 func SideQuestionClaimWriterForTest(v *SideQuestionClaim) string { return v.writer }
 
+const SweepCutOffLineForTest = sweepCutOffLine
+
 var SweepPassErrorForTest = SweepPassError
 
 var WithSweepCutoffForTest = WithSweepCutoff

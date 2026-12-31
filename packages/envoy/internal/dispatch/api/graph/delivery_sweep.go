@@ -72,7 +72,7 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 
 func (s *Server) OwedSideQuestions(ctx context.Context) ([]string, error) {
 	if core.SweepStopped(ctx) {
-		return nil, nil
+		return nil, core.ErrSweepCutoff
 	}
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select id::text from definitions
@@ -100,7 +100,10 @@ func (s *Server) SettleLapsedSideQuestions(ctx context.Context) error {
 			slog.Info("dispatch: settled side questions whose wait ended or that an answer reached", "definitions", total)
 		}
 	}()
-	for !core.SweepStopped(ctx) {
+	for {
+		if core.SweepStopped(ctx) {
+			return core.ErrSweepCutoff
+		}
 		settled, err := s.Deps.Store.Pool.Exec(ctx, `
 			update definitions set `+core.SettleUnsentSideQuestionSet+`
 			where `+lapsedSideQuestion+` and id in (
@@ -114,8 +117,7 @@ func (s *Server) SettleLapsedSideQuestions(ctx context.Context) error {
 		}
 		total += settled.RowsAffected()
 		if settled.RowsAffected() < int64(s.SweepBatchSize()) {
-			break
+			return nil
 		}
 	}
-	return nil
 }

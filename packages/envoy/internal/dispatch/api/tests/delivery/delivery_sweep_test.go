@@ -1077,6 +1077,83 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 	})
 }
 
+// TestAResumePassNamesEachSweepThatItsEndCutsOff ends a resume pass after one statement of a sweep
+// that still has work. At its cutoff the log names that sweep once, and the next one that the pass
+// still asks for. A stop of the process at the same statement names none.
+//
+//nolint:paralleltest // it swaps the default logger (apitest.CaptureLog, logtest.SetDefault).
+func TestAResumePassNamesEachSweepThatItsEndCutsOff(t *testing.T) {
+	for _, test := range []struct {
+		name, after string
+		strand      func(rig testserver.SweepRig, issue, document string)
+		want        []string
+	}{
+		{"before the read of the owed side questions", "update definitions set", func(rig testserver.SweepRig, _, document string) {
+			rig.StrandSideQuestions(document, 1, "30 seconds")
+		}, []string{"owed side questions"}},
+		{"between the read of the stopped Defines and a resume", "select id::text, person from definitions", func(rig testserver.SweepRig, _, document string) {
+			rig.StrandStoppedDefine(document)
+		}, []string{"stopped Defines", "undeliverable mentions"}},
+		{"between two undeliverable mentions", "commit", func(rig testserver.SweepRig, issue, _ string) {
+			rig.StrandMentions(issue, 2, "10 minutes", false)
+		}, []string{"undeliverable mentions"}},
+		{"between two superseded mentions", "commit", func(rig testserver.SweepRig, issue, _ string) {
+			rig.Exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+				select id::uuid, 'session:s1', 2, 'steer', 's1', 'sent' from unnest($1::text[]) id`,
+				rig.StrandMentions(issue, 2, "10 minutes", true))
+		}, []string{"superseded mentions"}},
+	} {
+		for _, shutdown := range []bool{false, true} {
+			name, want := test.name+" at the cutoff", test.want
+			if shutdown {
+				name, want = test.name+" at a shutdown", nil
+			}
+			t.Run(name, func(t *testing.T) {
+				ticks := clocktest.New(time.Now())
+				process, shutDown := context.WithCancel(t.Context())
+				defer shutDown()
+				ended := false
+				trace := &apitest.SweepQueryTrace{
+					Match: func(ctx context.Context, sql string) bool {
+						return ctx.Value(resumeSweepTraceKey{}) == true && strings.HasPrefix(sql, test.after)
+					},
+					End: func(string, pgx.TraceQueryEndData) {
+						if ended {
+							return
+						}
+						ended = true
+						if shutdown {
+							shutDown()
+						} else {
+							ticks.Advance(api.MaintenanceSweepInterval)
+						}
+					},
+				}
+				listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+				handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+					EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
+					RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
+				})
+				issue := testserver.CreateTestIssue(t, handler, "CUT", "Resume cutoff")
+				document := testserver.CreateProjectDocument(t, handler, "CUT", "Glossary", "# Glossary\n\nA word.\n").ID
+				test.strand(testserver.SweepRig{T: t, Database: database}, issue, document)
+				pass, stop := core.WithSweepCutoffForTest(process, ticks, api.MaintenanceSweepInterval)
+				defer stop()
+				logged := apitest.CaptureLog(t)
+				if err := api.ServerSettleOwedDeliveriesForTest(served, context.WithValue(pass, resumeSweepTraceKey{}, true)); err != nil {
+					t.Fatalf("the stopped pass answered %v, want no failure", err)
+				}
+				if !ended {
+					t.Fatalf("control: the pass sent no statement that starts with %q", test.after)
+				}
+				if named := apitest.SweepsCutOff(t, logged); !slices.Equal(named, want) {
+					t.Errorf("the log names the cut-off sweeps %q, want %q:\n%s", named, want, logged)
+				}
+			})
+		}
+	}
+}
+
 type settlementLockTrace struct {
 	t      *testing.T
 	wall   clock.Clock

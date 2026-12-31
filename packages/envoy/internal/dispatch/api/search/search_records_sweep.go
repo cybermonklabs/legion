@@ -14,7 +14,7 @@ const searchRecordSweepLimit = 1000
 
 func SweepSearchRecords(ctx context.Context, pool *store.Pool) error {
 	if core.SweepStopped(ctx) {
-		return nil
+		return core.ErrSweepCutoff
 	}
 	_, err := pool.Exec(ctx, `
 		delete from search_records where id in (

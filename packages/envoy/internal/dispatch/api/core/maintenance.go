@@ -3,7 +3,7 @@ package core
 import (
 	"context"
 	"errors"
-
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -35,8 +35,24 @@ func SweepStopped(ctx context.Context) bool {
 
 var ErrSweepCutoff = errors.New("the sweep pass reached its cutoff")
 
+const sweepCutOffLine = "dispatch: a pass ended before this sweep was done; a later pass goes on with it"
+
+// SweepFailure is SweepPassError for the sweep that sweep names. It logs one line with that name
+// where the end of the pass cut the sweep off, and none where the caller cancelled the pass, as a
+// process that stops does.
+func SweepFailure(ctx context.Context, sweep string, err error) error {
+	if holdsSweepStop(ctx, err) && !errors.Is(ctx.Err(), context.Canceled) {
+		slog.Warn(sweepCutOffLine, "sweep", sweep)
+	}
+	return SweepPassError(ctx, err)
+}
+
+func holdsSweepStop(ctx context.Context, err error) bool {
+	return errors.Is(err, ErrSweepCutoff) || (ctx.Err() != nil && errors.Is(err, ctx.Err()))
+}
+
 func SweepPassError(ctx context.Context, err error) error {
-	if !errors.Is(err, ErrSweepCutoff) && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
+	if !holdsSweepStop(ctx, err) {
 		return err
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
