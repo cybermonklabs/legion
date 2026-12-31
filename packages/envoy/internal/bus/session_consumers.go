@@ -1033,7 +1033,7 @@ func (s *SessionConsumers) Info(ctx context.Context, sessionID string) (*jetstre
 	if err != nil {
 		return nil, err
 	}
-	return s.info(ctx, name)
+	return s.standing(ctx, name)
 }
 
 func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
@@ -1679,11 +1679,7 @@ func (s *SessionConsumers) createUnlessFaulted(ctx context.Context, name string,
 			return nil, err
 		}
 	}
-	info, err := s.upsert(ctx, name, config, "create")
-	if err == nil {
-		s.setFilterUnanswered(name, unansweredFilter{})
-	}
-	return info, err
+	return s.upsert(ctx, name, config, "create")
 }
 
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
@@ -1768,6 +1764,14 @@ func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetst
 }
 
 func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	info, err := s.standing(ctx, name)
+	if errors.Is(err, ErrSessionConsumerNotFound) {
+		s.setFilterUnanswered(name, unansweredFilter{})
+	}
+	return info, err
+}
+
+func (s *SessionConsumers) standing(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
 	s.pendingMu.Lock()
 	fault := s.infoFault
 	s.pendingMu.Unlock()
@@ -1782,7 +1786,6 @@ func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.Co
 		return info, err
 	}
 	if refused.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
-		s.setFilterUnanswered(name, unansweredFilter{})
 		return nil, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, name)
 	}
 	return nil, fmt.Errorf("bus: read session consumer %s: %w", name, refused)

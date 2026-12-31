@@ -189,4 +189,4 @@ So tick the two scopes only on a token that the controller alone holds, the `dis
 Complete the Dispatch rollout before deploying daemons that publish `status_session`.
 An older Dispatch server ignores `status_session` and does not grant P0 if `session` is null.
 After rolling out Dispatch, boot the publishing daemon to send a fresh revision before listing the project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS` or enabling another rule that uses the status binding.
-Before falling back to a daemon that does not publish either binding, stop its publisher and clear both with `PUT /api/v1/projects/<KEY>/controller` and `{"session":null}` as a person.
+Before falling back to a daemon that does not publish either binding, stop its publisher and clear both with `PUT /api/v2/projects/<KEY>/controller` and `{"session":null}` as a person.

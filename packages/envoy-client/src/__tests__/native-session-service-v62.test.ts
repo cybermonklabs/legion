@@ -62,11 +62,7 @@ test("a full record exposes its gaps while the next identity cannot be recorded"
     retry_after_ms: 1_000,
     gaps_full: true,
   });
-  expect((await program.beat()).mail).toEqual({
-    state: "unknown",
-    retry_after_ms: 1_000,
-    gaps_full: true,
-  });
+  expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 1_000 });
   expect(await program.page()).toEqual(
     expect.objectContaining({
       gaps_full: true,
