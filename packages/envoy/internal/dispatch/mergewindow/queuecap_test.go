@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // capped is a window of acme/widgets whose rules require the window check, whose queue cap is
@@ -541,28 +542,59 @@ func TestAQueuedHolderHoldsWhateverRankTheQueuedLayersAboveItLend(t *testing.T) 
 	}
 }
 
-// A pull request at a queued head takes the last place under the queue cap first, whatever rank the
-// queued layers above it lend it, so the replay does not try those ranks for it. Under a cap of 4 with
-// #1, #4 and #5 in the queue, ready #2 at rank 50 shares queued #1's head and is the lower layer of
-// stack 9, and queued #4 and #5, whose ranks are unread, are the layers above it. Ready #3 at rank 10,
-// at a head of its own, conflicts with nothing. #2 takes the one free place, so #3 waits for it in
-// every outcome.
+// A pull request at the head of one on its way into the queue competes for a place under the queue
+// cap by rank where the one on its way in takes no place for it, so the replay tries the ranks that
+// the queued layers above it lend it. Under a cap of 4 with #4 and #5 in the queue, ready #2 at rank
+// 50 is the lower layer of stack 7, and queued #4, whose rank the row gives, is the layer above it.
+// Ready #1 at rank 90 shares #2's head, its queue place is unread, and it is the upper layer of stack
+// 8 above queued #5 at rank 60; its change conflicts with the base where it lands on #5. Ready #3 at
+// rank 30 is at a head of its own. One place is left for #2 or #3: where #4 lends #2 rank 5, #2 takes
+// it and #3 waits, and where #4 is at rank 95, #3 takes it.
 //
-// Fails where the replay tries the ranks that #4 and #5 lend #2: they are more than it tries, so #3
-// is Not judged.
-func TestAFirstSeatTakesItsPlaceWhateverRankTheQueuedLayersAboveItLend(t *testing.T) {
+// Fails where the replay leaves out the rank that #4 lends #2 because the cap counts #1 at #2's head:
+// #3 is then Free while #4's rank is unread.
+func TestAPullRequestBesideOneOnItsWayInCompetesByTheRankThatQueuedLayersAboveItLend(t *testing.T) {
 	t.Parallel()
-	q := pull(1, issueAt("ACME", 60), queued)
-	seat := pull(2, issueAt("ACME", 50), atHead(q.Head), layerOf(9, "main"))
-	middle := pull(4, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #4"}, queued, layerOf(9, seat.HeadRef))
-	top := pull(5, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #5"}, queued, layerOf(9, middle.HeadRef))
-	other := pull(3, issueAt("ACME", 10))
-	s := capped(4, inQueue(1, 4, 5), q, seat, other, middle, top)
-	take := mergewindow.BotTake{Take: true}
-	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{2: take, 3: take}}
-	e := evaluate(s)
-	if _, v := verdictOf(t, e.Heads, other.Number); v.Kind != mergewindow.WaitsForCap {
-		t.Fatalf("#3 = kind %d on %q; want Waits for the cap", v.Kind, v.Unread)
+	for _, c := range []struct {
+		name string
+		rank mergewindow.DeliveryRank
+		want func(mergewindow.VerdictKind) bool
+		says string
+	}{
+		{"the rank of #4 unread", mergewindow.DeliveryRank{Unread: "the Dispatch issue of #4"},
+			func(k mergewindow.VerdictKind) bool { return k == mergewindow.NotJudged }, "Not judged"},
+		{"control: #4 at rank 5", issueAt("ACME", 5), func(k mergewindow.VerdictKind) bool { return k != mergewindow.Free }, "not Free"},
+		{"control: #4 at rank 95", issueAt("ACME", 95), func(k mergewindow.VerdictKind) bool { return k == mergewindow.Free }, "Free"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			bottom := pull(2, issueAt("ACME", 50), layerOf(7, "main"))
+			lender := pull(4, c.rank, queued, layerOf(7, bottom.HeadRef))
+			trunk := pull(5, issueAt("ACME", 60), queued, layerOf(8, "main"))
+			moving := pull(1, issueAt("ACME", 90), atHead(bottom.Head), layerOf(8, trunk.HeadRef), func(p *mergewindow.PullRequest) {
+				p.Unread = append(p.Unread, mergewindow.UnreadQueue)
+			})
+			other := pull(3, issueAt("ACME", 30))
+			s := capped(4, inQueue(4, 5), moving, bottom, other, lender, trunk)
+			a := answer(s)
+			based := false
+			for key, given := range a {
+				if key.Below == trunk.Head && key.Head == bottom.Head {
+					given.Verdict, given.Files = conflicts.VerdictChangeConflictsBase, []string{"m.txt"}
+					a[key], based = given, true
+				}
+			}
+			if !based {
+				t.Fatal("the window asks no question of #1's landing on #5")
+			}
+			e := mergewindow.Evaluate(s, a)
+			if _, v := verdictOf(t, e.Heads, moving.Number); v.Kind != mergewindow.ConflictsWithBase {
+				t.Fatalf("#1 = kind %d on %q; want Conflicts with the base", v.Kind, v.Unread)
+			}
+			if _, v := verdictOf(t, e.Heads, other.Number); !c.want(v.Kind) {
+				t.Fatalf("#3 = kind %d on %q; want %s", v.Kind, v.Unread, c.says)
+			}
+		})
 	}
 }
 
