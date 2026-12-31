@@ -134,7 +134,9 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	var failures []error
 	for _, region := range c.Buckets.Regions() {
 		bucket := c.Buckets[region]
-		result, _, err := c.Objects.PublishPreparedGeneration(ctx, bucket, repo, engine, entry, archive, nil)
+		result, _, err := c.Objects.publishGeneration(ctx, bucket, repo, engine, entry, true, nil, func() (Entry, error) {
+			return c.Objects.uploadPrepared(ctx, bucket, repo, engine, entry, archive)
+		})
 		publication.Buckets[region] = result
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", bucket, err))
@@ -162,6 +164,55 @@ func FixtureEngineRoot(path string) (string, error) {
 		return separator, nil
 	}
 	return root, nil
+}
+
+type seedReceipt struct {
+	Repo         string `json:"repo"`
+	RepositoryID int64  `json:"repositoryId"`
+	Engine       string `json:"engine"`
+	Generation   string `json:"generation"`
+}
+
+func seedReceiptPrefix(repo string, repositoryID int64, engine string) (string, error) {
+	prefix, err := engineObjectPrefix(repo, repositoryID, engine)
+	if err != nil {
+		return "", err
+	}
+	return prefix + "seed-receipts/", nil
+}
+
+// ReadSeedReceipts returns the generation named by each durable fixture receipt.
+func (s Store) ReadSeedReceipts(ctx context.Context, bucket, repo string, repositoryID int64, engine string) (map[string]string, error) {
+	prefix, err := seedReceiptPrefix(repo, repositoryID, engine)
+	if err != nil {
+		return nil, err
+	}
+	receipts := make(map[string]string)
+	objects := s.Client.Bucket(bucket).Objects(ctx, &storage.Query{Prefix: prefix})
+	for {
+		attrs, err := objects.Next()
+		if errors.Is(err, iterator.Done) {
+			return receipts, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list seed receipts under gs://%s/%s: %w", bucket, prefix, err)
+		}
+		name := "gs://" + bucket + "/" + attrs.Name
+		leaf, underPrefix := strings.CutPrefix(attrs.Name, prefix)
+		generation, jsonFile := strings.CutSuffix(leaf, ".json")
+		if !underPrefix || !jsonFile || !ValidGeneration(generation) || attrs.Generation <= 0 {
+			return nil, fmt.Errorf("%w: invalid seed receipt key or version for %s", ErrObjectIntegrity, name)
+		}
+		receipt, _, err := readStoreJSONVersion[seedReceipt](ctx, s, bucket, attrs.Name, attrs.Generation)
+		if err != nil {
+			return nil, err
+		}
+		want := seedReceipt{Repo: repo, RepositoryID: repositoryID, Engine: engine, Generation: generation}
+		if receipt != want {
+			return nil, fmt.Errorf("%w: seed receipt %s has a different identity", ErrObjectIntegrity, name)
+		}
+		receipts[name] = generation
+	}
 }
 
 // WithdrawFixture marks a named test generation in each authorized test bucket.

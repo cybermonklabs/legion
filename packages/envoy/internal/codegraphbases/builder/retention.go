@@ -78,7 +78,7 @@ func BucketGC(ctx context.Context, store *codegraphbases.Store, bucket, repo str
 		return 0, err
 	}
 	index, _, err := store.ReadIndex(ctx, bucket, repo, repositoryID, engine.Hash)
-	if err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
+	if err != nil {
 		return 0, err
 	}
 	listed := make(map[string]bool, len(index.Entries))

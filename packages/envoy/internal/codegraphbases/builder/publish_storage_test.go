@@ -346,6 +346,9 @@ func preparePublicationFixture(t *testing.T, entry codegraphbases.Entry, databas
 
 func publishFixture(t *testing.T, store *codegraphbases.Store, bucket string, entry codegraphbases.Entry, database string) codegraphbases.Entry {
 	t.Helper()
+	if err := store.InitializeIndex(t.Context(), bucket, publicationRepo, publicationRepositoryID, publicationEngine()); err != nil {
+		t.Fatal(err)
+	}
 	result, written, err := store.PublishPreparedGeneration(t.Context(), bucket, publicationRepo, publicationEngine(), entry, preparePublicationFixture(t, entry, database), nil)
 	if err != nil || result != "ok" {
 		t.Fatalf("seed publication = (%q, %v)", result, err)
