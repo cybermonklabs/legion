@@ -1663,11 +1663,11 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // interest row outlived the budget lets the restart reach (fenceFilterWrite leaves that filter
 // unjudged), still pulls, rather than waiting out a retry backoff on a hub that is only slow.
 //
-// The first restart of a run the burst of gaining the receive term started has the session's
-// consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
-// (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
-// and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
-// as well.
+// The first restart of a run the burst of gaining the receive term started, on a relay that follows
+// no lineage's inbox, has the session's consumer as that burst listed it (relayRun.listed): when the
+// restart would keep it unchanged (bus.SessionConsumers.KeepListed), the relay takes no turn and
+// sends no call before it pulls, and its mark is the one taken before that list
+// (relayRun.listedAt), recorded before the release as well.
 //
 // The observation build holds the restart at relay-before-restart, before the start call and
 // before it takes a turn or the session's lock, and at relay-after-restart-before-pull, once the

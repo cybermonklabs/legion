@@ -143,11 +143,16 @@ func mpIdleSessionsAtScaleTakenOver(t *testing.T, kind mpTakeOver) {
 	close(stopOther)
 	<-otherDone
 
-	madeAgain := strings.Count(b.Output.String(), "a relay restart makes the session's consumer again")
+	var madeAgain []string
+	for _, line := range strings.Split(b.Output.String(), "\n") {
+		if strings.Contains(line, "a relay restart makes the session's consumer again") {
+			madeAgain = append(madeAgain, line)
+		}
+	}
 	t.Logf("%d sessions registered in %s; %s was active %s after the loss; %d consumers made again",
-		count, registered.Round(100*time.Millisecond), b.instance, active.Round(time.Millisecond), madeAgain)
-	if madeAgain > 0 {
-		t.Errorf("%s made %d session consumers again, want each kept with its waiting request", b.instance, madeAgain)
+		count, registered.Round(100*time.Millisecond), b.instance, active.Round(time.Millisecond), len(madeAgain))
+	if len(madeAgain) > 0 {
+		t.Errorf("%s made %d session consumers again, want each kept with its waiting request; the first of its lines:\n%s", b.instance, len(madeAgain), strings.Join(madeAgain[:min(len(madeAgain), 10)], "\n"))
 	}
 	t.Log(serving.deliveryTable(messages, mpHardBound, lost))
 	every := publisher.all()
