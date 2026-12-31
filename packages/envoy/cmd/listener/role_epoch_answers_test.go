@@ -64,8 +64,7 @@ func (r *epochAnswerRig) serve(t *testing.T, method, path, body string) *httptes
 
 func serveEpochRoute(t *testing.T, routes http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	recorder := httptest.NewRecorder()
-	routes.ServeHTTP(recorder, httptest.NewRequest(method, path, strings.NewReader(body)))
+	recorder := answeredByTheGiveUp(t, routes, httptest.NewRequest(method, path, strings.NewReader(body)))
 	t.Logf("%s %s %s answered %d (Retry-After %q): %s", method, path, body, recorder.Code, recorder.Header().Get("Retry-After"), strings.TrimSpace(recorder.Body.String()))
 	return recorder
 }
