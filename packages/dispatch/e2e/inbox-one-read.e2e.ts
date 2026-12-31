@@ -640,6 +640,19 @@ test("while an ask's thread mark is read, its question and replies are drawn and
     await selectRow(page, second.id);
     const secondCard = pane.locator(`[data-ask-card="${second.id}"]`);
     await expect(secondCard.getByText("Move the mirror?", { exact: true })).toBeVisible();
+    await page.evaluate((marks) => {
+      const paneNode = document.querySelector('[data-testid="inbox-pane"]');
+      if (paneNode === null) throw new Error("the pane is not drawn");
+      const look = () => {
+        if (paneNode.querySelector(marks) !== null) document.body.dataset.sawUnread = "";
+      };
+      new MutationObserver(look).observe(paneNode, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+      });
+      look();
+    }, UNREAD_MARKS);
     const late = page.waitForResponse((response) =>
       new URL(response.url()).pathname.endsWith(markOf(first.id))
     );
@@ -656,6 +669,10 @@ test("while an ask's thread mark is read, its question and replies are drawn and
       pane.locator(UNREAD_MARKS),
       "the first ask's late mark marks nothing on the second"
     ).toHaveCount(0);
+    await expect(
+      page.locator("body"),
+      "the first ask's late mark marks nothing on the second, not even for a moment"
+    ).not.toHaveAttribute("data-saw-unread");
 
     await selectRow(page, first.id);
     await expect(
