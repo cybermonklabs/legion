@@ -3,6 +3,7 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,4 +216,38 @@ func TestJudge2SharedAnApprovalWhileTheArchitectIsFailed(t *testing.T) {
 			r.wantsTold(before, 5)
 		})
 	}
+}
+
+// TestJudge2SharedAStopBetweenTheTwoRunsOfAStart: a start with words of its own runs, the daemon ends before the end is
+// written, a person stops the architect, the start runs again, and a person starts the architect again.
+func TestJudge2SharedAStopBetweenTheTwoRunsOfAStart(t *testing.T) {
+	t.Parallel()
+	r := j2NewShared(t, true)
+	before := len(r.sent)
+	r.architectRow(2, "Go on with step two.")
+	r.queueArchitectStart(record.SuperviseRequest{Task: "Go on with step two.", Entry: 2})
+	start := r.held(startOf(pathRoot, claim.RoleArchitect, false))[0].id
+	r.runner.failFinish = func(row record.OutboxRow) error {
+		r.runner.failFinish = nil
+		return errors.New("the daemon ended before the end was written")
+	}
+	r.later(10 * time.Minute)
+	runLeased(t, r.runner, start)
+	testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
+	if err := r.machine.Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
+	for range 3 {
+		r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+	}
+	r.aPersonStartsItAgain()
+	c := r.machine.Claim()
+	t.Logf("OBSERVED: the claim counts as given entry %d and heard %d messages", c.GivenEntryOf(claim.RoleArchitect), len(r.sent)-before)
+	for _, sent := range r.sent[before:] {
+		if strings.Contains(sent.Text, "Go on with step two.") {
+			return
+		}
+	}
+	t.Fatal("the architect runs again and never heard the words of its last start")
 }
