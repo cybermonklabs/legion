@@ -26,7 +26,7 @@ import (
 var orderSeed = flag.Uint64("order-seed", 0, "run this seed of TestTwoEnginesInEveryOrder alone, and print its order")
 
 const (
-	orderSeeds  = 10_000
+	orderSeeds  = 200_000
 	orderParts  = 4
 	orderShards = 16
 	noticeID    = "notice.role."
@@ -123,6 +123,9 @@ func TestPlantedOrdersAreFound(t *testing.T) {
 			stores.Notices = silent{stores.Notices}
 			return stores
 		},
+		"a holder that keeps a page with a new gap":      holderThat("keeps the page"),
+		"a holder that sorts what waits by its number":   holderThat("sorts"),
+		"a holder that tells of a gap before what waits": holderThat("tells first"),
 	} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
@@ -136,6 +139,13 @@ func TestPlantedOrdersAreFound(t *testing.T) {
 }
 
 type planted func(r *orders, stores roleservice.Stores) roleservice.Stores
+
+func holderThat(does string) planted {
+	return func(r *orders, stores roleservice.Stores) roleservice.Stores {
+		r.holder, r.loses = does, []string{"the mail"}
+		return stores
+	}
+}
 
 type forgedForReceipts struct{ roleservice.Bucket }
 
@@ -264,9 +274,19 @@ type client struct {
 	runs    bool
 	epoch   uint64
 	after   uint64
-	mailbox int
+	gaps    []uint64
+	waiting []toHost
+	told    int
+	newest  int
 	unread  []native.RoleMailCopy
 	busy    bool
+}
+
+type toHost struct {
+	gap    bool
+	copy   native.RoleMailCopy
+	gaps   int
+	newest int
 }
 
 type orders struct {
@@ -296,8 +316,9 @@ type orders struct {
 	epochs   []answeredEpoch
 	messages []*message
 	newest   int
-	mailbox  int
+	loses    []string
 	lost     string
+	holder   string
 }
 
 type answeredEpoch struct {
@@ -328,6 +349,7 @@ func playSeed(t *testing.T, seed uint64, plant planted) (problem string, order [
 
 func newOrders(seed uint64, plant planted, sleep func(time.Duration)) *orders {
 	r := &orders{sleep: sleep, rng: rand.New(rand.NewPCG(seed, 7348)), world: storetest.NewWorldOn(time.Now), pushed: map[string]bool{}}
+	r.loses = []string{"the mail"}
 	r.ctx, r.end = context.WithCancel(context.Background())
 	for i := range r.engines {
 		stores := storetest.Around(r.world.Stores(), r.hold)
@@ -344,11 +366,14 @@ func newOrders(seed uint64, plant planted, sleep func(time.Duration)) *orders {
 		r.passes[i] = &client{}
 	}
 	for i, principal := range []string{"person-1", "person-1", "person-2"} {
-		r.agents = append(r.agents, &client{process: "p1", runs: true, by: rolelease.Caller{
+		r.agents = append(r.agents, &client{process: "p1", by: rolelease.Caller{
 			Kind: rolelease.CallerSession, Principal: principal, Session: "ses_" + string(rune('a'+i)), Context: strings.Repeat(string(rune('a'+i)), 64), Projects: []string{"ACME"},
 		}})
 	}
 	r.sender = &client{by: rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-3", Session: "ses_sender", Context: strings.Repeat("d", 64), Projects: []string{"ACME"}}}
+	for _, a := range r.agents {
+		a.start()
+	}
 	r.fixWakeKey()
 	r.beat()
 	return r
@@ -502,9 +527,11 @@ func (r *orders) passOnce(p *client) {
 func (r *orders) agentActs(a *client) {
 	n := r.rng.IntN(20)
 	switch {
+	case a.runs && len(a.waiting) > 0 && r.rng.IntN(2) == 0:
+		r.hand(a)
 	case !a.runs:
 		if n < 5 {
-			a.runs, a.epoch, a.unread = true, 0, nil
+			a.start()
 			r.note("%s starts again", a.by.Session)
 			r.beat()
 		}
@@ -569,16 +596,13 @@ func (r *orders) judge(a *client, what, result, good string, epoch uint64, start
 	case native.RoleEndResultClaimAgain:
 		a.epoch = 0
 	case native.RoleEndResultSuperseded, native.RoleCatchupResultNotAllowed:
-		a.epoch, a.unread = 0, nil
+		a.stopHolding()
 	}
 }
 
 func (r *orders) read(a *client) {
 	started, ask := r.step, native.RoleCatchupRequest{HeldRole: a.role(), After: a.after}
-	newest, mailbox := r.newest, r.mailbox
-	if ask.After > 0 {
-		mailbox = a.mailbox
-	}
+	newest := r.newest
 	r.begin(a, fmt.Sprintf("read after %d", a.after), nil, func(ctx context.Context, e *roleservice.Engine) func() {
 		got := e.Page(ctx, a.by, ask)
 		return func() {
@@ -587,37 +611,77 @@ func (r *orders) read(a *client) {
 				return
 			}
 			r.pushed[a.by.Session] = false
+			if got.GapAt != 0 && !slices.Contains(a.gaps, got.GapAt) {
+				a.gaps = append(a.gaps, got.GapAt)
+				at := len(a.waiting)
+				if r.holder == "tells first" {
+					at = 0
+				}
+				a.waiting = slices.Insert(a.waiting, at, toHost{gap: true})
+				if ask.After > 0 && r.holder != "keeps the page" {
+					r.note("%s drops the page and reads from the start", a.by.Session)
+					a.after = 0
+					return
+				}
+			}
 			last := ask.After
 			for _, c := range got.Copies {
 				if c.Seq <= last {
 					r.fail("a page after %d has copy %d after %d", ask.After, c.Seq, last)
 				}
 				last = c.Seq
-				if !slices.ContainsFunc(a.unread, func(known native.RoleMailCopy) bool { return known.Copy == c.Copy }) {
-					a.unread = append(a.unread, c)
-				}
-				m := r.messageOf(c.Copy)
-				if m == nil || m.refused {
+				if m := r.messageOf(c.Copy); m == nil || m.refused {
 					r.fail("a page has copy %s, which nobody sent or which was refused", c.Copy)
 					return
 				}
-				first := !m.seen
-				m.seen = true
-				if mailbox != r.mailbox {
-					continue
+				if !a.knows(c.Copy) {
+					a.waiting = append(a.waiting, toHost{copy: c, gaps: len(a.gaps), newest: newest})
 				}
-				if first && m.number < newest {
-					r.fail("%s sees %s for the first time, after a holder saw a newer message", a.by.Session, m.id)
-				}
-				newest = max(newest, m.number)
-				r.newest = max(r.newest, newest)
+			}
+			if r.holder == "sorts" {
+				slices.SortStableFunc(a.waiting, func(a, b toHost) int { return cmp.Compare(a.copy.Seq, b.copy.Seq) })
 			}
 			if last > got.Next || got.More && got.Next <= ask.After {
 				r.fail("a page after %d ends at %d (more %t)", ask.After, got.Next, got.More)
 			}
-			a.after, a.mailbox = got.Next, mailbox
+			a.after = got.Next
 		}
 	})
+}
+
+func (r *orders) hand(a *client) {
+	next := a.waiting[0]
+	a.waiting = a.waiting[1:]
+	if next.gap {
+		a.told++
+		r.note("%s tells its host of a gap", a.by.Session)
+		return
+	}
+	a.unread = append(a.unread, next.copy)
+	m := r.messageOf(next.copy.Copy)
+	r.note("%s gives its host %s", a.by.Session, m.id)
+	if !m.seen && m.number < max(next.newest, a.newest) {
+		r.fail("%s sees %s for the first time, after a holder saw a newer message", a.by.Session, m.id)
+	}
+	if next.gaps != a.told && r.holder != "sorts" {
+		r.fail("%s sees %s after it was told of %d gaps, want %d", a.by.Session, m.id, a.told, next.gaps)
+	}
+	m.seen = true
+	a.newest, r.newest = max(a.newest, m.number), max(r.newest, m.number)
+}
+
+func (a *client) knows(copyID string) bool {
+	return slices.ContainsFunc(a.waiting, func(next toHost) bool { return next.copy.Copy == copyID }) ||
+		slices.ContainsFunc(a.unread, func(known native.RoleMailCopy) bool { return known.Copy == copyID })
+}
+
+func (a *client) start() {
+	a.runs, a.gaps = true, nil
+	a.stopHolding()
+}
+
+func (a *client) stopHolding() {
+	a.epoch, a.told, a.waiting, a.unread = 0, len(a.gaps), nil, nil
 }
 
 func (a *client) role() native.HeldRole {
@@ -657,7 +721,7 @@ func (r *orders) release(a *client, mode string) {
 		return func() {
 			r.judge(a, mode, got.Result, native.RoleEndResultDone, ask.HolderEpoch, started)
 			if got.Result == native.RoleEndResultDone {
-				a.epoch, a.unread = 0, nil
+				a.stopHolding()
 			}
 		}
 	})
@@ -702,15 +766,15 @@ func (r *orders) lose() {
 	if r.lost != "" {
 		return
 	}
-	stores := []string{"the leases", "the links", "the outcomes", "the mail", "the presences"}
-	r.lost = stores[r.rng.IntN(len(stores))]
+	r.lost = r.loses[r.rng.IntN(len(r.loses))]
 	r.note("%s are lost", r.lost)
+	service := roleservice.Group{Side: roleservice.SideService}
 	switch r.lost {
 	case "the leases":
 		r.pass(31 * time.Second)
 		r.settle()
 		r.world.Leases.Lose()
-		service := roleservice.Group{Side: roleservice.SideService, LeasesLostAt: r.world.Now()}
+		service.LeasesLostAt = r.world.Now()
 		r.world.Serve(roleservice.Groups{Small: service, Rest: service})
 	case "the links":
 		r.world.Links.Lose()
@@ -723,7 +787,13 @@ func (r *orders) lose() {
 			r.messageOf(string(id)).excused = true
 		}
 		r.world.Mail.Lose()
-		r.mailbox++
+		service.RestoredAt = r.world.Now()
+		r.world.Serve(roleservice.Groups{Small: service, Rest: service})
+		for range r.rng.IntN(4) {
+			r.goOnWhile(func() bool { return r.sender.busy })
+			r.send()
+			r.goOnWhile(func() bool { return r.sender.busy })
+		}
 	case "the presences":
 		r.world.LosePresence()
 	}
@@ -761,9 +831,11 @@ func (r *orders) hear() {
 	r.notices = len(notices)
 }
 
-func (r *orders) finish() {
+func (r *orders) finish() { r.goOnWhile(func() bool { return len(r.acts) > 0 }) }
+
+func (r *orders) goOnWhile(busy func() bool) {
 	r.settle()
-	for len(r.acts) > 0 && r.problem == "" {
+	for busy() && r.problem == "" {
 		r.step++
 		if !r.goOn() {
 			r.pass(time.Second)
@@ -776,7 +848,7 @@ func (r *orders) close() {
 	r.finish()
 	r.note("the end begins")
 	a := r.agents[1]
-	a.runs, a.epoch, a.unread = true, 0, nil
+	a.start()
 	r.beat()
 	r.until(func() bool { return a.epoch != 0 }, func() { r.claim(a, native.RoleClaimModeHard) })
 	r.until(func() bool { return !slices.ContainsFunc(r.messages, func(m *message) bool { return !m.settled }) }, r.send)
@@ -820,11 +892,17 @@ func (r *orders) until(done func() bool, call func()) {
 func (r *orders) handleAll(a *client) {
 	a.after = 0
 	r.until(func() bool { return r.lastPageWasEmpty(a) }, func() { r.read(a) })
+	for len(a.waiting) > 0 {
+		r.hand(a)
+	}
 	r.until(func() bool { return len(a.unread) == 0 }, func() { r.receipt(a, false) })
 }
 
 func (r *orders) lastPageWasEmpty(a *client) bool {
-	return len(a.unread) >= len(r.world.Mail.Stored())
+	return !slices.ContainsFunc(r.world.Mail.Stored(), func(subject string) bool {
+		_, id, _ := rolemailbox.Parse(subject)
+		return !a.knows(string(id))
+	})
 }
 
 func (r *orders) checkMessages() {
