@@ -33,6 +33,7 @@ const retry = newEntry({
   mode: "shadow",
   actor: "proxy-writer",
   session: "judge-1",
+  arrived: found.arrived,
   at: `${next}T00:02:00.000Z`,
 });
 const nextVersion = {
@@ -162,6 +163,18 @@ test.each([
   expect(await ledger.openEntries()).toEqual([request, later]);
 });
 
+test("a numeric question row without an arrival cannot join two dated claims", async () => {
+  const ledger = openLedger(tempPath());
+  const later = { ...nextVersion, revision: found.revision, arrived: `${day}T23:59:01.000Z` };
+  const undated = newEntry({ ...retry, arrived: undefined, at: `${next}T00:05:00.000Z` });
+  await ledger.append(found, { ifLatest: null });
+  await ledger.append(later, { ifLatest: null });
+  await expect(ledger.append(undated, { ifLatest: later.id })).rejects.toThrow(
+    "Ledger claim conflict"
+  );
+  expect(await ledger.openEntries()).toEqual([found, later]);
+});
+
 test("file rejects a stale snapshot before inserting and the public writer rereads before retrying", async () => {
   const path = tempPath();
   const backend = fileBackend(path);
@@ -228,44 +241,85 @@ test("file append reports ambiguous when a written entry cannot be read back", a
 
 const library = new URL("../../../skills/owner-proxy/scripts/lib/ledger.ts", import.meta.url).href;
 
-function separateWriter(path: string, entry: unknown) {
+function separateWriter(path: string, entries: readonly unknown[], wait = false) {
   return Bun.spawn(
     [
       process.execPath,
       "-e",
       `
     import { openLedger } from ${JSON.stringify(library)};
-    try {
-      await openLedger(process.argv[1]).append(JSON.parse(process.argv[2]));
-    } catch (error) {
-      console.error(error instanceof Error ? error.name : error);
-      process.exit(1);
+    const ledger = openLedger(process.argv[1]);
+    if (process.argv[3] === "wait") {
+      console.log("ready");
+      await new Response(Bun.stdin.stream()).text();
     }
+    const results = await Promise.allSettled(
+      JSON.parse(process.argv[2]).map((entry) => ledger.append(entry))
+    );
+    console.log(JSON.stringify(results.map((result) =>
+      result.status === "fulfilled"
+        ? { id: result.value.id }
+        : { error: result.reason instanceof Error ? result.reason.name : String(result.reason) }
+    )));
+    if (results.some((result) => result.status === "rejected")) process.exitCode = 1;
   `,
       path,
-      JSON.stringify(entry),
+      JSON.stringify(entries),
+      wait ? "wait" : "start",
     ],
-    { stderr: "pipe", stdout: "ignore" }
+    { stderr: "pipe", stdin: "pipe", stdout: "pipe" }
   );
 }
 
 test("separate Bun processes preserve all records and refuse a single ID with different contents", async () => {
   const path = tempPath();
-  const sameIdDifferentRecord = { ...found, event_id: 80 };
-  const writers = [found, sameIdDifferentRecord, nextVersion, wake].map((entry) =>
-    separateWriter(path, entry)
-  );
-  const results = await Promise.all(
-    writers.map(async (writer) => ({
-      code: await writer.exited,
-      stderr: await new Response(writer.stderr).text(),
-    }))
-  );
-  expect(results.filter((result) => result.code === 1)).toEqual([
-    { code: 1, stderr: "LedgerConflictError\n" },
+  const ledger = openLedger(path);
+  const writer = separateWriter(path, [{ ...found, event_id: 80 }, wake], true);
+  const output = writer.stdout.getReader();
+  const decoder = new TextDecoder();
+  try {
+    expect(decoder.decode((await output.read()).value)).toBe("ready\n");
+  } catch (error) {
+    output.releaseLock();
+    writer.stdin.end();
+    await writer.exited;
+    throw error;
+  }
+  writer.stdin.end();
+  async function reply() {
+    let stdout = "";
+    try {
+      while (true) {
+        const { done, value } = await output.read();
+        if (done) return stdout + decoder.decode();
+        stdout += decoder.decode(value, { stream: true });
+      }
+    } finally {
+      output.releaseLock();
+    }
+  }
+  const [local, code, stderr, stdout] = await Promise.all([
+    Promise.allSettled([ledger.append(found), ledger.append(nextVersion)]),
+    writer.exited,
+    new Response(writer.stderr).text(),
+    reply(),
   ]);
-  expect(results.filter((result) => result.code === 0)).toHaveLength(3);
-  const records = await openLedger(path).readDays();
+  expect(code).toBe(local.some((result) => result.status === "rejected") ? 0 : 1);
+  expect(stderr).toBe("");
+  const outcomes = [
+    ...local.map((result) =>
+      result.status === "fulfilled"
+        ? { id: result.value.id }
+        : { error: result.reason instanceof Error ? result.reason.name : String(result.reason) }
+    ),
+    ...(JSON.parse(stdout) as { id?: string; error?: string }[]),
+  ];
+  expect(outcomes).toHaveLength(4);
+  expect(outcomes.filter((outcome) => outcome.error)).toEqual([{ error: "LedgerConflictError" }]);
+  expect(outcomes.flatMap(({ id }) => (id ? [id] : [])).sort()).toEqual(
+    [found.id, nextVersion.id, wake.id].sort()
+  );
+  const records = await ledger.readDays();
   expect(records.map((entry) => entry.id).sort()).toEqual(
     [found.id, nextVersion.id, wake.id].sort()
   );
@@ -294,7 +348,7 @@ test("a held file lock rejects a write within its bound and releases when its ho
     expect(Bun.spawnSync(["flock", "--nonblock", `${path}.lock`, "true"]).exitCode).toBe(1);
     await expect(ledger.append(retry)).rejects.toThrow("The ledger file lock stayed busy");
     expect(await ledger.readDays()).toEqual([found]);
-    const writer = separateWriter(path, retry);
+    const writer = separateWriter(path, [retry]);
     lock.kill("SIGKILL");
     await lock.exited;
     expect(await writer.exited).toBe(0);

@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseModelReply } from "../../../skills/owner-proxy/scripts/lib/json.ts";
-import { decisionContext } from "../../../skills/owner-proxy/scripts/lib/judge-context.ts";
+import type { DecisionContext } from "../../../skills/owner-proxy/scripts/lib/judge-context.ts";
 import type { DispatchItem } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import { decisionReadPath } from "../../../skills/owner-proxy/scripts/lib/judge-reader-tools.ts";
+import {
+  privateJudgeEnvironment,
+  runInPrivateJudgeWorker,
+} from "./fixtures/private-judge-environment.ts";
 
 const priorAnswer = {
   kind: "answer" as const,
@@ -23,11 +27,9 @@ test("a fenced model reply must carry one unambiguous JSON value", () => {
   expect(() => parseModelReply(`${fenced}\n{"verdict":"act"}`)).toThrow();
 });
 
-// Not parallel: the judge launcher reads OWNER_PROXY_OMP from the process environment.
 test("decision support passes only the factual question and issue to a fresh skill reader", async () => {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-decision-reader-"));
   const launcher = join(directory, "omp");
-  const oldLauncher = process.env.OWNER_PROXY_OMP;
   const work: DispatchItem = {
     item: "dispatch://TEST-42/ask/01222222-1111-4222-8333-444444444444",
     id: "01222222-1111-4222-8333-444444444444",
@@ -60,7 +62,6 @@ test("decision support passes only the factual question and issue to a fresh ski
     `}`
     );
     await chmod(launcher, 0o700);
-    process.env.OWNER_PROXY_OMP = launcher;
     const facts = {
       subject: "Should we compare both migration proposals?",
       evidence: [
@@ -70,11 +71,19 @@ test("decision support passes only the factual question and issue to a fresh ski
         },
       ],
     };
-    const context = await decisionContext(work, facts, "owner@example.test", directory, {
-      directory,
-      model: "test-model",
-      timeoutMs: 3_000,
-    });
+    const module = new URL(
+      "../../../skills/owner-proxy/scripts/lib/judge-context.ts",
+      import.meta.url
+    );
+    const context = await runInPrivateJudgeWorker<DecisionContext>(
+      `import { decisionContext } from ${JSON.stringify(module.href)};
+const { work, facts, directory } = workerData;
+parentPort.postMessage(await decisionContext(work, facts, "owner@example.test", directory, {
+  directory, model: "test-model", timeoutMs: 3_000,
+}));`,
+      privateJudgeEnvironment(directory, { OWNER_PROXY_OMP: launcher }),
+      { work, facts, directory }
+    );
     expect(context.records).toEqual([priorAnswer]);
     const input = await readFile(
       join(directory, "decision-support", context.session, "reader-input.json"),
@@ -82,8 +91,6 @@ test("decision support passes only the factual question and issue to a fresh ski
     );
     expect(JSON.parse(input)).toEqual({ question: facts.subject, issue: "TEST-42" });
   } finally {
-    if (oldLauncher === undefined) delete process.env.OWNER_PROXY_OMP;
-    else process.env.OWNER_PROXY_OMP = oldLauncher;
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -140,8 +147,8 @@ test.each([
         join(directory, "dispatch"),
         `#!${process.execPath}
 import { appendFileSync } from "node:fs";
-if (Bun.argv[2] === "whoami") {
-  console.log("owner@example.test");
+if (Bun.argv[2] === "whoami" || Bun.argv[Bun.argv.indexOf("--path") + 1] === "/api/v1/whoami") {
+  console.log(JSON.stringify({ kind: "agent", owner: "owner@example.test" }));
   process.exit(0);
 }
 const url = new URL(Bun.argv[Bun.argv.indexOf("--path") + 1], "http://localhost");
@@ -265,3 +272,458 @@ test("decision history uses until and historical source reads use as_of", () => 
   const search = decisionReadPath("/api/v1/search?q=migration&as_of=now", cut);
   expect(search).toBe("/api/v1/search?q=migration&as_of=2026-01-01T23%3A59%3A59.999Z");
 });
+
+const decisionReadCases = [
+  { name: "failed question lookup retries", at: "issue", response: 503, unreadable: false },
+  { name: "blank question lookup is final", at: "issue", response: "blank", unreadable: true },
+  {
+    name: "blank document question lookup is final",
+    at: "document",
+    response: "blank",
+    unreadable: true,
+  },
+  {
+    name: "mismatched question lookup is final",
+    at: "issue",
+    response: "mismatch",
+    unreadable: true,
+  },
+  { name: "failed reader search retries", at: "search", response: 503, unreadable: false },
+  {
+    name: "missing reader comment is final",
+    at: "comment",
+    response: 404,
+    requiredComment: true,
+    unreadable: true,
+  },
+  {
+    name: "a missing exploratory comment leaves the verdict eligible",
+    at: "comment",
+    response: 404,
+    expected: priorAnswer.link,
+  },
+  {
+    name: "wrong direct reader ask is final",
+    at: "reader-ask",
+    response: "mismatch",
+    unreadable: true,
+  },
+  {
+    name: "missing issue comments list is final",
+    at: "comments",
+    response: "missing-list",
+    unreadable: true,
+  },
+  { name: "wrong fallback ask is final", at: "prior-ask", response: "mismatch", unreadable: true },
+  {
+    name: "blank fallback answer is final",
+    at: "prior-ask",
+    response: "blank-answer",
+    unreadable: true,
+  },
+  {
+    name: "the reader reports a missing linked issue and refuses an unrelated wrong issue",
+    at: "free",
+    response: "linked-issues",
+    expected: priorAnswer.link,
+  },
+  {
+    name: "an empty issue comment thread page stays readable",
+    at: "comments",
+    response: "empty-thread-page",
+    expected: priorAnswer.link,
+  },
+  {
+    name: "a matching project-document fallback answer reaches the judge",
+    at: "prior-ask",
+    response: "project-answer",
+    expected:
+      "dispatch://TEST/artifact/01111111-1111-4222-8333-444444444444/ask/01333333-1111-4222-8333-444444444444",
+  },
+  {
+    name: "persistent reader comment failure is final",
+    at: "comment",
+    response: 503,
+    unreadable: true,
+    persistent: true,
+  },
+  {
+    name: "malformed caller identity response retries",
+    at: "identity",
+    response: "broken-json",
+    unreadable: false,
+  },
+  { name: "denied caller identity retries", at: "identity", response: 401, unreadable: false },
+  {
+    name: "the reader setup failure is recorded even when its model answers",
+    at: "identity",
+    response: "broken-job",
+    unreadable: false,
+  },
+  {
+    name: "missing caller identity is final",
+    at: "identity",
+    response: "missing-owner",
+    unreadable: true,
+  },
+  { name: "reader refusal stays local", at: "model", response: "refusal" },
+  { name: "malformed reader reply stays local", at: "model", response: "malformed" },
+] as const;
+
+async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[number]) {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-tracked-decision-"));
+  try {
+    const lib = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
+    const session = "01333333-1111-4222-8333-444444444447";
+    const state = join(directory, "state", "legion", "owner-proxy");
+    const root = join(state, "judges", session);
+    const history = join(state, "judge-reads");
+    const configPath = join(directory, "config.json");
+    const ledger = join(directory, "ledger.md");
+    const launcher = join(directory, "omp");
+    const callLog = join(directory, "dispatch-calls");
+    const started = new Date().toISOString();
+    const first = new Date(Date.parse(started) - 31 * 60_000).toISOString();
+    const arrived = "2026-01-02T00:00:00Z";
+    const cut = encodeURIComponent("2026-01-01T23:59:59.999999Z");
+    const id = "01222222-1111-4222-8333-444444444444";
+    const artifact = "deploy-notes";
+    const artifactId = "01111111-1111-4222-8333-444444444444";
+    const askPath = `/api/v1/asks/${id}?as_of=${encodeURIComponent(arrived)}`;
+    const ownAskResource = `/api/v1/asks/${id}`;
+    const ownAskPath = `${ownAskResource}?as_of=${cut}`;
+    const artifactPath = `/api/v1/artifacts/${artifactId}?as_of=${cut}`;
+    const commentId = "01222222-1111-4222-8333-999999999999";
+    const issuePath = `/api/v1/issues/TEST-42?as_of=${cut}`;
+    const searchPath = `/api/v1/search?q=prior&as_of=${cut}`;
+    const commentPath = `/api/v1/comments/${commentId}?as_of=${cut}`;
+    const priorId = "01333333-1111-4222-8333-444444444444";
+    const priorAskPath = `/api/v1/asks/${priorId}?as_of=${cut}`;
+    const commentsResource = "/api/v1/issues/TEST-42/comments";
+    const commentThreadPage = fixture.response === "empty-thread-page";
+    const commentsQuery = commentThreadPage ? "?order=activity" : "";
+    const commentsPath = `${commentsResource}${commentsQuery}${commentThreadPage ? "&" : "?"}as_of=${cut}`;
+    const fallbackSearchPath = `/api/v1/search?q=Queue+selection&project=TEST&kind=ask&limit=20&as_of=${cut}`;
+    const documentAnswer = fixture.response === "project-answer";
+    const missingIssue = "/api/v1/issues/TEST-41";
+    const wrongIssue = "/api/v1/issues/TEST-43";
+    const missingIssuePath = `${missingIssue}?as_of=${cut}`;
+    const wrongIssuePath = `${wrongIssue}?as_of=${cut}`;
+    const identityPath = "/api/v1/whoami";
+    const failedPath = {
+      issue: issuePath,
+      document: artifactPath,
+      search: searchPath,
+      comment: commentPath,
+      "reader-ask": ownAskPath,
+      "prior-ask": priorAskPath,
+      comments: commentsPath,
+      free: "",
+      identity: identityPath,
+      model: "",
+    }[fixture.at];
+    const trackedRead = `decision support ${failedPath}`;
+    const owner = { email: "owner@example.test", github: "fixture-owner" };
+    const work = {
+      item:
+        fixture.at === "document"
+          ? `dispatch://TEST/artifact/${artifact}/ask/${id}`
+          : `dispatch://TEST-42/ask/${id}`,
+      project: "TEST",
+      kind: "questions",
+      mode: "shadow",
+      entry_id: null,
+      free_at: null,
+      arrived,
+      revision: null,
+    };
+    const identity = { kind: "agent", owner: "caller@example.test", session, service: null };
+    const routes = {
+      [issuePath]: {
+        key: fixture.at === "issue" && fixture.response === "mismatch" ? "TEST-43" : "TEST-42",
+        title: fixture.response === "blank" ? "  " : "Queue selection",
+      },
+      [askPath]: { ask: { id, issue_key: null, artifact_id: artifactId } },
+      [ownAskPath]: { ask: { id: priorId, issue_key: "TEST-42" } },
+      [artifactPath]: {
+        id: artifactId,
+        issue_key: null,
+        project: "TEST",
+        slug: artifact,
+        name: " ",
+      },
+      [searchPath]: { results: [{ kind: "comment", id: commentId, snippet: "Precedent" }] },
+      [commentPath]: { comment: { id: commentId, ask_id: null } },
+      [priorAskPath]: {
+        ask: {
+          id: fixture.response === "mismatch" ? id : priorId,
+          issue_key: documentAnswer ? null : "TEST-7",
+          artifact_id: documentAnswer ? artifactId : null,
+          question: "Which migration would you compare?",
+          answer: {
+            user: owner.email,
+            at: priorAnswer.date,
+            selected: [],
+            text: fixture.response === "blank-answer" ? " " : priorAnswer.quotes[0],
+          },
+        },
+      },
+      [commentsPath]: commentThreadPage ? { threads: [], before: null, remaining: 0 } : {},
+      [wrongIssuePath]: { key: "TEST-44", title: "Unrelated issue" },
+      [fallbackSearchPath]: {
+        results: [
+          {
+            id: priorId,
+            ask: { answer: { user: owner.email } },
+            ...(documentAnswer
+              ? { owner: { kind: "document", project: "TEST", artifact_id: artifactId } }
+              : {}),
+          },
+        ],
+      },
+      [identityPath]: fixture.response === "missing-owner" ? { kind: "agent" } : identity,
+    };
+    const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+    const fault =
+      typeof fixture.response === "number"
+        ? `${quote(failedPath)}) printf 'dispatch: status: %s\\n' ${fixture.response} >&2; exit 1 ;;`
+        : fixture.response === "broken-json"
+          ? `${quote(identityPath)}) printf '{\\n' ;;`
+          : "";
+    const responses = Object.entries(routes)
+      .map(([path, value]) => `${quote(path)}) printf '%s\\n' ${quote(JSON.stringify(value))} ;;`)
+      .join("\n");
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    await Promise.all([
+      Bun.write(
+        configPath,
+        JSON.stringify({
+          owner,
+          model: "fixture/model",
+          kinds: {
+            approvals: "off",
+            questions: "shadow",
+            code_owner_reviews: "off",
+            deployments: "off",
+          },
+          ledger,
+        })
+      ),
+      Bun.write(
+        join(root, "job.json"),
+        JSON.stringify({
+          work,
+          session,
+          configPath,
+          ledger,
+          started,
+          checkout: directory,
+          standalone: true,
+        })
+      ),
+      Bun.write(
+        join(root, "decision-request.json"),
+        JSON.stringify({
+          item: {
+            ...work,
+            id,
+            ...(fixture.at === "document" ? { artifact } : { issue: "TEST-42" }),
+            documents: [],
+          },
+          owner: owner.email,
+          checkout: directory,
+          model: "fixture/model",
+          deadline: Date.parse(started) + 10_000,
+        })
+      ),
+      Bun.write(
+        join(root, "facts.json"),
+        JSON.stringify({
+          subject: "Sealed question",
+          evidence:
+            "requiredComment" in fixture
+              ? [
+                  {
+                    link: `dispatch://TEST-42/comment/${commentId}`,
+                    text: "Earlier queue guidance.",
+                  },
+                ]
+              : [],
+        })
+      ),
+      writeFile(
+        join(directory, "dispatch"),
+        `#!/bin/sh
+path="$3"
+if [ "$1" = whoami ]; then path=/api/v1/whoami; fi
+printf '%s\\n' "$path" >> ${quote(callLog)}
+case "$path" in
+  ${fault}
+  ${quote(missingIssuePath)}) printf 'dispatch: status: 404\\n' >&2; exit 1 ;;
+  ${responses}
+  *) printf 'Unexpected Dispatch route %s\\n' "$path" >&2; exit 2 ;;
+esac
+`,
+        { mode: 0o700 }
+      ),
+      writeFile(
+        launcher,
+        `#!${process.execPath}
+const { default: activate } = await import(Bun.argv[Bun.argv.indexOf("--extension") + 1]);
+const tools = new Map();
+activate({ on() {}, registerTool(tool) { tools.set(tool.name, tool); } });
+for await (const line of console) {
+  const request = JSON.parse(line);
+  for (const name of ["dispatch-decision-support", "using-dispatch"])
+    await tools.get("decision_read_skill").execute("skill", { uri: "skill://" + name });
+  const response = ${JSON.stringify(fixture.response)};
+  if (response === "broken-job")
+    await Bun.write(${JSON.stringify(join(root, "job.json"))}, "{");
+  if (${fixture.at === "identity"}) {
+    for (const attempt of ["first", "repeat"])
+      await tools.get("decision_identity").execute(attempt, {}).catch(() => {});
+  }
+  if (${fixture.at === "model"}) {
+    const { content } = await tools.get("decision_identity").execute("identity", {});
+    const result = JSON.parse(content[0].text);
+    if (result.owner !== ${JSON.stringify(owner.email)} ||
+        JSON.parse(result.caller).owner !== ${JSON.stringify(identity.owner)} ||
+        result.as_of !== "2026-01-01T23:59:59.999999Z") {
+      throw new Error("The reader received the wrong caller identity");
+    }
+  }
+  if (response === "refusal") {
+    console.log(JSON.stringify({type:"response",id:request.id,success:false,error:"Synthetic refusal"}));
+    continue;
+  }
+  if (${fixture.at === "search" || fixture.at === "comment"}) {
+    for (const attempt of response === 404 ? ["first"] : ["first", "repeat"]) {
+      await tools.get("decision_dispatch_read")
+        .execute(attempt, { path: "/api/v1/search?q=prior&as_of=override" })
+        .catch(() => {});
+    }
+  }
+  const directRead = ${JSON.stringify(
+    fixture.at === "reader-ask"
+      ? ownAskResource
+      : fixture.at === "comments"
+        ? commentsResource + commentsQuery
+        : undefined
+  )};
+  if (directRead)
+    await tools.get("decision_dispatch_read").execute("required", { path: directRead }).catch(() => {});
+  if (${fixture.at === "free"}) {
+    const tool = tools.get("decision_dispatch_read");
+    const result = await tool.execute("missing-linked", { path: ${JSON.stringify(missingIssue)} });
+    const refused = await tool.execute("wrong-linked", { path: ${JSON.stringify(wrongIssue)} })
+      .then(() => false, error => error.message.includes(${JSON.stringify(wrongIssue)}));
+    await Bun.write(${JSON.stringify(join(directory, "free-read-result.json"))},
+      JSON.stringify({ missing: JSON.parse(result.content[0].text), refused }));
+  }
+  const text = response === "malformed" ? "{" : ${JSON.stringify(
+    JSON.stringify(fixture.at === "prior-ask" ? [] : [priorAnswer])
+  )};
+  console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text}]} }));
+  console.log(JSON.stringify({type:"prompt_result",id:request.id,status:"completed"}));
+}
+`,
+        { mode: 0o700 }
+      ),
+    ]);
+    const script = `
+import { loadConfig } from ${JSON.stringify(new URL("config.ts", lib).href)};
+import { withJudgeRead } from ${JSON.stringify(new URL("judge-read-failures.ts", lib).href)};
+import activateJudgeTools from ${JSON.stringify(new URL("judge-tools.ts", lib).href)};
+if (${JSON.stringify("persistent" in fixture)}) {
+  const error = new Error("Fixture transport error");
+  await withJudgeRead(
+    loadConfig(${JSON.stringify(configPath)}), ${JSON.stringify(work)},
+    ${JSON.stringify(trackedRead)}, async () => { throw error; },
+    () => new Date(${JSON.stringify(first)})
+  ).catch(caught => { if (caught !== error) throw caught; });
+}
+const tools = new Map();
+activateJudgeTools({ on() {}, registerTool(tool) { tools.set(tool.name, tool.execute); } });
+await tools.get("owner_proxy_facts")();
+const read = () => tools.get("dispatch_decision_support")().then(
+  value => ({ value }),
+  error => ({ error: error instanceof Error ? error.message : String(error), name: error?.name })
+);
+parentPort.postMessage([await read(), await read()]);
+`;
+    const [firstRead, secondRead] = await runInPrivateJudgeWorker<
+      { value?: unknown; error?: string; name?: string }[]
+    >(
+      script,
+      privateJudgeEnvironment(directory, {
+        OWNER_PROXY_JUDGE_DIRECTORY: root,
+        OWNER_PROXY_OMP: launcher,
+      })
+    );
+    expect(secondRead).toEqual(firstRead);
+    const calls = (await readFile(callLog, "utf8")).trimEnd().split("\n");
+    const expectedCalls = {
+      issue: [issuePath],
+      document: [askPath, artifactPath],
+      search: [issuePath, searchPath],
+      comment: [issuePath, searchPath, commentPath],
+      "reader-ask": [issuePath, ownAskPath],
+      "prior-ask": [issuePath, fallbackSearchPath, priorAskPath],
+      comments: [issuePath, commentsPath],
+      free: [issuePath, missingIssuePath, wrongIssuePath],
+      identity: fixture.response === "broken-job" ? [issuePath] : [issuePath, identityPath],
+      model: [issuePath, identityPath],
+    }[fixture.at];
+    expect(calls).toEqual(expectedCalls);
+    const receipt = Bun.file(join(root, "decision-read-failure.json"));
+    if ("expected" in fixture) {
+      expect(firstRead.error).toBeUndefined();
+      const reply = JSON.stringify(firstRead.value);
+      expect(reply).toContain(fixture.expected);
+      expect(reply).toContain(priorAnswer.quotes[0]);
+      expect(await receipt.exists()).toBe(false);
+      if (fixture.at === "free") {
+        expect(await Bun.file(join(directory, "free-read-result.json")).json()).toEqual({
+          missing: { status: 404, reason: "not found" },
+          refused: true,
+        });
+      }
+      return;
+    }
+    expect(firstRead.error).toEqual(expect.any(String));
+    if (!("unreadable" in fixture)) {
+      if (fixture.response === "refusal") expect(firstRead.error).toBe("Synthetic refusal");
+      else expect(firstRead.name).toBe("SyntaxError");
+      expect(await receipt.exists()).toBe(false);
+      return;
+    }
+    expect(await receipt.json()).toEqual({
+      reason: firstRead.error,
+      unreadable: fixture.unreadable,
+    });
+    if (fixture.response === "broken-job")
+      expect(firstRead.error).toContain("saved judgement for decision support");
+    else expect(firstRead.error).toContain(failedPath.split("?")[0]);
+    if (
+      fixture.response === 503 ||
+      fixture.response === 401 ||
+      fixture.response === "broken-json"
+    ) {
+      const files = (await readdir(history)).filter((name) => name.endsWith(".json"));
+      expect(files).toHaveLength(1);
+      const failure = await Bun.file(join(history, files[0])).json();
+      expect(failure.read).toBe(trackedRead);
+      if ("persistent" in fixture) {
+        expect(firstRead.error).toContain(
+          `since ${first}, most recently at ${failure.last_failure_at}`
+        );
+      } else {
+        expect(failure.first_failure_at).toBe(failure.last_failure_at);
+      }
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+test.each([...decisionReadCases])("tracked decision support: $name", checkTrackedDecisionRead);

@@ -52,6 +52,7 @@ interface Stages {
   initialReads?: () => string;
   now?: () => Date;
   resume?: FixedVerdict;
+  unreadableFact?: string;
 }
 
 export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
@@ -75,6 +76,7 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
     ...recorded,
     verdict: { verdict: "cannot_judge", cannot_judge_reason: reason, evidence: [] },
   });
+  if (stages.resume && stages.unreadableFact) return cannotJudge(stages.unreadableFact);
   if (before.verdict !== "act") return { ...recorded, verdict: before };
 
   let argument: string;
@@ -104,24 +106,25 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
   try {
     reply = await stages.verifyNewFact({ fact, span, firstReads, before, after: revised.verdict });
   } catch (error) {
-    return cannotJudge(
+    throw new Error(
       error instanceof SyntaxError
         ? "Late fact verification returned invalid JSON"
-        : "Late fact verification did not complete"
+        : "Late fact verification did not complete",
+      { cause: error }
     );
   }
   const verification = asObject(reply);
-  if (!verification) return cannotJudge("The late verifier did not return a JSON object");
+  if (!verification) throw new Error("The late verifier did not return a JSON object");
 
   const { supported, novel, explains_revision } = verification;
   if (verification.span !== span)
-    return cannotJudge("The late fact verification response did not echo the quoted excerpt");
+    throw new Error("The late fact verification response did not echo the quoted excerpt");
   if (
     typeof supported !== "boolean" ||
     typeof novel !== "boolean" ||
     typeof explains_revision !== "boolean"
   )
-    return cannotJudge("The late verifier did not return all three boolean assessments");
+    throw new Error("The late verifier did not return all three boolean assessments");
 
   if (!supported || !novel || !explains_revision) return { ...recorded, verdict: before };
   return { ...recorded, verdict: revised.verdict, new_fact: fact, new_fact_span: span };

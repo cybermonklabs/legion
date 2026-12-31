@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
 import { readJudgeFacts } from "../../../skills/owner-proxy/scripts/lib/judge-files.ts";
 import { writeJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import {
@@ -12,6 +13,12 @@ import {
   dispatchAskTarget,
   dispatchFacts,
 } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import { withJudgeRead } from "../../../skills/owner-proxy/scripts/lib/judge-read-failures.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import {
+  privateJudgeEnvironment,
+  runInPrivateJudgeWorker,
+} from "./fixtures/private-judge-environment.ts";
 
 const project = "EXAMPLE";
 const issue = `${project}-12`;
@@ -22,6 +29,172 @@ const at = "2026-04-01T01:00:00Z";
 const askPath = `/api/v1/asks/${askId}`;
 const artifactPath = `/api/v1/artifacts/${artifact}`;
 const ask = { id: askId, kind: "question", created_at: at };
+
+const queuedConfig = JSON.stringify({
+  owner: { email: "owner@example.org", github: "fixture-owner" },
+  model: "fixture/model",
+  ledger: "./ledger.md",
+  kinds: { approvals: "off", questions: "shadow", code_owner_reviews: "off", deployments: "off" },
+});
+
+const httpError = (status: number) => `printf 'dispatch: status: ${status}\\n' >&2\nexit 1`;
+
+interface InitialReadFixture {
+  response: string;
+  state: string;
+  retry?: boolean;
+  seed?: boolean;
+  reasonText?: string;
+}
+
+const lib = join(import.meta.dir, "../../../skills/owner-proxy/scripts/lib");
+
+// The worker thread gives each case private state and still launches the real judgement process.
+const queuedJudgeEntry = `
+import { loadConfig } from ${JSON.stringify(join(lib, "config.ts"))};
+import { withJudgeRead } from ${JSON.stringify(join(lib, "judge-read-failures.ts"))};
+import { startJudge } from ${JSON.stringify(join(lib, "judge-runtime.ts"))};
+import { readWork } from ${JSON.stringify(join(lib, "judge-work.ts"))};
+const input = workerData;
+const config = loadConfig(input.configPath);
+const work = readWork(input.work);
+const outcome = {};
+if (input.seedFailureAt) {
+  const failure = new Error("Fixture transport error");
+  outcome.seed = await withJudgeRead(
+    config,
+    work,
+    input.read,
+    async () => {
+      throw failure;
+    },
+    () => new Date(input.seedFailureAt)
+  ).then(
+    () => "resolved",
+    (error) => (error === failure ? "rejected" : "other: " + String(error))
+  );
+}
+// startJudge unreferences the worker; this keeps the entry alive until the worker exits.
+const keepAlive = setInterval(() => {}, 60_000);
+try {
+  const running = await startJudge(work, config);
+  outcome.completion = await running.completion;
+} catch (error) {
+  outcome.rejection = error instanceof Error ? { message: error.message } : { value: String(error) };
+} finally {
+  clearInterval(keepAlive);
+}
+parentPort.postMessage(outcome);
+`;
+
+const initialReadFixtures: InitialReadFixture[] = [
+  { response: httpError(503), state: "first failure", retry: true },
+  { response: httpError(503), state: "persistent failure", seed: true },
+  { response: "printf '{}\\n'", state: "missing ask" },
+  { response: "printf '{'", state: "malformed body", retry: true },
+  {
+    response: `printf '%s\\n' '${JSON.stringify({ ask: { ...ask, id: artifact, issue_key: issue } })}'`,
+    state: "different ask",
+    reasonText: "other than the requested item",
+  },
+  ...[404, 410].map((status) => ({
+    response: httpError(status),
+    state: `HTTP ${status}`,
+    seed: true,
+    reasonText: String(status),
+  })),
+  ...[401, 403, 408, 429].map((status) => ({
+    response: httpError(status),
+    state: `HTTP ${status}`,
+    retry: true,
+  })),
+];
+
+test.each(initialReadFixtures)(
+  "a queued judgement handles an initial Dispatch read with $state",
+  async ({ response, state, retry, seed, reasonText }) => {
+    const directory = await mkdtemp(join(tmpdir(), "owner-proxy-required-ask-"));
+    try {
+      const configPath = join(directory, "config.json");
+      const ledgerPath = join(directory, "ledger.md");
+      const log = join(directory, "reads");
+      const reading = join(directory, "state", "legion", "owner-proxy", "judge-reads");
+      const first = new Date(Date.now() - 31 * 60_000).toISOString();
+      const ledger = openLedger(ledgerPath);
+      const found = newEntry({
+        type: "found",
+        state: "open",
+        kind: "questions",
+        project,
+        item: `dispatch://${issue}/ask/${askId}`,
+        arrived: at,
+        revision: null,
+        mode: "shadow",
+        session: "fixture",
+        actor: "fixture",
+      });
+      await Promise.all([
+        writeFile(ledgerPath, insertInDay("", at.slice(0, 10), found.kind, renderEntry(found))),
+        writeFile(configPath, queuedConfig),
+        writeFile(
+          join(directory, "dispatch"),
+          `#!/bin/sh
+printf '%s\\n' "$3" >> '${log}'
+[ "$3" = '${askPath}' ] || exit 77
+${response}
+`,
+          { mode: 0o700 }
+        ),
+      ]);
+      const outcome = await runInPrivateJudgeWorker<{
+        seed?: string;
+        completion?: { exitCode: number };
+        rejection?: { message?: string; value?: string };
+      }>(queuedJudgeEntry, privateJudgeEnvironment(directory), {
+        configPath,
+        work: { ...found, entry_id: found.id, free_at: null },
+        read: askPath,
+        seedFailureAt: seed ? first : undefined,
+      });
+      if (seed) expect(outcome.seed).toBe("rejected");
+      if (retry) {
+        expect(outcome.rejection?.message).toContain(`Could not read ${askPath}`);
+      } else {
+        expect(outcome.rejection).toBeUndefined();
+        expect(outcome.completion).toMatchObject({ exitCode: 0 });
+      }
+      expect((await Bun.file(log).text()).trim().split("\n")).toEqual([askPath]);
+      const rows = await ledger.readDays();
+      if (retry) {
+        expect(rows.map((row) => row.type)).toEqual(["found"]);
+        expect((await readdir(reading)).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+        return;
+      }
+
+      expect(rows.map((row) => row.type)).toEqual([
+        "found",
+        "judging",
+        "verdict_before",
+        "verdict",
+      ]);
+      const verdict = rows.at(-1);
+      expect(verdict).toMatchObject({ verdict: "cannot_judge", cost: 0 });
+      const reason = verdict?.cannot_judge_reason;
+      expect(reason).toContain(askPath);
+      if (reasonText) expect(reason).toContain(reasonText);
+      if (state === "persistent failure") {
+        expect(reason).toContain(`since ${first}, most recently at`);
+        const [history] = (await readdir(reading)).filter((name) => name.endsWith(".json"));
+        const last = (await Bun.file(join(reading, history)).json()).last_failure_at;
+        expect(reason).toContain(`most recently at ${last}.`);
+      } else if (seed) {
+        expect((await readdir(reading)).filter((name) => name.endsWith(".json"))).toEqual([]);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+);
 
 test("binds an issue ask to the issue and its project", async () => {
   const ref = `dispatch://${issue}/ask/${askId}`;
@@ -86,17 +259,57 @@ test("binds a project-document ask to the artifact ID or slug within its project
     ],
   });
   const withoutHistory = async (path: string, cut?: string) => {
-    if (path === artifactPath && cut)
-      throw new Error("The document had no readable version at the cutoff");
-    return get(path);
+    const result = await get(path);
+    return path === artifactPath && cut ? { ...result, versions: [] } : result;
   };
   const dated = { ...described, evidence_at: "2026-04-01T00:59:59.999Z" };
   expect(await dispatchFacts(dated, "owner", withoutHistory)).toEqual({
     subject: "Answer the Dispatch question.",
     evidence: [],
-    cannotRead: "The document had no readable version at the cutoff",
+    cannotRead: "Cannot read the version of the question's project document",
   });
   expect(await dispatchArgument(dated, withoutHistory)).toBe("Publish these notes?");
+  for (const message of ["Dispatch returned 503", "The Dispatch command reached its time limit"]) {
+    const failure = new Error(message);
+    await expect(
+      dispatchFacts(dated, "owner", async (path) => {
+        if (path === `${artifactPath}/versions/2`) throw failure;
+        return get(path);
+      })
+    ).rejects.toBe(failure);
+  }
+  const state = await mkdtemp(join(tmpdir(), "owner-proxy-persistent-read-"));
+  try {
+    const config = {
+      path: join(state, "config.json"),
+      owner: { email: "owner@example.org", github: "example-owner" },
+    };
+    const read = `${artifactPath}/versions/2`;
+    const failure = new Error("Synthetic transport details must not reach the verdict");
+    const factsAt = (when: string, answered = false) =>
+      dispatchFacts(dated, config.owner.email, async (path) =>
+        path === read
+          ? withJudgeRead(
+              config,
+              dated,
+              read,
+              () => (answered ? get(path) : Promise.reject(failure)),
+              () => new Date(when)
+            )
+          : get(path)
+      );
+    await expect(factsAt("2026-04-01T01:00:00Z")).rejects.toBe(failure);
+    await expect(factsAt("2026-04-01T01:29:59Z")).rejects.toBe(failure);
+    const persistent = await factsAt("2026-04-01T01:30:00Z");
+    expect(persistent.cannotRead).toContain(read);
+    expect(persistent.cannotRead).toContain("2026-04-01T01:00:00.000Z");
+    expect(persistent.cannotRead).toContain("2026-04-01T01:30:00.000Z");
+    expect(persistent.cannotRead).not.toContain(failure.message);
+    expect((await factsAt("2026-04-01T01:31:00Z", true)).cannotRead).toBeUndefined();
+    await expect(factsAt("2026-04-01T01:32:00Z")).rejects.toBe(failure);
+  } finally {
+    await rm(state, { recursive: true, force: true });
+  }
   const slugRef = `dispatch://${project}/artifact/${slug}/ask/${askId}`;
   expect(await describeDispatchItem(slugRef, get)).toMatchObject({ project, item: slugRef });
   for (const [owner, document] of [
@@ -398,8 +611,13 @@ test("a saved question packet cannot expose the asker's prose to the early reade
     await writeFile(path, JSON.stringify({ ...packet, facts }));
     await expect(readJudgeFacts(job)).rejects.toThrow("does not use the decision evidence cutoff");
     const dated = { ...packet, item: { ...item, evidence_at: "2026-04-01T00:59:59.999Z" }, facts };
-    await writeFile(path, JSON.stringify({ ...dated, facts: { ...facts, options: ["Choose B"] } }));
-    await expect(readJudgeFacts(job)).rejects.toThrow("contains withheld options");
+    for (const field of ["options", "option_labels"]) {
+      await writeFile(
+        path,
+        JSON.stringify({ ...dated, facts: { ...facts, [field]: ["Choose B"] } })
+      );
+      await expect(readJudgeFacts(job)).rejects.toThrow("contains withheld options");
+    }
     await writeFile(path, JSON.stringify(dated));
     expect((await readJudgeFacts(job)).facts.subject).toBe("Answer the Dispatch question.");
   } finally {

@@ -41,7 +41,7 @@ Use positive integers followed by `s`, `m`, `h` or `d` for durations. The parsed
 
 ### Effective mode
 
-A project mode overrides the owner's mode for that kind. A configured `decide` needs the latest live shadow `round` with `measurement: shadow` for that kind at the scope that supplies the mode. The round must be `met` and meet the `owner_answers` minimum. The `shadow_report` receipt must match its kind, project, `round_id` and report reference. Its `answered_at` must follow or equal the round time and predate the config edit. Omit `project` for owner-wide records. A project inheriting the owner's mode uses the owner-wide round. Approvals and questions also need the latest owner-wide `round` with `measurement: historical` for their kind to be `met`. The evaluation writes the rounds and records the owner's acknowledgement of the shadow report.
+A project mode overrides the owner's mode for that kind. A configured `decide` needs the latest live `round` with `measurement: shadow` for that kind. Use the project round when it exists and the owner round otherwise. The round must be `met` and meet the `owner_answers` minimum. The `shadow_report` receipt must match its kind, project, `round_id` and report reference. Its `answered_at` must follow or equal the round time and predate the config edit. Omit `project` for owner-wide records. Approvals and questions also need the latest owner-wide `round` with `measurement: historical` for their kind to be `met`. The evaluation writes the rounds and records the owner's acknowledgement of the shadow report.
 
 When a prerequisite is missing, the effective mode is `shadow`. An active owner hold reaches every project. An active project hold applies within that project. `off` stays `off`.
 

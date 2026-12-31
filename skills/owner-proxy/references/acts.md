@@ -23,7 +23,8 @@ Read the run, its preview and the reviewed changes it deploys. A job is identifi
 
 | Read | Verdict |
 | --- | --- |
-| The preview is unreadable | `cannot_judge`, with the failed read. |
+| The preview read failed | Follow rule 5 of `SKILL.md`. If it fails again at least 30 minutes after the first failure and every intervening attempt failed, record `cannot_judge` with the read and its first and last failure times. Otherwise, record a non-final retry. |
+| The read answered without a readable preview for this run | Record `cannot_judge` at once and name the read. |
 | The preview includes a change outside the merged and reviewed changes | Reject, naming the uncovered change. |
 | An approved newer run of the same job replaces it | Reject, naming the newer run. |
 | It is the newest run of the job pending a deployment review, its head is merged on the default branch, and the preview is covered by review | Approve. |

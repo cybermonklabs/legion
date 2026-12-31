@@ -1,13 +1,14 @@
 import { withoutAskBlocks } from "./decision-read-evidence.ts";
-import { dispatchGet, readAsk } from "./dispatch-ask.ts";
+import { dispatchGet, readAsk, UnreadableDispatchFact } from "./dispatch-ask.ts";
 import {
   type DispatchItem,
   decisionEvidenceCut,
   readDispatchAskAtArrival,
 } from "./dispatch-request.ts";
 import { field, stringField } from "./json.ts";
+import { PersistentJudgeReadFailure } from "./judge-read-failures.ts";
 
-export { dispatchAskTarget, dispatchGet } from "./dispatch-ask.ts";
+export { dispatchAskTarget, dispatchGet, UnreadableDispatchFact } from "./dispatch-ask.ts";
 export {
   type DispatchItem,
   decisionEvidenceCut,
@@ -24,6 +25,7 @@ export interface JudgeFacts {
   evidence: { link: string; text: string }[];
   cannotRead?: string;
 }
+
 function readOptions(ask: Record<string, unknown>): { label: string; description: string }[] {
   return Array.isArray(ask.options)
     ? ask.options.map((option) => ({
@@ -43,7 +45,7 @@ async function readDocument(
   const value = await get(path, cut);
   const text = field(value, "markdown");
   if (field(value, "number") !== document.version || typeof text !== "string" || !text.trim()) {
-    throw new Error(`Cannot read ${document.name} at version ${document.version}`);
+    throw new UnreadableDispatchFact(`Cannot read ${document.name} at version ${document.version}`);
   }
   const link = `dispatch://${scope}/artifact/${document.artifact_id}@v${document.version}`;
   return { link, text: withoutAskBlocks(text) };
@@ -77,7 +79,9 @@ export async function dispatchFacts(
         : 0;
       const version = typeof anchor === "number" ? anchor : current;
       if (!Number.isSafeInteger(version) || version < 1)
-        throw new Error("Cannot read the version of the question's project document");
+        throw new UnreadableDispatchFact(
+          "Cannot read the version of the question's project document"
+        );
       documents.push({
         artifact_id: stringField(document, "id"),
         name: stringField(document, "name"),
@@ -87,48 +91,62 @@ export async function dispatchFacts(
       const issue = await get(path, cut);
       const keys = ["title", "status", "parent", "labels", "primary_artifact_id", "resolved_repo"];
       const fields = Object.fromEntries(keys.map((key) => [key, field(issue, key)]));
+      if (Object.values(fields).every((value) => value == null))
+        throw new UnreadableDispatchFact(`Dispatch returned no readable issue facts at ${path}`);
       evidence.push({ link, text: JSON.stringify(fields) });
     }
     for (const item of documents) {
       evidence.push(await readDocument(item, scope, documentCut, get));
     }
-    const result = await get(`${path}/comments`, cut);
-    if (Array.isArray(result)) {
-      for (const comment of result) {
-        if (field(comment, "ask_id") === work.id) continue;
-        if (stringField(field(comment, "author"), "id").toLowerCase() !== owner.toLowerCase())
-          continue;
-        const text = stringField(comment, "body");
-        const id = stringField(comment, "id");
-        if (id && text) evidence.push({ link: `${link}/comment/${id}`, text });
-      }
+    const comments = `${path}/comments`;
+    const result = await get(comments, cut);
+    if (!Array.isArray(result)) {
+      throw new UnreadableDispatchFact(
+        `Dispatch returned no readable comments list at ${comments}`
+      );
     }
-    return {
-      subject,
-      evidence,
-    };
+    for (const comment of result) {
+      if (field(comment, "ask_id") === work.id) continue;
+      if (stringField(field(comment, "author"), "id").toLowerCase() !== owner.toLowerCase())
+        continue;
+      const text = stringField(comment, "body");
+      const id = stringField(comment, "id");
+      if (id && text) evidence.push({ link: `${link}/comment/${id}`, text });
+    }
+    return { subject, evidence };
   } catch (error) {
+    if (!(error instanceof UnreadableDispatchFact || error instanceof PersistentJudgeReadFailure))
+      throw error;
     return {
       subject,
       evidence,
-      cannotRead: error instanceof Error ? error.message : String(error),
+      cannotRead: error.message,
     };
   }
 }
 
-export async function dispatchArgument(work: DispatchItem, get = dispatchGet): Promise<string> {
+export async function dispatchArgumentPacket(
+  work: DispatchItem,
+  get = dispatchGet
+): Promise<{ argument: string; option_labels: readonly string[]; multiple?: boolean }> {
   const ask = await readDispatchAskAtArrival(work, get);
   const question = stringField(ask, "question");
-  if (work.kind === "approvals") return question;
+  if (work.kind === "approvals") return { argument: question, option_labels: [] };
+  const multiple = ask.multiple === true;
   const options = readOptions(ask);
-  if (options.length === 0) return question;
   const labels = options.map(({ label, description }) =>
     description ? `- ${label}: ${description}` : `- ${label}`
   );
-  return [
-    question,
-    `Offered options (${ask.multiple === true ? "multiple allowed" : "choose one"})\n${labels.join("\n")}`,
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  const selection = options.length
+    ? `Offered options (${multiple ? "multiple allowed" : "choose one"})\n${labels.join("\n")}`
+    : "";
+  return {
+    argument: [question, selection].filter(Boolean).join("\n\n"),
+    option_labels: options.map(({ label }) => label),
+    multiple,
+  };
+}
+
+export async function dispatchArgument(work: DispatchItem, get = dispatchGet): Promise<string> {
+  return (await dispatchArgumentPacket(work, get)).argument;
 }

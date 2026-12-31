@@ -1,21 +1,59 @@
 import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { captureCommand } from "./commands.ts";
+import { captureCommand, dispatchApiAnswer } from "./commands.ts";
 import type { Principles, ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
+import {
+  requireDispatchReadAnswer,
+  UnreadableJudgeFact,
+  withJudgeRead,
+} from "./judge-read-failures.ts";
+import type { JudgeWork } from "./judge-work.ts";
 import { timestampMicros } from "./timestamp.ts";
 
-async function principleText(value: Principles, path: string, cut?: string) {
-  if (value.text !== undefined) return { source: `${path}#principles.text`, text: value.text };
-  if (value.path !== undefined) {
-    const source = resolve(dirname(path), value.path);
-    return { source, text: await Bun.file(source).text() };
-  }
-  const args = ["dispatch", "doc-read", "--ref", value.document];
-  if (cut) args.push("--as-of", cut);
-  const result = await captureCommand(args, { timeoutMs: 45_000 });
-  if (result.code !== 0) throw new Error(`Could not read ${value.document}`);
-  return { source: value.document, text: result.stdout };
+async function principleText(
+  value: Principles,
+  config: ProxyConfig,
+  cut?: string,
+  work?: JudgeWork
+) {
+  if (value.text !== undefined)
+    return { source: `${config.path}#principles.text`, text: value.text };
+  const source =
+    value.path !== undefined ? resolve(dirname(config.path), value.path) : value.document;
+  const name = value.document !== undefined && cut ? `${source} as of ${cut}` : source;
+  const read = async () => {
+    let text: unknown;
+    if (value.path !== undefined) {
+      text = await Bun.file(source)
+        .text()
+        .catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT")
+            throw new UnreadableJudgeFact(`The required principles file is missing at ${source}`);
+          throw error;
+        });
+    } else {
+      const args = ["dispatch", "doc-read", "--ref", source];
+      if (cut) args.push("--as-of", cut);
+      const result = await captureCommand(args, { timeoutMs: 45_000 });
+      if (
+        result.code === 1 &&
+        /^document "[^\r\n]*" not found by slug; this (?:issue|project)'s /m.test(result.stdout)
+      ) {
+        throw new UnreadableJudgeFact(`The required principles document was not found at ${name}`);
+      }
+      text = requireDispatchReadAnswer(
+        name,
+        result.code === 0
+          ? { status: 200, body: result.stdout }
+          : dispatchApiAnswer(result.code, result.stdout, result.stderr)
+      );
+    }
+    if (typeof text !== "string" || !text.trim())
+      throw new UnreadableJudgeFact(`The required principles are unreadable at ${name}`);
+    return text;
+  };
+  return { source, text: work ? await withJudgeRead(config, work, name, read) : await read() };
 }
 
 export async function writeJudgeInstructions(
@@ -23,7 +61,8 @@ export async function writeJudgeInstructions(
   config: ProxyConfig,
   project: string,
   records: ProxyEntry[],
-  asOf?: string
+  asOf?: string,
+  work?: JudgeWork
 ): Promise<void> {
   const local = config.projects[project];
   const override = local?.principles ?? config.principles;
@@ -51,7 +90,7 @@ export async function writeJudgeInstructions(
       join(import.meta.dir, "../../references/never-decide.md")
     ).text(),
     instructions: local?.instructions ?? config.instructions,
-    principles: override ? await principleText(override, config.path, asOf) : undefined,
+    principles: override ? await principleText(override, config, asOf, work) : undefined,
     always_ask: config.always_ask,
     learned,
   };

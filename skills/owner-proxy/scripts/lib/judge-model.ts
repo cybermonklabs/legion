@@ -3,8 +3,8 @@ import { appendFileSync, closeSync, openSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { field, parseModelReply, stringField } from "./json.ts";
-import { type LateJudgement, LateStageUnavailable, type ProposedRevision } from "./judge-stages.ts";
-import { parseLateVerdict } from "./judge-verdict.ts";
+import type { LateJudgement, ProposedRevision } from "./judge-stages.ts";
+import { type LateVerdictContext, parseLateVerdict, UnrecognizedHold } from "./judge-verdict.ts";
 
 export { ATTRIBUTION, FIRST_PROMPT, parseVerdict } from "./judge-verdict.ts";
 
@@ -170,7 +170,7 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
 export async function readRevisionJudgement(
   prompt: () => Promise<unknown>,
   alwaysAsk: readonly string[],
-  late: { argument: string; item: string }
+  late: LateVerdictContext
 ): Promise<LateJudgement> {
   const unreadable = "The late judgement response was unreadable or incomplete";
   let output: unknown;
@@ -179,16 +179,22 @@ export async function readRevisionJudgement(
   } catch (error) {
     const reason =
       error instanceof SyntaxError ? unreadable : "The late judgement response did not complete";
-    throw new LateStageUnavailable(reason);
+    throw new Error(reason, { cause: error });
   }
   try {
-    return {
-      verdict: parseLateVerdict(output, alwaysAsk, late),
-      new_fact: stringField(output, "new_fact"),
-      new_fact_span: stringField(output, "new_fact_span"),
-    };
-  } catch {
-    throw new LateStageUnavailable(unreadable);
+    const verdict = parseLateVerdict(output, alwaysAsk, late);
+    const newFact = field(output, "new_fact");
+    const newFactSpan = field(output, "new_fact_span");
+    if (
+      (newFact !== undefined && typeof newFact !== "string") ||
+      (newFactSpan !== undefined && typeof newFactSpan !== "string")
+    ) {
+      throw new Error("A proposed fact and its excerpt must be text");
+    }
+    return { verdict, new_fact: newFact, new_fact_span: newFactSpan };
+  } catch (error) {
+    if (error instanceof UnrecognizedHold) throw error;
+    throw new Error(unreadable, { cause: error });
   }
 }
 

@@ -1,8 +1,16 @@
 import { appendFileSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { decisionContext } from "./judge-context.ts";
+import { basename, join } from "node:path";
+import { type DecisionContext, decisionContext } from "./judge-context.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import type { JudgeFacts } from "./judge-packet.ts";
+import { PersistentJudgeReadFailure, withJudgeRead } from "./judge-read-failures.ts";
+import { DECISION_READ_PHASE, recordDecisionReadFailure } from "./judge-reader-tools.ts";
+import {
+  loadActiveJudgeConfig,
+  loadJudgeJob,
+  RequiredReadFailed,
+  trackDispatchRead,
+} from "./judge-runtime.ts";
 
 interface ReaderInput {
   item: JudgedItem;
@@ -82,18 +90,48 @@ export default function judgeTools(host: JudgeHost): void {
   }
 
   const file = (source: string) => () => JSON.parse(readFileSync(join(root, source), "utf8"));
+  async function readDecisionSupport() {
+    const { item, owner, checkout, model, deadline }: ReaderInput = file("decision-request.json")();
+    const timeoutMs = deadline - Date.now() - 1_000;
+    if (timeoutMs <= 0) throw new Error("The judge has no time left for decision support");
+    const load = async () => {
+      try {
+        const job = await loadJudgeJob(basename(root));
+        return { job, config: loadActiveJudgeConfig(job) };
+      } catch (error) {
+        throw new RequiredReadFailed("Could not read the saved judgement for decision support", {
+          cause: error,
+        });
+      }
+    };
+    try {
+      const { job, config } = await load();
+      const facts: JudgeFacts = file("facts.json")();
+      return await decisionContext(item, facts, owner, checkout, {
+        directory: root,
+        model,
+        timeoutMs,
+        readDispatch: trackDispatchRead(config, job.work, DECISION_READ_PHASE),
+        readArchitecture: (repository, read) => {
+          const source = `ARCHITECTURE.md in ${repository}`;
+          return withJudgeRead(config, job.work, source, read).catch((error: unknown) => {
+            if (error instanceof PersistentJudgeReadFailure) throw error;
+            throw new RequiredReadFailed(`Could not read ${source}`, { cause: error });
+          });
+        },
+        jobSession: job.session,
+      });
+    } catch (error) {
+      recordDecisionReadFailure(root, error);
+      throw error;
+    }
+  }
+  let decisionSupport: Promise<DecisionContext> | undefined;
   register("owner_proxy_facts", "Read the item's dated facts.", file("facts.json"));
   register(
     "dispatch_decision_support",
     "Start a fresh reader using the installed Dispatch decision support skill, and read its linked decisions and principles.",
-    async () => {
-      const { item, owner, checkout, model, deadline }: ReaderInput =
-        file("decision-request.json")();
-      const timeoutMs = deadline - Date.now() - 1_000;
-      if (timeoutMs <= 0) throw new Error("The judge has no time left for decision support");
-      const facts: JudgeFacts = file("facts.json")();
-      return decisionContext(item, facts, owner, checkout, { directory: root, model, timeoutMs });
-    },
+    () => (decisionSupport ??= readDecisionSupport()),
     "owner_proxy_facts"
   );
   register(

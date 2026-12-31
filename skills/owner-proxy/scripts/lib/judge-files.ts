@@ -1,19 +1,25 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field } from "./json.ts";
+import { JUDGE_ACTIONS, type JudgeArgumentChoices } from "./judge-actions.ts";
 import { writeJudgeInstructions } from "./judge-instructions.ts";
 import {
   DISPATCH_QUESTION_SUBJECT,
   type DispatchItem,
   decisionEvidenceCut,
   describeDispatchItem,
-  dispatchArgument,
+  dispatchArgumentPacket,
+  dispatchAskTarget,
   dispatchFacts,
+  type dispatchGet,
   type JudgeFacts,
   sameDispatchRevision,
+  UnreadableDispatchFact,
 } from "./judge-packet.ts";
+import { PersistentJudgeReadFailure } from "./judge-read-failures.ts";
 import { JUDGE_TIMEOUT_MS, type JudgeJob } from "./judge-work.ts";
 import { matchesPacketBinding, type RequestBinding, requestBinding } from "./request-binding.ts";
 import { timestampMicros } from "./timestamp.ts";
@@ -40,7 +46,7 @@ interface FactsFile {
   facts: JudgeFacts;
   withheld: WithheldField[];
 }
-interface ArgumentFile {
+interface ArgumentFile extends JudgeArgumentChoices {
   binding: RequestBinding;
   argument: string;
   entries: (WithheldField & { text: string })[];
@@ -52,7 +58,7 @@ function validateQuestionFacts(facts: unknown, arrived: string, cut: unknown): v
   const packet = asObject(facts);
   if (packet?.subject !== DISPATCH_QUESTION_SUBJECT)
     throw new Error("The question facts packet contains an unsealed subject");
-  if ("options" in packet || "multiple" in packet)
+  if ("options" in packet || "multiple" in packet || "option_labels" in packet)
     throw new Error("The question facts packet contains withheld options");
   const arrival = timestampMicros(arrived);
   const cutoff = typeof cut === "string" ? timestampMicros(cut) : undefined;
@@ -82,7 +88,17 @@ export async function prepareJudgePacket(
   job: JudgeJob,
   owner: string,
   directory: string,
-  { boundArrival = false } = {}
+  {
+    boundArrival = false,
+    readFacts,
+    readClosing = readFacts,
+    readArgument = readFacts,
+  }: {
+    boundArrival?: boolean;
+    readFacts?: typeof dispatchGet;
+    readClosing?: typeof dispatchGet;
+    readArgument?: typeof dispatchGet;
+  } = {}
 ): Promise<void> {
   const packetDir = join(directory, "packet");
   if (job.work.packetDir) {
@@ -103,33 +119,62 @@ export async function prepareJudgePacket(
     job.work.packetDir = packetDir;
     return;
   }
-  if (job.work.kind === "code_owner_reviews" || job.work.kind === "deployments") {
+  const { work } = job;
+  if (work.kind === "code_owner_reviews" || work.kind === "deployments") {
     throw new Error("A GitHub judge needs version-bound packets from its parent");
   }
-  const item = await describeDispatchItem(job.work.item);
-  if (!matchesPacketBinding(job.work, item)) {
-    throw new DispatchRevisionMoved("The Dispatch item revision moved before judgement");
+  let item: DispatchItem = {
+    ...dispatchAskTarget(work.item),
+    kind: work.kind,
+    item: work.item,
+    arrived: work.revision_arrived ?? work.arrived,
+    revision: work.revision,
+    request_seq: work.request_seq,
+    documents: [],
+  };
+  let facts: JudgeFacts;
+  const unreadableArgument: Pick<ArgumentFile, "argument" | "option_labels" | "multiple"> = {
+    argument: "",
+    option_labels: [],
+  };
+  let argument = unreadableArgument;
+  try {
+    const described = await describeDispatchItem(work.item, readFacts);
+    if (!matchesPacketBinding(work, described)) {
+      throw new DispatchRevisionMoved("The Dispatch item revision moved before judgement");
+    }
+    item = described;
+    if (item.kind === "questions") item.evidence_at = decisionEvidenceCut(item);
+    facts = await dispatchFacts(item, owner, readFacts);
+    if (!facts.cannotRead) argument = await dispatchArgumentPacket(item, readArgument);
+    const latest = await describeDispatchItem(item.item, readClosing);
+    if (!sameDispatchRevision(item, latest)) {
+      throw new DispatchRevisionMoved(
+        "The Dispatch item revision moved while preparing judgement packets"
+      );
+    }
+  } catch (error) {
+    if (!(error instanceof UnreadableDispatchFact || error instanceof PersistentJudgeReadFailure))
+      throw error;
+    if (item.kind === "questions") item.evidence_at = decisionEvidenceCut(item);
+    facts = {
+      subject:
+        item.kind === "questions"
+          ? DISPATCH_QUESTION_SUBJECT
+          : "Assess the Dispatch approval request.",
+      evidence: [],
+      cannotRead: error.message,
+    };
+    argument = unreadableArgument;
   }
-  if (item.kind === "questions") item.evidence_at = decisionEvidenceCut(item);
-  const facts = await dispatchFacts(item, owner);
-  const lateRead = await dispatchArgument(item).then(
-    (argument) => ({ argument }),
-    (error: unknown) => ({ error })
-  );
-  const latest = await describeDispatchItem(item.item);
-  if (!sameDispatchRevision(item, latest)) {
-    throw new DispatchRevisionMoved(
-      "The Dispatch item revision moved while preparing judgement packets"
-    );
-  }
-  if ("error" in lateRead) throw lateRead.error;
-  const { argument } = lateRead;
   const binding = { source: item.item, id: item.id, field: "argument" };
-  const packet: FactsFile = { item, facts, withheld: argument ? [binding] : [] };
+  const text = argument.argument;
+  const packet: FactsFile = { item, facts, withheld: text ? [binding] : [] };
   const late: ArgumentFile = {
     binding: requestBinding(item),
-    argument,
-    entries: argument ? [{ ...binding, text: argument }] : [],
+    ...argument,
+    allowedActions: JUDGE_ACTIONS[item.kind],
+    entries: text ? [{ ...binding, text }] : [],
   };
   await mkdir(packetDir, { recursive: true, mode: 0o700 });
   await Promise.all([
@@ -150,6 +195,12 @@ function parseJudgeFacts(text: string, work: JudgeJob["work"], boundArrival = fa
   if (!Array.isArray(packet.facts?.evidence) || !Array.isArray(packet.withheld)) {
     throw new Error("The facts packet is unreadable");
   }
+  if (
+    packet.facts.cannotRead !== undefined &&
+    (typeof packet.facts.cannotRead !== "string" || !packet.facts.cannotRead.trim())
+  ) {
+    throw new Error("The unreadable fact in the packet needs a reason");
+  }
   if (packet.item.kind === "questions") {
     validateQuestionFacts(packet.facts, packet.item.arrived, packet.item.evidence_at);
   }
@@ -168,12 +219,27 @@ export async function prepareJudgeInputs(
   records: ProxyEntry[]
 ) {
   const { item, facts, withheld } = await readJudgeFacts(job);
+  if (facts.cannotRead) return { item, facts };
   const instructionsAsOf =
     !job.standalone && (item.kind === "questions" || item.kind === "approvals")
       ? undefined
       : item.kind === "approvals"
         ? decisionEvidenceCut(item)
         : item.evidence_at;
+  try {
+    await writeJudgeInstructions(
+      directory,
+      config,
+      job.work.project,
+      records,
+      instructionsAsOf,
+      job.work
+    );
+  } catch (error) {
+    if (!(error instanceof PersistentJudgeReadFailure || error instanceof UnreadableDispatchFact))
+      throw error;
+    return { item, facts: { ...facts, cannotRead: error.message } };
+  }
   await Promise.all([
     writeFile(
       join(directory, "facts.json"),
@@ -191,7 +257,6 @@ export async function prepareJudgeInputs(
       }),
       { mode: 0o600 }
     ),
-    writeJudgeInstructions(directory, config, job.work.project, records, instructionsAsOf),
   ]);
   return { item, facts };
 }
@@ -203,6 +268,26 @@ function parseJudgeArgument(text: string, work: JudgeJob["work"]): ArgumentFile 
   }
   if (!matchesPacketBinding(work, packet.binding)) {
     throw new Error("The argument packet does not bind to the current work item and revision");
+  }
+  if (
+    packet.option_labels !== undefined &&
+    (!Array.isArray(packet.option_labels) ||
+      packet.option_labels.some((label) => typeof label !== "string") ||
+      (work.kind !== "questions" && packet.option_labels.length > 0))
+  ) {
+    throw new Error("The argument packet does not contain a list of question option labels");
+  }
+  if (
+    packet.multiple !== undefined &&
+    (work.kind !== "questions" || typeof packet.multiple !== "boolean")
+  ) {
+    throw new Error("The argument packet has invalid question multiplicity");
+  }
+  if (
+    packet.allowedActions !== undefined &&
+    !isDeepStrictEqual(packet.allowedActions, JUDGE_ACTIONS[work.kind])
+  ) {
+    throw new Error("The argument packet actions do not match the kind");
   }
   return packet;
 }

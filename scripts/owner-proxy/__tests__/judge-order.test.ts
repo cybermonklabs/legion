@@ -267,10 +267,10 @@ test.each([
     reply: () => ({ ...verifiedFact, span: "An unrelated excerpt from the first reads." }),
     reason: /verif.*(excerpt|span)/i,
   },
-])("records an incomplete verification after $name", async ({ reply, reason }) => {
+])("rejects an incomplete verification after $name", async ({ reply, reason }) => {
   let proposals = 0;
   let persistedHash = "";
-  const result = await judgeInStages({
+  const result = judgeInStages({
     initial: async () => before,
     persistBefore: async (_verdict, hash) => {
       persistedHash = hash;
@@ -287,27 +287,20 @@ test.each([
     },
     now: () => new Date("2026-01-01T00:02:00Z"),
   });
+  await expect(result).rejects.toThrow(reason);
   expect(proposals).toBe(1);
   expect(persistedHash).toMatch(/^[\da-f]{64}$/);
-  expect(result).toMatchObject({
-    verdict: { verdict: "cannot_judge", cannot_judge_reason: expect.stringMatching(reason) },
-    verdict_before: before,
-    verdict_before_at: "2026-01-01T00:02:00.000Z",
-    verdict_before_hash: persistedHash,
-  });
-  expect(JSON.stringify(result.verdict)).not.toContain(refusal);
-  expect(result).not.toHaveProperty("new_fact");
 });
 
 test.each([
   { name: "missing", fields: {} },
   { name: "blank", fields: { hold_reason: "  " } },
   { name: "malformed", fields: { hold_reason: ["outside-account"] } },
-])("records an incomplete late hold with a $name reason", async ({ fields }) => {
+])("rejects a late hold with a $name reason", async ({ fields }) => {
   const item = "dispatch://TEST-1/ask/item";
   const quote = "The queue has spare capacity.";
   let persistedHash = "";
-  const result = await judgeInStages({
+  const result = judgeInStages({
     initial: async () => before,
     persistBefore: async (_verdict, hash) => {
       persistedHash = hash;
@@ -322,16 +315,8 @@ test.each([
     verifyNewFact: unexpectedVerification,
     now: () => new Date("2026-01-01T00:02:00Z"),
   });
+  await expect(result).rejects.toThrow(/hold.*(entry|category)/i);
   expect(persistedHash).toMatch(/^[\da-f]{64}$/);
-  expect(result).toMatchObject({
-    verdict: {
-      verdict: "cannot_judge",
-      cannot_judge_reason: expect.stringMatching(/hold.*(reason|category)/i),
-    },
-    verdict_before: before,
-    verdict_before_at: "2026-01-01T00:02:00.000Z",
-    verdict_before_hash: persistedHash,
-  });
 });
 
 test("a quoted late hold keeps the model's category spelling", async () => {
@@ -372,6 +357,128 @@ test.each([
   expect(
     judgement.parseLateVerdict(raw, [], { argument: "Keep the queue?", item: "dispatch://TEST-1" })
   ).toMatchObject({ act_text: expected });
+});
+
+test.each([
+  { name: "a blank action", field: { action: "  " } },
+  { name: "an object in new_fact", field: { new_fact: { text: "Evidence" } } },
+  { name: "a number in new_fact_span", field: { new_fact_span: 7 } },
+])("rejects a late act with $name", async ({ field }) => {
+  await expect(
+    readRevisionJudgement(async () => ({ ...after, ...field }), [], {
+      argument: "Limit the change to one project.",
+      item: "dispatch://TEST-1/ask/item",
+    })
+  ).rejects.toThrow("The late judgement response was unreadable or incomplete");
+});
+
+test.each([
+  { name: "an unknown action", fields: { action: "merge" } },
+  { name: "an approval on a question", fields: { action: "approve" } },
+  {
+    name: "text that consists of the disclosure",
+    fields: { act_text: "The owner's proxy wrote this." },
+  },
+])("refuses $name in either judgement stage", async ({ fields }) => {
+  const reply = { ...after, action: "answer", ...fields };
+  const request = { kind: "questions" as const };
+  expect(() => parseVerdict(reply, [], request)).toThrow();
+  await expect(
+    readRevisionJudgement(async () => reply, [], {
+      ...request,
+      argument: "Keep the queue?",
+      item: "dispatch://TEST-1/ask/item",
+    })
+  ).rejects.toThrow("The late judgement response was unreadable or incomplete");
+});
+
+const optionReply = { ...after, action: "answer" };
+const optionArgument = {
+  kind: "questions" as const,
+  argument: "The description mentions Switch. The offered labels are Keep and Pause.",
+  item: "dispatch://TEST-1/ask/item",
+  option_labels: ["Keep", "Pause"],
+};
+const multipleOptionArgument = { ...optionArgument, multiple: true };
+
+test.each([
+  { name: "blank", selected: [" "] },
+  { name: "duplicate", selected: ["Keep", "Keep"] },
+  { name: "unoffered", selected: ["Switch"] },
+])("refuses $name selected labels", async ({ selected }) => {
+  await expect(
+    readRevisionJudgement(async () => ({ ...optionReply, selected }), [], optionArgument)
+  ).rejects.toThrow("The late judgement response was unreadable or incomplete");
+});
+
+test.each([
+  {
+    name: "an empty selection",
+    selected: [],
+    late: optionArgument,
+    message: /^Select at least one label for the sealed question$/,
+  },
+  {
+    name: "an empty selection when multiple labels are allowed",
+    selected: [],
+    late: multipleOptionArgument,
+    message: /^Select at least one label for the sealed question$/,
+  },
+  {
+    name: "two offered labels when multiple is omitted",
+    selected: ["Keep", "Pause"],
+    late: optionArgument,
+    message: /^Select only one label for a choose-one question$/,
+  },
+  {
+    name: "two offered labels on a choose-one question",
+    selected: ["Keep", "Pause"],
+    late: { ...optionArgument, multiple: false },
+    message: /^Select only one label for a choose-one question$/,
+  },
+])("refuses $name without a final judgement", async ({ selected, late, message }) => {
+  const reply = { ...optionReply, selected };
+  expect(() => judgement.parseLateVerdict(reply, [], late)).toThrow(message);
+  await expect(
+    judgeInStages({
+      initial: async () => parseVerdict(optionReply, [], { kind: "questions" }),
+      persistBefore: async () => {},
+      readArgument: async () => late.argument,
+      final: async (argument) =>
+        readRevisionJudgement(async () => reply, [], { ...late, argument }),
+      verifyNewFact: unexpectedVerification,
+    })
+  ).rejects.toThrow(/^The late judgement response was unreadable or incomplete$/);
+});
+
+test("accepts two distinct offered labels when multiple labels are allowed", () => {
+  expect(
+    judgement.parseLateVerdict(
+      { ...optionReply, selected: ["Keep", "Pause"] },
+      [],
+      multipleOptionArgument
+    )
+  ).toMatchObject({ verdict: "act", action: "answer", selected: ["Keep", "Pause"] });
+});
+
+test("only the late reply can select an exact offered label", async () => {
+  const chosen = { ...optionReply, selected: ["Keep"] };
+  expect(() => parseVerdict(chosen, [], { kind: "questions" })).toThrow(
+    /^Select only distinct labels offered by the sealed question$/
+  );
+  expect(() => parseVerdict({ ...optionReply, selected: [] }, [], { kind: "questions" })).toThrow(
+    /^Select only distinct labels offered by the sealed question$/
+  );
+  expect(
+    (await readRevisionJudgement(async () => chosen, [], optionArgument)).verdict
+  ).toMatchObject({ verdict: "act", selected: ["Keep"] });
+  const freeText = judgement.parseLateVerdict(optionReply, [], optionArgument);
+  expect(freeText).toMatchObject({ verdict: "act", action: "answer" });
+  expect(freeText).not.toHaveProperty("selected");
+  const { option_labels: _, ...legacyPacket } = optionArgument;
+  expect(
+    (await readRevisionJudgement(async () => optionReply, [], legacyPacket)).verdict
+  ).toMatchObject({ verdict: "act", action: "answer" });
 });
 
 test("the verdict parser refuses model uncertainty as a reason to wait for the owner", () => {

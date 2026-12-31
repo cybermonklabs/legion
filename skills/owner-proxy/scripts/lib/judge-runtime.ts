@@ -5,16 +5,23 @@ import { join, resolve } from "node:path";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { prepareJudgePacket } from "./judge-files.ts";
-import { dispatchAskTarget } from "./judge-packet.ts";
+import { dispatchAskTarget, dispatchGet } from "./judge-packet.ts";
+import {
+  PersistentJudgeReadFailure,
+  UnreadableJudgeFact,
+  withJudgeRead,
+} from "./judge-read-failures.ts";
 import {
   JUDGE_TIMEOUT_MS,
   type JudgeJob,
+  type JudgeWork,
   judgeFields,
   matchesWork,
   readWork,
   stopIsCurrent,
 } from "./judge-work.ts";
 import { LedgerConflictError, normalizeLedgerRef, openLedger } from "./ledger.ts";
+import { appendJudgeRetry } from "./record.ts";
 
 export interface RunningJudge {
   session: string;
@@ -23,6 +30,41 @@ export interface RunningJudge {
 }
 
 type PreparePackets = () => Promise<string | undefined>;
+
+export class RequiredReadFailed extends Error {}
+
+export function trackDispatchRead(
+  config: ProxyConfig,
+  work: JudgeWork,
+  phase = ""
+): typeof dispatchGet {
+  return (path, cut) => {
+    const suffix = cut ? `${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(cut)}` : "";
+    const read = `${path}${suffix}`;
+    return withJudgeRead(config, work, `${phase}${read}`, () => dispatchGet(read)).catch(
+      (error: unknown) => {
+        if (error instanceof PersistentJudgeReadFailure || error instanceof UnreadableJudgeFact)
+          throw error;
+        const status =
+          error instanceof Error
+            ? /^Dispatch answered (401|403) for /.exec(error.message)?.[1]
+            : undefined;
+        const detail = status ? ` (HTTP ${status})` : "";
+        throw new RequiredReadFailed(`Could not read ${read} with Dispatch${detail}`, {
+          cause: error,
+        });
+      }
+    );
+  };
+}
+
+function trackDispatchReads(config: ProxyConfig, work: JudgeWork) {
+  return {
+    readFacts: trackDispatchRead(config, work),
+    readClosing: trackDispatchRead(config, work, "closing request check "),
+    readArgument: trackDispatchRead(config, work, "dated argument "),
+  };
+}
 
 export function judgeDirectory(session: string): string {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(session)) {
@@ -66,7 +108,7 @@ function launch(session: string, background = true): RunningJudge {
       join(import.meta.dir, "judge-run.ts"),
       session,
     ],
-    { stdout: "ignore", stderr: "inherit", stdin: "ignore" }
+    { env: process.env, stdout: "ignore", stderr: "inherit", stdin: "ignore" }
   );
   const completion = child.exited.then((exitCode) => ({
     exitCode,
@@ -107,6 +149,7 @@ export async function startJudge(
   }
   if (
     work.entry_id !== (latest?.id ?? null) &&
+    !(standalone && latest?.type === "retry" && latest.standalone === true) &&
     !(latest?.type === "slot_free" && history.at(-2)?.id === work.entry_id)
   ) {
     throw new LedgerConflictError(`The work item is no longer current: ${work.item}`);
@@ -128,7 +171,12 @@ export async function startJudge(
       : {}),
     started,
   };
-  await prepareJudgePacket(job, config.owner.email, judgeDirectory(job.session));
+  await prepareJudgePacket(
+    job,
+    config.owner.email,
+    judgeDirectory(job.session),
+    trackDispatchReads(config, work)
+  );
   await storeJob(job);
   const claim = await ledger.append(
     newEntry({ ...judgeFields(job), type: "judging", state: "judging", standalone }),
@@ -179,7 +227,8 @@ export async function resumeJudge(
   }
   const current = config ?? loadConfig(job?.configPath);
   const ledger = normalizeLedgerRef(current.ledger);
-  const records = await openLedger(ledger).readDays();
+  const ledgerStore = openLedger(ledger);
+  const records = await ledgerStore.readDays();
   if (!job) {
     const claim = records.findLast(
       (entry) =>
@@ -212,12 +261,22 @@ export async function resumeJudge(
         !(await Bun.file(join(path, "facts.json")).exists()) ||
         !(await Bun.file(join(path, "argument.json")).exists())
       ) {
-        work.packetDir = await preparePackets?.();
+        work.packetDir = await preparePackets?.().catch((error: unknown) => {
+          throw new RequiredReadFailed("The judgement packet source read failed", {
+            cause: error,
+          });
+        });
       }
       await prepareJudgePacket(job, current.owner.email, judgeDirectory(session), {
         boundArrival: true,
+        ...trackDispatchReads(current, work),
       });
     } catch (error) {
+      if (error instanceof RequiredReadFailed) {
+        loadActiveJudgeConfig(job);
+        await appendJudgeRetry(ledgerStore, job, latest, records, error);
+        throw error;
+      }
       if (latest.type !== "verdict_before") throw error;
       delete work.packetDir;
     }

@@ -1,9 +1,15 @@
-import { appendFile } from "node:fs/promises";
+import { appendFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { effectiveMode } from "./config.ts";
 import { newEntry } from "./entry.ts";
-import { stringField } from "./json.ts";
-import { prepareJudgeInputs, readJudgeArgument, requireSavedQuestionFacts } from "./judge-files.ts";
+import { field, stringField } from "./json.ts";
+import { DECISION_READ_FAILURE_FILE } from "./judge-context.ts";
+import {
+  prepareJudgeInputs,
+  readJudgeArgument,
+  readJudgeFacts,
+  requireSavedQuestionFacts,
+} from "./judge-files.ts";
 import {
   FIRST_PROMPT,
   type JudgeModelSession,
@@ -27,7 +33,7 @@ import {
   stopIsCurrent,
 } from "./judge-work.ts";
 import { LedgerConflictError, openLedger } from "./ledger.ts";
-import { appendVerdict } from "./record.ts";
+import { appendJudgeRetry, appendVerdict } from "./record.ts";
 
 async function runJudge(session: string) {
   const job = await loadJudgeJob(session);
@@ -54,6 +60,11 @@ async function runJudge(session: string) {
   let model: JudgeModelSession | undefined;
   let finished: string | undefined;
   const timeout = () => Date.parse(job.started) + JUDGE_TIMEOUT_MS - Date.now();
+  const requireTime = () => {
+    const remaining = timeout();
+    if (!(remaining > 0)) throw new Error("Judgement exceeded its 20-minute time limit");
+    return remaining;
+  };
   async function current() {
     const next = await readRecords();
     if (next.findLast((entry) => matchesWork(entry, work))?.id !== latest.id) {
@@ -83,20 +94,40 @@ async function runJudge(session: string) {
       await cancel();
       return;
     }
+    requireTime();
     let initialReads = stringField(first, "initial_reads");
-    if (first && work.kind === "questions") {
+    if (
+      first &&
+      work.kind === "questions" &&
+      stringField(first.verdict_before, "verdict") !== "cannot_judge"
+    ) {
       requireSavedQuestionFacts(initialReads, work.revision_arrived ?? work.arrived);
     }
-    const inputs =
-      timeout() > 0 && work.packetDir
-        ? await prepareJudgeInputs(directory, job, config, records)
-        : undefined;
-    const remaining = timeout();
-    const activeModel =
-      inputs && remaining > 0
-        ? judgeModel({ directory, session, model: config.model, timeoutMs: remaining })
-        : undefined;
+    const mayPrompt = !first || stringField(first.verdict_before, "verdict") === "act";
+    const inputs = work.packetDir
+      ? await (mayPrompt
+          ? prepareJudgeInputs(directory, job, config, records)
+          : readJudgeFacts(job))
+      : undefined;
+    const useModel = mayPrompt && inputs && !inputs.facts.cannotRead;
+    const decisionFailurePath = join(directory, DECISION_READ_FAILURE_FILE);
+    if (useModel) await rm(decisionFailurePath, { force: true });
+    const remaining = requireTime();
+    const activeModel = useModel
+      ? judgeModel({ directory, session, model: config.model, timeoutMs: remaining })
+      : undefined;
     model = activeModel;
+    const checkDecisionRead = async () => {
+      if (!activeModel) return;
+      const file = Bun.file(decisionFailurePath);
+      if (!(await file.exists())) return;
+      const failure: unknown = await file.json();
+      const reason = stringField(failure, "reason") || "The required decision-support read failed";
+      if (field(failure, "unreadable") === true) throw new LateStageUnavailable(reason);
+      throw new Error(reason);
+    };
+    let optionLabels: readonly string[] | undefined;
+    let multiple = false;
     let verificationCost = 0;
     const fixed = first
       ? {
@@ -107,18 +138,27 @@ async function runJudge(session: string) {
       : undefined;
     const result = await judgeInStages({
       initial: async () => {
-        if (!activeModel) throw new Error("Judgement exceeded its 20-minute time limit");
-        const { verdict, reads } = await readFirstJudgement(
-          logPath,
-          () => activeModel.prompt(FIRST_PROMPT),
-          config.always_ask,
-          inputs?.facts.cannotRead
-        );
+        const prompt = () => {
+          if (!activeModel) throw new Error("The judgement has no readable facts packet");
+          return activeModel.prompt(FIRST_PROMPT);
+        };
+        const read = (unreadableFact?: string) =>
+          readFirstJudgement(logPath, prompt, config.always_ask, {
+            kind: work.kind,
+            unreadableFact,
+          });
+        const { verdict, reads } = await read(inputs?.facts.cannotRead)
+          .finally(checkDecisionRead)
+          .catch((error: unknown) => {
+            if (!(error instanceof LateStageUnavailable)) throw error;
+            return read(error.message);
+          });
         initialReads = reads;
         return verdict;
       },
       initialReads: () => initialReads,
       resume: fixed,
+      unreadableFact: inputs?.facts.cannotRead,
       persistBefore: async (verdict, hash, at) => {
         if (stopIsCurrent(await current()))
           throw new LedgerConflictError("The proxy stopped before the first verdict");
@@ -140,13 +180,12 @@ async function runJudge(session: string) {
       readArgument: async () => {
         if (stopIsCurrent(await current()))
           throw new LedgerConflictError("The proxy stopped before reading the argument");
-        if (timeout() <= 0)
-          throw new LateStageUnavailable(
-            "The late argument packet could not be read before the judgement deadline"
-          );
+        requireTime();
         const late = await readJudgeArgument(job).catch(() => {
           throw new LateStageUnavailable("The late argument packet could not be read");
         });
+        optionLabels = late.option_labels;
+        multiple = late.multiple === true;
         await appendFile(
           logPath,
           `${JSON.stringify({ name: "owner_proxy_argument", at: new Date().toISOString(), value: late })}\n`,
@@ -155,17 +194,16 @@ async function runJudge(session: string) {
         return late.argument;
       },
       final: async (argument, before) => {
-        if (!activeModel || timeout() <= 0)
-          throw new LateStageUnavailable("The late judgement response did not complete");
-        if (inputs?.facts.cannotRead) throw new LateStageUnavailable(inputs.facts.cannotRead);
+        requireTime();
+        if (!activeModel) throw new Error("The late judgement response did not complete");
         return readRevisionJudgement(
           () =>
             activeModel.prompt(
               `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: work.item })}`
             ),
           config.always_ask,
-          { argument, item: work.item }
-        );
+          { argument, item: work.item, kind: work.kind, option_labels: optionLabels, multiple }
+        ).finally(checkDecisionRead);
       },
       verifyNewFact: async (proposal) => {
         const verification = await verifyRevisionFact(
@@ -190,6 +228,7 @@ async function runJudge(session: string) {
         ? { ...verdict, act_text: withAttribution(verdict.act_text) }
         : verdict;
     const sampleDraw = Math.random();
+    requireTime();
     latest = await appendVerdict(
       ledger,
       newEntry({
@@ -223,24 +262,8 @@ async function runJudge(session: string) {
       await cancel();
       return;
     }
-    const reason = error instanceof Error ? error.message : String(error);
-    const attempts =
-      1 + records.filter((entry) => entry.type === "retry" && matchesWork(entry, work)).length;
     readActiveConfig();
-    await ledger.append(
-      newEntry({
-        ...fields,
-        type: "retry",
-        state: "retry",
-        reason,
-        finished: finished ?? new Date().toISOString(),
-        attempts,
-        verdict_before: latest.verdict_before,
-        verdict_before_at: latest.verdict_before_at,
-        verdict_before_hash: latest.verdict_before_hash,
-      }),
-      { ifLatest: latest.id }
-    );
+    await appendJudgeRetry(ledger, job, latest, records, error, finished);
     throw error;
   }
 }
