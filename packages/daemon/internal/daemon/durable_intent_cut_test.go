@@ -77,7 +77,7 @@ func controlFailed(t *testing.T) {
 
 func newCrashRig(t *testing.T, configure func(*tasksRig)) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
-	return newConfiguredTypedPlanRig(t, func(r *tasksRig) {
+	return newTypedPlanRig(t, func(r *tasksRig) {
 		// The deposed daemon must outlive its deposal until the test stops it.
 		r.tune = func(o *overrides) { o.exitProcess = func(int, string) {} }
 		if configure != nil {
@@ -155,22 +155,43 @@ func taskLaunchRows(t *testing.T, pool *store.Pool, issue string) []savedTaskLau
 	return saved
 }
 
-func openTaskLaunch(t *testing.T, pool *store.Pool, issue string) savedTaskLaunch {
+func storedClaimRole(ctx context.Context, pool *store.Pool, token claim.Token) (claim.Role, error) {
+	var role claim.Role
+	err := pool.QueryRow(ctx, `select role from claims where token = $1`, token).Scan(&role)
+	return role, err
+}
+
+func openImplementerLaunch(t *testing.T, pool *store.Pool, issue string) savedTaskLaunch {
 	t.Helper()
 	var open []savedTaskLaunch
 	for _, l := range taskLaunchRows(t, pool, issue) {
-		if !l.ended {
+		role, err := storedClaimRole(context.Background(), pool, claim.Token(l.claim))
+		if err != nil {
+			t.Fatalf("read the role of %s: %v", l.claim, err)
+		}
+		if !l.ended && role == claim.RoleImplementer {
 			open = append(open, l)
 		}
 	}
 	if len(open) != 1 {
-		t.Fatalf("%s holds the open task launches %+v, want one", issue, open)
+		t.Fatalf("%s holds the open implementer launches %+v, want one", issue, open)
 	}
 	return open[0]
 }
 
+// giveLoneImplementerPlan replaces the default plan once its planner runs: a planner that the
+// replacement catches between its process start and its registration is refused.
 func giveLoneImplementerPlan(r *tasksRig) string {
 	r.t.Helper()
+	testwait.Eventually(r.t, "the default plan's planner", func() bool {
+		r.attach()
+		for _, worker := range r.claims {
+			if worker.issue == r.key && worker.role == claim.RolePlanner {
+				return true
+			}
+		}
+		return false
+	})
 	artifact := r.document("plan.md", ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nImplement the change.\n:::\n")
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		r.t.Fatalf("register_plan version 1 = %d %s, want 200", status, body)
@@ -205,17 +226,20 @@ func TestADaemonCutBeforeATaskProcessStartStartsItOnceUnderItsStoredLaunch(t *te
 	t.Parallel()
 	cut := newIntentCut(t)
 	r, client := newCrashRig(t, nil)
-	architect := r.token(claim.RoleArchitect)
+	pool := r.st.Pool()
 	r.pod.holdEffects(func(ctx context.Context, method string, token claim.Token) error {
-		if method == "Stop" || token == architect {
+		if method == "Stop" || !cut.armed.Load() {
 			return nil
+		}
+		if role, err := storedClaimRole(ctx, pool, token); err != nil || role != claim.RoleImplementer {
+			return err
 		}
 		return cut.hold(ctx)
 	})
 	cut.armed.Store(true)
 	giveLoneImplementerPlan(r)
 	testwait.Receive(t, "the implementer's start at its cut", cut.reached)
-	stored := openTaskLaunch(t, r.st.Pool(), r.key)
+	stored := openImplementerLaunch(t, r.st.Pool(), r.key)
 	if stored.generation == 0 || stored.ended {
 		t.Fatalf("the launch at the cut is %+v, want it bound to the generation it starts", stored)
 	}
