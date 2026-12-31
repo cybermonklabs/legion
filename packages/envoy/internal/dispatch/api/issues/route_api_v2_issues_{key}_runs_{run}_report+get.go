@@ -13,7 +13,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}/runs/{run}/report", Caller: core.CallerRule{Kind: core.CallerReportSessionForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI, Read: core.ReadNoHistory,
 		Description: "Read the run's newest accepted, returned or applied receipt if one exists, or its newest historical receipt. " +
-			"Only the issue's own proven daemon or the receipt's proven worker can read it. A run with no report answers 404 to a caller who sees the project or is its daemon, and 403 to any other.",
+			"Only the issue's own proven daemon or the receipt's proven worker can read it. A run with no report answers 404 to a caller who sees the project or is its daemon, and 403 to any other. " +
+			"A token that does not cover the issue's project gets 403 whether or not the run has a report.",
 		Handler: (&Server{Server: s}).getRunReport, Resource: "report", Kind: core.KindSingletonForAPI, Key: "{run}",
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: report.Receipt{}},
 		NoCommand: "program-only:run-report",

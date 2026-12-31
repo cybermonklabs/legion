@@ -119,13 +119,21 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 	alone := results.record(t, results.child, "hidden", hiddenResultRun)
 	apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
 	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
-	for _, path := range []string{
-		"/api/v1/issues/" + results.parent + "/results", "/api/v1/issues/" + results.parent + "/results?results=standing",
-		"/api/v1/issues/" + results.parent + "/results?" + past, "/api/v1/issues/" + results.parent + "/results?results=standing&" + past,
-		"/api/v1/issues/" + results.parent + "/results?check=both&at=" + apitest.FormerA, "/api/v2/issues/" + results.parent + "/checks",
+	list := "/api/v1/issues/" + results.parent + "/results"
+	for _, read := range []struct {
+		path                 string
+		standingOnly, atPast bool
+	}{
+		{path: list},
+		{path: list + "?results=standing", standingOnly: true},
+		{path: list + "?" + past, atPast: true},
+		{path: list + "?results=standing&" + past, standingOnly: true, atPast: true},
+		{path: list + "?check=both&at=" + apitest.FormerA},
+		{path: "/api/v2/issues/" + results.parent + "/checks"},
 	} {
+		path := read.path
 		every, _ := results.checks(t, path, apitest.SightControl)
-		if both := resultIDs(every["both"]); !slices.Contains(both, hidden.ID) || !strings.Contains(path, "standing") && !slices.Contains(both, shown.ID) {
+		if both := resultIDs(every["both"]); !slices.Contains(both, hidden.ID) || !read.standingOnly && !slices.Contains(both, shown.ID) {
 			t.Fatalf("GET %s answers a member of HIDDEN the results %v, want %s, and %s where every result is asked for", path, both, hidden.ID, shown.ID)
 		}
 		if only, asked := every["hidden"]; asked && !slices.Contains(resultIDs(only), alone.ID) {
@@ -143,7 +151,7 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 			}
 			for _, block := range []string{"both", "hidden"} {
 				check, asked := seen[block]
-				if !asked || strings.Contains(path, past) {
+				if !asked || read.atPast {
 					continue
 				}
 				whole, evidence := every[block], []string{}
@@ -220,6 +228,9 @@ func TestAHiddenPassGivesItsAnswerAndNoEvidence(t *testing.T) {
 		if conflict := subjectOf(seen["conflict"]); seen["conflict"].PassStands.Answer != model.PassStandsUnknown || conflict.Answer != model.PassStandsUnknown ||
 			conflict.Reason != model.PassStandsReasonPassAndFail || !slices.Equal(conflict.Results, []string{passed}) {
 			t.Errorf("%s reads that conflict stands by %+v, want unknown, for a pass and a fail, by %s alone", reader, conflict, passed)
+		}
+		if role := subjectOf(seen["role"]); role.Answer != model.PassStandsYes || len(role.Roles) != 0 || len(role.Results) != 0 {
+			t.Errorf("%s reads that role stands by %+v, want yes and no evidence", reader, role)
 		}
 		for check, want := range map[string]displaymodel.CheckPassStands{
 			"both": {}, "role": {}, "hidden-trunk": {}, "trunk": {NoRole: true, Results: []string{shown.ID}, Commit: apitest.FormerA},
