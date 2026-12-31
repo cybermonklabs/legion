@@ -326,6 +326,11 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 	seedHandedOver := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
 		putIssue(t, pool, seedOrphan(t, pool, at, "in_progress"))
 	}
+	// seedAlreadyInTodo seeds the orphan that a person moved to todo while it had no label: the daemon recorded
+	// that move and its sequence (TodoMoveSeq) and started nothing. The person's label then comes with no change
+	// of status, so the workflow keeps the record as it stands, and ReadmissionOf takes the recorded move. The
+	// record at in_progress under a Dispatch todo, which this door seeded before #17180, holds no move, so its
+	// label event proved none and admission had no move to take.
 	seedAlreadyInTodo := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
 		carried := seedOrphan(t, pool, at, "todo")
 		carried.Status, carried.DispatchStatus, carried.TodoMoveSeq = "todo", "todo", carried.LastDispatchSeq
