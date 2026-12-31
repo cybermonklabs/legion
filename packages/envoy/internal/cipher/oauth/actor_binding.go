@@ -253,8 +253,6 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 		return nil, nil, err
 	}
 	stateAuthority(response, request, claims)
-	if err := p.store.Commit(tx); err != nil {
-		return fail(err)
-	}
+	_ = p.store.Commit(tx)
 	return request, response, nil
 }
