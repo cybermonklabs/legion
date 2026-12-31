@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -251,6 +253,92 @@ func TestAnAcceptAndAnUploadTakeNothingOutOfTheFrontMatter(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func newOnePlaceOnOneMark(t *testing.T, service *Service, kind onePlaceKind, markdown string, named ...int) (d *onePlaceDocument, mark string) {
+	t.Helper()
+	d, mark = newOnePlaceText(t, service, markdown), uuid.NewString()
+	attrs := testRecordMarkAttrs(mark, "user:alice")
+	if kind.suggests != "" {
+		attrs = pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{ID: pmdoc.Some(mark), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some(kind.suggests)}}
+	}
+	d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
+		for _, block := range tree.Children {
+			var runs []*pmdoc.Node
+			for index, words := range strings.Split(pmdoc.TextContent(block), "blue") {
+				if index > 0 {
+					runs = append(runs, &pmdoc.Node{Type: "text", Text: "blue", Marks: []pmdoc.Mark{{Type: string(kind.mark), Attrs: attrs}}})
+				}
+				runs = append(runs, &pmdoc.Node{Type: "text", Text: words})
+			}
+			block.Children = runs
+		}
+	})
+	tree := liveTree(t, service, d.artifactID)
+	for _, block := range named {
+		id := uuid.NewString()
+		d.record(t, kind, id, Anchored{Quote: "blue", BlockID: tree.Children[block].ID()})
+		if _, err := service.store.Pool.Exec(context.Background(),
+			`update comments set anchor = jsonb_set(anchor, '{mark_id}', to_jsonb($2::text)) where id = $1`, id, mark); err != nil {
+			t.Fatalf("name the shared mark in the row of block %d: %v", block, err)
+		}
+	}
+	return d, mark
+}
+
+func TestAnAcceptTakesItsOwnWordWhereTwoSuggestionsShareAMark(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	for accepted, want := range []string{"Car  now. | Sky blue today.", "Car blue now. | Sky  today."} {
+		for _, settled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("the accept of suggestion %d, settled before it %t", accepted+1, settled), func(t *testing.T) {
+				d, mark := newOnePlaceOnOneMark(t, service, onePlaceDelete, "Car blue now.\n\nSky blue today.\n", 0, 1)
+				if settled {
+					d.settle(t)
+				}
+				if err := joinedWrite(service, func(ctx context.Context) error {
+					return service.AcceptSuggestion(ctx, d.artifactID, d.anchors[accepted].id, mark, "", model.Actor{Kind: "user", ID: "bob"})
+				}); err != nil {
+					t.Fatalf("accept the suggestion: %v", err)
+				}
+				d.settle(t)
+				if drawn := drawPlaces(liveTree(t, service, d.artifactID), MarkSuggestion, mark); drawn != want {
+					t.Errorf("after the accept the text and the marks are\n\t%s\nwant\n\t%s", drawn, want)
+				}
+				if other := d.row(t, d.anchors[1-accepted]); !other.orphaned || other.quote != "blue" {
+					t.Errorf("the row of the other suggestion is %s, want an orphan with its quote", other.raw)
+				}
+			})
+		}
+	}
+}
+
+func TestTwoCommentsOnOneMarkStayInTheirOwnParagraphs(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	const twice = "Car blue then blue.\n\nSky blue.\n"
+	for _, row := range []struct {
+		name, markdown, drawn string
+		named                 []int
+		inDoubt               int
+	}{
+		{"the first comment in doubt", twice, "Car [blue] then [blue]. | Sky [blue].", []int{0, 1}, 0},
+		{"the second comment in doubt", twice, "Car [blue] then [blue]. | Sky [blue].", []int{1, 0}, 1},
+		{"one word for each", "Car blue.\n\nSky blue.\n", "Car [blue]. | Sky [blue].", []int{0, 1}, -1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d, mark := newOnePlaceOnOneMark(t, service, onePlaceOpenComment, row.markdown, row.named...)
+			d.settle(t)
+			if drawn := drawPlaces(liveTree(t, service, d.artifactID), MarkComment, mark); drawn != row.drawn {
+				t.Errorf("after the settlement the marks stand on\n\t%s\nwant\n\t%s", drawn, row.drawn)
+			}
+			for index, comment := range d.anchors {
+				if stored := d.row(t, comment); stored.block != comment.block || stored.quote != "blue" || stored.orphaned != (index == row.inDoubt) {
+					t.Errorf("the row of comment %d is %s, want the quote and the block %s that it had, and an orphan %t", index+1, stored.raw, comment.block, index == row.inDoubt)
+				}
+			}
+		})
 	}
 }
 

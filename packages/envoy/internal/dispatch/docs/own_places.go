@@ -134,6 +134,11 @@ func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error)
 		}
 		decision.kept[row.Mark] = kept
 	}
+	for index, row := range rows {
+		if kept := decision.kept[row.Mark]; decision.doubtful[marks[index].rowKey()] && len(kept) > 0 {
+			decision.kept[row.Mark] = append(kept, pmdoc.Range{To: math.MaxInt})
+		}
+	}
 	for mark, ranges := range decision.kept {
 		decision.outside = decision.outside || finder.MarkedOutside(mark, ranges)
 	}

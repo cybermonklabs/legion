@@ -63,7 +63,16 @@ func (s *Service) placesOwed(ctx context.Context, tx batchSender, artifactID str
 	if err != nil {
 		return placeDecision{}, err
 	}
-	return decidePlaces(tree, slices.DeleteFunc(marks, func(mark anchoredMark) bool { return mark.isComment(decided) }))
+	return decidePlaces(tree, withoutTheMarkOf(marks, decided))
+}
+
+func withoutTheMarkOf(marks []anchoredMark, decided string) []anchoredMark {
+	at := slices.IndexFunc(marks, func(mark anchoredMark) bool { return mark.isComment(decided) })
+	if at < 0 {
+		return marks
+	}
+	shared := marks[at].markRef()
+	return slices.DeleteFunc(marks, func(mark anchoredMark) bool { return mark.markRef() == shared })
 }
 
 func (s *Service) placeOnFork(ctx context.Context, op *liveOperation, before pmdoc.ValidDocument) (pmdoc.ValidDocument, *settledPlaces, error) {
