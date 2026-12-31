@@ -479,7 +479,8 @@ func writeDumpOfIssues(t *testing.T, admin *pgx.Conn, server url.URL, policy boo
 	if err != nil {
 		t.Fatal(err)
 	}
-	execute(conn, `create table issues (key text primary key)`, `insert into issues values ('RLS-1')`)
+	execute(conn, `create table issues (key text primary key)`, `insert into issues values ('RLS-1')`,
+		`create table projects (key text primary key, created_at timestamptz not null)`)
 	if policy {
 		execute(conn, `alter table issues enable row level security`, `create policy issue_viewer on issues for all to dispatch_app using (true)`)
 	}
