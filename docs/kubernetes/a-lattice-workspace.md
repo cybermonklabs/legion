@@ -48,9 +48,13 @@ Any other restore failure stops provisioning and reports the error from `vwsd`.
 
 ## Saves
 
-After a tool that can write finishes, Oh My Pi asks the launcher to save the pane's working copy through a pod-local Unix socket.
-The tool waits up to two seconds for one line of durability information.
-Read-only tools skip the request.
+After a tool that can write finishes, the agent's harness asks the launcher to save the pane's working copy through a pod-local Unix socket.
+In Oh My Pi, pi-legion's `tool_result` handler asks.
+In Claude Code, the claude-envoy plugin's hook asks on `PostToolUse` and on `PostToolUseFailure`, since a command that fails can also write.
+The plugin's root carries the hook, so it runs for a native Claude Code role and for the agent program's Claude Code adapter, which loads only that root.
+The harness waits up to two seconds for one line of durability information and gives it to the model with the tool's result.
+Read-only tools skip the request: Oh My Pi's `read`, `find`, `glob`, `grep` and `ls`, and Claude Code's `Read`, `Glob`, `Grep` and `LS`.
+An issue selected for Codex (`codex_issues`) keeps its Git checkout and gets no Lattice workspace, so a Codex session never asks.
 
 The launcher watches file changes in the working copies and `/legion/scratch`.
 It aims to start a save 500 ms after the last change or five seconds after the first pending change during a continuous burst.
