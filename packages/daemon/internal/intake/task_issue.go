@@ -98,7 +98,10 @@ func (p taskLifecyclePayload) labelsTriageIssue() bool {
 	return p.Status == "triage" && slices.Contains(p.Changed, "labels") && dispatch.CarriesLegionLabel(p.Labels)
 }
 
-func taskIssueParked(status string) bool {
+// TaskIssueParked reports whether status is one of the parked statuses, backlog, icebox and triage:
+// Dispatch's stop rule reads a move into one of them from a status outside them as a park
+// (api/core issue_stop_fanout.go stopCauseOf).
+func TaskIssueParked(status string) bool {
 	return dispatch.Parked(status) || status == "triage"
 }
 
@@ -158,7 +161,7 @@ func ReadTaskAncestorReopen(ctx context.Context, read func(context.Context, stri
 
 func (p taskLifecyclePayload) canChangeWork() bool {
 	return p.LegionLabelChange == "removed" ||
-		statusChanged("issue.updated", p.Changed) && (taskIssueParked(p.Status) || p.Status == "todo")
+		statusChanged("issue.updated", p.Changed) && (TaskIssueParked(p.Status) || p.Status == "todo")
 }
 
 func (p taskLifecyclePayload) changesPriority() bool {
@@ -540,7 +543,7 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 	change.ParentParked = issue.ManagingParentPark && payload.Status == "backlog"
 	// Dispatch decides who may park an issue, so each park it accepted stops work, a session's too
 	// (R36). The actor it keeps decides who may clear the stop.
-	change.Parked = taskIssueParked(payload.Status)
+	change.Parked = TaskIssueParked(payload.Status)
 	change.Resumed = personOrController && payload.Status == "todo"
 	change.SessionResume = !personOrController && payload.Status == "todo" && record.SessionStop(change.Actor)
 	change.Reopened = change.Resumed && slices.Contains(payload.Changed, "closed_at")
@@ -729,7 +732,7 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 						return TaskReopenRecovery{}, err
 					}
 					authorized := personOf(dispatch.Actor(event.Actor)) != "" || payload.StatusRole == "controller"
-					clearsClose := change.Reopened || authorized && taskIssueParked(payload.Status) && slices.Contains(payload.Changed, "closed_at")
+					clearsClose := change.Reopened || authorized && TaskIssueParked(payload.Status) && slices.Contains(payload.Changed, "closed_at")
 					if !clearsClose {
 						return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not authorize reopening its verified close", event.Seq, issue)
 					}

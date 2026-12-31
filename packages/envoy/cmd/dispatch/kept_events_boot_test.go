@@ -36,7 +36,7 @@ func TestAStartedServerDoesTheWorkOfItsKeptEvents(t *testing.T) {
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
-	process.awaitLog(t, "delivery is not configured")
+	process.awaitLoggedLine(t, logLineStarting("dispatch delivery: delivery is not configured"))
 
 	var kept, due int
 	if err := database.Pool.QueryRow(testwait.Context(t), `select (select count(*) from delivery_owed_envelopes),
