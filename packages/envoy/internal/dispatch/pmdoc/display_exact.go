@@ -5,15 +5,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 )
 
-func DisplayExact(sum [32]byte, markdown string) bool {
-	if markdown == "" {
-		return true
-	}
-	exact, schema := readUnderOneSchema(func(schema Schema) bool { return DisplayExactUnder(schema, sum, markdown) })
-	PutDisplayExactUnder(schema, sum, exact)
-	return exact
-}
-
 // HeldDisplayExactUnder reads a parse judgement made under the captured effective schema.
 func HeldDisplayExactUnder(schema Schema, sum [32]byte) (exact, held bool) {
 	verdict, held := displayExactCache.Get(schema.DisplaySum(sum))

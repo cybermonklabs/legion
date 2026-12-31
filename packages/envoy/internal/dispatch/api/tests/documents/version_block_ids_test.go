@@ -409,7 +409,7 @@ func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
 		t.Fatalf("the version answers no markdown")
 	}
 	var tree map[string]any
-	if err := json.Unmarshal(pmdoc.DisplayTreeToStore(stored, pmdoc.DisplayVersion), &tree); err != nil {
+	if err := json.Unmarshal(pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(stored), stored, pmdoc.DisplayVersion), &tree); err != nil {
 		t.Fatalf("decode the version's own tree: %v", err)
 	}
 	content, _ := tree["content"].([]any)

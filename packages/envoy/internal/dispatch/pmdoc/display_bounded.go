@@ -10,31 +10,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// DisplayJSONBounded returns the complete display JSON when it fits maxBytes, read and kept under
-// one served schema. Empty Markdown returns nil and true for a nonnegative limit.
-func DisplayJSONBounded(markdown string, mode DisplayMode, maxBytes int) (json.RawMessage, bool) {
-	if maxBytes < 0 {
-		return nil, false
-	}
-	if markdown == "" {
-		return nil, true
-	}
-	type bounded struct {
-		tree json.RawMessage
-		fits bool
-	}
-	sum := TextSum(markdown)
-	made, schema := readUnderOneSchema(func(schema Schema) bounded {
-		tree, fits := DisplayJSONBoundedUnder(schema, sum, markdown, mode, maxBytes)
-		return bounded{tree: tree, fits: fits}
-	})
-	if !made.fits {
-		return nil, false
-	}
-	PutStoredDisplayTreeUnder(schema, sum, mode, made.tree)
-	return made.tree, true
-}
-
 // DisplayJSONBoundedUnder returns the complete display JSON of markdown, whose text sum is sum,
 // when it fits maxBytes, read under the captured schema, and keeps nothing: the caller keeps a
 // tree it accepts with PutStoredDisplayTreeUnder. It answers no tree once schema is no longer

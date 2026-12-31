@@ -11,6 +11,17 @@ import (
 
 const calloutWithoutKind = ":::callout{#c1}\nInside the callout.\n:::\n\nA paragraph.\n"
 
+// keptBoundedDisplay reads markdown under the served schema within maxBytes and keeps the tree, as a
+// caller does whose schema still stands at the end of its answer.
+func keptBoundedDisplay(markdown string, mode DisplayMode, maxBytes int) (json.RawMessage, bool) {
+	schema, sum := ServedSchema(), TextSum(markdown)
+	tree, fits := DisplayJSONBoundedUnder(schema, sum, markdown, mode, maxBytes)
+	if fits {
+		PutStoredDisplayTreeUnder(schema, sum, mode, tree)
+	}
+	return tree, fits
+}
+
 func installCalloutKindCreatableSince(t *testing.T, since int) {
 	t.Helper()
 	if err := installStoreManifest(t, servedValueWithCalloutKindCreatableSince(t, since)); err != nil {
@@ -139,7 +150,7 @@ func TestABoundedDisplayReadAfterASchemaInstallAnswersTheInstalledSchemasTree(t 
 	modes := []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody}
 	before := map[DisplayMode]json.RawMessage{}
 	for _, mode := range modes {
-		tree, fits := DisplayJSONBounded(calloutWithoutKind, mode, math.MaxInt)
+		tree, fits := keptBoundedDisplay(calloutWithoutKind, mode, math.MaxInt)
 		if !fits || bytes.Contains(tree, []byte(`"kind":"note"`)) {
 			t.Fatalf("mode %d: the baseline answered %s, fits %v; want a callout with no kind", mode, tree, fits)
 		}
@@ -153,7 +164,7 @@ func TestABoundedDisplayReadAfterASchemaInstallAnswersTheInstalledSchemasTree(t 
 		t.Fatal(err)
 	}
 	for _, mode := range modes {
-		if again, fits := DisplayJSONBounded(calloutWithoutKind, mode, len(before[mode])); !fits || &again[0] != &before[mode][0] {
+		if again, fits := keptBoundedDisplay(calloutWithoutKind, mode, len(before[mode])); !fits || &again[0] != &before[mode][0] {
 			t.Errorf("mode %d: an unchanged install did not reuse the kept bounded tree", mode)
 		}
 	}
@@ -171,15 +182,15 @@ func TestABoundedDisplayReadAfterASchemaInstallAnswersTheInstalledSchemasTree(t 
 		if !bytes.Contains(want, []byte(`"kind":"note"`)) || len(want) <= len(before[mode]) {
 			t.Fatalf("mode %d: the installed schema did not add the callout's kind: %s", mode, want)
 		}
-		if got, fits := DisplayJSONBounded(calloutWithoutKind, mode, len(want)-1); fits || got != nil {
+		if got, fits := keptBoundedDisplay(calloutWithoutKind, mode, len(want)-1); fits || got != nil {
 			t.Errorf("mode %d: one byte short of the installed tree answered %s, fits %v", mode, got, fits)
 		}
-		got, fits := DisplayJSONBounded(calloutWithoutKind, mode, len(want))
+		got, fits := keptBoundedDisplay(calloutWithoutKind, mode, len(want))
 		if !fits || !bytes.Equal(got, want) {
 			t.Errorf("mode %d: after the install answered %s, fits %v; want %s", mode, got, fits, want)
 			continue
 		}
-		if held, ok := HeldDisplayTree(sum, mode); !ok || &held[0] != &got[0] {
+		if held, ok := HeldDisplayTreeUnder(ServedSchema(), sum, mode); !ok || &held[0] != &got[0] {
 			t.Errorf("mode %d: the installed schema's bounded tree was not kept under its own key", mode)
 		}
 		stale, held := displayCache().Get(displayCacheKey{sum: sum, mode: mode})
@@ -222,7 +233,7 @@ func TestABoundedDisplayReadUnderACapturedSchemaLeavesTheKeepToItsCaller(t *test
 			t.Errorf("mode %d: a read under the overtaken schema answered %s, fits %v", mode, tree, fits)
 		}
 		PutStoredDisplayTreeUnder(captured, sum, mode, made[mode])
-		if held, ok := HeldDisplayTree(sum, mode); ok {
+		if held, ok := HeldDisplayTreeUnder(ServedSchema(), sum, mode); ok {
 			t.Errorf("mode %d: the overtaken schema's keep reached the installed schema: %s", mode, held)
 		}
 		current, fits := DisplayJSONBoundedUnder(ServedSchema(), sum, calloutWithoutKind, mode, math.MaxInt)

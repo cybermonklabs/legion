@@ -234,7 +234,7 @@ func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
 		trees := make([]texttrees.ModeTree, size)
 		for index := range trees {
 			text := fmt.Sprintf("Round %d, text %d: the *store* lands.", round, index)
-			trees[index] = texttrees.ModeTree{Key: keyOf(text, pmdoc.DisplayLatest), Schema: pmdoc.ServedSchema(), Tree: pmdoc.DisplayTreeToStore(text, pmdoc.DisplayLatest)}
+			trees[index] = texttrees.ModeTree{Key: keyOf(text, pmdoc.DisplayLatest), Schema: pmdoc.ServedSchema(), Tree: pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(text), text, pmdoc.DisplayLatest)}
 		}
 		reversed := slices.Clone(trees)
 		slices.Reverse(reversed)
