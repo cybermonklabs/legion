@@ -2409,11 +2409,13 @@ func (a *operation) keepVisibleBlockers(ctx context.Context, tx pgx.Tx) error {
 		case read.fromOlderWire():
 			delete(seen, key)
 		case read.err == nil:
-			seen[key] = record.VisibleBlockers{Revision: read.revision, Keys: read.visibleBlockers}
+			seen[key] = record.VisibleBlockers{Revision: read.revision, Keys: read.visibleBlockers,
+				ClosedWithoutDelivery: read.facts.ClosedWithoutDelivery}
 		}
 	}
 	same := func(a, b record.VisibleBlockers) bool {
-		return a.Revision == b.Revision && slices.Equal(a.Keys, b.Keys)
+		return a.Revision == b.Revision && slices.Equal(a.Keys, b.Keys) &&
+			slices.Equal(a.ClosedWithoutDelivery, b.ClosedWithoutDelivery)
 	}
 	if maps.EqualFunc(seen, kept, same) {
 		return nil

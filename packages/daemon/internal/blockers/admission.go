@@ -81,7 +81,11 @@ func showStoppedQueue(ctx context.Context, tx pgx.Tx, store record.Store, projec
 	for _, issue := range stopped {
 		judged.Block.Waiting = append(judged.Block.Waiting, issue.Key)
 		if waits := shownLinks(rows, issue, judged.Facts); len(waits) > 0 {
-			judged.Block.Blocked = append(judged.Block.Blocked, record.BlockedIssue{Issue: issue.Key, BlockedBy: waits})
+			row := record.BlockedIssue{Issue: issue.Key, BlockedBy: waits}
+			if seen, typed := judged.Facts.VisibleBlockersOf(issue); typed {
+				row.ClosedWithoutDelivery = closedWithoutDelivery(waits, seen)
+			}
+			judged.Block.Blocked = append(judged.Block.Blocked, row)
 		}
 	}
 	slices.SortFunc(judged.Block.Blocked, func(a, b record.BlockedIssue) int { return strings.Compare(a.Issue, b.Issue) })

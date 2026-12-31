@@ -158,17 +158,31 @@ func ShownBlocked(rows map[string]Row, issues []record.Issue, slots []record.Slo
 		if !typed || entry.Kind == record.LineWaitingOnIssue {
 			blocked.waits(key, LineWaitsOn(rows, entry))
 		}
-		if typed && !entry.Holds && entry.Kind != record.LineReturning {
+		if typed && !entry.Holds {
 			blocked.waits(key, seen.Keys)
 		}
 	}
 	for _, issue := range issues {
-		_, typed := facts.VisibleBlockersOf(issue)
+		seen, typed := facts.VisibleBlockersOf(issue)
 		if _, holds := slotted[issue.Key]; !typed || !holds {
 			blocked.waits(issue.Key, ShownHolds(rows, issue, facts))
 		}
+		if index, named := blocked.at[issue.Key]; typed && named {
+			row := &blocked.rows[index]
+			row.ClosedWithoutDelivery = closedWithoutDelivery(row.BlockedBy, seen)
+		}
 	}
 	return blocked.withChildren(issues, facts)
+}
+
+func closedWithoutDelivery(waits []string, seen record.VisibleBlockers) []string {
+	var closed []string
+	for _, blocker := range seen.ClosedWithoutDelivery {
+		if slices.Contains(waits, blocker) {
+			closed = append(closed, blocker)
+		}
+	}
+	return closed
 }
 
 // ShownHolds names what the state says holds a child's first phase, by the rule of ShownBlocked.

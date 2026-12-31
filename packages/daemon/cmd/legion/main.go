@@ -237,6 +237,9 @@ func blockedSummary(blocked []api.BlockedIssue) string {
 		if issue.Cycle != "" {
 			waits[i] += " cycle " + issue.Cycle
 		}
+		if len(issue.ClosedWithoutDelivery) != 0 {
+			waits[i] += " (" + strings.Join(issue.ClosedWithoutDelivery, ", ") + " closed without delivery evidence)"
+		}
 	}
 	return fmt.Sprintf("blocked on Dispatch links: %d — %s", len(blocked), strings.Join(waits, "; "))
 }

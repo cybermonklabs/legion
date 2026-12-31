@@ -1116,6 +1116,12 @@
           },
           "type": "array"
         },
+        "closedWithoutDelivery": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "cycle": {
           "type": "string"
         },

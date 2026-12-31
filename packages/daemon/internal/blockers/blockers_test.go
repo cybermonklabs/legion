@@ -224,6 +224,20 @@ func TestShownBlockedNamesDispatchsBlockersOnlyForIssuesItsAnswerHolds(t *testin
 	}
 }
 
+func TestShownBlockedNamesAClosedBlockerOfAReturningIssueWithoutASlot(t *testing.T) {
+	t.Parallel()
+	waiter := record.Issue{Key: "LEGION-2", Tree: "LEGION-2", Phase: phase.Planning, Status: "in_progress"}
+	facts := record.LineFacts{VisibleBlockers: map[string]record.VisibleBlockers{
+		waiter.Key: {Revision: 3, Keys: []string{"OTHER-1"}, ClosedWithoutDelivery: []string{"OTHER-1"}},
+	}}
+	line := []record.LineEntry{{Issue: waiter, Kind: record.LineReturning}}
+	got := ShownBlocked(nil, []record.Issue{waiter}, nil, line, facts)
+	want := []record.BlockedIssue{{Issue: waiter.Key, BlockedBy: []string{"OTHER-1"}, ClosedWithoutDelivery: []string{"OTHER-1"}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("returning issue without a slot has blocked rows %+v, want %+v", got, want)
+	}
+}
+
 func TestBlockedKeepsTheCycleOfAChildBothDecidersName(t *testing.T) {
 	parent := "LEGION-10"
 	rows := Rows([]record.DispatchIssueRow{

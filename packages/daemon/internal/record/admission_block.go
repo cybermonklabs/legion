@@ -81,8 +81,9 @@ func (s *Postgres) QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project s
 // names no blocker of it. An issue with no entry is shown by the daemon's own copy of its links,
 // which can be older, so an empty entry must be kept.
 type VisibleBlockers struct {
-	Revision int64    `json:"revision"`
-	Keys     []string `json:"keys"`
+	Revision              int64    `json:"revision"`
+	Keys                  []string `json:"keys"`
+	ClosedWithoutDelivery []string `json:"closed_without_delivery,omitempty"`
 }
 
 // VisibleBlockersOf answers what Dispatch showed of issue, and whether that answer is new enough to

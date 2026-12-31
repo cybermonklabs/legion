@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  `legion state` identifies blockers that closed without delivery evidence. The added
+  `closedWithoutDelivery` field is available from contract entry 20261231025704.
+time: 2026-12-31T03:01:27Z
+custom:
+  Issue: INFRA-9347

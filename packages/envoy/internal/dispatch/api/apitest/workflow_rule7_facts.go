@@ -20,9 +20,10 @@ type Rule7Snapshot struct {
 		Cancelled  bool            `json:"cancelled"`
 	} `json:"tasks"`
 	Admission *struct {
-		Eligible  bool     `json:"eligible"`
-		Rank      *string  `json:"rank"`
-		BlockedBy []string `json:"blocked_by"`
+		Eligible              bool     `json:"eligible"`
+		Rank                  *string  `json:"rank"`
+		BlockedBy             []string `json:"blocked_by"`
+		ClosedWithoutDelivery []string `json:"closed_without_delivery,omitempty"`
 	} `json:"admission"`
 	CIFailures []struct {
 		Head  string          `json:"head"`
