@@ -1,6 +1,7 @@
 package asof_test
 
 import (
+	"cmp"
 	"context"
 	"testing"
 
@@ -14,8 +15,6 @@ import (
 )
 
 type counterAt func(context.Context) (int, error)
-
-const served = 2
 
 func counting[P interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
@@ -32,11 +31,14 @@ func counting[P interface {
 
 // A pool that answered a read at the cut with the present would do so in silence, so each binds it or
 // refuses it. The rows are the pools and the listeners that store.Pool opens or gives the
-// configuration of. Two events stand in the log, one of them at the cut. The shared pool, the
-// outbox's, the display tree fill's and the delivery relay's count one. Every other pool gives no
-// connection, and a listener is refused before its dial, which a cancelled context would fail
-// another way. With no cut each serves: it counts two events, or, for the health probe and the
-// GitHub lanes, which hand no connection to their caller, answers without an error.
+// configuration of, each under its name in store.PoolTable, and a pool of that table with no row
+// fails the test. Two entries of the table have none, since store.Pool hands out no connection of
+// theirs: the health retirement allowance and the HNSW freeze's own connection. Two events stand in
+// the log, one of them at the cut. The shared pool, the outbox's, the display tree fill's and the
+// delivery relay's count one. Every other pool gives no connection, and a listener is refused before
+// its dial, which a cancelled context would fail another way. With no cut each serves: it counts two
+// events, or, for the pools that hand no connection to their caller, the health probe reads the
+// newest migration and a GitHub lane holds its slot's one advisory lock.
 func TestEveryPoolRowAtACut(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -45,6 +47,10 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 	atCut := asof.WithCut(t.Context(), mustCut(t, "2026-11-10T00:00:00Z"))
 	if err := pool.OpenRelay(); err != nil {
 		t.Fatalf("open the relay's pool: %v", err)
+	}
+	var migrated int
+	if err := pool.QueryRow(t.Context(), "select max(version) from schema_migrations").Scan(&migrated); err != nil {
+		t.Fatalf("read the newest migration: %v", err)
 	}
 
 	listener := func(application string) counterAt {
@@ -59,13 +65,15 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		}
 	}
 	graphQL := func(bulk bool) counterAt {
-		return func(ctx context.Context) (int, error) {
+		return func(ctx context.Context) (n int, err error) {
 			release, err := pool.TakeGraphQLSlot(ctx, 1, bulk)
 			if err != nil {
 				return 0, err
 			}
-			release()
-			return served, nil
+			defer release()
+			err = pool.QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and granted
+				and database = (select oid from pg_database where datname = current_database())`).Scan(&n)
+			return n, err
 		}
 	}
 	leases, err := pool.Leases()
@@ -88,9 +96,10 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		return opened, err
 	}
 
-	for name, row := range map[string]struct {
+	rows := map[string]struct {
 		count   counterAt
 		refusal string
+		serves  int
 	}{
 		"shared": {count: counting(t, func() (*store.Pool, error) { return pool, nil })},
 		"outbox": {count: counting(t, pool.Outbox)},
@@ -109,23 +118,30 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		"room appends":      {refusal: "Acquire from the room appends pool", count: counting(t, pool.RoomAppends)},
 		"compaction":        {refusal: "Acquire from the compaction pool", count: counting(t, pool.Compaction)},
 		"event horizon":     {refusal: "Acquire from the event horizon pool", count: counting(t, pool.Horizon)},
+		"event wakes":       {refusal: "Acquire from the event wakes pool", count: counting(t, pool.EventWakes)},
 		"lease":             {refusal: "Acquire from the lease pool", count: counting(t, lease.Pool)},
 		"registry":          {refusal: "Acquire from the registry pool", count: counting(t, registry)},
-		"health": {refusal: "Acquire from the health pool", count: func(ctx context.Context) (int, error) {
-			return served, pool.PingHealthWithin(ctx, testwait.Margin())
+		"health": {serves: migrated, refusal: "Acquire from the health pool", count: func(ctx context.Context) (int, error) {
+			return pool.HealthyWithin(ctx, testwait.Margin())
 		}},
-		"GitHub bulk GraphQL":        {refusal: "Acquire from the GitHub bulk GraphQL pool", count: graphQL(true)},
-		"GitHub targeted GraphQL":    {refusal: "Acquire from the GitHub targeted GraphQL pool", count: graphQL(false)},
+		"background index builds":    {refusal: "Acquire from the background index builds pool", count: counting(t, pool.IndexBuilds)},
+		"GitHub bulk GraphQL":        {serves: 1, refusal: "Acquire from the GitHub bulk GraphQL pool", count: graphQL(true)},
+		"GitHub targeted GraphQL":    {serves: 1, refusal: "Acquire from the GitHub targeted GraphQL pool", count: graphQL(false)},
 		"listener: hub":              {refusal: "Dedicated", count: listener(store.ListenerApplicationPrefix + "cut")},
 		"listener: room-sync sender": {refusal: "Dedicated", count: listener(store.RoomSyncSenderApplicationPrefix + "cut")},
 		"listener: event relay":      {refusal: "Dedicated", count: listener(store.RelayListenerApplicationName)},
-		"listener: delivery hub":     {refusal: "Dedicated", count: listener(store.DeliveryHubListenerApplicationName)},
 		"listener: outbox LISTEN":    {refusal: "Dedicated", count: listener(store.OutboxListenerApplicationName)},
-	} {
+	}
+	for _, listed := range store.PoolTable() {
+		if _, held := rows[listed.Name]; !held && listed.Name != "health retirement" && listed.Name != "HNSW freeze" {
+			t.Errorf("the pool table's %q has no row, so nothing shows that it binds or refuses a read at the cut", listed.Name)
+		}
+	}
+	for name, row := range rows {
 		t.Run(name, func(t *testing.T) {
 			present := func(when string) {
-				if n, err := row.count(t.Context()); err != nil || n != served {
-					t.Errorf("%s the pool counts %d events, %v; want 2", when, n, err)
+				if n, err := row.count(t.Context()); err != nil || n != cmp.Or(row.serves, 2) {
+					t.Errorf("%s the pool answers %d, %v; want %d", when, n, err, cmp.Or(row.serves, 2))
 				}
 			}
 			present("with no cut")

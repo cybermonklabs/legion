@@ -146,7 +146,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		t.Helper()
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Too large for NATS"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Too large for NATS"}},
 		})
 	}
 
@@ -327,7 +327,7 @@ func (p *standInRecorder) sent(eventID, topic string) (contracts.Envelope, []con
 }
 
 func TestAStandInIsAlwaysMade(t *testing.T) {
-	topics := []string{"notifications.dispatch.issue.T-1.issue.updated", "notifications.dispatch.issue.TT.T-1.issue.updated"}
+	topics := []string{"notifications.dispatch.issue.T-1.future.event", "notifications.dispatch.issue.TT.T-1.future.event"}
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	database := storetest.Open(t)
@@ -352,9 +352,15 @@ func TestAStandInIsAlwaysMade(t *testing.T) {
 	ids := make([]string, len(cases))
 	rows := make([]int64, len(cases))
 	for index, tc := range cases {
-		event := appendEvent(t, database, broker, model.Event{
-			IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: tc.payload,
-		})
+		event := appendEvent(t, database, broker, model.PlanRecorded.New(
+			model.Event{IssueKey: new("T-1")}, model.Actor{Kind: "user", ID: "alice"}, model.PlanRecordedEventPayload{}))
+		stored, err := json.Marshal(tc.payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `update events set type = 'future.event', payload = $2::jsonb where id = $1`, event.ID, string(stored)); err != nil {
+			t.Fatalf("store the event of %s: %v", tc.name, err)
+		}
 		ids[index] = "dispatch-" + strconv.FormatInt(event.ID, 10)
 		rows[index] = event.ID
 	}

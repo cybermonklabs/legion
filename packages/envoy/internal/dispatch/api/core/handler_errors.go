@@ -232,14 +232,22 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 }
 
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	var credentialRefusal *WriteCredentialRefusal
+	if errors.As(err, &credentialRefusal) {
+		ForgetEndedCaller(r.Context(), w.Header(), credentialRefusal.Err)
+		s.WriteAuthenticationError(w, r, credentialRefusal.Err)
+		return
+	}
 	err = s.uploadRefusal(err)
+	if r != nil {
+		err = s.RefuseWriteConflict(r.Context(), err)
+	}
 	if value := refusedLongValue(r, err); value != nil {
 		WriteError(w, r, value.Code, value.Name+" is too long to store")
 		s.logHandlerError(r, slog.LevelWarn, "dispatch: an index refused a value that the request names", err)
 		return
 	}
 	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
-	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		WriteBody(w, r, apicode.SpecForm, 0, func(name string) any {
@@ -315,6 +323,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
+	if docs.IsTransactionSchemaChanged(err) {
+		writeSchemaOvertook(w, r, docs.ErrSchemaChangedDuringWrite)
+		return
+	}
 	var ambiguousID *refs.ErrPrefixAmbiguous
 	if errors.As(err, &ambiguousID) {
 		writeAmbiguousID(w, r, ambiguousID)
@@ -326,13 +338,13 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		message := docs.ErrServiceUnavailable.Error()
-		for _, changed := range []error{docs.ErrSchemaChangedDuringWrite, docs.ErrSchemaChangedDuringRead} {
+		for _, changed := range []error{docs.ErrSchemaChangedDuringRead, docs.ErrSchemaChangedDuringWrite} {
 			if errors.Is(err, changed) {
-				message = changed.Error()
+				writeSchemaOvertook(w, r, changed)
+				return
 			}
 		}
-		WriteError(w, r, documentCode, message)
+		WriteError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		WriteError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
@@ -387,10 +399,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var invalidPrecondition *docs.ErrInvalidPrecondition
 	if errors.As(err, &invalidPrecondition) {
 		WriteError(w, r, apicode.InvalidPrecondition, invalidPrecondition.Error())
-		return
-	}
-	if errors.Is(err, docs.ErrPreconditionBusy) {
-		refuseFullQueue(w, r, docs.ErrPreconditionBusy)
 		return
 	}
 	var turn *store.TurnRefusedError
@@ -567,6 +575,7 @@ func init() {
 		(*Server).WriteHandlerError,
 		(*Server).logHandlerError,
 		(*Server).WriteAuthenticationError,
+		writeSignInUnavailable,
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
 		(*Server).WriteUploadDocumentError,
@@ -579,6 +588,10 @@ func init() {
 		WriteError,
 		writeErrorAt,
 		WriteBody,
+		(*Server).GoingAgentFailed,
+		(*Server).GoingWorkerError,
+		(*Server).goingRowCheckRefusal,
+		GoingAgentRefusal,
 		writeNodeRefusal,
 	)
 }
@@ -596,6 +609,13 @@ func refusalWords[T error](err, sentinel error) (string, bool) {
 		return refusal.Error(), true
 	}
 	return sentinel.Error(), true
+}
+
+func writeSchemaOvertook(w http.ResponseWriter, r *http.Request, changed error) {
+	if r != nil {
+		r = r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil))
+	}
+	WriteError(w, r, apicode.DocServiceUnavailable, changed.Error())
 }
 
 type ErrorAnswer struct {

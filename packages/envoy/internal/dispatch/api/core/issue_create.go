@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -214,8 +215,13 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	changesGraph := len(blockers) > 0 || parentKey != ""
+	if changesGraph {
+		MarkDependencyWrite(r.Context())
+	}
 	markdown := input.seededSpec()
 	var tx pgx.Tx
+	var trees *treelocks.Trees
 	var ledger *docs.Ledger
 	var documentCtx context.Context
 	var specWrite docs.WrittenText
@@ -252,13 +258,15 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				return
 			}
 		}
-		// A create with blockers can close a wait cycle, and a create with a parent adds a link the
-		// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
-		// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
-		// takes none. The blockers and the parent may each be an issue of another project, whose
-		// dependency lock the write takes too.
-		if len(blockers) > 0 || parentKey != "" {
-			if err := LockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, waits, parentKey); err != nil {
+		// The trees come before the rank, the project's owner lock and the number, which every other
+		// create of the project waits for. A new issue with no parent and no blocker needs none: nothing
+		// can name it before it commits. A pass that ends lets go of its trees, so each takes its own.
+		if changesGraph {
+			if err := RefuseUnseenDependencies(r.Context(), tx, callerProject, waits, parentKey); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			if trees, err = s.LockDependencyWrite(r.Context(), tx, createTrees(parentKey, blockers), apicode.DependencyCycle); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -266,6 +274,9 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		parentProject, parentAssignee, boardParent = "", nil, ""
 		if parentKey != "" {
 			parentProject, parentAssignee, err = readCreateParent(r.Context(), tx, callerProject, parentKey)
+			if err == nil {
+				err = trees.Hold(r.Context(), []string{parentKey})
+			}
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -275,15 +286,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				return
 			}
 		}
-		rankProjects, err := rankOrderProjects(r.Context(), tx, blockers)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		projectOwners := []store.Owner{store.ProjectOwner(input.Project)}
-		for _, project := range rankProjects {
-			projectOwners = append(projectOwners, store.ProjectOwner(project))
-		}
 		// Board moves take this lock before the project owners whose order they publish.
 		if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -291,14 +293,14 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		}
 		// Take the project owner lock before authorizing against its controller row. A
 		// publication or clear takes these locks in the same order.
-		if err := store.LockOwnersAndRead(r.Context(), tx, projectOwners, `
-		select next_number, gen_random_uuid()::text from projects where key = $1
-	`, []any{input.Project}, &number, &artifactID); err != nil {
+		rankOrdersBefore, err = s.LockRankOrders(r.Context(), tx, blockers, actor, input.Project)
+		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		rankOrdersBefore, err = readRankOrders(r.Context(), tx, rankProjects)
-		if err != nil {
+		if err := tx.QueryRow(r.Context(), `
+			select next_number, gen_random_uuid()::text from projects where key = $1
+		`, input.Project).Scan(&number, &artifactID); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -327,7 +329,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		}
 		if parentKey != "" {
 			// The p0 check of a new issue with no priority under a P0 parent again, under the
-			// dependency lock that every write of a priority or a parent takes, so the chain above
+			// tree lock that every write of a priority or a parent takes, so the chain above
 			// the parent is the one this create commits under: this is the check that decides.
 			if priority == nil {
 				p0Role, err = refuseNewChildP0WithoutScope(r.Context(), tx, caller, input.Project, parentKey)
@@ -493,7 +495,10 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := writeBlockedBy(r.Context(), tx, key, input.Project, callerProject, waits); err != nil {
+	if trees != nil {
+		trees.Created(key)
+	}
+	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -557,7 +562,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// The issue.created event and its stamp of the spec's new edges follow the spec's queued
 	// writes: the stamp needs the index's edges written, and the document's pending-settlement row
 	// comes before the event.
-	event, err := s.QueueStampedEvent(ledger, IssueOwner(key).Event("issue.created", actor, payload), "artifact", artifactID)
+	event, err := s.QueueStampedEvent(ledger, model.IssueCreated.New(IssueOwner(key).Event(actor), actor, payload), "artifact", artifactID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -663,8 +668,8 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 // of that issue and its assignee. A parent may be an issue of any project. caller is the one
 // project the request's credential names, empty for a credential that names none. A parent that
 // no issue holds answers parentNotFound. A credential that names one project is asked about the
-// parent again here, under the locks, as the lock step asked before them
-// (lockIssueDependencyWrite), and this read is the final check. A parent of a private project
+// parent again here, under the locks, as RefuseUnseenDependencies asked before them, and this read
+// is the final check. A parent of a private project
 // that the credential does not name answers parentNotFound too, as a parent that does not exist.
 func readCreateParent(ctx context.Context, q Queryer, caller, parent string) (string, *string, error) {
 	defer AuthTimeOf(ctx).Span()()
@@ -895,7 +900,7 @@ func (s *Server) respondWithExistingExternalIssue(
 				return
 			}
 			payload.OpeningGitHubReference = opening
-			verified, err = s.AppendEvent(r.Context(), adviceReadTx, IssueOwner(existingKey).Event("issue.updated", actor, payload))
+			verified, err = s.AppendEvent(r.Context(), adviceReadTx, model.IssueUpdated.New(IssueOwner(existingKey).Event(actor), actor, payload))
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return

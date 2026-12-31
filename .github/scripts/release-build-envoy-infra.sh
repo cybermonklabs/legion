@@ -11,8 +11,10 @@ if ! grep -Fxq -- "$target" <<<"$list"; then
 fi
 # Pulumi fills in the literal ${VERSION} in this URL when it downloads the plugin.
 plugin_url=$(.github/scripts/repo-paths.sh plugin_download_url)
+stamp=packages/envoy/scripts/nats-server-stamp.sh
 version_flags="-X main.version=$version"
-plugin_flags="$version_flags -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=$plugin_url'"
+mapfile -t cli_flags < <("$stamp" "$version_flags")
+mapfile -t plugin_flags < <("$stamp" "$version_flags -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=$plugin_url'")
 
 time_phase() {
   local phase=$1
@@ -28,8 +30,8 @@ dir="out/$os-$arch"
 cli="envoy-infra-$os-$arch"
 mkdir -p "$dir" "out/$cli"
 build_env=(env CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOPACKAGESDRIVER=off)
-time_phase "$target Go builds" "${build_env[@]}" go -C packages/envoy/infra build -trimpath -buildvcs=false \
-  -ldflags "$version_flags" -ldflags "./cmd/pulumi-resource-envoy-infra=$plugin_flags" \
+time_phase "$target Go builds" "${build_env[@]}" go -C packages/envoy/infra build -trimpath \
+  "${cli_flags[@]}" "-ldflags=./cmd/pulumi-resource-envoy-infra=${plugin_flags[-1]#-ldflags=}" \
   -o "$workspace/$dir/" ./cmd/pulumi-resource-envoy-infra ./cmd/envoy-infra
 mv "$dir/envoy-infra" "out/$cli/envoy-infra"
 (cd packages/envoy/infra && time_phase "$target plugin notices" "${build_env[@]}" \

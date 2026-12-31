@@ -13,8 +13,10 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -41,10 +43,10 @@ func NewCommandWitness(t *testing.T) CommandWitness {
 
 func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) CommandWitness {
 	t.Helper()
-	return newCookieCommandWitnessOn(t, TestServerOptions{Store: db, TestHooks: testHooks})
+	return NewCookieCommandWitnessOn(t, TestServerOptions{Store: db, TestHooks: testHooks})
 }
 
-func newCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandWitness {
+func NewCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandWitness {
 	t.Helper()
 	db := options.Store
 	people := peoplestore.NewPgPeopleStore(db.Pool, apitest.TestSigningKey, nil)
@@ -94,7 +96,10 @@ func HeaderCommandWitness(mux http.Handler, db *store.Store, served *api.ServerF
 	asPerson := func(login string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Header.Set(identity.UserHeader, login)
-			mux.ServeHTTP(w, r.WithContext(ctx))
+			if r.Context().Done() == nil {
+				r = r.WithContext(ctx)
+			}
+			mux.ServeHTTP(w, r)
 		})
 	}
 	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served}
@@ -154,7 +159,7 @@ func (w CommandWitness) ReadPlan(t *testing.T, path string) goingplan.Plan {
 
 func (w CommandWitness) Propose(t *testing.T, words string, changes ...agentwire.PlanChange) (string, agentwire.Client) {
 	t.Helper()
-	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: words}, "")
+	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: words}, "")
 	apitest.RequireCommandStatus(t, "start command run", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID
 	client, request := E4Lease(t, w.Server, id)
@@ -170,7 +175,7 @@ func (w CommandWitness) Propose(t *testing.T, words string, changes ...agentwire
 	_, err = client.Call(t.Context(), agentwire.CallRequest{Run: id, LeaseToken: request.LeaseToken,
 		Step: 2, Call: 1, Kind: agentwire.KindRoute, Tool: changes[0].Tool, Arguments: changes[0].Arguments,
 		Row: &agentwire.PlanRow{Plan: plan.Plan, Row: 0}})
-	apitest.RequireAgentCode(t, err, agentwire.CodeWriteNotApproved)
+	apitest.RequireAgentCode(t, err, apicode.AgentWriteNotApproved.FrameName())
 	return apitest.CommandBarRuns + "/" + id, client
 }
 

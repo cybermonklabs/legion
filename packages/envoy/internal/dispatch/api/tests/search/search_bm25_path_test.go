@@ -11,10 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -115,7 +115,7 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 	full := model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"BIG", "MID", "SMALL"}}
 	restricted := model.Viewer{Person: "bob@example.com", Restricted: true, Sees: []string{"SMALL"}}
 	seesBig := model.Viewer{Person: "bob@example.com", Restricted: true, Sees: []string{"BIG"}}
-	issues, _ := api.ParseSearchKindsForTest([]string{"issue"})
+	issues, _ := search.ParseSearchKindsForTest([]string{"issue"})
 	with := func(parameters core.SearchParametersForTest, change func(*core.SearchParametersForTest)) core.SearchParametersForTest {
 		change(&parameters)
 		return parameters
@@ -208,9 +208,9 @@ func TestASearchReadsNarrowWhileTheIndexOverEveryKindIsMissing(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), "analyze search_items"); err != nil {
 		t.Fatal(err)
 	}
-	at := slices.IndexFunc(store.SearchIndexes(), func(index store.SearchIndex) bool { return index.Name == core.SearchBM25IndexForTest })
+	at := slices.IndexFunc(store.PresentSearchIndexes(), func(index store.SearchIndex) bool { return index.Name == core.SearchBM25IndexForTest })
 	if at < 0 {
-		t.Fatalf("store.SearchIndexes holds no %s", core.SearchBM25IndexForTest)
+		t.Fatalf("store.PresentSearchIndexes holds no %s", core.SearchBM25IndexForTest)
 	}
 	for _, parameters := range []core.SearchParametersForTest{pathSearch(""), pathSearch("BIG")} {
 		if got := testserver.SearchPathOf(t, database, parameters); got != core.SearchBM25WideForTest {
@@ -266,7 +266,7 @@ func TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	comments, _ := api.ParseSearchKindsForTest([]string{"comment"})
+	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Kinds: comments, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
 	apitest.DrainSearchItems(t, ctx, w.database)
