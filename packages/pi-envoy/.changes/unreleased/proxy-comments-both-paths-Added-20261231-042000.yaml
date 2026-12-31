@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    `dispatch proxy` also sends a comment posted to `/api/v2/issues/<key>/comments` with an
+    `Idempotency-Key`. A comment posted to `/api/v1/issues/<key>/comments` goes as before. Send each
+    repeat of a comment to the path that you first used: Dispatch refuses the same key on the other
+    path with `422 KEY_REUSED`.
+time: 2026-12-31T04:20:00Z
+custom:
+    Issue: INFRA-10465
