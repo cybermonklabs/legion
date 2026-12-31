@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -378,9 +377,15 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	}
 	if len(readReplies) > 0 {
 		var foreign string
-		statement, args := core.HeldStatement(ctx, foreignReplySQL(""),
-			foreignReplySQL(" and "+access.MessageClause("messages", "$3")), readReplies, sessionID)
-		err := tx.QueryRow(ctx, statement, args...).Scan(&foreign)
+		err := tx.QueryRow(ctx, `
+			select wanted.id::text from unnest($1::uuid[]) as wanted(id)
+			where not exists (
+				select 1 from messages
+				where messages.id = wanted.id
+				  and messages.author->>'kind' = 'session' and messages.author->>'id' = $2
+			)
+			limit 1
+		`, readReplies, sessionID).Scan(&foreign)
 		if err == nil {
 			return false, core.Errorf(apicode.InvalidState,
 				"read_replies: %s is not a message session %s wrote", foreign, sessionID)
@@ -413,17 +418,6 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		}
 	}
 	return announce, nil
-}
-
-func foreignReplySQL(seen string) string {
-	return `
-		select wanted.id::text from unnest($1::uuid[]) as wanted(id)
-		where not exists (
-			select 1 from messages
-			where messages.id = wanted.id
-			  and messages.author->>'kind' = 'session' and messages.author->>'id' = $2` + seen + `
-		)
-		limit 1`
 }
 
 const pruneAgentReplies = `

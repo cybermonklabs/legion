@@ -59,10 +59,7 @@ func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionI
 		state.PinnedAt = apiform.TimestampPtr(pinnedAt)
 		states[session] = state
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return s.LeaveOutUnseenReplies(ctx, states)
+	return states, rows.Err()
 }
 
 type personMarksLock int
