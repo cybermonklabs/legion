@@ -3,8 +3,7 @@
 # must fail: TestAPathIsAskedOnlyForASessionThatNothingElseRefuses/a_session_that_the_writer_hold_refuses
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -508,15 +508,18 @@
- 	if longest := req.Received.Add(sessionLife); expires.After(longest) {
+@@ -553,14 +553,17 @@
  		expires = longest
  	}
  	decision.Expires = expires

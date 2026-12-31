@@ -6,6 +6,7 @@ go_library(
     name = "natsgrant",
     srcs = [
         "census.go",
+        "connection_cut.go",
         "daemon.go",
         "families.go",
         "flow_control.go",
@@ -46,6 +47,7 @@ go_test(
         "ci_lane_grant_test.go",
         "ci_repairs_test.go",
         "clickhouse_test.go",
+        "connection_cut_test.go",
         "consumer_names_grant_test.go",
         "daemon_denies_test.go",
         "daemon_scope_live_test.go",
