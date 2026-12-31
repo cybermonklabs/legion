@@ -223,8 +223,9 @@ test("a connection closed for good between a /clear's deregistration and its reg
   }
   const reopened = Promise.withResolvers<void>()
   const registered: string[] = []
-  const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const session = await startChannelSession({
+    ...sessionOptions(identity, directory, {
       connection: first,
       followSession: follow(first, "first"),
       notifier,
@@ -246,7 +247,15 @@ test("a connection closed for good between a /clear's deregistration and its reg
         },
       }),
     }),
-  )
+    hostRecords: {
+      configDir: directory,
+      requiresKeeper: false,
+      ready: async () => {
+        if (identity.id !== NEXT) return
+        await new Promise<void>((done) => setTimeout(done, 61_000))
+      },
+    },
+  })
   try {
     await writeSessionHandoff(handoff, NEXT)
     await turnsUntil(
