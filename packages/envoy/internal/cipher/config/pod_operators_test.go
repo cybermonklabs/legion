@@ -418,6 +418,7 @@ func TestPodOperatorsLoadsMappedAccounts(t *testing.T) {
 	e["BROKER_EXCHANGE_ACCOUNTS"] = adaAccount + "=EXAMPLE=Ada@Example.com"
 	e["BROKER_EXCHANGE_READ_ACCOUNTS"] = "system:serviceaccount:example-ns:example-reader=example-reader=example-read-session"
 	e["BROKER_POD_REGISTRARS"] = "system:serviceaccount:legion-system:legion-daemon=" + adaAccount
+	e["BROKER_PANE_REGISTRARS"] = adaAccount
 	e["BROKER_POD_OPERATORS"] = " " + adaPodOperator + "\n\tada@example.com=" + adaSecondAccount + " grace@example.com=" + graceAccount + " "
 	cfg, err := Load(env(e))
 	if err != nil {
@@ -426,6 +427,9 @@ func TestPodOperatorsLoadsMappedAccounts(t *testing.T) {
 	want := map[string]string{adaAccount: "ada@example.com", adaSecondAccount: "ada@example.com", graceAccount: "grace@example.com"}
 	if !maps.Equal(cfg.PodOperators, want) {
 		t.Fatalf("PodOperators = %v, want %v", cfg.PodOperators, want)
+	}
+	if len(cfg.PaneRegistrars) != 1 || cfg.PaneRegistrars[0].Address != adaAccount {
+		t.Fatalf("PaneRegistrars = %v, want %s", cfg.PaneRegistrars, adaAccount)
 	}
 	apiKinds := map[identity.Kind]int{}
 	for account := range cfg.APIAccounts {

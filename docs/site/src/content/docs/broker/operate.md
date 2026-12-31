@@ -1589,6 +1589,8 @@ refuses to start, naming the entry or the account, on:
 - a mapped account that a `BROKER_SESSION_HANDOVERS` entry names in `to` or, as a pod principal,
   in `from`, since a person's account shares no session name with another principal.
 
+A mapped account in `BROKER_PANE_REGISTRARS` is not refused: its panes act for the person that its
+exchange entry names, who is the mapped person.
 A mapped account on the pod side of a `BROKER_POD_REGISTRARS` entry is not refused, so a daemon may
 register a person's pod under a session name. The registration's body carries that pod's token, and
 unless `BROKER_POD_REGISTRATION_AUDIENCE` is set it is a token of an audience
@@ -1866,9 +1868,9 @@ rosters, and a `BROKER_SERVICE_LOGINS`, `BROKER_SERVICES` or `BROKER_VM_SERVICES
 the service `person`. It also refuses to start, naming the setting and the account, on a
 `BROKER_API_ACCOUNTS`, `BROKER_EXCHANGE_ACCOUNTS`, `BROKER_EXCHANGE_READ_ACCOUNTS`,
 `BROKER_EXCHANGE_JOB_ACCOUNTS`, `BROKER_NATS_SERVICES`, `BROKER_NATS_HOLD_CLUSTER_READERS`,
-`BROKER_POD_REGISTRARS` (either side), `BROKER_SESSION_ACCOUNT_PAIRS` (either side) or
-`BROKER_SESSION_HANDOVERS` (to or from) entry that names a roster namespace's `agent-session`
-account: every member of that role can run a pod as that account, so the entry would give every
+`BROKER_POD_REGISTRARS` (either side), `BROKER_PANE_REGISTRARS`, `BROKER_SESSION_ACCOUNT_PAIRS`
+(either side) or `BROKER_SESSION_HANDOVERS` (to or from) entry that names a roster namespace's
+`agent-session` account: every member of that role can run a pod as that account, so the entry would give every
 member's pod its rights. A `BROKER_POD_OPERATORS`, `BROKER_SERVICE_LOGINS` or `BROKER_SERVICES`
 entry may name that account, which makes it that setting's account and no person's pod's.
 

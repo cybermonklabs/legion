@@ -882,7 +882,9 @@ type Config struct {
 	// spells for it, and refuses every other one 403 PANE_REGISTRAR_NOT_LISTED, naming it. A
 	// registration lets the pane proving one key trade under one session name, the role's, with
 	// no machine token, as a sandbox session's trade gets it. Refused at start, naming the setting
-	// and the entry: an account of no form this build reads. An account given twice is listed
+	// and the entry: an account of no form this build reads, and the account a role's person pods
+	// run as (personPodAccountRefusal). An account BROKER_POD_OPERATORS maps may stand here, since
+	// its panes act for that same person alone. An account given twice is listed
 	// once. Unset, the broker starts and the route admits no registration. The token exchange
 	// does not read it: a registration written while its entry stood is honoured until it lapses
 	// or its machine releases it, so taking an entry out stops that machine's new registrations
@@ -969,9 +971,10 @@ type Config struct {
 	// BROKER_PERSON_POD_ACCOUNT, BROKER_PERSON_DOMAIN and BROKER_DIRECTORY_ACCOUNT, and refuses the
 	// namespace trial. It refuses too a BROKER_API_ACCOUNTS, BROKER_EXCHANGE_ACCOUNTS,
 	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_NATS_SERVICES,
-	// BROKER_NATS_HOLD_CLUSTER_READERS, BROKER_POD_REGISTRARS, BROKER_SESSION_ACCOUNT_PAIRS or
-	// BROKER_SESSION_HANDOVERS entry that names a roster namespace's agent-session account, since
-	// every member of that role can run a pod as it (personPodAccountRefusal). Unset, no pod acts for
+	// BROKER_NATS_HOLD_CLUSTER_READERS, BROKER_POD_REGISTRARS, BROKER_PANE_REGISTRARS,
+	// BROKER_SESSION_ACCOUNT_PAIRS or BROKER_SESSION_HANDOVERS entry that names a roster
+	// namespace's agent-session account, since every member of that role can run a pod as it
+	// (personPodAccountRefusal). Unset, no pod acts for
 	// a person but by BROKER_POD_OPERATORS.
 	PersonRosters map[string]string
 	// BROKER_PERSON_POD_ATTESTED_AFTER: whitespace-separated namespace=RFC3339 entries of
@@ -2569,6 +2572,9 @@ func personPodAccountRefusal(cfg *Config) error {
 		}
 		if entry, registered := entries.registered[subject]; registered {
 			return refuse("BROKER_POD_REGISTRARS", fmt.Sprintf("the BROKER_POD_REGISTRARS entry %q names it as the pod account", entry), "the session names that registrar registers")
+		}
+		if slices.Contains(cfg.PaneRegistrars, account) {
+			return refuse("BROKER_PANE_REGISTRARS", "BROKER_PANE_REGISTRARS names it", "the registration of tmux panes' sessions")
 		}
 		if pair, paired := entries.pairs[subject]; paired {
 			return refuse("BROKER_SESSION_ACCOUNT_PAIRS", fmt.Sprintf("the BROKER_SESSION_ACCOUNT_PAIRS pair %q names it", pair), "the session names the other account holds")
