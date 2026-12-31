@@ -1417,7 +1417,7 @@ func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 	}
 
 	for _, row := range []struct{ name, call string }{
-		{"unknown-purge", "$JS.API.STREAM.PURGE.KV_envoy_transfers"},
+		{"unknown-purge", "$JS.API.STREAM.PURGE.KV_envoy_session_records"},
 		{"unknown-consumer-create", "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.fixture-reader"},
 		{"unknown-batch-get", "$JS.API.DIRECT.GET.KV_envoy_transfers"},
 		{"unknown-acknowledgement", "$JS.ACK.ENVOY_MAILBOXES.fixture-reader.>"},
