@@ -120,7 +120,7 @@ func lostItem(jobs []journal.Held, taskAgain, stopped bool) []*item {
 		text += anew
 	}
 	if stopped {
-		text += "\n\nYour work had been stopped on purpose. Do not go on with it. Say what you know of these jobs, and wait for the next message."
+		text += "\n\nYour work had been stopped on purpose. Do not go on with it. Say what you know of these jobs. After that, do only what a message that came after the stop asks for."
 	}
 	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
 }

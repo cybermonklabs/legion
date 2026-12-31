@@ -2,6 +2,7 @@ package agentrun_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,14 +17,16 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 )
 
-// A recorded line is one that passed between a launcher, the adapter and Claude Code around a person's stop. The files
-// are in testdata/claude-code-stops. The first line of each names the programs and the day. Files in its directory
+// A recorded line is one that passed between a launcher, the adapter and Claude Code around a person's stop, or around a
+// compaction in which a job ended. The files are in testdata/claude-code-stops. The first line of each names the programs and the day. Files in its directory
 // not-seen are written by hand, in the same form: no run has shown these orders.
 type recorded struct {
 	At       float64        `json:"ms"`
 	Launcher string         `json:"launcher"` // prompt, steer or cancel
 	Adapter  string         `json:"adapter"`  // answers
 	Claude   map[string]any `json:"claude"`
+	Update   map[string]any `json:"update"`
+	Text     string         `json:"text"` // of a prompt that is a command
 	ID       string         `json:"id"`
 	Result   string         `json:"result"`
 }
@@ -53,7 +56,7 @@ func readRecorded(t *testing.T, name string) (lines []recorded) {
 func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string)) (*rig, *viewer) {
 	t.Helper()
 	r := newRig(t)
-	r.agent.Steering = true
+	r.agent.Steering, r.agent.Commands = true, []string{"compact"}
 	r.launch()
 	r.turn("m-0", "Hello.").next() // A restart opens only a conversation that has something in it.
 	pass(time.Second)
@@ -70,7 +73,7 @@ func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string)) (*ri
 		case line.Launcher != "":
 			asked = line.ID
 			if line.Launcher == "prompt" {
-				v.prompt(line.ID, line.ID)
+				v.prompt(line.ID, cmp.Or(line.Text, line.ID))
 			} else {
 				v.asks(line.ID, line.ID)
 			}
@@ -79,6 +82,9 @@ func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string)) (*ri
 			}
 		case line.Adapter != "":
 			answers[line.ID](line.Result)
+			synctest.Wait()
+		case line.Update != nil:
+			r.agent.Send(line.Update)
 			synctest.Wait()
 		default:
 			said := make(map[string]any)
@@ -163,6 +169,8 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 		"a-job-ended-and-its-turn-begins-with-the-stop":              {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
 		"a-subagent-ended-and-its-turn-begins-after-the-stop":        {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
 		"a-command-and-a-subagent-that-ends-after-the-stop":          {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read}},
+		"a-command-ends-in-a-compaction":                             {[]launcherwire.EndReason{completed, completed, completed}, after{"p1": read}},
+		"a-subagent-ends-in-a-compaction":                            {[]launcherwire.EndReason{completed, completed, completed}, after{"p1": read}},
 
 		"not-seen/the-stopped-message-fails":                   {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read}},
 		"not-seen/begun-after-the-whole-turn-of-a-new-message": {[]launcherwire.EndReason{stopped, completed, stopped}, after{"p1": read, "p2": read}},
@@ -208,7 +216,7 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 		lines := readRecorded(t, name)
 		stop := slices.IndexFunc(lines, func(l recorded) bool { return l.Launcher == "cancel" })
 		goesOn := false
-		for at := stop; at < len(lines) && (at == stop || lines[at].Launcher == ""); at++ {
+		for at := stop; at >= 0 && at < len(lines) && (at == stop || lines[at].Launcher == ""); at++ {
 			switch line := lines[at]; {
 			case line.says("running"), line.says("status") && line.Claude["user_message_uuids"] == nil:
 				goesOn = true

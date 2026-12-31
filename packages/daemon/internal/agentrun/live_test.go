@@ -295,7 +295,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	if tc.ends == afterStop || tc.ends == byStop {
 		held := "sleep 300; ls " + file
 		turn := r.liveTurn(t, ask+"Now, right after that one call and before you end this turn: "+fmt.Sprintf(program.waits, held)+
-			"I will stop that call. This does not cancel what I asked for the output: write it all the same, and do not ask me again.")
+			"I will stop that call.")
 		eventually(t, time.Minute, "the model did not start the job and `sleep 300`", func() bool { return runs(kept) && runs(held) })
 		t.Logf("the stop: %+v", stop(turn))
 	} else {
@@ -327,6 +327,9 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 			}
 		}
 		eventually(t, 4*time.Minute, "the agent did not write the job's output", func() bool {
+			if tc.ends == afterStop { // The stop also ended the request to write it.
+				return len(r.daemon.ends()) > before+1
+			}
 			got, _ := os.ReadFile(file)
 			made, _ := os.ReadFile(kept)
 			return len(made) > 0 && strings.Contains(string(got), strings.TrimSpace(string(made)))
