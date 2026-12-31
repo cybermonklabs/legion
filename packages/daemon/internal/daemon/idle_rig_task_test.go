@@ -594,9 +594,6 @@ func (w *idleRigTaskWork) execute(issue, attempt string, number uint64, observed
 	key := issue + "/" + attempt
 	rows := w.launches[key]
 	row, at := taskFakeLaunchAt(rows, number)
-	if at < 0 {
-		return http.StatusNotFound, fmt.Sprintf("attempt %s of %s holds no launch %d", attempt, issue, number), nil
-	}
 	if refused := taskFakeExecutionStale(w.teams[key], row, observed); refused != "" {
 		return http.StatusConflict, refused, nil
 	}
