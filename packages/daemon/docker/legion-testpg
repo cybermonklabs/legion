@@ -277,30 +277,25 @@ start() {
 			echo "$name: deleting $broken, the cluster it replaced, failed; a later start deletes it" >&2
 		printf '%s\n' "$replaced"
 	fi
-	super -d template1 -c 'create extension if not exists vector' >> "$log" 2>&1 ||
-		die "create extension vector in template1 failed; $log holds its output"
-	super -d template1 -c 'create extension if not exists pg_textsearch' >> "$log" 2>&1 ||
-		die "create extension pg_textsearch in template1 failed; $log holds its output"
-	super -tA -d postgres -c "select 1 from pg_roles where rolname = '$user'" 2>> "$log" |
-		grep -q 1 ||
-		super -d postgres -c "create role $user login createdb createrole nosuperuser" >> "$log" 2>&1 ||
-		die "create role $user failed; $log holds its output"
-	super -d postgres -c "grant pg_signal_backend to $user" >> "$log" 2>&1 ||
-		die "grant pg_signal_backend to $user failed; $log holds its output"
-	super -d postgres -c "grant pg_monitor to $user" >> "$log" 2>&1 ||
-		die "grant pg_monitor to $user failed; $log holds its output"
-	super -d postgres -c "grant set on parameter session_replication_role to $user" >> "$log" 2>&1 ||
-		die "grant set on parameter session_replication_role to $user failed; $log holds its output"
-	super -d postgres -c "grant set on parameter deadlock_timeout to $user" >> "$log" 2>&1 ||
-		die "grant set on parameter deadlock_timeout to $user failed; $log holds its output"
-	super -d template1 -c "grant usage on schema pg_toast to $user" >> "$log" 2>&1 ||
-		die "grant usage on schema pg_toast to $user in template1 failed; $log holds its output"
-	if [ "$database" != postgres ]; then
-		super -tA -d postgres -c "select 1 from pg_database where datname = '$database'" 2>> "$log" |
-			grep -q 1 ||
-			super -d postgres -c "create database $database owner $user" >> "$log" 2>&1 ||
-			die "create database $database failed; $log holds its output"
-	fi
+	# One psql process runs every step, switching databases with \connect: a process per step made
+	# each start cost a dozen process starts. ON_ERROR_STOP ends it at the first failed step; with
+	# -f - psql's error line in $log names that step's line of standard input, and --echo-errors
+	# writes the failed statement beside it.
+	super -v ON_ERROR_STOP=1 --echo-errors -d template1 -f - >> "$log" 2>&1 <<-EOF ||
+		create extension if not exists vector;
+		create extension if not exists pg_textsearch;
+		\connect postgres
+		select 'create role $user login createdb createrole nosuperuser' where not exists (select from pg_roles where rolname = '$user') \gexec
+		grant pg_signal_backend to $user;
+		grant pg_monitor to $user;
+		grant set on parameter session_replication_role to $user;
+		grant set on parameter deadlock_timeout to $user;
+		\connect template1
+		grant usage on schema pg_toast to $user;
+		\connect postgres
+		select 'create database $database owner $user' where '$database' <> 'postgres' and not exists (select from pg_database where datname = '$database') \gexec
+	EOF
+		die "setting up the cluster (extensions vector and pg_textsearch in template1, role $user and its grants, database $database) failed; $log holds psql's output, whose error line names the step"
 }
 
 locked() {
