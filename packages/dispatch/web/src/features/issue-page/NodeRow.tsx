@@ -160,7 +160,7 @@ export function NodeRow({
   const depth = level - 1;
   const count =
     folded === undefined ? null : (
-      <span className="whitespace-nowrap" data-node-count="" {...pageChrome}>
+      <span className="inline-block" data-node-count="" {...pageChrome}>
         <span {...authorText}>{folded.toLocaleString()}</span>{" "}
         {folded === 1 ? CONTROL_LABELS.folded_row : CONTROL_LABELS.folded_rows}
       </span>
