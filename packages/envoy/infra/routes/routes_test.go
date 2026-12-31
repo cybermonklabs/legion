@@ -19,6 +19,7 @@ import (
 )
 
 type fakeHub struct {
+	volumes         []map[string]any
 	pods            []routes.Pod
 	podsErr         error
 	ids             map[string]string

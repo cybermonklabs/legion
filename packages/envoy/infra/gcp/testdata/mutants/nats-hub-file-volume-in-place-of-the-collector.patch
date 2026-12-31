@@ -4,12 +4,12 @@
 # must fail: TestTheWaitingItemsCollectorCountsTheAccountThatTheLayoutDeclares
 --- a/packages/envoy/infra/gcp/clusteredhub_kube.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
-@@ -372,7 +372,7 @@
- 		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}
- 	} else {
- 		annotations[clusteredHubNatsConfAnnotation] = pulumi.Map{"$tplYaml": pulumi.String(clusteredHubNatsConfTemplate)}
--		podPatch, container["patch"] = append(podPatch, clusteredHubFileVolume(s)...), clusteredHubFileMount()
-+		podPatch, container["patch"] = clusteredHubFileVolume(s), clusteredHubFileMount()
+@@ -565,7 +565,7 @@
+ 		})
  	}
- 	jetstream := pulumi.Map{
- 		"enabled":     pulumi.Bool(true),
+ 	if s.fileConfigMap != "" {
+-		patch = append(patch, clusteredHubFileVolume(s)...)
++		patch = clusteredHubFileVolume(s)
+ 	}
+ 	return patch
+ }
