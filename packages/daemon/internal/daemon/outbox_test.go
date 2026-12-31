@@ -452,7 +452,9 @@ func TestOutboxKeepsAPersonsHandoverRowWhoseLandingTheDatabaseRefused(t *testing
 // Dispatch is refused as changed and lands nothing, and a key whose first request Dispatch has not
 // settled keeps the row until Dispatch answers. When a person moved the root back to backlog after
 // the write whose reply was lost, the retry finds the todo in Dispatch's events, writes nothing, and
-// lands the record from the key's stored answer.
+// lands the record from the key's stored answer. When Dispatch committed the write and lost its
+// answer, the retry lands the record at the daemon's own event of the write past the reading, and
+// keeps the row while Dispatch shows no event past that reading.
 func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *testing.T) {
 	t.Parallel()
 	const key, spec, person = "LEGION-208", "the-spec", "smoke"
@@ -463,6 +465,8 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		unsettled     bool
 		personTodo    bool
 		personBacklog bool
+		committed     bool
+		eventLate     bool
 		statuses      []string
 		landed        int64
 	}{
@@ -470,6 +474,8 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		{name: "Dispatch has not settled the key", took: true, unsettled: true, statuses: []string{"todo"}, landed: 4},
 		{name: "the write never reached Dispatch and a person moved the root to todo", personTodo: true},
 		{name: "Dispatch took the write and a person moved the root back to backlog", took: true, personBacklog: true, statuses: []string{"todo"}, landed: 4},
+		{name: "Dispatch committed the write and lost its answer", took: true, committed: true, statuses: []string{"todo"}, landed: 4},
+		{name: "Dispatch committed the write and shows no event past the reading yet", took: true, committed: true, eventLate: true, statuses: []string{"todo"}, landed: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -506,6 +512,20 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 				client.events = append(client.events,
 					issueEvent(key, 4, "issue.updated", dispatch.Actor{Kind: "session", ID: "ses-daemon"}, map[string]any{"key": key, "status": "todo", "changed": []string{"status"}}),
 					issueEvent(key, 5, "issue.updated", dispatch.Actor{Kind: "user", ID: person}, map[string]any{"key": key, "status": "backlog", "changed": []string{"status"}}))
+			}
+			if tc.committed {
+				client.committed = true
+				if tc.eventLate {
+					err := runner.execute(ctx, row)
+					if err == nil || permanentRefusal(row, err) {
+						t.Fatalf("the retry before Dispatch shows an event past the committed write's reading returned %v, want an error that keeps the row", err)
+					}
+					if landed := ownWriteLandings(t, pool, key); !maps.Equal(landed, map[int64]int64{3: 0}) {
+						t.Fatalf("before Dispatch shows an event past the reading the own writes of %s read and landed at %v, want one unlanded at 3", key, landed)
+					}
+				}
+				client.events = append(client.events, issueEvent(key, 4, "issue.updated", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)},
+					map[string]any{"key": key, "title": key, "status": "todo", "rank": "A", "labels": []string{dispatch.LegionLabel}, "changed": []string{"status"}}))
 			}
 			if tc.unsettled {
 				client.unsettled = true
@@ -548,12 +568,16 @@ type keyedReplayDispatch struct {
 	lose      error
 	unreached error
 	unsettled bool
+	committed bool
 }
 
 func (d *keyedReplayDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, key string) (dispatch.Issue, error) {
 	if answer, took := d.answers[key]; took {
 		if d.unsettled {
 			return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyInFlight, Message: "the key's first request runs", Echoed: true}
+		}
+		if d.committed {
+			return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the key's write landed, and its answer is lost", Echoed: true}
 		}
 		return answer, nil
 	}
