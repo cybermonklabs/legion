@@ -92,7 +92,8 @@ fn load_refused(why: String) -> Why {
     Why::Excluded(Excluded::new(NotUsed::Load, format!("{what}: {why}")))
 }
 
-/// How many records are looked at that are not among the newest.
+/// How many records are looked at together with the newest that are not among those. Where none of all these holds, each
+/// other one follows ([`Engine::add_older`]).
 const OLDER: usize = 4;
 
 /// So many records at most wait to be written together, and none for longer than this. One file for each unit would be
@@ -352,6 +353,17 @@ struct Held {
     changed: Vec<String>,
     /// How many answers the recorder saw it get. They are the first of those that the engine has beside its own word.
     recorded: usize,
+}
+
+/// Whether this record has each of these answers to what is known of its unit before it runs. They stand first in it, in their
+/// order, but for those that its run set itself ([`Ran::sets`]), as what a forced run was sent: these stand further on.
+fn has_known(record: &Record, before: &[NoteNo]) -> bool {
+    let (list, mut at) = (&record.notes[0], 0);
+    before.iter().all(|note| {
+        let is_next = list.get(at) == Some(note);
+        at += usize::from(is_next);
+        is_next || list[at..].contains(note)
+    })
 }
 
 /// How many results of a unit are picked, one after the other, before all count at once ([`Engine::pick`]). One serves a unit
@@ -2407,9 +2419,11 @@ impl<'a> Engine<'a> {
                 self.take(asker.as_deref(), question, given)?;
             }
             let mut candidates = self.candidates(units, &withdrawn)?;
-            if let Some(against) = &against {
-                self.pick(&mut candidates, against)?;
-            }
+            let tried = match &against {
+                Some(against) => self.pick(&mut candidates, against)?,
+                None => Vec::new(),
+            };
+            self.add_older(units, &mut candidates, &withdrawn, &tried, against.as_deref())?;
             let looks = self.look(&candidates)?;
             let doubted = self.at_doubted();
             let decided: Vec<_> = candidates.iter().map(|one| self.decide(one, &looks, &doubted)).collect();
@@ -2865,8 +2879,9 @@ impl<'a> Engine<'a> {
                 let before: Vec<NoteNo> = questions.into_iter().map(|question| note(asker, question)).collect();
                 let standpoint = standpoint.map(|question| note(None, question));
                 let standpoint = standpoint.filter(|note| self.store.facts.notes.get(*note).answer != Answer::Unknown);
-                let of_same = |record: &&Rc<Record>| record.notes[0].starts_with(&before);
-                let older = self.store.older(&unit.unit).iter().filter(of_same).take(OLDER);
+                // One that may not be used, such as that of a run that failed, takes no place from one that may.
+                let may_hold = |record: &&Rc<Record>| self.excluded(record, withdrawn).is_none();
+                let older = self.older_of_same(&unit.unit, &before).filter(may_hold).take(OLDER);
                 let records = self.store.records(&unit.unit).iter().chain(older);
                 let lost = self.lost(unit);
                 let why_not = |record: &Record| self.excluded(record, withdrawn).or_else(|| lost.clone());
@@ -2904,6 +2919,93 @@ impl<'a> Engine<'a> {
         Ok(candidates.collect())
     }
 
+    /// The records of this unit that are not among the newest and have these answers to what is known of it before it runs. Of
+    /// the others none holds.
+    fn older_of_same(&self, unit: &str, before: &[NoteNo]) -> impl Iterator<Item = &Rc<Record>> {
+        self.store.older(unit).iter().filter(move |record| has_known(record, before))
+    }
+
+    /// Adds to each of these units of which no record was picked all other records that can hold, however many there are:
+    /// else a unit would run although the store has its result. Those are left out against which something speaks that the engine
+    /// answers itself, as the content of a file, so the plug-in is asked about the rest alone. They come last, so the newest
+    /// ones say why a unit runs. Where the outputs of an older one are there, that one says it ([`Engine::stands_on`]), and is
+    /// added too.
+    ///
+    /// Of a unit of which no newer record can hold (`tried`, [`Engine::pick`]), the first of them is picked against which no
+    /// answer speaks that was found when an earlier pick did not hold.
+    fn add_older(
+        &mut self,
+        units: &[&Unit],
+        candidates: &mut [Candidate],
+        withdrawn: &Withdrawn,
+        tried: &[usize],
+        against: Option<&HashMap<&str, Against>>,
+    ) -> Result<()> {
+        let (mut older, mut there): (Vec<(usize, Rc<Record>)>, Vec<_>) = (Vec::new(), Vec::new());
+        for (no, (unit, one)) in units.iter().zip(&*candidates).enumerate() {
+            if one.only.is_some() || self.store.older(one.unit).is_empty() || self.lost(unit).is_some() {
+                continue;
+            }
+            let is_new = |record: &&Rc<Record>| !one.records.iter().any(|(has, _)| Rc::ptr_eq(has, record));
+            let others = self.older_of_same(one.unit, &one.before).filter(is_new);
+            let usable = others.filter(|record| self.excluded(record, withdrawn).is_none());
+            older.extend(usable.map(|record| (no, record.clone())));
+            if !one.records.iter().any(|(record, _)| self.is_there(record)) {
+                let mut others = self.store.older(one.unit).iter().filter(is_new);
+                there.extend(others.find(|record| self.is_there(record)).map(|record| (no, record.clone())));
+            }
+        }
+        let (mut states, mut asked, mut is_other) = (self.states_now(), Vec::new(), Map::default());
+        for place in 0.. {
+            let lists: Vec<Notes> = older.iter().filter_map(|(_, record)| record.notes.get(place)).cloned().collect();
+            if lists.is_empty() {
+                break;
+            }
+            self.find_others(lists.iter(), &mut states, &mut asked, &mut is_other)?;
+            older.retain(|(_, record)| record.notes.get(place).is_none_or(|list| !is_other[&list.as_ptr()]));
+        }
+        self.keep_states(states, asked);
+        for of_unit in older.chunk_by(|(one, _), (other, _)| one == other) {
+            let no = of_unit[0].0;
+            let Candidate { unit, records, only, .. } = &mut candidates[no];
+            let place = records.len();
+            records.extend(of_unit.iter().map(|(_, record)| (record.clone(), None)));
+            if tried.contains(&no) {
+                let against = against.and_then(|against| against.get(*unit));
+                let first = of_unit.iter().position(|(_, record)| !self.speaks(against, record));
+                *only = first.map(|after| place + after);
+            }
+        }
+        for (no, record) in there {
+            let records = &mut candidates[no].records;
+            if !records.iter().any(|(has, _)| Rc::ptr_eq(has, &record)) {
+                let why_not = self.excluded(&record, withdrawn);
+                records.push((record, why_not));
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes in `is_other` which of these lists have an answer that is another one now, of those that the engine finds itself.
+    /// Records share lists, so each list is looked at once.
+    fn find_others<'l>(
+        &mut self,
+        lists: impl Iterator<Item = &'l Notes>,
+        states: &mut [State],
+        asked: &mut Vec<NoteNo>,
+        is_other: &mut Map<*const NoteNo, bool>,
+    ) -> Result<()> {
+        let mut new: Vec<&Notes> = lists.filter(|list| !is_other.contains_key(&list.as_ptr())).collect();
+        new.sort_unstable_by_key(|list| list.as_ptr());
+        new.dedup_by_key(|list| list.as_ptr());
+        let of_engine = |list: &&Notes| list.iter().copied().filter(|note| self.engine_answers(*note)).collect();
+        let notes: Vec<Vec<NoteNo>> = new.iter().map(of_engine).collect();
+        self.find_notes(states, asked, notes.iter().flatten().copied())?;
+        let fails = |notes: &Vec<NoteNo>| notes.iter().any(|note| states[*note as usize] == State::Fails);
+        is_other.extend(new.iter().map(|list| list.as_ptr()).zip(notes.iter().map(fails)));
+        Ok(())
+    }
+
     /// Finds the answers for each of these askers. The plug-in is asked in one request what is the same for all.
     fn find_all(&mut self, of_asker: &BTreeMap<Option<AskerNo>, Vec<QuestionNo>>) -> Result<()> {
         let all: Vec<QuestionNo> = of_asker.values().flatten().copied().collect();
@@ -2913,11 +3015,11 @@ impl<'a> Engine<'a> {
 
     /// Picks of each of these units with several usable records the newest against which nothing speaks that the engine
     /// answers itself, as the content of a file, and no answer that was found when an earlier pick did not hold (`against`). It
-    /// asks the plug-in nothing. Where a unit has no such record, nothing is picked, and all count at once.
+    /// asks the plug-in nothing. Where a unit has no such record, nothing is picked: it gives the places of those units.
     ///
     /// Where the picked one holds, it is the one that [`decide`] finds among all, since no newer one does. One that may take over
     /// a result says what each store has, so all of its records count.
-    fn pick(&mut self, candidates: &mut [Candidate], against: &HashMap<&str, Against>) -> Result<()> {
+    fn pick(&mut self, candidates: &mut [Candidate], against: &HashMap<&str, Against>) -> Result<Vec<usize>> {
         let several = |one: &Candidate| {
             if against.get(one.unit).is_some_and(|against| against.is_all) {
                 return None;
@@ -2928,34 +3030,22 @@ impl<'a> Engine<'a> {
         let mut open: Vec<(usize, usize)> =
             candidates.iter().enumerate().filter_map(|(no, one)| Some((no, several(one)?))).collect();
         if open.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
+        let mut tried: Vec<usize> = open.iter().map(|(no, _)| *no).collect();
         let (mut states, mut asked) = (self.states_now(), Vec::new());
-        // Records share lists, so each list is looked at once.
         let mut is_other: Map<*const NoteNo, bool> = Map::default();
         while !open.is_empty() {
             // What the plug-in said already speaks against a result before anybody looks at its files.
             for (no, place) in &mut open {
-                let Some(Against { now, .. }) = against.get(candidates[*no].unit) else { continue };
-                let speaks = |note: &NoteNo| {
-                    let note = self.store.facts.notes.get(*note);
-                    now.get(&note.question).is_some_and(|now| !holds(&note.answer, now))
-                };
-                let is_out = |record: &Record| record.notes.iter().flat_map(|list| list.iter()).any(speaks);
-                while candidates[*no].records.get(*place).is_some_and(|(record, _)| is_out(record)) {
-                    *place = candidates[*no].usable_from(*place + 1).unwrap_or(usize::MAX);
+                let (one, against) = (&candidates[*no], against.get(candidates[*no].unit));
+                while one.records.get(*place).is_some_and(|(record, _)| self.speaks(against, record)) {
+                    *place = one.usable_from(*place + 1).unwrap_or(usize::MAX);
                 }
             }
             open.retain(|(no, place)| *place < candidates[*no].records.len());
             let lists = open.iter().flat_map(|(no, place)| candidates[*no].records[*place].0.notes.iter());
-            let mut new: Vec<&Notes> = lists.filter(|list| !is_other.contains_key(&list.as_ptr())).collect();
-            new.sort_unstable_by_key(|list| list.as_ptr());
-            new.dedup_by_key(|list| list.as_ptr());
-            let of_engine = |list: &&Notes| list.iter().copied().filter(|note| self.engine_answers(*note)).collect();
-            let notes: Vec<Vec<NoteNo>> = new.iter().map(of_engine).collect();
-            self.find_notes(&mut states, &mut asked, notes.iter().flatten().copied())?;
-            let fails = |notes: &Vec<NoteNo>| notes.iter().any(|note| states[*note as usize] == State::Fails);
-            is_other.extend(new.iter().map(|list| list.as_ptr()).zip(notes.iter().map(fails)));
+            self.find_others(lists, &mut states, &mut asked, &mut is_other)?;
             let mut next = Vec::new();
             for (no, place) in open {
                 let one = &candidates[no];
@@ -2968,7 +3058,17 @@ impl<'a> Engine<'a> {
             open = next;
         }
         self.keep_states(states, asked);
-        Ok(())
+        tried.retain(|no| candidates[*no].only.is_none());
+        Ok(tried)
+    }
+
+    /// Whether an answer that was found when an earlier pick did not hold is another one than this record has.
+    fn speaks(&self, against: Option<&Against>, record: &Record) -> bool {
+        let Some(Against { now, .. }) = against else { return false };
+        record.notes.iter().flat_map(|list| list.iter()).any(|note| {
+            let note = self.store.facts.notes.get(*note);
+            now.get(&note.question).is_some_and(|now| !holds(&note.answer, now))
+        })
     }
 
     /// Notes what speaks against the picked record of this unit, which does not hold for this answer of it (`why`): that one,
@@ -3207,6 +3307,11 @@ impl<'a> Engine<'a> {
         self.store.is_of_before(record).then(again)
     }
 
+    /// Whether this unit runs whatever holds, or takes over a result of another store in place of that.
+    fn is_forced(&self, unit: &str) -> bool {
+        self.forces_all || self.forced.contains(unit) || self.take_over.contains_key(unit)
+    }
+
     /// The verdict, and the record that holds.
     fn decide(&self, candidate: &Candidate, looks: &Map<*const NoteNo, Look>, doubted: &Writes) -> Decided {
         let found = match candidate.only {
@@ -3225,9 +3330,7 @@ impl<'a> Engine<'a> {
         if is_own && record.ended != Ended::Done {
             return Decided::Is(failed(), Some(record.clone()));
         }
-        let is_forced =
-            self.forces_all || self.forced.contains(candidate.unit) || self.take_over.contains_key(candidate.unit);
-        if !is_own && is_forced {
+        if !is_own && self.is_forced(candidate.unit) {
             let why = Why::Excluded(Excluded::new(NotUsed::Asked, "it was asked to run"));
             return Decided::Is(Verdict::Run(why), None);
         }
@@ -3480,9 +3583,12 @@ impl<'a> Engine<'a> {
     /// `None` where the unit has one record or none, or where no record's outputs are all there.
     fn stands_on(&self, candidate: &Candidate) -> Option<usize> {
         candidate.records.get(1)?;
-        let is_there =
-            |record: &Record| !record.outputs.is_empty() && matches!(self.in_place(record), Verdict::Keep { .. });
-        candidate.records.iter().position(|(record, _)| is_there(record))
+        candidate.records.iter().position(|(record, _)| self.is_there(record))
+    }
+
+    /// Whether this record has outputs and they are in their places.
+    fn is_there(&self, record: &Record) -> bool {
+        !record.outputs.is_empty() && matches!(self.in_place(record), Verdict::Keep { .. })
     }
 
     fn in_place(&self, record: &Record) -> Verdict {
@@ -3852,7 +3958,9 @@ impl<'a> Engine<'a> {
             return None;
         }
         let older = self.store.older(unit).iter().take(OLDER);
-        let records = self.store.records(unit).iter().chain(older);
+        // It was decided with all that can hold.
+        let known = self.held.get(unit).map(|held| self.older_of_same(unit, &held.before));
+        let records = self.store.records(unit).iter().chain(older).chain(known.into_iter().flatten());
         let rest = |rest: &Question| World::answers(rest).then(|| self.world.foreseen_by(rest)).flatten();
         self.find_asked(unit, records, |_, question| self.world.untold(question), |_, question| rest(question))
     }
@@ -4971,7 +5079,9 @@ impl<'a> Engine<'a> {
         let at = self.begin_looks()?;
         let withdrawn = self.store.withdrawn()?;
         self.today.begin(at, self.ended(), &self.world, &self.store.facts);
-        let candidates = self.candidates(&units.iter().collect::<Vec<_>>(), &withdrawn)?;
+        let units: Vec<&Unit> = units.iter().collect();
+        let mut candidates = self.candidates(&units, &withdrawn)?;
+        self.add_older(&units, &mut candidates, &withdrawn, &[], None)?;
         let both = candidates.iter().map(|one| (one.in_the_next_run(false), one.in_the_next_run(true)));
         let later = both.filter_map(|(alone, next)| Some((alone?, next?, None))).collect();
         self.note_later(later)
