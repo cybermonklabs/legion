@@ -66,7 +66,7 @@ var (
 
 func myAgentRootSeen(root, viewerParam string) string {
 	return `exists (select 1 from messages seen_root where seen_root.id = ` + root +
-		` and ` + access.MessageClause("seen_root", viewerParam) + ` offset 0)`
+		` and ` + access.ConversationClause("seen_root", viewerParam) + ` offset 0)`
 }
 
 func heldMyAgentPageQuery(state string, from *myRepliesCursor, counted, forward bool, viewerParam string) string {

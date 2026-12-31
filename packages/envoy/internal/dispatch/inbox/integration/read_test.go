@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -364,9 +365,10 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 }
 
 // TestSeenConversationsAreTheMessageRules: of each of a person's direct messages to agents,
-// SeenConversations answers what access.MessageClause answers of that message, for each kind of set
-// of parties that a message can hold and each kind of reader. The first groups the messages by their
-// parties, and the second judges one message.
+// SeenConversations and access.ConversationClause answer what access.MessageClause answers of an
+// answer from the agent it is addressed to, for each kind of set of parties that a conversation can
+// hold and each kind of reader. The first groups the conversations by their parties, the second
+// judges one conversation and the third one message.
 func TestSeenConversationsAreTheMessageRules(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -419,6 +421,12 @@ func TestSeenConversationsAreTheMessageRules(t *testing.T) {
 				select 'message', m.id::text, 'message', 'project', 'live', m.created_at, m.author, 0, $2::text[] from messages m where m.id = $1::uuid`, id, root.parties)
 		}
 	}
+	const answered = "It is at nine."
+	exec(t, s.db, `insert into messages (author, body, in_reply_to)
+		select jsonb_build_object('kind', 'session', 'id', substr(m.target, 9)), $2, m.id from messages m where m.id = any($1::uuid[])`, slices.Collect(maps.Keys(names)), answered)
+	exec(t, s.db, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+		select 'message', m.id::text, 'message', 'project', 'live', m.created_at, m.author, 0, began.parties
+		from messages m join graph_nodes began on began.kind = 'message' and began.id = m.in_reply_to::text where m.body = $1`, answered)
 	agent := func(session, owner string, projects ...string) model.Actor {
 		return model.Actor{Kind: "session", ID: session, Owner: &owner,
 			Credential: &model.Credential{Session: session, Scopes: []string{model.ScopePerson}, Projects: projects}}
@@ -448,7 +456,7 @@ func TestSeenConversationsAreTheMessageRules(t *testing.T) {
 		slices.Sort(held)
 		return held
 	}
-	partly := 0
+	partly, beganAlone := 0, 0
 	for _, reader := range []struct {
 		name  string
 		actor model.Actor
@@ -457,7 +465,8 @@ func TestSeenConversationsAreTheMessageRules(t *testing.T) {
 		{"carol, who is listed on SECRET", model.BrowserActor(carol)},
 		{"dan, a restricted member", model.BrowserActor(dan)},
 		{"alice's agent on CORE", agent("elsewhere", alice, "CORE")},
-		{"the agent core itself", agent("core", alice, "CORE")},
+		{"the agent core itself, which began one with secret", agent("core", alice, "CORE")},
+		{"the agent core-2, which began one with core", agent("core-2", alice, "CORE")},
 		{"the agent secret itself", agent("secret", bob, "SECRET")},
 		{"carol's agent that names CORE", agent("of-carol", carol, "CORE")},
 		{"the server", model.ServerReader},
@@ -473,16 +482,26 @@ func TestSeenConversationsAreTheMessageRules(t *testing.T) {
 		grouped := seenOf(`with `+inboxsql.SeenConversations(inboxsql.MyAgentInboxRoots, "$4")+`
 			select root_id from seen_conversations`, viewer)
 		judged := seenOf(inboxsql.MyAgentInboxRoots+`
-			select root.id from roots r join messages root on root.id = r.root_id where `+access.MessageClause("root", "$4"), viewer)
-		if !slices.Equal(grouped, judged) {
-			t.Errorf("%s reads %q by SeenConversations and %q by the message rule", reader.name, named(grouped), named(judged))
+			select r.root_id from roots r join messages answer on answer.in_reply_to = r.root_id and answer.body = '`+answered+`' where `+access.MessageClause("answer", "$4"), viewer)
+		of := func(clause func(alias, viewer string) string) []string {
+			t.Helper()
+			return seenOf(inboxsql.MyAgentInboxRoots+` select root.id from roots r join messages root on root.id = r.root_id where `+clause("root", "$4"), viewer)
 		}
+		for by, seen := range map[string][]string{"SeenConversations": grouped, "ConversationClause": of(access.ConversationClause)} {
+			if !slices.Equal(seen, judged) {
+				t.Errorf("%s reads %q by %s and %q by the rule of an answer", reader.name, named(seen), by, named(judged))
+			}
+		}
+		beganAlone += len(of(access.MessageClause)) - len(judged)
 		if held := len(judged); held > 0 && held < len(names) {
 			partly++
 		}
 	}
 	if partly < 3 {
 		t.Errorf("%d readers read some of the conversations and not others, want three or more", partly)
+	}
+	if beganAlone != 2 {
+		t.Errorf("%d first messages are read by a reader who does not read an answer, want the two that core wrote to secret", beganAlone)
 	}
 }
 
