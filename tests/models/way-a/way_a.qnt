@@ -1118,7 +1118,8 @@ module wayA {
         lostUnread: Set(), rowsHeld: SESSIONS.mapBy(s => if (s == "s1" and began) Set(k4)
           else if (s == "s1" and p == "rowRestored") Set(k1) else Set()), rowBackAt: -1,
         silent: Set(), refused: tuples(REPLICAS, SESSIONS).mapBy(k => 0), alerts: 0, takeoverAt: -1,
-        taken: Set(), runGaps: Set(),
+        taken: Set(), runGaps: Set(), atBucketLoss: Set(), looked: Set(), beganNew: false, noGapDue: Set(),
+        placeShown: false, signPlace: -1, readAgain: Set(),
       },
     }
 
