@@ -47,7 +47,7 @@ type ListAnswerCache struct {
 	// Forget moves the generation on and drops every answer, each holding keeping.
 	keeping sync.Mutex
 
-	listAnswersTestHooks
+	hooks listAnswersTestHooks
 }
 
 func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool {
@@ -59,7 +59,7 @@ func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool 
 		return false
 	}
 	writeListAnswerBytes(w, key.gzip, kept)
-	c.afterKeptAnswer()
+	c.hooks.afterKeptAnswer()
 	return true
 }
 
