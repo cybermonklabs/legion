@@ -82,6 +82,7 @@ import {
   HISTORICAL_TREE_CONTENTS,
   HISTORICAL_TREE_MEMBER_CLASSES,
   HISTORICAL_TREE_MEMBERSHIPS,
+  HIDDEN_DELIVERY_CAUSE,
   HISTORICAL_TREE_PARTS,
   HISTORICAL_TREE_REASONS,
   HISTORICAL_TREE_SHAPES,
@@ -153,6 +154,7 @@ import {
   STALE_EPOCH_CODE,
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
+  WITHHELD_EVENT_TYPE,
 } from "../src/dispatch-api";
 import { EVENT_TYPE_MEMBERS } from "../src/dispatch-api-event-members";
 import {
@@ -608,6 +610,11 @@ const StoreUnconfirmedCause = ${JSON.stringify(STORE_UNCONFIRMED_CAUSE)}
 // string the dashboard keys its retry wording on cannot drift apart.
 const KeptForwardUnconfirmedCause = ${JSON.stringify(KEPT_FORWARD_UNCONFIRMED_CAUSE)}
 
+// HiddenDeliveryCause is the reason of a failed delivery for a reader who may not see the agent.
+// Generated from HIDDEN_DELIVERY_CAUSE in packages/contracts so the string Dispatch writes and the
+// string the dashboard keys its retry wording on cannot drift apart.
+const HiddenDeliveryCause = ${JSON.stringify(HIDDEN_DELIVERY_CAUSE)}
+
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's
 // cannot drift apart.
@@ -929,6 +936,11 @@ const DispatchEventBodyMax = ${DISPATCH_EVENT_BODY_MAX}
 var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
 }
+
+// DispatchWithheldEvent is the type of the row that one issue's event list shows in place of a child event whose child its reader
+// may not see. Dispatch writes no event of this type. Generated from WITHHELD_EVENT_TYPE in packages/contracts, which Dispatch's web
+// app reads to draw no line for the row.
+const DispatchWithheldEvent = ${JSON.stringify(WITHHELD_EVENT_TYPE)}
 
 // DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
 // search keeps versions of: an issue's title or primary document, or the body of a comment, a

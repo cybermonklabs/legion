@@ -109,7 +109,7 @@ func (i *Importer) importPushes(source EnabledSource) {
 			pushLogger(source, branch).Info(importedAfterPushMessage, "commit", commit, "pushes", covered)
 		case errors.Is(err, ErrNoSource), stopping:
 		default:
-			pushLogger(source, branch).Warn(importAfterPushFailedMessage, "pushes", covered, "error", err)
+			pushLogger(source, branch).Warn(importAfterPushFailedMessage, "pushes", covered, "error", loggedFailure(err))
 		}
 		if uncovered > 0 {
 			pushLogger(source, branch).Warn(pushesUncoveredMessage, "pushes", uncovered)

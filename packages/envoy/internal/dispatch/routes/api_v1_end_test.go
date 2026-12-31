@@ -151,9 +151,9 @@ func requireNoAPIV1Headers(t *testing.T, path string, headers http.Header) {
 //nolint:paralleltest // captureAccessLog replaces the default logger and accesslog output.
 func TestAnAPIV1AddressNoRouteServesWritesAnAccessLogLine(t *testing.T) {
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.TestHooks = everyRouteHooks() })
-	for _, request := range []struct{ method, path string }{
-		{http.MethodGet, "/api/v1/no-such-route"},
-		{http.MethodDelete, "/api/v1/schema/blocks"},
+	for _, request := range []struct{ method, path, logged string }{
+		{http.MethodGet, "/api/v1/no-such-route", "/api/v1/{name}"},
+		{http.MethodDelete, "/api/v1/schema/blocks", "/api/v1/schema/blocks"},
 	} {
 		call := fmt.Sprintf("%s %s", request.method, request.path)
 		logged := captureAccessLog(t)
@@ -178,8 +178,8 @@ func TestAnAPIV1AddressNoRouteServesWritesAnAccessLogLine(t *testing.T) {
 		if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
 			t.Fatalf("%s: access-log line %q does not read as its members, the status a number: %v", call, lines[0], err)
 		}
-		if line.Method != request.method || line.Path != request.path || line.Status != http.StatusGone || line.Address != "192.0.2.1" || line.UserAgent != "legacy-client/1.0" {
-			t.Errorf("%s: access-log line %q, want the method, the path, 410, address 192.0.2.1 and user_agent legacy-client/1.0", call, lines[0])
+		if line.Method != request.method || line.Path != request.logged || line.Status != http.StatusGone || line.Address != "192.0.2.1" || line.UserAgent != "legacy-client/1.0" {
+			t.Errorf("%s: access-log line %q, want the method, path %s, 410, address 192.0.2.1 and user_agent legacy-client/1.0", call, lines[0], request.logged)
 		}
 	}
 }

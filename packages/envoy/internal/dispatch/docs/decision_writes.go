@@ -273,8 +273,8 @@ func (r *issueRestore) refuseUnwrittenReadings() error {
 		}
 		id := converted.reading.ID()
 		if !r.readingsWritten[converted.askDocument.id][id] {
-			return fmt.Errorf("the decisions step wrote the reading of the section %q of %s into no block: %s holds no ask block %s to take it, so it converts nothing of %s this pass",
-				converted.section.title, r.decisions.address, converted.askDocument.address, converted.askBlock, r.issue)
+			return fmt.Errorf("the decisions step wrote the reading of the section %s of %s into no block: %s holds no ask block %s to take it, so it converts nothing of %s this pass",
+				converted.section.headingID(), r.decisions.address, converted.askDocument.address, converted.askBlock, r.issue)
 		}
 	}
 	return nil

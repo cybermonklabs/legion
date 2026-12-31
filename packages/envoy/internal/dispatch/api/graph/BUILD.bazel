@@ -88,6 +88,7 @@ go_library(
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/usecases/asking",

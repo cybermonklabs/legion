@@ -59,8 +59,16 @@ func NewWithHandler(machineID string, handler slog.Handler, opts ...Option) *Log
 // reads: time, severity and message, then the attributes. A top-level attribute that a caller names
 // time, level, msg, severity or message is written as attr_<name>, because JSON readers disagree on
 // an object that names a member twice.
-func NewCloudHandler(w io.Writer) slog.Handler {
-	return cloudHandler{Handler: slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr})}
+func NewCloudHandler(w io.Writer) slog.Handler { return NewCloudHandlerReplacing(w, nil) }
+
+// NewCloudHandlerReplacing is NewCloudHandler with each attribute of its line, the severity and the
+// message included, passed through replace, as slog.HandlerOptions.ReplaceAttr is called.
+func NewCloudHandlerReplacing(w io.Writer, replace func(groups []string, attr slog.Attr) slog.Attr) slog.Handler {
+	attr := cloudAttr
+	if replace != nil {
+		attr = func(groups []string, a slog.Attr) slog.Attr { return replace(groups, cloudAttr(groups, a)) }
+	}
+	return cloudHandler{Handler: slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: attr})}
 }
 
 type cloudHandler struct {

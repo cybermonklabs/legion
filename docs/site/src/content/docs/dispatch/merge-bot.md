@@ -918,7 +918,8 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   details require access to the linked project.
 - `GET /api/v2/merge-bot/shadow` compares proposals with actual merge-group runs and queue reads.
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
-  heads. Missing membership, entry evidence or tests does not imply agreement.
+  heads. Missing membership, entry evidence or tests does not imply agreement. A reader who does not
+  see every project reads no test name there: no record proves which pull requests a run tested.
 - `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
   terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
   day they started. It returns an empty list when none started (or ended). Departure test details
@@ -941,7 +942,8 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   the committer date of the squash commit the bot's own merge call made, which GitHub sets when it
   makes that commit, up to a second before the pull request's `merged_at`),
   `refused_kind` (the [HTTP API reference](/legion/dispatch/reference/api/) says
-  what each kind, and an empty one, means), `refused_reason` (the refusal's words),
+  what each kind, and an empty one, means), `refused_reason` (the refusal's words, or a fixed
+  sentence for a reader who does not see one of the layers' pull requests),
   `intended_at` (when the bot wrote the row, before its post), `posted_at`, `confirmed_at`,
   `refused_at` (when the bot first recorded the refusal) and `failure_posted_at` (when it first
   recorded `merge-bot` failure posted on each head that did not merge). A layer's `commit` is empty

@@ -268,7 +268,7 @@ type issueWriteRead struct {
 	assignee                      *string
 	assigneeProvided              bool
 	parent                        *string
-	parentProvided                bool
+	parentNamed, parentProvided   bool
 	components                    *componentsInput
 	componentsProvided            bool
 	repo, dueDate                 *string
@@ -372,7 +372,7 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 	if read.assignee, read.assigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee, call.Key); err != nil {
 		return issueWriteRead{}, err
 	}
-	if read.parent, read.parentProvided, err = parseIssueParent(input.Parent); err != nil {
+	if read.parent, read.parentNamed, err = parseIssueParent(input.Parent); err != nil {
 		return issueWriteRead{}, err
 	}
 	if read.components, read.componentsProvided, err = parseIssueComponents(input.Components); err != nil {
@@ -392,6 +392,9 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 	}
 	if read.parent != nil {
 		read.parentKey = *read.parent
+	}
+	if read.parentProvided, err = movesSeenParent(ctx, q, call.Key, read.parent, read.parentNamed); err != nil {
+		return issueWriteRead{}, err
 	}
 	read.targets = read.waits
 	if input.NeedsAdd != nil {
@@ -599,7 +602,7 @@ func (s *Server) PrepareIssueWrite(
 	mutation := GoingMutation(ctx)
 	restoreRank := mutation != nil && mutation.Rank != nil
 	waitsProvided, changesBlockers := read.waits.Provided, read.changesBlockers
-	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
+	advances, status := read.advances, read.status
 	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
 	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
 	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
@@ -827,6 +830,10 @@ func (s *Server) PrepareIssueWrite(
 	if s.AfterIssueLoad != nil {
 		s.AfterIssueLoad(ctx, key)
 	}
+	if read.parentNamed && parent == nil && before.Parent != nil && parentProvided != parentSeen(ctx, before.Parent) {
+		return IssueWriteResult{}, Errorf(apicode.ParentContended,
+			"%s changed while this request waited to lock it, so nothing was applied: read the issue and retry", key)
+	}
 	if fold != nil && before.Status == "done" {
 		if err := fold.verifyRetry(ctx, tx, key, call.Writer); err != nil {
 			return IssueWriteResult{}, err
@@ -924,13 +931,13 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
+	blockersMoved, err := blockerChangeOf(ctx, tx, callerProject, before, read)
+	if err != nil {
+		return IssueWriteResult{}, err
+	}
 	var needsChange *issueNeedsChange
 	if changesBlockers {
-		change, err := mergeNeeds(before.BlockedBy, blockerAdds, blockerRemoves)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		needsChange = &change
+		needsChange = &blockersMoved
 	}
 	labels, labelsAfter, labelsMerged, err := patchLabelsOf(call, read, before)
 	if err != nil {
@@ -1009,10 +1016,10 @@ func (s *Server) PrepareIssueWrite(
 	if assigneeProvided {
 		set("assignee", assignee)
 	}
-	if parentProvided {
+	if read.parentNamed {
 		var parentValue any
-		if parent != nil {
-			parentValue = *parent
+		if afterParent != nil {
+			parentValue = *afterParent
 		}
 		set("parent_key", parentValue)
 	}
@@ -1133,7 +1140,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if waitsProvided {
-			if err := writeBlockedBy(ctx, tx, trees, key, before.Project, callerProject, targets); err != nil {
+			if err := writeBlockedBy(ctx, tx, trees, key, before.Project, callerProject, targets, blockersMoved.Removed); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1571,10 +1578,6 @@ func (s *Server) PrepareIssueWrite(
 				if err != nil {
 					return fmt.Errorf("encode the checked admission reply: %w", err)
 				}
-				reply, err = ProjectAdmissionLinks(ctx, tx, reply)
-				if err != nil {
-					return err
-				}
 				admissionReply = reply
 				point := IssueAdmissionRecovery{Reply: string(reply), Issue: issue.Key, Project: issue.Project, Revision: issue.LastSeq}
 				for _, event := range appended {
@@ -1860,17 +1863,16 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 	}
 	viewer, held := ViewerFrom(ctx)
 	hides := held && !access.SeesEveryRow(viewer)
-	const hiddenOwner = "an issue of another project"
 	exactOwners := make(map[string]string, len(links))
 	foldedOwners := make(map[string]string, len(foldedURLs))
 	var url, owner, project string
 	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
 		if hides && !slices.Contains(viewer.Sees, project) {
-			owner = hiddenOwner
+			owner = hiddenLinkHolder
 		}
 		exactOwners[url] = owner
 		if github, ok := githubLinkForms(url); ok {
-			if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenOwner {
+			if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenLinkHolder {
 				foldedOwners[github.comparison] = owner
 			}
 		}
@@ -1887,7 +1889,7 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 			return err
 		}
 		owner := exactOwners[link.URL]
-		if (owner == "" || owner == hiddenOwner) && !retained[link.URL] {
+		if (owner == "" || owner == hiddenLinkHolder) && !retained[link.URL] {
 			if github, ok := githubLinkForms(link.URL); ok {
 				owner = cmp.Or(foldedOwners[github.comparison], owner)
 			}

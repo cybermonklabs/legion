@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -102,7 +103,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					t.Fatal(err)
 				}
 				defer tx.Rollback(ctx)
-				stored, err := goingrun.Read(ctx, tx, run, "alice")
+				stored, err := goingrun.Read(ctx, tx, run, person)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -127,8 +128,11 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				}
 				send := callerSend{method: http.MethodPut, target: "/api/v2/going-runs/" + run}
 				if reversal {
-					stopped := w.tour.Send(t, w.tour.RequireMounted(t, http.MethodPut, "/going-runs/{id}/state"),
-						testserver.TourRequest{Path: map[string]string{"id": run}, Body: map[string]string{"state": "stopped"}, As: testserver.TourBearer(w.tour.PersonToken)}, "")
+					stop := callerSend{method: http.MethodPut, target: send.target + "/state", body: map[string]string{"state": "stopped"},
+						header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}.Request(t, "", "")
+					stop.Header.Set(identity.IAPAssertionHeader, signed.iapAssertion)
+					stopped := httptest.NewRecorder()
+					signed.handler.ServeHTTP(stopped, stop)
 					if stopped.Code != http.StatusOK {
 						t.Fatalf("finish the reversal's run: %d %s", stopped.Code, stopped.Body)
 					}
@@ -211,6 +215,23 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					w.placeSession(t, apitest.TourRecipient, built.target.project)
 					return built
 				}
+			}
+		}
+	}
+	if build, ok := requests[callerAgentMark]; ok {
+		requests[callerAgentMark] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+			made := build(t, w, m)
+			testcleanup.Add(t, func() {
+				apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
+			})
+			return func(t *testing.T) callerBuilt {
+				w.tour.Project(t)
+				built := made(t)
+				session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+				built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
+				built.target.session = session
+				w.placeSession(t, session, built.target.project)
+				return built
 			}
 		}
 	}
@@ -507,7 +528,7 @@ func callerGET(drive apitest.RowDrive) callerRequest {
 		return w.readsBuild(mount, func(t *testing.T) callerSend {
 			target := cmp.Or(drive.StepReportTarget, drive.Target)
 			if (strings.Contains(target, "$workflow") || strings.Contains(target, "$liveLaunch")) && w.drive.Values["workflowIssue"] == "" {
-				w.drive.SeedWorkflowReads(t)
+				w.seedWorkflowReads(t)
 			}
 			if strings.Contains(target, "$outsideExecutor") && w.drive.Values["outsideExecutor"] == "" {
 				w.drive.SeedOutsideGrantRead(t)
@@ -528,6 +549,24 @@ func callerGET(drive apitest.RowDrive) callerRequest {
 				return value
 			})}
 		})
+	}
+}
+
+func (w *callerWorld) seedWorkflowReads(t *testing.T) {
+	t.Helper()
+	private := slices.Contains(w.strings(t, `select key from projects where visibility = $1`, model.ProjectPrivate), apitest.DriveProject)
+	show := func(visibility string) {
+		apitest.AccessWrite(t, w.database, "make "+apitest.DriveProject+" "+visibility, func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, apitest.DriveProject, visibility, model.Actor{Kind: "user", ID: "alice"})
+			return err
+		})
+	}
+	if private {
+		show(model.ProjectPublic)
+	}
+	w.drive.SeedWorkflowReads(t)
+	if private {
+		show(model.ProjectPrivate)
 	}
 }
 

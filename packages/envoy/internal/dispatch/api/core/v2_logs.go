@@ -176,10 +176,6 @@ func OwnerEventsPage(ctx context.Context, owner Owner, read OwnerEventsRead) (pa
 		conditions = append(conditions, "e.id = any("+argument(read.Ids)+")")
 	}
 	where = ` where ` + strings.Join(conditions, " and ")
-	if owner.IssueKey != nil {
-		visible, bound := ChildEventVisibility(ctx, arguments)
-		where, arguments = where+visible, bound
-	}
 	whereArguments = arguments[:len(arguments):len(arguments)]
 	page = where + ` order by e.seq ` + SqlDirection(read.Sort) +
 		` limit ` + argument(read.Page.Limit) + ` offset ` + argument(read.Page.Offset)

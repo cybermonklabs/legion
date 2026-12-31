@@ -16,14 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func setDefaultLogger(w io.Writer) {
-	slog.SetDefault(slog.New(logging.NewCloudHandler(w)))
+	slog.SetDefault(slog.New(serverlog.NewHandler(w)))
 }
 
 func prepareStartup(build buildOptions) *startupState {

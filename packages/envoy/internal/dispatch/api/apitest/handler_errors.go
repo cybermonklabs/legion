@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -19,7 +20,9 @@ const ClosedByClientLine = `level=DEBUG msg="dispatch: request closed by its cli
 func CaptureDebugLog(t *testing.T) *LogBuffer {
 	t.Helper()
 	logged := &LogBuffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	options := logform.Options()
+	options.Level = slog.LevelDebug
+	logtest.SetDefault(t, slog.NewTextHandler(logged, options))
 	testcleanup.Add(t, accesslog.SetOutput(logged))
 	return logged
 }
