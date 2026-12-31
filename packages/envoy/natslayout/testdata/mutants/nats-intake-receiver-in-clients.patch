@@ -6,12 +6,12 @@
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -581,7 +581,7 @@
+@@ -598,7 +598,7 @@
  		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
  		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ServingAccount),
  		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
 -		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
 +		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, ClientsAccount),
  		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
+ 		place(natsgrant.KindSessionMove, natscred.ServiceUser, MoveToolAccount),
  		place(natsgrant.KindBrokerWake, natscred.ServiceUser, BrokerWakeAccount),
- 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),

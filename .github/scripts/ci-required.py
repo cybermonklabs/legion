@@ -68,6 +68,9 @@ GAZELLE_INPUTS = (
 DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
+CLIENT = 'packages/daemon/internal/dispatch'
+CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
+CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 OUTBOX = DISPATCH + '/outbox'
@@ -265,6 +268,9 @@ def related_targets(changed, definitions, script_tests):
         targets[OUTBOX] = PUBLISH_ORDER
     if any(name == BROKER_TREE or name.startswith(BROKER_TREE + '/') for name in changed):
         targets[BROKER_PACKAGE] = BROKER_CHECKS
+    if changed & CLIENT_INPUTS or any(
+            name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
+        targets[CLIENT] = {'api_document_test'}
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
