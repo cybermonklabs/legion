@@ -438,8 +438,9 @@ func (q *taskIssueQueue) wakeQueuedRootsAfterParentChange(ctx context.Context, a
 }
 
 const (
-	todoBeforeHoldLine = "task custody: a todo no later than the event that holds the issue in its own log leaves the hold"
-	todoNotMoveLine    = "task custody: an event that is not the issue's own authorized move back to todo leaves the hold"
+	todoBeforeHoldLine   = "task custody: a todo no later than the event that holds the issue in its own log leaves the hold"
+	todoNotMoveLine      = "task custody: an event that is not the issue's own authorized move back to todo leaves the hold"
+	todoStoppedAgainLine = "task custody: a stop of the root after its todo in its own log holds it again, so the todo leaves the hold"
 )
 
 // provenHold is the event that holds an issue, by the sequence of that event in the issue's own log.
@@ -517,6 +518,32 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 		hold.seq = max(current.LastDispatchSeq, ownPark)
 	}
 	return hold, nil
+}
+
+// ownStopAfterTodo folds the own log of a root that its own stop holds from its todo at todo on
+// (INFRA-3570 R36): a later move to Backlog or another parked status, or a later removal of the Legion
+// label, holds the root again, so that todo does not resume it. It answers the sequence of the first
+// such stop after todo through through, or zero where none follows it or key is not such a root.
+// Another event changes nothing: an in_progress move, a retitle or a reparent after the todo leaves
+// the resume.
+func (q *taskIssueQueue) ownStopAfterTodo(ctx context.Context, key string, todo, through int64) (int64, error) {
+	if todo <= 0 || through <= todo {
+		return 0, nil
+	}
+	current, err := q.readTaskIssue(ctx, "read the root before reading the stops after its todo", key)
+	if err != nil || current == nil || current.StoppedBy != key || !claim.IsTreeRoot(current.Key, current.Tree) {
+		return 0, err
+	}
+	later, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, key, todo, through)
+	if err != nil {
+		return 0, fmt.Errorf("read the event log of %s after its todo at %d for a stop that holds it again: %w", key, todo, err)
+	}
+	for _, event := range later {
+		if life := event.Lifecycle; life != nil && (life.Change.Parked || life.Change.RemovedLabel) {
+			return life.Hint.Revision, nil
+		}
+	}
+	return 0, nil
 }
 
 // parkProof reads the move into a parked status that fact's park stands on, where fact may carry a
@@ -1072,6 +1099,18 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 	return nil, resumed, err
 }
 
+// rootNeedsHistory says that snapshot's issue is a root that Legion records with no parent and whose
+// todo asks for its history (record.Issue.TaskRootNeedsHistory).
+func (q *taskIssueQueue) rootNeedsHistory(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
+	issue, err := store.ReadOnly(ctx, q.work.pool, "read the root before its todo under a parent task", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return record.NewStore().Issue(ctx, tx, snapshot.Issue)
+	})
+	if err != nil || issue == nil {
+		return false, err
+	}
+	return issue.TaskRootNeedsHistory(snapshot.Revision), nil
+}
+
 func (q *taskIssueQueue) checkTaskRootAdmission(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 	if !snapshot.Open || !snapshot.Labeled || snapshot.Status != "todo" {
 		return errTaskRootAdmissionMoved
@@ -1215,10 +1254,10 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		life := *event.Lifecycle
 		switch {
 		case life.Change.Resumed || life.Change.OwnTodo:
-			if !took && local.StoppedBy != snapshot.Issue {
+			if !took && !held {
 				continue
 			}
-			q.work.log.Info("issue worker: a move to todo the worker missed resumes at its own event the stop this read took or the issue's own stop", "issue", snapshot.Issue,
+			q.work.log.Info("issue worker: taking a missed move to todo at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
 			resumed := snapshot
 			if life.Issue.Parent != "" && (dispatch.Parked(snapshot.Status) || snapshot.Status == "triage") {
@@ -1272,7 +1311,18 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		}
 		fact.TaskRootHistory = history
 	}
-	if change.Resumed && snapshot.Open && snapshot.Parent == nil && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" {
+	reopen := change.Resumed && snapshot.Open && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage"
+	if reopen && snapshot.Parent != nil {
+		// A root that began, which Legion records with no parent, asks for its history before a todo
+		// re-admits it (TaskRootNeedsHistory), also where Dispatch now shows it under a parent task:
+		// else the custody write would clear its stop while admission refuses that todo, and the root
+		// would stand unstopped at its old generation.
+		var err error
+		if reopen, err = q.rootNeedsHistory(ctx, snapshot); err != nil {
+			return false, err
+		}
+	}
+	if reopen {
 		history, resumed, err := q.recoverTaskRootReopen(ctx, snapshot)
 		if errors.Is(err, errTaskRootAdmissionMoved) {
 			return false, nil
@@ -1348,6 +1398,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	var stoppedSources map[string][]string
 	var resumedSources []string
 	var existing provenHold
+	var laterStop int64
 	// stopAt and move are the sequence and the event of the stop's own move: the event applied here,
 	// or an earlier park it carries, whose event the walk reads Dispatch's subtree at.
 	stopAt, move := fact.Seq, hint.Event
@@ -1387,6 +1438,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 		if existing, err = q.existingHoldOf(ctx, hint.Issue); err != nil {
+			return false, err
+		}
+		if laterStop, err = q.ownStopAfterTodo(ctx, hint.Issue, fact.Seq, snapshot.Revision); err != nil {
 			return false, err
 		}
 	}
@@ -1471,6 +1525,15 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				held, at := current.StoppedBy, current.StopSeq
 				pg.OnCommit(ctx, func() {
 					q.work.log.Info(todoBeforeHoldLine, "issue", hint.Issue, "todo", issue.Seq, "stopped_by", held, "stop_seq", at)
+				})
+				return nil
+			}
+			// A root's own stop after this todo in its log holds it again (ownStopAfterTodo), so only a
+			// todo after that stop resumes it.
+			if laterStop > issue.Seq && current.StoppedBy == current.Key && claim.IsTreeRoot(current.Key, current.Tree) {
+				at := current.StopSeq
+				pg.OnCommit(ctx, func() {
+					q.work.log.Info(todoStoppedAgainLine, "issue", hint.Issue, "todo", issue.Seq, "stop_seq", at, "later_stop_seq", laterStop)
 				})
 				return nil
 			}
@@ -1992,7 +2055,7 @@ func (q *taskIssueQueue) runRoster(ctx context.Context) {
 		q.retryRoster = false
 		pass := q.beginBootPassLocked()
 		q.mu.Unlock()
-		err := q.readRoster(ctx)
+		err := errors.Join(q.work.recoverReleaseEnd(ctx), q.readRoster(ctx))
 		q.endBootPass(ctx, pass, err)
 		if err != nil && ctx.Err() == nil {
 			q.work.log.Warn("could not reconcile the task issue roster", "project", q.work.dispatchProject, "error", err)

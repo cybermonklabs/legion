@@ -57,7 +57,7 @@ func buildOwedSet(t *testing.T, store *Store) map[IndexName]SQLState {
 	}
 }
 
-// c-index-reads, the store test. An empty database migrated through the embedded set starts from
+// An empty database migrated through the embedded set starts from
 // the set's baseline, and its step records every marked build that the baseline does not cover as
 // owed, with no exception: each migration applies with those indexes not built, so no later
 // migration relies on one. The owed set is exactly the owable indexes whose versions the newest
@@ -131,8 +131,8 @@ func TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed(t *testing.T) {
 	})
 }
 
-// c-index-reads' negative controls: each adds to the embedded set a marked build of ib_held_k on a
-// table of rows, which the store test holds back, and then one more migration. Held back, a later
+// Each case adds to the embedded set a marked build of ib_held_k on a
+// table of rows, which the test above holds back, and then one more migration. Held back, a later
 // alter index … set of ib_held_k fails to apply (SQLSTATE 42P01), and so does a foreign key on its
 // key where the build is unique (42830); after a drop of the column the build names, the job's
 // build fails (42703); and a write whose on conflict targets the unique ib_held_k, not built, fails
@@ -222,7 +222,7 @@ func TestOneShippedIndexBuildIsNeverOwed(t *testing.T) {
 	}
 	if want := []string{"20261229000827_pull_request_heads_one_row.up.sql"}; !slices.Equal(never, want) {
 		t.Errorf("the step builds %v at any size of their tables, so the release waits for each; want %v alone: "+
-			"a later migration joins neededByTheirRelease only with a person's approval of that migration", never, want)
+			"no later migration gets this exception, so ship the code that needs its index one release later; one more name changes a rule that a person approved and needs a person's approval first", never, want)
 	}
 }
 
@@ -237,10 +237,7 @@ func TestABuildItsReleaseReliesOnIsNeverOwed(t *testing.T) {
 	}
 	open := func(t *testing.T) *Store {
 		t.Helper()
-		store := openMigratedTestStore(t, shipped[at-1].Version)
-		store.budget = time.Nanosecond
-		store.largeTableBytes = -1
-		return store
+		return openMigratedTestStore(t, shipped[at-1].Version)
 	}
 	requireBuilt := func(t *testing.T, store *Store) uint32 {
 		t.Helper()
@@ -265,13 +262,35 @@ func TestABuildItsReleaseReliesOnIsNeverOwed(t *testing.T) {
 		}
 		return oid
 	}
-	t.Run("a table past the bound and a spent budget", func(t *testing.T) {
-		t.Parallel()
-		requireBuilt(t, open(t))
-	})
-	t.Run("the leftover of a failed build too", func(t *testing.T) {
+	t.Run("a table past the bound", func(t *testing.T) {
 		t.Parallel()
 		store := open(t)
+		store.budget = SmallIndexBuildBudget
+		for _, statement := range []string{
+			"alter table pull_request_heads alter column title set storage external",
+			`insert into pull_request_heads (repo, number, head_sha, state, title)
+				select 'acme/wide', n, 'a', 'open', repeat('x', 1024 * 1024) from generate_series(1, 65) n`,
+		} {
+			if _, err := store.Pool.Exec(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if bytes, _, err := tableSize(ctx, store.Pool, "pull_request_heads"); err != nil || bytes <= store.LargeTableBytes() {
+			t.Fatalf("pull_request_heads holds %d bytes, error %v; want more than the bound, %d", bytes, err, store.LargeTableBytes())
+		}
+		requireBuilt(t, store)
+	})
+	t.Run("a large table and a spent budget", func(t *testing.T) {
+		t.Parallel()
+		store := open(t)
+		store.largeTableBytes = -1
+		store.budget = time.Nanosecond
+		requireBuilt(t, store)
+	})
+	t.Run("the leftover of a failed build", func(t *testing.T) {
+		t.Parallel()
+		store := open(t)
+		store.budget = SmallIndexBuildBudget
 		if _, err := store.Pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, state)
 			values ('Acme/Widgets', 7, 'a', 'open'), ('acme/widgets', 7, 'a', 'open')`); err != nil {
 			t.Fatalf("store one pull request in two spellings: %v", err)
