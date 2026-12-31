@@ -494,6 +494,42 @@ var documentedCalls = map[string]documentedCall{
 		},
 		routes: []string{"PUT /api/v2/issues/{key}/workflow/import/continuation"},
 	},
+	"PostComment": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.PostComment(ctx, callIssue, "body", "key")
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IdempotencyKeyReused, dispatch.IdempotencyKeyInFlight, dispatch.IdempotencyKeyCommitted},
+		routes:      []string{"POST /api/v2/issues/{key}/comments"},
+	},
+	"ReplyInThread": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyInThread(ctx, callIssue, callUUID, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/issues/{key}/comments"},
+	},
+	"ReplyOnAsk": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyOnAsk(ctx, callIssue, callUUID, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/issues/{key}/comments"},
+	},
+	"ReplyToComment": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyToComment(ctx, callUUID, "role:tester", 1, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/comments/{id}/replies"},
+	},
+	"ReplyToMessage": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyToMessage(ctx, callUUID, 1, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/messages/{id}/replies"},
+	},
 }
 
 var rawValues = map[string]reflect.Type{
@@ -639,9 +675,12 @@ var ownStructs = map[string][]string{
 		"unnamed AskThread",
 		"unnamed AskV2",
 		"unnamed CommentReadV2",
+		"unnamed CommentReplyInput",
+		"unnamed CreateCommentInput",
 		"unnamed LegionSetting",
 		"unnamed LogPageOfEvent",
 		"unnamed MessageReadV2",
+		"unnamed MessageReplyInput",
 		"unnamed NoticeCommentInput",
 		"unnamed PageOfScopedEvent",
 		"unnamed PlanRecordInput",
