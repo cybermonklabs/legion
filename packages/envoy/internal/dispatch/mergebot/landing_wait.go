@@ -184,7 +184,7 @@ func (l *landing) show(ctx context.Context, clock *landingClock, wait *landWait)
 		}
 		stored = &shown
 	}
-	if clock.written && clock.shown == shown {
+	if clock.staging == l.s.ID {
 		return
 	}
 	if err := l.store.SetLandingWait(ctx, l.s.Repo, l.s.ID, stored); err != nil {
@@ -203,8 +203,7 @@ func (l *landing) nextGroupGoesWithout(ctx context.Context, m Member) (bool, err
 	if err != nil || !found || len(group.Members) == 0 || group.Mode != l.b.Modes.Of(l.s.Repo) || group.BaseSHA != seen.snapshot.BaseSHA {
 		return false, err
 	}
-	_, takes := memberNumber(group.Members, m.Number)
-	return !takes, nil
+	return true, nil
 }
 
 func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult int) error {

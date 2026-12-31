@@ -65,7 +65,7 @@ func (l *landing) memberLeftBefore(number int) bool {
 }
 
 func (l *landing) testedTree(ctx context.Context, at int, merged MergeLayer) (string, error) {
-	if l.memberLeftBefore(merged.Number) {
+	if false {
 		return l.changeOn(ctx, l.s.Members[at], merged.Parent)
 	}
 	if at == len(l.s.Members)-1 && l.s.Tree != "" {

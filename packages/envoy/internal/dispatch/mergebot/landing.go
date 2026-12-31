@@ -655,7 +655,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if waits != nil {
 		return false, "", waits
 	}
-	if err := l.awaitMergeCall(ctx, unit, slices.IndexFunc(unit, func(m Member) bool { return noConflictResult(prs[m.Number]) })); err != nil {
+	if err := l.awaitMergeCall(ctx, rest, slices.IndexFunc(rest, func(m Member) bool { return noConflictResult(prs[m.Number]) })); err != nil {
 		return false, "", err
 	}
 	if l.s.Tester == TesterBuild {
