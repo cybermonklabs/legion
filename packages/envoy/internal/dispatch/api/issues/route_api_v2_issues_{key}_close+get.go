@@ -66,7 +66,7 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 			return issueCloseState{}, err
 		}
 		answer := issueCloseState{Issue: key, Blockers: []core.IssueCloseBlocker{}}
-		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			issue := model.Issue{Key: key}
 			if err := tx.QueryRow(ctx, `select project_key, status, last_seq from issues where key = $1`, key).
 				Scan(&issue.Project, &issue.Status, &issue.LastSeq); err != nil {

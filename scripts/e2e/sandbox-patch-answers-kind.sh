@@ -39,11 +39,18 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
   local status=$? pid
+  trap '' INT TERM
   for pid in "${proxies[@]}"; do
     kill "$pid" 2>/dev/null || true
   done
-  kind_sandbox_teardown "$(run_status "$status")" "$evidence"
-  rm -rf "$work"
+  if ! kind_sandbox_teardown "$(run_status "$status")" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "sandbox patch answers kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "sandbox patch answers kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
