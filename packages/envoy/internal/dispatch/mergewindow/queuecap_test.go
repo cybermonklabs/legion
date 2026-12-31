@@ -350,6 +350,55 @@ func TestTheReplayOfAPullRequestAtAQueuedHeadTriesTheQueuedOnesFacts(t *testing.
 	}
 }
 
+// The replay of a pull request at a queued head tries the rank that a queued upper layer lends the
+// queued pull request, since that rank decides whether the queued one is a ready top of the head.
+// Under a cap of 8, queued #1 at rank 90 is the lower layer of stack 7 and shares its head with
+// ready #2 at rank 30; queued #4, whose rank is unread, is the layer above #1; and ready #3 at rank
+// 10, at a head of its own, conflicts with that head. Where #4 reads at rank 5, #1 takes it and is a
+// top of the head, so #2 takes its queued verdict, Free; where #4 reads at rank 95, #2 is the head's
+// only ready top and #3 holds it. So #2 is Not judged and has no free admission. Controls: #4's rank
+// read each way.
+//
+// Fails where the replay leaves out the ranks that queued layers lend: #2 is Free and admitted as
+// free.
+func TestTheReplayOfAPullRequestAtAQueuedHeadTriesTheRankThatAQueuedUpperLayerLends(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		rank mergewindow.DeliveryRank
+		want mergewindow.VerdictKind
+	}{
+		{"the rank of #4 unread", mergewindow.DeliveryRank{Unread: "the Dispatch issue of #4"}, mergewindow.NotJudged},
+		{"#4 read at rank 95", issueAt("ACME", 95), mergewindow.Held},
+		{"#4 read at rank 5", issueAt("ACME", 5), mergewindow.Free},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			q := pull(1, issueAt("ACME", 90), queued, layerOf(7, "main"))
+			sibling := pull(2, issueAt("ACME", 30), atHead(q.Head))
+			peer := pull(3, issueAt("ACME", 10))
+			upper := pull(4, row.rank, queued, layerOf(7, q.HeadRef))
+			s := capped(8, inQueue(1, 4), q, sibling, peer, upper)
+			take := mergewindow.BotTake{Take: true}
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{2: take, 3: take}}
+			e := evaluate(s, conflictEdges(q.Head, peer.Head)...)
+			h, v := verdictOf(t, e.Heads, sibling.Number)
+			if h.Conclusion != "success" || h.Title != queuedTitle(q.Number) {
+				t.Fatalf("the shared check is %s %q; want the queued success", h.Conclusion, h.Title)
+			}
+			if v.Kind != row.want || row.want == mergewindow.Held && !slices.Equal(holders(v), []int{3}) {
+				t.Fatalf("#2 = kind %d on %q held by %v; want kind %d", v.Kind, v.Unread, holders(v), row.want)
+			}
+			free := slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
+				return a.Number == sibling.Number && a.Kind == mergewindow.Free
+			})
+			if free != (row.want == mergewindow.Free) {
+				t.Fatalf("#2 admitted as free: %t, want %t; admissions %+v", free, row.want == mergewindow.Free, e.Admissions)
+			}
+		})
+	}
+}
+
 func TestUnreadQueueMoveDoesNotAdmitSiblingAtUnjudgedHead(t *testing.T) {
 	t.Parallel()
 	moving := pull(50, issueAt("ACME", 35), func(p *mergewindow.PullRequest) {
