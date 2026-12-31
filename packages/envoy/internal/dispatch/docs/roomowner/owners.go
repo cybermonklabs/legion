@@ -194,22 +194,33 @@ func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, 
 	return held, err
 }
 
-// TakeAgain takes the document of a claim that Take refused with ErrFenced, where the row shows
-// only a move of this process: it took the free document, or it gave the document up. No other
-// process can have opened the document then, but one can open it later, so the caller first makes
-// sure that this process still hears the others. After any other change it answers ErrFenced.
+// TakeAgain takes the document of a claim that Take refused with ErrFenced, once this process is no
+// longer giving the document up. The row must stand as judged, or show only a move of this process:
+// it took the free document, or it gave the document up. After any other change TakeAgain answers
+// ErrFenced. Another process can have the document open even so, since a process opens a document
+// before it takes it. Its append is refused once the history is replaced, and the caller first makes
+// sure that this process still hears the others.
 func (o *Owners) TakeAgain(ctx context.Context, q store.Queryer, claim Claim) (Held, error) {
 	judged := claim.standing
+	if err := untilSettled(ctx, func() (bool, error) { return !o.releasing(judged.Room), nil }); err != nil {
+		return Held{}, err
+	}
 	standing, err := Read(ctx, q, judged.Room)
 	if err != nil {
 		return Held{}, err
 	}
 	took := judged.Owner != o.process && standing.Owner == o.process && standing.Fence == judged.Fence+1
 	gaveUp := judged.Owner == o.process && standing.Owner == "" && standing.Fence == judged.Fence
-	if !took && !gaveUp {
+	if standing != judged && !took && !gaveUp {
 		return Held{}, ErrFenced
 	}
 	return o.Take(ctx, q, Claim{standing})
+}
+
+func (o *Owners) releasing(room string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.active[room] < 0
 }
 
 // ForgetTake drops the ownership that the Take of held gained, once the transaction of that Take

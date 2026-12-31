@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -715,6 +716,71 @@ func TestAProcessTakesAgainOnlyADocumentThatNobodyTookSince(t *testing.T) {
 	requireRow(t, database, passedOn, row{"", 2, 0, 0}, "the refused take")
 	if !owners.Owns(free) || owners.Owns(passedOn) {
 		t.Fatalf("Owns answered %t for the document taken again and %t for the refused one, want true and false", owners.Owns(free), owners.Owns(passedOn))
+	}
+}
+
+type doneAsked struct {
+	context.Context
+	asked func()
+}
+
+func (c doneAsked) Done() <-chan struct{} {
+	c.asked()
+	return c.Context.Done()
+}
+
+func TestAProcessTakesAgainOnceItsGiveUpHasEnded(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	cases := []struct {
+		name      string
+		cancelled bool
+		released  error
+		want      row
+	}{
+		{"the give-up lands", false, nil, row{self, 2, 0, 0}},
+		{"the give-up fails before it reaches the row", true, context.Canceled, row{self, 1, 0, 0}},
+	}
+	rooms := createDocuments(t, database, len(cases))
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, room := testwait.Context(t), rooms[i]
+			owners := roomowner.New(self, answering(nil))
+			take(t, owners, database, room)
+			claim := judge(t, owners, database, room)
+			waits, reads, again := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			waiting, reading := sync.OnceFunc(func() { close(waits) }), sync.OnceFunc(func() { close(reads) })
+			releaseCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			if c.cancelled {
+				cancel()
+			}
+			releasing := interrupted{database.Pool, func() {
+				go func() {
+					_, err := owners.TakeAgain(doneAsked{ctx, waiting}, interrupted{database.Pool, reading}, claim)
+					again <- err
+				}()
+				select {
+				case <-waits:
+				case <-reads:
+				}
+				select {
+				case <-reads:
+					t.Error("TakeAgain read the row while its process gave the document up")
+				default:
+				}
+			}}
+			if err := owners.Release(releaseCtx, releasing, room); !errors.Is(err, c.released) {
+				t.Fatalf("Release answered %v, want %v", err, c.released)
+			}
+			if err := testwait.Receive(t, "TakeAgain to answer once the give-up ended", again); err != nil {
+				t.Fatalf("TakeAgain after the give-up answered %v, want the document", err)
+			}
+			requireRow(t, database, room, c.want, "the process took its document again")
+			if !owners.Owns(room) {
+				t.Fatal("the process does not know that it owns the document it took again")
+			}
+		})
 	}
 }
 
