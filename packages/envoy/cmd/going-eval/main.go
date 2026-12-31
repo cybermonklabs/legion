@@ -6,6 +6,7 @@
 //	go run ./cmd/going-eval seed --database-url <url>
 //	go run ./cmd/going-eval answers --server <url> [--person <email>] [--tasks <ids>] [--parallel <n>] [--out <dir>]
 //	go run ./cmd/going-eval answers --from <answers.jsonl> [--tasks <ids>] [--out <dir>]
+//	go run ./cmd/going-eval lines --out <tries.jsonl> [--sets dev,seen] [--tries 3] [--parallel 6] [--extra <questions.json>]
 //
 // The seed is the one in going/eval. A database that holds other projects is refused.
 // The answers run starts one command-bar run for each question, as the person the question names,
@@ -13,7 +14,9 @@
 // and the words it must not hold (checks.json), the links it must give, the rows of each chart or
 // table, and no row of a drawn table or chart written again in the words. checks.json also names
 // the words of a task whose own words count from a date that is past. With --from, it checks the
-// answers of an earlier run again, and asks no server.
+// answers of an earlier run again, and asks no server. The lines run reads the command bar's first
+// line of each case in lines.json with the typed decision model, as the line route does, and
+// counts the right lines, the wrong File lines and the time by set and kind.
 package main
 
 import (
@@ -38,7 +41,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "going-eval: name a command: seed or answers")
+		fmt.Fprintln(stderr, "going-eval: name a command: seed, answers or lines")
 		return 2
 	}
 	var err error
@@ -47,8 +50,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = seed(ctx, args[1:], stdout)
 	case "answers":
 		err = answers(ctx, args[1:], stdout)
+	case "lines":
+		err = lines(ctx, args[1:], stdout)
 	default:
-		err = fmt.Errorf("unknown command %q: the commands are seed and answers", args[0])
+		err = fmt.Errorf("unknown command %q: the commands are seed, answers and lines", args[0])
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "going-eval:", err)

@@ -128,10 +128,14 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	if err != nil {
 		return nil, err
 	}
+	if err := a.S.HideLostPlaces(ctx, caller.Actor, &page); err != nil {
+		return nil, err
+	}
 	if page != nil && (page.Path != "" || page.Issue != "" || page.Project != "" || page.Block != "" || page.Session != "") {
 		claimed.Page = &agentwire.RunPage{Path: page.Path, Issue: page.Issue, Project: page.Project, Block: page.Block, Session: page.Session}
 	}
 	lease := &goingLease{token: run.LeaseToken, stop: func() {}}
+	lease.sources.record(goingPlaceSources(page))
 	if lease.origin, err = goingrun.OriginOf(ctx, pool, run.ID); err != nil {
 		return nil, err
 	}

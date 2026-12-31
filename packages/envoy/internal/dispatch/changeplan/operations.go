@@ -92,15 +92,15 @@ func ChooseOperations(ctx context.Context, source Source, request Request, catal
 	if err != nil {
 		return nil, err
 	}
-	c := chooser{ctx: ctx, source: source, state: state, writes: writes}
+	c := chooser{ctx: ctx, source: source, state: state, groups: writes}
 	return c.choose()
 }
 
 type chooser struct {
 	ctx    context.Context
-	source Source
+	source decider
 	state  json.RawMessage
-	writes map[string][]goingapi.Operation
+	groups map[string][]goingapi.Operation
 }
 
 func (c chooser) choose() ([]string, error) {
@@ -125,14 +125,14 @@ func (c chooser) choose() ([]string, error) {
 	for _, rule := range postRules {
 		if found.yes("rule:" + rule.id) {
 			rules.WriteString(rule.rule)
-			if _, held := c.writes[issueGroup]; held && !slices.Contains(weighed, issueGroup) {
+			if _, held := c.groups[issueGroup]; held && !slices.Contains(weighed, issueGroup) {
 				weighed = append(weighed, issueGroup)
 			}
 		}
 	}
 	var offered []goingapi.Operation
 	for _, held := range weighed {
-		offered = append(offered, c.writes[held]...)
+		offered = append(offered, c.groups[held]...)
 	}
 	second := map[string]agentloop.Question{
 		"route": choice(routeOptions(offered, "", "None of these: `request` asks for no write of these kinds."), "%s%sWhich of these writes does `request` ask the assistant to make?", askedOn, rules.String()),
@@ -140,7 +140,7 @@ func (c chooser) choose() ([]string, error) {
 	several := found.yes("several")
 	if several {
 		second["next"] = choice(c.groupOptions(false), "%sBeside a write of this kind: %s which other write in Dispatch does `request` also ask the assistant to make?",
-			askedOn, described(c.writes[group]))
+			askedOn, described(c.groups[group]))
 	}
 	found, err = c.decide(second)
 	if err != nil {
@@ -156,9 +156,9 @@ func (c chooser) choose() ([]string, error) {
 		return chosen, nil
 	}
 	done := slices.IndexFunc(offered, func(operation goingapi.Operation) bool { return operation.Name == route })
-	nextOffered := c.writes[next]
+	nextOffered := c.groups[next]
 	if rules.Len() > 0 {
-		nextOffered = append(slices.Clone(nextOffered), c.writes[issueGroup]...)
+		nextOffered = append(slices.Clone(nextOffered), c.groups[issueGroup]...)
 	}
 	found, err = c.decide(map[string]agentloop.Question{
 		"route": choice(routeOptions(nextOffered, route, "None of these: `request` asks for no other write of these kinds."), "%s%sBeside this write: %s which other write does `request` also ask the assistant to make?",
@@ -194,14 +194,14 @@ func (c chooser) groupOptions(first bool) map[string]string {
 	if first {
 		options = map[string]string{noWrite: writesNothing}
 	}
-	for group, operations := range c.writes {
+	for group, operations := range c.groups {
 		options[group] = "A write in " + group + ": " + described(operations)
 	}
 	return options
 }
 
 func (c chooser) weighed(answer agentloop.Decision) []string {
-	ranked := slices.Collect(maps.Keys(c.writes))
+	ranked := slices.Collect(maps.Keys(c.groups))
 	slices.SortStableFunc(ranked, func(a, b string) int {
 		switch pa, pb := answer.Probabilities[a], answer.Probabilities[b]; {
 		case pa > pb:

@@ -5,6 +5,7 @@ import {
   callRow,
   changePlan,
   commentCall,
+  documentEditCall,
   issueCall,
   planRow,
 } from "./plan-fixture";
@@ -424,9 +425,7 @@ function valueLine(value: ValueView): string {
 
 test("a comment call row reads as its route's words on the linked issue and shows its body as a comment row does", () => {
   const view = rowView(commentCall, changePlan([commentCall]), {});
-  expect(partsText(view.sentence)).toBe(
-    "Post a comment on an issue “Footnotes in documents” DEMO-1"
-  );
+  expect(partsText(view.sentence)).toBe("Comment on “Footnotes in documents” DEMO-1");
   expect(view.sentence.at(-1)).toEqual({
     key: "DEMO-1",
     kind: "issue",
@@ -434,8 +433,18 @@ test("a comment call row reads as its route's words on the linked issue and show
   });
   expect(
     view.values.map(({ label, prose, text, where }) => ({ label, prose, text, where }))
-  ).toEqual([{ label: "Body", prose: true, text: "The ferry is late.", where: "body" }]);
+  ).toEqual([{ label: "Comment", prose: true, text: "The ferry is late.", where: "body" }]);
   expect(view.kept).toBe(false);
+});
+
+test("a document edit row names the document as a person sees it and shows the change, with no id and no op", () => {
+  const view = rowView(documentEditCall, changePlan([documentEditCall]), {});
+  expect(partsText(view.sentence)).toBe("Edit the spec of DEMO-7");
+  expect(view.values.map(valueLine)).toEqual([
+    "Change: at the end: “Column order is saved for each person.”",
+  ]);
+  const words = `${partsText(view.sentence)} ${view.values.map(valueLine).join(" ")}`;
+  expect(words).not.toMatch(/a-spec|\bops?\b|[{}[\]]/u);
 });
 
 test("a broadcast-like call row lists its recipients as items and its words as a body, and cannot be undone", () => {
@@ -530,4 +539,14 @@ test("the plan count names issues only when every call row changes one", () => {
   expect(planCount([commentCall, { ...issueCall, row: 1 }])).toBe("2 changes on 2 issues");
   expect(planCount([broadcastCall])).toBe("1 change");
   expect(planCount([commentCall, { ...broadcastCall, row: 1 }])).toBe("2 changes");
+});
+
+test("a priority set on an issue that inherits the same level says it is now set here", () => {
+  const inheritsP1 = { priority: null, priority_from: "DEMO-1", resolved_priority: 1 };
+  expect(shown(planRow(0, { after: { priority: 1 }, before: inheritsP1 })).changes).toEqual([
+    "Priority: P1, from DEMO-1 → P1, set here",
+  ]);
+  expect(shown(planRow(0, { after: { priority: 0 }, before: inheritsP1 })).changes).toEqual([
+    "Priority: P1, from DEMO-1 → P0",
+  ]);
 });

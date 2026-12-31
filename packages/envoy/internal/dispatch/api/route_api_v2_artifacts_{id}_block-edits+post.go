@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		WritesContent: true,
 		IDs:           v2DocumentIDs(),
-		Going:         goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodPost, Pattern: "/artifacts/{id}/block-edits", Answer: "undo"}},
+		Going:         goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodPost, Pattern: "/artifacts/{id}/block-edits", Answer: "undo"}, Row: "Edit", Words: map[string]string{"edits": "change"}, Edits: goingapi.EditBlocks},
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
 			core.TargetMissingRefusal, core.DeletedSinceReadRefusal, core.AskBlockRefusedRefusal, core.CiCheckRuleBrokenRefusal, core.CheckBranchesInvalidRefusal,

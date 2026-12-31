@@ -187,6 +187,11 @@ export function ShortAnswerPanel({
   );
 }
 
+const GENERAL_KNOWLEDGE = [
+  "The full answer answers this from general knowledge.",
+  "The full answer answers the rest from general knowledge.",
+];
+
 function AnswerBody({
   answer,
   children,
@@ -201,7 +206,10 @@ function AnswerBody({
   const follow = useFollowInPlace();
   const wait = useWaitWords(!stale && !answerSettled(answer) ? answer.waitingUntil : undefined);
   const restsOnNothing =
-    answer.end?.items === 0 && (children === undefined || children === null) && !answer.none;
+    answer.end?.items === 0 &&
+    (children === undefined || children === null) &&
+    !answer.none &&
+    !GENERAL_KNOWLEDGE.some((sentence) => answer.text.includes(sentence));
   const inText = useMemo(
     () =>
       answer.items

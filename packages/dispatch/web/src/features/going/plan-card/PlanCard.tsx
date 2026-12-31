@@ -297,6 +297,8 @@ function NewIssueFields({
   const fields = view.newIssue;
   if (fields === undefined) return null;
   const [parent] = fields.parent;
+  const assignee = view.chips.find((change) => change.field === "assignee");
+  const chips = view.chips.filter((change) => change !== assignee);
   return (
     <div
       className="flex min-w-0 flex-wrap items-end gap-x-2 gap-y-2 md:gap-y-1"
@@ -331,9 +333,21 @@ function NewIssueFields({
             </ReadField>
           </div>
         )}
-        {view.chips.length === 0 ? null : (
+        {assignee === undefined ? null : (
+          <div className="min-w-0 max-w-full">
+            <ReadField label={assignee.label}>
+              <span className="min-w-0 truncate">
+                <Parts parts={assignee.after} />
+              </span>
+              {fields.assigneeDefault ? (
+                <span className={`shrink-0 ${textMutedOnSurfaceMuted}`}>(default)</span>
+              ) : null}
+            </ReadField>
+          </div>
+        )}
+        {chips.length === 0 ? null : (
           <span className="inline-flex h-9 flex-wrap items-center gap-1 md:h-7">
-            {view.chips.map((change) => (
+            {chips.map((change) => (
               <Chip change={change} key={change.field} />
             ))}
           </span>

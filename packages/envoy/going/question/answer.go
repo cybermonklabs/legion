@@ -37,6 +37,10 @@ const (
 	itemChars       = 3000
 	documentChars   = 12000
 	workIssuesKept  = 12
+	peoplePage      = 200
+	peoplePages     = 5
+	rosterPage      = 200
+	rosterPages     = 5
 )
 
 var issueKey = regexp.MustCompile(`(?i)\b` + text.IssueKeyShape + `\b`)
@@ -48,9 +52,9 @@ type meRead struct {
 	Person *string `json:"person"`
 }
 
-type personRead struct {
+type userRead struct {
+	Login string  `json:"login"`
 	Name  *string `json:"name"`
-	Email string  `json:"email"`
 }
 
 // namesMe says whether the question speaks of the person who asks it.
@@ -72,14 +76,23 @@ func (a *answer) readMe(ctx context.Context) error {
 		return nil
 	}
 	a.me = strings.ToLower(*me.Person)
-	var people []personRead
-	if _, found, err := a.get(ctx, "Read the people", "/api/v1/people", &people); err != nil {
-		return err
-	} else if found {
-		for _, person := range people {
-			if strings.EqualFold(person.Email, a.me) && person.Name != nil {
+	for offset := 0; offset < peoplePages*peoplePage; offset += peoplePage {
+		var people list[userRead]
+		label := "Read the people"
+		if offset > 0 {
+			label += fmt.Sprintf(", from row %d", offset+1)
+		}
+		_, found, err := a.get(ctx, label, "/api/v2/users?"+query(map[string]string{"limit": strconv.Itoa(peoplePage), "offset": strconv.Itoa(offset)}), &people)
+		if err != nil {
+			return err
+		}
+		for _, person := range people.Items {
+			if strings.EqualFold(person.Login, a.me) && person.Name != nil {
 				a.meName = strings.TrimSpace(*person.Name)
 			}
+		}
+		if !found || a.meName != "" || offset+len(people.Items) >= people.Total || len(people.Items) == 0 {
+			break
 		}
 	}
 	a.facts = append(a.facts, fmt.Sprintf(`The person asking is %s. "Me", "my" and "I" in the question mean that person.`, a.person()))
@@ -147,6 +160,7 @@ type answer struct {
 	claimTitles map[string]string
 	me          string
 	meName      string
+	catalogued  bool
 }
 
 func newAnswer(run Run, request Request) *answer {
@@ -158,26 +172,37 @@ func (a *answer) get(ctx context.Context, label, path string, into any) (Read, b
 	if err != nil {
 		return read, false, err
 	}
-	switch {
-	case read.Status/100 == 2:
-	case read.Status == http.StatusNotFound || read.Status == http.StatusGone:
+	if why := unreadWhy(read); why != "" {
+		a.unread(label, why)
 		return read, false, nil
-	case read.Status == http.StatusUnauthorized || read.Status == http.StatusForbidden:
-		a.unread(label, "you may not read it")
+	}
+	if read.Status == http.StatusNotFound || read.Status == http.StatusGone {
 		return read, false, nil
-	case read.Status/100 == 5 || read.Status == http.StatusTooManyRequests:
-		a.unread(label, fmt.Sprintf("Dispatch answered status %d", read.Status))
-		return read, false, nil
-	default:
-		return read, false, fmt.Errorf("question: the read %s answered status %d: %s", path, read.Status, cut(string(read.Body), 300))
 	}
 	if into == nil {
 		return read, true, nil
 	}
 	if err := decode(read.Body, into); err != nil {
-		return read, false, fmt.Errorf("question: read %s: %w", path, err)
+		a.unread(label, "its answer did not read as Dispatch's answer")
+		return read, false, nil
 	}
 	return read, true, nil
+}
+
+func unreadWhy(read Read) string {
+	switch status := read.Status; {
+	case read.Unread != "":
+		return read.Unread
+	case status/100 == 2, status == http.StatusNotFound, status == http.StatusGone:
+		return ""
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return "you may not read it"
+	case status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests:
+		return "Dispatch was too busy to answer it"
+	case status/100 == 5:
+		return "Dispatch could not answer it now"
+	}
+	return "Dispatch refused it"
 }
 
 // unread records a read that did not answer, so that the answer says what it could not read
@@ -215,14 +240,26 @@ func (a *answer) gather(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	settled := a.settle(ctx)
 	a.run.Hold()
 	read := a.readFirst(ctx)
+	found, settleErr := settled()
 	if err := looked(); err != nil {
 		return err
+	}
+	if settleErr != nil {
+		return settleErr
 	}
 	if read != nil {
 		return read
 	}
+	if !found.Answers {
+		if err := a.run.Release(ctx, false); err != nil {
+			return err
+		}
+		return ErrUnasked
+	}
+	a.request.ThenPlan = a.request.ThenPlan || found.ThenPlan
 	if a.look.generalOnly() {
 		look := a.look
 		*a = *newAnswer(a.run, a.request)
@@ -267,8 +304,32 @@ func (a *answer) gather(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := a.readCatalogue(ctx); err != nil {
+		return err
+	}
 	a.citeSessions()
 	return a.readOutside(ctx)
+}
+
+// settle starts the request's Settle beside the first reads, and the function it returns waits for
+// it. A request with no Settle answers.
+func (a *answer) settle(ctx context.Context) func() (Settled, error) {
+	if a.request.Settle == nil {
+		return func() (Settled, error) { return Settled{Answers: true}, nil }
+	}
+	type result struct {
+		found Settled
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		found, err := a.request.Settle(ctx)
+		done <- result{found, err}
+	}()
+	return func() (Settled, error) {
+		got := <-done
+		return got.found, got.err
+	}
 }
 
 // readFirst reads what every question about Dispatch needs first: the issue of the page it was
@@ -349,14 +410,24 @@ type rosterRow struct {
 }
 
 func (a *answer) readRoster(ctx context.Context) error {
-	read, err := a.run.Get(ctx, "Read the agent roster", "/api/v1/agents")
-	if err != nil {
-		return err
-	}
 	var roster []rosterRow
-	if read.Status != 200 || decode(read.Body, &roster) != nil {
-		a.facts = append(a.facts, "Dispatch could not read whether a session is live, unresponsive or gone. When the question is about an agent, say so in a few words and answer from the records.")
-		return nil
+	whole := false
+	for offset := 0; offset < rosterPages*rosterPage && !whole; offset += rosterPage {
+		label := "Read the agent roster"
+		if offset > 0 {
+			label += fmt.Sprintf(", from row %d", offset+1)
+		}
+		read, err := a.run.Get(ctx, label, "/api/v2/agents?"+query(map[string]string{"limit": strconv.Itoa(rosterPage), "offset": strconv.Itoa(offset)}))
+		if err != nil {
+			return err
+		}
+		var page list[rosterRow]
+		if read.Status != http.StatusOK || decode(read.Body, &page) != nil {
+			a.facts = append(a.facts, "Dispatch could not read whether a session is live, unresponsive or gone. When the question is about an agent, say so in a few words and answer from the records.")
+			return nil
+		}
+		roster = append(roster, page.Items...)
+		whole = len(page.Items) == 0 || offset+len(page.Items) >= page.Total
 	}
 	a.roster = roster
 	on := map[string]bool{}
@@ -370,7 +441,7 @@ func (a *answer) readRoster(ctx context.Context) error {
 	}
 	for _, key := range slices.Sorted(maps.Keys(a.issues)) {
 		issue := a.issues[key]
-		if issue.Claim != nil && issue.Claim.Actor.Kind == "session" && !on[issue.Claim.Actor.ID] {
+		if whole && issue.Claim != nil && issue.Claim.Actor.Kind == "session" && !on[issue.Claim.Actor.ID] {
 			a.facts = append(a.facts, fmt.Sprintf("The agent session %s holds the claim of %s, but it is gone: it no longer runs.", issue.Claim.Actor.ID, key))
 		}
 	}
@@ -400,6 +471,7 @@ func (a *answer) judgeFirst(ctx context.Context) error {
 	}
 	look := readFirstLook(found)
 	look.general, look.records = a.look.general, a.look.records
+	look.readGroup = found[pickReadGroup]
 	a.look = look
 	return nil
 }

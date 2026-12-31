@@ -14,7 +14,7 @@ import { isKeyInFlight, isRefusal } from "../../../api/client";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
-import { type FirstLine, followUpLine } from "../../search/useFirstLine";
+import type { FirstLine } from "../../search/useFirstLine";
 import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import {
   type ApprovalMode,
@@ -85,8 +85,8 @@ export const ASK_OPTION_ID = "search-option-ask";
 
 export type RunLine = "ask" | "do";
 
-// A run's line, or the server's reading of it that the run waits for before it starts.
-type LineOf = RunLine | Promise<RunLine>;
+// A run's line. A run with none settles Ask or Do itself, as its first judgment.
+type LineOf = RunLine | undefined;
 
 export interface StepRow extends OfferRow {
   readonly line: RunLine;
@@ -98,6 +98,17 @@ const SAY_WHAT_TO_CHANGE = "Follow up, or say what to change…";
 const PLAN_GONE = "The plan you were reading is gone: Continue asks for it again.";
 
 const ANSWER_OR_SAY = "Answer, or say what to change…";
+
+const ASKS_BACK = /\?[*_)"”’`]*(?:\s|$)/u;
+
+function asksBack(reply: string): boolean {
+  const last =
+    reply
+      .trim()
+      .split(/\n\s*\n/u)
+      .at(-1) ?? "";
+  return ASKS_BACK.test(last);
+}
 
 const WORDS_WAIT_WHILE_LANDING =
   "Dispatch is making the changes. Your words wait in the box until it is done.";
@@ -998,7 +1009,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       ticket,
     });
     const send = (id: string | undefined) => {
-      const goAs = (chosen: RunLine) => {
+      const go = () => {
         if (!mayGo(ticket)) return Promise.reject(new Error(CLOSED_BEFORE_SENT));
         const continued = id === undefined || runIsGone(id) ? undefined : id;
         if (continued !== id) {
@@ -1011,14 +1022,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             continues: continued,
             key,
             level,
-            line: chosen,
+            line,
             mode: chosenMode,
             words,
           },
           input.login
         );
       };
-      const go = () => (typeof line === "string" ? goAs(line) : line.then(goAs));
       const owed = [...card.facts.runs.keys()].filter((run) => stopOwed(run));
       if (owed.length === 0) return go();
       const paid =
@@ -1172,8 +1182,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         continues: shown.ticket.continues,
         earlier: shown.earlier,
         from: shown.ticket,
-        // Words in place of words that went as Do go on as Do; others take the server's line.
-        line: shown.ticket.line === "do" ? "do" : followUpLine(words, shown.place.context),
+        // Words in place of words that went as Do go on as Do; the run settles the line of others.
+        line: shown.ticket.line === "do" ? "do" : undefined,
         typed: shown.ticket.typed,
         words,
       });
@@ -1182,9 +1192,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setDraft("");
     const place = input.followsPage === true ? input.place : shown.place;
     // Words on a waiting plan, words that correct a change still at work, and the answer to the
-    // planner's own question go on with the change. Other words take the server's line.
-    const sent = typeof shown.ticket.line === "string" ? shown.ticket.line : undefined;
-    const wentAsDo = (run?.line ?? sent) === "do";
+    // planner's own question go on with the change. The run settles the line of other words.
+    const wentAsDo = (run?.line ?? shown.ticket.line) === "do";
     const plans = phase === "review" || (wentAsDo && (phase === "working" || phase === "question"));
     next(
       {
@@ -1192,7 +1201,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         choices: carryable(),
         place,
         continues: gone ? undefined : shown.id,
-        line: plans ? "do" : followUpLine(words, place.context),
+        line: plans ? "do" : undefined,
         words,
       },
       () => setDraft((current) => (current.trim() === "" ? words : `${words}\n${current}`))
@@ -1574,6 +1583,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     worked: run?.used.working_ms,
     writing: local.writing,
   };
+  const asks = shownPhase === "question" && asksBack(model.status);
   const earlier = above.map((one, at) => (
     <EarlierTurn
       id={one}
@@ -1602,9 +1612,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     },
     box: {
       hint,
-      label: shownPhase === "question" ? "Answer, or say what to change" : "Say what to change",
+      label: asks ? "Answer, or say what to change" : "Say what to change",
       onChange: setDraft,
-      placeholder: shownPhase === "question" ? ANSWER_OR_SAY : SAY_WHAT_TO_CHANGE,
+      placeholder: asks ? ANSWER_OR_SAY : SAY_WHAT_TO_CHANGE,
       value: draft,
     },
     foot: undefined,

@@ -138,7 +138,7 @@ test("Keep at the side brings every turn of the bar's conversation to the panel"
   try {
     await startInTheBar(shell, "set DEMO-15 to P1");
     await answered(shell, "run-1", "DEMO-15 is P1 already.");
-    await shell.user.click(screen.getByRole("combobox", { name: /say what to change/u }));
+    await shell.user.click(screen.getByRole("combobox", { name: "Say what to change" }));
     await shell.user.paste("and DEMO-16");
     await shell.user.keyboard("{Enter}");
     await flush();

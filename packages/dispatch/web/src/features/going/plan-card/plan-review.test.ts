@@ -170,7 +170,7 @@ test("Approve is held while a ticked call value does not fit its type", () => {
   expect(approveHeld([issueCall], {}, {}, { 0: { priority: "" } })).toBe(
     "Priority needs a whole number."
   );
-  expect(approveHeld([commentCall], {}, {}, { 0: { body: "  " } })).toBe("Body needs words.");
+  expect(approveHeld([commentCall], {}, {}, { 0: { body: "  " } })).toBe("Comment needs words.");
   expect(approveHeld([issueCall], { 0: false }, {}, { 0: { priority: "x" } })).toBe(
     "No change is ticked."
   );

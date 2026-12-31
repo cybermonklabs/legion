@@ -31,7 +31,7 @@ func TestACommandBarSuggestionLeavesTheDocumentUntilAccept(t *testing.T) {
 	f.RequireSuggestions(t, 1, 0)
 }
 
-func TestACommandBarSuggestionsUndoTakesOutItsSuggestionAlone(t *testing.T) {
+func TestACommandBarSuggestionsUndoRejectsItsSuggestionAlone(t *testing.T) {
 	t.Parallel()
 	f := newCommandDocument(t)
 	before := f.Document(t)
@@ -64,16 +64,66 @@ func TestACommandBarSuggestionsUndoTakesOutItsSuggestionAlone(t *testing.T) {
 		own = len(fields)
 	}
 	if own == 0 || !goingplan.BesideReceipt(fields, own) {
-		t.Fatalf("Undo did not take out the run's suggestion: %s", res.Body)
+		t.Fatalf("Undo did not take back the run's suggestion: %s", res.Body)
 	}
 	f.RequireDocument(t, "after Undo (later text and version survive)", later)
-	f.RequireSuggestions(t, 1, 1)
-	var deleted bool
-	if err := f.Db.Pool.QueryRow(t.Context(), `select deleted_at is not null from comments where id = $1::uuid`, id).Scan(&deleted); err != nil || !deleted {
-		t.Fatalf("Undo left the run's suggestion in place (deleted %t, %v)", deleted, err)
+	f.RequireSuggestions(t, 2, 1)
+	if made := f.ReadSuggestion(t, id); made.DeletedAt != nil || made.Suggestion == nil || made.Suggestion.Accepted == nil ||
+		*made.Suggestion.Accepted || !made.Resolved || made.ResolvedBy == nil || made.ResolvedBy.ID != apitest.CommandWitnessAlice {
+		t.Fatalf("Undo left the run's suggestion %+v, want it on record, rejected by %s", made, apitest.CommandWitnessAlice)
 	}
 	if other := f.ReadSuggestion(t, unrelated); other.Suggestion == nil || other.Suggestion.Accepted != nil || other.Resolved || other.DeletedAt != nil {
 		t.Fatalf("Undo changed a suggestion the run did not make: %+v", other)
+	}
+}
+
+func TestTheUndoOfACommandBarSuggestionSomebodyDecidedKeepsItAndNamesWho(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, words string
+		decide      func(t *testing.T, f testserver.CommandDocumentFixture, id string)
+		by          string
+		document    func(before testserver.CommandDocumentState) testserver.CommandDocumentState
+	}{
+		{"accepted", "kept; the suggestion was accepted since",
+			func(t *testing.T, f testserver.CommandDocumentFixture, id string) { f.Accept(t, id) }, apitest.CommandWitnessAlice,
+			func(testserver.CommandDocumentState) testserver.CommandDocumentState {
+				return testserver.CommandDocumentState{Markdown: testserver.CommandDocumentAfter, Version: 2, VersionCount: 2}
+			}},
+		{"rejected", "kept; the suggestion was rejected since",
+			func(t *testing.T, f testserver.CommandDocumentFixture, id string) {
+				res := apitest.DispatchRequest(t, f.Bob, http.MethodPut, "/api/v2/comments/"+id+"/state", map[string]string{"state": "rejected"}, "")
+				apitest.RequireCommandStatus(t, "Bob rejects the run's suggestion", res, http.StatusOK)
+			}, apitest.CommandWitnessBob,
+			func(before testserver.CommandDocumentState) testserver.CommandDocumentState { return before }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newCommandDocument(t)
+			before := f.Document(t)
+			plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.SuggestChange(t), 0)
+			id := f.RequireOpenRevision(t)
+			tc.decide(t, f, id)
+			decided := f.ReadSuggestion(t, id)
+			res := apitest.ReverseCommand(f.Alice, apitest.CommandBarRuns+"/"+plan.Run)
+			apitest.RequireCommandStatus(t, "Undo the run whose suggestion was "+tc.name, res, http.StatusOK)
+			undo := apitest.DecodeBody[goingplan.Undo](t, res)
+			if len(undo.Lines) != 1 || len(undo.Lines[0].Fields) == 0 {
+				t.Fatalf("Undo did not account for the run's suggestion row: %s", res.Body)
+			}
+			want := goingplan.UndoWriter{Kind: "user", ID: tc.by}
+			for _, field := range undo.Lines[0].Fields {
+				if field.OK || field.Message != tc.words || field.By == nil || *field.By != want {
+					t.Fatalf("the Undo of a suggestion %s since answered %s, want each field kept with %q by %+v", tc.name, res.Body, tc.words, want)
+				}
+			}
+			f.RequireDocument(t, "after the Undo of a suggestion "+tc.name+" since", tc.document(before))
+			f.RequireSuggestions(t, 1, 0)
+			if after := f.ReadSuggestion(t, id); after.DeletedAt != nil || after.Suggestion == nil || after.Suggestion.Accepted == nil ||
+				*after.Suggestion.Accepted != *decided.Suggestion.Accepted || !after.Resolved {
+				t.Fatalf("the Undo changed a suggestion %s since: %+v, want %+v", tc.name, after, decided)
+			}
+		})
 	}
 }
 

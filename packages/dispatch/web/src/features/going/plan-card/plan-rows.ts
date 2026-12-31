@@ -11,9 +11,9 @@ import {
   type ValueEdits,
   type ValueInput,
   valueInput,
-  valueLabel,
   valueName,
   valueProblem,
+  valueTitle,
 } from "./call-values";
 import type { ChangePlan, PlanRow, PlanValue } from "./run-api";
 
@@ -76,7 +76,12 @@ export interface RowView {
   readonly kept: boolean;
   readonly needs: readonly number[];
   readonly newIssue:
-    | { readonly parent: readonly Part[]; readonly project: string; readonly title: string }
+    | {
+        readonly assigneeDefault: boolean;
+        readonly parent: readonly Part[];
+        readonly project: string;
+        readonly title: string;
+      }
     | undefined;
   readonly quote: string | undefined;
   readonly row: number;
@@ -196,6 +201,16 @@ export function planCount(rows: readonly PlanRow[]): string {
     : `${changes} on ${plural(new Set(targets).size, "issue")}`;
 }
 
+function inheritedLevel(
+  before: Values
+): { readonly from: string; readonly level: 0 | 1 | 2 | 3 } | undefined {
+  const level = before.resolved_priority;
+  const from = before.priority_from;
+  if (before.priority !== null && before.priority !== undefined) return undefined;
+  if (level !== 0 && level !== 1 && level !== 2 && level !== 3) return undefined;
+  return typeof from === "string" ? { from, level } : undefined;
+}
+
 class RowReader {
   constructor(
     private readonly plan: Pick<ChangePlan, "rows" | "titles">,
@@ -253,18 +268,19 @@ class RowReader {
   }
 
   valueBefore(field: string, before: Values): readonly Part[] {
-    const level = before.resolved_priority;
-    const from = before.priority_from;
-    if (
-      field === "priority" &&
-      (before.priority === null || before.priority === undefined) &&
-      typeof level === "number" &&
-      [0, 1, 2, 3].includes(level) &&
-      typeof from === "string"
-    ) {
-      return [{ kind: "text", text: inheritedPriorityWords(level as 0 | 1 | 2 | 3, from) }];
+    const inherited = field === "priority" ? inheritedLevel(before) : undefined;
+    if (inherited !== undefined) {
+      return [{ kind: "text", text: inheritedPriorityWords(inherited.level, inherited.from) }];
     }
     return this.value(field, before[field]);
+  }
+
+  valueAfter(field: string, before: Values | null, after: Values): readonly Part[] {
+    const inherited = field === "priority" && before !== null ? inheritedLevel(before) : undefined;
+    if (inherited !== undefined && after.priority === inherited.level) {
+      return [{ kind: "text", text: `${laneLabel(inherited.level)}, set here` }];
+    }
+    return this.value(field, after[field]);
   }
 
   listParts(field: string, items: readonly string[]): readonly Part[] {
@@ -292,7 +308,7 @@ class RowReader {
         label,
       };
     }
-    const shownAfter = this.value(field, after[field]);
+    const shownAfter = this.valueAfter(field, before, after);
     if (shownAfter.length === 0) return undefined;
     return {
       after: shownAfter,
@@ -366,10 +382,15 @@ class RowReader {
       choices,
       chosen: choices.find((choice) => choice.key === stable(now))?.key,
       input,
-      label: FIELD_LABELS[value.name] ?? valueLabel(value.name),
+      label: FIELD_LABELS[value.name] ?? valueTitle(value),
       name: value.name,
       now,
-      parts: pathIssue ? [this.issue(now)] : this.callParts(value.name, now),
+      parts:
+        value.shown !== undefined && edit === undefined
+          ? [text(value.shown)]
+          : pathIssue
+            ? [this.issue(now)]
+            : this.callParts(value.name, now),
       problem: valueProblem(row, value, edit),
       prose,
       text: inputText(value, edit),
@@ -483,7 +504,7 @@ function callHead(says: string | undefined, values: readonly PlanValue[]): strin
   const said = says?.trim() ?? "";
   const [first] = values;
   if (first === undefined) return said;
-  const lead = `${valueName(first.name)} `;
+  const lead = `${first.label ?? valueName(first.name)} `;
   const at = said.indexOf(": ");
   if (at > 0 && said.startsWith(lead, at + 2)) return said.slice(0, at);
   return said === "" || said.startsWith(lead) ? "" : undefined;
@@ -496,6 +517,12 @@ export function rowView(
   valueEdits: ValueEdits = {}
 ): RowView {
   return { ...classView(row, plan, edits, valueEdits), kept: cannotUndo(row) };
+}
+
+function namesAssignee(call: unknown): boolean {
+  if (typeof call !== "object" || call === null || !("body" in call)) return true;
+  const { body } = call;
+  return typeof body !== "object" || body === null || "assignee" in body;
 }
 
 function classView(
@@ -525,14 +552,32 @@ function classView(
     case "call": {
       const values = row.values ?? [];
       const head = callHead(row.says, values);
-      const named = head === undefined || row.issue === undefined ? [] : [reader.issue(row.issue)];
+      const target =
+        head === undefined || row.issue !== undefined
+          ? undefined
+          : values.find((value) => value.in === "path" && value.shown !== undefined);
+      const named =
+        head === undefined
+          ? []
+          : row.issue !== undefined
+            ? [reader.issue(row.issue)]
+            : target?.shown !== undefined
+              ? [text(target.shown)]
+              : [];
       const edited = valueEdits[row.row] ?? {};
       return {
         ...base,
         kept: row.undoable === false,
         sentence: [text(head === undefined ? (row.says ?? "") : head || "Change"), ...named],
         values: values
-          .filter((value) => named.length === 0 || value.in !== "path" || value.value !== row.issue)
+          .filter(
+            (value) =>
+              value !== target &&
+              (row.issue === undefined ||
+                named.length === 0 ||
+                value.in !== "path" ||
+                value.value !== row.issue)
+          )
           .map((value) => reader.valueView(row, value, edited[value.name], before)),
       };
     }
@@ -549,7 +594,12 @@ function classView(
         return {
           ...base,
           chips,
-          newIssue: { parent, project: row.item, title: reader.newTitle(row) },
+          newIssue: {
+            assigneeDefault: !namesAssignee(row.arguments),
+            parent,
+            project: row.item,
+            title: reader.newTitle(row),
+          },
           sentence: [text("File a new issue in"), text(row.item)],
         };
       }

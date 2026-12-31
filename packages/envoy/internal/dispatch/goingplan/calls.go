@@ -141,13 +141,37 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	}
 	if operation.Since.Kept() {
 		var tag string
-		shown.Before, tag, err = sinceRead(ctx, lookups, operation, values)
+		var record json.RawMessage
+		shown.Before, tag, record, err = sinceRead(ctx, lookups, operation, values)
 		if operation.Since.Match {
 			shown.Tag = tag
 		}
+		_, pattern, _ := strings.Cut(operation.Since.Read, " ")
+		nameValues(&shown, lookups, operation, pattern, record)
 		return shown, err
 	}
-	return shown, callTargetVisible(ctx, lookups, operation, values)
+	pattern, record, err := callTarget(ctx, lookups, operation, values)
+	nameValues(&shown, lookups, operation, pattern, record)
+	return shown, err
+}
+
+func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operation, pattern string, record json.RawMessage) {
+	var item map[string]any
+	if record == nil || !segmentPrefix(pattern, operation.Pattern) || json.Unmarshal(record, &item) != nil {
+		return
+	}
+	segment := pattern[strings.LastIndex(pattern, "/")+1:]
+	name, placeholder := strings.CutPrefix(segment, "{")
+	called := lookups.Catalogue.CalledAt(pattern, item)
+	if !placeholder || called == "" {
+		return
+	}
+	for at := range shown.Values {
+		if shown.Values[at].In == "path" && shown.Values[at].Name == strings.TrimSuffix(name, "}") {
+			shown.Values[at].Shown = called
+		}
+	}
+	shown.Says = goingapi.Said(operation, shown.Values)
 }
 
 func issueOf(operation goingapi.Operation, values map[string]string) string {
@@ -168,19 +192,19 @@ func callFields(operation goingapi.Operation, call goingapi.Call) []string {
 	return fields
 }
 
-func sinceRead(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (json.RawMessage, string, error) {
+func sinceRead(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (json.RawMessage, string, json.RawMessage, error) {
 	_, pattern, _ := strings.Cut(operation.Since.Read, " ")
 	path, err := goingapi.Path(pattern, values)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	record, tag, err := readTarget(ctx, lookups, path)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(record, &members); err != nil {
-		return nil, "", fmt.Errorf("the read %s is no JSON object", operation.Since.Read)
+		return nil, "", nil, fmt.Errorf("the read %s is no JSON object", operation.Since.Read)
 	}
 	kept := make(map[string]json.RawMessage, len(operation.Since.Members))
 	for _, member := range operation.Since.Members {
@@ -191,7 +215,7 @@ func sinceRead(ctx context.Context, lookups Lookups, operation goingapi.Operatio
 		kept[member] = value
 	}
 	shown, err := json.Marshal(kept)
-	return shown, tag, err
+	return shown, tag, record, err
 }
 
 func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMessage, string, error) {
@@ -208,16 +232,21 @@ func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMess
 }
 
 func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) error {
+	_, _, err := callTarget(ctx, lookups, operation, values)
+	return err
+}
+
+func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (string, json.RawMessage, error) {
 	read, found := nearestRead(lookups.Catalogue, operation.Pattern)
 	if !found {
-		return nil
+		return "", nil, nil
 	}
 	path, err := goingapi.Path(read.Pattern, values)
 	if err != nil {
-		return nil
+		return "", nil, nil
 	}
-	_, _, err = readTarget(ctx, lookups, path)
-	return err
+	record, _, err := readTarget(ctx, lookups, path)
+	return read.Pattern, record, err
 }
 
 func nearestRead(catalogue *goingapi.Catalogue, pattern string) (goingapi.Operation, bool) {
@@ -283,7 +312,7 @@ func checkCallVisibility(ctx context.Context, lookups Lookups, row Row) error {
 		return err
 	}
 	if operation.Since.Kept() {
-		_, _, err = sinceRead(ctx, lookups, operation, values)
+		_, _, _, err = sinceRead(ctx, lookups, operation, values)
 		return err
 	}
 	return callTargetVisible(ctx, lookups, operation, values)
@@ -431,8 +460,10 @@ func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing)
 
 // CallEffect is what a call row's landing records: the record it made where it made one, the
 // members it wrote with their values before and after, and the call that takes it back where the
-// route's declaration states one. Undo writes the earlier values back only into a record that
-// still holds what the row wrote.
+// route's declaration states one: the one it names for a member the row's body holds, or else its
+// own. Undo writes the earlier values back only into a record that still holds what the row wrote,
+// and takes back a record the row made only while the record's own read still answers what the
+// row's answer held of the members that Undo compares.
 func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*Effect, error) {
 	call, err := parseCall(row.Arguments)
 	if err != nil {
@@ -470,7 +501,8 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 	if !operation.Undo.Made() {
 		return effect, nil
 	}
-	undo, err := undoCall(operation, values, before, answer)
+	declared := operation.Undo.Of(call.Body)
+	undo, err := undoCall(declared, operation.Name, values, before, answer)
 	if err != nil {
 		return nil, err
 	}
@@ -483,10 +515,31 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 				effect.Compare = append(effect.Compare, member)
 			}
 		}
+	} else if effect.Kind == "made" {
+		effect.Read, err = madeRecordRead(lookups.Catalogue, operation, declared, values, answer, effect)
 	} else if read, found := nearestRead(lookups.Catalogue, operation.Pattern); found {
 		effect.Read, err = goingapi.Path(read.Pattern, values)
 	}
 	return effect, err
+}
+
+func madeRecordRead(catalogue *goingapi.Catalogue, operation goingapi.Operation, declared goingapi.Undo, values map[string]string, answer json.RawMessage, effect *Effect) (string, error) {
+	read, found := nearestRead(catalogue, declared.Pattern)
+	if !found {
+		if read, found = nearestRead(catalogue, operation.Pattern); !found {
+			return "", nil
+		}
+		return goingapi.Path(read.Pattern, values)
+	}
+	var made map[string]json.RawMessage
+	_ = json.Unmarshal(answer, &made)
+	for _, member := range declared.Compare {
+		if value, held := made[member]; held && !slices.Contains(effect.Compare, member) {
+			effect.Compare = append(effect.Compare, member)
+			effect.After[member] = value
+		}
+	}
+	return goingapi.Path(read.Pattern, values)
 }
 
 // UndoStands reads, as the person, the record a call row's landing changed, and says whether the
@@ -494,47 +547,62 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 // holds what the row wrote. It also answers the ETag that read answered, which the Undo sends as
 // If-Match where its route takes one. It refuses a record the person can no longer read.
 func UndoStands(ctx context.Context, lookups Lookups, effect *Effect) (bool, string, error) {
+	read, err := ReadUndo(ctx, lookups, effect)
+	return read.Stands, read.Tag, err
+}
+
+// UndoRead is what UndoStands read: whether the row's Undo may still be sent, the ETag the read
+// answered, and the record's members where the route compares any, so a kept row can say who
+// changed the record since.
+type UndoRead struct {
+	Stands bool
+	Tag    string
+	Record map[string]json.RawMessage
+}
+
+// ReadUndo is UndoStands, answering also the record it read.
+func ReadUndo(ctx context.Context, lookups Lookups, effect *Effect) (UndoRead, error) {
 	if effect.Undo == nil {
-		return false, "", nil
+		return UndoRead{}, nil
 	}
 	if effect.Read == "" {
-		return true, "", nil
+		return UndoRead{Stands: true}, nil
 	}
 	record, tag, err := readTarget(ctx, lookups, effect.Read)
 	if err != nil || len(effect.Compare) == 0 {
-		return err == nil, tag, err
+		return UndoRead{Stands: err == nil, Tag: tag}, err
 	}
 	var live map[string]json.RawMessage
 	if err := json.Unmarshal(record, &live); err != nil {
-		return false, "", fmt.Errorf("the read %s is no JSON object", effect.Read)
+		return UndoRead{}, fmt.Errorf("the read %s is no JSON object", effect.Read)
 	}
 	for _, member := range effect.Compare {
 		if !SameValue(effect.After[member], live[member]) {
-			return false, "", nil
+			return UndoRead{Record: live}, nil
 		}
 	}
-	return true, tag, nil
+	return UndoRead{Stands: true, Tag: tag, Record: live}, nil
 }
 
-func undoCall(operation goingapi.Operation, values map[string]string, before map[string]json.RawMessage, answer json.RawMessage) (goingapi.Call, error) {
-	path, err := goingapi.Path(operation.Undo.Pattern, values)
+func undoCall(declared goingapi.Undo, name string, values map[string]string, before map[string]json.RawMessage, answer json.RawMessage) (goingapi.Call, error) {
+	path, err := goingapi.Path(declared.Pattern, values)
 	if err != nil {
 		return goingapi.Call{}, err
 	}
-	undo := goingapi.Call{Method: operation.Undo.Method, Path: path, Body: map[string]any{}}
-	if member := operation.Undo.Answer; member != "" {
+	undo := goingapi.Call{Method: declared.Method, Path: path, Body: map[string]any{}}
+	if member := declared.Answer; member != "" {
 		var answered map[string]json.RawMessage
 		var body map[string]any
 		_ = json.Unmarshal(answer, &answered)
 		if err := json.Unmarshal(answered[member], &body); err != nil || len(body) == 0 {
-			return goingapi.Call{}, fmt.Errorf("the answer of %s holds no %q object to undo it with", operation.Name, member)
+			return goingapi.Call{}, fmt.Errorf("the answer of %s holds no %q object to undo it with", name, member)
 		}
 		undo.Body = body
 	}
-	for member, value := range operation.Undo.Body {
+	for member, value := range declared.Body {
 		undo.Body[member] = value
 	}
-	for _, member := range operation.Undo.Earlier {
+	for _, member := range declared.Earlier {
 		var value any
 		if raw, held := before[member]; held {
 			if err := json.Unmarshal(raw, &value); err != nil {

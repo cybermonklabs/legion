@@ -18,8 +18,10 @@ import (
 // claims (the outbox tells a claimant of asks, comments and messages alone), or when the change
 // clears the route. A person's answer of an ask reaches the session that follows it and the
 // session that claims its issue. A quiet event, such as a kept decision, reaches none even on an
-// issue routed to a session. Each event of an issue that is not quiet is also heard on the issue's
-// owner subjects, which WouldDeliver names whoever the recipients are. WouldDeliver writes nothing.
+// issue routed to a session, and neither does a change of only the priority an issue takes from its
+// parent, whose payload is quiet as the broker reads the stored form of it, however it is given.
+// Each event of an issue that is not quiet is also heard on the issue's owner subjects, which
+// WouldDeliver names whoever the recipients are. WouldDeliver writes nothing.
 func TestWouldDeliverNamesTheEventsThatReachAnAgentSession(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -88,6 +90,13 @@ func TestWouldDeliverNamesTheEventsThatReachAnAgentSession(t *testing.T) {
 			t.Errorf("%s: owner subjects %v, want %v", tc.name, owners, want)
 		}
 	}
+	taken := "T-1"
+	inherited := model.Event{IssueKey: &taken, Type: "issue.updated", Actor: alice,
+		Payload: map[string]any{"changed": []any{"resolved_priority", "priority_from"}}}
+	if got, owners, err := WouldDeliver(ctx, database.Pool, broker.Notify, inherited, nil); err != nil || got || len(owners) != 0 {
+		t.Errorf("a change of only the priority an issue routed to a session takes: WouldDeliver = %t, heard on %v, %v; want it quiet, sent nowhere",
+			got, owners, err)
+	}
 	var after int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from events`).Scan(&after); err != nil || after != before {
 		t.Fatalf("WouldDeliver left %d events, want the %d there were (%v)", after, before, err)
@@ -124,7 +133,7 @@ func TestWouldDeliverStoredJudgesTheEventsATransactionStored(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, key := range []string{"T-1", "T-2"} {
 		event := model.Event{IssueKey: &key, Type: "issue.updated", Actor: alice,
-			Payload: map[string]any{"changes": map[string]any{"priority": map[string]any{"from": 2, "to": 1}}}}
+			Payload: model.IssueEventPayload{Changed: []string{"priority"}}}
 		if _, err := broker.Append(observed, tx, event); err != nil {
 			t.Fatalf("store the change of %s: %v", key, err)
 		}

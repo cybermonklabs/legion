@@ -29,6 +29,18 @@ func servedV2Routes() []core.ApiRouteForTest {
 	return api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})))
 }
 
+func TestServersOfOneRouteTableShareItsCatalogue(t *testing.T) {
+	t.Parallel()
+	first := api.ServerGoingAPIForTest(newHeaderCommandWitness(t).Server).Operations()
+	second := api.ServerGoingAPIForTest(newHeaderCommandWitness(t).Server).Operations()
+	if len(first) == 0 || len(second) == 0 {
+		t.Fatalf("the servers' catalogues hold %d and %d operations", len(first), len(second))
+	}
+	if &first[0] != &second[0] {
+		t.Fatal("the second server built the catalogue of the same route table again")
+	}
+}
+
 func TestTheGoingCatalogueIsTheServedRouteTable(t *testing.T) {
 	t.Parallel()
 	served := servedV2Routes()
@@ -89,34 +101,36 @@ func TestEveryRouteAnUndoCallsRefusesAPlanThatChanged(t *testing.T) {
 	mounts := catalogue.Mounts()
 	walked, leftOut, unpoliced := map[[2]string]bool{}, 0, 0
 	for _, operation := range catalogue.Operations() {
-		name := [2]string{operation.Undo.Method, operation.Undo.Pattern}
-		if !operation.Undo.Made() || walked[name] {
-			continue
-		}
-		walked[name] = true
-		route, held := byName[name]
-		if !held {
-			t.Errorf("%s reverses through %s %s, which the table does not serve", operation.Name, name[0], name[1])
-			continue
-		}
-		if _, own := catalogue.Named(name[0] + " " + name[1]); !own {
-			leftOut++
-		}
-		if !mounts[name] {
-			t.Errorf("%s %s reverses %s, and the catalogue does not mount it as a write the bar sends", name[0], name[1], operation.Name)
-		}
-		policed, refuses := api.PlanWritePolicyForTest(route, mounts)
-		if !policed {
-			unpoliced++
-			continue
-		}
-		if !refuses {
-			t.Errorf("%s %s reverses %s, and GOING_PLAN_CHANGED is not among its refusals", name[0], name[1], operation.Name)
-		}
-		without := maps.Clone(mounts)
-		delete(without, name)
-		if _, still := api.PlanWritePolicyForTest(route, without); still {
-			t.Errorf("the control: %s %s still refuses a plan that changed once the catalogue does not mount it", name[0], name[1])
+		for _, undo := range operation.Undo.Calls() {
+			name := [2]string{undo.Method, undo.Pattern}
+			if !undo.Made() || walked[name] {
+				continue
+			}
+			walked[name] = true
+			route, held := byName[name]
+			if !held {
+				t.Errorf("%s reverses through %s %s, which the table does not serve", operation.Name, name[0], name[1])
+				continue
+			}
+			if _, own := catalogue.Named(name[0] + " " + name[1]); !own {
+				leftOut++
+			}
+			if !mounts[name] {
+				t.Errorf("%s %s reverses %s, and the catalogue does not mount it as a write the bar sends", name[0], name[1], operation.Name)
+			}
+			policed, refuses := api.PlanWritePolicyForTest(route, mounts)
+			if !policed {
+				unpoliced++
+				continue
+			}
+			if !refuses {
+				t.Errorf("%s %s reverses %s, and GOING_PLAN_CHANGED is not among its refusals", name[0], name[1], operation.Name)
+			}
+			without := maps.Clone(mounts)
+			delete(without, name)
+			if _, still := api.PlanWritePolicyForTest(route, without); still {
+				t.Errorf("the control: %s %s still refuses a plan that changed once the catalogue does not mount it", name[0], name[1])
+			}
 		}
 	}
 	if len(walked) == 0 {

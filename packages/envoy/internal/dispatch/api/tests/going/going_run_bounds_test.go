@@ -192,7 +192,8 @@ func TestAStaleOwnerWritesNothing(t *testing.T) {
 	// The same requests, sent under each lease: the old one is refused, the current one is taken.
 	next := testserver.RunCount(t, w, `select coalesce(max(step), 0) + 1 from going_run_steps where run_id = $1::uuid`, id)
 	step := agentwire.StepRequest{Run: id, LeaseToken: old.Token, Step: next, Kind: agentwire.StepModel, Body: json.RawMessage(`{}`), Note: "Late"}
-	read := agentwire.CallRequest{Run: id, LeaseToken: old.Token, Step: next + 1, Call: 1, Kind: agentwire.KindRoute, Tool: "dispatch_whoami"}
+	read := agentwire.CallRequest{Run: id, LeaseToken: old.Token, Step: next + 1, Call: 1, Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch,
+		Arguments: json.RawMessage(`{"method":"GET","path":"/api/v2/me"}`)}
 	if _, refusal := core.AgentListenerStepForTest(first, ctx, step); refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() {
 		t.Errorf("a step under the old lease is answered %v; want %s", refusal, apicode.AgentStaleLease.FrameName())
 	}
@@ -227,8 +228,8 @@ func TestAStoppedPlannerMakesEachChangeOnce(t *testing.T) {
 			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 			var changes []agentwire.PlanChange
 			for _, title := range titles {
-				changes = append(changes, agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
-					"project": apitest.CommandWitnessProject, "title": title})})
+				changes = append(changes, apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{
+					"project": apitest.CommandWitnessProject, "title": title}))
 			}
 			path, _ := w.Propose(t, "file the ship's work", changes...)
 			id := apitest.RunIDOf(path)
@@ -570,22 +571,23 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		words, yes := w.ChildrenToRaise(t, 1)
 		child := yes[len(yes)-1]
 		var made atomic.Int64
-		testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{Yes: yes, Picks: map[string]string{"priority:" + child: "2"}, Seen: func([]byte) { made.Add(1) }})
+		testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{Yes: yes, Picks: map[string]string{"priority:*": "2"}, Seen: func([]byte) { made.Add(1) }})
 		api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles("")
 		first := w.Ask(t, api.GoingRunInputForTest{Words: words, Line: "do", Level: "fast"})
-		setRunCalls(t, w, apitest.RunIDOf(first), fastCalls-1)
+		setRunCalls(t, w, apitest.RunIDOf(first), fastCalls-2)
 		testserver.RunPlanner(t, w.Server)
 		testserver.RequireStoppedAtBound(t, w, w.Settled(t, first), "CALL_BUDGET")
-		if got := made.Load(); got != 1 {
-			t.Fatalf("a fast run with 1 of its %d calls left made %d decisions, want 1", fastCalls, got)
+		if got := made.Load(); got != 2 {
+			t.Fatalf("a fast run with 2 of its %d calls left made %d decisions, want 2", fastCalls, got)
 		}
+		made.Store(0)
 		next := w.Ask(t, api.GoingRunInputForTest{Words: words, Line: "do", Level: "fast", Continues: apitest.RunIDOf(first)})
 		plan := w.Reaches(t, next, "waiting").Plan
 		if plan == nil || len(plan.Rows) != 1 || plan.Rows[0].Item != child || !strings.Contains(string(plan.Rows[0].After), "2") {
 			t.Fatalf("the run that Continue started planned %+v, want %s raised to priority 2", plan, child)
 		}
-		if used := testserver.RunUsedOf(t, w, apitest.RunIDOf(next)); used.Calls == 0 || used.Calls >= fastCalls {
-			t.Fatalf("the run that Continue started holds %d model calls, want a budget of its own, not the %d the first run spent", used.Calls, fastCalls)
+		if used := testserver.RunUsedOf(t, w, apitest.RunIDOf(next)); used.Calls == 0 || used.Calls != int(made.Load()) {
+			t.Fatalf("the run that Continue started holds %d model calls, want the %d decisions it made itself, not the %d the first run spent", used.Calls, made.Load(), fastCalls)
 		}
 	})
 }

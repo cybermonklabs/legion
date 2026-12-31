@@ -124,7 +124,7 @@ func (a *answer) input(refusal string) string {
 	switch {
 	case len(a.cites) > 0:
 		b.WriteString("\nThe items, each with its number:\n")
-	case !a.look.generalOnly():
+	case !a.look.generalOnly() && !a.catalogued:
 		b.WriteString("\nDispatch holds no item on this.\n")
 	}
 	used := b.Len()
@@ -160,17 +160,26 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 	refusal, kept, opening := "", "", NoAnswer
 	var cutOff going.ProseFault
 	link := a.linker()
-	for range 2 {
+	for try := range 2 {
 		stream := &streamer{ctx: ctx, run: a.run, link: link}
 		written, err := a.run.Write(ctx, a.writerRules(), a.input(refusal), stream.add)
 		if err != nil && (!errors.As(err, &cutOff) || cutOff.Fault != agentloop.FaultLength) {
 			return Outcome{}, err
 		}
 		final, safe := link.all(strings.TrimSpace(written))
+		address := ""
+		if !safe && err == nil {
+			var whole string
+			if whole, address = link.whole(link.sessionNames(strings.TrimSpace(written))); whole != "" && try > 0 {
+				final, safe, written = whole, true, whole
+			}
+		}
 		var refused []claim
 		switch {
 		case err != nil:
 			refusal = "it was cut off before its end, because it was too long: write a much shorter one."
+		case !safe && address != "":
+			refusal = fmt.Sprintf("a sentence of it names the address %s, which no item, no fact and none of the person's words hold: write that sentence again without it, or leave it out.", address)
 		case !safe:
 			refusal = unsafeRefusal
 		default:

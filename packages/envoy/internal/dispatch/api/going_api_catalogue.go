@@ -153,6 +153,11 @@ func goingAPIOperations(
 		Records:       goingAPIRecords(route.Going.Records),
 		People:        route.Going.People,
 		Label:         route.Going.Label,
+		Of:            goingAPIServed(route.Going.Of),
+		Noun:          route.Going.Noun,
+		Row:           route.Going.Row,
+		Words:         route.Going.Words,
+		Edits:         route.Going.Edits,
 	}
 	if len(route.Body.Arms) == 0 {
 		if len(route.Going.Arms) != 0 {
@@ -205,6 +210,7 @@ func goingAPIArms(
 		operation.Needs = arm.Needs
 		operation.Own = cmp.Or(arm.Own, shared.Own)
 		operation.Auto = arm.Auto
+		operation.Row = cmp.Or(arm.Row, shared.Row)
 		operation.Undo = goingAPIUndo(arm.Undo)
 		if arm.Since.Kept() {
 			operation.Since = goingAPISince(arm.Since)
@@ -237,6 +243,13 @@ func goingAPIServed(pattern string) string {
 
 func goingAPIUndo(undo goingapi.Undo) goingapi.Undo {
 	undo.Pattern = goingAPIServed(undo.Pattern)
+	if len(undo.Held) != 0 {
+		held := make(map[string]goingapi.Undo, len(undo.Held))
+		for member, alternative := range undo.Held {
+			held[member] = goingAPIUndo(alternative)
+		}
+		undo.Held = held
+	}
 	return undo
 }
 

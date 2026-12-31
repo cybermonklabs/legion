@@ -326,7 +326,7 @@ func (s *Server) readNames(ctx context.Context, reader model.Actor, before model
 		_, gone := slices.BinarySearch(lost, name)
 		return sees || gone
 	}
-	read = slices.Concat(seen, slices.DeleteFunc(slices.Concat(returned, addressed), func(name string) bool { return !held(name) }))
+	read = slices.Concat(seen, slices.DeleteFunc(slices.Concat(returned, addressed), func(name string) bool { return !held(name) && !text.IsIssueKey(name) }))
 	mentioned = slices.DeleteFunc(unseen, func(name string) bool {
 		_, found := slices.BinarySearch(answered, name)
 		_, identity := slices.BinarySearch(returned, name)
@@ -403,7 +403,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			}
 		}
 	}
-	reasons := make(map[int]string)
+	reasons, told := make(map[int]string), make(map[int]bool)
 	for _, landing := range landings {
 		if landing.Plan != plan.Number {
 			continue
@@ -412,12 +412,13 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			name(landing.Effect.Item)
 			continue
 		}
-		var told struct{ Message string }
-		if json.Unmarshal(landing.Answer.Body, &told) != nil || told.Message == "" {
-			told.Message = goingRowRefusedWords
+		var answer struct{ Message string }
+		told[landing.Row] = json.Unmarshal(landing.Answer.Body, &answer) == nil && answer.Message != ""
+		if !told[landing.Row] {
+			answer.Message = goingRowRefusedWords
 		}
-		reasons[landing.Row] = told.Message
-		for _, key := range goingWordsKey.FindAllString(told.Message, -1) {
+		reasons[landing.Row] = answer.Message
+		for _, key := range goingWordsKey.FindAllString(answer.Message, -1) {
 			name(key)
 		}
 	}
@@ -427,7 +428,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 	}
 	said := []GoingSaid{{Words: plan.Summary}}
 	for i := range plan.Rows {
-		if reason, refused := reasons[plan.Rows[i].Number]; refused && plan.Rows[i].State != "done" {
+		if reason, refused := reasons[plan.Rows[i].Number]; refused && (plan.Rows[i].State != "done" || told[plan.Rows[i].Number]) {
 			plan.Rows[i].Reason = reason
 			for _, key := range goingWordsKey.FindAllString(reason, -1) {
 				if _, visible := plan.Titles[key]; !visible {
@@ -490,10 +491,34 @@ func (b *PlanBackend) ReadableUndo(ctx context.Context, lines []goingplan.UndoLi
 	return readable, nil
 }
 
+func goingRowShown(row goingplan.Row) []string {
+	var shown []string
+	for _, value := range row.Values {
+		if value.Shown != "" {
+			shown = append(shown, value.Shown)
+		}
+	}
+	return shown
+}
+
 func GoingRowWords(rows []goingplan.Row) ([]GoingSaid, error) {
-	words := make([]GoingSaid, 0, 3*len(rows))
+	words := make([]GoingSaid, 0, 5*len(rows))
 	for _, row := range rows {
-		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
+		var source json.RawMessage
+		if row.Source != nil {
+			var err error
+			if source, err = json.Marshal(row.Source); err != nil {
+				return nil, err
+			}
+		}
+		var called json.RawMessage
+		if shown := goingRowShown(row); len(shown) != 0 {
+			var err error
+			if called, err = json.Marshal(shown); err != nil {
+				return nil, err
+			}
+		}
+		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After, source, called} {
 			if len(written) == 0 {
 				continue
 			}

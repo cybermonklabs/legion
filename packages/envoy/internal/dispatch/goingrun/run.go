@@ -20,7 +20,8 @@ const (
 	AskShape = 1
 	// AutoReviewShape is the shape of a run in Auto-review: a plan of it can hold rows Auto-review
 	// approved beside rows that wait for the person, which a build that claims only AskShape runs
-	// would end as done, so only a build that knows Auto-review claims it.
+	// would end as done, so only a build that knows Auto-review claims it. It is below
+	// store.GoingRunShapeWithSources, since no server notes the sources of a run yet.
 	AutoReviewShape = 2
 )
 
@@ -267,4 +268,19 @@ func scanRun(row pgx.Row, extra ...any) (Run, error) {
 // Ended reports whether state can no longer change.
 func Ended(state string) bool {
 	return state == "done" || state == "stopped" || state == "failed"
+}
+
+// SettleLine records the line that a working run settled on, ask or do, under its live lease. A run
+// with no line takes either. A run that was asked as ask may go over to do. Any other line stays, and
+// SettleLine says false.
+func SettleLine(ctx context.Context, pool *store.Pool, id, token, line string) (bool, error) {
+	tag, err := pool.Exec(ctx, `
+		update going_runs set line = $3
+		where id = $1::uuid and lease_token = $2::uuid and state = 'working' and lease_ends_at > clock_timestamp()
+		  and (line is null or line = $3 or (line = 'ask' and $3 = 'do'))
+	`, id, token, line)
+	if err != nil {
+		return false, fmt.Errorf("settle the run's line: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
