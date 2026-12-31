@@ -74,8 +74,9 @@ func (t *BuildTester) watchedLocked() *buildWatched {
 // Before the worker watches open, it reads from the journal each run that has no result, so a
 // worker's delete of such a run's Job and pods keeps what Dispatch saw of them for the run's read.
 // From the start of Watch until that read ends, the manager's watch keeps the last version of
-// each Job deleted on the manager, and after it keeps those only for the runs read. A complete or failed version of a
-// Job on the manager stays against a later version of the same Job that is neither.
+// each Job deleted on the manager, and after it keeps those only for the runs read. A complete
+// or failed version of a Job on the manager stays against a later version of the same Job that
+// is neither.
 // Until each worker's first read of its Jobs and of its pods ends, a run whose Jobs ended with no
 // worker evidence waits, up to its Jobs' deadline and end grace; the end of each such first read
 // calls wake. After a lost connection, a watch reads its objects once and opens again after the
