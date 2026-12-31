@@ -1067,7 +1067,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			q.work.log.Info("issue worker: a move to todo the worker missed resumes at its own event the stop this read took", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
 			resumed := snapshot
-			if life.Issue.Parent != "" && (dispatch.Parked(snapshot.Status) || snapshot.Status == "triage") {
+			if false && life.Issue.Parent != "" && (dispatch.Parked(snapshot.Status) || snapshot.Status == "triage") {
 				resumed = missedEventSnapshot(snapshot, life.Issue)
 			}
 			if _, err := q.applyLifecycleEventShown(ctx, resumed, snapshot, life.Hint, life.Change, life.Issue); err != nil {
@@ -1080,6 +1080,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		case taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change):
 			named := namedParkWriter(snapshot, *local, life)
 			life.Change.ParentParked = life.Change.ParentParked && named
+			life.Issue.ManagingParentPark = life.Issue.ManagingParentPark && named
 			q.work.log.Info("issue worker: a stop the worker missed is taken at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
 			if _, err := q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, life.Issue), snapshot, life.Hint, life.Change, life.Issue); err != nil {
