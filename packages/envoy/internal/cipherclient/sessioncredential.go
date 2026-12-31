@@ -50,6 +50,7 @@ type SessionCredential struct {
 // NewSessionCredential checks the config and defers file reads and network calls to the first
 // request. Traded credentials are shared across processes only under an owner-only
 // XDG_RUNTIME_DIR. A credential issued by the session runtime stays in its own token file.
+// Cache failures go to cfg.Log, or to standard error when cfg.Log is nil.
 func NewSessionCredential(cfg SessionCredentialConfig) (*SessionCredential, error) {
 	u, err := url.Parse(cfg.Origin)
 	origin := credentialOrigin(u)
@@ -196,10 +197,7 @@ func (c *SessionCredential) drop(ctx context.Context, access *sessionAccess) {
 		}
 		c.client.Client.drop(ctx, access.token)
 	}
-	cache, err := lockSessionCache(ctx, access.cache, false)
-	if err != nil {
-		access.cache.failed("lock cache to drop rejected credential", err)
-	}
+	cache, _ := lockSessionCache(ctx, access.cache, false)
 	if cache != nil {
 		defer cache.close()
 		cache.drop(token)

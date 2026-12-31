@@ -161,6 +161,7 @@ go_test(
         "renewal_test.go",
         "retryafter_test.go",
         "sessioncache_audit_test.go",
+        "sessioncache_reclaim_test.go",
         "sessioncache_test.go",
         "sessionclient_device_test.go",
         "sessionclient_settings_test.go",
