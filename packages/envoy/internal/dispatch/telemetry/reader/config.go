@@ -26,6 +26,7 @@ type Grant struct {
 var SchemaGrants = []Grant{
 	{Privileges: "SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW", On: "events.*", GrantOption: true},
 	{Privileges: "CREATE ROLE, CLUSTER", On: "*.*"},
+	{Privileges: "SELECT", On: "system.clusters"},
 	{Privileges: "ALTER ROLE", On: RoleReader},
 	{Privileges: "ALTER ROLE", On: RoleDispatchReader},
 }
