@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +13,9 @@ import (
 )
 
 // capOrderByScan is capOrder as it was before it kept counts: each step scans every pair of the
-// candidates left.
+// candidates left. That capOrder read the head it took through eligible, which is left where no
+// candidate is eligible, so DeleteFunc moved another candidate under it and dropped that one's head
+// too; this scan reads the head before it drops any.
 func (w *window) capOrderByScan(candidates []capCandidate) []capCandidate {
 	left := slices.Clone(candidates)
 	order := make([]capCandidate, 0, len(left))
@@ -40,8 +43,9 @@ func (w *window) capOrderByScan(candidates []capCandidate) []capCandidate {
 				next = k
 			}
 		}
-		order = append(order, eligible[next])
-		left = slices.DeleteFunc(left, func(c capCandidate) bool { return c.head == eligible[next].head })
+		took := eligible[next]
+		order = append(order, took)
+		left = slices.DeleteFunc(left, func(c capCandidate) bool { return c.head == took.head })
 	}
 	return order
 }
@@ -93,7 +97,24 @@ func TestCapOrderKeepsTheOrderOfAScanOfEveryPair(t *testing.T) {
 		got, gotPanic := order(w, (*window).capOrder, cands)
 		want, wantPanic := order(w, (*window).capOrderByScan, cands)
 		if gotPanic != wantPanic || !reflect.DeepEqual(got, want) {
-			t.Fatalf("trial %d: capOrder %+v (panic %t), a scan of every pair %+v (panic %t), candidates %+v", trial, got, gotPanic, want, wantPanic, cands)
+			heads := func(cs []capCandidate) []int {
+				var h []int
+				for _, c := range cs {
+					h = append(h, c.head)
+				}
+				return h
+			}
+			var lines []string
+			for k, c := range cands {
+				lines = append(lines, fmt.Sprintf("%d: head %d subjects %v below %v ready %t sources %v since %d/%t number %d",
+					k, c.head, c.subjects, c.below, c.ready, c.sources, c.since.Unix(), c.since.IsZero(), c.number))
+			}
+			var ranks []string
+			for _, p := range prs {
+				ranks = append(ranks, p.Rank.IssueKey)
+			}
+			t.Fatalf("trial %d: capOrder heads %v (panic %t), a scan of every pair %v (panic %t)\nranks %v\n%s",
+				trial, heads(got), gotPanic, heads(want), wantPanic, ranks, strings.Join(lines, "\n"))
 		}
 		if !wantPanic && len(want) > 1 {
 			compared++

@@ -61,6 +61,13 @@ func (w *window) stackFact(i int) bool {
 	return w.s.QueueCap > 0 && w.chain[i] != nil && (!w.trunkKnown[i] || slices.Contains(w.prs[i].Unread, UnreadStack))
 }
 
+// queueFact is whether the replay can try the queue place of pull request i: it is unread at i's
+// head, and i's trunk is read or its stack is a fact the replay tries.
+func (w *window) queueFact(i int) bool {
+	p := &w.prs[i]
+	return (w.trunkKnown[i] || w.stackFact(i)) && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head)
+}
+
 // mayTakeOnceStacked is whether the merge bot may take layer i once its stack is read, where its
 // answer can change an outcome (takeMayMatter): the replay tries its stack (stackFact); and i is
 // not a known draft, in flight, queued or excluded by a fact it read. The bot is asked only about
@@ -126,13 +133,19 @@ func (w *window) completionIndex() completionIndex {
 			!slices.ContainsFunc(w.chain[i], func(j int) bool { return !mayJudge(j) }) {
 			x.viable[i] = true
 		}
+		counted := false
 		if (w.subject(i) || p.Draft && x.viable[i]) && !w.queued(i) && !w.recorded(p.Number) {
 			x.firstSeats[i] = w.subject(i) && slices.ContainsFunc(w.atHead[p.Head], func(j int) bool {
 				return w.subject(j) && (w.queued(j) || w.onItsWayIn(j) || w.keptAsRecorded(j))
 			})
 			if x.viable[i] || x.firstSeats[i] {
 				places++
+				counted = true
 			}
+		}
+		// A pull request whose queue place is unread may be in the queue, where it takes a place.
+		if !counted && w.queueFact(i) {
+			places++
 		}
 		// A layer that the queue holds lends its rank as read now (sources, lend), but one whose
 		// stack is unread lends none there, so it counts here too: it may lend once that stack is read.
@@ -230,8 +243,8 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		facts = append(facts, replayFact{key: key, cause: cause, pull: w.prs[member].Number, members: []int{member}})
 	}
 	addQueue := func(i int) {
-		p := &w.prs[i]
-		if (w.trunkKnown[i] || w.stackFact(i)) && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head) {
+		if w.queueFact(i) {
+			p := &w.prs[i]
 			add(replayKey{kind: replayQueue, name: fmt.Sprintf("the queue of #%d", p.Number)}, p.UnreadCauses[UnreadQueue], i)
 		}
 	}
@@ -313,6 +326,22 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 	}
 	for _, i := range members {
 		addRun(i)
+	}
+	if places && w.s.QueueCap > 0 {
+		// Under a queue cap, the queue place of a pull request at this head decides whether the queue
+		// gives the head its place or the head waits for one of the cap's.
+		if len(members) > 1 {
+			for _, i := range members {
+				addQueue(i)
+			}
+		}
+		// And where the places may run out, a pull request whose queue place is unread may take one
+		// in the queue, so each such queue place decides whether a place is left for this head.
+		if x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] || x.firstSeats[i] }) {
+			for i := range w.prs {
+				addQueue(i)
+			}
+		}
 	}
 	if places && (trackQueueWait || x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] })) {
 		for i, viable := range x.viable {
