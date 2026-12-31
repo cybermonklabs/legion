@@ -247,7 +247,10 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 	sent()
 	if left {
 		r.poke()
-		return wait("A report that you saved has no answer of Dispatch yet, or cannot be read. The launcher tries again until it has one. There is nothing to start until then.")
+		return wait("A report that you saved has no answer of Dispatch yet. The launcher tries again until it has one. There is nothing to start until then, so end your turn.")
+	}
+	if _, found := r.untold(); found {
+		return wait("A report that you saved was refused. A message about it comes when this turn has ended, so end your turn now.")
 	}
 	r.saveQuestion()
 	answer, err := r.daemon.StartTask(ctx)

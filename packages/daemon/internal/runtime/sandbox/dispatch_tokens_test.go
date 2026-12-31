@@ -46,7 +46,7 @@ func restartedUnder(t *testing.T, g *rig, move func(*Options), locs ...runtime.L
 	}
 	g.eventually("every launcher to report its child to the restarted daemon", func() bool {
 		for _, loc := range locs {
-			state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+			state, connected := r.launchers.State(loc.Claim, loc.Sandbox.PodUID)
 			if !connected || state.Child == nil || state.Child.Generation != loc.Sandbox.Generation {
 				return false
 			}
