@@ -209,6 +209,11 @@ func closeBesideAFullVerification(t *testing.T, edited, respelled string, closes
 		}
 		apitest.SetIssueStatus(t, handler, issue, "todo")
 	}
+	tag, err := database.Pool.Exec(t.Context(), `update doc_updates set update = $2 where artifact_id = $1`,
+		read.VerificationArtifactID, []byte{0, 0})
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("install the empty persisted update: %v", err)
+	}
 	if count := full.countNow(t, database, read.VerificationArtifactID); count != full.count {
 		t.Errorf("the closes left the Verification %d items, want the %d it held", count, full.count)
 	}
