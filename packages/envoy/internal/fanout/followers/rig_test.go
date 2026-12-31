@@ -108,6 +108,7 @@ type memory struct {
 	mu      sync.Mutex
 	slices  map[int]*sliceMemory
 	private PrivateList
+	wide    []Follower
 	onRead  func(slice int)
 }
 
@@ -147,7 +148,7 @@ func (m *memory) Read(slice int, topic string) Reading {
 	if m.onRead != nil {
 		m.onRead(slice)
 	}
-	return Reading{LogID: rigLog, LogSeq: s.seq, Followers: s.matched, Unresolved: len(s.unknown) > 0}
+	return Reading{LogID: rigLog, LogSeq: s.seq, Followers: append(s.matched, m.wide...), Unresolved: len(s.unknown) > 0}
 }
 
 func (m *memory) PrivateList() PrivateList {

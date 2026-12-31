@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/mailboxes.go b/packages/envoy/internal/fanout/copywrite/mailboxes.go
 --- a/packages/envoy/internal/fanout/copywrite/mailboxes.go
 +++ b/packages/envoy/internal/fanout/copywrite/mailboxes.go
-@@ -65,6 +65,8 @@
+@@ -64,6 +64,8 @@
  		}
  		held, stateErr := holds(leader)
  		switch {

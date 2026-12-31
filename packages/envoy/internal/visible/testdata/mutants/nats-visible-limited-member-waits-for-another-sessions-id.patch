@@ -4,7 +4,7 @@
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/item-of-no-readable-project-limited
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -408,7 +408,7 @@
+@@ -495,7 +495,7 @@
  }
  
  func (r Reader) seesUnplaced(private PrivateList) sight {

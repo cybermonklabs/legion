@@ -10,7 +10,7 @@
 # must fail: TestASuccessorSeesWhomItReplacedAndNoMoreProjects/fan-out
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -411,7 +411,7 @@
+@@ -498,7 +498,7 @@
  	if _, listed := private.read(); r.Member == FullMember && !listed {
  		return unread
  	}

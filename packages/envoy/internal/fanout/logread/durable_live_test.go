@@ -123,11 +123,7 @@ func TestLiveDurableStartsWhereItIsSet(t *testing.T) {
 	waiting := openDurable(t, rig, name, 7)
 	rig.publish(t, 1)
 	readThrough(t, waiting, 7, 7, "a reading from the log's next number")
-	for _, seq := range []uint64{1, 2} {
-		if err := rig.stream.DeleteMsg(testwait.Context(t), seq); err != nil {
-			t.Fatal(err)
-		}
-	}
+	rig.deleteThenPublish(t, 8, 1, 2)
 	below := openDurable(t, rig, name, 1)
 	_, err = below.Next(testwait.Context(t))
 	var hole *Hole

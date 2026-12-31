@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/copyform/copyform.go
++++ b/packages/envoy/internal/copyform/copyform.go
+@@ -159,7 +159,6 @@
+ }
+ 
+ var publishersWithLanes = [...]string{
+-	native.CopyPublisherLegionDaemon,
+ 	native.CopyPublisherDispatch, native.CopyPublisherGithub, native.CopyPublisherProgram,
+ 	native.CopyPublisherSlack, native.CopyPublisherWhatsapp, native.CopyPublisherGhostwispr,
+ }

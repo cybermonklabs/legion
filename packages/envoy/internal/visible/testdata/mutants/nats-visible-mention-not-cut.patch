@@ -10,7 +10,7 @@
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/shortened-list-of-items
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -234,7 +234,7 @@
+@@ -306,7 +306,7 @@
  	var event *eventFacts
  	if text.Event != nil {
  		event = &eventFacts{owner: text.Owner, undelivered: text.UndeliveredProjects(), cut: func(by frameprojects.Reader) ([]byte, bool, error) {

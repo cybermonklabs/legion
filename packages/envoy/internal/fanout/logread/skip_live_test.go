@@ -64,12 +64,8 @@ func TestLiveReaderFillsConsumerSkipFromLeader(t *testing.T) {
 
 func TestLiveReaderReportsOnlyLeaderConfirmedHole(t *testing.T) {
 	rig := newLiveRig(t)
-	rig.publish(t, 6)
-	for _, seq := range []uint64{3, 4} {
-		if err := rig.stream.DeleteMsg(testwait.Context(t), seq); err != nil {
-			t.Fatal(err)
-		}
-	}
+	rig.publish(t, 5)
+	rig.deleteThenPublish(t, 6, 3, 4)
 	r := openReader(t, rig, 2)
 	plantConsumerSkip(t, rig, r, 6)
 	got, err := r.Next(testwait.Context(t))
