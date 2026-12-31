@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 func checkedStoredFrame(t *testing.T, subject string, data []byte) copyrules.StoredFrame {
@@ -62,7 +63,7 @@ func forgedRefusals(h listenerDeliveryHarness, subject string) int {
 
 func TestStoredFrameDoorPaths(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"core", "durable", "edge_relay", "socket", "socket_notice_original", "taken_message"} {
+	for _, path := range []string{"core", "durable", "edge_relay", "socket", "socket_notice_original", "taken_message", "hand_off"} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			h := newListenerDeliveryHarness(t)
@@ -124,6 +125,9 @@ func TestStoredFrameDoorPaths(t *testing.T) {
 						if kind != takenForged {
 							t.Fatalf("taken-message stored-frame door: kind %d, want forged refusal", kind)
 						}
+					case "hand_off":
+						frame, _ := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+						assertDrop(listedCopy().handOffVerdict(checkedCopyScope(reader, msg.Subject, frame)))
 					}
 					if wakes := storedWakeCopies(t, cfg.client, wakeKindAgent, reader); len(wakes) != 0 {
 						t.Fatalf("forged frame woke %s: %+v", reader, wakes)
@@ -471,8 +475,8 @@ func TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList(t *testing.T) {
 	rules := newRulesBothWays(t, "ses_pre_upgrade")
 	list := newPrivateProjects(nil, logging.New("test"))
 	list.recordAbsent(errPrivateProjectsUnsynced, list.now())
-	if _, readable := list.current(); !readable || list.present() {
-		t.Fatal("UNKNOWN: the list is not one that was read and is not synced")
+	if state := list.visibilityList().State; state != visible.ListAbsent {
+		t.Fatalf("UNKNOWN: the list has state %d, not that none was ever written", state)
 	}
 	unsynced := &sessionRelays{sessions: rules.sessions, private: list}
 	if verdict := unsynced.expiryVerdict(rules.sessionID, session.ExpiryAccessFacts{}); verdict.action != frameGiveBack {

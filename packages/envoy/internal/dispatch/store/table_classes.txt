@@ -158,6 +158,8 @@ duty_passes none repositories
 embedder_active none content
 embedding_issue_sources project content
 embedding_queue server content
+embedding_window_membership_owed server content
+embedding_window_membership_repair server content
 embedding_window_states link content
 embeddings link content
 embeddings_rate_limit none content
@@ -193,6 +195,7 @@ going_run_grants server content
 going_run_steps link content
 going_runs link content
 graph_backfill_horizon none repositories
+graph_copies_run server repositories
 graph_edges open repositories
 graph_nodes link repositories
 graph_tuples link repositories
@@ -236,6 +239,10 @@ meaning_vectors server content
 meaning_vectors_default server content
 meaning_vectors_fill server content
 meaning_vectors_owner_repairs server content
+meaning_vectors_repeat_queue server content
+meaning_vectors_residency server content
+meaning_vectors_residency_epochs none content
+meaning_vectors_stale_sweep server content
 merge_bot_groups owned repositories
 merge_bot_judgements server repositories
 merge_bot_merges owned repositories
@@ -316,6 +323,7 @@ project_role_holder_marks project content
 projects project content
 pull_request_attribution_moves link repositories
 pull_request_closes server repositories
+pull_request_commit_read_heads server repositories
 pull_request_deploys server repositories
 pull_request_event_window_checks link repositories
 pull_request_former_heads link repositories
@@ -387,6 +395,7 @@ search_upkeep_issues server content
 search_upkeep_mark_texts server content
 search_upkeep_marks server content
 search_upkeep_state server content
+search_upkeep_switched none content
 search_upkeep_window_ages server content
 search_upkeep_window_slots none content
 search_word_counts server content
@@ -414,6 +423,7 @@ spec_check_run_reads project content
 spec_sources project content
 suggestion_outcome_cursor none content
 task_progress_owed server issues
+task_run_starts_fill_unreadable server content
 text_tree_builds none content
 text_tree_rebuild server content
 text_trees server content

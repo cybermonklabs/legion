@@ -63,6 +63,7 @@ const (
 	callerOutsider     = "outsider@example.com"
 	callerOtherProject = "OTHER"
 	callerOtherSession = "ses_caller_other0001"
+	callerSentSession  = "ses_caller_sent00001"
 )
 
 const callerArchRepo = "callers/arch"
@@ -320,9 +321,12 @@ const callerRosterService = "roster-reader"
 
 var callerExclusionRosterReaders = map[string]string{apitest.DriveProject: callerRosterService}
 
+var callerReadsSessions = strings.TrimSuffix(apitest.DriveSessionsJSON, "]") + `,{"session_id":"` + callerSentSession +
+	`","title":"The session of the broadcast","roles":[],"capabilities":["btw"],"state":"live","last_seen":1763600000000}]`
+
 func callerReadsListener(t *testing.T) string {
 	t.Helper()
-	return testserver.DriveListener(t, apitest.DriveSessionsJSON, map[string][]string{apitest.DriveSession: {
+	return testserver.DriveListener(t, callerReadsSessions, map[string][]string{apitest.DriveSession: {
 		"notifications.dispatch.issue." + apitest.DriveProject + "-1.>", "notifications.dispatch.document." + apitest.DriveProject + ".>"}})
 }
 
@@ -354,6 +358,14 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	apitest.SeedPeople(t, raw, apitest.DrivePerson)
 	drive.MintTokens(t)
 	drive.Seed(t)
+	sent := apitest.PostBroadcast(t, drive.Rig.Handler, map[string]any{
+		"body": "Report your state.", "delivery": "btw", "session_ids": []string{callerSentSession},
+	}, apitest.DrivePerson)
+	if sent.Code != http.StatusCreated {
+		t.Fatalf("send the broadcast the callers read: status=%d body=%s", sent.Code, apitest.CutBody(sent.Body.String()))
+	}
+	testserver.AwaitBackgroundWrites(t, drive.Rig.Served)
+	drive.Values["broadcast"] = testserver.IdOf(t, "broadcast the callers read", sent)
 	drive.SeedReportReads(t)
 	apitest.SeedAsksAtOdds(t, drive.Rig.Handler, raw, apitest.DriveProject)
 	testserver.AwaitSettledDocuments(t, raw)
@@ -378,6 +390,7 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 		broker: drive.Rig.Broker, key: drive.Caller, session: apitest.DriveSession, drive: drive, fakes: fakes, appKey: appKey, armed: armed,
 		registry: options.Metrics,
 	}
+	world.placeSession(t, callerSentSession, apitest.DriveProject)
 	world.equip(t, service, iap)
 	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
 	apitest.SeedExec(t, raw, "tie the agent of the history read to alice",
@@ -653,6 +666,59 @@ func (w *callerWorld) privatize(t *testing.T) []string {
 		})
 	}
 	return keys
+}
+
+func (w *callerWorld) placeSession(t *testing.T, session, project string) {
+	t.Helper()
+	apitest.SeedExec(t, w.database, "place "+session+" in "+project+" alone", `
+		with left_before as (
+			delete from session_projects where session_id = $1 and project_key <> $2
+		)
+		insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, project)
+	if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
+		t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
+	}
+}
+
+// sessionPlace answers what puts session back where it stands now after placeSession moved it:
+// other requests and steps of the same world read whether a caller sees it.
+func (w *callerWorld) sessionPlace(t *testing.T, session string) func() {
+	t.Helper()
+	projects := w.strings(t, `select project_key from session_projects where session_id = $1`, session)
+	owners := w.strings(t, `select login from session_owners where session_id = $1`, session)
+	return func() {
+		apitest.SeedExec(t, w.database, "put "+session+" back where it stood", `
+			with left_behind as (
+				delete from session_projects where session_id = $1 and project_key <> all($2::text[])
+			), untied as (
+				delete from session_owners where session_id = $1 and login <> all($3::text[])
+			)
+			insert into session_projects (session_id, project_key) select $1, unnest($2::text[]) on conflict do nothing`,
+			session, projects, owners)
+	}
+}
+
+func TestASessionThatASweepPlacedIsPutBackWhereItStood(t *testing.T) {
+	w := &callerWorld{database: storetest.Open(t)}
+	for _, project := range []string{"STOOD", "SWEPT"} {
+		apitest.SeedExec(t, w.database, "the project "+project, `insert into projects (key, name) values ($1, $1)`, project)
+	}
+	apitest.SeedExec(t, w.database, "place the session", `insert into session_projects (session_id, project_key) values ('placed', 'STOOD')`)
+	state := func() []string {
+		return w.strings(t, `
+			select 'in ' || project_key from session_projects union all select 'tied to ' || login from session_owners
+			union all select 'the pairs are filled' from session_projects_filled order by 1`)
+	}
+	before := state()
+	putBack := w.sessionPlace(t, "placed")
+	w.placeSession(t, "placed", "SWEPT")
+	if swept := state(); !slices.Contains(swept, "in SWEPT") || slices.Contains(swept, "in STOOD") {
+		t.Fatalf("a placed session leaves %q, want it in SWEPT alone", swept)
+	}
+	putBack()
+	if after := state(); !slices.Equal(after, before) {
+		t.Errorf("a session put back leaves %q, want %q as before", after, before)
+	}
 }
 
 func (w *callerWorld) strings(t *testing.T, statement string, args ...any) []string {
