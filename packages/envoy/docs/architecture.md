@@ -1010,10 +1010,14 @@ did not answer. Its 400s and its 403 for a denied publish are unchanged, and its
 past the server's max payload comes before the role-holder resolution, the sender limit and the
 publish, as the send route's does. Its role 404s
 (`unclaimed`, `holder_lapsed`) keep their bodies, and a role send gives one only when the listener
-kept nothing: the request sent `keep: false`; the role's token is one `roles.Valid` refuses, which
-no claim can ever name; or the keep itself failed with an error that proves that it stored nothing
+kept nothing: the request sent `keep: false`; no session can take the role (`roles.Keepable`), since
+no claim can ever name its token, or nobody holds it and its name is longer than a new claim takes;
+or the keep itself failed with an error that proves that it stored nothing
 (`keepStoredNothing`): the bus or a full stream refused it, the grant denied it, or it never left.
-Any other failed keep is a `503` of the table. A keep the bus refuses for
+Any other failed keep is a `503` of the table.
+The send route refuses a send marked with a role that no session can take with `400` naming `role`:
+before it looks for a holder where no claim can ever name the token, and otherwise only once it found
+that nobody holds the role and no Legion daemon took the send. A keep the bus refuses for
 its size is no such 404 but the table's `413`. That holds too where the stream already knew the message and its
 copy was handed over or has ended: the `413` then says both, since no retry of that message can fit. A keep that may have stored the copy, since its
 publish went out and was never acknowledged or an earlier attempt of it is still in process, is the
@@ -2446,7 +2450,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `repositories_unknown` (`edgeTopicHold.answerRepositoryOutage`): an edge listener's read of the projects' repositories gave no whole answer, answered 503.
 
-- `private_projects_unknown` (`edgeTopicHold.answerRepositoryOutage`, `dropRefusedStored`, `subscribeHandler`): a listener that is not an edge holds no list of private projects it may act on, and a caller other than Dispatch needs that list for a topic of a project its own broker token does not name, and for a holder epoch it states for a role of one, answered 503 with `Retry-After: 1`; fault-only
+- `private_projects_unknown` (`edgeTopicHold.answerRepositoryOutage`, `dropRefusedStored`, `writeEdgeReleaseRefusal`, `subscribeHandler`): a listener that is not an edge holds no list of private projects it may act on, and a caller other than Dispatch needs that list for a topic of a project its own broker token does not name, for a holder epoch it states for a role of one, and, where its registration is refused for a private project's topic, for the role claims that the session holds, answered 503 with `Retry-After: 1`; fault-only
   While the known-session store is unavailable, a registration gets this answer too where only the list can say whether it would remove stored private scope.
   Before that answer a listener that is not an edge checks who may register the session, by the session's record and, where that names no key or cannot be read, by its entry.
   It refuses a caller that may not with 403, or with 503 `known_record_unreadable` where the entry does not name a caller with a broker token.
@@ -2454,11 +2458,12 @@ A cause marked fault-only is one no listener process makes without a fault: a te
   Where the entry cannot be read either, the listener records the missed renewals for a caller with a broker token, and any other caller whose request needs the list changes nothing (`subscribeHandler`).
   The listener holds no list only while no read of `envoy_private_projects` has answered since its start, while for longer than 30 s neither a full read has succeeded nor the stream's leader has said that nothing was written since the last one, while its NATS grant refuses those reads (a grant from an auth service older than `natsgrant.PrivateProjectsRead`), once the bucket or its completion marker went missing after a synced listing (with `ENVOY_STREAMS_OPERATOR_MADE=1`, while either is missing at any read), while that marker is one that Dispatch did not write (`bus.PrivateProjectsMarker`), or once a read failed after a reading that found the bucket missing or unsynced before the first synced listing, a reading no failed read keeps (`privateProjects.failed`).
 
-- `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), not read before a registration that is refused for a topic changes the session (`JudgeRegistration`), or not read before a registration that would remove stored private scope, or else no such record names the session's key and the session's entry does not name the caller (`entryRule`), answered 503 with `Retry-After: 1`.
-
-- `registration_continuity` (`subscribeHandler`): the session's known-session record holds a key, and the registration presents neither that key nor, with another key, the record's current registration proof or a token of the person whose principal recorded the key (`session.Admission.RegistrationKey`), answered 403; a registration of the principal that the record names, and that recorded the key itself, is not asked for it.
+- `registration_not_proven` (`subscribeHandler`): a caller that presents neither the current key nor the current proof of the session's registration, nor a token of the person it names (`errRegistrationContinuity`), answered 403.
+  The current key is the one that the session's known-session record holds, and the person is the one whose principal recorded it (`session.Admission.RegistrationKey`); a registration of the principal that the record names, and that recorded the key itself, is not asked for a proof.
   At a listener that is not an edge, a registration of any caller but Dispatch that carries no broker token is refused so too where the session's stored entry was written with one (`unboundRegistrationAuthority`), whatever the known-session record says, while the known-session store answers.
   Where no known-session record names the session's key, a registration of any caller that carries no broker token is refused so too where the session's stored entry, still within its lifetime, names another key, or was written with a broker token of another person and names no key (`entryRule`), also while the known-session store is away.
+
+- `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), not read before a registration that is refused for a topic changes the session (`JudgeRegistration`), or not read before a registration that would remove stored private scope, or else no such record names the session's key and the session's entry does not name the caller (`entryRule`), answered 503 with `Retry-After: 1`.
 
 - `edge_bus_unavailable` (`writeEdgeReleaseRefusal`): the bus did not answer an edge listener's release of the session's claim of another project's role, or, on a listener that is not an edge, the release of a claim of a role of a private project the caller's own broker token does not name (`edgeTopicHold.releaseRefusedRoles`, `dropRefusedStored`), answered 503; fault-only
 

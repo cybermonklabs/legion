@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,6 +77,7 @@ func takeMarkedSnapshot(t *testing.T, database *store.Store) markedSnapshot {
 
 func TestASecondBackfillWritesNothingOverMarkedRows(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	document := seedPreStoreDocument(t, database, "first", "second", "third")
 	if _, err := database.Pool.Exec(ctx, `

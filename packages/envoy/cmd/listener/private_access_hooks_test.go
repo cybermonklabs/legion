@@ -46,8 +46,8 @@ func TestARegistrationThatTheSessionsKeyDoesNotProveChangesNothing(t *testing.T)
 			want    int
 			cause   refusal.Cause
 		}{
-			{"its own topics", false, false, false, http.StatusForbidden, refusal.RegistrationContinuity},
-			{"a refused topic", true, false, false, http.StatusForbidden, refusal.RegistrationContinuity},
+			{"its own topics", false, false, false, http.StatusForbidden, refusal.RegistrationNotProven},
+			{"a refused topic", true, false, false, http.StatusForbidden, refusal.RegistrationNotProven},
 			{"a refused topic, no store open", true, true, false, http.StatusServiceUnavailable, refusal.KnownRecordUnreadable},
 			{"a refused topic, the read fails", true, false, true, http.StatusServiceUnavailable, refusal.KnownRecordUnreadable},
 		} {
