@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -64,20 +63,10 @@ var (
 	myAgentDismissedFromQuery    = myAgentDismissedFrom + inboxsql.MyAgentRowsSelect
 )
 
-func myAgentRootSeen(root, viewerParam string) string {
-	return `exists (select 1 from messages seen_root where seen_root.id = ` + root +
-		` and ` + access.ConversationClause("seen_root", viewerParam) + ` offset 0)`
-}
-
-func withSeenConversations(roots, viewerParam string) string {
-	return roots + `,
-	` + inboxsql.SeenConversations(`with roots as (select root_id from roots)`, viewerParam)
-}
-
 func heldMyAgentPageQuery(state string, from *myRepliesCursor, counted, forward bool, viewerParam string) string {
 	if state == myRepliesStateDismissed {
 		head := myAgentDismissedRootsHead + `
-		  and ` + myAgentRootSeen("d.message_id", viewerParam)
+		  and ` + agentRootSeen("d.message_id", viewerParam)
 		if forward {
 			return myAgentDismissedForward(head, from)
 		}
@@ -93,7 +82,8 @@ func heldMyAgentPageQuery(state string, from *myRepliesCursor, counted, forward 
 	if counted {
 		rows = myAgentCountedRowsSelect
 	}
-	return withSeenConversations(roots, viewerParam) + rows + `
+	return roots + `,
+	` + inboxsql.SeenConversations(`with roots as (select root_id from roots)`, viewerParam) + rows + `
 	where ` + inboxsql.ConversationSeen("r.root_id", viewerParam) + myAgentRowsOrder
 }
 
