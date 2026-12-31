@@ -261,6 +261,17 @@ type legacyTaskWorkflow struct {
 		Entry      int64  `json:"entry"`
 		SourceHead string `json:"source_head"`
 	} `json:"attestations"`
+	PullRequests []legacyPullRequest `json:"pull_requests"`
+}
+
+// legacyPullRequest is a pull_requests row the release before kept for the issue.
+type legacyPullRequest struct {
+	Repo          string     `json:"repo"`
+	Number        int        `json:"number"`
+	Branch        string     `json:"branch"`
+	HeadSHA       string     `json:"head_sha"`
+	HeadUpdatedAt *time.Time `json:"head_updated_at"`
+	State         string     `json:"state"`
 }
 
 type legacyTaskDefinition struct {
@@ -562,7 +573,34 @@ func (s legacyTaskWorkflow) hasAttestationInput(check, input store.LegacyTaskRun
 			return a.SourceHead != "" && a.SourceHead == cmp.Or(input.EndCommit, input.Record.EndCommit)
 		}
 	}
+	if check.StartCommit == "" && check.Uncounted {
+		return s.enteredAtHead(check, cmp.Or(input.EndCommit, input.Record.EndCommit))
+	}
 	return check.StartCommit != "" && check.StartCommit == cmp.Or(input.EndCommit, input.Record.EndCommit)
+}
+
+// enteredAtHead reports whether check, a run no start of the release before counted and so one that
+// kept no start commit, began on head: the one open pull request of its branch stood at head, and had
+// stood there since before check's entry was raised (pull_requests.head_sha and head_updated_at, which
+// the release before kept).
+func (s legacyTaskWorkflow) enteredAtHead(check store.LegacyTaskRun, head string) bool {
+	if !commitid.Valid(head) || check.StartedAt == nil {
+		return false
+	}
+	var open []legacyPullRequest
+	for _, pull := range s.PullRequests {
+		if pull.State != "open" {
+			continue
+		}
+		if check.Branch != "" && pull.Branch != check.Branch {
+			continue
+		}
+		if _, issueBranch := claim.BranchIssue(pull.Branch); check.Branch == "" && !issueBranch {
+			continue
+		}
+		open = append(open, pull)
+	}
+	return len(open) == 1 && open[0].HeadSHA == head && open[0].HeadUpdatedAt != nil && !open[0].HeadUpdatedAt.After(*check.StartedAt)
 }
 
 func (s legacyTaskWorkflow) placement(issue string, task legacyTaskDefinition, run store.LegacyTaskRun) *report.Placement {
