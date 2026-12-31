@@ -3,11 +3,21 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 func TestRollbackColumnReads(t *testing.T) {
@@ -348,5 +358,212 @@ func TestReplayKeepsHistoricalClaimAssertionsInAnOrderedFixture(t *testing.T) {
 	unrelated := strings.Replace(original, "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask", "TestAnotherHistoricalFixture", 1)
 	if got := orderHistoricalClaimFixtures(unrelated); got != unrelated {
 		t.Error("the overlay changed a different historical test")
+	}
+}
+
+// gitRepository makes a git repository whose commits add the given files, one commit each, and makes
+// it the working directory. Git reads no user or system configuration, so no user hook runs.
+func gitRepository(t *testing.T, commits ...map[string]string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "user.name=test", "-c", "user.email=test@example.com",
+			"-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = dir
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v: %s", args[0], err, output)
+		}
+	}
+	run("init", "-q")
+	for i, files := range commits {
+		for name, content := range files {
+			path := filepath.Join(dir, name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(content), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run("add", ".")
+		run("commit", "-q", "--allow-empty", "-m", fmt.Sprintf("commit %d", i))
+	}
+	t.Chdir(dir)
+}
+
+// commitAt is the commit ref names in the working directory's repository.
+func commitAt(t *testing.T, ref string) string {
+	t.Helper()
+	commit, err := git("rev-parse", "--verify", ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(commit))
+}
+
+// claimsReader is a previous release whose daemon reads the claims table.
+var claimsReader = map[string]string{daemon + "/store/claims.go": "package store\n\nconst read = `select token from claims where token = $1`\n"}
+
+// recordedProbe is the migration the test records name.
+const recordedProbe = daemon + "/internal/store/migrations/20990101000000_probe.up.sql"
+
+// probeSQL draws both kinds of refusal the taskway migration draws: a trigger the check cannot
+// classify, and a foreign key to claims, a table the previous release reads.
+const probeSQL = "create table probe (claim_token text primary key references claims (token) on delete cascade);\n" +
+	"create trigger probe_fence after insert on probe for each row execute function probe_fence();\n"
+
+// acceptedProbeRefusals match each refusal of probeSQL followed by the reason of probeRecord.
+var acceptedProbeRefusals = []*regexp.Regexp{
+	regexp.MustCompile(`(?m)^migration ` + regexp.QuoteMeta(recordedProbe) +
+		`: cannot classify migration statement: create trigger probe_fence .*\naccepted by record: the probe's audit$`),
+	regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(recordedProbe+": public.probe adds a FOREIGN KEY referencing public.claims (previous release uses it at "+daemon+"/store/claims.go:3:") +
+		`\d+\)\naccepted by record: the probe's audit$`),
+}
+
+// fileSum is the hex SHA-256 of text.
+func fileSum(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// probeRecord is a record of recordedProbe with the bytes sql, whose audit read the previous commits.
+func probeRecord(sql string, previous ...string) acceptedMigration {
+	return acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(sql), previous: previous, reason: "the probe's audit"}
+}
+
+// useRecords makes records the check's compiled-in records until the test ends.
+func useRecords(t *testing.T, records ...acceptedMigration) {
+	t.Helper()
+	shipped := acceptedMigrations
+	t.Cleanup(func() { acceptedMigrations = shipped })
+	acceptedMigrations = records
+}
+
+// assertProbeRefused fails t unless check refused probeSQL as it does without a record.
+func assertProbeRefused(t *testing.T, out string, err error) {
+	t.Helper()
+	for _, want := range []string{"cannot classify migration statement: create trigger probe_fence", "public.probe adds a FOREIGN KEY referencing public.claims"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("check = %v, want the refusal %q", err, want)
+		}
+	}
+	if strings.Contains(out, "accepted by record") {
+		t.Errorf("output = %q, want no refusal accepted", out)
+	}
+}
+
+// TestARecordAcceptsTheRefusalsOfTheExactMigrationItNames runs check on a candidate that adds the
+// recorded migration, byte for byte, against the previous commit the record's audit read. Each
+// refusal prints with the record's reason, the check passes, and with -replay it goes on to the replay.
+func TestARecordAcceptsTheRefusalsOfTheExactMigrationItNames(t *testing.T) {
+	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
+	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
+	var out strings.Builder
+	if err := check(&out, "HEAD~1", "HEAD", false); err != nil {
+		t.Errorf("check = %v, want the record to accept every refusal of %s", err, recordedProbe)
+	}
+	for _, accepted := range acceptedProbeRefusals {
+		if !accepted.MatchString(out.String()) {
+			t.Errorf("output = %q, want a match for %q", out.String(), accepted)
+		}
+	}
+	t.Setenv("LEGION_TEST_PG_DSN", "")
+	const replay = "rollback replay requires an isolated PostgreSQL server"
+	if err := check(io.Discard, "HEAD~1", "HEAD", true); err == nil || !strings.Contains(err.Error(), replay) {
+		t.Errorf("check -replay = %v, want it to reach the replay, which stops with %q", err, replay)
+	}
+}
+
+// TestARecordDoesNotAcceptAMigrationWithOneChangedByte runs check on a candidate whose migration
+// differs from the recorded bytes in one byte: the check refuses as it does without a record, and
+// says why the record does not accept the migration.
+func TestARecordDoesNotAcceptAMigrationWithOneChangedByte(t *testing.T) {
+	changed := strings.Replace(probeSQL, ";\n", "; ", 1)
+	gitRepository(t, claimsReader, map[string]string{recordedProbe: changed})
+	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
+	var out strings.Builder
+	err := check(&out, "HEAD~1", "HEAD", false)
+	assertProbeRefused(t, out.String(), err)
+	if want := "record 20990101000000 does not accept " + recordedProbe + ": its SHA-256 at the candidate is " + fileSum(changed); !strings.Contains(out.String(), want) {
+		t.Errorf("output = %q, want %q", out.String(), want)
+	}
+}
+
+// TestASecondMigrationsRefusalStillStopsTheCheck runs check on a candidate that adds the recorded
+// migration and a second migration with a refusal of its own, as main adds
+// 20261230195906_claims_boot_relaunch_owed beside the taskway migration. The record accepts only the
+// recorded migration's refusals, and the second migration's refusal still fails the check.
+func TestASecondMigrationsRefusalStillStopsTheCheck(t *testing.T) {
+	const second = daemon + "/internal/store/migrations/20990101000001_probe_owed.up.sql"
+	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL, second: "alter table claims add column boot_relaunch_owed boolean not null;\n"})
+	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
+	var out strings.Builder
+	err := check(&out, "HEAD~1", "HEAD", false)
+	if want := second + ": adds a required column public.claims.boot_relaunch_owed without a non-null default"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("check = %v, want the second migration's refusal %q", err, want)
+	}
+	if err != nil && strings.Contains(err.Error(), recordedProbe) {
+		t.Errorf("check = %v, want no refusal of the recorded migration %s", err, recordedProbe)
+	}
+	for _, accepted := range acceptedProbeRefusals {
+		if !accepted.MatchString(out.String()) {
+			t.Errorf("output = %q, want a match for %q", out.String(), accepted)
+		}
+	}
+}
+
+// TestARecordWhoseFileTheCandidateLacksFailsTheCheck runs check on a candidate that does not have the
+// recorded migration: the check fails and names the record.
+func TestARecordWhoseFileTheCandidateLacksFailsTheCheck(t *testing.T) {
+	gitRepository(t, claimsReader, map[string]string{daemon + "/internal/store/migrations/20990101000001_probe_note.up.sql": "create table probe_note (note text);\n"})
+	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
+	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	if want := "record 20990101000000 names " + recordedProbe + ", which candidate " + commitAt(t, "HEAD") + " does not have"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("check = %v, want the refusal %q", err, want)
+	}
+}
+
+// TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses runs check twice on one
+// candidate whose new migration has the recorded bytes. Neither previous commit has the migration,
+// as 41.28.0, 41.29.0 and 41.30.0 do not have the taskway migration. Against the commit the record
+// names, the check passes. Against the earlier commit, which the record does not name, it refuses as
+// it does without a record.
+func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *testing.T) {
+	gitRepository(t, claimsReader, nil, map[string]string{recordedProbe: probeSQL})
+	audited := commitAt(t, "HEAD~1")
+	useRecords(t, probeRecord(probeSQL, audited))
+	var out strings.Builder
+	err := check(&out, "HEAD~2", "HEAD", false)
+	assertProbeRefused(t, out.String(), err)
+	if want := "record 20990101000000 does not accept " + recordedProbe + " against previous commit " + commitAt(t, "HEAD~2") + ": its audit read only " + audited; !strings.Contains(out.String(), want) {
+		t.Errorf("output = %q, want %q", out.String(), want)
+	}
+	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
+		t.Errorf("check against the audited commit = %v, want it to pass", err)
+	}
+}
+
+// TestTheShippedRecordMatchesItsMigrationAtThisCommit reads the migration each compiled-in record
+// names from the migrations this commit embeds: its path and SHA-256 are the record's.
+func TestTheShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acceptedMigrations) == 0 {
+		t.Fatal("no compiled-in record, want the record of 20261230032324_taskway_runs_and_turn_ends")
+	}
+	for _, record := range acceptedMigrations {
+		i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
+		if i < 0 {
+			t.Errorf("record %d names a version this commit does not embed", record.version)
+			continue
+		}
+		if path := daemon + "/internal/store/migrations/" + all[i].Name; path != record.path {
+			t.Errorf("record %d names %s, want %s", record.version, record.path, path)
+		}
+		if sum := fileSum(all[i].SQL); sum != record.fileSHA256 {
+			t.Errorf("record %d holds SHA-256 %s, want %s, the SHA-256 of %s at this commit", record.version, record.fileSHA256, sum, all[i].Name)
+		}
 	}
 }
