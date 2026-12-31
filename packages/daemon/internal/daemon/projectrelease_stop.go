@@ -27,10 +27,11 @@ import (
 )
 
 type closedProjectTasks struct {
-	issue  string
-	team   string
-	client dispatch.TaskWorkflowClient
-	tasks  []dispatch.TaskRelease
+	issue     string
+	team      string
+	client    dispatch.TaskWorkflowClient
+	tasks     []dispatch.TaskRelease
+	issueOpen bool
 }
 
 type heldTaskRelease struct {
@@ -75,7 +76,7 @@ func (r *projectReleaser) closeIssueTasks(ctx context.Context, run *releaseRun, 
 	if snapshot.Issue != issue {
 		return closed, fmt.Errorf("Dispatch returned task custody for %s instead of %s", snapshot.Issue, issue)
 	}
-	closed.team, closed.client = team, client
+	closed.team, closed.client, closed.issueOpen = team, client, snapshot.Open
 	for _, slot := range snapshot.Tasks {
 		if slot.TeamRun != team || slot.Attempt == "" || slot.Cancelled {
 			continue
@@ -139,7 +140,7 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 		return fmt.Errorf("claim %s has no exact process evidence for launch %d", launch.Claim, launch.Launch)
 	}
 	s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
-	exact, err := s.recoverUnfinishedTaskProcess(ctx, machine)
+	exact, err := s.recoverUnfinishedTaskProcess(ctx, machine, true)
 	if err != nil {
 		return err
 	}
@@ -151,7 +152,7 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 
 func (r *projectReleaser) openIssueTasks(ctx context.Context, closed closedProjectTasks) error {
 	for _, receipt := range closed.tasks {
-		if err := r.taskWorkflow.openTaskGrant(ctx, closed.client, closed.issue, closed.team, receipt); err != nil {
+		if err := r.taskWorkflow.openTaskGrant(ctx, closed.client, closed.issue, closed.team, receipt, closed.issueOpen); err != nil {
 			return fmt.Errorf("open Dispatch task %s of %s: %w", receipt.Task, closed.issue, err)
 		}
 	}
@@ -181,7 +182,7 @@ func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client 
 			return err
 		}
 		if owned {
-			if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt); err != nil {
+			if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt, snapshot.Open); err != nil {
 				return err
 			}
 		}

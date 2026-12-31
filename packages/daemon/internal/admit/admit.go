@@ -588,7 +588,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	handed := observation.HandedOver
 	if observation.LabelledTriageRoot() {
 		if observation.LabelSetByPerson() {
-			if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
+			if err := a.queuePersonHandover(ctx, tx, observation.Key, observation.Seq, "triage", "event"); err != nil {
 				return nil, nil, err
 			}
 		} else if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
@@ -764,9 +764,13 @@ func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record
 	return err
 }
 
-func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, observedStatus, source string) error {
+func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key string, seq int64, observedStatus, source string) error {
 	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
 	if err != nil || pending {
+		return err
+	}
+	landed, err := a.ownTodoLanded(ctx, tx, key, seq, source)
+	if err != nil || landed {
 		return err
 	}
 	if err := a.enqueue(ctx, tx, key, record.PersonHandoverStatusWrite("todo", observedStatus), a.now()); err != nil {
@@ -1250,7 +1254,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	handed := summary.HandedOver
 	if stored == nil {
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
-			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
+			return a.queuePersonHandover(ctx, tx, summary.Key, summary.Seq, "triage", "listing")
 		}
 		if summaryCancelsUnderParent(summary) {
 			_, err := a.engine.Apply(ctx, tx, summary)
@@ -1430,6 +1434,19 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 		return false, fmt.Errorf("read how far the daemon has applied the issue facts of %s: %w", summary.Key, err)
 	}
 	return a.summaryOutdated(summary, applied), nil
+}
+
+func (a *Admission) ownTodoLanded(ctx context.Context, tx pgx.Tx, key string, seq int64, source string) (bool, error) {
+	covered, err := record.OwnWriteLanded(ctx, a.store, tx, key, "todo", seq)
+	if err != nil {
+		return false, fmt.Errorf("read the daemon's own status writes of %s: %w", key, err)
+	}
+	if !covered {
+		return false, nil
+	}
+	a.log.Debug("admission: the daemon's own todo write of the issue read it at or after this reading; it queues no handover",
+		"issue", key, "source", source, "seq", seq)
+	return true, nil
 }
 
 func (a *Admission) summaryOutdated(summary intake.DispatchIssue, applied int64) bool {
@@ -1907,7 +1924,8 @@ func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string
 // KeepStaleApproval decides, for a root that is admitted again as root, on the approval of each gated step
 // that has a gate: it keeps one that a person gave below its document's latest version for the new run, and
 // drops one that the gate no longer bears out. A step without a gate says nothing about its approval, so
-// the one that an earlier run owes stays owed. ClearTreeGeneration clears the gates after it.
+// the one that an earlier run owes stays owed. Where steps is empty, the deployment has no gated step, so it
+// decides on every step and drops the approval. ClearTreeGeneration clears the gates after it.
 func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, root record.Issue) error {
 	decided := record.DesignSteps()
 	var stale *record.KeptApproval
@@ -2423,11 +2441,15 @@ func (a *operation) keepVisibleBlockers(ctx context.Context, tx pgx.Tx) error {
 		case read.fromOlderWire():
 			delete(seen, key)
 		case read.err == nil:
-			seen[key] = record.VisibleBlockers{Revision: read.revision, Keys: read.visibleBlockers}
+			seen[key] = record.VisibleBlockers{
+				Revision: read.revision, Keys: read.visibleBlockers,
+				ReadyTaskWork: read.readyTaskWork && read.facts.Eligible, BoundParent: read.boundParent,
+			}
 		}
 	}
 	same := func(a, b record.VisibleBlockers) bool {
-		return a.Revision == b.Revision && slices.Equal(a.Keys, b.Keys)
+		return a.Revision == b.Revision && slices.Equal(a.Keys, b.Keys) &&
+			a.ReadyTaskWork == b.ReadyTaskWork && a.BoundParent == b.BoundParent
 	}
 	if maps.EqualFunc(seen, kept, same) {
 		return nil
