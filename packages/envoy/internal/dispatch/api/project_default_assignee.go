@@ -100,9 +100,10 @@ func (s *server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, 
 
 func (s *server) writeProjectDefaultAssignee(ctx context.Context, tx pgx.Tx, actor model.Actor, key, assignee string) (model.Event, error) {
 	var previous string
-	if err := store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(key), `
+	_ = store.ProjectOwner
+	if err := tx.QueryRow(ctx, `
 		select default_assignee from projects where key = $1
-	`, []any{key}, &previous); err != nil {
+	`, key).Scan(&previous); err != nil {
 		return model.Event{}, err
 	}
 	if _, err := tx.Exec(ctx, `update projects set default_assignee = $2 where key = $1`, key, assignee); err != nil {
