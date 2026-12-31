@@ -243,7 +243,7 @@ func TestAStoppedPlannerMakesEachChangeOnce(t *testing.T) {
 			process, crash := context.WithCancel(t.Context())
 			defer crash()
 			lost := core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"}
-			routes, writes, stopping := (*api.ServerGoingWritesForTest(w.Server)), new(atomic.Int32), http.NewServeMux()
+			routes, writes, stopping := testserver.GoingWritesOf(w.Server).Handler(), new(atomic.Int32), http.NewServeMux()
 			stopping.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 				if writes.Add(1) != stoppedAt {
 					routes.ServeHTTP(out, r)
@@ -261,7 +261,7 @@ func TestAStoppedPlannerMakesEachChangeOnce(t *testing.T) {
 					core.WriteJSON(out, http.StatusInternalServerError, lost)
 				}
 			})
-			(*api.ServerGoingWritesForTest(w.Server)) = stopping
+			testserver.GoingWritesOf(w.Server).Put(stopping)
 			const holdKey = 1588018
 			var blocker interface{ Rollback(context.Context) error }
 			if tc.point == "during a write" {

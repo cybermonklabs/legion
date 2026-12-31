@@ -680,7 +680,7 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 			apitest.RequireCommandStatus(t, "approve the row", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 			apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
 
-			canonical := (*api.ServerGoingWritesForTest(w.Server))
+			canonical := testserver.GoingWritesOf(w.Server).Handler()
 			failing := http.NewServeMux()
 			failing.HandleFunc("/", failure.write)
 			send := func() *httptest.ResponseRecorder {
@@ -690,9 +690,9 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 				w.Alice.ServeHTTP(res, req)
 				return res
 			}
-			(*api.ServerGoingWritesForTest(w.Server)) = failing
+			testserver.GoingWritesOf(w.Server).Put(failing)
 			broken := send()
-			(*api.ServerGoingWritesForTest(w.Server)) = canonical
+			testserver.GoingWritesOf(w.Server).Put(canonical)
 			if broken.Code != failure.status || broken.Header().Get("Retry-After") != failure.waitsFor {
 				t.Errorf("the reversal whose write %s: HTTP %d, Retry-After %q, %s, want %d and %q",
 					name, broken.Code, broken.Header().Get("Retry-After"), broken.Body, failure.status, failure.waitsFor)
@@ -724,7 +724,7 @@ func TestAReversalWhoseKeyAnotherAttemptTookSaysSo(t *testing.T) {
 		return apitest.CountRows(t, w.Db, `select count(*) from going_plan_landings where run_id = $1::uuid and reversal is not null`, plan.Run)
 	}
 
-	canonical := (*api.ServerGoingWritesForTest(w.Server))
+	canonical := testserver.GoingWritesOf(w.Server).Handler()
 	taken := http.NewServeMux()
 	taken.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 		if reversed() == 1 {
@@ -733,7 +733,7 @@ func TestAReversalWhoseKeyAnotherAttemptTookSaysSo(t *testing.T) {
 		}
 		canonical.ServeHTTP(rw, r)
 	})
-	(*api.ServerGoingWritesForTest(w.Server)) = taken
+	testserver.GoingWritesOf(w.Server).Put(taken)
 	send := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
@@ -742,7 +742,7 @@ func TestAReversalWhoseKeyAnotherAttemptTookSaysSo(t *testing.T) {
 		return res
 	}
 	lost := send()
-	(*api.ServerGoingWritesForTest(w.Server)) = canonical
+	testserver.GoingWritesOf(w.Server).Put(canonical)
 	if code, _ := testserver.RefusalOf(t, lost); lost.Code != http.StatusConflict || code != apicode.KeyInFlight.Name() {
 		t.Fatalf("the reversal that lost its key: HTTP %d %s, want 409 %s", lost.Code, lost.Body, apicode.KeyInFlight.Name())
 	}
@@ -766,7 +766,7 @@ func TestAKeyedReversalOfAnItemThatKeepsChangingIsRefusedAndKept(t *testing.T) {
 	apitest.RequireCommandStatus(t, "approve the row", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
 
-	canonical, edits := (*api.ServerGoingWritesForTest(w.Server)), 0
+	canonical, edits := testserver.GoingWritesOf(w.Server).Handler(), 0
 	edited := http.NewServeMux()
 	edited.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 		edits++
@@ -774,7 +774,7 @@ func TestAKeyedReversalOfAnItemThatKeepsChangingIsRefusedAndKept(t *testing.T) {
 			"/api/v2/issues/"+issue, map[string]any{"labels": []string{fmt.Sprintf("edit-%d", edits)}}, ""), http.StatusOK)
 		canonical.ServeHTTP(rw, r)
 	})
-	(*api.ServerGoingWritesForTest(w.Server)) = edited
+	testserver.GoingWritesOf(w.Server).Put(edited)
 	send := func(key string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
@@ -788,7 +788,7 @@ func TestAKeyedReversalOfAnItemThatKeepsChangingIsRefusedAndKept(t *testing.T) {
 		t.Fatalf("after %d edits the reversal answered %s, want %s", edits, refused.Body, apicode.GoingPlanChanged.Name())
 	}
 
-	(*api.ServerGoingWritesForTest(w.Server)) = canonical
+	testserver.GoingWritesOf(w.Server).Put(canonical)
 	before := w.Issues(t)
 	again := send("reverse-a-changing-item")
 	if again.Code != http.StatusConflict || !apitest.Replayed(again) || !bytes.Equal(again.Body.Bytes(), refused.Body.Bytes()) {
