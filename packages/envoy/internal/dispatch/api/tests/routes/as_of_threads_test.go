@@ -878,6 +878,82 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 
 const deliveredPosts = apitest.DeliveredPosts
 
+func skippedGrowthWriteRelations(t *testing.T, queryRow func(context.Context, string, ...any) pgx.Row) map[string]bool {
+	t.Helper()
+	start := time.Now()
+	// The fixture inserts root posts, deliveries and issue events. An empty entry
+	// means the callback only changes NEW, notifies, or has no writes for these inputs.
+	destinations := map[string][]string{
+		"comment_deliveries.zz_row_security_stamp":   nil,
+		"comments.comments_block_grammar_owed":       {"block_grammar_owed"},
+		"comments.comments_item_blocks_owed":         {"comment_block_state"},
+		"comments.comments_refs_forms_owed_insert":   {"refs_forms_owed"},
+		"comments.comments_refs_grammar_owed_insert": {"refs_grammar_owed"},
+		"comments.comments_search":                   nil,
+		"comments.comments_search_items_queue":       {"search_items_queue"},
+		"comments.comments_search_term_queue":        {"search_term_queue"},
+		"comments.comments_written_version":          nil,
+		"comments.meaning_vectors_comment_insert":    {"meaning_vectors_owner_repairs"},
+		"comments.person_answers_reply_written":      nil, // The fixture sets no ask_id.
+		"comments.user_threads_comment":              {"user_threads"},
+		"comments.zz_row_security_propagate":         {"going_request_posts", "search_text_versions", "embeddings", "comment_fallback_copies", "embedding_window_states", "kept_delivery_expiries"},
+		"comments.zz_row_security_stamp":             nil,
+		"events.delivery_rank_finalization_inputs":   nil, // No pull request finalization.
+		"events.events_controller_feed":              nil, // No issue or priority changes.
+		"events.events_controller_feed_lock":         nil,
+		"events.events_issue_last_event_insert":      {"issue_last_event"},
+		"events.events_issue_sessions_inserted":      {"issue_sessions", "session_projects"},
+		"events.events_notify":                       nil,
+		"events.events_session_projects_inserted":    nil, // Every fixture event has an issue.
+		"events.events_session_title":                nil, // Fixture actors do not carry a session title.
+		"events.merge_window_event_rows":             {"merge_window_dispatch_changes"},
+		"events.person_answers_event_written":        nil, // No ask answers.
+		"events.zz_row_security_propagate":           nil, // This callback writes only on update.
+		"events.zz_row_security_stamp":               nil,
+		"message_deliveries.zz_row_security_stamp":   nil,
+		"messages.meaning_vectors_message_insert":    {"meaning_vectors_owner_repairs"},
+		"messages.messages_block_grammar_owed":       {"block_grammar_owed"},
+		"messages.messages_item_blocks_owed":         {"message_block_state"},
+		"messages.messages_refs_forms_owed":          {"refs_forms_owed"},
+		"messages.messages_refs_grammar_owed":        {"refs_grammar_owed"},
+		"messages.messages_search":                   nil,
+		"messages.messages_search_items_queue":       {"search_items_queue"},
+		"messages.messages_search_term_queue":        {"search_term_queue"},
+		"messages.user_agent_thread_dismissed_clear": nil, // Every message is a new root.
+		"messages.user_threads_message":              {"user_threads"},
+		// No replies refer to the newly generated message IDs and no message names a broadcast.
+		"messages.zz_row_security_propagate": {"going_request_posts", "search_text_versions", "embeddings", "embedding_window_states", "kept_delivery_expiries", "message_send_request_keys", "user_agent_thread_dismissed"},
+		"messages.zz_row_security_stamp":     nil,
+	}
+
+	var skipped []string
+	if err := queryRow(t.Context(), `
+		select array_agg(c.relname || '.' || t.tgname order by c.relname, t.tgname)
+		from pg_catalog.pg_trigger t
+		join pg_catalog.pg_class c on c.oid = t.tgrelid
+		where t.tgrelid in ('public.comments'::regclass, 'public.comment_deliveries'::regclass,
+		                   'public.messages'::regclass, 'public.message_deliveries'::regclass, 'public.events'::regclass)
+		  and (t.tgtype & 4) <> 0 and t.tgenabled = 'O' and not t.tgisinternal
+	`).Scan(&skipped); err != nil {
+		t.Fatalf("read the growth fixture's origin INSERT triggers: %v", err)
+	}
+	if len(skipped) == 0 {
+		t.Fatal("read no origin INSERT triggers for the growth fixture")
+	}
+	forbidden := make(map[string]bool)
+	for _, trigger := range skipped {
+		tables, known := destinations[trigger]
+		if !known {
+			t.Fatalf("unlisted growth fixture trigger %s", trigger)
+		}
+		for _, table := range tables {
+			forbidden[table] = true
+		}
+	}
+	t.Logf("checked %d skipped growth fixture triggers in %s", len(skipped), time.Since(start))
+	return forbidden
+}
+
 // TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog: neither read at a cut reads
 // more rows of events, nor of the attempts of mentions and of messages, once its issue has
 // thousands more events of a kind the read is not built from, and other agents have thousands more
@@ -895,6 +971,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	world.Issue = apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "The issue read"}).Key
 	other := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "Another issue"}).Key
 	facts.LetRowsDiffer(t, database.Pool)
+	recorder.ForbiddenRelations = skippedGrowthWriteRelations(t, database.Pool.QueryRow)
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
