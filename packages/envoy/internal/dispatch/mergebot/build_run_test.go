@@ -511,8 +511,8 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		}
 		b, stagings := r.bot()
 		r.stepBot(b)
-		if !slices.Equal(stagings.ended, []StagingVerdict{StagingLeaves}) || len(stagings.left[0]) != 1 || stagings.left[0][0].Reason != LeftFailedAlone {
-			t.Fatalf("ends %v, left %+v, unknown %v: want the member to depart as failed alone", stagings.ended, stagings.left, stagings.unknown)
+		if len(stagings.ended) != 0 || !slices.Equal(stagings.unknown, []string{"the failed targets do not identify a unique responsible member of this unit"}) {
+			t.Fatalf("ends %v, left %+v, unknown %v: want the member to run once more alone on main", stagings.ended, stagings.left, stagings.unknown)
 		}
 	})
 	t.Run("bep_failed_configuration_then_passed_exit3", func(t *testing.T) {
@@ -777,13 +777,14 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 		name, events, finish, writerClass string
 		otherPartFails, attempt           bool
 		verdict                           StagingVerdict
+		leftTest, leftLog                 string
 	}{
-		{name: "compile", events: compile, writerClass: ownBuildFailureClass, verdict: StagingLeaves},
+		{name: "compile", events: compile, writerClass: ownBuildFailureClass, verdict: StagingLeaves, leftTest: target, leftLog: rigCompileLog},
 		{name: "compile_before_eviction", events: compile + eviction, verdict: StagingSplits},
 		{name: "compile_after_eviction", events: eviction + compile, verdict: StagingSplits},
 		{name: "compile_action", events: bepFailedAction(target, "compile", 1, rigCompileDetail) + eviction,
 			writerClass: rigEvictionClass, verdict: StagingSplits},
-		{name: "later_test_failure", events: eviction, writerClass: rigEvictionClass, otherPartFails: true, verdict: StagingSplits},
+		{name: "later_test_failure", events: eviction, writerClass: rigEvictionClass, otherPartFails: true, verdict: StagingLeaves, leftTest: later},
 		{name: "after_test_progress", events: prepare + `{"id":{"testProgress":{"label":"//a:a_test"}},"testProgress":{}}` + "\n",
 			writerClass: rigPrepareClass, verdict: StagingSplits},
 		{name: "after_cached_result", events: prepare + `{"id":{"testResult":{"label":"//a:a_test"}},"testResult":{"cachedLocally":true}}` + "\n",
@@ -878,8 +879,8 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 			if tc.verdict == StagingLeaves {
 				left := stagings.left[0]
 				if len(left) != 1 || left[0].Number != 1 || left[0].Head != r.s.Members[0].Head ||
-					left[0].Reason != LeftOwnFailure || left[0].Test != target || left[0].Log != rigCompileLog {
-					t.Fatalf("departures %+v; want #1 at the tested head with its compile error", left)
+					left[0].Reason != LeftOwnFailure || left[0].Test != tc.leftTest || left[0].Log != tc.leftLog {
+					t.Fatalf("departures %+v; want #1 at the tested head leaving for %s with log %q", left, tc.leftTest, tc.leftLog)
 				}
 			}
 			if tc.otherPartFails {

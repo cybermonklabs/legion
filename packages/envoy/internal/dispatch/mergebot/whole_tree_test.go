@@ -73,7 +73,9 @@ func TestMergeBotWholeTreeTarget(t *testing.T) {
 	t.Run("markdown_single_not_own_failure", func(t *testing.T) {
 		r := markdownWholeTreeRig(t, 1)
 		r.step(t)
-		requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftFailedAlone, wholeTreeGazelle, 1)
+		if s := r.first(t); s.Verdict != mergebot.StagingUnknown || len(recoveryLeft(t, r)) != 0 {
+			t.Fatalf("the staging ended %q with departures %+v; want it unknown, to run once more alone on main", s.Verdict, recoveryLeft(t, r))
+		}
 		requireWholeTreeRecord(t, r, mergebot.CauseSplits, []string{wholeTreeGazelle}, nil)
 	})
 	testWholeTreeNamedPaths(t)
