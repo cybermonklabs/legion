@@ -2486,16 +2486,16 @@ type askedTaskStart struct {
 // nothing, and so does a launch that nobody asked for (a relaunch the machine makes itself), as before the machine
 // asked the roster for starts: the roster's own passes start a task worker's process.
 //
-// A start asked of a failed claim (a start row's retry, say) queues the claim again first, as an operator's retry
-// of a failed task worker does (PrepareTaskRetry): the retry has cleared the failure, and the start, the claim's
-// next task and the pass's answer all need a claim that is not failed.
+// A start asked of a failed or exhausted claim (a start row's retry, say) queues the claim again first, as an
+// operator's retry of a failed or exhausted task worker does (PrepareTaskRetry): the retry has cleared the claim's
+// end, and the start, the claim's next task and the pass's answer all need a claim that is not gone (IsGone).
 func (m *Machine) askTaskStart(ctx context.Context, asked askedTaskStart) error {
 	if !asked.requested || m.deps.TaskStartDue == nil || m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
 		return nil
 	}
-	if m.claim.State == StateFailed {
-		m.log.Info("supervise: a start asked of the failed task worker queues it again, so that the task roster's pass or its machine starts it",
-			"cause", asked.cause, "budgets", m.claim.Budgets)
+	if IsGone(m.claim.State) {
+		m.log.Info("supervise: a start asked of the failed or exhausted task worker queues it again, so that the task roster's pass or its machine starts it",
+			"state", m.claim.State, "cause", asked.cause, "budgets", m.claim.Budgets)
 		m.claim.State = StateQueued
 		if err := m.persist(ctx); err != nil {
 			return err
@@ -2573,10 +2573,10 @@ func (m *Machine) AnswerTaskStart(ctx context.Context, started bool) (bool, erro
 }
 
 // taskStartStands reports whether a start the machine was asked for (askTaskStart) is still the machine's to make for
-// claim c: c is not failed, over or stopped, it is not launching or running, and it holds no task launch's delivery
-// and no relaunch notice, whose start is the task roster's.
+// claim c: c is not failed or exhausted (IsGone), over or stopped, it is not launching or running, and it holds no task
+// launch's delivery and no relaunch notice, whose start is the task roster's.
 func taskStartStands(c Claim) bool {
-	return c.State != StateFailed && !ClaimOver(&c) && !c.StopHolds() && !c.UnfinishedLaunch() &&
+	return !IsGone(c.State) && !ClaimOver(&c) && !c.StopHolds() && !c.UnfinishedLaunch() &&
 		(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && (c.Pending == nil || holdsMachineTask(c.Pending))
 }
 
