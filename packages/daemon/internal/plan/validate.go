@@ -662,7 +662,9 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 
 func Supported(p Plan, _ Deployment) []Refusal {
 	var found reasons
-	for _, task := range p.Tasks {
+	tasks := slices.Clone(p.Tasks)
+	slices.SortFunc(tasks, func(a, b Task) int { return strings.Compare(a.ID, b.ID) })
+	for _, task := range tasks {
 		taskReasons(task, &found)
 	}
 	return found.refusals()
