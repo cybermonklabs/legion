@@ -33,9 +33,14 @@ func withdrawUnlistedLinks(ctx context.Context, tx pgx.Tx, email string) error {
 // person row's lock. The caller must roll back when listing is absent. Later sign-ins keep the kind.
 // It takes that lock as a lock wait (store.ExecLockWaitTag), as SetMemberKind does: an owner write
 // holds the row for share (OwnerAllowed) through its whole transaction, whose own lock waits wait
-// past the role's default statement_timeout.
+// past the role's default statement_timeout. Before it creates the row, it takes the address's
+// passkey lock (store.LockPasskeyAddress), so a second sign-in of a new person waits there past
+// that default, and not on the row the first created and holds.
 func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
 	login := model.CanonicalLogin(email)
+	if err := store.LockPasskeyAddress(ctx, tx, login); err != nil {
+		return false, err
+	}
 	inserted, err := tx.Exec(ctx, `insert into people (email, member_kind) values ($1, $2)
 		on conflict (email) do nothing`, login, model.MemberRestricted)
 	if err != nil {
