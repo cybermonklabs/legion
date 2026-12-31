@@ -155,7 +155,7 @@ func drainRelayReads[T any](reads <-chan T) {
 
 func reportRelayReads(relay *EventStreamRelay) <-chan relayRead {
 	reads := make(chan relayRead, 1024)
-	relay.afterRead = func(safe int64, gap Gap) {
+	relay.hooks.afterRead = func(safe int64, gap Gap) {
 		select {
 		case reads <- relayRead{safe: safe, gap: gap}:
 		default:
@@ -212,7 +212,7 @@ func newCountedRelay(t *testing.T, deps RelayDeps) (*EventStreamRelay, chan stru
 	relay.clock = fake
 	wakeOnCommits(t, relay)
 	reads := make(chan struct{}, 1024)
-	relay.aroundPage = func() func() {
+	relay.hooks.aroundPage = func() func() {
 		return func() { reads <- struct{}{} }
 	}
 	testcleanup.Add(t, func() {

@@ -409,14 +409,12 @@ func (s *Server) WriteBroadcast(
 	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
 		return BroadcastRead{}, nil, err
 	}
-	if s.BeforeDeliveryCommit != nil {
-		if err := s.BeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
-			PostKind:  model.IntentPostBroadcast,
-			PostID:    sent.ID,
-			IntentIDs: intentIDs,
-		}); err != nil {
-			return BroadcastRead{}, nil, err
-		}
+	if err := s.Hooks.RunBeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
+		PostKind:  model.IntentPostBroadcast,
+		PostID:    sent.ID,
+		IntentIDs: intentIDs,
+	}); err != nil {
+		return BroadcastRead{}, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return BroadcastRead{}, nil, err
@@ -437,27 +435,55 @@ func (s *Server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, summaries)
 }
 
-func broadcastSummariesStatement(copies, answered string) string {
-	return `
-		select b.id::text, b.author, b.body, b.delivery, b.created_at,
+const (
+	broadcastSummaryColumns = `
+		select b.id::text, b.author, b.body, b.delivery, b.created_at,`
+	broadcastSummariesQuery = broadcastSummaryColumns + `
 		       count(distinct m.id),
 		       -- Recipients who answered, not answered attempts: one recipient that answered a
 		       -- retry as well as the original attempt is one answer, never two.
-		       count(distinct m.id) filter (where ` + answered + `)
+		       count(distinct m.id) filter (where d.reply_id is not null)
 		from broadcasts b
-		` + copies + `
+		left join messages m on m.broadcast_id = b.id
 		left join message_deliveries d on d.message_id = m.id and d.reply_id is not null
 		group by b.id
 		order by b.created_at desc, b.id desc
 		limit $1 offset $2
 	`
+)
+
+func broadcastSeen(viewer string) string {
+	return `exists (select from messages m where m.broadcast_id = b.id and ` + access.MessageClause("m", viewer) + ` offset 0)`
 }
 
 var (
-	broadcastSummariesQuery     = broadcastSummariesStatement(`left join messages m on m.broadcast_id = b.id`, `d.reply_id is not null`)
-	seenBroadcastSummariesQuery = broadcastSummariesStatement(`join messages m on m.broadcast_id = b.id and `+access.MessageClause("m", "$3"),
-		`d.reply_id is not null and `+access.ConversationClause("m", "$3"))
-	seenBroadcastCountQuery = `select count(distinct m.broadcast_id) from messages m where m.broadcast_id is not null and ` + access.MessageClause("m", "$1")
+	seenBroadcastSummariesQuery = `
+		with page as materialized (
+			select b.* from (select * from broadcasts order by created_at desc, id desc) b
+			where ` + broadcastSeen("$3") + `
+			limit $1 offset $2
+		), copies as materialized (
+			select m.id, m.broadcast_id, ` + access.MessagePartiesSQL("m.id::text") + ` as parties, ` + access.ConversationPartiesSQL("m.id::text") + ` as conversation
+			from page join messages m on m.broadcast_id = page.id
+		), answers as materialized (
+			select d.message_id, ` + access.MessagePartiesSQL("d.reply_id::text") + ` as parties
+			from copies join message_deliveries d on d.message_id = copies.id and d.reply_id is not null
+		), seen as materialized (
+			-- No copy belongs to an issue, so the rules for a message and for a conversation are the rule for its parties, which is
+			-- asked once for each set of them: it reads several tables for each agent.
+			select stated.parties
+			from (select parties from copies union select conversation from copies union select parties from answers) stated
+			where ` + access.PartyClause("stated.parties", "$3") + `
+		)` + broadcastSummaryColumns + `
+		       count(*),
+		       count(*) filter (where m.conversation in (select parties from seen) and exists (
+				select from answers where answers.message_id = m.id and answers.parties in (select parties from seen)))
+		from page b
+		join copies m on m.broadcast_id = b.id and m.parties in (select parties from seen)
+		group by b.id, b.author, b.body, b.delivery, b.created_at
+		order by b.created_at desc, b.id desc
+	`
+	seenBroadcastCountQuery = `select count(*) from broadcasts b where ` + broadcastSeen("$1")
 )
 
 func (s *Server) countBroadcasts(ctx context.Context) (total int, err error) {

@@ -136,7 +136,7 @@ func stopAfterPage(deps *RelayDeps) *relayStop {
 func stopBeforeTurn(t *testing.T, relay *EventStreamRelay) *relayStop {
 	t.Helper()
 	stop := newRelayStop()
-	relay.aroundRead = func() func() {
+	relay.hooks.aroundRead = func() func() {
 		stop.pass(t.Context())
 		return nil
 	}
