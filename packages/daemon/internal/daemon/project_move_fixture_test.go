@@ -94,6 +94,7 @@ func newProjectMove(t *testing.T) *projectMove {
 			},
 		},
 		orphanSweep: 250 * time.Millisecond,
+		BeforeBoot:  (*idleWakeRig).seedReleaseStarts,
 		configure: func(cfg *config.Config) {
 			moveConfiguration(cfg)
 			cfg.PodUpdateGrace = 30 * time.Minute
