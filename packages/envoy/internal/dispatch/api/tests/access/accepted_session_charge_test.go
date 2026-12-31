@@ -52,12 +52,12 @@ type sharesRig struct {
 
 func newSharesRig(t *testing.T) sharesRig {
 	t.Helper()
-	logged, logger := apitest.ServerLog()
+	logged := apitest.CaptureLog(t)
 	fake := clocktest.New(callerShareStartMinute)
 	registry := metrics.New()
 	shares, charged := apitest.NewObservedShares(registry, fake)
 	return sharesRig{logged: logged, charged: charged,
-		options: testserver.TestServerOptions{Store: apitest.FlooredStore(t), Clock: fake, Metrics: registry, Shares: shares, Logger: logger}}
+		options: testserver.TestServerOptions{Store: apitest.FlooredStore(t), Clock: fake, Metrics: registry, Shares: shares}}
 }
 
 func chargedRequest(t *testing.T, method, target, token string, body any) *http.Request {
@@ -113,8 +113,9 @@ func multipartUpload(t *testing.T, target string) *http.Request {
 // Where the path, the body and the session parameter name different sessions, the one that the server
 // takes as the actor is charged. A request that is refused before the server takes a session, a used
 // key sent with another body and a capability check are charged to their own token.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog).
 func TestASessionThatARequestNamesIsChargedOnceTheServerAcceptsIt(t *testing.T) {
-	t.Parallel()
 	namedActor := map[string]any{"kind": "session", "id": namedSession}
 	t.Run("both calls of a keyed write with its session parameter", func(t *testing.T) {
 		rig := newSharesRig(t)
@@ -344,8 +345,9 @@ func TestASessionThatARequestNamesIsChargedOnceTheServerAcceptsIt(t *testing.T) 
 // charged to the session that the parameter names. A session id longer than the access line keeps is
 // stored, and charged, cut as the line cuts it. A keyed write whose gate refuses the session it names
 // is charged to its credential.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog).
 func TestARefusedOrResolvingKeyedWriteIsChargedAlikeAtBothCalls(t *testing.T) {
-	t.Parallel()
 	for _, route := range []struct {
 		name       string
 		method     string
@@ -488,8 +490,9 @@ func TestARefusedOrResolvingKeyedWriteIsChargedAlikeAtBothCalls(t *testing.T) {
 // that the server does not take moves no charge: an actor or a session parameter that the route does
 // not declare, a person's session parameter, and a body that names another session than a broker
 // token proved. A key stored with no session replays charged to its credential.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog).
 func TestAnUploadAnUnchangedAnswerAndADirectReadAreChargedToTheirSession(t *testing.T) {
-	t.Parallel()
 	namedActor := map[string]any{"kind": "session", "id": namedSession}
 	t.Run("both calls of a keyed v1 multipart upload whose form names the session", func(t *testing.T) {
 		rig := newSharesRig(t)
@@ -686,8 +689,9 @@ func TestAnUploadAnUnchangedAnswerAndADirectReadAreChargedToTheirSession(t *test
 // A personal token that repeats what a broker token's session sent is charged to that session where
 // the request names it, and to itself where the request names none, also while the first run has
 // committed and not stored its answer.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog).
 func TestARepeatByAnotherCredentialIsChargedToTheSessionItNames(t *testing.T) {
-	t.Parallel()
 	provenActor := map[string]any{"kind": "session", "id": apitest.BrokerTestSession}
 	for _, repeated := range []struct {
 		name   string
@@ -816,8 +820,9 @@ func TestARepeatByAnotherCredentialIsChargedToTheSessionItNames(t *testing.T) {
 // stored as it committed. That includes each refusal and failure of a status change that the repeat
 // resumes. A repeat answered before its run committed is charged to its own token, or to the person
 // who sends it signed in.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog).
 func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
-	t.Parallel()
 	namedActor := map[string]any{"kind": "session", "id": namedSession}
 	t.Run("a repeat answered KEY_IN_FLIGHT after its run committed, and KEY_COMMITTED once the lease lapsed", func(t *testing.T) {
 		rig := newSharesRig(t)
