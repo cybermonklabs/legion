@@ -124,7 +124,7 @@ func (s *RepairStep) readNeed(r *installationReads, n owed) error {
 			return fmt.Errorf("read the suite's runs before its listing: %w", err)
 		}
 	}
-	read, _, err := s.Publisher.ReadInEpoch(ctx, n.object, RepairCaller, 0, nil)
+	read, err := s.Publisher.Read(ctx, n.object, RepairCaller)
 	if err != nil {
 		return err
 	}
@@ -216,7 +216,7 @@ func isHeld(answer lanerepair.Answer, held map[int64]listedRun) bool {
 func listingResult(answers []lanerepair.Answer, held map[int64]listedRun) string {
 	result := contracts.ListingNothingNew
 	for _, answer := range answers {
-		if answer.Status != http.StatusOK || answer.Phase == contracts.RepairPhaseToken {
+		if answer.Status != http.StatusOK {
 			return contracts.ListingFailed
 		}
 		if answer.Kind != contracts.GithubCheckSuite && !isHeld(answer, held) {

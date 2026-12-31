@@ -214,12 +214,6 @@ select pg_advisory_xact_lock(hashtext('delivery-session-groups')) \g /dev/null
 select 'delivery-session-groups', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/docs/conditional_edit_queue.go:32,47,176
-begin;
-select pg_advisory_xact_lock(0x51554555, hashtext(:'artifact')) \g /dev/null
-select 'conditional-edit-queue', 'exclusive', 'transaction', 'artifact=' || :'artifact', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/docs/copied_asks.go:238,250,300
 begin;
 select pg_advisory_xact_lock(0x434F5059, hashtext(:'project')) \g /dev/null
@@ -776,5 +770,13 @@ rollback;
 begin;
 select pg_catalog.pg_advisory_xact_lock_shared(0x54524545, pg_catalog.hashtext(:'root')) \g /dev/null
 select 'dependency-tree', 'shared', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
+rollback;
+
+-- 6a84389c867c internal/dispatch/delivery/change_mover.go:23, the change log's lock, which a move of
+-- the waiting changes tries
+begin;
+select pg_try_advisory_xact_lock(6900, 0) \g /dev/null
+\echo '# captured at 6a84389c867c (source: internal/dispatch/delivery/change_mover.go:23; standalone SQL capture on an isolated database)'
+select 'delivery-change-log', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 \endif

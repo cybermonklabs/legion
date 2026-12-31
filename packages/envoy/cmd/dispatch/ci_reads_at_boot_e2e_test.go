@@ -40,8 +40,6 @@ import (
 	hubtopology "github.com/sjawhar/envoy/topology"
 )
 
-const bootReadsWait = 90 * time.Second
-
 const bootReadsBaseAhead = 20 * time.Minute
 
 var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents.GapHeadBeforeActivation, cievents.GapLaneNotActive, cievents.GapLaneSuspended}
@@ -268,7 +266,7 @@ func (s *bootReadsServer) awaitLoops(process *dispatchProcess, firstBoot bool) {
 		if loop.firstBootOnly && !firstBoot {
 			continue
 		}
-		bootReadsAwait(s.t, loop.name+"'s line "+loop.line.String(), func() (string, bool) {
+		testwait.Until(s.t, loop.name+"'s line "+loop.line.String(), func() (string, bool) {
 			return "no such line yet", process.loggedLine(loop.line)
 		})
 		s.t.Logf("%s: %s", loop.name, process.linesMatching(loop.line)[0].Raw)
@@ -357,11 +355,11 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	second := s.start("the boot after the purge")
 	s.readsAfterGap(older)
 	recordedOutside := bootReadsGapLine.at("ERROR").with("reason", "recorded_outside_the_intake")
-	bootReadsAwait(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
+	testwait.Until(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
 		return rawLines(second.linesMatching(bootReadsGapLine)), second.loggedLine(recordedOutside)
 	})
 	t.Logf("the gap's ERROR line, %s: %s", recordedOutside, rawLines(second.linesMatching(bootReadsGapLine)))
-	bootReadsAwait(t, bootReadsGapCounter+" up by 1 and the row counted", func() (string, bool) {
+	testwait.Until(t, bootReadsGapCounter+" up by 1 and the row counted", func() (string, bool) {
 		after, _ := bootReadsSample(bootReadsMetrics(t, second), bootReadsGapCounter)
 		rows := s.gapRows()
 		return fmt.Sprintf("%s %v (the first boot's %v), rows %+v", bootReadsGapCounter, after, before, rows), after == before+1 && len(rows) == 1 && rows[0].counted
@@ -417,7 +415,7 @@ func (s *bootReadsServer) readsAfterGap(older uint64) {
 			!held && head.Statuses[i].State == "failure" && head.Statuses[i].CreatedAt.Equal(s.base.Add(time.Minute))
 	})
 	var lines []dispatchlog.Line
-	bootReadsAwait(t, "the line that ends the reads after the gap", func() (string, bool) {
+	testwait.Until(t, "the line that ends the reads after the gap", func() (string, bool) {
 		lines = s.process.linesMatching(logLineStarting(bootReadsGapReadsLine))
 		return rawLines(lines), len(lines) > 1
 	})
@@ -460,7 +458,7 @@ func (s *bootReadsServer) windowOfH3() (mergewindow.Readiness, error) {
 
 func (s *bootReadsServer) awaitWindowReady(when string) {
 	s.t.Helper()
-	bootReadsAwait(s.t, "the merge window to read H3's pull request as ready "+when, func() (string, bool) {
+	testwait.Until(s.t, "the merge window to read H3's pull request as ready "+when, func() (string, bool) {
 		readiness, err := s.windowOfH3()
 		return fmt.Sprintf("%+v (%v)", readiness, err), err == nil && readiness.Ready
 	})
@@ -575,7 +573,7 @@ func (s *bootReadsServer) sendRun(run map[string]any) {
 func (s *bootReadsServer) awaitDeliveryPass() {
 	s.t.Helper()
 	passes := len(s.process.linesMatching(bootReadsDeliveryPassLine))
-	bootReadsAwait(s.t, "a delivery reconcile pass after intake applied the fixture", func() (string, bool) {
+	testwait.Until(s.t, "a delivery reconcile pass after intake applied the fixture", func() (string, bool) {
 		now := len(s.process.linesMatching(bootReadsDeliveryPassLine))
 		return fmt.Sprintf("%d passes, %d at the barrier", now, passes), now >= passes+2
 	})
@@ -635,7 +633,7 @@ func (s *bootReadsServer) statusReadAt(at bootReadsContext) time.Time {
 func (s *bootReadsServer) awaitStatusRead(what string, at bootReadsContext, before time.Time) time.Time {
 	s.t.Helper()
 	var read time.Time
-	bootReadsAwait(s.t, what+" in the record", func() (string, bool) {
+	testwait.Until(s.t, what+" in the record", func() (string, bool) {
 		read = s.statusReadAt(at)
 		return fmt.Sprintf("%s last read at %s, before at %s", at.name, read, before), read.After(before)
 	})
@@ -673,7 +671,7 @@ func (s *bootReadsServer) requireIncomplete(when string) {
 
 func (s *bootReadsServer) awaitMarked(what string, want cievidence.Status) {
 	s.t.Helper()
-	bootReadsAwait(s.t, what, func() (string, bool) {
+	testwait.Until(s.t, what, func() (string, bool) {
 		status, held, incomplete := s.marked()
 		holds := held && !incomplete && status.ID == want.ID && status.State == want.State && status.CreatedAt.Equal(want.CreatedAt)
 		return fmt.Sprintf("ci/marked %+v, held %t, incomplete %t; want %+v", status, held, incomplete, want), holds
@@ -714,7 +712,7 @@ func (s *bootReadsServer) readResultsAndWindow() {
 		t.Logf("GET %s: %.1500s", path, s.process.call(t, http.MethodGet, path, "", http.StatusOK))
 	}
 	passes := len(s.process.linesMatching(bootReadsWindowPassLine))
-	bootReadsAwaitFor(t, delivery.WindowReconcileInterval+bootReadsWait, "one more merge window reconcile pass", func() (string, bool) {
+	testwait.Until(t, "one more merge window reconcile pass", func() (string, bool) {
 		now := len(s.process.linesMatching(bootReadsWindowPassLine))
 		return fmt.Sprintf("%d passes, %d after the results reads", now, passes), now > passes
 	})
@@ -731,7 +729,7 @@ func (s *bootReadsServer) pauseDeliveryPasses() (resume func()) {
 	key := duty.PassKey(deliveryReconcileLeaseName, period)
 	skips := func() int { return len(s.process.linesMatching(bootReadsDeliverySkipLine)) }
 	before := skips()
-	bootReadsAwait(t, "the delivery reconcile to skip a pass as served", func() (string, bool) {
+	testwait.Until(t, "the delivery reconcile to skip a pass as served", func() (string, bool) {
 		if _, err := s.database.Pool.Exec(t.Context(), `insert into duty_passes (lease, boundary, period_ns) values ($1, now() + interval '1 hour', $2)
 			on conflict (lease) do update set boundary = excluded.boundary`, key, period.Nanoseconds()); err != nil {
 			t.Fatalf("record the delivery reconcile's coming periods as served: %v", err)
@@ -1099,6 +1097,6 @@ func (s *bootReadsServer) head(sha string) cievents.Head {
 
 func (s *bootReadsServer) awaitHead(what string, read func(cievents.Head) (string, bool)) {
 	s.t.Helper()
-	bootReadsAwait(s.t, what, func() (string, bool) { return read(s.head(bootReadsH1)) })
+	testwait.Until(s.t, what, func() (string, bool) { return read(s.head(bootReadsH1)) })
 	s.t.Logf("the record holds %s", what)
 }

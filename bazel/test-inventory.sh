@@ -36,7 +36,7 @@ packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module 
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
-packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
+packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh builds with go test -c -tags farm,testhooks by hand
 packages/envoy/internal/dispatch/legionfacts/*_farm_test.go no job runs it today: measurements behind //go:build farm, which a developer runs from packages/envoy with go test -tags farm,testhooks -run <test> ./internal/dispatch/legionfacts; the touched_scope files fill a database of their own on the server that DISPATCH_TEST_DATABASE_URL names, and the others read the seeded one that DISPATCH_BENCH_DATABASE_URL names
 packages/envoy/cmd/cipher/secret_moto_test.go no job runs it today: packages/envoy/scripts/aws-moto-check.sh runs it by hand against a moto server
 packages/envoy/agentloop/gateway_live_test.go no job runs it today: packages/envoy/agentloop/prove-live-gateway.sh runs its live calls to the model gateway by hand
@@ -352,6 +352,14 @@ try:
 except (QueryFailed, AttributeError, KeyError, OSError, TypeError, ValueError,
         subprocess.CalledProcessError) as error:
     problems.append(f"slow tests: comparison UNKNOWN: {error}")
+# A row whose test target is gone shows in the tree alone, with or without a change base. A file that
+# cannot be read or parsed already gave a finding in the block above (slow_tests.check's refusal, or
+# comparison UNKNOWN), so it gives no second one here.
+try:
+    slow_rows = slow_tests.read_rows(slow_tests.Tree().read(slow_tests.EXCEPTIONS) or "", slow_tests.EXCEPTIONS)
+except (OSError, ValueError):
+    slow_rows = {}
+problems.extend(f"slow tests: {problem}" for problem in slow_tests.targetless_rows(graph, slow_rows))
 go_name_status = go_names.wait()
 print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
 go_name_problems, go_name_warnings = name_list_verdict(scratch / "go-name-records", go_name_status)

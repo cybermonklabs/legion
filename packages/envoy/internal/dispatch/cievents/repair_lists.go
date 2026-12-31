@@ -515,7 +515,7 @@ func (r *installationReads) readerOf(list objectList, more *bool) lanerepair.Gro
 				}
 			}
 			if entry != nil && receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, entry) {
-				answers[i] = []lanerepair.Answer{{Kind: o.Kind, ID: o.ID, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: entry}}
+				answers[i] = []lanerepair.Answer{{Kind: o.Kind, ID: o.ID, Status: http.StatusOK, Body: entry}}
 			}
 		}
 		return answers, nil

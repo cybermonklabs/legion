@@ -131,7 +131,7 @@ func readStatusContexts(ctx context.Context, client *githubapp.Client, token str
 		}
 		if statuses != nil {
 			answers[i] = []lanerepair.Answer{{Kind: contracts.GithubStatusKind, ID: o.ID, Status: http.StatusOK,
-				Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody(statuses)}}
+				Body: contracts.StatusListAnswerBody(statuses)}}
 		}
 	}
 	return answers, nil
@@ -185,7 +185,7 @@ func readSuiteRuns(ctx context.Context, client *githubapp.Client, token string, 
 				return false, failed
 			}
 			answers = append(answers, lanerepair.Answer{
-				Kind: contracts.GithubCheckRun, ID: id.ID, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: run,
+				Kind: contracts.GithubCheckRun, ID: id.ID, Status: http.StatusOK, Body: run,
 			})
 		}
 		return false, nil
@@ -198,7 +198,7 @@ func readSuiteRuns(ctx context.Context, client *githubapp.Client, token string, 
 	}
 	if len(answers) == 0 {
 		answers = append(answers, lanerepair.Answer{
-			Kind: contracts.GithubCheckSuite, ID: o.ID, Status: http.StatusOK, Phase: contracts.RepairPhaseObject,
+			Kind: contracts.GithubCheckSuite, ID: o.ID, Status: http.StatusOK,
 		})
 	}
 	return answers, nil
