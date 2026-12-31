@@ -30,7 +30,12 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 	if _, err := w.catchUpListedOwnWrites(ctx, listed); err != nil {
 		return err
 	}
-	if err := w.reconcileTaskAdmission(ctx, listed, true); err != nil {
+	reads := map[string]intake.DispatchIssue{}
+	listed, err = w.readListedMoves(ctx, "boot", listed, reads, w.wakeIssueReconcile)
+	if err != nil {
+		return fmt.Errorf("read the rows of the issues the boot's listing moves: %w", err)
+	}
+	if err := w.reconcileReadTaskAdmission(ctx, listed, reads, true); err != nil {
 		return err
 	}
 	return w.readRankOrder(ctx)

@@ -296,8 +296,8 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return err
 			}
 		}
-		if hint.Links && !hint.Lifecycle && !hint.ParentChanged && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
-			if err := q.applyIssueLinks(ctx, snapshot, hint, readEvent); err != nil {
+		if hint.Links && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
+			if err := q.takeCurrentLinks(ctx, hint); err != nil {
 				return err
 			}
 		}
@@ -1097,46 +1097,22 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 	})
 }
 
-// applyIssueLinks applies an issue.updated that changed the issue's external links at its own event,
-// through the lifecycle handlers that apply a todo, so the workflow records the pull requests Dispatch
-// linked (workflow's takeLinks). The workflow snapshot carries no links, and a native root's core
-// reads the recorded ones (workflowcore's LinkedPullRequests), so a delivered link applies as its
-// event (R53). An event a read already passed is left to that read, which took the links with the
-// move (reconcileReadTaskAdmission), and so is one at or below the sequence of the links the issue
-// holds (record.Issue.LinksSeq): a read gave it newer links, which this older event does not write
-// over. An event that carries a status, label or parent the record has not taken is not applied: the
-// record missed a move that native custody takes, so the issue is read again, and that read takes the
-// links with the move.
-func (q *taskIssueQueue) applyIssueLinks(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
-	_, fact, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
+func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.IssueHint) error {
+	read, cancel := context.WithTimeout(ctx, q.work.callBounds().attempt)
+	row, err := q.work.dispatch.IssueRow(read, hint.Issue)
+	cancel()
 	if err != nil {
-		return err
-	}
-	recorded, err := q.readTaskIssue(ctx, "read the record a link event applies to", hint.Issue)
-	if err != nil || recorded == nil || recorded.Outdates(record.EventSeq, fact.Seq) {
-		return err
-	}
-	if fact.Status != recorded.DispatchStatus || fact.HandedOver != recorded.HandedOver || fact.Parent != intake.ParentKey(recorded.Parent) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		q.work.log.Warn("issue worker: could not read the row of an issue whose links an event changed; the issue reconcile reads it",
+			"issue", hint.Issue, "seq", hint.Revision, "event_id", intake.DispatchEventID(hint.Event), "error", err)
 		q.work.wakeIssueReconcile(hint.Issue)
 		return nil
 	}
-	if fact.Seq <= recorded.LinksSeq {
-		q.work.log.Debug("issue worker: a link event older than the links the issue holds leaves them", "issue", hint.Issue,
-			"seq", fact.Seq, "links_seq", recorded.LinksSeq)
-		return nil
-	}
-	if !snapshot.PositionalPlan() {
-		fact.Blockers = nil
-	}
-	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
-		return err
-	}
-	handlers := q.lifecycleHandlers
-	if len(handlers) == 0 {
-		handlers = q.work.handlers
-	}
-	_, err = intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact, handlers...)
-	return err
+	return store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return q.work.engine.TakeReadLinks(ctx, tx, intake.ObservedIssue(row))
+	})
 }
 
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {

@@ -115,11 +115,14 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 		w.flowReasonVersion.Add(1)
 		w.issueReconcileMu.Unlock()
 	}()
+	if !owed.all && len(owed.issues) == 0 {
+		return
+	}
 	var left issueReconcileOwed
-	switch {
-	case owed.all:
+	if owed.all {
 		left = w.reconcileIssues(ctx, issueReconcileOnGap, nil)
-	case len(owed.issues) != 0:
+	}
+	if len(owed.issues) != 0 {
 		keys := slices.Sorted(maps.Keys(owed.issues))
 		if owed.after != "" {
 			at, _ := slices.BinarySearch(keys, owed.after)
@@ -128,9 +131,15 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 			}
 			keys = slices.Concat(keys[at:], keys[:at])
 		}
-		left = w.reconcileIssues(ctx, issueReconcileOnGiveUp, keys)
-	default:
-		return
+		read := w.reconcileIssues(ctx, issueReconcileOnGiveUp, keys)
+		left.all = left.all || read.all
+		left.after = read.after
+		for issue := range read.issues {
+			if left.issues == nil {
+				left.issues = map[string]bool{}
+			}
+			left.issues[issue] = true
+		}
 	}
 	if !left.all && len(left.issues) == 0 {
 		return
