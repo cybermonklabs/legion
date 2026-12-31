@@ -235,11 +235,11 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	for kind := range kindCount {
 		senders.Go(func() { s.sendEvery(kind, stopSending) })
 	}
-	settledThrough := s.quietSending(t, 0)
+	settledThrough := s.quietSending(t, 0, false)
 	moves := 2 * serverChangeDisruptionsOfEachKind
 	for move := range moves {
 		s.disrupt(t, move%2 == 0, move == moves/2)
-		settledThrough = s.quietSending(t, settledThrough)
+		settledThrough = s.quietSending(t, settledThrough, true)
 	}
 	close(stopSending)
 	senders.Wait()
@@ -437,9 +437,9 @@ func (s *serverChangeSoak) onReconnect(at time.Time, server string) {
 	}
 }
 
-func (s *serverChangeSoak) awaitReceived(t *testing.T, from time.Time, first, end int) {
+func (s *serverChangeSoak) awaitReceived(t *testing.T, settlingFrom time.Time, first, end int) {
 	t.Helper()
-	settled := time.After(time.Until(from.Add(serverChangeSettle)))
+	settled := time.After(time.Until(settlingFrom.Add(serverChangeSettle)))
 	for {
 		missing := s.notReceived(first, end)
 		if missing == 0 {
@@ -447,7 +447,7 @@ func (s *serverChangeSoak) awaitReceived(t *testing.T, from time.Time, first, en
 		}
 		select {
 		case <-settled:
-			t.Logf("the quiet window ended after %s with %d messages from the preceding interval not received", serverChangeSettle, missing)
+			t.Logf("the quiet window reached its settlement deadline with %d messages from the preceding interval not received", missing)
 			return
 		case <-time.After(serverChangeRetryDelay):
 		}
@@ -708,16 +708,30 @@ func (s *serverChangeSoak) call(port int, method, path string, body any, timeout
 	return response.StatusCode, answer, nil
 }
 
-func (s *serverChangeSoak) quietSending(t *testing.T, settledThrough int) int {
+func (s *serverChangeSoak) quietSending(t *testing.T, settledThrough int, afterRestart bool) int {
 	t.Helper()
 	s.mu.Lock()
 	outagesBefore := len(s.outages)
 	end := len(s.messages)
 	from := time.Now()
 	s.mu.Unlock()
-	time.Sleep(serverChangeQuiet)
+	settlingFrom := from
+	if afterRestart {
+		s.awaitReplicated(t)
+		replicated := time.Now()
+		s.holder.waitHealthy(t)
+		s.sender.waitHealthy(t)
+		// Preserve the catch-up prefix and its deadline from the point when the cluster is ready.
+		s.mu.Lock()
+		end = len(s.messages)
+		settlingFrom = time.Now()
+		s.mu.Unlock()
+		t.Logf("waited %s for replicas and %s for listeners during the quiet window",
+			replicated.Sub(from).Round(time.Millisecond), settlingFrom.Sub(replicated).Round(time.Millisecond))
+	}
+	time.Sleep(time.Until(from.Add(serverChangeQuiet)))
 	// Wait once for the preceding sends. The final assertion still checks all sends.
-	s.awaitReceived(t, from, settledThrough, end)
+	s.awaitReceived(t, settlingFrom, settledThrough, end)
 	to := time.Now()
 	s.mu.Lock()
 	moved := len(s.outages) != outagesBefore
@@ -816,9 +830,6 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 		t.Fatalf("the %s of %s did not finish within %s", kind, target, serverChangeRecovery)
 	}
 	server.Start(t)
-	s.awaitReplicated(t)
-	s.holder.waitHealthy(t)
-	s.sender.waitHealthy(t)
 	s.mu.Lock()
 	outage := s.outages[len(s.outages)-1]
 	s.disruptions = append(s.disruptions, soakDisruption{
