@@ -1725,16 +1725,17 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or filled, or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
 		os.Exit(1)
 	}
-	eager, filled := !set, []storetest.Filled{restoreTemplate}
-	if lazyTemplates == "filled" {
-		eager, filled = true, nil
-	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
 		}
 	}
 	flag.Parse()
+	eager := !set || lazyTemplates == "filled"
+	var filled []storetest.Filled
+	if !set {
+		filled = selectedTemplates()
+	}
 	storetest.LetStoresSitIdle()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
@@ -2537,7 +2538,7 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 
 	requireNoKeywordFillWrite(t, database, "after the refused process exited")
 	requireNoBM25CountsFillWrite(t, database, "after the refused process exited")
-	for _, line := range []lineWant{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine, logLineStarting("dispatch embedqueue: search coverage ")} {
+	for _, line := range []lineWant{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine, searchCoverageLine} {
 		if process.loggedLine(line) {
 			t.Fatalf("the refused process logged %s; want a keyword fill, a BM25 counts fill and a search coverage report that never started:\n%s", line, process.Output.String())
 		}
@@ -2656,7 +2657,10 @@ func readKeywordFillWrites(t *testing.T, database *store.Store) keywordFillWrite
 	return writes
 }
 
-var bm25CountsFillBeganLine = logLine("dispatch: BM25 count fill began")
+var (
+	bm25CountsFillBeganLine = logLine("dispatch: BM25 count fill began")
+	searchCoverageLine      = logLineStarting("dispatch embedqueue: search coverage ")
+)
 
 const bm25OwedItem = "registry-refused-long-comment"
 

@@ -10,6 +10,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
@@ -287,7 +288,11 @@ func (r *runner) saveNext() (more bool, err error) {
 }
 
 func (r *runner) saveStart(t *turn) error {
-	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message))
+	words := ""
+	if m := r.messages[t.message]; m != nil {
+		words = wordsOf(m.blocks)
+	}
+	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), words)
 	if err := r.failure(err); err != nil {
 		return err
 	}
@@ -309,6 +314,7 @@ func (r *runner) saveEnd(t *turn) error {
 		ending.NextTry = r.nextTry(ending.Error)
 	}
 	r.saveRunning()
+	owed := t.message != "" && r.journal.Message(t.message).State != journal.MessageStarted
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
 		return err
@@ -328,6 +334,9 @@ func (r *runner) saveEnd(t *turn) error {
 	}
 	if t.message != "" && !t.shown {
 		r.unshown[t.message] = t
+	}
+	if owed && r.journal.Message(t.message).State == journal.MessageStarted {
+		r.hub.MessageState(t.message, legionacp.MessageSaved)
 	}
 	close(t.done)
 	if !t.sent {

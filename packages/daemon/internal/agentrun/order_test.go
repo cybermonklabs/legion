@@ -237,6 +237,7 @@ func TestRunnerSaysHowManyTurnsTheJournalLacks(t *testing.T) {
 					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} })
 				}
 				if tc.again {
+					synctest.Wait()
 					back()
 				}
 				tooMany := tc.turns > agentrun.UnsavedTurns

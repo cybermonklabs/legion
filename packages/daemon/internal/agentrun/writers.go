@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -13,6 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 type part struct {
@@ -57,7 +58,7 @@ func (r *runner) claim(line written) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenFile(r.writersFile(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	file, err := rolefile.OpenFile(r.writersFile(), unix.O_APPEND|unix.O_CREAT|unix.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -73,19 +74,24 @@ func (r *runner) unclaimed(id string, place Place) bool {
 }
 
 func (r *runner) nameRow(conversation string, line written) {
-	if backoff.Sleep(r.life, firstLook) != nil {
-		return
-	}
-	places, err := r.program.Shows(conversation, Sought{ID: line.Row})
-	if err == nil && len(places) > 0 && places[0].Message != "" {
+	var err error
+	for wait, looks := firstLook, 0; looks < missedLooks; wait, looks = 2*wait, looks+1 {
+		if backoff.Sleep(r.life, wait) != nil {
+			return
+		}
+		var places []Place
+		if places, err = r.program.Shows(conversation, Sought{ID: line.Row}); err != nil || len(places) == 0 || places[0].Message == "" {
+			continue
+		}
 		line.Message = places[0].Message
 		r.mu.Lock()
 		err = r.claim(line)
 		r.mu.Unlock()
+		if err == nil {
+			return
+		}
 	}
-	if err != nil {
-		r.log.Error("after a new start the clients do not see who wrote a message", "message", line.Delivery, "error", err)
-	}
+	r.log.Error("after a new start the clients do not see who wrote a message", "message", line.Delivery, "error", err)
 }
 
 func (r *runner) again(update acpclient.Update) bool {
