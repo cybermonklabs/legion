@@ -267,7 +267,7 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 			if builds == acrossBuilds && name == "Vary" && addsCheckApplicabilityVary(read.route, baseHeader[name], values) {
 				continue
 			}
-			if builds == acrossBuilds && name == "Link" && namesTheSpecFormSuccessor(route, baseHeader[name], values) {
+			if builds == acrossBuilds && name == "Link" && namesTheSpecFormSuccessor(read.route, baseHeader[name], values) {
 				continue
 			}
 			return fmt.Sprintf("its header %s is %q, where the manifest holds %q", name, values, baseHeader[name]), nil
@@ -978,7 +978,7 @@ func TestReadBackAllowsOnlyTheSpecFormSuccessorLink(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			base := versionAnswer{status: http.StatusOK, body: []byte(`{"version":1}`), header: http.Header{"Content-Type": {"application/json"}, "Link": {row.previous}}}
 			current := versionAnswer{status: base.status, body: []byte(row.body), header: http.Header{"Content-Type": {"application/json"}, "Link": row.current}}
-			if difference, _ := answerDifference(row.route, base, current, row.builds); (difference == "") != row.equal {
+			if difference, _ := answerDifference(versionRead{route: row.route}, base, current, row.builds); (difference == "") != row.equal {
 				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
 			}
 		})
