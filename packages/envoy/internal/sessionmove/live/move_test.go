@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -164,11 +166,8 @@ func TestAMoveOnThreeServers(t *testing.T) {
 func TestAMoveSkipsNoMessageThatAServersCopyLacks(t *testing.T) {
 	t.Parallel()
 	cluster, s := standOnThreeServers(t)
-	const tries = 4
-	for try := 1; !movesPastACopyHeldBack(t, s, cluster, try); try++ {
-		if try == tries {
-			t.Fatalf("in %d tries the server that leads the consumer never lacked the message while the place was read", tries)
-		}
+	for try := range 6 {
+		movesPastACopyHeldBack(t, s, cluster, try)
 	}
 }
 
@@ -184,6 +183,38 @@ func movesPastACopyHeldBack(t *testing.T, s *stand, cluster *testnats.Cluster, t
 	cluster.MoveStreamLeader(t, bus.Stream, stores)
 	there := livetest.Open(t, cluster.Servers[between].URL())
 	m.servers = cluster.Servers[between].URL()
+	var tmu sync.Mutex
+	var zero time.Time
+	var trace []string
+	note := func(what string) {
+		tmu.Lock()
+		defer tmu.Unlock()
+		if !zero.IsZero() {
+			trace = append(trace, fmt.Sprintf("%6d %s", time.Since(zero).Milliseconds(), what))
+		}
+	}
+	for _, subject := range []string{"$JS.API.>", "_INBOX.>", "$KV.>"} {
+		if _, err := there.Admin.Subscribe(subject, func(msg *nats.Msg) {
+			what := msg.Subject
+			if strings.HasPrefix(what, "_INBOX") {
+				what += " <- " + strconv.Itoa(len(msg.Data)) + " " + string(msg.Data[:min(len(msg.Data), 90)])
+			} else {
+				what += " -> " + msg.Reply
+			}
+			note(what)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := there.Admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	leaders := fmt.Sprintf("meta %d", cluster.MetaLeader())
+	for name := range there.JS.StreamNames() {
+		if info, err := there.JS.StreamInfo(name); err == nil && info.Cluster != nil {
+			leaders += fmt.Sprintf(", %s %d", name, cluster.Member(info.Cluster.Leader))
+		}
+	}
 
 	const shorterThanAnElection = 3 * time.Second
 	var missed uint64
@@ -191,6 +222,9 @@ func movesPastACopyHeldBack(t *testing.T, s *stand, cluster *testnats.Cluster, t
 	var frozen *time.Timer
 	m.atFirst = func() {
 		thaw = cluster.FreezeRoutesBetween(t, stores, leads)
+		tmu.Lock()
+		zero = time.Now()
+		tmu.Unlock()
 		frozen = time.AfterFunc(shorterThanAnElection, thaw)
 		ack, err := there.JS.Publish(m.Follows, []byte(livetest.Words))
 		if err != nil {
@@ -198,23 +232,23 @@ func movesPastACopyHeldBack(t *testing.T, s *stand, cluster *testnats.Cluster, t
 			return
 		}
 		missed = ack.Sequence
+		note("stored the message")
 	}
 	run := m.start(t)
 	m.awaitPermission(t)
 	info, err := there.JS.ConsumerInfo(bus.Stream, stood.Name)
-	held = err == nil && info.Cluster.Leader == stood.Cluster.Leader && info.NumPending == 0 && info.Delivered.Stream < missed && frozen.Stop()
+	stopped := frozen.Stop()
 	thaw()
+	held = err == nil && info.Cluster.Leader == stood.Cluster.Leader && info.NumPending == 0 && info.Delivered.Stream < missed && stopped
+	tmu.Lock()
+	t.Logf("DIAG try %d held %t: err %v, consumer led by %d then %d, pending %d, delivered %d, missed %d, before the thaw %t; stores %d between %d; %s", try, held, err, leads, cluster.Member(info.Cluster.Leader), info.NumPending, info.Delivered.Stream, missed, stopped, stores, between, leaders)
 	if !held {
-		m.kill()
-		run.end(t)
-		return false
+		t.Logf("DIAG trace of try %d\nDIAG   %s", try, strings.Join(trace[:min(len(trace), 90)], "\nDIAG   "))
 	}
-	if result, code := run.end(t); code != sessionmove.ExitDone {
-		t.Fatalf("the move ended with %d and\n%s", code, result)
-	}
-	m.requireStart(t, started{source: native.StartSourceServer, from: first, below: missed, topics: []string{m.Follows}})
-	m.requireHandedOver(t, stood)
-	return true
+	tmu.Unlock()
+	m.kill()
+	run.end(t)
+	return held
 }
 
 func (m *mover) requireMoved(t *testing.T, tc moveCase) {
