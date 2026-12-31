@@ -144,6 +144,7 @@ const schedules: readonly Schedule[] = [
   { case: "follows", name: "role-taken", placement: ["local"] },
   { case: "follows", name: "role-taken-by-bridge", placement: ["local"] },
   { case: "follows", name: "role-after-a-clear", placement: ["local"] },
+  { case: "follows", name: "role-stays-beside", placement: ["local"] },
   { case: "follows", name: "unsubscribed-by-a-person", placement: ["local"] },
   { case: "follows", name: "unsubscribed-in-the-other-spelling", placement: ["local"] },
   { case: "follows", name: "unsubscribed-while-it-follows", placement: ["local"] },
