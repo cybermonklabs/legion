@@ -2402,6 +2402,62 @@ wait
 	assertLegacyIndex(t, index, true)
 }
 
+func TestRetirementGitEndsAtCancellationWhileItsChildHoldsTheOutput(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := filepath.Join(t.TempDir(), "git-started")
+	lifecycleWrite(t, started, "")
+	holder := filepath.Join(t.TempDir(), "output-holder")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+if [ ! -e "$GIT_OUTPUT_HOLDER" ]; then
+  sleep 3600 &
+  printf '%s\n' "$!" > "$GIT_OUTPUT_HOLDER"
+  : < "$GIT_STARTED"
+  wait
+fi
+exec "$RECORDED_GIT" "$@"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RECORDED_GIT", git)
+	t.Setenv("GIT_STARTED", started)
+	t.Setenv("GIT_OUTPUT_HOLDER", holder)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	child := func() int {
+		body, err := os.ReadFile(holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pid
+	}
+	opened := watchRetirementOpens(t, started)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	returned := make(chan error, 1)
+	go func() { returned <- c.RetireIndex(ctx, checkout) }()
+	testwait.UntilBeforeAnswer(t, "git started", "retirement", returned, func() (int, bool) {
+		return opened(started), opened(started) > 0
+	})
+	pid := child()
+	t.Cleanup(func() { unix.Kill(pid, unix.SIGKILL) })
+	cancel()
+	if err := testwait.Receive(t, "retirement returns after its cancellation while a git child holds the output", returned); !errors.Is(err, context.Canceled) {
+		t.Fatalf("retirement returned %v, want its cancellation", err)
+	}
+	if err := unix.Kill(pid, 0); err != nil {
+		t.Fatalf("the git child that holds the output exited before retirement returned: %v", err)
+	}
+	assertLegacyIndex(t, index, true)
+}
+
 // SLOW(>=2s): each arm runs two retirement passes that start real status and verifier commands for two checkouts.
 func TestRetirementServesTheNextPassInDeadlineOrder(t *testing.T) {
 	for _, distinct := range []bool{false, true} {

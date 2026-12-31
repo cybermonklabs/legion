@@ -583,7 +583,9 @@ func lockRepo(ctx context.Context, root, repo string) (*os.File, error) {
 }
 
 func gitCommand(ctx context.Context, checkout string, args ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, "git", append([]string{"--no-lazy-fetch", "--no-optional-locks", "-C", checkout}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-lazy-fetch", "--no-optional-locks", "-C", checkout}, args...)...)
+	cmd.WaitDelay = retirementReportAllowance
+	return cmd
 }
 
 func checkoutRoot(ctx context.Context, checkout string) (string, error) {
