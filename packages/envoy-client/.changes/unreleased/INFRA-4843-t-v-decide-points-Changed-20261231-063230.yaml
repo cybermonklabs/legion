@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The verification answer's `carried` holds `from` alone: Dispatch no longer sends `answer`, which
+  nothing filled.
+time: 2026-12-31T06:32:30Z
+custom:
+  Issue: INFRA-4843

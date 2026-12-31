@@ -44,8 +44,7 @@ type verificationRecordV2 struct {
 }
 
 type verificationCarryV2 struct {
-	From   string `json:"from"`
-	Answer string `json:"answer"`
+	From string `json:"from"`
 }
 
 type verificationMissingV2 struct {
@@ -135,7 +134,7 @@ func verificationV2Of(pr verification.PR, issue string, decision verification.De
 		if visible {
 			item.ID, item.Source, item.Detail = record.ID, record.Source, record.Detail
 			if record.Carried != nil {
-				item.Carried = &verificationCarryV2{From: record.Carried.From, Answer: record.Carried.Answer}
+				item.Carried = &verificationCarryV2{From: record.Carried.From}
 			}
 		}
 		answer.Counted = append(answer.Counted, item)

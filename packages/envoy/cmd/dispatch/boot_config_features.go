@@ -46,15 +46,9 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
 		}
 	}
-	if value, set := env.lookup("DISPATCH_VERIFICATION"); set {
-		switch value {
-		case "off":
-		case "on":
-			boot.Verification = true
-		default:
-			problems.invalid("DISPATCH_VERIFICATION", fmt.Errorf("DISPATCH_VERIFICATION=%q (expected on or off)", value))
-		}
-	}
+	verificationOn, verificationErr := strictOnOffSetting(env, "DISPATCH_VERIFICATION")
+	boot.Verification = verificationOn
+	problems.invalid("DISPATCH_VERIFICATION", verificationErr)
 	boot = collectBootIssuesParentStatusRule(env, boot, problems)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	boot, devSignIn := collectBootIdentityMode(env, boot, identityMode, problems)

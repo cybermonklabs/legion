@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/verification"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -787,6 +788,53 @@ func TestTheGateLogsTheRecordReadsOfItsReadAtAHead(t *testing.T) {
 	}
 	if held := noneLogs.Lines(line); held != "" {
 		t.Fatalf("an issue with no check CI proves wrote %q", held)
+	}
+}
+
+// TestTheVerificationReadLogsItsRecordReadsUnderItsOwnName reads #70's checks at headCommit through
+// the verification reader: in legacy mode once where the listener's record holds #70's runs and
+// once where no record of the head exists, a gap of the record, and in event mode where Dispatch's
+// CI record holds no row of the head. Each read logs its reads of the record, and the gap, as
+// Dispatch verification's, and writes no merge gate line, so an operator who counts the gate's
+// reads counts none of it.
+func TestTheVerificationReadLogsItsRecordReadsUnderItsOwnName(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		event   bool
+		deliver bool
+		line    string
+	}{
+		{name: "a record of the head", deliver: true, line: "dispatch: verification: read the listener's CI record at a head"},
+		{name: "no record of the head", line: "dispatch: verification: the listener's CI record cannot decide a check"},
+		{name: "no row of the head in Dispatch's record", event: true, line: "dispatch: verification: Dispatch's CI record cannot decide a check"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var r gateRig
+			if row.event {
+				r = newGateRig(t, ciEachHeadVerification)
+			} else {
+				r = newLegacyGateRig(t, ciEachHeadVerification)
+				r.legacy.Set(r.repo, apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
+			}
+			if row.deliver {
+				r.legacy.Deliver(t, r.repo, 70, apitest.HeadCommit)
+			}
+			logs := &logtest.Buffer{}
+			deps := *api.ServerDepsForTest(r.served)
+			deps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+			pr := verification.PR{Repo: r.repo, Number: 70, Head: apitest.HeadCommit}
+			if _, err := apiMoveDelivery.NewVerificationReader(deps).Checks(t.Context(), r.issue, pr); err != nil {
+				t.Fatalf("the verification reader's checks at %s: %v", apitest.HeadCommit, err)
+			}
+			if held := logs.Lines("dispatch: merge gate:"); held != "" {
+				t.Errorf("the verification read logged as the merge gate: %s", held)
+			}
+			if held := logs.Lines(row.line); held == "" {
+				t.Errorf("the verification read logged no line %q: %s", row.line, logs.String())
+			}
+		})
 	}
 }
 

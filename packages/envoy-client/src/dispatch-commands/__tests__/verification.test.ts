@@ -30,7 +30,7 @@ const decision = {
       commit: head,
       source: "ci/test",
       detail: "pass",
-      carried: { from: earlier, answer: "" },
+      carried: { from: earlier },
     },
   ],
   missing: [{ kind: "attestation", detail: "task t1 step review has no attestation" }],

@@ -4,6 +4,7 @@ package checks_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -39,8 +40,7 @@ type verificationCounted struct {
 	Source  string `json:"source"`
 	Detail  string `json:"detail"`
 	Carried *struct {
-		From   string `json:"from"`
-		Answer string `json:"answer"`
+		From string `json:"from"`
 	} `json:"carried"`
 }
 
@@ -466,19 +466,38 @@ func TestTheVerificationRouteDecidesForTheStoredOwnerWhateverTheMergeBotsClaim(t
 }
 
 // TestTheVerificationRouteRefusesANumberThePullRequestRowsCannotHold refuses a number above the
-// largest integer a pull request row holds, as it refuses one below 1, before any read; the
-// largest such number reads the stored heads, which hold none of it.
+// largest integer a pull request row holds, as it refuses one below 1, before any read: the query's
+// own bounds refuse both. A request with no number passes those bounds, and the handler's own check
+// refuses it (TestTheVerificationRouteRefusesARequestWithNoNumber). The largest such number reads
+// the stored heads, which hold none of it.
 func TestTheVerificationRouteRefusesANumberThePullRequestRowsCannotHold(t *testing.T) {
 	t.Parallel()
 	r := newVerificationRig(t, gateCheck)
 	for _, number := range []int{0, 2147483648} {
 		response := verificationRequest(t, r.handler, "alice", r.repo, number)
-		if response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "INVALID_QUERY" {
-			t.Errorf("number %d: HTTP %d %s; want 400 INVALID_QUERY", number, response.Code, response.Body.String())
+		if response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "INVALID_QUERY" ||
+			!strings.Contains(response.Body.String(), "number must be an integer from 1 to 2147483647") {
+			t.Errorf("number %d: HTTP %d %s; want 400 INVALID_QUERY from the query's bounds", number, response.Code, response.Body.String())
 		}
 	}
 	if response := verificationRequest(t, r.handler, "alice", r.repo, 2147483647); response.Code != http.StatusNotFound || apitest.ResponseCode(t, response) != "NOT_FOUND" {
 		t.Errorf("number 2147483647: HTTP %d %s; want 404 NOT_FOUND", response.Code, response.Body.String())
+	}
+}
+
+// TestTheVerificationRouteRefusesARequestWithNoNumber asks with repo alone, which the query's bounds
+// pass, as they require no number: the handler refuses it 400 INVALID_QUERY before it reads the
+// setting, so the answer is the same while DISPATCH_VERIFICATION is off and on.
+func TestTheVerificationRouteRefusesARequestWithNoNumber(t *testing.T) {
+	t.Parallel()
+	r := newGateRig(t, gateCheck)
+	for _, on := range []bool{false, true} {
+		api.ServerDepsForTest(r.served).Verification = on
+		response := apitest.DispatchRequest(t, r.handler, http.MethodGet, "/api/v2/verification?"+url.Values{"repo": {r.repo}}.Encode(), nil, "alice")
+		if response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "INVALID_QUERY" ||
+			!strings.Contains(response.Body.String(), "number must be a positive pull request number (got 0)") {
+			t.Errorf("no number with DISPATCH_VERIFICATION on=%t: HTTP %d %s; want 400 INVALID_QUERY from the handler", on, response.Code, response.Body.String())
+		}
 	}
 }
 
@@ -579,6 +598,28 @@ func TestTheVerificationRouteCountsAPassAtANewHeadOnlyThroughAResultRecordedTher
 	counted, from, missing := k1(readVerification(t, r.Handler, "alice", apitest.MarksOwnRepo, 70))
 	if !slices.Equal(counted, []string{apitest.FormerB}) || from != apitest.FormerA || missing {
 		t.Fatalf("after the carry: k1 counted at %v carried from %q, missing=%t; want the carry at B, carried from A", counted, from, missing)
+	}
+	var raw struct {
+		Counted []struct {
+			Carried map[string]any `json:"carried"`
+		} `json:"counted"`
+	}
+	response := verificationRequest(t, r.Handler, "alice", apitest.MarksOwnRepo, 70)
+	if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode the decision %s: %v", response.Body.String(), err)
+	}
+	carries := 0
+	for _, record := range raw.Counted {
+		if record.Carried == nil {
+			continue
+		}
+		carries++
+		if keys := slices.Sorted(maps.Keys(record.Carried)); !slices.Equal(keys, []string{"from"}) {
+			t.Errorf("a carried record answers %v; want from alone, as nothing fills a conflict worker's answer", record.Carried)
+		}
+	}
+	if carries == 0 {
+		t.Fatalf("the decision %s holds no carried record", response.Body.String())
 	}
 }
 
