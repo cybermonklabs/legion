@@ -1188,7 +1188,7 @@ func (s *Server) serveDecided(w http.ResponseWriter, r *http.Request, info connI
 	}()
 	proxy.ServeHTTP(served, out)
 	returned = true
-	if answered || again != nil {
+	if answered || retryRequest != nil {
 		return
 	}
 	logCarried(false)
