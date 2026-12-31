@@ -25,7 +25,7 @@ body: |-
   the key `readiness` in `envoy_fanout`, and `CLIENTS` its import: no program reads that key. A hub
   that renders static users takes these grants with its next render.
 
-  The auth service offers login level 5, whose record adds the denies of fan-out's readers.
+  The auth service offers login level 6, whose record adds the denies of fan-out's readers.
 
   The login `stepdown` can also move the leaders of `envoy_fanout`, of its readers and of
   `envoy_fanout_liveness`. At the containment cut, where these stores leave `JETSTREAM`, it does not
