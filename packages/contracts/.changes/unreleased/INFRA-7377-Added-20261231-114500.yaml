@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The Dispatch API documents describe `vectors`, optional, on `SearchStep`, which
+  `GET /api/v1/search-records` and `GET /api/v2/search-records` answer in each record's `steps`: on
+  the `statement` step of a search by meaning at a past time, for each kind of item that the search
+  compared, `copy` where it read the rounded copy of the vectors, or else why it read the full ones:
+  `full_copy_not_ready`, `full_query_vector` or `full_text_vector`. Every other step, a search that
+  ended before it compared, and a record an older build stored leave it out.
+time: 2026-12-31T11:45:00Z
+custom:
+    Issue: INFRA-7377
