@@ -117,6 +117,90 @@ func pushReport(declared ...apitest.TestReportDeclared) map[string]any {
 	return apitest.TestReportBody(apitest.SpecResultsCommit, "main", "push", nil, declared...)
 }
 
+// marksOf counts the marks that the issue holds.
+func (r *testReportRig) marksOf(t *testing.T, issue string) int {
+	t.Helper()
+	var marks int
+	if err := r.Database.Pool.QueryRow(context.Background(), `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&marks); err != nil {
+		t.Fatalf("count the marks of %s: %v", issue, err)
+	}
+	return marks
+}
+
+func (r *testReportRig) clearMarks(t *testing.T, issues ...string) {
+	t.Helper()
+	for _, issue := range issues {
+		if _, err := r.Database.Pool.Exec(context.Background(), `delete from check_states_owed where issue_key = $1`, issue); err != nil {
+			t.Fatalf("clear the marks of %s: %v", issue, err)
+		}
+	}
+}
+
+// A stored report marks, in the transaction that stores it, each issue whose check it binds. A
+// refused report and an exact replay mark nothing.
+func TestATestReportStoresItsAttemptAndMarksInOneTransaction(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	issue, revision := rig.issueWithCheck(t)
+	body := pushReport(apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
+	rig.clearMarks(t, issue)
+	rig.RefusedWith(t, rig.send(t, rig.token(specResultsOtherCommit, nil), body), http.StatusForbidden, "COMMIT_NOT_THE_RUNS")
+	if marks := rig.marksOf(t, issue); marks != 0 {
+		t.Fatalf("a refused report left %d marks on %s, want none", marks, issue)
+	}
+	token := rig.token(apitest.SpecResultsCommit, nil)
+	if answer := rig.send(t, token, body); answer.Code != http.StatusCreated {
+		t.Fatalf("the report answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+	if marks := rig.marksOf(t, issue); marks == 0 {
+		t.Fatalf("the stored report left no mark on %s, whose check it binds", issue)
+	}
+	rig.clearMarks(t, issue)
+	if again := rig.send(t, token, body); again.Code != http.StatusCreated {
+		t.Fatalf("the same report again answered %d %s, want 201", again.Code, again.Body.String())
+	}
+	if marks := rig.marksOf(t, issue); marks != 0 {
+		t.Fatalf("a replay left %d marks on %s, want none", marks, issue)
+	}
+}
+
+// A report of a merge bot staging push marks the issue of each member pull request of the
+// staging, also an issue none of whose checks the report binds.
+func TestAGroupReportMarksEachMembersIssue(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	bound, revision := rig.issueWithCheck(t)
+	other, _ := rig.issueWithCheck(t)
+	const staging = "00000000-0000-4000-8000-000000000003"
+	const headA, headB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	ref := "automation/merge-bot/" + staging + "/1"
+	apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, 21, headA, "open", bound)
+	apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, 22, headB, "open", other)
+	if _, err := rig.Database.Pool.Exec(context.Background(), `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits)
+		values ($1, $2, $2, $3, jsonb_build_array(jsonb_build_object('number', 21, 'head', $4::text), jsonb_build_object('number', 22, 'head', $5::text)), $6, '[]')`,
+		apitest.SpecResultsRepository, staging, testReportBase, headA, headB, apitest.SpecResultsCommit); err != nil {
+		t.Fatalf("record the staging: %v", err)
+	}
+	if _, err := rig.Database.Pool.Exec(context.Background(), `insert into merge_bot_staging_pushes (repo, staging, n, ref, reason) values ($1, $2, 1, $3, 'first')`,
+		apitest.SpecResultsRepository, staging, ref); err != nil {
+		t.Fatalf("record the staging push: %v", err)
+	}
+	rig.clearMarks(t, bound, other)
+	body := apitest.TestReportBody(apitest.SpecResultsCommit, "group", "push", nil,
+		apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: bound, Block: "k1", Revision: revision, Outcome: "pass"})
+	token := rig.token(apitest.SpecResultsCommit, func(token *ciphertoken.Introspection) {
+		apitest.TestReportOn(token, "push", "refs/heads/"+ref, apitest.TestReportProducer)
+	})
+	if answer := rig.send(t, token, body); answer.Code != http.StatusCreated {
+		t.Fatalf("the staging's report answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+	for _, issue := range []string{bound, other} {
+		if marks := rig.marksOf(t, issue); marks == 0 {
+			t.Errorf("the staging's report left no mark on %s, the issue of one of its members", issue)
+		}
+	}
+}
+
 // A complete report of a push to main is stored with a binding for each declaration of a check it
 // may prove; a declaration of no check is refused, and one at another revision of its check is
 // kept and named stale. The same report sent again answers its first receipt and stores nothing
