@@ -81,6 +81,7 @@ func TestSourceRuleGrantedDestinationsReachOnlyTheirStoredReader(t *testing.T) {
 	publish("notifications.role.PP.legion-qq-qq-1-implementer", "notifications.role.legion-qq-qq-1-implementer", "")
 	publish("notifications.role.PP.reviewer", "notifications.role.reviewer", "")
 	publish("notifications.agent.PP."+sid, "notifications.agent._."+sid, "")
+	publish("notifications.agent.pp."+sid, contracts.LegacyAgentSubject(sid), "")
 	for _, subject := range []string{team, "notifications.agent.PP." + sid, "notifications.agent._." + sid} {
 		publish(subject, subject, "PP.other")
 	}
@@ -99,7 +100,7 @@ func TestSourceRuleGrantedDestinationsReachOnlyTheirStoredReader(t *testing.T) {
 	sourceRuleMarker(t, rig, reader, sid)
 	sourceRuleMarker(t, rig, holder, other)
 	sourceRuleMarker(t, rig, fanout, follower)
-	requireSourceRuleCount(t, rig.harness, "topic_mismatch", "agent", 15)
+	requireSourceRuleCount(t, rig.harness, "topic_mismatch", "agent", 16)
 	for _, target := range []string{sid, other, follower} {
 		if count, _ := handoffs(t, rig.harness.client, target); count != 0 {
 			t.Errorf("%s has %d daemon handoffs", target, count)

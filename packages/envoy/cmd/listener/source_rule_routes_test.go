@@ -126,12 +126,13 @@ func TestSourceRuleRoutesDeliverAgentAndRefusePublisherImpersonation(t *testing.
 					}
 				}
 			}
-			rate := contracts.GithubRateSubject(contracts.GithubRateScopeNone, "legion-daemon", "")
-			forged := callerKeyPost(t, rig.deps, "publish", map[string]any{"topic": rate, "source": "agent", "source_session": "slack", "message": "a route message"}, callerKeyCredential{})
-			if on {
-				requireRouteSourceRefusal(t, forged, "source_session", "slack")
-			} else {
-				requireRouteSourceRefusal(t, forged, "topic", contracts.GithubRateTopicPrefix)
+			for _, lane := range append(bus.ListenerOwnLanes(), contracts.GithubRateTopicPrefix) {
+				forged := callerKeyPost(t, rig.deps, "publish", map[string]any{"topic": lane + "source-route", "source": "agent", "source_session": "slack", "message": "a route message"}, callerKeyCredential{})
+				if on {
+					requireRouteSourceRefusal(t, forged, "source_session", "slack")
+				} else {
+					requireRouteSourceRefusal(t, forged, "topic", lane)
+				}
 			}
 			for _, source := range []string{"agent", "slack", "envoy"} {
 				refused := callerKeyPost(t, rig.deps, "publish", map[string]any{"topic": native.ProgramTopicPrefix + "source-route", "source": source, "message": "a route message"}, callerKeyCredential{})
