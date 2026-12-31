@@ -439,14 +439,25 @@ func (g Graph) TopologicalOrder(classes []string, skip map[Edge]bool) ([]string,
 // of the wait graph takes the deployment's dependency lock and then, before its rank and owner
 // locks, the locks of the issue trees that it reads and changes. A batch of the key fill or of the
 // session tuples fill holds its turn's key first in its transaction, and only tries the migration
-// key, shared, and the first-use keys of the sessions it fills after it (store's takeBatchTurn); a
-// session's first use takes its first-use lock last in its transaction (store.RecordSessionUse).
+// key, shared, after it (store's takeBatchTurn); a batch of the key fill then tries the first-use
+// keys of the sessions it fills (store's tryLockFirstUses); a session's first use takes its
+// first-use lock last in its transaction (store.RecordSessionUse).
 // The owed index build and the search upkeep's recount take their key with no other. A raise of a
 // Legion fence takes the fence's activation lock, shared, and then its project's gate
 // (legion.RaiseFence); the registration of a process of a build that does not check the fence takes
 // the activation lock exclusive, in SQL, after the process registry's lock; and a daemon write takes
-// its project's gate shared at its commit, after every lock but the priority members' lock, which
-// its commit's deferred triggers take after it.
+// its project's gate shared in the step before its commit (legion.TransactionStep), after every lock
+// it took while it wrote. The meaning vectors' owner lock is among those: a write that deletes an
+// item's embedding windows, as the delete of a post does (refs.TombstoneItem), takes it shared in the
+// trigger of that delete (meaning_vectors_embedding_delete_stmt). Only the deferred triggers of the
+// write's commit take a lock after the gate: the priority members' lock, and the owner lock of each
+// item that the write hid, which meaning_vectors_owner_hidden takes exclusive to delete the item's
+// copies (meaning_vectors_delete_copies). That exclusive take runs against this order, and it cannot
+// deadlock. Every daemon write holds the gate shared, and a raise holds it exclusive and takes no
+// owner lock. So a write that holds an owner lock waits for the gate only behind a raise: a raise
+// that holds the gate and waits for no owner lock, or a raise that waits, behind which the write's
+// shared request is queued, and which Postgres moves behind that request after deadlock_timeout.
+// The raise's own lock_timeout (legion.RaiseLockTimeout) also bounds its wait.
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
