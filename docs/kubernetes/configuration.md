@@ -175,7 +175,7 @@ One of those four that first appears during the walk is measured before the rest
 Each path gets an equal share of the time that is left: that time divided by the number of paths that are not measured whole yet, where all that `/legion` still has to be listed for count as one.
 So time that one path does not use goes to the others.
 A path that is not measured whole when its share is over rests, and the walk goes on with the next.
-When the walk has been at every path, it goes on with the ones that rest, each where it stopped, again with equal shares, until each is whole or the minute is over.
+When the walk has been at every path, it goes on with the ones that rest, each where it stopped and again with equal shares, until each is whole or the minute is over: first the ones that hold what a sweep can free, and then the others.
 No more than fifty paths rest at once, and each further one is cut short at the end of its share.
 So a volume that the walk can measure in one minute is measured whole, unless more than fifty of its paths need more than their share.
 A path that is cut short is told as at least the bytes counted until then, with `what was left when its time was over` as the read that the walk could not make.

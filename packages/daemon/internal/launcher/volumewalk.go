@@ -179,8 +179,10 @@ func (w sizeWalk) run(ctx context.Context) walkResult {
 	listed := measuringEach(slices.Concat(late, others))
 	defer endEach(listed)
 	resting = w.round(ctx, handle, listed, resting, 0, &result)
-	for len(resting) > 0 && ctx.Err() == nil {
-		resting = w.round(ctx, handle, resting, nil, 0, &result)
+	for _, group := range w.freeableFirst(resting) {
+		for len(group) > 0 && ctx.Err() == nil {
+			group = w.round(ctx, handle, group, nil, 0, &result)
+		}
 	}
 	w.keepEach(freeable, &result)
 	w.keepEach(listed[:len(late)], &result)
@@ -198,6 +200,18 @@ func (w sizeWalk) lateFirst(targets []walkTarget) (late, others []walkTarget) {
 		}
 	}
 	return late, others
+}
+
+func (w sizeWalk) freeableFirst(resting []*measuring) [2][]*measuring {
+	var groups [2][]*measuring
+	for _, m := range resting {
+		at := 1
+		if slices.Contains(w.freeable, m.target) {
+			at = 0
+		}
+		groups[at] = append(groups[at], m)
+	}
+	return groups
 }
 
 func (w sizeWalk) limit(ctx context.Context, within time.Duration) (context.Context, func()) {

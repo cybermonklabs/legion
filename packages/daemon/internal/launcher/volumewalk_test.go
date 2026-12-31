@@ -301,17 +301,77 @@ func TestNoMorePathsRestAtOnceThanAReportHasSizes(t *testing.T) {
 	for at := range shimwire.VolumeReportSizes + 5 {
 		mkdirFixture(t, filepath.Join(root, "uv", strconv.Itoa(at)))
 	}
-	going, most := 0, 0
+	begun, going, most, stopped := 0, 0, 0, 0
 	walkOf(root, clock, &fakeTicks{}, func(ctx walkTurn, _ *dirHandle, _ string, _ time.Time) measured {
+		begun++
 		going++
 		most = max(most, going)
 		ctx.yield(struct{}{})
 		going--
+		if ctx.Err() != nil {
+			stopped++
+		}
 		return measured{}
 	}).run(context.Background())
 
 	if want := shimwire.VolumeReportSizes + 1; most != want {
 		t.Errorf("at most %d paths were begun and not ended, want %d: the ones that rest and the one that is measured", most, want)
+	}
+	if want := begun - shimwire.VolumeReportSizes; stopped != want {
+		t.Errorf("%d of %d paths were told to stop at their rest, want %d: each one that has no place among the ones that rest", stopped, begun, want)
+	}
+}
+
+func TestAMeasurementThatPanicsLeavesNoOtherPathAtRest(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := walkTree(t, clock.at)
+	begun, going := 0, 0
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the walk ended without the panic of its last path")
+			}
+		}()
+		walkOf(root, clock, &fakeTicks{}, func(ctx walkTurn, _ *dirHandle, name string, _ time.Time) measured {
+			begun++
+			going++
+			defer func() { going-- }()
+			if name == "cybermonklabs" {
+				panic("a measurement that fails")
+			}
+			ctx.yield(struct{}{})
+			return measured{}
+		}).run(context.Background())
+	}()
+	if begun != 10 || going != 0 {
+		t.Errorf("%d paths were begun and %d of them never ended, want 10 and none", begun, going)
+	}
+}
+
+func TestWhatASweepCanFreeGoesOnBeforeTheOtherPathsThatRest(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := walkTree(t, clock.at.Add(-2*time.Hour))
+	var order []string
+	result := walkOf(root, clock, &fakeTicks{}, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+		if slices.Contains([]string{"tmp", "build", "archive"}, name) {
+			for range 2 {
+				ctx.yield(struct{}{})
+				if ctx.Err() != nil {
+					return measured{cut: true}
+				}
+				order = append(order, name)
+			}
+		}
+		return measureTree(ctx, dir, name, at)
+	}).run(context.Background())
+
+	if want := []string{"tmp", "build", "tmp", "build", "archive", "archive"}; !slices.Equal(order, want) {
+		t.Errorf("the paths that rest go on in the order %q, want %q", order, want)
+	}
+	if want := wholeSizes(root); !slices.Equal(result.Sizes, want) {
+		t.Errorf("the walk measured\n%+v\nwant each path whole:\n%+v", result.Sizes, want)
 	}
 }
 
@@ -395,6 +455,9 @@ func TestAPathASweepCanFreeThatIsNotThereTakesNoTimeAndIsNotReported(t *testing.
 
 	if want := []string{tmp, uv}; !slices.Equal(pathsOf(result.Sizes), want) || len(result.Missing) != 0 {
 		t.Errorf("the walk measured %v and names %+v as unmeasured, want %v alone", pathsOf(result.Sizes), result.Missing, want)
+	}
+	if ticks.count() < 2 {
+		t.Fatal("the one path a sweep can free had no share of its own")
 	}
 	if share := ticks.periodOf(1); share != 30*time.Second {
 		t.Errorf("the one path a sweep can free had %s, want half the minute: the other three are not there", share)
@@ -1051,6 +1114,18 @@ func TestTheTrimmersWalkIsGivenABudgetOfAMinute(t *testing.T) {
 	}
 	if period := f.walkTicks.periodOf(before); period != time.Minute {
 		t.Errorf("the trimmer's walk asked for a budget of %s, want a minute", period)
+	}
+}
+
+func TestTheTrimmersWalkHasAClockThatTicks(t *testing.T) {
+	t.Parallel()
+	f := newTrimFixture(t, 1)
+	ticks, stop := newTrimmer(f.settings, f.trimming, f.send, f.log, f.cover, startRemover(&pidGuard{}, false, nil)).walkTicks(time.Millisecond)
+	defer stop()
+	select {
+	case <-ticks:
+	case <-time.After(waitBound(t)):
+		t.Error("the clock that ends the walk's budget and its shares never ticks")
 	}
 }
 
