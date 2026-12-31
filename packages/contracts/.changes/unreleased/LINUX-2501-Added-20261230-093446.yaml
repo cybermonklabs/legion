@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  A subagent entry may name the tool call that started it, by that call's id. Each subagent in a
+  tool call's result carries `seq`, the stream's count when its state was last learned.
+time: 2026-12-30T09:34:46.000000000Z
+custom:
+  Issue: LINUX-2501

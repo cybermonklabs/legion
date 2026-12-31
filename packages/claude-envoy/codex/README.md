@@ -62,6 +62,7 @@ It uses `AGENT_SESSION_OMP_ID` to sign in through Cipher, as do the Codex hooks 
 One loaded thread receives the pod's messages at a time; its Codex id still selects its transcript, inbox and delivery into Codex.
 A new thread in a registered pod, also by `/new`, goes on with the pod's session: its record, its role and its follows.
 It gets what still waits for the older thread.
+Outside a pod, a message that came over from the session that you left, by `/new` or `/resume`, can wait for a minute at most: the plugin first reads whether that session had shown it.
 Codex asks again for each new version of the plugin. When Codex installs a newer version, it deletes
 the old version's directory, and a session started from the old version puts it back within a second
 or two, so the hooks of a turn that is running go on. A terminal session starts its next turn on the
@@ -71,7 +72,8 @@ Codex runs none of its hooks again.
 
 The plugin's `UserPromptSubmit` hook is new. After the update that brings it, a person approves it in
 Codex once. Until then nothing changes: after a `/resume` to a thread that Codex still holds, the
-session that the person left keeps the Envoy registration and gets the messages.
+session that the person left keeps the Envoy registration and gets the messages. The notice that no
+messages come, and the one that they come again, show only at a tool call until then.
 
 ```bash
 codex plugin marketplace add cybermonklabs/legion
@@ -92,7 +94,11 @@ The server records a take in the session's own host-record file, `codex-host-rec
 It does so once the message's complete row is in one of the session's rollouts and is synced to disk, and Envoy gets `done` only after that record is saved.
 For 72 hours after the session took a message on a release without host records, a Retry of it does not show, and the plugin answers that attempt with the reason.
 The inbox's `taken/` rename is only a reservation. Neither the PostToolUse hook's output nor a successful return of `codex queue` is a take: that return means stored, not consumed.
-A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook's next tool call, so it starts no turn.
+A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook of the next prompt or the next tool call there, whichever comes first, so it starts no turn.
+The prompt hook takes status lines alone, and no message.
+A line about the session's records goes away again if they answer before a hook has shown it.
+Of the lines that waited while the session was left, only the end of an outage is shown when a person goes back to it, and what is still true is told again.
+A line shows only in the session that it is about, also while a person changes sessions.
 One longer than a hook context is cut in its middle.
 No take is recorded for it, and a line that still waits when the server starts again is dropped.
 During a turn, the row is the hook context that Codex writes. The same text quoted by a person or printed by a tool takes nothing.
@@ -102,10 +108,12 @@ A row takes the newest run of the same input that began at most 40 seconds befor
 An entry of Codex's queue is known in the same way, so the same words that somebody else queues in those seconds can be taken for the message.
 Words typed at the terminal have a version-4 client id and take nothing, except in two cases.
 Codex writes the client id in a second row. If it stops between the two, the first row takes the oldest run of the same input that Codex did not refuse, and the same words typed at the terminal count as the message.
-An entry in Codex's queue whose client id tells no time is known by its words alone, whoever wrote them.
+An entry in Codex's queue whose client id tells no time is known by its words alone, whoever wrote them, but only for a message that names no person.
+A person's message takes no such entry, since somebody can have typed the same words.
 Every rollout of the thread counts, with the rows that going back or `/compact` took out of the conversation. A fork also counts what its source showed up to the fork.
 While a rollout behind the thread is missing or unreadable, or the rollouts have lost a row that the records name, the session registers nothing and takes no messages.
 Outside a pod, a fork waits so for a minute at most, and a source that it read before gets a minute of its own. It then goes on without that source, and a message in it can show a second time.
+After a crash, Codex can be unable to say whether the agent had read a message. The message then comes again, and its last line says that it may be a repeat. An agent can act on such a message twice.
 A row that is put right in the file counts again at the next read, without a restart.
 A rollout that is archived or deleted while the session runs is still read, because the server keeps its file open. An archived one still counts at its new place.
 A deleted one of the running thread no longer proves a take: new messages still reach Codex, but one that it shows gets no `done`.
@@ -113,9 +121,10 @@ In a registered pod the record names each thread that ran the session, and the r
 Codex answers nothing about the queue of an archived thread, so that queue counts as empty: a message that waits there shows in the running thread, and once more if a person takes the old thread out of the archive.
 An older thread whose rollout is deleted stops nothing: what the record says is handled stays handled, and a message that only that rollout showed can show again.
 An older thread's rollout that is there and cannot be read, or has lost a row that the records name, stops all messages as the running thread's does.
-One that is damaged from its first row does not: the session goes on without what lies behind it, and the log names the rollout.
+One that is damaged from its first row, or whose first row names a history that nothing can go on from, does not: the session goes on without what lies behind it, and the log names the rollout.
 The plugin reads no rollout that Codex has compressed. With Codex's `local_thread_store_compression` on (it is off by default), a session that needs such an older rollout takes no messages, and the log names the file.
-Only the root's PostToolUse takes from the inbox: one where Codex names no `agent_id` and the thread ID in the `transcript_path` rollout file name is the `session_id`.
+Only the root's hooks take from the inbox: PostToolUse takes each waiting item, and UserPromptSubmit takes only the notices that no messages come and that they come again.
+A hook is the root's where Codex names no `agent_id` and the thread ID in the `transcript_path` rollout file name is the `session_id`.
 A spawned sub-agent, the inline `/review` delegate and a hosted worker (from Codex source analysis; no run has tested one), which Codex runs with the root's `session_id` but their own rollouts, take nothing; so does a call with no transcript path. Their messages wait for the root's next tool call or the turn-end sweep.
 Aside enters the conversation; BTW counts after its side answer posts, and a command refusal
 counts after its final reply posts.
@@ -130,6 +139,9 @@ Unset or unreadable state excludes targeted items and logs why; lists from serve
 flag and unrelated items are unchanged.
 The shared stale-session sweep removes marker files only after 30 days of total session-state inactivity, not by marker age; cached/cut records count as activity and are not removed.
 It never removes a host-record file, so a recorded take lasts as long as that file.
+A damaged host-record file stops the session's messages, and the agent is told so after a minute.
+Repair the file, or remove it and restart the session, which makes it again from the conversation.
+A removal loses each answer that Dispatch did not get yet, and the note of each handled message that left no line in the conversation: a copy of that message shows again.
 After that cleanup, a fresh response at an old cut can exclude a message whose take was only a marker, without changing unrelated items.
 
 It is built from the same source as the Claude Code plugin, `@sjawhar/claude-envoy`, whose README
