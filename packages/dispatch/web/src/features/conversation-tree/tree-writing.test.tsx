@@ -124,7 +124,16 @@ async function withTree(
         ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
         : Response.json({ comment, replaced_session: null, replies: [] });
     }),
-    http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
+    http.get("/api/v2/issues/:key/collaborators", ({ params }) =>
+      Response.json({
+        issue_key: params.key,
+        items: [],
+        legion_registry: "ok",
+        limit: 200,
+        offset: 0,
+        total: 0,
+      })
+    ),
     http.get("/api/v1/users", () => Response.json([])),
     http.get("/api/v1/projects/:project/architecture", () =>
       Response.json({ components: [], edges: [] })

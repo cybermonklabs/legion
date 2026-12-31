@@ -18,8 +18,8 @@ import {
   declineAsk,
   editArtifact,
   getIssue,
+  getIssueChecks,
   getIssueDecisions,
-  getIssueResults,
   handAskOn,
   keepDecision,
   listMyReplies,
@@ -434,7 +434,7 @@ async function awaitCheckStates(key: string): Promise<void> {
   );
   const deadline = Date.now() + 20_000;
   for (;;) {
-    const checks = (await getIssueResults(key)).checks ?? [];
+    const checks = await getIssueChecks(key);
     const seen = new Map(checks.map((check) => [check.block_id, checkStanding(check).state]));
     if (
       [...wanted].every(([id, state]) => state === undefined || seen.get(id) === state) &&

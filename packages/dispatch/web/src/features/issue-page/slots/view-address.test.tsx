@@ -106,7 +106,7 @@ function answerVerificationReads({ looseCheck = false }: { looseCheck?: boolean 
       ? [typedBlock(CHECK, "check")]
       : [...(BLOCKS[id] ?? [])]
   );
-  spyOn(api, "getIssueResults").mockResolvedValue({
+  spyOn(api, "getIssueChecks").mockResolvedValue({
     checks: [check({ block_id: CHECK })],
     issue: KEY,
     verification_artifact_id: VERIFICATION_DOCUMENT.id,
@@ -312,7 +312,7 @@ test("the plan's blocks refused, a plan task named on the Verification view's ad
 
 test("the results read holding no check and the Verification document's blocks refused, a check named on the Verification view's address draws the outline in its place, with the blocks' line and the focus on its Retry", async () => {
   answerVerificationReads();
-  spyOn(api, "getIssueResults").mockResolvedValue({
+  spyOn(api, "getIssueChecks").mockResolvedValue({
     checks: [],
     issue: KEY,
     verification_artifact_id: VERIFICATION_DOCUMENT.id,
@@ -354,7 +354,7 @@ test("with a chip pressed, a check the chip leaves out, named on a new address u
     ...(BLOCKS[id] ?? []),
     ...(id === VERIFICATION_DOCUMENT.id ? [typedBlock(LOOSE_CHECK, "check")] : []),
   ]);
-  spyOn(api, "getIssueResults").mockResolvedValue({
+  spyOn(api, "getIssueChecks").mockResolvedValue({
     checks: [check({ block_id: CHECK }), check({ block_id: LOOSE_CHECK })],
     issue: KEY,
     verification_artifact_id: VERIFICATION_DOCUMENT.id,

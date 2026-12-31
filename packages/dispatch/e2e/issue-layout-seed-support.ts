@@ -12,7 +12,7 @@ import {
   createProject,
   editArtifact,
   getIssue,
-  getIssueResults,
+  getIssueChecks,
   patchIssue,
   putArchitectureSource,
   recordCheckResult,
@@ -89,10 +89,8 @@ export async function awaitSeededCheckStates(
   }
   const deadline = Date.now() + 20_000;
   for (;;) {
-    const read = await getIssueResults(issueKey);
-    const seen = new Map(
-      (read.checks ?? []).map((check) => [check.block_id, checkStanding(check).state])
-    );
+    const read = await getIssueChecks(issueKey);
+    const seen = new Map(read.map((check) => [check.block_id, checkStanding(check).state]));
     if ([...wanted].every(([block, state]) => seen.get(block) === state)) return;
     if (Date.now() > deadline) {
       throw new Error(

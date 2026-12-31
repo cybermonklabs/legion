@@ -42,9 +42,9 @@ import {
   getArtifactText,
   getAsk,
   getIssue,
+  getIssueChecks,
   getIssueCoverage,
   getIssueDecisions,
-  getIssueResults,
   listComments,
   listIssueAsks,
   listIssueMessages,
@@ -570,7 +570,7 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
     add(id, ownWords(entry.text));
     if (entry.waiting_review) frontier.add(id);
   }
-  for (const check of (await getIssueResults(seeded.key)).checks ?? []) {
+  for (const check of await getIssueChecks(seeded.key)) {
     const id = blockNodeId(slug(check.artifact_id), check.block_id);
     add(id, check.text);
     if (checkStanding(check).state !== "passed") frontier.add(id);
@@ -1061,7 +1061,7 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
       "the decision that answers the ask is not drawn under it"
     ).toBe(seeded.answeredAskId);
 
-    for (const check of (await getIssueResults(seeded.key)).checks ?? []) {
+    for (const check of await getIssueChecks(seeded.key)) {
       const id = blockNodeId(verificationSlug, check.block_id);
       const index = Number(check.block_id.slice(1));
       expect(parentOf(id), `${check.block_id} is not under the requirement it serves`).toBe(
@@ -3751,7 +3751,7 @@ test("the chain is reachable and only gaps that tell a node apart are drawn", as
     const informed = blockNodeId(specSlug, requirementBlockId(1));
     const decision = blockNodeId(specSlug, seeded.decisions[0] ?? "");
     const check = blockNodeId(verificationSlug, seeded.checks.passed);
-    const results = (await getIssueResults(seeded.key)).checks ?? [];
+    const results = await getIssueChecks(seeded.key);
     const latest = results.find((one) => one.block_id === seeded.checks.passed)?.results?.[0];
     expect(latest, "the seed recorded no result against the check that serves r1").toBeDefined();
 
@@ -3770,7 +3770,7 @@ test("the chain is reachable and only gaps that tell a node apart are drawn", as
       }
     }
     wanted.set(blockNodeId(planSlug, planTaskBlockId(seeded.planTasks.length)), ["nobody_asked"]);
-    const uncontrolled = (await getIssueResults(seeded.key)).checks?.find(
+    const uncontrolled = (await getIssueChecks(seeded.key)).find(
       (one) => one.block_id === seeded.checks.uncontrolled
     );
     expect(
@@ -4324,7 +4324,7 @@ test("an editable row shows it takes typing under the pointer and at focus, and 
       .toBe(false);
 
     const asRecorder = { actor: recorderActor, as: "agent" as const };
-    const results = (await getIssueResults(seeded.key)).checks ?? [];
+    const results = await getIssueChecks(seeded.key);
     const failure = results
       .find((check) => check.block_id === seeded.checks.failed)
       ?.results?.find((result) => result.verdict === "fail");
@@ -4356,7 +4356,7 @@ test("an editable row shows it takes typing under the pointer and at focus, and 
         asRecorder
       );
     }
-    const passing = (await getIssueResults(seeded.key)).checks ?? [];
+    const passing = await getIssueChecks(seeded.key);
     expect(
       passing.map((check) => [check.block_id, check.pass_stands?.answer]),
       "each check must pass at its comparison commit before the issue closes"

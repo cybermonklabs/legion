@@ -94,6 +94,8 @@ import type {
   IDCandidate,
   IssueAskRow,
   IssueAskThreadRow,
+  IssueCheckResults,
+  IssueCollaborators,
   IssueReferencesAnswer,
   IssueSummaryPage,
   MessageRead,
@@ -103,6 +105,7 @@ import type {
   TargetCandidate,
   UserIssueState,
 } from "./types";
+import { everyRow } from "./whole-list";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -1550,8 +1553,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
   }
 
-  getGoingCapability() {
-    return this.read("/api/v1/going/capability", {});
+  getTextModelSetting() {
+    return this.read("/api/v2/settings/text-model", {});
   }
 
   createGoingRequest(input: Body<"/api/v2/going-requests", "post">, bounds: WriteBounds) {
@@ -1602,7 +1605,20 @@ export class DispatchApiClient {
     return this.json<DispatchEvent[]>(routeUrl("/api/v1/issues/{key}/events", { key }, query));
   }
 
-  getIssueResults(key: string, query?: Query<"/api/v1/issues/{key}/results", "get">, trees = true) {
+  async getIssueChecks(key: string): Promise<IssueCheckResults> {
+    let verification_artifact_id = "";
+    const checks = await everyRow(
+      async (page) => {
+        const read = await this.read("/api/v2/issues/{key}/checks", { key }, page);
+        verification_artifact_id = read.verification_artifact_id;
+        return read;
+      },
+      ({ block_id }) => block_id
+    );
+    return { checks, issue: key, verification_artifact_id };
+  }
+
+  getIssueResults(key: string, query: Query<"/api/v1/issues/{key}/results", "get">, trees = true) {
     return this.get("/api/v1/issues/{key}/results", { key }, query, { trees });
   }
 
@@ -2029,7 +2045,10 @@ export class DispatchApiClient {
   }
 
   listHandoffs(key: string) {
-    return this.read("/api/v1/issues/{key}/handoffs", { key });
+    return everyRow(
+      (page) => this.read("/api/v2/issues/{key}/handoffs", { key }, page),
+      ({ id }) => id
+    );
   }
 
   listSteps(key: string) {
@@ -2037,7 +2056,7 @@ export class DispatchApiClient {
   }
 
   getHandoff(id: string) {
-    return this.read("/api/v1/handoffs/{id}", { id });
+    return this.read("/api/v2/handoffs/{id}", { id });
   }
 
   getHandoffBodies(key: string, ids: readonly string[]) {
@@ -2253,8 +2272,26 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/references", { key }, { ...shape, versions: "latest" });
   }
 
-  getIssueCollaborators(key: string) {
-    return this.read("/api/v1/issues/{key}/collaborators", { key });
+  async getIssueCollaborators(key: string): Promise<IssueCollaborators> {
+    let legion_registry: IssueCollaborators["legion_registry"] = "ok";
+    const rows = await everyRow(
+      async (page) => {
+        const read = await this.read("/api/v2/issues/{key}/collaborators", { key }, page);
+        legion_registry = read.legion_registry;
+        return read;
+      },
+      ({ kind, login, session_id }) => `${kind}:${login ?? session_id}`
+    );
+    return {
+      agents: rows.flatMap(({ kind, login: _login, session_id, ...agent }) =>
+        kind === "session" && session_id !== undefined ? [{ ...agent, kind, session_id }] : []
+      ),
+      issue_key: key,
+      legion_registry,
+      people: rows.flatMap(({ kind, last_at, login, reasons }) =>
+        kind === "user" && login !== undefined ? [{ kind, last_at, login, reasons }] : []
+      ),
+    };
   }
 
   getReferenceTargets(refs: readonly string[]) {

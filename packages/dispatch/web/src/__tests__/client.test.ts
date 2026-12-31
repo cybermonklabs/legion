@@ -56,6 +56,14 @@ function stubFetch(
   };
 }
 
+function pageOf(rows: readonly unknown[], path: string, beside: object = {}): Response {
+  const query = new URL(path, "https://dispatch.test").searchParams;
+  const limit = Number(query.get("limit") ?? 50);
+  const offset = Number(query.get("offset") ?? 0);
+  const items = rows.slice(offset, offset + limit);
+  return Response.json({ ...beside, items, limit, offset, total: rows.length });
+}
+
 async function withFetchResponse(
   run: (BunResponse: typeof Response) => Promise<void>
 ): Promise<void> {
@@ -2251,18 +2259,86 @@ test("API client lists an issue's handoffs and reads one handoff by id", async (
     version: 2,
   };
   const handoff = { ...summary, body: '{"proof":["a"]}' };
+  const summaries = Array.from({ length: 201 }, (_, index) => ({
+    ...summary,
+    id: `handoff/${index + 1}`,
+  }));
   const stub = stubFetch((request) =>
-    request.path === "/api/v1/issues/CORE-1/handoffs"
-      ? Response.json([summary])
+    request.path.startsWith("/api/v2/issues/")
+      ? pageOf(summaries, request.path)
       : Response.json(handoff)
   );
   const api = createApiClient(stub.fetch);
 
-  expect(await api.listHandoffs("CORE-1")).toEqual([summary]);
+  expect(await api.listHandoffs("CORE-1")).toEqual(summaries);
   expect(await api.getHandoff("handoff/1")).toEqual(handoff);
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/issues/CORE-1/handoffs"],
-    ["GET", "/api/v1/handoffs/handoff%2F1"],
+    ["GET", "/api/v2/issues/CORE-1/handoffs?limit=200&offset=0"],
+    ["GET", "/api/v2/issues/CORE-1/handoffs?limit=200&offset=200"],
+    ["GET", "/api/v2/handoffs/handoff%2F1"],
+  ]);
+});
+
+test("API client reads every collaborator of an issue, people and sessions apart", async () => {
+  const last_at = "2026-10-26T00:00:00Z";
+  const people = Array.from({ length: 200 }, (_, index) => ({
+    kind: "user" as const,
+    last_at,
+    login: `person-${index}`,
+    reasons: ["posted" as const],
+  }));
+  const holder = {
+    kind: "session" as const,
+    last_at: null,
+    legion: {
+      replaced_at: null,
+      replaced_by: null,
+      role: "reviewer",
+      role_token: "legion-core-core-1-reviewer",
+      started_at: last_at,
+    },
+    reasons: [],
+    session_id: "session-1",
+    title: "CORE-1 review",
+  };
+  const poster = {
+    kind: "session" as const,
+    last_at,
+    reasons: ["posted" as const],
+    session_id: "session-2",
+  };
+  const stub = stubFetch(({ path }) =>
+    pageOf([...people, holder, poster], path, { issue_key: "CORE-1", legion_registry: "ok" })
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.getIssueCollaborators("CORE-1")).toStrictEqual({
+    agents: [holder, poster],
+    issue_key: "CORE-1",
+    legion_registry: "ok",
+    people,
+  });
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/issues/CORE-1/collaborators?limit=200&offset=0",
+    "/api/v2/issues/CORE-1/collaborators?limit=200&offset=200",
+  ]);
+});
+
+test("API client reads every check of an issue with its Verification document", async () => {
+  const checks = Array.from({ length: 201 }, (_, index) => ({ block_id: `c${index}` }));
+  const stub = stubFetch(({ path }) =>
+    pageOf(checks, path, { issue: "CORE-1", verification_artifact_id: "artifact-1" })
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.getIssueChecks("CORE-1")).toMatchObject({
+    checks,
+    issue: "CORE-1",
+    verification_artifact_id: "artifact-1",
+  });
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/issues/CORE-1/checks?limit=200&offset=0",
+    "/api/v2/issues/CORE-1/checks?limit=200&offset=200",
   ]);
 });
 

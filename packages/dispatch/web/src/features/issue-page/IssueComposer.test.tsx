@@ -2160,7 +2160,6 @@ const UNTITLED_TESTER: IssueCollaboratorAgent = {
   },
   reasons: [],
   session_id: "untitled-tester",
-  title: null,
 };
 
 function plannerThread(): MessageRead {

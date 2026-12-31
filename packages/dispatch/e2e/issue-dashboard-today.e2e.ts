@@ -24,10 +24,10 @@ import {
   getAsk,
   getComment,
   getIssue,
+  getIssueChecks,
   getIssueCoverage,
   getIssueDecisions,
   getIssueLegion,
-  getIssueResults,
   getMessage,
   listComments,
   listIssueAsks,
@@ -522,14 +522,13 @@ test("each item is acted on in place and leaves the list and the count", async (
 });
 
 async function countedTiles(key: string): Promise<Record<keyof typeof TILES, TileCount>> {
-  const [coverage, results, issue, asks] = await Promise.all([
+  const [coverage, checks, issue, asks] = await Promise.all([
     getIssueCoverage(key),
-    getIssueResults(key),
+    getIssueChecks(key),
     getIssue(key),
     listIssueAsks(key),
   ]);
   const statements = (coverage.requirements ?? []).map((requirement) => requirement.block_id);
-  const checks = results.checks ?? [];
   const serves = (check: object): readonly unknown[] =>
     "serves" in check && Array.isArray(check.serves) ? check.serves : [];
   const commit = namedCommit(checks);
@@ -616,9 +615,7 @@ test("the four tiles count what the reads hold and open their lists", async ({ p
   }
 
   const { newer, older, statement } = seed.twoCommits;
-  const olderCheck = ((await getIssueResults(seed.key)).checks ?? []).find(
-    (check) => check.block_id === older
-  );
+  const olderCheck = (await getIssueChecks(seed.key)).find((check) => check.block_id === older);
   expect(
     olderCheck === undefined ? undefined : checkStanding(olderCheck).state,
     `${older} does not read Passed on its own row`
@@ -771,7 +768,7 @@ async function recordTexts(seed: DashboardSeed): Promise<readonly string[]> {
     getIssue(seed.key),
     listIssueAsks(seed.key),
     getIssueDecisions(seed.key),
-    getIssueResults(seed.key),
+    getIssueChecks(seed.key),
     getIssueCoverage(seed.key),
     listMyReplies({ issue: seed.key, state: "unread" }),
     getComment(seed.threads.comment),

@@ -66,10 +66,10 @@ export const whoAmIQuery = () =>
     select: signedInUser,
   });
 
-export const goingCapabilityQuery = () =>
+export const textModelSettingQuery = () =>
   queryOptions({
-    queryKey: ["going-capability"],
-    queryFn: () => api.getGoingCapability(),
+    queryKey: ["text-model-setting"],
+    queryFn: () => api.getTextModelSetting(),
     staleTime: 60_000,
   });
 
@@ -308,7 +308,7 @@ function rereadWhileCIUnread(query: {
 export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
-    queryFn: () => api.getIssueResults(key),
+    queryFn: () => api.getIssueChecks(key),
     refetchInterval: rereadWhileCIUnread,
   });
 

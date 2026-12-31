@@ -133,7 +133,8 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
   switch (sent.pathname) {
     case issue:
       return query === "referenced_by_count=none";
-    case `${issue}/handoffs`:
+    case `/api/v2/issues/${seed.key}/handoffs`:
+      return query === "limit=200&offset=0";
     case `${issue}/legion`:
     case `${issue}/decisions`:
     case `${issue}/coverage`:
@@ -207,17 +208,19 @@ export function olderOf(rounds: RoundIds, step: Step): readonly string[] {
 
 function expectIssueReadsOnce(reads: ApiRequests, key: string): void {
   const issue = `/api/v1/issues/${key}`;
+  const issueV2 = `/api/v2/issues/${key}`;
   const sent = new Map<string, number>();
   for (const read of reads.requests) {
     const { pathname } = new URL(read.path, "http://dashboard");
-    if (pathname !== issue && !pathname.startsWith(`${issue}/`)) continue;
+    if (![issue, issueV2].some((at) => pathname === at || pathname.startsWith(`${at}/`))) continue;
     const group = `${read.method} ${read.path}`;
     sent.set(group, (sent.get(group) ?? 0) + 1);
   }
   for (const [group, count] of sent) {
     expect(count, `${group} was sent ${count} times, not once`).toBe(1);
   }
-  expect([...sent.keys()], `GET ${issue}/handoffs was not sent`).toContain(`GET ${issue}/handoffs`);
+  const handoffs = `GET ${issueV2}/handoffs?limit=200&offset=0`;
+  expect([...sent.keys()], `${handoffs} was not sent`).toContain(handoffs);
 }
 
 async function expectNoHandoffList(

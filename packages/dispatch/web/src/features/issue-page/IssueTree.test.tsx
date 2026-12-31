@@ -10612,7 +10612,7 @@ async function namesLineOverView(preset: "plan" | "verification", view: string):
 }
 
 test("under the Verification view, a failed names read draws the outline's names line over the view, and its Retry reads the names again", async () => {
-  const results = spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never);
+  const results = spyOn(api, "getIssueChecks").mockResolvedValue({ checks: [] } as never);
   try {
     await namesLineOverView("verification", "Verification view");
   } finally {
@@ -10796,7 +10796,7 @@ test("a failed results read draws its line over the tree, and the page opens on 
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
-  const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
+  const results = spyOn(api, "getIssueChecks").mockRejectedValue(serverDown());
   try {
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
@@ -10835,7 +10835,7 @@ test("with the asks and the results reads failed, the page opens on the asks' Re
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
-  const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
+  const results = spyOn(api, "getIssueChecks").mockRejectedValue(serverDown());
   try {
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
@@ -10912,7 +10912,7 @@ test("a failed asks read that answers with a question that waits before its Retr
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
-  const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
+  const results = spyOn(api, "getIssueChecks").mockRejectedValue(serverDown());
   const frames = framesByHand();
   try {
     const body = renderAddressedBody(

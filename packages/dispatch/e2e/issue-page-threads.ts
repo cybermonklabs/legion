@@ -3,9 +3,9 @@ import type {
   AskThreadPage,
   CommentThreadPage,
   DispatchEvent,
-  IssueCollaborators,
   MessageThreadPage,
 } from "@legion/contracts";
+import type { IssueCollaboratorsV2 } from "@legion/contracts/dispatch-api-v2";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
@@ -1211,18 +1211,20 @@ export async function chooserParties(key: string): Promise<
   }[]
 > {
   const agents: Agent[] = await listAgents();
-  const collaborators = await readAs<IssueCollaborators>(
-    routeUrl("/api/v1/issues/{key}/collaborators", { key })
+  const { items } = await readAs<IssueCollaboratorsV2>(
+    routeUrl("/api/v2/issues/{key}/collaborators", { key }, { limit: 200 })
+  );
+  const collaborators = (items ?? []).flatMap(({ kind, session_id, ...agent }) =>
+    kind === "session" && session_id !== undefined ? [{ ...agent, kind, session_id }] : []
   );
   const text = { sessionText: (id: string, title: string | undefined) => title ?? id };
-  return [
-    ...mentionOptions(agents, text),
-    ...stoppedRoleOptions(agents, collaborators.agents ?? [], text),
-  ].map((option) => ({
-    capabilities: option.capabilities,
-    target: option.target,
-    title: option.title,
-  }));
+  return [...mentionOptions(agents, text), ...stoppedRoleOptions(agents, collaborators, text)].map(
+    (option) => ({
+      capabilities: option.capabilities,
+      target: option.target,
+      title: option.title,
+    })
+  );
 }
 
 export interface DrawnRow {

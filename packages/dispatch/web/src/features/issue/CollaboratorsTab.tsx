@@ -33,7 +33,7 @@ export interface CollaboratorSections {
 
 export function collaboratorSections(collaborators: IssueCollaborators): CollaboratorSections {
   const known = (agent: IssueCollaboratorAgent): agent is IssueCollaboratorLegionAgent =>
-    agent.legion !== null && isStepRole(agent.legion.role);
+    agent.legion !== undefined && isStepRole(agent.legion.role);
   const agents = collaborators.agents ?? [];
   const legion = agents.filter(known);
   const definedRoles = [

@@ -19,7 +19,7 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
+import { projectsQuery, textModelSettingQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
@@ -513,8 +513,8 @@ function PaletteDialog({
     /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
     results.some((result) => searchResultTitle(result)?.toLowerCase() === needle);
   const [answerCard] = useAnswerCardPreview();
-  const configured = useQuery({ ...goingCapabilityQuery(), enabled: answerCard }).data?.answer
-    .configured;
+  const configured = useQuery({ ...textModelSettingQuery(), enabled: answerCard }).data
+    ?.model_configured;
   const answerAllowed = answerCard && queryEnabled && !keyOrTitle;
   const login = whoAmI.data?.login;
   const project = filters.project ?? "";

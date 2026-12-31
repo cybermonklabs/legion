@@ -1957,7 +1957,6 @@ const collaboratorsAnswer: IssueCollaborators = {
     {
       kind: "session",
       last_at: "2026-10-26T03:00:00Z",
-      legion: null,
       reasons: ["posted"],
       session_id: "helper",
       title: "Helper",

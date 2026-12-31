@@ -76,7 +76,7 @@ test("the outline's reads are settled once each read and each document's blocks 
       spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
       spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
       spyOn(api, "listIssueMessages").mockReturnValue(messages.promise as never),
-      spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+      spyOn(api, "getIssueChecks").mockResolvedValue({ checks: [] } as never),
       spyOn(api, "getArtifactBlocks").mockImplementation(
         (id: string) => (id === "artifact-spec" ? blocks.promise : Promise.resolve([])) as never
       ),
@@ -139,7 +139,7 @@ function stubSourceReads(entry: SourceCase) {
       const targets = named !== undefined && refs.includes(named.ref) ? [named] : [];
       return Promise.resolve({ targets }) as never;
     }),
-    results: spyOn(api, "getIssueResults").mockResolvedValue(
+    results: spyOn(api, "getIssueChecks").mockResolvedValue(
       answer("results", { checks: [] }) as never
     ),
     who: spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),

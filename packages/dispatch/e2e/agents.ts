@@ -1,4 +1,5 @@
 import { DELIVERY_CAPABILITIES, type LegionRole, roleToken } from "@legion/contracts";
+import type { IssueCollaboratorsV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type BrowserContext,
   expect,
@@ -10,7 +11,6 @@ import {
 import type {
   BroadcastCreated,
   CreateBroadcastInput,
-  IssueCollaborators,
   Message,
   TmuxPlace,
 } from "../web/src/api/types";
@@ -345,13 +345,14 @@ export async function expectCollaboratorsWhileListenerDown(
 ): Promise<void> {
   const answer = await response;
   expect(answer.status()).toBe(200);
-  const body = (await answer.json()) as IssueCollaborators;
+  const { items, legion_registry } = (await answer.json()) as IssueCollaboratorsV2;
+  const agents = (items ?? []).filter(({ kind }) => kind === "session");
   const legionEntry = (role: LegionRole, replacedBy: string | null) => ({
     replaced_by: replacedBy,
     role,
     role_token: issueRoleToken(issueKey, role),
   });
-  expect(body).toMatchObject({
+  expect({ agents, legion_registry }).toMatchObject({
     agents: [
       { legion: legionEntry("implementer", null), session_id: oldImplementer },
       { legion: legionEntry("tester", null), session_id: liveTester },
@@ -360,7 +361,7 @@ export async function expectCollaboratorsWhileListenerDown(
     ],
     legion_registry: "ok",
   });
-  const [, , newest, replaced] = body.agents ?? [];
+  const [, , newest, replaced] = agents;
   expect(replaced?.legion?.replaced_at).toBe(newest?.legion?.started_at);
 
   const legion = region.getByRole("region", { name: "Legion agents" });

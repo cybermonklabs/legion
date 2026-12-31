@@ -23,8 +23,8 @@ import {
   createIssueArtifact,
   createProject,
   getArtifact,
+  getIssueChecks,
   getIssueCoverage,
-  getIssueResults,
   recordCheckResult,
   recordDeploy,
   retractCheckResult,
@@ -89,7 +89,7 @@ import {
 import { expect, type Request, type Route, test } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 
-const RESULTS_ROUTE = "**/api/v1/issues/*/results";
+const CHECKS_ROUTE = "**/api/v2/issues/*/checks?*";
 
 function recordPass(seeded: WholeIssueSeed, observed: string, screenshots?: string[]) {
   return recordCheckResult(
@@ -120,10 +120,8 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
     await recordPass(seeded, "1 passed, with a shot of the page", [
       `dispatch://${seeded.key}/artifact/${seeded.documents.image}`,
     ]);
-    const recorded = await getIssueResults(seeded.key);
-    const withdrawing = (recorded.checks ?? []).find(
-      (check) => check.block_id === seeded.checks.uncontrolled
-    );
+    const recorded = await getIssueChecks(seeded.key);
+    const withdrawing = recorded.find((check) => check.block_id === seeded.checks.uncontrolled);
     expect(withdrawing?.results ?? [], "the seed recorded no result to withdraw").not.toEqual([]);
     for (const result of withdrawing?.results ?? []) {
       await retractCheckResult(result.id, { reason: "The run was wrong." }, asRecorder);
@@ -455,10 +453,10 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       await page.emulateMedia({ forcedColors: "none" });
     }
 
-    await page.route(RESULTS_ROUTE, async (route) => {
+    await page.route(CHECKS_ROUTE, async (route) => {
       const answer = await route.fetch();
-      const body: { checks?: { block_id: string; pass_stands?: unknown }[] } = await answer.json();
-      for (const check of body.checks ?? []) {
+      const body: { items: { block_id: string; pass_stands?: unknown }[] } = await answer.json();
+      for (const check of body.items) {
         if (check.block_id === seeded.checks.passed) delete check.pass_stands;
       }
       await route.fulfill({ json: body, response: answer });
@@ -483,7 +481,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       await checkLegendCounts(page),
       "the legend does not count the check whose results the page cannot read in its own state"
     ).toEqual(legendOf(await drawnChecksNow()));
-    await page.unroute(RESULTS_ROUTE);
+    await page.unroute(CHECKS_ROUTE);
   });
 });
 
@@ -695,18 +693,17 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const copied = await recordClipboard(page);
     await recordPass(seeded, "1 passed, a second time");
-    const [{ slug: specSlug }, { slug: verificationSlug }, coverage, results] = await Promise.all([
+    const [{ slug: specSlug }, { slug: verificationSlug }, coverage, checks] = await Promise.all([
       getArtifact(seeded.specArtifactId),
       getArtifact(seeded.verificationArtifactId),
       getIssueCoverage(seeded.key),
-      getIssueResults(seeded.key),
+      getIssueChecks(seeded.key),
     ]);
     const nodeOf = (index: number) => blockNodeId(specSlug, requirementBlockId(index));
     const checkOf = (index: number) =>
       blockNodeId(verificationSlug, seeded.checks.all[index - 1] ?? "");
     const statements = coverage.requirements ?? [];
-    const command =
-      (results.checks ?? []).find((one) => one.block_id === seeded.checks.passed)?.run ?? "";
+    const command = checks.find((one) => one.block_id === seeded.checks.passed)?.run ?? "";
     expect(command, "check 1 holds no command").not.toBe("");
 
     const traffic = await watchLoad(page);
@@ -997,7 +994,7 @@ test("the Verification view says nothing of a check's statements before the Veri
     const readsAnswered = () =>
       Promise.all([
         answered(`/api/v1/issues/${seeded.key}/coverage`),
-        answered(`/api/v1/issues/${seeded.key}/results`),
+        answered(`/api/v2/issues/${seeded.key}/checks`),
       ]);
     const out = new Set<Request>();
     page.on("request", (request) => {
@@ -1346,7 +1343,7 @@ async function seedLiveCheck(): Promise<LiveCheckSeed> {
 }
 
 async function liveAnswer(seeded: LiveCheckSeed) {
-  const block = ((await getIssueResults(seeded.key)).checks ?? []).find(
+  const block = (await getIssueChecks(seeded.key)).find(
     (one) => one.block_id === LIVE_BLOCKS.check
   );
   const pass = (block?.results ?? []).find((one) => one.id === seeded.pass);

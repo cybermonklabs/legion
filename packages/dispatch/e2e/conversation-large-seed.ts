@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { AskTurn, CommentThreadPage } from "@legion/contracts";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import type { PageOfHandoffV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { routeUrl } from "../web/src/api/paths";
-import type { Actor, HandoffSummary } from "../web/src/api/types";
+import type { Actor } from "../web/src/api/types";
 import {
   createAsk,
   createHandoff,
@@ -319,7 +320,10 @@ async function expectWritten(
   const [asks, messages, handoffs] = await Promise.all([
     listIssueAsks(key),
     listIssueMessages(key),
-    readAs<HandoffSummary[]>(routeUrl("/api/v1/issues/{key}/handoffs", { key }), READER),
+    readAs<PageOfHandoffV2>(
+      routeUrl("/api/v2/issues/{key}/handoffs", { key }, { limit: 200 }),
+      READER
+    ).then(({ items }) => items ?? []),
   ]);
   if (
     !sameIds(

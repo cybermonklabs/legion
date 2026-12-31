@@ -35,7 +35,6 @@ function otherAgent(sessionId: string, lastAt: string | null): IssueCollaborator
   return {
     kind: "session",
     last_at: lastAt,
-    legion: null,
     reasons: ["posted"],
     session_id: sessionId,
     title: sessionId,
