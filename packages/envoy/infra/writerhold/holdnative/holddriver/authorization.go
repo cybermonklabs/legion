@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,15 @@ type authorizationWindow struct {
 }
 
 var errAmbiguousDecision = errors.New("authorization decision is ambiguous")
+
+const (
+	decisionPoll = 100 * time.Millisecond
+
+	// A replica that has just reconnected holds several queues, and the hub gives a login to each. The
+	// broker decides and counts each copy on its own, for up to its decideBudget of 1.5 s, while the
+	// hub takes the first answer. So a second equal reading any sooner leaves a slower copy out.
+	reconnectQuiet = 1500*time.Millisecond + decisionPoll
+)
 
 // The qualifier mutex never protects these records or the window semaphore.
 // No holder of either lock calls a *nats.Conn method. A timer may end a window
@@ -133,15 +143,15 @@ func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobse
 			candidate := unenforcingReplicaCandidate{Candidate: w.Candidate, Before: w.Before}
 			var err error
 			if locked {
+				attribute, quiet := unenforcingReplicaAdmission, decisionPoll
+				if attempt.Kind == dialobserve.OperatorReconnect {
+					attribute, quiet = reconnectAdmission, reconnectQuiet
+				}
 				if result.Unattributed == "" && result.Answer == dialobserve.AnswerPONG {
-					attribute := unenforcingReplicaAdmission
-					if attempt.Kind == dialobserve.OperatorReconnect {
-						attribute = reconnectAdmission
-					}
-					err = a.stack.awaitAttribution(ctx, &candidate, attribute)
+					err = a.stack.settledAttribution(ctx, &candidate, attribute, quiet)
 				} else if result.Unattributed == "" {
 					// A refused dial still needs one isolated service decision.
-					err = a.stack.awaitAttribution(ctx, &candidate, isolatedServiceDecision)
+					err = a.stack.settledAttribution(ctx, &candidate, isolatedServiceDecision, quiet)
 				} else {
 					candidate.After, err = a.stack.snapshotDecisions(ctx)
 					if err == nil {
@@ -180,12 +190,35 @@ func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobse
 	}
 }
 
+func (s *stack) settledAttribution(ctx context.Context, c *unenforcingReplicaCandidate, attribute func(map[string]map[string]uint64) string, quiet time.Duration) error {
+	for {
+		err := s.awaitAttribution(ctx, c, attribute)
+		if c.After == nil || err != nil && ctx.Err() != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			c.Replica = ""
+			return fmt.Errorf("window %d decisions were not read again: %w", c.Candidate, ctx.Err())
+		case <-time.After(quiet):
+		}
+		again, readErr := s.snapshotDecisions(ctx)
+		if readErr != nil {
+			c.Replica = ""
+			return fmt.Errorf("window %d decisions read again: %w", c.Candidate, readErr)
+		}
+		if reflect.DeepEqual(again, c.After) {
+			return err
+		}
+	}
+}
+
 // awaitAttribution reads both auth replicas' decision counters until attribute names the replica
 // that decided c's window. A counter read may trail the server's answer, so a reading with no
 // decision yet is read again, never redialled. A decision attribute does not place, a counter that
 // went back and a replica with no counters each end the wait with an error.
 func (s *stack) awaitAttribution(ctx context.Context, c *unenforcingReplicaCandidate, attribute func(map[string]map[string]uint64) string) error {
-	return waitUntil(ctx, 100*time.Millisecond, "authorization decision", func() (bool, error) {
+	return waitUntil(ctx, decisionPoll, "authorization decision", func() (bool, error) {
 		if err := unenforcingReplicaContextErr(ctx); err != nil {
 			return false, err
 		}

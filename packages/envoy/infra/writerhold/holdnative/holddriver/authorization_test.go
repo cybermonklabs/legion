@@ -26,25 +26,92 @@ const (
 
 func observedWindow(t *testing.T, kind dialobserve.DialKind, connection uint64, aware, unaware string) authorizationWindow {
 	t.Helper()
-	var decided atomic.Bool
-	s := unenforcingReplicaMetricStack(func(req *http.Request) (string, error) {
-		switch {
-		case !decided.Load():
-			return "", nil
-		case req.URL.Host == awareReplica:
-			return aware, nil
+	var w authorizationWindow
+	synctest.Test(t, func(t *testing.T) {
+		var decided atomic.Bool
+		s := unenforcingReplicaMetricStack(func(req *http.Request) (string, error) {
+			switch {
+			case !decided.Load():
+				return "", nil
+			case req.URL.Host == awareReplica:
+				return aware, nil
+			}
+			return unaware, nil
+		})
+		a, _ := newAuthorizationObserver(t.Context(), s, nil)
+		end := a.start(dialobserve.Attempt{Kind: kind, Connection: connection, Dial: 2})
+		decided.Store(true)
+		end(dialobserve.Result{Answer: dialobserve.AnswerPONG})
+		windows, _, outside := a.evidence()
+		if len(windows) != 1 || outside || !windows[0].Complete {
+			t.Fatalf("windows=%+v outside=%t", windows, outside)
 		}
-		return unaware, nil
+		w = windows[0]
 	})
-	a, _ := newAuthorizationObserver(t.Context(), s, nil)
-	end := a.start(dialobserve.Attempt{Kind: kind, Connection: connection, Dial: 2})
-	decided.Store(true)
-	end(dialobserve.Result{Answer: dialobserve.AnswerPONG})
-	windows, _, outside := a.evidence()
-	if len(windows) != 1 || outside || !windows[0].Complete {
-		t.Fatalf("windows=%+v outside=%t", windows, outside)
+	return w
+}
+
+type countedDecision struct {
+	replica string
+	after   time.Duration
+}
+
+// The broker counts a decision after it has answered, and the hub takes the first answer to a login.
+// A decision counted late belongs to the window of its login, and to no later one.
+func TestAWindowClosesOnlyOnceEachDecisionOfItsLoginIsCounted(t *testing.T) {
+	t.Parallel()
+	const budget = 1500 * time.Millisecond
+	for _, row := range []struct {
+		name           string
+		kind           dialobserve.DialKind
+		decisions      []countedDecision
+		aware, unaware uint64
+		replica        string
+		took           time.Duration
+	}{
+		{"control: a reconnect decided once", dialobserve.OperatorReconnect, []countedDecision{{awareReplica, 0}}, 1, 0, awareReplica, reconnectQuiet},
+		{"control: a probe decided once", dialobserve.Probe, []countedDecision{{unawareReplica, 0}}, 0, 1, unawareReplica, decisionPoll},
+		{"a reconnect's second copy, decided by the unaware replica at the end of its budget", dialobserve.OperatorReconnect,
+			[]countedDecision{{awareReplica, 0}, {unawareReplica, budget}}, 1, 1, "", 2 * reconnectQuiet},
+		{"a reconnect's second copy, decided by the aware replica", dialobserve.OperatorReconnect,
+			[]countedDecision{{awareReplica, 0}, {awareReplica, budget}}, 2, 0, awareReplica, 2 * reconnectQuiet},
+		{"a probe's second count", dialobserve.Probe, []countedDecision{{unawareReplica, 0}, {unawareReplica, decisionPoll / 2}}, 0, 2, "", 2 * decisionPoll},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var answered time.Time
+				s := unenforcingReplicaMetricStack(func(req *http.Request) (string, error) {
+					var count uint64
+					for _, d := range row.decisions {
+						if d.replica == req.URL.Host && !answered.IsZero() && time.Since(answered) >= d.after {
+							count++
+						}
+					}
+					return unenforcingReplicaAdmissionMetric(count), nil
+				})
+				a, _ := newAuthorizationObserver(t.Context(), s, nil)
+				end := a.start(dialobserve.Attempt{Kind: row.kind, Connection: 1, Dial: 2})
+				answered = time.Now()
+				end(dialobserve.Result{Answer: dialobserve.AnswerPONG})
+				took := time.Since(answered)
+				a.start(dialobserve.Attempt{Kind: dialobserve.Probe, Connection: 2, Dial: 1})(dialobserve.Result{Unattributed: dialobserve.ReasonDialFailed})
+				windows, _, _ := a.evidence()
+				w, next := windows[0], windows[1]
+				aware, unaware := replicaTotalDelta(w.Deltas, awareReplica), replicaTotalDelta(w.Deltas, unawareReplica)
+				if aware != row.aware || unaware != row.unaware || w.Replica != row.replica {
+					t.Errorf("the window holds %d decisions of the aware replica and %d of the unaware, and names %q; want %d, %d and %q",
+						aware, unaware, w.Replica, row.aware, row.unaware, row.replica)
+				}
+				if before := replicaTotalDelta(next.Before, awareReplica) + replicaTotalDelta(next.Before, unawareReplica); before != uint64(len(row.decisions)) {
+					t.Errorf("the next window opened on %d counted decisions, want each of the login's %d", before, len(row.decisions))
+				}
+				if took != row.took {
+					t.Errorf("the window closed %s after the answer, want %s", took, row.took)
+				}
+			})
+		})
 	}
-	return windows[0]
 }
 
 func TestAnAdmittedLoginsWindowIsPlacedOrRetriedOnlyByServiceAdmissions(t *testing.T) {
