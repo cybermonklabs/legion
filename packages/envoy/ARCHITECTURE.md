@@ -1514,7 +1514,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session.
   It reads the listing of private projects to judge what a Legion daemon may get and what a message says of its sender; as a static NATS user it reads none, and then a sender is its session id alone.
   It serves its lists, role and session reads, claims, publishes and sends to Dispatch alone.
-  It takes a missing or unsynced bucket for an unknown list from the first read, as every listener that reads the list does, since a private message that a Legion daemon has cannot be taken back. With `ENVOY_DISPATCH_ENDPOINTS=on` its start refuses an nkey seed, whose user may not read the bucket.
+  It takes a missing or unsynced bucket for an unknown list from the first read, as every listener that reads the list does, since a private message that a Legion daemon has cannot be taken back.
+  With `ENVOY_DISPATCH_ENDPOINTS=on` its start refuses an nkey seed, whose user may not read the bucket.
 
 - The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
 
