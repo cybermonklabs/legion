@@ -587,7 +587,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
       <IssueTabs
         activeTab={activeTab}
-        artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
+        artifactCount={(issue.data.artifacts ?? []).length}
         issueKey={issueKey}
         keptSearch={keptConversationSwitch(search)}
         threads={conversationPage.threads === true}

@@ -1,6 +1,6 @@
 /** @stack real
  *  the rows write an issue's due date through the page's PATCH and read the day Dispatch stored
- *  back from `GET /api/v1/issues/<key>`; a refused write is read back from the stored issue
+ *  back from `GET /api/v2/issues/<key>`; a refused write is read back from the stored issue
  *  unchanged */
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";

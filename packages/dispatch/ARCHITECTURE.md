@@ -29,7 +29,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
-- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, the priorities and a project's documents.
+- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for the issue lists, the priorities and a project's documents.
   A concurrent change can shift offset pages, so neighbouring pages overlap by one row.
   The reader accepts a walk only if that row is the same on both pages and if every page's total is the number of rows it holds.
   After a full last page it reads one page more, because a route can count its rows in another statement than the one that lists them.
@@ -41,14 +41,13 @@ Each concern goes through one module (paths under `web/src/`):
   A project's documents come oldest first, so none of them moves and a new one comes last.
   A person can move a priority, and its route has no other order to ask for, so a walk of the priorities that took more than one page counts only when the next walk gives the same rows in the same order.
   When only that second reading is missing after three walks, a fourth walk gives it, so one change alone never makes the read fail.
-  All paged reads of a priority's issues in a tab share four page slots, which bounds what one tab asks of the server.
+  All reads of issue lists in a tab share four page slots, which bounds what one tab asks of the server.
   Each read of another list has four of its own, so that reads which get no answer hold up no later one.
 
-- Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages, for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
+- Issue lists: `api/issue-pages.ts` reads a whole list of issues in pages, for the query cache and table actions, because `GET /api/v2/issues` gives no list whole and one request for a whole list takes longer as the list grows.
   It also compares the status and the rank of the row that two pages share, so that a shared row that moved down cannot hide a row that did not change.
   An issue that itself moves or joins while another leaves, within one walk, can still be missing from that walk, and the one that left can still be in it.
   An issue that does not change is never lost, and the read that the change's event brings corrects the table; Finish of an interrupted table action has no such read.
-  Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
 - A priority's history: `everyPriorityAct` in `api/queries.ts` reads it oldest first and without `api/whole-list.ts`, because it grows at its end, so an act that lands meanwhile shifts no page and needs no new walk.

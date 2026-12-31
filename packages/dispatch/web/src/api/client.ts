@@ -60,6 +60,7 @@ import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { noteDispatchTime } from "./dispatch-clock";
 import { everyRow } from "./every-row";
+import { everyIssue } from "./issue-pages";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -96,8 +97,11 @@ import type {
   Issue,
   IssueAskRow,
   IssueAskThreadRow,
+  IssueDetails,
+  IssueReferenceSummary,
   IssueReferencesAnswer,
   IssueSteps,
+  IssueSummary,
   IssueSummaryPage,
   MessageRead,
   NewIssueSettings,
@@ -112,7 +116,10 @@ import type {
   UpdateIssueInput,
   UserIssueState,
 } from "./types";
-import { wholeList } from "./whole-list";
+import { ISSUE_DETAILS } from "./types";
+import { type PageRequest, wholeList } from "./whole-list";
+
+type IssueListQuery = Omit<Query<"/api/v2/issues", "get">, "changed_after" | "limit" | "offset">;
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -546,6 +553,11 @@ export function apiErrorCodeIn(error: unknown, codes: ReadonlySet<string>): erro
 }
 
 export type ArtifactOwner = { issue: string } | { project: string } | { session: string };
+
+export type IssueEventsQuery = Omit<
+  Query<"/api/v2/issues/{key}/events", "get">,
+  "after" | "before"
+> & { after?: number; before?: number };
 
 export type CreateArtifactReviewInput = Body<"/api/v1/artifacts/{id}/reviews", "post">;
 
@@ -1551,17 +1563,14 @@ export class DispatchApiClient {
     return (await this.read("/api/v1/users", {})).users ?? [];
   }
 
-  async listIssues(query: Query<"/api/v1/issues", "get"> = {}) {
-    const answer = await this.read("/api/v1/issues", {}, query);
-    return Array.isArray(answer) ? answer : (answer.issues ?? []);
+  listIssues(query: IssueListQuery = {}): Promise<IssueSummary[]> {
+    return everyIssue((page) => this.listIssuePage({ ...query, ...page }));
   }
-  async listIssuePage(
-    query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
-  ): Promise<IssueSummaryPage> {
-    const answer = await this.read("/api/v1/issues", {}, query);
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    return answer;
+
+  listIssuePage(query: IssueListQuery & PageRequest) {
+    return this.read("/api/v2/issues", {}, query) as Promise<IssueSummaryPage>;
   }
+
   search(
     query: string,
     options: Omit<Query<"/api/v1/search/results", "get">, "q"> = {},
@@ -1606,16 +1615,37 @@ export class DispatchApiClient {
     return this.post("/api/v2/issues", {}, input, bounds);
   }
 
-  getIssue(key: string, query?: Query<"/api/v1/issues/{key}", "get">) {
-    return this.read("/api/v1/issues/{key}", { key }, query);
+  async getIssue(key: string): Promise<IssueDetails> {
+    const { reach, ...issue } = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { include: [...ISSUE_DETAILS] }
+    );
+    return { ...issue, ...reach } as IssueDetails;
   }
 
   getIssueMap(key: string) {
     return this.read("/api/v2/issues/{key}/map", { key });
   }
 
-  getIssueSummary(key: string) {
-    return this.read("/api/v1/issues/{key}/summary", { key });
+  async getIssueSummary(key: string): Promise<IssueReferenceSummary> {
+    const issue = await this.read("/api/v2/issues/{key}", { key });
+    return {
+      documents: (issue.artifacts ?? []).map(
+        ({ id, kind, latest_version, name, primary, slug }) => ({
+          id,
+          kind,
+          latest_version,
+          name,
+          primary,
+          slug,
+        })
+      ),
+      key: issue.key,
+      project: issue.project,
+      status: issue.status,
+      title: issue.title,
+    };
   }
 
   async patchIssue(key: string, input: UpdateIssueInput, bounds: WriteBounds) {
@@ -1626,11 +1656,11 @@ export class DispatchApiClient {
     return this.remove("/api/v2/issues/{key}/claim", { key }, bounds);
   }
 
-  async getIssueEvents(
-    key: string,
-    query: Query<"/api/v1/issues/{key}/events", "get"> = {}
-  ): Promise<DispatchEvent[]> {
-    return this.json<DispatchEvent[]>(routeUrl("/api/v1/issues/{key}/events", { key }, query));
+  async getIssueEvents(key: string, query: IssueEventsQuery = {}): Promise<DispatchEvent[]> {
+    const { items } = await this.json<{ items: DispatchEvent[] | null }>(
+      routeUrl("/api/v2/issues/{key}/events", { key }, query)
+    );
+    return items ?? [];
   }
 
   getIssueResults(key: string, query?: Query<"/api/v1/issues/{key}/results", "get">, trees = true) {

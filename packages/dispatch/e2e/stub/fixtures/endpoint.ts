@@ -1,4 +1,5 @@
 import type { PathsOf, Result } from "../../../web/src/api/paths";
+import { ISSUE_DETAILS } from "../../../web/src/api/types";
 
 import type { World } from "./world";
 
@@ -76,6 +77,12 @@ export function modelled(endpoint: Endpoint, ask: Ask): void {
   const unmodelled = [...new Set(ask.query.keys())].filter((name) => !allowed.has(name));
   if (unmodelled.length > 0) {
     throw new UnmodelledQuery(`unmodelled query: ${unmodelled.sort().join(", ")}`);
+  }
+}
+
+export function readsIssueDetails(ask: Ask): void {
+  if (ask.query.getAll("include").join() !== ISSUE_DETAILS.join()) {
+    throw new UnmodelledQuery(`expected include=${ISSUE_DETAILS.join("&include=")}`);
   }
 }
 

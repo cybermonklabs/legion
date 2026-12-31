@@ -1383,8 +1383,7 @@ interface HeldIssue {
 }
 
 async function holdIssue(page: Page, key: string, holdWrite: boolean): Promise<HeldIssue> {
-  const readPath = `/api/v1/issues/${key}`;
-  const writePath = `/api/v2/issues/${key}`;
+  const path = `/api/v2/issues/${key}`;
   const writeKeys = new Set<string>();
   let readsHeld = 0;
   let holdingReads = false;
@@ -1394,7 +1393,7 @@ async function holdIssue(page: Page, key: string, holdWrite: boolean): Promise<H
   const readsGo = Promise.withResolvers<void>();
   if (!holdWrite) writeGoes.resolve();
   await page.route(
-    (url) => url.pathname === readPath || url.pathname === writePath,
+    (url) => url.pathname === path,
     async (route) => {
       const request = route.request();
       if (request.method() === "PATCH") {
@@ -1418,7 +1417,7 @@ async function holdIssue(page: Page, key: string, holdWrite: boolean): Promise<H
     releaseReads: async () => {
       const answered = page.waitForResponse(
         (response) =>
-          response.request().method() === "GET" && new URL(response.url()).pathname === readPath
+          response.request().method() === "GET" && new URL(response.url()).pathname === path
       );
       readsGo.resolve();
       await answered;

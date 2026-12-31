@@ -17,7 +17,7 @@ import {
   RegisterRouteDocument,
   STOPPED_NOTES,
 } from "../../__tests__/draft-matrix-fixture";
-import { realClock } from "../../__tests__/fake-clock";
+import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
@@ -26,7 +26,12 @@ import { answerAskAnswers, answerCommentBodies } from "../../__tests__/send-answ
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import { issueAsksQuery, issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
+import {
+  issueAsksQuery,
+  issueDocumentAsksQuery,
+  issueOpenAsksQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
@@ -419,6 +424,42 @@ test("the margin of a document opened at its current name, not its slug, lists t
   } finally {
     view.unmount();
     restoreMatchMedia();
+  }
+});
+
+test("on today's page the margin of an uploaded file reads no comments", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["issue", issue.key], {
+    ...issue,
+    artifacts: [
+      specArtifact,
+      { ...specArtifact, id: "artifact-image", kind: "image", primary: false, slug: "diagram-png" },
+    ],
+  });
+  queryClient.setQueryData(issueOpenAsksQuery(issue.key).queryKey, []);
+  queryClient.setQueryData(["user-state"], {});
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
+  const view = render(
+    <MemoryRouter
+      initialEntries={[buildIssuePath({ key: issue.key, kind: "artifact", slug: "diagram-png" })]}
+    >
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    await screen.findByTestId("margin-sheet");
+    await settle();
+    expect(listComments).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    listComments.mockRestore();
   }
 });
 

@@ -10,7 +10,7 @@ const wholeIssueList = wholeList<IssueSummaryPage, IssueSummary>({
   keyOf: ({ key }) => key,
   limit: MAX_ISSUE_PAGE_LIMIT,
   pageSlot: pageSlots(),
-  rowsOf: ({ issues }) => issues,
+  rowsOf: ({ items }) => items,
   sameRow: (before, after) => before.status === after.status && before.rank === after.rank,
 });
 

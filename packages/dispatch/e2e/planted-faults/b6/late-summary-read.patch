@@ -31,7 +31,7 @@ new file mode 100644
 +    if (read || inFlight > 0 || cited.size === 0) return;
 +    read = true;
 +    for (const key of cited) {
-+      void realFetch(`/api/v1/issues/${encodeURIComponent(key)}/summary`).catch(() => undefined);
++      void realFetch(`/api/v2/issues/${encodeURIComponent(key)}`).catch(() => undefined);
 +    }
 +  }, 1_000);
 +};

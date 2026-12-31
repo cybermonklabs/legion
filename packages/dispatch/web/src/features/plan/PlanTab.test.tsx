@@ -400,18 +400,7 @@ const defaultFlow = {
 } satisfies Pick<NonNullable<IssueSteps["tasks"]>[number], "document" | "needs" | "planned">;
 
 const currentDocument = { artifact_id: "artifact-2", version: 7 };
-const publishedPlan: Artifact = {
-  ...plan(),
-  versions: [
-    {
-      authors: [{ id: "alice", kind: "user" }],
-      created_at: "2026-10-01T00:00:00Z",
-      named: false,
-      number: 7,
-      summary: null,
-    },
-  ],
-};
+const publishedPlan: Artifact = { ...plan(), latest_version: 7 };
 
 test("Plan puts reused task IDs with the document that ran them", async () => {
   const user = userEvent.setup();

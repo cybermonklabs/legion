@@ -197,7 +197,7 @@ function standaloneKeys(body: string): string[] {
 }
 
 async function issueStatus(key: string): Promise<number> {
-  const response = await fetch(new URL(`/api/v1/issues/${encodeURIComponent(key)}`, baseUrl), {
+  const response = await fetch(new URL(`/api/v2/issues/${encodeURIComponent(key)}`, baseUrl), {
     headers: await userHeaders(),
   });
   return response.status;

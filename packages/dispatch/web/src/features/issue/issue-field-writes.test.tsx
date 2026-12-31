@@ -2813,7 +2813,7 @@ const firstPageRow: IssueSummary = { ...summary, key: "CORE-2" };
 function pagesHolding(priority: IssuePriority | null): InfiniteData<IssueSummaryPage, number> {
   return {
     pageParams: [0],
-    pages: [{ issues: [firstPageRow, { ...summary, priority }], limit: 200, offset: 0, total: 2 }],
+    pages: [{ items: [firstPageRow, { ...summary, priority }], limit: 200, offset: 0, total: 2 }],
   };
 }
 
@@ -2836,8 +2836,8 @@ test("a pick shows on a table's first page, over its answers, and a refusal puts
     const before = heldPages(client);
     await pickPriority(user, "P1");
     const picked = heldPages(client);
-    expect(picked?.[0]?.issues?.[1]?.priority).toBe(1);
-    expect(picked?.[0]?.issues?.[0]).toBe(before?.[0]?.issues?.[0]);
+    expect(picked?.[0]?.items?.[1]?.priority).toBe(1);
+    expect(picked?.[0]?.items?.[0]).toBe(before?.[0]?.items?.[0]);
     reads.store(0);
     await act(() =>
       client.fetchInfiniteQuery({
@@ -2847,7 +2847,7 @@ test("a pick shows on a table's first page, over its answers, and a refusal puts
         getNextPageParam: (): number | undefined => undefined,
       })
     );
-    expect(heldPages(client)?.[0]?.issues?.[1]?.priority).toBe(1);
+    expect(heldPages(client)?.[0]?.items?.[1]?.priority).toBe(1);
     expect(shownPriority()).toBe("P1");
 
     const answerReads = reads.hold();
@@ -2856,7 +2856,7 @@ test("a pick shows on a table's first page, over its answers, and a refusal puts
       await save.promise.catch(() => undefined);
     });
     await screen.findByRole("alert");
-    expect(heldPages(client)?.[0]?.issues?.[1]?.priority).toBe(0);
+    expect(heldPages(client)?.[0]?.items?.[1]?.priority).toBe(0);
     expect(shownPriority()).toBe("P0");
     await act(async () => answerReads());
     expect(shownPriority()).toBe("P0");
@@ -2877,7 +2877,7 @@ test("a refused pick puts back the priority a table's first page showed at the f
   try {
     await pickPriority(user, "P1");
     await screen.findByRole("alert");
-    expect(heldPages(client)?.[0]?.issues?.[1]?.priority).toBe(3);
+    expect(heldPages(client)?.[0]?.items?.[1]?.priority).toBe(3);
   } finally {
     view.unmount();
     patchIssue.mockRestore();

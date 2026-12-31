@@ -10,7 +10,7 @@ export function issuePageOf(
   rows: readonly IssueSummary[],
   { limit, offset }: PageRequest
 ): IssueSummaryPage {
-  return { issues: rows.slice(offset, offset + limit), total: rows.length, limit, offset };
+  return { items: rows.slice(offset, offset + limit), total: rows.length, limit, offset };
 }
 
 export const readsWhole = ({ limit }: Pick<PageRequest, "limit">): boolean =>

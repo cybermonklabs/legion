@@ -43,7 +43,7 @@ export function versionLabel(version: Version): string {
   return `Version ${version.number}${version.summary === null ? "" : ` — ${version.summary}`}`;
 }
 
-export function versionsNewestFirst(versions: readonly Version[] | null): Version[] {
+export function versionsNewestFirst(versions: readonly Version[] | null | undefined): Version[] {
   return [...(versions ?? [])].sort((left, right) => right.number - left.number);
 }
 

@@ -131,11 +131,11 @@ export function logReads(page: Page, matches: (url: URL) => boolean): LoggedRead
 }
 
 export function detailRead(issueKey: string): (url: URL) => boolean {
-  return (url) => url.pathname === `/api/v1/issues/${issueKey}`;
+  return (url) => url.pathname === `/api/v2/issues/${issueKey}`;
 }
 
 export function listRead(param: string, value: string): (url: URL) => boolean {
-  return (url) => url.pathname === "/api/v1/issues" && url.searchParams.get(param) === value;
+  return (url) => url.pathname === "/api/v2/issues" && url.searchParams.get(param) === value;
 }
 
 export const inboxRead = (url: URL): boolean =>

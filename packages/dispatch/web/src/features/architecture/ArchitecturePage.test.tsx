@@ -550,11 +550,7 @@ test("a work row's chevron expands the issue's children in place, dimming those 
         .querySelector("[data-icon]")
         ?.getAttribute("data-icon")
     ).toBe("chevron-down");
-    expect(pane.getIssue).toHaveBeenCalledWith("CORE-2", {
-      artifacts: "documents",
-      referenced_by_count: "none",
-      versions: "latest",
-    });
+    expect(pane.getIssue).toHaveBeenCalledWith("CORE-2");
     const placements = within(children)
       .getAllByRole("listitem")
       .map((row) => row.getAttribute("data-placement"));

@@ -399,13 +399,13 @@ make_private() {
 
 check_event_actor() {
   local row="$1" issue="$2" type="$3" subject="$4" want="$5" got
-  get "/api/v1/issues/${issue}/events?order=desc&limit=50"
+  get "/api/v2/issues/${issue}/events?sort=-seq&limit=50"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
   fi
   got="$(jq -r --arg t "$type" --arg id "$subject" \
-    '[.[] | select(.type == $t and (.payload.id // .payload.artifact.id // .payload.session_id) == $id)][0]
+    '[.items[] | select(.type == $t and (.payload.id // .payload.artifact.id // .payload.session_id) == $id)][0]
      | "\(.actor.kind // "")/\(.actor.id // "")"' "$work/body")"
   if [[ "$got" != "$want" ]]; then
     row_fail "$row" "$status" "ASSERT_ACTOR" "${issue} latest ${type} of ${subject} actor=${got}, want ${want}"
@@ -423,12 +423,12 @@ status_event() {
 
 check_latest_event_actor() {
   local row="$1" issue="$2" event_type="$3" want_actor="$4" got_actor
-  get "/api/v1/issues/${issue}/events?order=desc&limit=20"
+  get "/api/v2/issues/${issue}/events?sort=-seq&limit=20"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
   fi
-  got_actor="$(jq -r --arg t "$event_type" '[.[] | select(.type == $t)][0] | "\(.actor.kind // "")/\(.actor.id // "")"' "$work/body")"
+  got_actor="$(jq -r --arg t "$event_type" '[.items[] | select(.type == $t)][0] | "\(.actor.kind // "")/\(.actor.id // "")"' "$work/body")"
   if [[ "$got_actor" != "session/${want_actor}" ]]; then
     row_fail "$row" "$status" "ASSERT_ACTOR" "${issue} latest ${event_type} actor=${got_actor}, want session/${want_actor}"
     return 1
@@ -438,7 +438,7 @@ check_latest_event_actor() {
 
 check_issue_status_and_actor() {
   local row="$1" issue="$2" want_status="$3" want_actor="${4:-$session}"
-  get "/api/v1/issues/${issue}"
+  get "/api/v2/issues/${issue}"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
@@ -455,7 +455,7 @@ check_issue_status_and_actor() {
 check_issue_fields() {
   local row="$1" issue="$2" want_parent="$3" want_labels="$4" want_status="$5"
   local event_type="${6:-$(status_event "$5")}"
-  get "/api/v1/issues/${issue}"
+  get "/api/v2/issues/${issue}"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
@@ -495,7 +495,7 @@ run_close_rule() {
     row_fail "$row" "$status" "$code" "want PARENT_STATUS_CONFLICT: $(api_error)"
     return
   fi
-  get "/api/v1/issues/${tree_root}"
+  get "/api/v2/issues/${tree_root}"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return
@@ -569,7 +569,7 @@ run_close() {
   local next_status sequence write_id status_writes_ok=1
   for next_status in done in_progress; do
     write_id="$(bun -e 'console.log(crypto.randomUUID())')"
-    get "/api/v1/issues/${tree_child}"
+    get "/api/v2/issues/${tree_child}"
     fixture_want_status 200 "read ${tree_child} sequence before ${next_status}"
     sequence="$(jq -er '.last_seq | numbers' "$work/body")" ||
       fixture_fail "read ${tree_child} sequence" "$(body)"
@@ -615,10 +615,10 @@ run_close() {
     if [[ "$planned_keys" != "$want_keys" ]]; then
       row_fail "$row" "$status" "ASSERT_DRY_RUN" "planned=${planned_keys}, want ${want_keys}"
     else
-      get "/api/v1/issues/${tree_root}"
+      get "/api/v2/issues/${tree_root}"
       local root_st
       root_st="$(jq -r '.status // ""' "$work/body")"
-      get "/api/v1/issues/${tree_child}"
+      get "/api/v2/issues/${tree_child}"
       local child_st
       child_st="$(jq -r '.status // ""' "$work/body")"
       if [[ "$root_st" != "triage" || "$child_st" != "triage" ]]; then
@@ -633,7 +633,7 @@ run_close() {
   make_tree 1
   person_send PATCH "/api/v2/issues/${tree_root}" '{"status":"done","include_children":true}'
   fixture_want_status 200 "alice closes ${tree_root} and ${tree_child} before include_parent"
-  get "/api/v1/issues/${tree_root}"
+  get "/api/v2/issues/${tree_root}"
   fixture_want_status 200 "read ${tree_root} before the legacy reopen"
   local root_seq
   root_seq="$(jq -er '.last_seq | numbers' "$work/body")" ||
@@ -643,16 +643,16 @@ run_close() {
   if [[ "$status" != "200" ]]; then
     row_fail "$row" "$status" "$(api_code)" "want 200, the call taken without include_parent; got $(api_error)"
   elif check_issue_status_and_actor "$row" "$tree_child" "in_progress"; then
-    get "/api/v1/issues/${tree_root}"
+    get "/api/v2/issues/${tree_root}"
     if [[ "$status" != "200" ]]; then
       row_fail_http "$row"
     elif ! jq -e --argjson seq "$((root_seq + 1))" '.status == "done" and .last_seq == $seq' "$work/body" >/dev/null; then
       row_fail "$row" "$status" "ASSERT_STATUS" "${tree_root} must stay done and advance by one event from sequence ${root_seq}: $(body)"
     else
-      get "/api/v1/issues/${tree_root}/events?after=${root_seq}&limit=2"
+      get "/api/v2/issues/${tree_root}/events?after=${root_seq}&limit=2"
       if [[ "$status" != "200" ]]; then
         row_fail_http "$row"
-      elif jq -e --arg child "$tree_child" 'length == 1 and (.[0] |
+      elif jq -e --arg child "$tree_child" '(.items | length) == 1 and (.items[0] |
         .type == "child.status" and .payload == {child_key: $child, from: "done", to: "in_progress"})' "$work/body" >/dev/null; then
         row_pass "$row"
       else
@@ -859,13 +859,13 @@ check_ask_reworded() {
     row_fail "$row" "$status" "ASSERT_TEXT" "document text lacks reworded question"
     return 1
   fi
-  get "/api/v1/issues/${issue}/events?order=desc&limit=20"
+  get "/api/v2/issues/${issue}/events?sort=-seq&limit=20"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
   fi
   local got_actor
-  got_actor="$(jq -r --arg id "$ask_id" '[.[] | select(.type == "ask.edited" and .payload.id == $id)][0] | "\(.actor.kind // "")/\(.actor.id // "")"' "$work/body")"
+  got_actor="$(jq -r --arg id "$ask_id" '[.items[] | select(.type == "ask.edited" and .payload.id == $id)][0] | "\(.actor.kind // "")/\(.actor.id // "")"' "$work/body")"
   if [[ "$got_actor" != "session/${session}" ]]; then
     row_fail "$row" "$status" "ASSERT_ACTOR" "ask.edited actor=${got_actor}, want session/${session}"
     return 1
@@ -1254,7 +1254,7 @@ run_tree() {
 
   row="refuse-legion-label-removal"
   make_tree 1
-  get "/api/v1/issues/${tree_root}"
+  get "/api/v2/issues/${tree_root}"
   fixture_want_status 200 "read ${tree_root} before label removal"
   local before_seq
   before_seq="$(jq -er '.last_seq | numbers' "$work/body")" ||
@@ -1264,7 +1264,7 @@ run_tree() {
   if [[ "$status" != "403" || "$(api_code)" != "LEGION_LABEL_NOT_PERMITTED" ]]; then
     row_fail "$row" "$status" "$(api_code)" "expected 403 LEGION_LABEL_NOT_PERMITTED: $(api_error)"
   else
-    get "/api/v1/issues/${tree_root}"
+    get "/api/v2/issues/${tree_root}"
     if [[ "$status" != "200" ]]; then
       row_fail_http "$row"
     elif jq -e --argjson seq "$before_seq" '(.labels // []) == ["legion"] and .last_seq == $seq' "$work/body" >/dev/null; then
@@ -1279,16 +1279,16 @@ run_tree() {
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
   else
-    get "/api/v1/issues/${tree_root}"
+    get "/api/v2/issues/${tree_root}"
     if [[ "$status" != "200" ]]; then
       row_fail_http "$row"
     elif ! jq -e '(.labels // []) == []' "$work/body" >/dev/null; then
       row_fail "$row" "$status" "ASSERT_LABELS" "${tree_root} must have no labels: $(body)"
     else
-      get "/api/v1/issues/${tree_root}/events?after=${before_seq}&limit=20"
+      get "/api/v2/issues/${tree_root}/events?after=${before_seq}&limit=20"
       if [[ "$status" != "200" ]]; then
         row_fail_http "$row"
-      elif jq -e --arg login "$dev_login" 'any(.[]; .type == "issue.updated" and .actor.kind == "user" and .actor.id == $login)' "$work/body" >/dev/null; then
+      elif jq -e --arg login "$dev_login" 'any(.items[]; .type == "issue.updated" and .actor.kind == "user" and .actor.id == $login)' "$work/body" >/dev/null; then
         row_pass "$row"
       else
         row_fail "$row" "$status" "ASSERT_ACTOR" "${tree_root} must record the owner's label removal: $(body)"
@@ -1771,8 +1771,8 @@ unsubscribe_refused() {
     row_fail "$row" "$status" "ASSERT_KEPT" "the refused removal of ${target} reached the fake Envoy's unsubscribe endpoint"
     return 0
   fi
-  kept_holds "$row" "/api/v1${reads_path}/events?limit=200" \
-    'length > 0 and all(.[]; .type | startswith("subscription.") | not)' || return 0
+  kept_holds "$row" "/api/v2${reads_path}/events?limit=200" \
+    '(.items | length) > 0 and all(.items[]; .type | startswith("subscription.") | not)' || return 0
   row_pass "$row"
 }
 
@@ -2213,11 +2213,11 @@ kept_claim_force() {
   fixture_want_status 200 "${live_session} claims ${plain_issue}"
   send PUT "/api/v2/issues/${plain_issue}/claim" "$(jq -cn --argjson a "$(actor_json)" '{force: true, actor: $a}')"
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
-  kept_holds "$row" "/api/v1/issues/${plain_issue}" '.claim.actor.id == $s' --arg s "$live_session" || return 0
+  kept_holds "$row" "/api/v2/issues/${plain_issue}" '.claim.actor.id == $s' --arg s "$live_session" || return 0
   person_send PUT "/api/v2/issues/${plain_issue}/claim" '{"force":true}'
   kept_admitted "$row" 200 || return 0
-  kept_holds "$row" "/api/v1/issues/${plain_issue}/events?order=desc&limit=20" \
-    '[.[] | select(.type == "issue.claimed")][0]
+  kept_holds "$row" "/api/v2/issues/${plain_issue}/events?sort=-seq&limit=20" \
+    '[.items[] | select(.type == "issue.claimed")][0]
      | .payload.reason == "forced" and .payload.previous_claim.actor.id == $s
        and .actor.kind == "user" and .actor.id == $l' \
     --arg s "$live_session" --arg l "$dev_login" || return 0
@@ -2308,10 +2308,10 @@ kept_p0_priority() {
   make_issue
   send PATCH "/api/v2/issues/${plain_issue}" "$(jq -cn --argjson a "$(actor_json)" '{priority: 0, actor: $a}')"
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED p0 || return 0
-  kept_holds "$row" "/api/v1/issues/${plain_issue}" '.priority == null' || return 0
+  kept_holds "$row" "/api/v2/issues/${plain_issue}" '.priority == null' || return 0
   person_send PATCH "/api/v2/issues/${plain_issue}" '{"priority":0}'
   kept_admitted "$row" 200 || return 0
-  kept_holds "$row" "/api/v1/issues/${plain_issue}" '.priority == 0' || return 0
+  kept_holds "$row" "/api/v2/issues/${plain_issue}" '.priority == 0' || return 0
   row_pass "$row"
 }
 
@@ -2331,7 +2331,7 @@ kept_p0_child() {
     '{project: $p, title: "A child of a P0 issue", parent: $parent, force: true, actor: $a}')"
   kept_admitted "$row" 201 || return 0
   child="$(jq -r '.key' "$work/body")"
-  kept_holds "$row" "/api/v1/issues/${child}" '.parent == $p and .priority == null' --arg p "$parent" || return 0
+  kept_holds "$row" "/api/v2/issues/${child}" '.parent == $p and .priority == null' --arg p "$parent" || return 0
   row_pass "$row"
 }
 
@@ -2523,20 +2523,20 @@ run_text() {
     cr_args=("${cr_parts[@]:2}")
 
     make_issue
-    get "/api/v1/issues/${plain_issue}/events?limit=200"
+    get "/api/v2/issues/${plain_issue}/events?limit=200"
     fixture_want_status 200 "read events of ${plain_issue} before ${cr_row}"
-    before_events="$(jq -er 'length' "$work/body")" ||
+    before_events="$(jq -er '.items | length' "$work/body")" ||
       fixture_fail "count events before ${cr_row}" "$(body)"
 
     rc=0
     cli issue-update --issue "$plain_issue" "${cr_args[@]}" >"$work/out" 2>&1 || rc=$?
 
-    get "/api/v1/issues/${plain_issue}/events?limit=200"
+    get "/api/v2/issues/${plain_issue}/events?limit=200"
     if [[ "$status" != "200" ]]; then
       row_fail_http "$cr_row"
       continue
     fi
-    after_events="$(jq -er 'length' "$work/body" 2>/dev/null || true)"
+    after_events="$(jq -er '.items | length' "$work/body" 2>/dev/null || true)"
 
     if ((rc == 0)); then
       row_fail "$cr_row" "exit=0" "UNEXPECTED_OK" "command succeeded; want refusal (${cr_want})"

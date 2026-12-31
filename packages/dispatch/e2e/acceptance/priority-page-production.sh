@@ -40,10 +40,10 @@ readonly page_request
 read_page_request() {
   local header
   jq -e '(.rows | type == "number" and . >= 1 and . == floor)
-    and (.path | type == "string" and startswith("/api/v1/issues?") and contains("{priority}"))
+    and (.path | type == "string" and startswith("/api/v2/issues?") and contains("{priority}"))
     and (.headers | type == "array" and all(type == "string" and test("^[A-Za-z0-9-]+: .")))' \
     "$page_request" >/dev/null 2>&1 ||
-    cannot_measure "$page_request holds no first-page request: a count of rows (rows), a path of /api/v1/issues that names {priority} (path) and the headers sent with it (headers)"
+    cannot_measure "$page_request holds no first-page request: a count of rows (rows), a path of /api/v2/issues that names {priority} (path) and the headers sent with it (headers)"
   page_rows="$(jq -r '.rows' "$page_request")"
   page_form="$(jq -r '.path' "$page_request")"
   page_headers=()
@@ -74,7 +74,7 @@ else
   probe_starts
   quoted="$(q "$priority")"
   if ((before_deploy)); then
-    path="/api/v1/issues?advances=$quoted&open=true"
+    path="/api/v2/issues?advances=$quoted&open=true&limit=250"
   else
     path="${page_form//\{priority\}/"$quoted"}"
     path="${path//\{rows\}/"$page_rows"}"
@@ -89,7 +89,7 @@ else
     if ((i == 1)); then
       [[ "$code" == 200 ]] ||
         cannot_measure "the first rows: the first answer of GET $path is HTTP $code, not 200: $(head -c 300 "$work/body" 2>/dev/null)"
-      issues="$(jq 'if type == "array" then length else (.issues | length) end' "$work/body" 2>/dev/null)" ||
+      issues="$(jq '.items | length' "$work/body" 2>/dev/null)" ||
         issues=0
       if [[ ! "$issues" =~ ^[0-9]+$ ]] || ((issues == 0)); then
         printf 'the first rows: the first answer of GET %s holds no issue, so its time shows nothing\n' "$path"
@@ -123,7 +123,7 @@ read_log() {
   : >"$work/elapsed"
   access_fields time method route user_agent status elapsed_ms
   while IFS=$'\x1f' read -r at method route agent status elapsed; do
-    [[ "$method" == GET && "$route" == /api/v1/issues && "$agent" == "$agent_prefix/$probe_id" ]] ||
+    [[ "$method" == GET && "$route" == /api/v2/issues && "$agent" == "$agent_prefix/$probe_id" ]] ||
       continue
     request_numbers "the line of probe $probe_id at ${at:-unknown}" "$status" "$elapsed"
     printf '%d\n' "$elapsed" >>"$work/elapsed"

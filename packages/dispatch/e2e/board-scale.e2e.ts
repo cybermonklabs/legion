@@ -49,7 +49,7 @@ test("an INFRA-sized Board first load", async ({ browser }, info) => {
       const url = new URL(response.url());
       if (
         url.pathname === "/api/v2/projects/LOAD/issues" ||
-        (url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "LOAD")
+        (url.pathname === "/api/v2/issues" && url.searchParams.get("project") === "LOAD")
       ) {
         lists.push({
           limit: url.searchParams.get("limit"),

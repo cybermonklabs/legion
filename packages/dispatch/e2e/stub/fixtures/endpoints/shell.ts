@@ -38,12 +38,23 @@ export const shellEndpoints: readonly Endpoint[] = [
     }))
   ),
   getEndpoint(
-    "/api/v1/issues",
+    "/api/v2/issues",
     (world, ask) => {
-      if (singleQuery(ask, "pinned") !== "true") throw new UnmodelledQuery("expected pinned=true");
-      return [...world.pinnedIssues];
+      if (
+        singleQuery(ask, "pinned") !== "true" ||
+        singleQuery(ask, "limit") !== "250" ||
+        singleQuery(ask, "offset") !== "0"
+      ) {
+        throw new UnmodelledQuery("expected the first page of pinned=true");
+      }
+      return {
+        items: [...world.pinnedIssues],
+        limit: 250,
+        offset: 0,
+        total: world.pinnedIssues.length,
+      };
     },
-    ["pinned"]
+    ["limit", "offset", "pinned"]
   ),
   getEndpoint(
     "/api/v2/priorities",

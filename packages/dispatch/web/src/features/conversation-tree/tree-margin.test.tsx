@@ -89,7 +89,7 @@ test("on the Spec, Verification and Decisions tabs the switch keeps today's marg
   const known = (specSize: number, nodes: ReturnType<typeof sampleNodes> | undefined) => {
     const client = new QueryClient();
     client.setQueryData(issueQuery(KEY).queryKey, {
-      artifacts: [{ id: "spec-1", versions: [{ number: 1, size: specSize }] }],
+      artifacts: [{ id: "spec-1", latest_version: 1, latest_version_size: specSize }],
       key: KEY,
       parent: null,
       primary_artifact_id: "spec-1",

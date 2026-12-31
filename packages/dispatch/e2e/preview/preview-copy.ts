@@ -7,7 +7,7 @@ type Scope = { public_projects: string[]; issues: string[] };
 type Writer = { login: string } | { as: "agent"; actor: Actor };
 
 type Row<T> = Extract<T, readonly unknown[]>[number];
-type Issue = Result<"/api/v1/issues/{key}", "get">;
+type Issue = Result<"/api/v2/issues/{key}", "get">;
 type Comment = Row<Result<"/api/v1/issues/{key}/comments", "get">>;
 type Ask = Row<Result<"/api/v1/issues/{key}/asks", "get">>;
 type Artifact = Result<"/api/v1/issues/{key}/artifacts", "get">[number];
@@ -65,11 +65,11 @@ function checkScope(): void {
   }
 }
 
-async function prod<T>(path: string): Promise<T> {
+async function prod<T>(path: string, version: "v1" | "v2" = "v1"): Promise<T> {
   const named = /^issues\/([A-Z][A-Z0-9]*)-[0-9]+/.exec(path);
   if (named && !scope.public_projects.includes(named[1]))
     throw new ScopeRefused(`a read of ${path} names project ${named[1]}`);
-  const child = Bun.spawn(["dispatch", "api", "--path", `/api/v1/${path}`], {
+  const child = Bun.spawn(["dispatch", "api", "--path", `/api/${version}/${path}`], {
     stderr: "pipe",
     stdin: "ignore",
     stdout: "pipe",
@@ -236,7 +236,7 @@ async function anchorOn(
 
 async function copyIssue(key: string): Promise<void> {
   const t = tally(key);
-  const issue = await prod<Issue>(`issues/${key}`);
+  const issue = await prod<Issue>(`issues/${key}?include=children`, "v2");
   const [comments, asks, artifacts, threads] = await Promise.all([
     prod<Comment[]>(`issues/${key}/comments`),
     prod<Ask[]>(`issues/${key}/asks?thread=1`),

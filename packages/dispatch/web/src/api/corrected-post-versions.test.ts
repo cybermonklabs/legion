@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { correction, readAroundAFailedRefetch } from "../__tests__/correction-feed";
-import type { Artifact, ArtifactVersionText, DispatchEvent, IssueDetails } from "./types";
+import type { Artifact, ArtifactVersionText, DispatchEvent } from "./types";
 
 const COMMENT = "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c";
 const DOCUMENT = "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d";
@@ -53,22 +53,6 @@ function deleteEvent(payload: Record<string, unknown> = {}): DispatchEvent {
 
 const versionNames = (document: Pick<Artifact, "versions"> | undefined) =>
   document?.versions?.map((version) => version.summary);
-
-test("a version a comment's delete renamed takes its new name in the issue's details, whose refetch fails", async () => {
-  const issue = {
-    artifacts: [documentRead()],
-    key: "CORE-1",
-    updated_at: "2026-11-19T01:00:00Z",
-  } as unknown as IssueDetails;
-  const read = await readAroundAFailedRefetch(["issue", "CORE-1"], issue, deleteEvent(), (cached) =>
-    versionNames(cached?.artifacts?.[0])
-  );
-  expect({ after: read.after, before: read.before }).toEqual({
-    after: [null, RENAMED],
-    before: [null, NAMED_AFTER_THE_BODY],
-  });
-  expect(read.kept).not.toContain(WORDS);
-});
 
 test("a version a comment's delete renamed takes its new name in the document's own read, whose refetch fails", async () => {
   const read = await readAroundAFailedRefetch(

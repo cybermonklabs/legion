@@ -125,7 +125,10 @@ const NO_PINS: string[] = [];
 
 const pinnedEventBatchSize = 50;
 
-type IssueEventsFetcher = (issueKey: string, options: { ids: string }) => Promise<DispatchEvent[]>;
+type IssueEventsFetcher = (
+  issueKey: string,
+  options: { ids: number[] }
+) => Promise<DispatchEvent[]>;
 
 export async function fetchPinnedEvents(
   listIssueEvents: IssueEventsFetcher,
@@ -137,7 +140,7 @@ export async function fetchPinnedEvents(
     batches.push(ids.slice(index, index + pinnedEventBatchSize));
   }
   const events = await Promise.all(
-    batches.map((batch) => listIssueEvents(issueKey, { ids: batch.join(",") }))
+    batches.map((batch) => listIssueEvents(issueKey, { ids: batch.map(Number) }))
   );
   return events.flat().sort((left, right) => left.seq - right.seq);
 }

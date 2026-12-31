@@ -295,7 +295,7 @@ test("with the setting on, an issue's loading, failure, absence and refused addr
 
   let failing = false;
   const held = Promise.withResolvers<void>();
-  const issueRead = (url: URL) => url.pathname === `/api/v1/issues/${issue.key}`;
+  const issueRead = (url: URL) => url.pathname === `/api/v2/issues/${issue.key}`;
   await page.route(issueRead, async (route) => {
     if (failing) return route.fulfill({ json: { code: "INTERNAL", error: "boom" }, status: 500 });
     await held.promise;

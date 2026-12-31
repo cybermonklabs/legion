@@ -151,10 +151,10 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
     if (url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") === "counts") {
       countReads += 1;
     }
-    if (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true") {
+    if (url.pathname === "/api/v2/issues" && url.searchParams.get("pinned") === "true") {
       pinnedReads += 1;
     }
-    if (url.pathname === `/api/v1/issues/${viewedIssue.key}`) viewedReads += 1;
+    if (url.pathname === `/api/v2/issues/${viewedIssue.key}`) viewedReads += 1;
   });
 
   try {
@@ -244,8 +244,8 @@ test("live: resolving an ask updates its pinned issue's open-ask count", async (
     const url = new URL(request.url());
     if (
       request.method() === "GET" &&
-      url.pathname === "/api/v1/issues" &&
-      url.search === "?pinned=true"
+      url.pathname === "/api/v2/issues" &&
+      url.searchParams.get("pinned") === "true"
     ) {
       pinnedReads += 1;
     }
@@ -598,7 +598,7 @@ test("live: an event during a project list's first load fetches it again once th
   try {
     const page = await alice.newPage();
     const { promise: inFlight, resolve: reachedServer } = Promise.withResolvers<void>();
-    const listUrl = /\/api\/v1\/issues\?project=CORE/;
+    const listUrl = /\/api\/v2\/issues\?project=CORE/;
     let listRequests = 0;
     let listsInFlight = 0;
     let mostInFlight = 0;

@@ -25,16 +25,14 @@ const rows: IssueSummary[] = Array.from({ length: 251 }, (_, index) => ({
 function answerIssues() {
   const sent: Record<string, string>[] = [];
   answerRequests(
-    http.get("/api/v1/issues", ({ request }) => {
+    http.get("/api/v2/issues", ({ request }) => {
       const query = new URL(request.url).searchParams;
       sent.push(Object.fromEntries(query));
       return Response.json(
-        query.has("limit")
-          ? issuePageOf(rows, {
-              limit: Number(query.get("limit")),
-              offset: Number(query.get("offset")),
-            })
-          : rows
+        issuePageOf(rows, {
+          limit: Number(query.get("limit")),
+          offset: Number(query.get("offset")),
+        })
       );
     })
   );
@@ -62,7 +60,12 @@ test.each([{ advances: "ship-it" }, { advances: "ship-it", statuses: [] }])(
   }
 );
 
-const excluded: {
+const bothPages = (query: Record<string, string>) => [
+  { ...query, limit: "250", offset: "0" },
+  { ...query, limit: "250", offset: "249" },
+];
+
+const narrowed: {
   readonly name: string;
   readonly listing: AdvancesListing;
   readonly query: Record<string, string>;
@@ -86,10 +89,10 @@ const excluded: {
   },
 ];
 
-test.each(excluded)("keeps the existing whole request for $name", async ({ listing, query }) => {
+test.each(narrowed)("reads every page of $name", async ({ listing, query }) => {
   const sent = answerIssues();
   expect(await readAdvances(listing)).toEqual(rows);
-  expect(sent).toEqual([query]);
+  expect(sent).toEqual(bothPages(query));
 });
 
 test("an open priority query walks the open list under its existing cache key", async () => {
@@ -110,13 +113,16 @@ test("an open priority query walks the open list under its existing cache key", 
   }
 });
 
-test("project listings keep their whole requests and label and open filters", async () => {
+test("project listings read every page and keep their label and open filters", async () => {
   const sent = answerIssues();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     expect(await client.fetchQuery(issueListingQuery({ project: "CORE" }))).toEqual(rows);
     expect(await client.fetchQuery(projectIssuesQuery("CORE", ["urgent"], true))).toEqual(rows);
-    expect(sent).toEqual([{ project: "CORE" }, { project: "CORE", label: "urgent", open: "true" }]);
+    expect(sent).toEqual([
+      ...bothPages({ project: "CORE" }),
+      ...bothPages({ project: "CORE", label: "urgent", open: "true" }),
+    ]);
   } finally {
     client.clear();
   }

@@ -1378,7 +1378,7 @@ test("k-link-click: a pinned new tab has no opener and loads its version after a
   });
   const release = Promise.withResolvers<void>();
   let held = false;
-  await page.route(`**/api/v1/issues/${other.key}/summary`, async (route) => {
+  await page.route(`**/api/v2/issues/${other.key}`, async (route) => {
     held = true;
     await release.promise;
     await route.continue();

@@ -2,15 +2,16 @@ diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/
 index 109cf256528..9bca0ec0b9b 100644
 --- a/packages/dispatch/e2e/load-settled-expected.ts
 +++ b/packages/dispatch/e2e/load-settled-expected.ts
-@@ -36,7 +36,11 @@ export const LOAD_SETTLED_EXPECTED: Record<
+@@ -36,7 +36,12 @@ export const LOAD_SETTLED_EXPECTED: Record<
  > = {
    notification: {
      loaded: "[data-testid=issue-column]",
 -    requests: PAGE_LOAD,
 +    // Planted fault (planted-faults/b6/late-notification.patch): one more read of the issue.
 +    requests: [
-+      { count: 2, route: "/api/v1/issues/:id" },
-+      ...PAGE_LOAD.filter((one) => one.route !== "/api/v1/issues/:id"),
++      ...PAGE_LOAD.slice(0, 1),
++      { count: 2, route: "/api/v2/issues/:id" },
++      ...PAGE_LOAD.slice(1).filter((one) => one.route !== "/api/v2/issues/:id"),
 +    ],
    },
    query: {
@@ -93,7 +94,7 @@ index 56342ae282c..e451a6fd1d6 100644
 +  }, [answered, client, route.key]);
 +  useQuery({
 +    enabled: trigger.data === true,
-+    queryFn: () => fetch(`/api/v1/issues/${route.key}`).then((answer) => answer.text()),
++    queryFn: () => fetch(`/api/v2/issues/${route.key}`).then((answer) => answer.text()),
 +    queryKey: ["planted-late-read", route.key],
 +  });
    const [body, setBody] = useState<HTMLDivElement | null>(null);

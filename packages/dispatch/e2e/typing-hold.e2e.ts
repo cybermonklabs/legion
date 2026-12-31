@@ -976,7 +976,7 @@ for (const { how, place } of [
       title: TITLE,
     });
     const read = Promise.withResolvers<void>();
-    await page.route(`**/api/v1/issues/${other.key}/summary`, async (route) => {
+    await page.route(`**/api/v2/issues/${other.key}`, async (route) => {
       await read.promise;
       await route.continue();
     });

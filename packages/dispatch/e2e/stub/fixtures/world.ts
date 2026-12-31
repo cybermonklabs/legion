@@ -1,3 +1,5 @@
+import type { IssueListItemV2 } from "@legion/contracts/dispatch-api-v2";
+
 import type { Result } from "../../../web/src/api/paths";
 import type {
   Actor,
@@ -5,7 +7,6 @@ import type {
   AgentPodRow,
   AgentStateRow,
   InboxRow,
-  IssueSummary,
 } from "../../../web/src/api/types";
 
 export interface Person {
@@ -55,7 +56,7 @@ export interface World {
   readonly pods: readonly AgentPodRow[];
   readonly signedInAs: Person;
   readonly projects: readonly Project[];
-  readonly pinnedIssues: readonly IssueSummary[];
+  readonly pinnedIssues: readonly IssueListItemV2[];
   readonly asksWaiting: number;
   readonly inbox: readonly InboxRow[];
   readonly credentialRequests: readonly CredentialRequest[];

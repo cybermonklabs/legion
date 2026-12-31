@@ -35,7 +35,6 @@ import type {
   GraphEdge,
   GraphReferences,
   IDCandidate,
-  IssueDetails,
   IssueReferencesAnswer,
   MessageEventPayload,
   MessageRead,
@@ -108,16 +107,10 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       : markEach(rowsOf<DispatchEvent>(answer), marked);
   },
   inbox: ofKind("comment", markedAskRows),
-  issue: (answer, post, queryKey) => {
-    if (queryKey.length === 2) {
-      return post.renamedVersion === undefined
-        ? undefined
-        : renamedVersionInIssue(answer as IssueDetails, post);
-    }
-    return queryKey[2] === "references"
+  issue: (answer, post, queryKey) =>
+    queryKey[2] === "references"
       ? markedIssueReferences(answer as IssueReferencesAnswer, post)
-      : undefined;
-  },
+      : undefined,
   "issue-message": ofKind("message", (answer, post) =>
     markedMessageRead(answer as MessageRead, post)
   ),
@@ -598,11 +591,6 @@ function withRenamedVersion<D extends Pick<Artifact, "id" | "versions">>(
       : undefined
   );
   return versions === undefined ? undefined : { ...document, versions };
-}
-
-function renamedVersionInIssue(issue: IssueDetails, post: CorrectedPost): IssueDetails | undefined {
-  const artifacts = markEach(issue.artifacts, (artifact) => withRenamedVersion(artifact, post));
-  return artifacts === undefined ? undefined : { ...issue, artifacts };
 }
 
 function renamedVersionRead(

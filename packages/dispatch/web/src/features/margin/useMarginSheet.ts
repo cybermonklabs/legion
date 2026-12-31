@@ -179,11 +179,17 @@ export function useMarginSheet(
     select: marginIssueOf,
   });
   const viewer = useQuery(whoAmIQuery());
+  const addressed =
+    routeArtifactSlug === undefined
+      ? undefined
+      : artifactAtAddress(issue.data?.artifacts, routeArtifactSlug);
   const visibleArtifact =
     documentRoute === undefined
       ? routeArtifactSlug === undefined
         ? primarySpec(issue.data)
-        : artifactAtAddress(issue.data?.artifacts, routeArtifactSlug)
+        : newPage || addressed?.kind === "doc"
+          ? addressed
+          : undefined
       : documentArtifact.data;
   const asksRead = useMemo(
     () => ({

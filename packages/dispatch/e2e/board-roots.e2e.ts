@@ -35,7 +35,7 @@ function harnessCall<T>(
 }
 
 async function boardOrder(sent: SentRequest[], login: string): Promise<string[]> {
-  const path = `/api/v1/issues?project=${PROJECT}`;
+  const path = `/api/v2/issues?limit=200&offset=0&project=${PROJECT}`;
   const issues = await harnessCall(sent, `harness as ${login}`, { method: "GET", path }, () =>
     listIssues(PROJECT, { login })
   );

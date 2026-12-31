@@ -21,28 +21,17 @@ const pages = (nodes: ReturnType<typeof sampleNodes>) => ({
   pages: [conversationPage(nodes)],
 });
 
-const specOf = (...sizes: (number | undefined)[]) =>
-  ({
-    versions: sizes.map((size, index) => ({
-      authors: null,
-      created_at: "2026-12-20T10:00:00Z",
-      named: false,
-      number: index + 1,
-      size,
-      summary: null,
-    })),
-  }) as unknown as Artifact;
+const specOf = (latest_version: number | null, latest_version_size: number | null) =>
+  ({ latest_version, latest_version_size }) as unknown as Artifact;
 
 test("a spec document holds words when its newest version is not empty, or does not give its size", () => {
   expect([
     holdsSpecDocument(undefined),
-    holdsSpecDocument(specOf()),
-    holdsSpecDocument(specOf(0)),
-    holdsSpecDocument(specOf(12)),
-    holdsSpecDocument(specOf(12, 0)),
-    holdsSpecDocument(specOf(0, 12)),
-    holdsSpecDocument(specOf(undefined)),
-  ]).toEqual([false, false, false, true, false, true, true]);
+    holdsSpecDocument(specOf(null, null)),
+    holdsSpecDocument(specOf(1, 0)),
+    holdsSpecDocument(specOf(1, 12)),
+    holdsSpecDocument(specOf(2, null)),
+  ]).toEqual([false, false, false, true, true]);
 });
 
 test("the tree holds a requirement only when one of its nodes is a requirement", () => {

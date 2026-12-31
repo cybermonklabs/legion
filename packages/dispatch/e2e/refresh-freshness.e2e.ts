@@ -105,7 +105,7 @@ test("reference: a title written while the reference's read is in flight shows a
     ).toBeVisible();
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS + 200);
 
-    const held = await holdNextRead(page, new RegExp(`/api/v1/issues/${target.key}/summary$`));
+    const held = await holdNextRead(page, new RegExp(`/api/v2/issues/${target.key}$`));
     await patchIssue(target.key, { title: "Target v2" }, bob);
     await held.arrived;
     await patchIssue(target.key, { title: "Target v3" }, bob);
@@ -336,7 +336,7 @@ test("budget: a document in another project citing 25 documents reads no issue d
     console.log(`REFETCH-INDEX [${testInfo.project.name}] GETs: ${gets.join(", ")}`);
     const unrelated = gets.filter(
       (path) =>
-        path === `/api/v1/issues/${issue.key}` ||
+        path === `/api/v2/issues/${issue.key}` ||
         path === "/api/v2/me/inbox" ||
         /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/.test(path)
     );

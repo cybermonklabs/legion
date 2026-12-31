@@ -91,7 +91,7 @@ test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct
   await expect(page.getByRole("list", { name: "Issue activity" })).toBeVisible();
 
   const retries = 2;
-  const missing = reads(page, "/api/v1/issues/CORE-999");
+  const missing = reads(page, "/api/v2/issues/CORE-999");
   await page.goto("/issues/CORE-999");
   for (let refusal = 1; refusal <= retries; refusal += 1) {
     await expect

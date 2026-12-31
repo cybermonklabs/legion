@@ -614,7 +614,7 @@ export function ProofDocument({
     artifact,
     enabled: page && version === undefined && artifact.primary && owner.kind === "issue",
     issueKey: owner.kind === "issue" ? owner.key : "",
-    shownVersion: versions[0]?.number,
+    shownVersion: artifact.latest_version ?? versions[0]?.number,
   });
   const blockMarksRef = useRef(specMarks.marks);
   blockMarksRef.current = specMarks.marks;

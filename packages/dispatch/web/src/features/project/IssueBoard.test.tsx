@@ -608,7 +608,7 @@ test("opening the board does not read the entire project to draw a collapsed Don
     expect(within(board).getByRole("region", { name: "Done (collapsed)" })).toHaveTextContent(
       "220"
     );
-    expect(whole.mock.calls.filter(([params]) => params?.project === "CORE")).toEqual([]);
+    expect(whole.mock.calls.filter(([params]) => params?.project?.includes("CORE"))).toEqual([]);
     expect(
       requests
         .filter((params) => params.get("status") === "done")

@@ -80,7 +80,7 @@ test("tester probe a deferred History chord leaves focus on the body after a liv
       await nextFrames(page);
       const release = Promise.withResolvers<void>();
       let held = 0;
-      const readPath = `/api/v1/issues/${seeded.key}`;
+      const readPath = `/api/v2/issues/${seeded.key}`;
       await page.route(
         (url) => url.pathname === readPath,
         async (route) => {

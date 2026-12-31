@@ -593,7 +593,7 @@ describe("the seeder's record of each stand-in against production", () => {
       verdict: "met",
     });
     expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "GET /api/v1/issues/ACME-12",
+      "GET /api/v2/issues/ACME-12",
       "GET /api/v1/artifacts/pv-spec/blocks",
     ]);
     held.blocks = { "pv-spec": 30 };
@@ -757,7 +757,7 @@ describe("the seeder's record of each stand-in against production", () => {
     });
     expect(toppedUp).toEqual({ added: 3, document: "dispatch://ACME-12/spec", written: false });
     expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "GET /api/v1/issues/ACME-12",
+      "GET /api/v2/issues/ACME-12",
       "POST /api/v1/artifacts/pv-spec/edits",
     ]);
     const ops = (seen[1]?.body?.ops ?? []) as { markdown: string }[];

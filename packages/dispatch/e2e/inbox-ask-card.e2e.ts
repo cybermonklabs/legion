@@ -974,7 +974,7 @@ for (const width of [1440, 390]) {
     await answerAsk(id, { expected_edited_at: null, selected: [OPTIONS[0].label], text: null });
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${key}`,
+      (url) => url.pathname === `/api/v2/issues/${key}`,
       async (route) => {
         await held;
         await route.continue();

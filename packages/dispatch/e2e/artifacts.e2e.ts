@@ -1001,7 +1001,7 @@ test("from an open document, the Artifacts tab goes back to the list when it is 
   await expect(row).toBeVisible();
 });
 
-test("cold issue read omits undisplayed artifacts and versions, and an image address still draws", async ({
+test("cold issue read names each artifact without its versions, and an image address still draws", async ({
   page,
 }) => {
   await createProject({ key: "OPS", name: "Ops" });
@@ -1021,7 +1021,7 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
     contentType: "image/png",
     name: "diagram.png",
   });
-  const detail = `/api/v1/issues/${issue.key}`;
+  const detail = `/api/v2/issues/${issue.key}`;
   const traffic = watchApiRequests(page);
   const reads: Promise<{ path: string; bytes: number; status: number }>[] = [];
   page.on("response", (response) => {
@@ -1060,10 +1060,10 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
   expect(payload.artifacts.map((artifact: { name: string }) => artifact.name)).toEqual([
     "spec.md",
     "audit.md",
+    "diagram.png",
   ]);
-  expect(
-    payload.artifacts[1].versions.map((version: { number: number }) => version.number)
-  ).toEqual([4]);
+  expect(payload.artifacts[1]).toMatchObject({ latest_version: 4, version_count: 4 });
+  expect(payload.artifacts[1]).not.toHaveProperty("versions");
 });
 
 test("an image read leaves a mounted Conversation draft intact", async ({ page }) => {

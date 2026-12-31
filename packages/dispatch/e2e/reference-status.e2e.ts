@@ -140,18 +140,21 @@ test("an issue reference draws the words written until its summary answers, then
 
   const held = new Set<string>();
   const { promise: released, resolve: release } = Promise.withResolvers<void>();
-  await page.route("**/api/v1/issues/*/summary", async (route) => {
-    held.add(new URL(route.request().url()).pathname);
-    await released;
-    await route.continue();
-  });
+  await page.route(
+    ({ pathname, search }) => /^\/api\/v2\/issues\/[^/]+$/.test(pathname) && search === "",
+    async (route) => {
+      held.add(new URL(route.request().url()).pathname);
+      await released;
+      await route.continue();
+    }
+  );
 
   await page.goto(`/issues/${host.key}/conversation`);
   const body = (await expandedComment(page, comment.id)).locator(RENDERED_BODY).first();
   await expect
     .poll(() => [...held].sort(), { message: "the page asked for no summary of the cited issues" })
     .toEqual(
-      expect.arrayContaining([done, moving, idle].map(({ key }) => `/api/v1/issues/${key}/summary`))
+      expect.arrayContaining([done, moving, idle].map(({ key }) => `/api/v2/issues/${key}`))
     );
   const asked = `${host.key} · question by ${REFERENCE_AGENT_TITLE}`;
   const commented = `${host.key} · comment by ${REFERENCE_AGENT_TITLE}`;

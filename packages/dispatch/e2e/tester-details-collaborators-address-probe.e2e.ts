@@ -23,7 +23,7 @@ test("tester probe a collaborators address answered after the reader's first act
     await withIssuePage(context, "alice");
     const page = await context.newPage();
     await page.setViewportSize({ width: 1440, height: 900 });
-    const readPath = `/api/v1/issues/${issue.key}`;
+    const readPath = `/api/v2/issues/${issue.key}`;
     let held = 0;
     await page.route(
       (url) => url.pathname === readPath,

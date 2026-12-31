@@ -34,7 +34,7 @@ replay_get() {
 }
 
 # shellcheck disable=SC2153 # ISSUE is the caller's input, which require_env checked above
-replay_get "/api/v1/issues/$ISSUE" "$work/issue.json" true
+replay_get "/api/v2/issues/$ISSUE" "$work/issue.json" true
 [[ "$code" == 200 ]] || cannot_measure "page-reads-replay UNKNOWN: the issue read of $ISSUE answered $code"
 jq -r '(.artifacts // [])[] | "\(.slug)\t\(.id)"' "$work/issue.json" >"$work/artifacts.tsv"
 

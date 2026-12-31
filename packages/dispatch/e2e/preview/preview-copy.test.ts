@@ -32,7 +32,12 @@ async function copy(
   dirs.push(dir);
   const reads: Record<string, unknown> = {
     "/api/v1/projects": [{ key: "DEMO", name: "Demo" }],
-    [`/api/v1/issues/${KEY}`]: { created_by: SESSION, key: KEY, status: "triage", title: "Demo" },
+    [`/api/v2/issues/${KEY}?include=children`]: {
+      created_by: SESSION,
+      key: KEY,
+      status: "triage",
+      title: "Demo",
+    },
     [`/api/v1/issues/${KEY}/artifacts`]: [],
     [`/api/v1/issues/${KEY}/asks?thread=1`]: source.asks ?? [],
     [`/api/v1/issues/${KEY}/comments`]: source.comments ?? [],
@@ -77,8 +82,8 @@ async function copy(
         case "POST /api/v1/comments/comment-copy/resolve":
         case "POST /api/v1/asks/ask-copy/answer":
           return json({});
-        case "GET /api/v1/issues":
-          return json([]);
+        case "GET /api/v2/issues":
+          return json({ items: [], limit: 200, offset: 0, total: 0 });
         case "POST /api/v2/issues":
           return json({ key: KEY });
         case `POST /api/v1/issues/${KEY}/asks`:

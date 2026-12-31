@@ -36,7 +36,7 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
   const issueRequests: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (request.method() === "GET" && url.pathname === "/api/v1/issues") {
+    if (request.method() === "GET" && url.pathname === "/api/v2/issues") {
       issueRequests.push(url.search);
     }
     if (
@@ -60,7 +60,7 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
     await expect(navigation.locator('a[href="/projects/OPS"]')).toContainText("1");
     await expect(navigation.getByRole("link", { name: "Settings" })).toBeVisible();
     await expect(navigation.getByRole("link", { name: /^(CORE|OPS)-\d+/ })).toHaveCount(0);
-    await expect.poll(() => issueRequests).toEqual(["?pinned=true"]);
+    await expect.poll(() => issueRequests).toEqual(["?pinned=true&limit=250&offset=0"]);
     await page.screenshot({ path: testInfo.outputPath("projects-sidebar.png"), fullPage: true });
   } finally {
     await context.close();

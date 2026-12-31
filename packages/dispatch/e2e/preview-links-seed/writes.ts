@@ -71,6 +71,10 @@ export class Preview {
     return this.request(method, `/api/v1/${path}`, body);
   }
 
+  issue(key: string): Promise<unknown> {
+    return this.request("GET", `/api/v2/issues/${key}`);
+  }
+
   createIssue(body: Body<"/api/v2/issues", "post">): Promise<unknown> {
     return this.request("POST", "/api/v2/issues", body);
   }
@@ -188,7 +192,7 @@ export async function specCount(
   standIn: string,
   production: number | null
 ): Promise<SpecCount> {
-  const held = await preview.blocks(createdSpec(await preview.send("GET", `issues/${standIn}`)));
+  const held = await preview.blocks(createdSpec(await preview.issue(standIn)));
   return {
     preview: held,
     production,
@@ -475,7 +479,7 @@ export async function topUpSpec(
 ): Promise<TopUp | undefined> {
   if (spec.verdict === "met" || spec.production === null) return undefined;
   const added = spec.production - spec.preview;
-  const id = createdSpec(await preview.send("GET", `issues/${standIn}`));
+  const id = createdSpec(await preview.issue(standIn));
   await appendBlocks(preview, id, added);
   return { added, document: `dispatch://${standIn}/spec`, written: false };
 }

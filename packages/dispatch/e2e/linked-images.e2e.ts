@@ -496,10 +496,7 @@ test("a linked Dispatch picture that pins no version is its short form inside th
   try {
     const page = await alice.newPage();
     const opened = await recordOpens(page);
-    const { held } = await holdFirstRequest(
-      page,
-      new RegExp(`/api/v1/issues/${issue.key}/summary(?:\\?|$)`)
-    );
+    const { held } = await holdFirstRequest(page, new RegExp(`/api/v2/issues/${issue.key}$`));
     await openSpec(page, issue.key, "Below the pictures.");
     const editor = documentEditor(page);
     const here = page.url();

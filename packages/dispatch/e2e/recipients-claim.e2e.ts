@@ -225,12 +225,15 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
     route_status_reason: "unreachable",
   };
   await page.route(
-    (url) => url.pathname === `/api/v1/issues/${issue.key}`,
+    (url) => url.pathname === `/api/v2/issues/${issue.key}`,
     async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
       const response = await route.fetch();
-      const body = (await response.json()) as Record<string, unknown>;
-      await route.fulfill({ json: { ...body, ...unknownReach }, response });
+      const body = (await response.json()) as { reach: object };
+      await route.fulfill({
+        json: { ...body, reach: { ...body.reach, ...unknownReach } },
+        response,
+      });
     }
   );
   await page.route(`**/api/v1/asks/${ask.id}`, async (route) => {
@@ -383,7 +386,7 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
   const pinnedListRead = () =>
     page.waitForRequest((request) => {
       const url = new URL(request.url());
-      return url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true";
+      return url.pathname === "/api/v2/issues" && url.searchParams.get("pinned") === "true";
     });
   try {
     const firstPinnedRead = pinnedListRead();
