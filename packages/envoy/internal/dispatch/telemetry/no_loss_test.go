@@ -80,7 +80,7 @@ const (
 	keptLiveMigration
 )
 
-func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
+func twoReplicaStore(t *testing.T, fixture storeFixture, ownDDLWait bool) *telemetrytest.Store {
 	t.Helper()
 	if state := os.Getenv("TELEMETRY_CLICKHOUSE_STATE"); state != "" {
 		t.Fatalf("the two-replica cases migrate the live replicas, but TELEMETRY_CLICKHOUSE_STATE is %q: their target must use the clickhouse_replicas service, which restores no state", state)
@@ -93,6 +93,7 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	options.Replicas = 2
 	options.KeepSchema = fixture == keptLiveMigration
 	options.Migrations = len(migrations)
+	options.OwnDDLWait = ownDDLWait
 	begin := time.Now()
 	store := telemetrytest.Start(t, options)
 	started := time.Now()
@@ -585,7 +586,7 @@ func requireOwnerKeyed(t *testing.T, store *telemetrytest.Store, servers []strin
 }
 
 func TestNoLoss(t *testing.T) {
-	store := twoReplicaStore(t, liveMigration)
+	store := twoReplicaStore(t, liveMigration, true)
 	servers := store.Servers()
 	killed := newBatch("k-no-loss kills", killedBatch)
 	kills := newPhase(t, "k-no-loss kills", killsBudget)
@@ -688,7 +689,7 @@ func TestNoLoss(t *testing.T) {
 }
 
 func TestNoLossControls(t *testing.T) {
-	store := twoReplicaStore(t, liveMigration)
+	store := twoReplicaStore(t, liveMigration, true)
 	servers := store.Servers()
 	down, up := servers[1], servers[0]
 	store.StopReader(t)
@@ -877,7 +878,7 @@ func (m ciMessage) row() string {
 }
 
 func TestNoLossCICases(t *testing.T) {
-	store := twoReplicaStore(t, liveMigration)
+	store := twoReplicaStore(t, liveMigration, true)
 	servers := store.Servers()
 	p := newPhase(t, "k-no-loss CI cases", ciBudget)
 	stream, err := store.JS.StreamInfo(testnatsstream.CIStream)
@@ -979,8 +980,30 @@ func TestNoLossCICases(t *testing.T) {
 }
 
 func TestTwoReplicaRig(t *testing.T) {
-	store := twoReplicaStore(t, keptLiveMigration)
+	store := twoReplicaStore(t, keptLiveMigration, false)
 	servers := store.Servers()
+	const nativeWaitTable = "events.telemetrytest_native_wait"
+	ddl := store.ServerClient(t, servers[0], telemetrytest.Schema)
+	answer, err := ddl.Query(t.Context(), "CREATE TABLE "+nativeWaitTable+" (n UInt8) ENGINE = Memory")
+	if err != nil {
+		t.Fatalf("rig native DDL wait: create %s: %v", nativeWaitTable, err)
+	}
+	rows := strings.Split(strings.TrimSpace(answer), "\n")
+	var applied []string
+	for _, row := range rows {
+		fields := strings.Split(row, "\t")
+		if len(fields) == 5 && fields[2] == "OK" {
+			applied = append(applied, fields[1])
+		}
+	}
+	slices.Sort(applied)
+	if len(rows) != len(servers) || !slices.Equal(applied, servers) {
+		t.Fatalf("rig native DDL wait: got %q, want one OK status for each replica %v", answer, servers)
+	}
+	t.Logf("rig native DDL wait: %s completed on %v", nativeWaitTable, applied)
+	if err := ddl.Exec(t.Context(), "DROP TABLE "+nativeWaitTable+" SYNC"); err != nil {
+		t.Fatalf("rig native DDL wait: drop %s: %v", nativeWaitTable, err)
+	}
 	first := newPhase(t, "rig: one message on two replicas", rigBudget)
 	message := newBatch("rig one message", 1)
 	began := time.Now()
