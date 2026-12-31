@@ -175,6 +175,7 @@ pass
 
 run_driver() {
   local name=$1 control='' out status host
+  local -a proof_status
   [ "$name" = positive ] || control=$name
   out=$evidence/$name
   mkdir -p "$out"
@@ -201,10 +202,12 @@ run_driver() {
     -e LEGION_E2E_PREBUILT_ENVOY="$work/bin" \
     "$driver" "$work/automatic-upgrade.test" -test.count=1 -test.timeout=150m -test.v -test.run "^$test_name\$" 2>&1 |
     tee "$out/proof.log"
-  status=${PIPESTATUS[0]}
+  proof_status=("${PIPESTATUS[@]}")
   set -e
   docker rm -f -v "$driver" >/dev/null 2>&1 || true
   driver=
+  [ "${proof_status[1]}" -eq 0 ] || fail "could not write this run's driver output to $out/proof.log"
+  status=${proof_status[0]}
   if [ -z "$control" ]; then
     [ "$status" -eq 0 ] || fail "the driver failed (exit $status); its FAIL line is in $out/proof.log, its report in $out/report.json"
     missing=$(go_tests_passed "$out/proof.log" "$test_name") ||
