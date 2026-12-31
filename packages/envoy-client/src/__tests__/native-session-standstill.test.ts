@@ -247,24 +247,27 @@ test("rule 12: it begins no sooner either where a new token was asked for before
 test.each<[string, string, (host: SessionRecord, rig: Rig) => void]>([
   ["the host is asked for its topics", "after no_list", (host, rig) => host.untilAsked(rig)],
   ["the mark before that question is saved", "after no_list", () => {}],
-])("LO16, rule 12: the mail stands still while %s %s, and the host's answer alone ends no silence", (_what, _when, until) => {
-  const host = new SessionRecord({ changes: [], isNew: false });
-  const rig = host.start().answer("list", { status: "no_list", last_write: null });
-  until(host, rig);
-  rig.advance(2 * MINUTE - 1);
-  expect(silentSince(rig)).toEqual([]);
-  rig.advance(3 * MINUTE);
-  expect(silentSince(rig)).toEqual([0]);
-  expect(lines(rig)).toEqual([{ what: "host-list", moves: false }]);
-  host.whole(rig, [{ id: "t", topic: T, kind: "follow" }]);
-  host.saveAll(rig);
-  const answers = () =>
-    rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-answers").length;
-  rig.answer("list", { ...STORED, list: { ...list, list_seq: 4n, topics: [T] } });
-  expect(answers()).toBe(0);
-  rig.answer("mail", page([copy(1)]));
-  expect([answers(), silentSince(rig)]).toEqual([1, [0]]);
-});
+])(
+  "LO16, rule 12: the mail stands still while %s %s, and the host's answer alone ends no silence",
+  (_what, _when, until) => {
+    const host = new SessionRecord({ changes: [], isNew: false });
+    const rig = host.start().answer("list", { status: "no_list", last_write: null });
+    until(host, rig);
+    rig.advance(2 * MINUTE - 1);
+    expect(silentSince(rig)).toEqual([]);
+    rig.advance(3 * MINUTE);
+    expect(silentSince(rig)).toEqual([0]);
+    expect(lines(rig)).toEqual([{ what: "host-list", moves: false }]);
+    host.whole(rig, [{ id: "t", topic: T, kind: "follow" }]);
+    host.saveAll(rig);
+    const answers = () =>
+      rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-answers").length;
+    rig.answer("list", { ...STORED, list: { ...list, list_seq: 4n, topics: [T] } });
+    expect(answers()).toBe(0);
+    rig.answer("mail", page([copy(1)]));
+    expect([answers(), silentSince(rig)]).toEqual([1, [0]]);
+  }
+);
 
 test("LO11, rule 12: while the host is asked for its topics and no sign-in is owed, the mail does not stand still", () => {
   const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: [T] };
