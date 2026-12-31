@@ -7,6 +7,10 @@ body: |-
   Before, these routes refused `as_of` with `400 QUERY_KEY_UNKNOWN` and such a token with
   `403 AS_OF_TOKEN_NOT_SERVED`.
 
+  `GET /api/v2/issues/{key}/asks` answers `artifact` at the present only: with it, a past time is
+  `400 AS_OF_NOT_SERVED`. The list without it holds every ask of the issue at that time, and each names its
+  document in `block_artifact.id`, else in `anchor.artifact_id`.
+
   In the `/api/v2` OpenAPI document, `question`, `options`, `multiple` and `urgency` of `AskV2` and
   `snoozed_until` of `AskMarkV2` are no longer required, since an answer at a past time can leave them
   out. An answer at the present still holds them.

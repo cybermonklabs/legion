@@ -299,6 +299,12 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 // ListOfIssueV2 lists the asks on the issue with the key, or those about one of its documents, on
 // /api/v2.
 func (h *Routes) ListOfIssueV2(w http.ResponseWriter, r *http.Request, key string, held asking.Held, query AsksOfIssueV2Query) {
+	if err := apiform.RefuseFormAtCut(r.Context(), query.Artifact != nil, "artifact", fmt.Sprintf(
+		"the asks about one document are listed at the present only; GET /api/v2/issues/%s/asks?as_of=<time> lists every ask of the issue at that time, "+
+			"and each names its document in block_artifact.id, else in anchor.artifact_id", key)); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
 	page := new(asks.Page(query.PageQuery))
 	list := asks.OfIssue(key, query.State, page)
 	switch {

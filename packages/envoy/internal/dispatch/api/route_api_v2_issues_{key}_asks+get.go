@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -14,7 +15,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI,
 		Read: core.AnswersAtACut(s.DeclaredRead("GET /api/v1/issues/{key}/asks"), "At a cut the route lists the asks that existed then, each at its newest state event at or before the cut, "+
 			"with its newest reply then; state keeps those in the state then, and total counts them. include=thread gives each thread as it stood at the cut. "+
-			"An issue made after the cut is 404 ISSUE_NOT_FOUND."),
+			"An issue made after the cut is 404 ISSUE_NOT_FOUND. artifact= is 400 "+contracts.DispatchAsOfNotServed+" at a cut: the list without it holds every ask of the issue, "+
+			"each naming its document in block_artifact.id, else in anchor.artifact_id."),
 		Description: "List an issue's asks, oldest first, each as GET /api/v2/asks answers it. state=all (the default), " +
 			"open, answered or resolved. artifact=<document id>, the full lower-case id of a document, keeps the asks about that document: those of its " +
 			"blocks, those anchored in it, and the sources of the asks copied into it. An artifact in any other form is 400 INVALID_QUERY; the id of a " +
@@ -29,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.AskV2]{}},
 		AbsentFields: askroutes.LeftOutV2("/items/*"),
 		Authorities:  []core.AuthorityRuleForAPI{core.AskMarkAuthority},
-		Refusals: core.ListRefusals(core.IssueMissingRefusal, core.ActingSessionMismatchRefusal,
+		Refusals: core.ListRefusals(core.IssueMissingRefusal, core.ActingSessionMismatchRefusal, core.FormNotServedAtACutRefusal,
 			apicode.Refusal{Condition: apicode.IssueAsksArtifactInvalid, Code: apicode.InvalidQuery}),
 	}
 })

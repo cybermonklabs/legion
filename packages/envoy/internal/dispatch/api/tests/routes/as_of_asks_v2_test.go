@@ -499,6 +499,72 @@ func TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers(t *testing.T) {
 	}
 }
 
+// TestTheAsksOfOneDocumentAreListedAtThePresentOnly: at a past time the list of an issue's asks refuses
+// artifact, and says how to find the asks of a document in the list without it. That way finds, of each
+// document, the asks that the old list of that document's asks holds at that time.
+func TestTheAsksOfOneDocumentAreListedAtThePresentOnly(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewAsOfRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ASVD", "Asks of two documents", "The spec.\n")
+	old, list := "/api/v1/issues/"+issue.Key, "/api/v2/issues/"+issue.Key+"/asks"
+	source := apitest.UploadDocument(t, rig.Handler, old, "source.md", "Context\n\n"+apitest.WaveAsk).Artifact
+	block := apitest.IndexedDecisionBlocks(t, rig.Handler, issue.Key, source.ID, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
+	copied := apitest.UploadDocument(t, rig.Handler, old, "copy.md", testserver.DocumentMarkdown(t, rig.Handler, source.ID)).Artifact
+	apitest.AwaitTextShows(t, rig.Handler, copied.ID, "its open source", apitest.Contains(`copied_from="`+block+`"`), nil)
+	open := func(body map[string]any) string {
+		t.Helper()
+		return apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, rig.Handler, http.MethodPost, old+"/asks", body)).ID
+	}
+	onSource := open(map[string]any{"question": "An ask of the source?", "anchor": map[string]any{"artifact": source.Slug, "quote": "Context"}})
+	onCopy := open(map[string]any{"question": "An ask of the copy?", "anchor": map[string]any{"artifact": copied.Slug, "quote": "Context"}})
+	open(map[string]any{"question": "On no document?"})
+	rig.Settle(t)
+	cut := rig.Cut(t)
+	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+	reader, token := rig.Callers(t)[1], rig.CutCaller(t, cut)
+
+	for _, form := range []string{"?artifact=" + source.ID, "?include_issue_open=true&artifact=" + source.ID} {
+		for what, refusal := range refusalsAtCut(t, rig, reader, token, cut, list+form, "artifact") {
+			for _, way := range []string{"GET " + list + "?as_of=", "block_artifact.id", "anchor.artifact_id"} {
+				if !strings.Contains(refusal, way) {
+					t.Errorf("%s is refused with %q, want one that names %s", what, refusal, way)
+				}
+			}
+		}
+	}
+
+	var page struct{ Items []model.Ask }
+	if answer := rig.Read(t, reader, testserver.WithAsOf(t, list, cut), false); json.Unmarshal(answer.Body, &page) != nil || len(page.Items) != 4 {
+		t.Fatalf("GET %s at the cut answers %d %s, want four asks", list, answer.Status, apitest.AbbreviateAnswer(answer.Body))
+	}
+	named := map[string][]string{}
+	for _, ask := range page.Items {
+		switch {
+		case ask.BlockArtifact != nil:
+			named[ask.BlockArtifact.ID] = append(named[ask.BlockArtifact.ID], ask.ID)
+		case ask.Anchor != nil:
+			named[ask.Anchor.ArtifactID] = append(named[ask.Anchor.ArtifactID], ask.ID)
+		}
+	}
+	for document, want := range map[string][]string{source.ID: {block, onSource}, copied.ID: {onCopy}} {
+		if !slices.Equal(named[document], want) {
+			t.Errorf("at the cut the asks that name document %s are %v, want %v", document, named[document], want)
+		}
+		var was []model.Ask
+		target := testserver.WithAsOf(t, old+"/asks?state=all&document="+document, cut)
+		if answer := rig.Read(t, reader, target, false); json.Unmarshal(answer.Body, &was) != nil || answer.Status != http.StatusOK {
+			t.Fatalf("GET %s answers %d %s, want 200", target, answer.Status, apitest.AbbreviateAnswer(answer.Body))
+		}
+		ids := make([]string, len(was))
+		for index, ask := range was {
+			ids[index] = ask.ID
+		}
+		if !slices.Equal(ids, want) {
+			t.Errorf("GET %s holds the asks %v, want %v", target, ids, want)
+		}
+	}
+}
+
 // TestAnAskOrAnIssueMadeAfterTheCutIsMissingOnV2: an ask opened after the cut and the asks of an
 // issue made after it are the refusals of an ask and an issue that are not there.
 func TestAnAskOrAnIssueMadeAfterTheCutIsMissingOnV2(t *testing.T) {
