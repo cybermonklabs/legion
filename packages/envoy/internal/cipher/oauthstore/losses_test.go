@@ -3,6 +3,7 @@ package oauthstore_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,6 +193,55 @@ func TestALossReadsNoExpiredToken(t *testing.T) {
 	for _, statement := range oauthstore.EndLostStatements() {
 		if handled := rowsHandled(t, tx, statement, []string{uuid.NewString()}, []string{""}, []string{"ACME"}); handled > 1000 {
 			t.Errorf("beside 20000 expired tokens and 20 live ones a loss handled %.0f rows, want at most 1000: %s", handled, statement)
+		}
+	}
+}
+
+func TestALossOfAProjectReadsTheKeptAnswersOfThatProjectAlone(t *testing.T) {
+	_, pool := newStore(t)
+	execute(t, pool, `insert into project_standing (person, project, visibility, visible, asked_at)
+		select 'person-' || n % 100, 'P' || n / 100, 'public', true, now() from generate_series(0, 19999) n`)
+	execute(t, pool, `analyze project_standing`)
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	execute(t, tx, oauthstore.LossPlans)
+	if handled := rowsHandled(t, tx, oauthstore.HideLostProjects, []string{""}, []string{"P7"}); handled < 100 || handled > 2000 {
+		t.Errorf("beside 19900 kept answers about other projects a loss with 100 of its own handled %.0f rows, want 100 to 2000", handled)
+	}
+}
+
+func TestOnlyADecisionStoresWhatNamesSomebody(t *testing.T) {
+	s, _ := newStore(t)
+	pinIssuer(t, s, t.Context())
+	undecided, err := s.PinIssuer(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		claims oauthwire.Claims
+		stored bool
+	}{
+		{"a person", oauthwire.Claims{Person: "ada@example.com"}, false},
+		{"a person whom it is held for", oauthwire.Claims{HeldFor: "ada@example.com"}, false},
+		{"a project", oauthwire.Claims{Service: "example-service", Projects: []string{"ACME"}}, false},
+		{"nobody", oauthwire.Claims{Service: "example-service"}, true},
+	} {
+		grant := resultGrant(uuid.NewString(), time.Now().Add(time.Hour))
+		grant.Claims = c.claims
+		id := uuid.NewString()
+		for what, store := range map[string]func(context.Context) error{
+			"a token": func(ctx context.Context) error {
+				return s.CreateAccessTokenSession(ctx, id, claimsRequest(t, s, id, oauthwire.Scope, c.claims))
+			},
+			"a grant": func(ctx context.Context) error { return s.CreateResultGrant(ctx, grant) },
+		} {
+			if err := store(undecided); (err == nil) != c.stored || !c.stored && !strings.Contains(err.Error(), "outside a decision") {
+				t.Errorf("%s that names %s, outside a decision = %v, want it stored: %t", what, c.name, err, c.stored)
+			}
 		}
 	}
 }
