@@ -33,13 +33,14 @@ type Records struct {
 }
 
 type GiveUps struct {
-	pool     store.TxPool
-	spec     ConsumerSpec
-	held     func(issue string) bool
-	handlers []Handler
-	handoff  HandoffHandler
-	token    string
-	handoffs string
+	pool         store.TxPool
+	spec         ConsumerSpec
+	held         func(issue string) bool
+	handlers     []Handler
+	handoff      HandoffHandler
+	issueHandoff func(context.Context, IssueHint, func(error)) bool
+	token        string
+	handoffs     string
 }
 
 func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
@@ -54,8 +55,8 @@ func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &GiveUps{pool: records.Pool, spec: spec, held: records.Held,
-		handlers: handlers, handoff: records.Handoff, token: token, handoffs: handoffConsumerName(token)}, nil
+	return &GiveUps{pool: records.Pool, spec: spec, held: records.Held, handlers: handlers,
+		handoff: records.Handoff, issueHandoff: spec.HandoffIssue, token: token, handoffs: handoffConsumerName(token)}, nil
 }
 
 type ReplayHeldError struct{ Issue string }
@@ -120,6 +121,15 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	if given.Consumer == g.handoffs {
 		return g.replayHandoff(ctx, replayed, given, caller)
 	}
+	if g.issueHandoff != nil && given.Consumer == dispatchConsumerName(g.spec.Project) {
+		hint, ours, err := taskIssueHint(g.spec.Project, given.Subject, given.Payload, g.spec.OutsideIssue)
+		if err != nil {
+			return g.failed(ctx, replayed, err)
+		}
+		if ours {
+			return g.replayIssue(ctx, replayed, given.Subject, hint, caller)
+		}
+	}
 	decoded, err := g.decode(given)
 	if err != nil {
 		return g.failed(ctx, replayed, err)
@@ -155,6 +165,106 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
 	}
 	return replayed
+}
+
+func (g *GiveUps) replayIssue(ctx context.Context, replayed ReplayedGiveUp, subject string, hint IssueHint, caller string) ReplayedGiveUp {
+	check := func() error {
+		if g.held != nil && g.held(hint.Issue) {
+			return &ReplayHeldError{Issue: hint.Issue}
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return g.failed(ctx, replayed, err)
+	}
+
+	bounded, cancel := context.WithTimeout(ctx, g.spec.HandlerLimit)
+	defer cancel()
+	work := context.WithValue(bounded, dispatchIssueReplayKey{}, check)
+	eventID := DispatchEventID(hint.Event)
+	already, err := Applied(work, g.pool, "dispatch", []string{eventID})
+	if err != nil {
+		return g.failed(ctx, replayed, err)
+	}
+	if err := g.checkStoredReplayIssue(work, subject, hint); err != nil {
+		return g.failed(ctx, replayed, err)
+	}
+
+	done := make(chan error, 1)
+	if !g.issueHandoff(work, hint, func(err error) { done <- err }) {
+		return g.failed(ctx, replayed, fmt.Errorf("the issue worker could not queue the replay of %s", hint.Issue))
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			return g.failed(ctx, replayed, err)
+		}
+	case <-work.Done():
+		return g.failed(ctx, replayed, work.Err())
+	}
+
+	how := record.IntakeApplied
+	if already[eventID] {
+		how = record.IntakeAlreadyApplied
+	}
+	if err := g.write(work, func(ctx context.Context, tx pgx.Tx) error {
+		if err := checkDispatchIssueReplayHold(ctx, tx); err != nil {
+			return err
+		}
+		records := record.NewStore()
+		if _, err := records.MarkProcessed(ctx, tx, "dispatch", eventID); err != nil {
+			return err
+		}
+		closed, err := records.CloseIntakeGiveUp(ctx, tx, g.spec.Project, replayed.ID, how, caller, g.spec.Clock.Now())
+		if err == nil && !closed {
+			return closedByAnotherReplay(replayed.ID)
+		}
+		return err
+	}); err != nil {
+		return g.failed(ctx, replayed, err)
+	}
+	replayed.Outcome = ReplayOutcome(how)
+	return replayed
+}
+
+func (g *GiveUps) checkStoredReplayIssue(ctx context.Context, subject string, hint IssueHint) error {
+	read, cancel := context.WithTimeout(ctx, g.spec.AckWait)
+	defer cancel()
+	raw, found, err := g.spec.ReadDispatchEvent(read, hint.Issue, hint.Event)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("Dispatch does not store event %d of %s", hint.Event, hint.Issue)
+	}
+	subject = intakeSubject(g.spec.Project, subject)
+	stored, err := dispatchIssueEventHint(g.spec.Project, subject, subject, hint.Issue, hint.Event, raw)
+	if err != nil {
+		return err
+	}
+	if stored != hint {
+		return fmt.Errorf("the replayed notification does not match Dispatch event %d of %s", hint.Event, hint.Issue)
+	}
+	return nil
+}
+
+type dispatchIssueReplayKey struct{}
+
+// DispatchIssueReplayGuard reports the hold check a queued operator replay must keep while it runs.
+func DispatchIssueReplayGuard(ctx context.Context) func() error {
+	check, _ := ctx.Value(dispatchIssueReplayKey{}).(func() error)
+	return check
+}
+
+func checkDispatchIssueReplayHold(ctx context.Context, tx pgx.Tx) error {
+	check := DispatchIssueReplayGuard(ctx)
+	if check == nil {
+		return nil
+	}
+	if err := store.LockAdmission(ctx, tx); err != nil {
+		return err
+	}
+	return check()
 }
 
 func (g *GiveUps) decode(given record.IntakeFailure) (decodedMessage, error) {

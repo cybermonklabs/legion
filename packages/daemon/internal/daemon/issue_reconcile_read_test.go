@@ -173,13 +173,7 @@ func (r *issueReconcileRig) leaveUnread(t *testing.T) {
 
 func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 	t.Parallel()
-	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
-	back := func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" }
-
-	stoppedRoot(t, "the control's replay of its backlog", eventPath(t, "the control, the replay with no read before it", reconcileRunning,
-		func(t *testing.T, control *issueReconcileRig) {
-			control.replay(t, control.giveUp(t, control.client.move(t, reconcileRunning, "status", backlog), 11))
-		}))
+	t.Run("the control, the replay with no read before it", checkNativeOperatorReplayAppliesCurrentBacklog)
 
 	for _, behind := range []bool{false, true} {
 		name := "the consumer caught up"
@@ -188,23 +182,39 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rig := newIssueReconcileRig(t)
-			given := rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", backlog), 11)
-			rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", back), 12)
+			rig := newBacklogStopRig(t, true)
+			given := rig.storeGiveUp(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")), 11)
+			current := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("in_progress"))
+			rig.storeGiveUp(t, current, 12)
+			tag, err := rig.w.pool.Exec(t.Context(), `update issues set last_dispatch_seq = $2 where key = $1`, backlogStopRoot, current.Seq)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("seed the running root already level with Dispatch at %d: %v", current.Seq, err)
+			}
 			if behind {
 				rig.leaveUnread(t)
 			}
-			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-			atWork(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
-
-			if answer := rig.replayOf(t, given, false); answer.Replayed[0].Outcome != intake.ReplayApplied {
-				t.Fatalf("the replay of the backlog's give-up answered %+v, want it applied", answer)
+			target, position, err := rig.w.consumers.ReconcileDispatch(t.Context())
+			if err != nil || position.Reached(target) == behind {
+				t.Fatalf("read Dispatch's position: %+v, target %v, error %v, want behind=%t", position, target, err, behind)
 			}
-			atWork(t, "the replay of the backlog's give-up", viewOf(t, rig.w.pool, reconcileRunning))
-			if lines := rig.repairsLogged(t); len(lines) != 0 {
-				t.Fatalf("the read logged repairs %v, want none: the record was level with Dispatch", lines)
+			was := backlogStopViewOf(t, rig.w.pool, backlogStopRoot)
+			rig.giveUp(t, backlogStopRoot)
+			afterRead := backlogStopViewOf(t, rig.w.pool, backlogStopRoot)
+			if afterRead != was || was.Phase != phase.Implementing || was.Status != "in_progress" ||
+				was.DispatchStatus != "in_progress" || was.LastDispatchSeq != 3 || was.StoppedBy != "" || !was.Slot {
+				t.Fatalf("the level read changed %s from %+v to %+v, want running at revision 3 with its slot", backlogStopRoot, was, afterRead)
 			}
-			rig.client.assertNoWrite(t)
+			answer, err := rig.operatorGiveUps(t).Replay(t.Context(), record.IntakeSelector{ID: given.ID}, "operator")
+			if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayApplied || answer.Remaining != 0 {
+				t.Fatalf("the replay of the old Backlog answered %+v (%v), want it applied with no record left", answer, err)
+			}
+			if after := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); after != afterRead {
+				t.Fatalf("the replay of the old Backlog changed %s from %+v to %+v", backlogStopRoot, afterRead, after)
+			}
+			if lines := loggedMessages(t, rig.logs.String(), issueRepairedLine); len(lines) != 0 {
+				t.Fatalf("the level read and replay logged repairs %v, want none", lines)
+			}
+			rig.client.noWrites(t)
 		})
 	}
 }

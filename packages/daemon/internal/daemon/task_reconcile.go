@@ -86,7 +86,8 @@ func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, appl
 }
 
 func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
-	if q.life != nil {
+	replayGuard := intake.DispatchIssueReplayGuard(ctx)
+	if q.life != nil && replayGuard == nil {
 		ctx = q.life
 	}
 	q.mu.Lock()
@@ -98,7 +99,8 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 	discoverOutside := local && hint.Kind == report.TaskDependencyChangedEvent
 	refreshRank := local && (discoverOutside || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
 		hint.Kind == "issue.pull_request_attribution_changed")
-	if hint.Reload && pending.reload != nil {
+	coalesce := hint.Reload && replayGuard == nil
+	if coalesce && pending.reload != nil {
 		pending.reload.discoverOutside = pending.reload.discoverOutside || discoverOutside
 		pending.reload.refreshRank = pending.reload.refreshRank || refreshRank
 		if hint.Revision > pending.reload.hint.Revision {
@@ -135,6 +137,11 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 				case <-q.ready:
 				}
 			}
+			if replayGuard != nil {
+				if err := replayGuard(); err != nil {
+					return err
+				}
+			}
 			if refreshRank && q.work.admission != nil {
 				if err := q.work.readRankOrder(ctx); err != nil {
 					return err
@@ -147,7 +154,22 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 			return err
 		},
 	}
+	end := func() {}
+	if q.life != nil && replayGuard != nil {
+		if q.life.Err() != nil {
+			q.mu.Unlock()
+			return false
+		}
+		replay, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(q.life, cancel)
+		end = func() {
+			stop()
+			cancel()
+		}
+		ctx = replay
+	}
 	accepted, err := q.engine.Offer(ctx, task, func(_ engine.Done, err error) {
+		defer end()
 		q.mu.Lock()
 		if pending.reload == item {
 			pending.reload = nil
@@ -167,11 +189,14 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 		q.issues[hint.Issue] = pending
 		pending.count++
 		pending.reload = nil
-		if hint.Reload {
+		if coalesce {
 			pending.reload = item
 		}
 	}
 	q.mu.Unlock()
+	if !accepted {
+		end()
+	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		q.work.log.Error("could not schedule an issue notification", "issue", hint.Issue, "error", err)
 	}

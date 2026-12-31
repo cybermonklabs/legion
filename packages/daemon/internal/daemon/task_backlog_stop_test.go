@@ -3,15 +3,19 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -41,6 +45,11 @@ var (
 type backlogStopDispatch struct {
 	eventLogDispatch
 	mu                sync.Mutex
+	listings          int
+	logReads          map[string]int
+	logErr            error
+	logDelay          time.Duration
+	snapshotReads     map[string]int
 	rowReads          map[string]int
 	staleStatusSource map[string]*dispatch.WorkflowPeopleSource
 }
@@ -48,7 +57,14 @@ type backlogStopDispatch struct {
 func (d *backlogStopDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.listings++
 	return slices.Clone(d.listed), nil
+}
+
+func (d *backlogStopDispatch) reads() (int, map[string]int, map[string]int, map[string]int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.listings, maps.Clone(d.rowReads), maps.Clone(d.logReads), maps.Clone(d.snapshotReads)
 }
 
 func (d *backlogStopDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
@@ -67,11 +83,28 @@ func (d *backlogStopDispatch) IssueRow(_ context.Context, key string) (dispatch.
 		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo, LinksKnown: true}, nil
 }
 
-func (d *backlogStopDispatch) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
+func (d *backlogStopDispatch) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	if d.logReads == nil {
+		d.logReads = map[string]int{}
+	}
+	d.logReads[key]++
+	err, delay, log := d.logErr, d.logDelay, slices.Clone(d.logs[key])
+	d.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if delay != 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 	var events []json.RawMessage
-	for _, raw := range d.logs[key] {
+	for _, raw := range log {
 		var event struct {
 			Seq int64 `json:"seq"`
 		}
@@ -214,6 +247,10 @@ type backlogStopTasks struct {
 
 func (c backlogStopTasks) WorkflowSnapshot(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
 	c.client.mu.Lock()
+	if c.client.snapshotReads == nil {
+		c.client.snapshotReads = map[string]int{}
+	}
+	c.client.snapshotReads[key]++
 	listed := slices.Clone(c.client.listed)
 	c.client.mu.Unlock()
 	at := slices.IndexFunc(listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
@@ -247,6 +284,8 @@ func (backlogStopTasks) PutTaskPlan(_ context.Context, issue, _ string, _ dispat
 type backlogStopRig struct {
 	w      *workflowRuntime
 	client *backlogStopDispatch
+	stream jetstream.JetStream
+	logs   *syncBuffer
 }
 
 // newBacklogStopRig opens the workflow runtime with its task workflow wired as configureTaskWorkflow
@@ -256,8 +295,9 @@ type backlogStopRig struct {
 func newBacklogStopRig(t *testing.T, people bool) *backlogStopRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	consumers, _ := bootClaimConsumersOn(t, pool)
-	logger := slog.New(slog.NewJSONHandler(&syncBuffer{}, nil))
+	consumers, stream := bootClaimConsumersOn(t, pool)
+	logs := &syncBuffer{}
+	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, record.Issue{Key: backlogStopRoot, Tree: backlogStopRoot, Project: "CAPTURE", Title: backlogStopRoot,
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true,
@@ -315,7 +355,7 @@ func newBacklogStopRig(t *testing.T, people bool) *backlogStopRig {
 	w.admission.UseTaskAdmission(tasks.WorkflowSnapshot, w.wakeIssueReconcile)
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
-	return &backlogStopRig{w: w, client: client}
+	return &backlogStopRig{w: w, client: client, stream: stream, logs: logs}
 }
 
 // settle waits until the task queue has run each reconcile offered to it and the issue reconcile owes
@@ -378,6 +418,153 @@ func (r *backlogStopRig) giveUp(t *testing.T, key string) {
 	t.Helper()
 	r.w.wakeIssueReconcile(key)
 	r.settle(t)
+}
+
+func (r *backlogStopRig) storeGiveUp(t *testing.T, fact intake.DispatchIssue, seq uint64) record.IntakeFailure {
+	t.Helper()
+	id := 1000 + fact.Seq
+	raw, found, err := r.client.IssueEvent(t.Context(), fact.Key, id)
+	if err != nil || !found {
+		t.Fatalf("read the event of %s at %d: found %t, error %v", fact.Key, fact.Seq, found, err)
+	}
+	var event struct{ Type string }
+	if err := json.Unmarshal(raw, &event); err != nil {
+		t.Fatal(err)
+	}
+	subject := "notifications.dispatch.issue." + fact.Key + "." + event.Type
+	eventID := intake.DispatchEventID(id)
+	envelope, err := json.Marshal(map[string]any{
+		"event_id": eventID, "source": "dispatch", "source_event_id": fmt.Sprint(id), "topic": subject,
+		"dedupe_key": eventID, "issued_at": 1, "payload_summary": fact.Key + " " + event.Type,
+		"payload": string(raw), "trace_id": eventID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	message := record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: subject,
+		StreamSeq: seq, StoredAt: now.Add(-3 * time.Hour), Payload: envelope, EventSource: "dispatch", EventID: eventID}
+	var given record.IntakeFailure
+	if err := store.Transact(t.Context(), r.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		failure, err := r.w.records.NoteFailure(ctx, tx, message, 21, "the handler failed", now.Add(-2*time.Hour))
+		if err != nil {
+			return err
+		}
+		given, _, err = r.w.records.GiveUpIntakeMessage(ctx, tx, "CAPTURE", failure.ID, record.GiveUpBound, "the handler failed", now.Add(-time.Hour))
+		return err
+	}); err != nil || given.ID == 0 {
+		t.Fatalf("record the give-up of %s: id %d, error %v", eventID, given.ID, err)
+	}
+	return given
+}
+
+func (r *backlogStopRig) operatorGiveUps(t *testing.T) *intake.GiveUps {
+	t.Helper()
+	records := r.w.consumers.Records()
+	records.Spec.ReadDispatchEvent = r.client.IssueEvent
+	records.Spec.PrepareRepository = r.w.prepareRepository
+	r.w.taskIssues.configureIntake(&records.Spec)
+	records.Held = r.w.admission.HoldsIssue
+	giveUps, err := intake.NewGiveUps(records, r.w.handlers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return giveUps
+}
+
+func checkNativeOperatorReplayAppliesCurrentBacklog(t *testing.T) {
+	t.Helper()
+	rig := newBacklogStopRig(t, true)
+	backlog := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
+	given := rig.storeGiveUp(t, backlog, 11)
+	operator := rig.operatorGiveUps(t)
+	selector := record.IntakeSelector{ID: given.ID}
+	answer, err := operator.Replay(t.Context(), selector, "operator")
+	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayApplied || answer.Remaining != 0 {
+		t.Fatalf("operator replay of %d = %+v, error %v, want one applied and none left", given.ID, answer, err)
+	}
+	got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot)
+	if got.Phase == phase.Implementing || got.StoppedBy != backlogStopRoot || got.DispatchStatus != "backlog" ||
+		got.LastDispatchSeq != backlog.Seq {
+		t.Fatalf("operator replay of the current backlog leaves %s at %+v, want it stopped at revision %d", backlogStopRoot, got, backlog.Seq)
+	}
+	applied, err := intake.Applied(t.Context(), rig.w.pool, "dispatch", []string{given.EventID})
+	if err != nil || !applied[given.EventID] {
+		t.Fatalf("read the processed receipt of %s: %v, error %v", given.EventID, applied, err)
+	}
+	actor := backlogStopActor(t, rig.w.pool, backlogStopRoot)
+	if actor != "user:a-person" {
+		t.Fatalf("the replayed stop keeps actor %q, want user:a-person", actor)
+	}
+	var closed *record.IntakeGiveUpClosedError
+	if _, err := operator.Replay(t.Context(), selector, "operator"); !errors.As(err, &closed) ||
+		closed.ID != given.ID || closed.How != record.IntakeApplied {
+		t.Fatalf("retry the replay after losing its answer: %v, want the same give-up closed as applied", err)
+	}
+	rig.pass(t)
+	if after := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); after.Slot || after.StoppedBy != got.StoppedBy ||
+		after.LastDispatchSeq != got.LastDispatchSeq {
+		t.Fatalf("%s after the replay retry = %+v, want the same stop and a free slot", backlogStopRoot, after)
+	}
+	rig.client.noWrites(t)
+}
+
+func TestANativeOperatorReplayKeepsAnUnsettledGiveUp(t *testing.T) {
+	t.Parallel()
+	for _, fault := range []string{"the stored event is missing", "worker preparation fails", "the issue queue is full"} {
+		t.Run(fault, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, true)
+			event := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
+			given := rig.storeGiveUp(t, event, 11)
+			before := backlogStopViewOf(t, rig.w.pool, backlogStopRoot)
+			var wantError string
+			switch fault {
+			case "the stored event is missing":
+				rig.client.mu.Lock()
+				delete(rig.client.logs, backlogStopRoot)
+				rig.client.mu.Unlock()
+				wantError = "Dispatch does not store event"
+			case "worker preparation fails":
+				wantError = "repository preparation failed"
+				rig.w.taskIssues.prepare = func(context.Context, string) error { return errors.New(wantError) }
+			case "the issue queue is full":
+				rig.w.taskIssues.ready = make(chan struct{})
+				for range 2 {
+					if !rig.w.taskIssues.offer(t.Context(), intake.IssueHint{Issue: backlogStopRoot}, nil) {
+						t.Fatal("could not fill the issue queue")
+					}
+				}
+				wantError = "the issue worker could not queue"
+			}
+			selector := record.IntakeSelector{ID: given.ID}
+			answer, err := rig.operatorGiveUps(t).Replay(t.Context(), selector, "operator")
+			if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayFailed ||
+				answer.Remaining != 1 || !strings.Contains(answer.Replayed[0].Error, wantError) {
+				t.Fatalf("operator replay of %d = %+v, error %v, want a failure containing %q and one give-up left", given.ID, answer, err, wantError)
+			}
+			records, err := store.ReadOnly(t.Context(), rig.w.pool, "read the replay's give-up", rig.w.records.IntakeRecords)
+			if err != nil || !slices.ContainsFunc(records, func(row record.IntakeFailure) bool {
+				return row.ID == given.ID && row.ClosedAt.IsZero() && row.ReplayClaimedAt.IsZero()
+			}) {
+				t.Fatalf("read the failed replay's record: error %v, want give-up %d open and unclaimed", err, given.ID)
+			}
+			if applied, err := intake.Applied(t.Context(), rig.w.pool, "dispatch", []string{given.EventID}); err != nil || applied[given.EventID] {
+				t.Fatalf("read the failed replay's receipt: %v (error %v), want no receipt", applied, err)
+			}
+			if after := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); after != before {
+				t.Fatalf("failed replay changed %s from %+v to %+v", backlogStopRoot, before, after)
+			}
+		})
+	}
+}
+
+func (r *backlogStopRig) leaveUnread(t *testing.T) {
+	t.Helper()
+	if _, err := r.stream.Publish(t.Context(), "notifications.dispatch.issue.CAPTURE-999.issue.updated",
+		[]byte(`{"seq":1,"type":"issue.updated","payload":{"status":"todo"}}`)); err != nil {
+		t.Fatalf("publish the unread event: %v", err)
+	}
 }
 
 // rosterRead is the read after a consumer gap (configureIntake sets DispatchGap to requestRoster).
@@ -713,6 +900,9 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 			got, actor := backlogStopPath(t, "the give-up's read", backlogStopRoot, !tc.unnamed, func(t *testing.T, rig *backlogStopRig) {
 				rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change)
 				rig.giveUp(t, backlogStopRoot)
+				if rows := outboxRowsOfKind(t, rig.w.pool, backlogStopRoot, record.OutboxKindDispatchStatus); rows != 0 {
+					t.Fatalf("the give-up read queued %d Dispatch status writes, want none", rows)
+				}
 				rig.client.noWrites(t)
 			})
 			if got != want {
