@@ -108,6 +108,12 @@ type reportRelease struct {
 
 func releaseOverReports(t *testing.T, sup *supervisor, issue string, bound time.Duration) *reportRelease {
 	t.Helper()
+	return releaseOver(t, sup, issue, bound, nil)
+}
+
+// releaseOver starts a release of the issue's pod with the bound given, after set has adjusted the releaser.
+func releaseOver(t *testing.T, sup *supervisor, issue string, bound time.Duration, set func(*projectReleaser)) *reportRelease {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	rel := &reportRelease{pods: &releasePods{
@@ -118,6 +124,9 @@ func releaseOverReports(t *testing.T, sup *supervisor, issue string, bound time.
 		activityRead: func(claim.Token) { rel.reads.Add(1) }}
 	r := testReleaser(ctx, &projectRelease{}, rel.records, sup, rel.pods)
 	r.reread = reportReleaseReread
+	if set != nil {
+		set(r)
+	}
 	view, started, err := r.Start(ctx, bound, false)
 	if err != nil || !started {
 		t.Fatalf("Start = started %v, %v; want the release started", started, err)

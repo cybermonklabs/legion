@@ -280,27 +280,14 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 			t.Errorf("the claim whose task Dispatch gave work under the release was given that work %d times, want once", given)
 		}
 	}
-	turnToken := r.token(m.turn)
-	turn := rd.before[turnToken]
+	// The turn the bound cut ran on a task its role had reported, so the boot sends that task no more: only a
+	// task with no report holds the pod, and no bound cuts the turn on such a task.
+	turn := rd.before[r.token(m.turn)]
 	switch {
 	case turn.pending == "":
 		t.Errorf("the claim in a turn held no task when the %s release cut its turn", rd.name)
 	case rd.turnAttempt == "":
 		t.Errorf("the claim in a turn held no open task launch when the %s release cut its turn", rd.name)
-	default:
-		var holds string
-		defer func() {
-			if t.Failed() && holds != "" {
-				t.Logf("the claim whose turn the %s release cut holds %s", rd.name, holds)
-			}
-		}()
-		moveEventually(t, "the claim whose turn the release cut in a turn on its task's new attempt", func() bool {
-			taken := m.rig.tasks.currentAttempt(m.turn.key, m.turn.role)
-			holds = fmt.Sprintf("%s, prompted %d times since the release; its task holds the attempt %q after the release's open cleared %q, read %d times",
-				m.taskLaunchRows(t, turnToken), len(r.agents.prompts(m.turn.key, string(m.turn.role)))-turn.prompts,
-				taken, rd.turnAttempt, m.rig.tasks.foldsOf(m.turn.key, taken))
-			return taken != "" && taken != rd.turnAttempt && m.inTurnOnTaskAttempt(t, turnToken, taken)
-		})
 	}
 	if asks := m.askCounts(); !maps.Equal(asks, rd.asksAfter) {
 		t.Errorf("the release asks after the restart are %v, want the %v the release sent: no claim is sent the ask again", asks, rd.asksAfter)
@@ -529,11 +516,15 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 	}{
 		{"the dry run names what a release would do and does nothing", m.dryRun},
 		{"the first release in the first cluster and the restart on the second cluster's configuration move the project", func(t *testing.T) {
-			rd := m.release(t, "first", []idleRigIssue{m.silent, m.turn}, func(rd *moveRelease) {
+			rd := m.release(t, "first", []idleRigIssue{m.silent, m.turn}, []idleRigIssue{m.silent}, func(rd *moveRelease) {
 				m.deliverNotice(t)
 				m.deliverRoleMessage(t)
 				m.raiseEntry(t, m.silent)
 				rd.arrived, rd.arrivedText = m.giveTaskWork(t, m.silent)
+				// Dispatch tells the daemon of the new attempt at once. It replaces the attempt whose task the
+				// silent role began and never reported, which ends that task's hold on the pod; the role's
+				// background work holds the pod from then on, up to the bound.
+				m.publishTaskChange(m.silent)
 			})
 			m.checkMove(t, rd, true)
 			m.checkCutShort(t, rd, m.unstarted, false)
@@ -570,6 +561,10 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})
 			withheld := r.token(m.clean)
 			m.deliveryHeld.Store(&withheld)
+			// The silent role's task ended before the release stopped it, so its relaunch holds no task: the
+			// daemon first tells its agent what the relaunch ended, and the work Dispatch gave comes after that
+			// turn. The role takes turns from this boot on, since each later release ends its task too.
+			r.agents.setPlan(m.silent.key, string(m.silent.role), idleRigPlan{Background: moveBackground, TakeTurn: true})
 			wakes := m.restartOn(t, second, rd, true)
 			m.releaseRoleMessage(t)
 			m.checkStarts(t, second, rd, wakes)
@@ -583,7 +578,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 		}},
 		{"the move back: a release in the second cluster and a restart on the first's give the move's outcomes there", func(t *testing.T) {
 			m.leaveWork(t, "back")
-			rd := m.release(t, "back", []idleRigIssue{m.silent, m.turn}, nil)
+			rd := m.release(t, "back", []idleRigIssue{m.silent, m.turn}, nil, nil)
 			m.checkMove(t, rd, false)
 			wakes := m.restartOn(t, first, rd, true)
 			m.checkStarts(t, first, rd, wakes)
@@ -593,7 +588,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 		}},
 		{"a release in the first cluster and a restart on the same configuration give the move's outcomes with each claim again there", func(t *testing.T) {
 			m.leaveWork(t, "again")
-			rd := m.release(t, "again", []idleRigIssue{m.silent, m.turn}, nil)
+			rd := m.release(t, "again", []idleRigIssue{m.silent, m.turn}, nil, nil)
 			m.checkMove(t, rd, false)
 			wakes := m.restartOn(t, first, rd, true)
 			m.checkStarts(t, first, rd, wakes)
@@ -706,6 +701,7 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 	rd := m.beginRelease(t, "late")
 	previous, _ := r.readRelease()
 	done := m.runRelease(10 * time.Minute)
+	r.reportOnceRecorded(previous.ID, func() bool { return len(done) > 0 })
 	moveEventually(t, "the unfinished release recorded", func() bool {
 		release, _ := r.readRelease()
 		return release.ID > previous.ID
@@ -785,6 +781,14 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 func (m *projectMove) handDeletion(t *testing.T) {
 	r := m.rig
 	m.leaveWork(t, "hand")
+	// Each release before ended the silent role's task, and a claim that holds no work is not started again
+	// when its pod goes. Dispatch gives the role work first, so its claim holds work when its pod is deleted.
+	_, text := m.giveTaskWork(t, m.silent)
+	m.publishTaskChange(m.silent)
+	moveEventually(t, "the silent role given the work Dispatch gave it before the hand deletion", func() bool {
+		return idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role)), text) > 0
+	})
+	r.awaitReportsSinceLastTurn()
 	before := m.claimsNow()
 	r.stopDaemon()
 	if deleted := r.deleteEverySandboxByHand(r.kube); len(deleted) == 0 {

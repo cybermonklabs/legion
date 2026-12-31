@@ -1294,6 +1294,8 @@ What each part is for:
 
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a project release
   waits for the roles of each pod before it cuts the turns that still run; decimals are allowed.
+  It does not end the release's wait for a started agent whose task is unfinished, which has no
+  time limit.
   Pod update rounds do not read it: a round waits, with no time limit, until nothing holds its pod.
 - **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
   `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its

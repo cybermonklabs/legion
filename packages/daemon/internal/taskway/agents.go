@@ -11,6 +11,8 @@ import (
 // the login it made for the agent, the conversation once it is open, and the turn that runs now.
 // WantsTask says that the agent's last question for a task that went to the daemon got no may-start. The
 // launcher says all this at each new connection and at each change, so the same state comes more than once.
+// EndsUnsent says that the launcher holds the end of a turn that the daemon has not confirmed; a
+// daemon that restarted learns of that end from it.
 type AgentState struct {
 	Connection   uint64
 	Generation   uint64
@@ -18,6 +20,7 @@ type AgentState struct {
 	Conversation string
 	Turn         string
 	WantsTask    bool
+	EndsUnsent   bool
 	Thumbprint   string
 	PodToken     string
 }
@@ -150,10 +153,14 @@ func (a *Agents) Undelivered(token claim.Token, generation uint64) {
 
 // OwesTurnEnd says whether the run of that generation has ended a turn whose end the launcher has
 // not sent yet, because a report that the turn saved has no final answer from Dispatch, or whether a
-// report the launcher sent has no final answer yet.
+// report the launcher sent has no final answer yet, or whether the launcher's last state says that it
+// holds the end of a turn that this daemon has not confirmed.
 func (a *Agents) OwesTurnEnd(token claim.Token, generation uint64) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if seen, taken := a.seen[token]; taken && seen.Generation == generation && seen.EndsUnsent {
+		return true
+	}
 	ends, held := a.ends[token]
 	return held && ends.generation == generation && (len(ends.owed) > 0 || ends.undelivered)
 }

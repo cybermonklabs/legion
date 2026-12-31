@@ -312,8 +312,8 @@ func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
 	}
 	line := rig.roundReleaseLine()
 
-	if line.Outcome != api.ReleaseDeletedLost {
-		t.Errorf("the pod's line is %s, want deleted_lost by what its launcher read", lineJSON(line))
+	if line.Outcome != api.ReleaseDeleted || line.Commits != nil || line.Reason != "" {
+		t.Errorf("the pod's line is %s, want deleted with no count and no reason: the release reads no workspace", lineJSON(line))
 	}
 	methods := rig.rt.Methods()
 	replaced := slices.IndexFunc(methods, func(method string) bool { return strings.HasPrefix(method, "ReplaceIssuePod") })

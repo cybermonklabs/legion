@@ -178,6 +178,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	rig.awaitReported(token, "async-job")
 
 	rig.awaitReportsSinceLastTurn()
+	rig.reportRunningTasks()
 	args := rig.releaseArgs("--bound", "40s")
 	done := make(chan idleRigCommand, 1)
 	go func() { done <- legionRun(legion, args...) }()

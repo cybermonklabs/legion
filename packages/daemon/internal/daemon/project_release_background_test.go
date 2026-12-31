@@ -21,6 +21,8 @@ func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 		idleRigEventually(t, "the end of the start task's turn of "+issue.key+"'s role", func() bool {
 			return rig.api.claim(token).LastTurnEnd != nil
 		})
+		// A task with no report holds its pod with no bound; this test is about the reports of background work.
+		rig.reportTask(issue)
 	}
 	subagent := answers
 	subagent.Background = []string{"subagent"}

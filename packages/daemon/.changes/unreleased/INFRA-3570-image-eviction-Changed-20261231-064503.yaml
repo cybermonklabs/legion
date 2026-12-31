@@ -9,9 +9,11 @@ body: |-
   for one that uses the plugin. A role whose report has not come since its last turn no longer
   holds the pod. A role that the launcher runs also holds the pod in a turn and until the
   launcher sends that turn's end; after a daemon restart it holds the pod until its launcher says
-  its state, and while a report the launcher sends again has no final answer. While a round is
-  open, a task that a role has not begun waits for the new pod; a task already begun goes on.
-  A round that ends with no replacement sends the held task at once.
+  its state, and while that state says the launcher holds a turn's end that the daemon has not
+  confirmed (the launcher's new `endsUnsent` field). A run whose process ended while it owed such an
+  end keeps the pod while its role goes on, also at a launch into the pod. While a round is
+  open, a task that a role has not begun waits for the new pod; a task already begun goes on. A
+  round that ends with no replacement sends the held task at once.
   `pod_update_grace_minutes` now bounds only a project release. The controller no longer gets an
   `update-stalled` notice. The `pod-wait-held` notice about a round that has not opened now comes
   30 minutes after that hold began.

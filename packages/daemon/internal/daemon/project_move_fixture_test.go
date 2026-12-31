@@ -568,32 +568,21 @@ func (m *projectMove) openTaskAttempt(t *testing.T, token claim.Token) string {
 	return attempt
 }
 
-func (m *projectMove) inTurnOnTaskAttempt(t *testing.T, token claim.Token, attempt string) bool {
-	t.Helper()
-	generation := m.claimsNow()[token].generation
-	if generation == 0 {
-		return false
-	}
-	var held bool
-	if err := m.rig.pool.QueryRow(t.Context(), `select exists (select 1 from task_agent_launches l
-		join pending_task_deliveries d on d.claim_token = l.claim_token
-		where l.claim_token = $1 and l.attempt::text = $2 and l.process_generation = $3 and l.ended_at is null
-			and d.confirmed_at is not null and d.task_launch->>'issue' = l.issue
-			and d.task_launch->>'attempt' = l.attempt::text and (d.task_launch->>'launch')::bigint = l.launch)`,
-		string(token), attempt, int64(generation)).Scan(&held); err != nil {
-		t.Fatalf("read the task launch of the attempt %s that %s is in a turn on: %v", attempt, token, err)
-	}
-	return held
-}
-
 func moveStarting(state string) bool { return state == string(api.ClaimStarting) }
 
-func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue, during func(rd *moveRelease)) *moveRelease {
+// release runs a release whose bound the test reaches once the pods of atBound alone wait. During runs
+// while it waits; given names the issues whose task Dispatch gives new work in it (giveTaskWork).
+func (m *projectMove) release(t *testing.T, name string, atBound, given []idleRigIssue, during func(rd *moveRelease)) *moveRelease {
 	t.Helper()
 	r := m.rig
 	rd := m.beginRelease(t, name)
 	previous, _ := r.releaseNow()
 	done := m.runRelease(moveBound)
+	// A started agent's task with no report holds its pod with no bound, so each running role reports its task
+	// once the release is recorded: the release then weighs only turns and background work, and its bound cuts
+	// a turn. Reported before the release, a task would free an open update round's pod to its replacement.
+	// A task Dispatch gives new work stays unreported: its new attempt, not a report, ends its hold.
+	r.reportOnceRecorded(previous.ID, func() bool { return len(done) > 0 }, given...)
 	if during != nil {
 		m.awaitLine(t, m.clean.pod, api.ReleaseDeleted)
 		during(rd)

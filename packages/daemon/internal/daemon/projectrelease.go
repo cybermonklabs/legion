@@ -78,6 +78,8 @@ type projectReleaser struct {
 	store              projectReleaseStore
 	machines           *supervisor
 	pods               runtime.ProjectPods
+	agentRuns          *taskwayRuns
+	taskEnds           *taskEnds
 	noWorkflow         bool
 	taskWorkflow       *workflowRuntime
 	bootLeaves         func(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error)
@@ -97,6 +99,7 @@ type projectReleaser struct {
 func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *projectReleaser {
 	r := &projectReleaser{
 		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release, store: releasingStore{st}, machines: s.supervisor,
+		agentRuns: s.plan.agentRuns, taskEnds: s.plan.taskEnds,
 		noWorkflow:   w == nil,
 		taskWorkflow: w,
 		defaultBound: s.cfg.PodUpdateGrace, stopTimeout: s.cfg.WorkerStopTimeout,

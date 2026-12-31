@@ -49,7 +49,7 @@ func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Cla
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
 	if w.agentRuns != nil && (supervise.ClaimOver(&c) || !c.ProcessEndedAt().IsZero() ||
 		c.Locator == nil && c.State == supervise.StateQueued) {
-		w.agentRuns.Forgot(c.Token)
+		w.agentRuns.Forgot(c.Token, !supervise.ClaimOver(&c) && c.Locator != nil && state != supervise.StateFailed)
 	}
 	if w.agentRuns != nil {
 		w.agentRuns.registered(c)

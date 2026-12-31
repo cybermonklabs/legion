@@ -1,7 +1,7 @@
 # Releasing a project's pods
 
 `legion project release --operator-token-file <file> [--config <legion.yaml>] [--port <port>] [--bound <duration>] [--wait <duration>] [--dry-run] [--json]` empties the daemon's cluster of its project's pods before those pods move to another Kubernetes cluster ([Moving a project's pods to another cluster](moving-a-projects-pods-to-another-cluster.md#moving-a-projects-pods-to-another-cluster)).
-It reads no workspace and asks no role anything: it waits for each role in a turn or reporting background work, up to a bound, then stops every role process of the project and deletes every Sandbox of the project in its namespace.
+It reads no workspace and asks no role anything: it waits for each role in a turn or reporting background work, up to a bound, and for each started agent with an unfinished task, with no bound, then stops every role process of the project and deletes every Sandbox of the project in its namespace.
 It saves no workspace, so work that no role pushed goes with its pod, and the daemon itself does not move.
 Run it as the first step of that move.
 It does not serve a move onto tmux: no test of it boots a daemon of the tmux runtime after a release, and a daemon on the tmux runtime refuses it (`409 PROJECT_RELEASE_NO_POD`), since that runtime runs no pod.
@@ -53,10 +53,15 @@ The release does five things, in this order:
 2. It reads no issue pod's workspace, through a role's shim or through the pod's launcher, and it asks no role to push its work or to answer.
    So nothing a pod's workspace holds keeps the pod: a commit no role pushed and a changed working copy go with the pod, and the pod's line counts neither.
 
-3. Each issue pod, on its own and all pods at the same time, waits while a role of it is in a turn, reports a running subagent or background job, or has sent no activity report since its last turn, until none of its roles does or until the bound.
+3. Each issue pod, on its own and all pods at the same time, waits while a role of it is in a turn or its last activity report names a running subagent or background job, until none of its roles does or until the bound.
+   A report that has not come holds nothing, and neither does a report the daemon cannot read.
    The release reads the roles' activity reports again every 5 seconds.
    A pod none of whose roles is in a turn or reports such work is not held, and neither is a pod in which no role runs.
    The bound is `--bound`, or the daemon's `pod_update_grace_minutes` (30 minutes by default), one moment for every pod, counted from the release's start, and at it the release cuts each turn that still runs.
+   A pod is held as well while a started agent of it has begun a task that is unfinished, between its turns and in a declared wait too, and no bound ends that hold: the bound comes, the release logs once that the task still holds the pod, and it goes on waiting.
+   The hold is the one an update round reads ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), `unfinishedTask`): it ends when Dispatch takes the task's report, when another attempt replaces the task, when the task leaves the plan, when the agent's process ends, or when a person or the controller stops the agent.
+   An agent whose report Dispatch took holds nothing, though it stays idle in the pod.
+   The release logs which hold keeps the pod, an unfinished task or a turn or background work, and logs it again when that changes: a task can end while a turn goes on, and from then on the bound ends the wait.
 
 4. As each pod's wait ends, it stops its role processes.
    It waits until the database holds each of the pod's claims queued, which the release's end leaves with its session kept and the release's mark set (`claims.release_stopped`), or until `worker_stop_timeout_seconds` passed after the later of the stop and the bound.

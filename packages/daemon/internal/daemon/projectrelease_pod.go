@@ -26,43 +26,103 @@ func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *rel
 	r.stopAndDelete(ctx, run, pod)
 }
 
-func (r *projectReleaser) holds(ctx context.Context, issue string) (bool, []any) {
-	claims := r.issueViews(issue)
-	if len(runningClaims(claims)) == 0 {
-		return false, nil
-	}
-	if inTurn(claims) {
-		return true, []any{"inTurn", true}
-	}
-	hold := r.background(ctx, claims)
-	return hold.holds(), hold.attributes()
+// releaseHolds are what keep a pod from the release's stop. A started agent's unfinished task keeps it
+// with no time limit (unfinishedTask); a turn and the background work a role reports keep it up to the
+// release's bound, when the stop cuts them.
+type releaseHolds struct {
+	tasks      []string
+	inTurn     bool
+	background backgroundHold
 }
 
+func (h releaseHolds) hold() bool {
+	return len(h.tasks) > 0 || h.inTurn || h.background.holds()
+}
+
+func (h releaseHolds) attributes() []any {
+	var attributes []any
+	if len(h.tasks) > 0 {
+		attributes = append(attributes, "unfinishedTask", h.tasks)
+	}
+	if h.inTurn {
+		attributes = append(attributes, "inTurn", true)
+	}
+	return append(attributes, h.background.attributes()...)
+}
+
+func (r *projectReleaser) holds(ctx context.Context, issue string) releaseHolds {
+	claims := r.issueViews(issue)
+	if len(runningClaims(claims)) == 0 {
+		return releaseHolds{}
+	}
+	var holds releaseHolds
+	for _, view := range claims {
+		if unfinishedTask(view.Claim, r.agentRuns, r.taskEnds) {
+			holds.tasks = append(holds.tasks, roundClaimName(view.Role, view.Token))
+		}
+	}
+	if holds.inTurn = inTurn(claims); !holds.inTurn {
+		holds.background = r.background(ctx, claims)
+	}
+	return holds
+}
+
+const (
+	releaseHoldLine = "project release: a role of the pod is in a turn or reports background work; the release waits for it, up to the bound, before it stops the pod's roles"
+	releaseTaskLine = "project release: a started agent of the pod has an unfinished task; the release waits until the task ends, the agent exits or the task leaves the plan, and no bound ends that wait"
+)
+
 func (r *projectReleaser) wait(ctx context.Context, run *releaseRun, pod *releasePod) {
-	held, attributes := r.holds(ctx, pod.sandbox.Issue)
-	if !held {
+	held := r.holds(ctx, pod.sandbox.Issue)
+	if !held.hold() {
 		return
 	}
-	r.log.Info("project release: a role of the pod is in a turn or reports background work; the release waits for it, up to the bound, before it stops the pod's roles",
-		append([]any{"release", run.id, "sandbox", pod.sandbox.Name, "bound", run.bound.Format(time.RFC3339)}, attributes...)...)
+	// The line names the hold that keeps the pod: an unfinished task, which no bound ends, or a turn or
+	// background work, which the bound ends. A task can end while a turn goes on, so the line is logged
+	// again when the kind of hold changes.
+	tasks := len(held.tasks) > 0
+	r.logHold(run, pod, held)
 	bound := r.boundTimer(run.bound)
 	defer bound.Stop()
 	reread := time.NewTicker(r.reread)
 	defer reread.Stop()
+	boundCame, told := false, false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-bound.C():
+			boundCame = true
+		case <-reread.C:
+		}
+		held = r.holds(ctx, pod.sandbox.Issue)
+		if !held.hold() {
+			return
+		}
+		if now := len(held.tasks) > 0; now != tasks {
+			tasks = now
+			r.logHold(run, pod, held)
+		}
+		switch {
+		case !boundCame:
+		case !tasks:
 			r.log.Info("project release: the bound came while a role of the pod was in a turn or reported background work; the release stops the pod's roles, which cuts any turn",
 				"release", run.id, "sandbox", pod.sandbox.Name)
 			return
-		case <-reread.C:
-		}
-		if held, _ = r.holds(ctx, pod.sandbox.Issue); !held {
-			return
+		case !told:
+			told = true
+			r.log.Info("project release: the bound came while a started agent of the pod has an unfinished task; no bound ends that hold, so the release goes on waiting",
+				append([]any{"release", run.id, "sandbox", pod.sandbox.Name}, held.attributes()...)...)
 		}
 	}
+}
+
+func (r *projectReleaser) logHold(run *releaseRun, pod *releasePod, held releaseHolds) {
+	line := releaseHoldLine
+	if len(held.tasks) > 0 {
+		line = releaseTaskLine
+	}
+	r.log.Info(line, append([]any{"release", run.id, "sandbox", pod.sandbox.Name, "bound", run.bound.Format(time.RFC3339)}, held.attributes()...)...)
 }
 
 func (r *projectReleaser) background(ctx context.Context, claims []supervise.ClaimView) backgroundHold {
@@ -74,7 +134,7 @@ func (r *projectReleaser) background(ctx context.Context, claims []supervise.Cla
 		c := view.Claim
 		report, _, err := r.store.ClaimActivity(ctx, c.Token, c.Generation)
 		if err != nil {
-			r.log.Warn("project release: read the activity report of a claim of the pod; it holds the pod as a claim with no report",
+			r.log.Warn("project release: read the activity report of a claim of the pod; the claim counts as one with no report, which holds nothing",
 				"claim", c.Token, "generation", c.Generation, "error", err)
 			report = supervise.ActivityReport{}
 		}

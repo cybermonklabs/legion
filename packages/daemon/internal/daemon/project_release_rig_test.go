@@ -32,7 +32,25 @@ func (r *idleWakeRig) startRelease(bound string) api.ProjectReleaseResponse {
 	if err := json.Unmarshal(body, &started); err != nil {
 		r.t.Fatalf("decode the release's record %s: %v", body, err)
 	}
+	r.reportRunningTasks()
 	return started
+}
+
+// reportOnceRecorded waits until the release after the previous one is recorded and running, and then
+// reports the running roles' tasks, but for the issues to leave; it reports nothing when ended says the
+// command ended first. The tasks are reported only once the release is recorded: a release keeps each
+// update round from replacing a pod, so a report frees a pod only through the release.
+func (r *idleWakeRig) reportOnceRecorded(previous int64, ended func() bool, leave ...idleRigIssue) {
+	r.t.Helper()
+	recorded := false
+	idleRigEventually(r.t, "the release recorded, or the release command's end", func() bool {
+		release, ok := r.releaseNow()
+		recorded = ok && release.ID != previous && !release.DryRun && release.FinishedAt == nil && release.EndedAt == nil
+		return recorded || ended()
+	})
+	if recorded {
+		r.reportRunningTasks(leave...)
+	}
 }
 
 func (r *idleWakeRig) awaitReportsSinceLastTurn() {
@@ -189,6 +207,11 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 	idleRigEventually(t, "the stopped claim queued with no process", func() bool {
 		c := rig.api.claim(rig.token(unread))
 		return c.State == string(api.ClaimQueued) && c.Locator == nil
+	})
+	// A started agent's task with no report holds its pod with no bound; startRelease reports each running
+	// role's task, once the worked role's turn on it has ended.
+	idleRigEventually(t, "the end of the turn of "+worked.key+"'s role", func() bool {
+		return rig.api.claim(rig.token(worked)).LastTurnEnd != nil
 	})
 
 	started := rig.startRelease("45s")
@@ -385,8 +408,8 @@ func TestProjectReleaseCutsTheControllersTurnAtOnce(t *testing.T) {
 		map[string]string{"claim": string(controller), "reason": "the project release stops it to delete its pod"}) > 0 {
 		t.Fatalf("the project release's end left the controller's turn running, want the turn cut at once")
 	}
-	if line := releaseLine(t, release, clean.pod); line.Outcome != api.ReleaseDeletedClean {
-		t.Errorf("the clean pod's line is %+v, want deleted_clean", line)
+	if line := releaseLine(t, release, clean.pod); line.Outcome != api.ReleaseDeleted {
+		t.Errorf("the clean pod's line is %+v, want deleted", line)
 	}
 	var line api.ReleasedSandbox
 	for _, l := range release.Result.Sandboxes {
