@@ -1,6 +1,7 @@
 # nats-role-send-every-subject: a caller's grant publishes every role send subject in place of its own, so a session sends as another session, as Dispatch, as a daemon and with projects that its token does not name, and Dispatch sends as a session.
 # package: ./natsgrant/
 # must fail: TestARoleSessionIsBoundToItsSessionAndItsContext
+# must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
 # must fail: TestARoleDispatchIsBoundToItsMachineID
 # must fail: TestOnlyACallersOwnGrantPublishesItsSend
 # package: ./internal/cipher/natscallout/
@@ -8,6 +9,10 @@
 # must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/as-answered/dispatch
 # must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/as-answered/daemon
 # must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/as-answered/its-own-with-other-projects
+# must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/native/as-answered/another-session
+# must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/native/as-answered/dispatch
+# must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/native/as-answered/daemon
+# must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/native/as-answered/its-own-with-other-projects
 # must fail: TestDispatchPublishesItsOwnRoleSendAndNoOthers/as-answered/session
 # must fail: TestDispatchPublishesItsOwnRoleSendAndNoOthers/as-answered/another-dispatch
 # must fail: TestDispatchPublishesItsOwnRoleSendAndNoOthers/as-answered/daemon

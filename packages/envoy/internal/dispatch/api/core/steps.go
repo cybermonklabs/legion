@@ -121,7 +121,7 @@ func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string,
 	for key, taskCounts := range nativeCounts {
 		counts[key] = taskCounts.ByTask
 	}
-	runs, err := workflowstore.IssuesFirstStepReads(ctx, q, keys, planned, limit, counts)
+	runs, err := workflowstore.IssuesFirstStepReads(ctx, q, keys, planned, limit, counts, visibleProjects)
 	if err != nil {
 		return nil, err
 	}
