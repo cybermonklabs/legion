@@ -13,6 +13,7 @@ import datetime
 import http.client
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -36,35 +37,48 @@ CHECK = (
 # or to a test file that makes a template, can break the next release's replay with no migration
 # of its own (#18075's head e5661271: a second template, stopped at an old version, applied 33 of 1).
 TESTPG = "packages/daemon/internal/testpg/"
-TEMPLATE_USE = re.compile(rb"\b(?:testdb\s*\.\s*Template|testpg\s*\.\s*Main)\b")
-# Space or a comment between the tokens of one import line; Go allows a comment there, without a newline.
-_IMPORT_GAP = rb"(?:[ \t]|/\*(?:[^*\n]|\*(?!/))*\*/)"
-ALIASED_TEMPLATE_IMPORT = re.compile(
-    rb"(?m)^" + _IMPORT_GAP + rb"*(?:import" + _IMPORT_GAP + rb"+)?([.\w]+)" + _IMPORT_GAP
-    + rb'+["`]github\.com/sjawhar/legion/daemon/internal/testpg(/testdb)?["`]'
-)
 # The code that applies migrations to a test template: the template's own migration
 # (Store.Migrate) and the replay's --apply-migrations (pg.Open, Pool.Migrate). The checker and
 # testpg are matched above. A helper reached from these files through another file is not. Each
-# entry is the name, the Go package of the file and the definition's pattern. The plan job refuses
-# a merge in which a file here does not define its runner outside a comment (list_faults), so a
+# entry is the name, the Go package of the file and the definition's pattern, at the start of a line,
+# so a declaration inside a function or a group does not count. The plan job refuses a merge in
+# which a file here does not define its runner outside comments and literals (list_faults), so a
 # change that moves a definition out of its file fails until this list follows it.
 MIGRATION_RUNNER = {
-    "packages/daemon/internal/store/store.go": ("Store.Migrate", "store", rb"\bfunc\s*\(\s*(?:\w+\s+)?\*?\s*Store\s*\)\s*Migrate\s*\("),
-    "packages/daemon/internal/platform/pg/migrate.go": ("Pool.Migrate", "pg", rb"\bfunc\s*\(\s*(?:\w+\s+)?\*?\s*Pool\s*\)\s*Migrate\s*\("),
-    "packages/daemon/internal/platform/pg/open.go": ("pg.Open", "pg", rb"\bfunc\s+Open\s*\("),
+    "packages/daemon/internal/store/store.go": ("Store.Migrate", "store", rb"(?m)^func\s*\(\s*(?:\w+\s+)?\*?\s*Store\s*\)\s*Migrate\s*\("),
+    "packages/daemon/internal/platform/pg/migrate.go": ("Pool.Migrate", "pg", rb"(?m)^func\s*\(\s*(?:\w+\s+)?\*?\s*Pool\s*\)\s*Migrate\s*\("),
+    "packages/daemon/internal/platform/pg/open.go": ("pg.Open", "pg", rb"(?m)^func\s+Open\s*\("),
 }
-# The names TEMPLATE_USE selects by, in the form of MIGRATION_RUNNER. The plan job refuses a merge in
-# which they are not here, inside TESTPG: a change to them elsewhere would select nothing.
+# The names by which plan selects a test file that makes a template, in the form of MIGRATION_RUNNER.
+# TEMPLATE_USE and ALIASED_TEMPLATE_IMPORT are made from them. The plan job refuses a merge in which a
+# file here is outside TESTPG or does not define its name: a change to them elsewhere would select nothing.
 TEMPLATE_API = {
-    "packages/daemon/internal/testpg/template.go": ("testpg.Main", "testpg", rb"\bfunc\s+Main\s*\("),
-    "packages/daemon/internal/testpg/testdb/template.go": ("testdb.Template", "testdb", rb"\btype\s+Template\b"),
+    "packages/daemon/internal/testpg/template.go": ("testpg.Main", "testpg", rb"(?m)^func\s+Main\s*\("),
+    "packages/daemon/internal/testpg/testdb/template.go": ("testdb.Template", "testdb", rb"(?m)^type\s+Template\b"),
 }
-# A Go comment, or a string or rune literal, in which a comment mark is text.
+# A Go comment, or a string or rune literal, in which a comment mark is text. defines blanks each, so
+# neither holds a definition.
 GO_COMMENT_OR_LITERAL = re.compile(
     rb"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`[^`]*`", re.DOTALL)
 REGULAR_FILE = (b"100644", b"100755")
 DAEMON = "packages/daemon/"
+# The Go module that DAEMON holds. The plan job refuses a merge whose GO_MOD names another (list_faults).
+MODULE = "github.com/sjawhar/legion/daemon"
+GO_MOD = DAEMON + "go.mod"
+# {import path: [member, ...]} of TEMPLATE_API's names: each file's directory, which is inside TESTPG,
+# under MODULE.
+TEMPLATE_IMPORTS = {}
+for _path, (_name, _, _) in TEMPLATE_API.items():
+    TEMPLATE_IMPORTS.setdefault(f"{MODULE}/{posixpath.dirname(_path)[len(DAEMON):]}", []).append(_name.split(".")[1])
+TEMPLATE_USE = re.compile(rb"\b(?:" + b"|".join(
+    re.escape(qualifier.encode()) + rb"\s*\.\s*" + re.escape(member.encode())
+    for qualifier, member in (name.split(".") for name, _, _ in TEMPLATE_API.values())) + rb")\b")
+# Space or a comment between the tokens of one import line; Go allows a comment there, without a newline.
+_IMPORT_GAP = rb"(?:[ \t]|/\*(?:[^*\n]|\*(?!/))*\*/)"
+ALIASED_TEMPLATE_IMPORT = re.compile(
+    rb"(?m)^" + _IMPORT_GAP + rb"*(?:import" + _IMPORT_GAP + rb"+)?([.\w]+)" + _IMPORT_GAP
+    + rb'+["`](' + b"|".join(re.escape(path.encode()) for path in TEMPLATE_IMPORTS) + rb')["`]'
+)
 
 WORKFLOW = "daemon-rollback.yaml"
 PLAN_JOB = "plan"
@@ -141,18 +155,25 @@ def blobs(commit, paths):
 def uses_template(source):
     if TEMPLATE_USE.search(source):
         return True
-    for alias, testdb in ALIASED_TEMPLATE_IMPORT.findall(source):
-        member = b"Template" if testdb else b"Main"
+    for alias, imported in ALIASED_TEMPLATE_IMPORT.findall(source):
         qualifier = b"" if alias == b"." else re.escape(alias) + rb"\s*\.\s*"
-        if re.search(rb"\b" + qualifier + member + rb"\b", source):
-            return True
+        for member in TEMPLATE_IMPORTS[imported.decode()]:
+            if re.search(rb"\b" + qualifier + re.escape(member.encode()) + rb"\b", source):
+                return True
     return False
 
 
 def defines(entry, source):
-    """Whether Go source, outside its comments, is of entry's package and holds entry's definition."""
+    """Whether Go source, outside its comments and literals, is of entry's package and holds entry's definition."""
     _, package, pattern = entry
-    code = GO_COMMENT_OR_LITERAL.sub(lambda token: b" " if token[0].startswith(b"/") else token[0], source)
+
+    def blank(token):
+        text = token[0]
+        if text.startswith(b"/"):
+            return b"\n" if b"\n" in text else b" "
+        return text[:1] * 2
+
+    code = GO_COMMENT_OR_LITERAL.sub(blank, source)
     return bool(re.search(rb"(?m)^\s*package\s+" + package.encode() + rb"\b", code) and re.search(pattern, code))
 
 
@@ -193,13 +214,14 @@ def plan(base, merge):
 
 def list_faults(merge):
     """Return why the merge does not hold what MIGRATIONS, TESTPG, CHECK, MIGRATION_RUNNER and TEMPLATE_API
-    name, or [].
+    name, or whose GO_MOD does not name MODULE, or [].
 
     plan selects a check by these paths and names. A path that the merge lacks or holds as another
     kind, or a file that does not define its name, selects nothing for a later change at the place the
     path or name moved to. MIGRATIONS and TESTPG are directories; a CHECK entry is a directory when it
     ends in a slash and a file otherwise; a MIGRATION_RUNNER or TEMPLATE_API entry is a file. A file is a
-    regular file, not a symbolic link or a submodule. The plan job, which runs the merge's copy of this
+    regular file, not a symbolic link or a submodule. A TEMPLATE_API file is inside TESTPG, which selects
+    a change to it, and its import path is under MODULE. The plan job, which runs the merge's copy of this
     script, refuses such a merge. ci's wait runs the base's copy, and a merge that changes a path these
     lists name needs the plan job there."""
     definitions = {"MIGRATION_RUNNER": MIGRATION_RUNNER, "TEMPLATE_API": TEMPLATE_API}
@@ -219,6 +241,11 @@ def list_faults(merge):
                 else "symbolic link" if mode == b"120000" else "submodule" if mode == b"160000"
                 else f"{kind.decode()} {mode.decode()}")
     faults, files = [], []
+    for path in TEMPLATE_API:
+        if not path.startswith(TESTPG):
+            faults.append(f"TEMPLATE_API in .github/scripts/ci-daemon-rollback.py names {path}, which is outside "
+                          f"TESTPG ({TESTPG}), so a change to it selects no check: keep the file in TESTPG, or "
+                          "change TESTPG to hold it.")
     for name, path, want in named:
         there = found.get(path.rstrip("/"))
         if there == want:
@@ -230,18 +257,20 @@ def list_faults(merge):
         held = f" ({'an' if there[0] in 'aeiou' else 'a'} {there} is there)" if there else ""
         faults.append(f"{name} in .github/scripts/ci-daemon-rollback.py names {path}, but the merge has no {want} "
                       f"there{held}: {remedy}.")
-    if files:
-        # A blob:none clone, as the plan job's, holds none of these files, and fetches each file it reads by
-        # itself. A diff from the empty tree that counts lines fetches them all in one request first.
-        empty = git("hash-object", "-t", "tree", "--stdin", data=b"").decode().strip()
-        git("--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", empty, merge, "--",
-            *(path for _, path in files))
-    contents = blobs(merge, [path for _, path in files])
+    read = [path for _, path in files] + [GO_MOD]
+    # A blob:none clone, as the plan job's, holds none of these files, and fetches each file it reads by
+    # itself. A diff from the empty tree that counts lines fetches them all in one request first.
+    empty = git("hash-object", "-t", "tree", "--stdin", data=b"").decode().strip()
+    git("--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", empty, merge, "--", *read)
+    contents = blobs(merge, read)
     for name, path in files:
         entry = definitions[name][path]
         if not defines(entry, contents.get(path, b"")):
             faults.append(f"{path} no longer defines {entry[0]}: name the file that does in {name} in "
                           ".github/scripts/ci-daemon-rollback.py.")
+    if not re.search(rb"(?m)^module\s+" + re.escape(MODULE.encode()) + rb"\s*$", contents.get(GO_MOD, b"")):
+        faults.append(f"{GO_MOD} does not name the module {MODULE}, which TEMPLATE_API's import paths are under: "
+                      "set MODULE in .github/scripts/ci-daemon-rollback.py to the module it names.")
     return faults
 
 

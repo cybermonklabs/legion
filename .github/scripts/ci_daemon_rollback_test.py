@@ -26,6 +26,8 @@ TEMPLATE = "packages/daemon/internal/testpg/testdb/template.go"
 CHECKER = "packages/daemon/cmd/migration-rollback-check/sql.go"
 COPY = ".github/scripts/ci-daemon-rollback.py"
 STORE_GO = "packages/daemon/internal/store/store.go"
+# The daemon's go.mod and the module it names, which TEMPLATE_API's import paths are under.
+GO_MOD, MODULE = "packages/daemon/go.mod", "github.com/sjawhar/legion/daemon"
 # A definition of each runner of MIGRATION_RUNNER, at its file.
 RUNNERS = {
     STORE_GO: "package store\n\nfunc (s *Store) Migrate(ctx context.Context) error {}\n",
@@ -312,7 +314,7 @@ class PlanJobCase(InRepository):
 
     def setUp(self):
         super().setUp()
-        held = dict(RUNNERS, **TEMPLATE_DEFINITIONS)
+        held = dict(RUNNERS, **TEMPLATE_DEFINITIONS, **{GO_MOD: f"module {MODULE}\n\ngo 1.24\n"})
         for path in (rollback.MIGRATIONS, rollback.TESTPG, *rollback.CHECK):
             held[path + "BUILD.bazel" if path.endswith("/") else path] = "# held\n"
         held[COPY] = SCRIPT.read_text()
@@ -435,21 +437,29 @@ class PlanJobListsTest(PlanJobCase):
                                             f"file there \\({found} is there\\)"):
                     self.run_plan(merge, script=None if make is runner_directory else rollback)
 
-    def test_a_definition_left_in_a_comment_does_not_count(self):
-        # The runner moved to migrate.go, store.go keeps its old signature in a comment, and the list is unchanged.
+    def test_a_definition_in_a_comment_or_a_literal_does_not_count(self):
+        # The runner moved to migrate.go, store.go keeps its old signature as text, and the list is unchanged.
         moved = "func (s *Store) Migrate(ctx context.Context) error {}"
-        for comment in (f"// Moved: {moved} is in migrate.go.", f"/*\n{moved}\n*/"):
-            with self.subTest(comment=comment):
+        for text in (f"// Moved: {moved} is in migrate.go.", f"/*\n{moved}\n*/", f'const doc = "{moved}"',
+                     f"const doc = `\n{moved}\n`", f"const doc = `// Moved:\n{moved}\n`"):
+            with self.subTest(text=text):
                 self.repo.git("reset", "-q", "--hard", self.base)
-                merge = self.repo.commit({STORE_GO: f"package store\n\n{comment}\n",
+                merge = self.repo.commit({STORE_GO: f"package store\n\n{text}\n",
                                           "packages/daemon/internal/store/migrate.go": f"package store\n\n{moved}\n"})
                 with self.assertRaisesRegex(SystemExit, f"{re.escape(STORE_GO)} no longer defines Store.Migrate"):
                     self.run_plan(merge)
 
-    def test_a_definition_between_strings_that_hold_comment_marks_counts(self):
-        source = ('package store\n\nconst open = "/*"\n\nfunc (s *Store) Migrate(ctx context.Context) error {}\n\n'
-                  'const shut, mark = `*/`, \'/\'\n')
-        self.assertEqual(["migrations=false", "templates=true"], self.run_plan(self.repo.commit({STORE_GO: source})))
+    def test_a_definition_between_literals_that_hold_comment_marks_counts(self):
+        # Each literal is read as a literal: as code, its comment mark or its quote would hide the definition.
+        runner = "func (s *Store) Migrate(ctx context.Context) error {}"
+        for before, after in (('const open = "/*"', "const shut, mark = `*/`, '/'"),
+                              ("const open = `/*`", "const shut = `*/`"),
+                              ("const quote, open = '\"', \"/*\"", 'const shut = "*/"'),
+                              ("const tick = '`'", "const tock = '`'")):
+            with self.subTest(before=before, after=after):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                merge = self.repo.commit({STORE_GO: f"package store\n\n{before}\n\n{runner}\n\n{after}\n"})
+                self.assertEqual(["migrations=false", "templates=true"], self.run_plan(merge))
 
     def test_a_runner_in_another_package_fails_the_plan(self):
         open_go = "packages/daemon/internal/platform/pg/open.go"
@@ -460,6 +470,8 @@ class PlanJobListsTest(PlanJobCase):
 
     def test_the_template_api_out_of_its_files_fails_the_plan(self):
         # A later change to template code that left TESTPG, or a renamed testdb.Template or testpg.Main, selects nothing.
+        # A declaration counts at the start of a line only: a type local to a function is not the package's, and a
+        # grouped declaration is refused too, which fails closed.
         self.assertCountEqual(TEMPLATE_DEFINITIONS, rollback.TEMPLATE_API)
         main_go = "packages/daemon/internal/testpg/template.go"
 
@@ -467,17 +479,73 @@ class PlanJobListsTest(PlanJobCase):
             self.repo.git("mv", str(Path(TEMPLATE).parent), "packages/daemon/internal/testdb")
             return self.repo.commit({})
 
-        for make, refusal in (
-                (moved_out, f"TEMPLATE_API in \\S+ names {re.escape(TEMPLATE)}, but the merge has no file there: "
-                            "name the file that defines testdb.Template"),
-                (lambda: self.repo.commit({TEMPLATE: "package testdb\n\ntype Fixture struct{}\n"}),
-                 f"{re.escape(TEMPLATE)} no longer defines testdb.Template: name the file that does in TEMPLATE_API"),
-                (lambda: self.repo.commit({main_go: "package testpg\n\n// func Main(prefix string, run func() int) int\n"}),
+        def moved_out_and_listed():
+            moved_out()
+            return self.repo.commit({COPY: self.listing(TEMPLATE, "packages/daemon/internal/testdb/template.go")})
+
+        def template(source):
+            return lambda: self.repo.commit({TEMPLATE: source})
+
+        gone = f"{re.escape(TEMPLATE)} no longer defines testdb.Template: name the file that does in TEMPLATE_API"
+        for case, make, refusal in (
+                ("moved out", moved_out, f"TEMPLATE_API in \\S+ names {re.escape(TEMPLATE)}, but the merge has no file "
+                                         "there: name the file that defines testdb.Template"),
+                ("moved out and listed", moved_out_and_listed, "TEMPLATE_API in \\S+ names packages/daemon/internal/testdb/"
+                                                              f"template.go, which is outside TESTPG \\({re.escape(rollback.TESTPG)}\\)"),
+                ("renamed", template("package testdb\n\ntype Fixture struct{}\n"), gone),
+                ("local to a function", template("package testdb\n\nfunc fixture() {\n\ttype Template struct{}\n}\n"), gone),
+                ("grouped", template("package testdb\n\ntype (\n\tTemplate struct{}\n)\n"), gone),
+                ("in a comment", lambda: self.repo.commit({main_go: "package testpg\n\n// func Main(prefix string, run func() int) int\n"}),
                  f"{re.escape(main_go)} no longer defines testpg.Main: name the file that does in TEMPLATE_API")):
-            with self.subTest(refusal=refusal):
+            with self.subTest(case=case):
                 self.repo.git("reset", "-q", "--hard", self.base)
                 with self.assertRaisesRegex(SystemExit, refusal):
-                    self.run_plan(make(), script=rollback)
+                    self.run_plan(make(), script=None if make is moved_out_and_listed else rollback)
+
+    def test_a_renamed_template_name_selects_by_the_name_template_api_gives(self):
+        # The refusal of a renamed testdb.Template says to name it in TEMPLATE_API; after that, a test file that
+        # makes a template by the new name, directly or through an alias, needs the template replay.
+        script = SCRIPT.read_text()
+        listed = [line for line in script.splitlines() if line.startswith(f'    "{TEMPLATE}": ("testdb.Template", ')]
+        self.assertEqual(1, len(listed))
+        renamed_line = listed[0].replace('"testdb.Template"', '"testdb.Fixture"').replace(r'+Template\b"', r'+Fixture\b"')
+        self.assertEqual(2, sum(a != b for a, b in zip(listed[0].split(), renamed_line.split())), renamed_line)
+        renamed = self.repo.commit({TEMPLATE: "package testdb\n\ntype Fixture struct{}\n",
+                                    COPY: script.replace(listed[0], renamed_line)})
+        self.assertEqual(["migrations=true", "templates=true"], self.run_plan(renamed))
+        merge_copy = self.merge_copy(renamed)
+        imported = '"github.com/sjawhar/legion/daemon/internal/testpg/testdb"'
+        for source in (f"package store\n\nimport {imported}\n\nvar template testdb.Fixture\n",
+                       f"package store\n\nimport db {imported}\n\nvar template db.Fixture\n"):
+            with self.subTest(source=source):
+                self.repo.git("reset", "-q", "--hard", renamed)
+                later = self.repo.commit({STORE_TEST: source})
+                migrations, templates, reasons = merge_copy.plan(renamed, later)
+                self.assertEqual((False, True), (migrations, templates), reasons)
+
+    def test_a_template_file_moved_inside_testpg_selects_by_its_new_import_path(self):
+        # TEMPLATE_API's import paths come from its files' places: after testdb moves inside TESTPG and the list
+        # follows it, a test file that imports the new path under an alias needs the template replay.
+        moved_to = "packages/daemon/internal/testpg/templatedb"
+        self.repo.git("mv", str(Path(TEMPLATE).parent), moved_to)
+        moved = self.repo.commit({COPY: self.listing(TEMPLATE, f"{moved_to}/template.go")})
+        self.assertEqual(["migrations=true", "templates=true"], self.run_plan(moved))
+        later = self.repo.commit({STORE_TEST: f'package store\n\nimport db "{MODULE}/{moved_to[len("packages/daemon/"):]}"'
+                                              "\n\nvar template db.Template\n"})
+        migrations, templates, reasons = self.merge_copy(moved).plan(moved, later)
+        self.assertEqual((False, True), (migrations, templates), reasons)
+
+    def test_a_go_mod_that_names_another_module_fails_the_plan(self):
+        # TEMPLATE_API's import paths are under the module that the daemon's go.mod names.
+        for files in ({GO_MOD: "module example.com/daemon\n\ngo 1.24\n"}, {GO_MOD: f"module {MODULE}/v2\n"}):
+            with self.subTest(files=files):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                with self.assertRaisesRegex(SystemExit, f"{re.escape(GO_MOD)} does not name the module {re.escape(MODULE)}"):
+                    self.run_plan(self.repo.commit(files))
+        self.repo.git("reset", "-q", "--hard", self.base)
+        self.repo.git("rm", "-q", GO_MOD)
+        with self.assertRaisesRegex(SystemExit, f"{re.escape(GO_MOD)} does not name the module"):
+            self.run_plan(self.repo.commit({}))
 
     def test_the_plan_job_reads_the_listed_files_a_blob_none_clone_lacks_in_one_request(self):
         # The plan job reads a blob:none clone, which holds no file the merge does not change; one fetch each
