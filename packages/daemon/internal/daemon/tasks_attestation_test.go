@@ -32,6 +32,172 @@ const (
 	attestationRepositoryID = 3570
 )
 
+func TestAttestationLaunchUsesTheJoinedRevisionForEveryAttemptOrder(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const headA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const headB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const headJ = "cccccccccccccccccccccccccccccccccccccccc"
+	const headOther = "dddddddddddddddddddddddddddddddddddddddd"
+	const issue = "LEG-1"
+	const localB = "dispatch://LEG-1/artifact/plan-md#b-input-b"
+	orderedAttempts := []string{"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"}
+	for _, tc := range []struct {
+		name      string
+		role      string
+		joinNeeds []string
+		attests   []string
+		otherRepo string
+		want      string
+	}{
+		{name: "direct", role: "tester", joinNeeds: []string{"a", "b"}, attests: []string{"a", "b", "j"}, want: headJ},
+		{name: "transitive", role: "reviewer", joinNeeds: []string{"a", "bridge"}, attests: []string{"a", "b", "j"}, want: headJ},
+		{name: "qualified need of a transferred task", role: "reviewer", joinNeeds: []string{"a", localB}, attests: []string{"a", "b", "j"}, want: headJ},
+		{name: "other repository", role: "tester", joinNeeds: []string{"a"}, attests: []string{"a", "b", "j"}, otherRepo: "acme/other", want: headJ},
+		{name: "existing plan without a join", role: "tester", attests: []string{"a", "b"}, want: headA},
+		{name: "single input", role: "reviewer", attests: []string{"b"}, want: headB},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := dispatch.WorkflowTask{ID: "check", Role: tc.role, Attests: tc.attests}
+			a := dispatch.WorkflowTask{ID: "a", Role: "implementer"}
+			b := dispatch.WorkflowTask{ID: "b", Role: "implementer", Repository: tc.otherRepo}
+			j := dispatch.WorkflowTask{ID: "j", Role: "joiner", Needs: tc.joinNeeds}
+			if slices.Contains(j.Needs, localB) {
+				j.QualifiedNeeds = []dispatch.WorkflowQualifiedNeed{{Reference: localB, Issue: issue, TaskKey: "input-b"}}
+			}
+			snapshot := dispatch.WorkflowSnapshot{
+				Issue: issue, Repository: new(repo), Tasks: []dispatch.WorkflowTaskSlot{{ID: "b", Key: "input-b"}},
+				Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{
+					a, b, j, {ID: "bridge", Role: "implementer", Needs: []string{"b"}}, check,
+				}},
+			}
+			tasks := map[byte]dispatch.WorkflowTask{'a': a, 'b': b, 'j': j}
+			heads := map[byte]string{'a': headA, 'b': headB, 'j': headJ}
+			if tc.otherRepo != "" {
+				heads['b'] = headOther
+			}
+			for _, order := range []string{"abj", "ajb", "baj", "bja", "jab", "jba"} {
+				t.Run(order, func(t *testing.T) {
+					attempt := dispatch.WorkflowAttempt{Task: check.ID, TaskKey: check.ID, Definition: check}
+					snapshot := snapshot
+					for i := range len(order) {
+						key := order[i]
+						id := orderedAttempts[i]
+						if slices.Contains(tc.attests, tasks[key].ID) {
+							attempt.Inputs = append(attempt.Inputs, dispatch.WorkflowInput{Attempt: id, Attests: true})
+						}
+						definition := tasks[key]
+						taskKey := definition.ID
+						if key == 'b' {
+							taskKey = "input-b"
+							if slices.Contains(tc.joinNeeds, localB) {
+								definition.ID = "old-b"
+							}
+						}
+						snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: id, Task: definition.ID,
+							TaskKey: taskKey, Definition: definition, Report: &report.Receipt{
+								Run: id, Facts: report.Facts{Commit: heads[key]},
+							}})
+					}
+					got := taskLaunchBinding(snapshot, attempt, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, tc.role)
+					if got.Repository != repo || got.PullRequest != 0 || got.Revision != tc.want {
+						t.Fatalf("binding = %s#%d at %q, want %s without a pull request at %q",
+							got.Repository, got.PullRequest, got.Revision, repo, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAttestationRelaunchKeepsTheAttemptPlacement(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const retained = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const joined = "cccccccccccccccccccccccccccccccccccccccc"
+	snapshot := dispatch.WorkflowSnapshot{Repository: new(repo), Attempts: []dispatch.WorkflowAttempt{
+		{ID: "join", Task: "j", Report: &report.Receipt{Facts: report.Facts{Commit: joined}}},
+	}}
+	attempt := dispatch.WorkflowAttempt{Inputs: []dispatch.WorkflowInput{{Attempt: "join", Attests: true}}, Launches: []dispatch.WorkflowLaunch{
+		{Number: 1, Retired: true, Placement: &report.Placement{Repository: repo, Revision: retained}},
+	}}
+	saved := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Launch: 2}}
+	bind := func() string {
+		return taskLaunchBinding(snapshot, attempt, dispatch.WorkflowTaskSlot{}, saved, "tester").Revision
+	}
+	if got := bind(); got != retained {
+		t.Errorf("replacement launch starts at %q, want retained revision %q", got, retained)
+	}
+	attempt.Launches[0].EndResult = report.CheckoutMismatch
+	if got := bind(); got != joined {
+		t.Errorf("replacement after a checkout mismatch starts at %q, want %q", got, joined)
+	}
+}
+
+func TestTesterAndReviewerStartOnTheSameJoinedRevisionWithoutAPull(t *testing.T) {
+	t.Parallel()
+	r, client := newAttestationRig(t)
+	base := r.repo.Head(t, "main")
+	branch := claim.IssueBranch(r.key)
+	a := r.repo.Commit(t, branch+".a", map[string]string{"a.txt": "input A\n"}, "Implement A")
+	b := r.repo.Commit(t, branch+".b", map[string]string{"b.txt": "input B\n"}, "Implement B")
+	r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+branch+".join", a)
+	joined := mergeAttestationInput(r, branch+".join", branch+".b")
+	if !r.ancestor(a, joined) || !r.ancestor(b, joined) {
+		t.Fatalf("the joined revision %s does not contain A %s and B %s", joined, a, b)
+	}
+	block := "dispatch://" + r.key + "/artifact/plan-md#b-"
+	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false" workspace="worktree"}
+Implement A.
+::::
+
+:::plan_task{#b role="implementer" merges="false" workspace="worktree"}
+Implement B.
+::::
+
+:::plan_task{#j role="joiner" merges="false" workspace="worktree" needs=%q}
+Join A and B.
+::::
+
+:::plan_task{#test role="tester" workspace="worktree" attests=%[2]q}
+Test the join.
+::::
+
+:::plan_task{#review role="reviewer" workspace="worktree" attests=%[2]q}
+Review the join.
+::::
+`, block+"a "+block+"b", block+"a "+block+"b "+block+"j"))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the native attestation plan = %d %s, want 200", status, body)
+	}
+	approveTypedPlan(r)
+	inputs := make([]dispatch.WorkflowInput, 0, 3)
+	for _, task := range []struct{ id, commit string }{{"a", a}, {"b", b}, {"j", joined}} {
+		taken := takeAttestationTask(r, client, task.id, claim.RoleImplementer, base, 0)
+		taken.submit(t, client, report.Facts{Summary: "Completed " + task.id, Commit: task.commit, Body: "{}"})
+		taken.worker.endTurn()
+		inputs = append(inputs, dispatch.WorkflowInput{Attempt: taken.start.Run, Attests: true})
+	}
+	for _, check := range []struct {
+		id   string
+		role claim.Role
+	}{{"test", claim.RoleTester}, {"review", claim.RoleReviewer}} {
+		taken := takeAttestationTask(r, client, check.id, check.role, joined, 0)
+		if !strings.Contains(taken.message, fmt.Sprintf("Use %s at revision %s.", liveRepo, joined)) {
+			t.Fatalf("%s brief does not name the confirmed joined revision %s: %s", check.id, joined, taken.message)
+		}
+		requireAttestationInputs(t, readTypedPlan(t, client, r.key), taken.start.Run, inputs)
+		if check.role == claim.RoleReviewer {
+			facts := report.Facts{Summary: "Reviewed the join.", Commit: a, Verdict: "pass", Body: "{}"}
+			_, err := taken.send(t, client, facts)
+			requireAttestationRefusal(t, err, http.StatusBadRequest, "RUN_REPORT_INPUT", "the check report must name the commit bound to this launch")
+			facts.Commit = joined
+			taken.submit(t, client, facts)
+		}
+		taken.worker.endTurn()
+	}
+}
+
 func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T) {
 	t.Parallel()
 	control := os.Getenv("C1_ATTESTATION_CONTROL")
@@ -373,7 +539,7 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					continue
 				}
 				slot := typedPlanSlot(t, view, id)
-				if !attempt.Current || slot.Attempt != identity.Run || attempt.Definition.Role != string(role) {
+				if !attempt.Current || slot.Attempt != identity.Run || taskRuntimeRole(attempt.Definition.Role) != role {
 					t.Fatalf("the %s prompt names a different selected attempt: %+v, slot %+v", id, attempt, slot)
 				}
 				for _, launch := range attempt.Launches {

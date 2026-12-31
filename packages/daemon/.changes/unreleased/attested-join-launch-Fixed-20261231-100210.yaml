@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  A tester or reviewer without an assigned pull request starts at the reported joined revision
+  when one attested task depends on the other attested tasks in its repository.
+time: 2026-12-31T10:02:10Z
+custom:
+    Issue: INFRA-3570

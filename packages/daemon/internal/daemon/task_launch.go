@@ -1393,13 +1393,86 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	if b.PullRequest != 0 {
 		return b
 	}
-	for _, input := range slices.Backward(attempt.Inputs) {
-		if a, found := taskAttemptOf(snapshot, input.Attempt); found && a.Report != nil && input.Attests {
-			b.Revision = a.Report.Commit
+	b.Revision = taskLaunchAttestedRevision(snapshot, attempt, b.Repository)
+	if b.Revision != "" {
+		for _, prior := range slices.Backward(attempt.Launches) {
+			if prior.Number >= saved.Launch {
+				continue
+			}
+			if prior.Placement != nil && prior.EndResult != report.CheckoutMismatch {
+				b.Repository, b.Revision = prior.Placement.Repository, prior.Placement.Revision
+			}
 			break
 		}
 	}
 	return b
+}
+
+func taskLaunchAttestedRevision(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, repository string) string {
+	var issueRepository string
+	if snapshot.Repository != nil {
+		issueRepository = *snapshot.Repository
+	}
+	taskIDs := make(map[string]string, len(snapshot.Tasks))
+	for _, slot := range snapshot.Tasks {
+		taskIDs[slot.Key] = slot.ID
+	}
+	revisions := make(map[string]string)
+	var firstTask string
+	for _, input := range attempt.Inputs {
+		if !input.Attests {
+			continue
+		}
+		source, found := taskAttemptOf(snapshot, input.Attempt)
+		if !found || source.Report == nil || source.Report.Commit == "" {
+			continue
+		}
+		repo := cmp.Or(source.Definition.Repository, issueRepository)
+		if pull := taskReportedPull(source); pull != nil && pull.Repository != "" {
+			repo = pull.Repository
+		}
+		if repo != "" && !strings.EqualFold(repo, repository) {
+			continue
+		}
+		id := cmp.Or(taskIDs[source.TaskKey], source.Task, source.Definition.ID, source.TaskKey)
+		revisions[id] = source.Report.Commit
+		if firstTask == "" || id < firstTask {
+			firstTask = id
+		}
+	}
+	if len(revisions) > 1 && snapshot.Plan != nil {
+		needs := make(map[string][]string, len(snapshot.Plan.Tasks))
+		for _, task := range snapshot.Plan.Tasks {
+			needs[task.ID] = slices.Clone(task.Needs)
+			for _, need := range task.QualifiedNeeds {
+				if id := taskIDs[need.TaskKey]; need.Issue == snapshot.Issue && id != "" {
+					needs[task.ID] = append(needs[task.ID], id)
+				}
+			}
+		}
+		for id, revision := range revisions {
+			seen := make(map[string]bool)
+			reached := 0
+			var visit func(string)
+			visit = func(task string) {
+				if seen[task] {
+					return
+				}
+				seen[task] = true
+				if revisions[task] != "" {
+					reached++
+				}
+				for _, need := range needs[task] {
+					visit(need)
+				}
+			}
+			visit(id)
+			if reached == len(revisions) {
+				return revision
+			}
+		}
+	}
+	return revisions[firstTask]
 }
 
 // importedQueuedTaskDelivery reads the import through w.bootStore, the store the launch path reads its
