@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -258,6 +260,101 @@ func TestFreshSpecApprovalLeavesTheRootParkedUntilThePersonsTodo(t *testing.T) {
 				if event.Seq > stop.Seq && event.Seq <= resume.Seq && event.Type == "issue.updated" && event.Actor == daemon && event.status() == "todo" {
 					t.Fatalf("unexpected daemon Todo between the park and the person's move: %+v", event)
 				}
+			}
+		})
+	}
+}
+
+func TestAHistoryStoppedRootKeepsItsCurrentApprovalForThePersonsTodo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		newerReview bool
+		newerStop   bool
+	}{
+		{name: "the approval while stopped"},
+		{name: "a newer approved version", newerReview: true},
+		{name: "a newer stop", newerStop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPersonHandoverRig(t, 1)
+			root := r.create(asSession, "Approval before Legion records the root", map[string]any{"labels": []string{dispatch.LegionLabel}})
+			r.setStatus(root.Key, "todo")
+			parked := r.setStatus(root.Key, "backlog")
+			review := r.approve(root.PrimaryArtifactID)
+			if tc.newerReview {
+				version := r.editDocument(root.PrimaryArtifactID, insertAtEnd("Use the revised plan."))
+				review = r.approve(root.PrimaryArtifactID)
+				if review.Version != version {
+					t.Fatalf("approved version = %d, want edited version %d", review.Version, version)
+				}
+			}
+			approved := r.newestEvent(root.Key, "artifact.approved", func(event scratchEvent) bool {
+				return event.version() == review.Version && event.Actor == review.Actor
+			})
+			if approved.Seq <= parked.LastSeq || review.CreatedAt.IsZero() {
+				t.Fatalf("premise: named approval should follow the stop and have its original time: %+v, %+v", approved, review)
+			}
+			if tc.newerStop {
+				r.setStatus(root.Key, "todo")
+				parked = r.setStatus(root.Key, "icebox")
+			}
+
+			starts := make(chan record.SuperviseRequest, 2)
+			r.tune = func(o *overrides) {
+				o.beforeStartTask = func(ctx context.Context, row record.OutboxRow, start record.SuperviseRequest) {
+					if row.Issue == root.Key && start.Role == claim.RoleArchitect {
+						select {
+						case starts <- start:
+						case <-ctx.Done():
+						}
+					}
+				}
+			}
+			r.boot()
+			r.applied(approved)
+			r.notQueued(root.Key, parked.Status, 0)
+			var recorded bool
+			if err := r.pool.QueryRow(t.Context(), `select exists (select from issues where key = $1)`, root.Key).Scan(&recorded); err != nil || recorded {
+				t.Fatalf("the history-stopped root has a local row before the person's Todo: recorded=%t err=%v", recorded, err)
+			}
+			select {
+			case start := <-starts:
+				t.Fatalf("the approval started an architect before the person's Todo: %+v", start)
+			default:
+			}
+
+			todo := r.setStatus(root.Key, "todo")
+			resume := r.newestEvent(root.Key, "issue.updated", func(event scratchEvent) bool { return event.Seq == todo.LastSeq })
+			if resume.Seq <= parked.LastSeq || resume.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || resume.status() != "todo" {
+				t.Fatalf("expected the person's direct Todo after the last stop: %+v", resume)
+			}
+			r.applied(resume)
+			var start record.SuperviseRequest
+			select {
+			case start = <-starts:
+			case <-testwait.Context(t).Done():
+				t.Fatal("the person's Todo never starts the root's architect")
+			}
+			var decisions []record.DecisionMark
+			if start.Kept != nil {
+				decisions = start.Kept.Decisions
+			}
+			if tc.newerStop {
+				if len(decisions) != 0 {
+					t.Fatalf("the architect received an approval from before the newer stop: %+v", decisions)
+				}
+				return
+			}
+			if len(decisions) != 1 {
+				t.Fatalf("the architect got %d kept decisions, want the current approval: %+v", len(decisions), decisions)
+			}
+			got := decisions[0]
+			if got.Issue != root.Key || got.Ref != dispatch.DocumentRef(root.Key, true, "") || got.Actor != "user:smoke" ||
+				got.Decision != record.DecisionDesignApproved || !got.At.Equal(review.CreatedAt) ||
+				got.Artifact != root.PrimaryArtifactID || got.Version != review.Version || got.Seq != approved.Seq {
+				t.Fatalf("the architect got approval %+v, want %s version %d at %s by user:smoke, sequence %d",
+					got, root.PrimaryArtifactID, review.Version, review.CreatedAt, approved.Seq)
 			}
 		})
 	}

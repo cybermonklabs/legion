@@ -992,6 +992,9 @@ func parentsFirst(summaries []intake.DispatchIssue) []intake.DispatchIssue {
 }
 
 func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intake.DispatchIssue, logOrphan bool) error {
+	if observation.UnrecordedStopSeq != 0 {
+		return nil
+	}
 	resolution, err := a.engine.ResolveIssueRepository(observation)
 	if err != nil {
 		return fmt.Errorf("resolve the repository of %s: %w", observation.Key, err)
@@ -1035,6 +1038,11 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 	}
 	if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
 		return fmt.Errorf("record admitted root %s: %w", observation.Key, err)
+	}
+	if approval := observation.AdmissionApproval; approval != nil {
+		if err := a.store.AddParkedDecision(ctx, tx, *approval); err != nil {
+			return err
+		}
 	}
 	a.engine.HearRepository(ctx, issue.GitHubRepo)
 	if err := a.drawExperiments(ctx, tx, issue.Key, config.ExperimentIssue, observation.CreatedAt); err != nil {

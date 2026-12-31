@@ -2072,6 +2072,13 @@ func (w *workflowRuntime) chainOf(ctx context.Context, walk ancestry, key, paren
 }
 
 func (w *workflowRuntime) prepareUnrecorded(ctx context.Context, issue intake.DispatchIssue, boot bool) (intake.DispatchIssue, error) {
+	if issue.Status == "todo" && issue.HandedOver && !issue.UnderParentOfItsProject() && issue.PrimaryArtifactID != "" {
+		prepared, err := w.readUnrecordedRootApproval(ctx, issue)
+		if err != nil || prepared.UnrecordedStopSeq != 0 {
+			return prepared, err
+		}
+		issue = prepared
+	}
 	if issue.ResolvedRepoMissing {
 		shown, err := w.dispatch.IssueRow(ctx, issue.Key)
 		if err != nil {
@@ -2100,6 +2107,59 @@ func (w *workflowRuntime) prepareUnrecorded(ctx context.Context, issue intake.Di
 		return issue, nil
 	}
 	w.repositories.recordRepository(issue.ResolvedRepo, refreshed)
+	return issue, nil
+}
+
+func (w *workflowRuntime) readUnrecordedRootApproval(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+	history, err := w.dispatch.EventsAfter(ctx, issue.Key, 0)
+	if err != nil {
+		return issue, fmt.Errorf("read the stop history of %s before its admission: %w", issue.Key, err)
+	}
+	stop, resumedAt, err := intake.LastHandoverStop(history, issue.Seq)
+	if err != nil {
+		return issue, fmt.Errorf("find the last stop of %s before its admission: %w", issue.Key, err)
+	}
+	if resumedAt == 0 {
+		issue.UnrecordedStopSeq = stop
+		return issue, nil
+	}
+	move, err := intake.NewestStatusChange(history, resumedAt)
+	if err != nil {
+		return issue, fmt.Errorf("read the Todo move of %s before its admission: %w", issue.Key, err)
+	}
+	if move == nil || move.Seq != resumedAt || move.DaemonActor || move.Person() == "" {
+		issue.UnrecordedStopSeq = stop
+		return issue, nil
+	}
+
+	current, err := w.dispatch.Approval(ctx, issue.PrimaryArtifactID)
+	if err != nil {
+		return issue, fmt.Errorf("read the current approval of %s before its admission: %w", issue.Key, err)
+	}
+	version := current.ApprovedLatest()
+	if version <= 0 || !current.Stands() || !current.ByPerson() || current.CarriesVersion != nil ||
+		(current.IssueKey != "" && current.IssueKey != issue.Key) {
+		return issue, nil
+	}
+	through := current.Seq
+	if through == 0 {
+		through = resumedAt - 1
+	}
+	if through <= stop || through >= resumedAt {
+		return issue, nil
+	}
+	review, _, err := intake.LatestArtifactReviewThrough(w.dispatchProject, issue.Key, issue.PrimaryArtifactID, history, through)
+	if err != nil {
+		return issue, fmt.Errorf("read the primary spec decision of %s from its event log: %w", issue.Key, err)
+	}
+	if !review.PersonApproval() || review.Mark.Seq <= stop || review.Mark.At.IsZero() ||
+		review.Actor != current.By || !review.Mark.At.Equal(current.At) || review.Version != version ||
+		(current.Seq != 0 && review.Mark.Seq != current.Seq) {
+		return issue, nil
+	}
+	issue.AdmissionApproval = &record.ParkedDecision{Issue: issue.Key, Ref: dispatch.DocumentRef(issue.Key, true, ""),
+		Decision: record.DecisionDesignApproved, Actor: review.Actor.Name(), At: review.Mark.At, Seq: review.Mark.Seq,
+		Artifact: review.ArtifactID, Version: review.Version}
 	return issue, nil
 }
 

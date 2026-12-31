@@ -51,6 +51,10 @@ type DispatchIssue struct {
 	Rank         string
 	HandedOver   bool
 
+	PrimaryArtifactID string                 `json:",omitempty"`
+	UnrecordedStopSeq int64                  `json:",omitempty"`
+	AdmissionApproval *record.ParkedDecision `json:",omitempty"`
+
 	Priority record.Priority
 
 	Resolved record.Resolved
@@ -242,7 +246,8 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	links, linksKnown := DetailLinks(issue)
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
+		PrimaryArtifactID: issue.PrimaryArtifactID,
+		Labels:            issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
 		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true, CancelledCloseSeq: issue.CancelledCloseSeq}
 }
 
@@ -274,7 +279,8 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	}
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread, CancelledCloseSeq: issue.CancelledCloseSeq,
+		PrimaryArtifactID: issue.PrimaryArtifactID,
+		ResolvedRepo:      issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread, CancelledCloseSeq: issue.CancelledCloseSeq,
 		Listed: true}
 }
 

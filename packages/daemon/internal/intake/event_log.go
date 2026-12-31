@@ -92,14 +92,22 @@ func walkIssueStatusHistory(events []json.RawMessage, through int64, includeStop
 // HandoverStopSequence finds a stop that still holds at the issue revision a handover read.
 // A move between parked statuses, or a park before the first legion label, does not stop a Legion root.
 func HandoverStopSequence(events []json.RawMessage, through int64) (int64, error) {
-	var stop int64
+	stop, resumedAt, err := LastHandoverStop(events, through)
+	if resumedAt != 0 {
+		return 0, err
+	}
+	return stop, err
+}
+
+// LastHandoverStop returns the latest stop and the person's Todo that ended it, if any.
+func LastHandoverStop(events []json.RawMessage, through int64) (stop, resumedAt int64, err error) {
 	var previous issueEvent
 	for event, err := range walkIssueStatusHistory(events, through, true) {
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if event.Type == StopReachedEventType {
-			stop = event.Seq
+			stop, resumedAt = event.Seq, 0
 			continue
 		}
 		wasLabelled := dispatch.CarriesLegionLabel(previous.Labels)
@@ -108,13 +116,13 @@ func HandoverStopSequence(events []json.RawMessage, through int64) (int64, error
 		switch {
 		case wasLabelled && !labelled,
 			moved && (wasLabelled || labelled) && !TaskIssueParked(previous.Status) && TaskIssueParked(event.Status):
-			stop = event.Seq
-		case moved && event.Status == "todo" && event.ActorKind == "user":
-			stop = 0
+			stop, resumedAt = event.Seq, 0
+		case stop != 0 && resumedAt == 0 && moved && event.Status == "todo" && event.ActorKind == "user":
+			resumedAt = event.Seq
 		}
 		previous = event
 	}
-	return stop, nil
+	return stop, resumedAt, nil
 }
 
 // LatestArtifactReviewThrough returns the document's last review and its later events through the captured revision.
