@@ -35,6 +35,7 @@ var hostWithheld = []string{
 	"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
 	"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+	"$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
 	"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
 	"$JS.API.STREAM.INFO.KV_envoy_waiting_items",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items",
