@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -29,13 +30,59 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *testing.T) {
+func TestTaskReconcileStartsOnlyThePlannedRetro(t *testing.T) {
+	t.Parallel()
+	const planned = "retrospective"
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: custodyTestIssue, Open: true, Status: "in_progress", Labeled: true,
+		Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: planned, Role: "retro"}}},
+		Tasks: []dispatch.WorkflowTaskSlot{
+			{ID: "generated/retro/1/default/build", Key: "generated/retro/1/default/build", Role: "retro", Ready: true, Serves: new("default/build")},
+			{ID: planned, Key: "plan/" + planned, Role: "retro", Ready: true},
+		},
+	}
+	facts, _, _ := taskGraphInputs(snapshot, taskIssueFacts{admitted: true}, "", time.Now())
+	want := []taskgraph.Action{{Kind: taskgraph.Launch, Task: "plan/" + planned}}
+	if got := taskgraph.Decide(facts); !slices.Equal(got, want) {
+		t.Fatalf("the daemon scheduled %+v, want only the planned retro %+v", got, want)
+	}
+	t.Log("the daemon ignored the generated retro offered by an older Dispatch and scheduled the planned one")
+}
+
+func TestPlannedRetroBindingUsesItsDeclaredReview(t *testing.T) {
+	t.Parallel()
+	other := dispatch.WorkflowAttempt{ID: "unrelated-review", Report: &report.Receipt{Facts: report.Facts{
+		Commit: strings.Repeat("c", 40), PullRequest: &report.ResultPullRequest{Repository: plannedRetroRepository, Number: 9},
+	}}}
+	review := dispatch.WorkflowAttempt{ID: "declared-review", Report: &report.Receipt{
+		Launch: 1, Facts: report.Facts{Commit: plannedRetroHead},
+	}, Launches: []dispatch.WorkflowLaunch{{Number: 1, Placement: &report.Placement{Repository: plannedRetroRepository, PullRequest: 5}}}}
+	snapshot := dispatch.WorkflowSnapshot{Attempts: []dispatch.WorkflowAttempt{other, review}}
+	retro := dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{Role: "retro"}, Inputs: []dispatch.WorkflowInput{{Attempt: review.ID}}}
+	binding := taskLaunchBinding(snapshot, retro, dispatch.WorkflowTaskSlot{Key: plannedRetroTask}, store.SavedTaskLaunch{}, "retro")
+	if binding.Repository != plannedRetroRepository || binding.PullRequest != 5 || binding.Revision != plannedRetroHead {
+		t.Fatalf("retro binding = %+v, want pull 5 and its declared review revision %s", binding, plannedRetroHead)
+	}
+	movedHead := strings.Repeat("d", 40)
+	snapshot.PullRequests = []dispatch.WorkflowPull{{Repository: plannedRetroRepository, Number: 5, Head: movedHead}}
+	binding = taskLaunchBinding(snapshot, retro, dispatch.WorkflowTaskSlot{Key: plannedRetroTask}, store.SavedTaskLaunch{}, "retro")
+	if binding.PullRequest != 5 || binding.Revision != movedHead {
+		t.Fatalf("retro binding after merger moved pull 5 = %+v, want revision %s", binding, movedHead)
+	}
+	retro.Inputs = append(retro.Inputs, dispatch.WorkflowInput{Attempt: other.ID})
+	binding = taskLaunchBinding(snapshot, retro, dispatch.WorkflowTaskSlot{Key: plannedRetroTask}, store.SavedTaskLaunch{}, "retro")
+	if binding.PullRequest != 0 || binding.Revision != "" {
+		t.Fatalf("retro binding chose one of two conflicting declared subjects: %+v", binding)
+	}
+}
+
+func TestPlannedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	r := launchGeneratedRetro(t, nil)
+	r := launchPlannedRetro(t, nil)
 	spec := r.spec
-	if spec.Role != "retro" || spec.Issue != custodyTestIssue || spec.Tree != custodyTestIssue || spec.Repository.String() != generatedRetroRepository ||
-		spec.ReviewHead != generatedRetroHead || spec.TaskScope || spec.ResumeSessionID != "" || spec.Claim == mustClaimToken(t, custodyTestIssue, claim.RoleImplementer) {
+	if spec.Role != "retro" || spec.Issue != custodyTestIssue || spec.Tree != custodyTestIssue || spec.Repository.String() != plannedRetroRepository ||
+		spec.ReviewHead != plannedRetroHead || spec.TaskScope || spec.ResumeSessionID != "" || spec.Claim == mustClaimToken(t, custodyTestIssue, claim.RoleImplementer) {
 		t.Fatal("the retro launch did not keep its role, original issue checkout, and distinct fresh claim")
 	}
 	if r.app != appauth.Review || !spec.PhaseCommits.Known || spec.PhaseCommits.Commits {
@@ -53,12 +100,12 @@ func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *tes
 		guidance = guidance || strings.Contains(string(text), "skill://legion-retro")
 	}
 	if !guidance {
-		t.Fatal("the generated retro's launch omitted its retro skill guidance")
+		t.Fatal("the planned retro's launch omitted its retro skill guidance")
 	}
 	pending := r.machine.View().Claim.Pending
 	if pending == nil || pending.TaskLaunch == nil || *pending.TaskLaunch != r.launch.TaskLaunch || pending.ID != r.launch.BindingID ||
-		!strings.Contains(pending.Task, " as retro.") || !strings.Contains(pending.Task, generatedRetroHead) {
-		t.Fatal("the registered worker's task did not carry the exact generated retro attempt and revision")
+		!strings.Contains(pending.Task, " as retro.") || !strings.Contains(pending.Task, plannedRetroHead) {
+		t.Fatal("the registered worker's task did not carry the exact planned retro attempt and revision")
 	}
 	r.client.launch = r.launch.TaskLaunch
 	request := claim.TaskDeliveryRequest{BootCaller: claim.BootCaller{BootToken: spec.BootToken}, Generation: spec.Generation,
@@ -73,13 +120,14 @@ func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *tes
 }
 
 const (
-	generatedRetroTask       = "generated/retro/1/default/build"
-	generatedRetroRepository = "acme/widgets"
-	generatedRetroHead       = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
-	generatedRetroSession    = "retro-session"
+	plannedRetroTask       = "default/look-back"
+	plannedRetroID         = "look-back"
+	plannedRetroRepository = "acme/widgets"
+	plannedRetroHead       = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
+	plannedRetroSession    = "retro-session"
 )
 
-type generatedRetroLaunch struct {
+type plannedRetroLaunch struct {
 	st       *store.Store
 	rig      *issueRig
 	client   *retroLaunchAuthority
@@ -95,13 +143,13 @@ type generatedRetroLaunch struct {
 	post     func(path string, payload any, want int) *httptest.ResponseRecorder
 }
 
-func launchGeneratedRetro(t *testing.T, handlers []intake.Handler) *generatedRetroLaunch {
+func launchPlannedRetro(t *testing.T, handlers []intake.Handler) *plannedRetroLaunch {
 	t.Helper()
 	ctx := t.Context()
 	const revision = 7
-	r := &generatedRetroLaunch{st: taskCustodyTestStore(t), rig: newIssueRig(t)}
+	r := &plannedRetroLaunch{st: taskCustodyTestStore(t), rig: newIssueRig(t)}
 	st, rig := r.st, r.rig
-	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, generatedRetroTask, revision)
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, plannedRetroTask, revision)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,20 +173,21 @@ func launchGeneratedRetro(t *testing.T, handlers []intake.Handler) *generatedRet
 	}
 	r.client = &retroLaunchAuthority{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: revision}}
 	r.w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: r.client, dispatchProject: "LEGION", projectID: rig.project, outbox: &outbox{supervisor: rig.sup}}
-	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: generatedRetroTask, TeamRun: take.TeamRun, Current: true,
-		Definition: dispatch.WorkflowTask{ID: generatedRetroTask, BlockID: generatedRetroTask, Role: "retro", Repository: generatedRetroRepository, PullRequest: 5}}
+	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: plannedRetroTask, TeamRun: take.TeamRun, Current: true,
+		Definition: dispatch.WorkflowTask{ID: plannedRetroID, Role: "retro", Repository: plannedRetroRepository, PullRequest: 5}}
 	r.snapshot = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
-		Attempts: []dispatch.WorkflowAttempt{attempt}, PullRequests: []dispatch.WorkflowPull{{Repository: generatedRetroRepository, Number: 5, Head: generatedRetroHead}}}
-	r.slot = dispatch.WorkflowTaskSlot{Key: generatedRetroTask, Role: "retro", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: revision}
+		Plan:     &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{attempt.Definition}},
+		Attempts: []dispatch.WorkflowAttempt{attempt}, PullRequests: []dispatch.WorkflowPull{{Repository: plannedRetroRepository, Number: 5, Head: plannedRetroHead}}}
+	r.slot = dispatch.WorkflowTaskSlot{ID: plannedRetroID, Key: plannedRetroTask, Role: "retro", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: revision}
 	if err := r.w.launchSelectedTask(ctx, r.snapshot, r.slot); err != nil {
-		t.Fatalf("launch the confirmed generated retro: %v", err)
+		t.Fatalf("launch the confirmed planned retro: %v", err)
 	}
 	spawns := rig.rt.CallsOf("Spawn")
 	if len(spawns) != 1 {
 		t.Fatalf("the supervisor launched %d processes, want one retro", len(spawns))
 	}
 	r.spec = spawns[0].Spec
-	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, generatedRetroTask, custodyTestAttempt)
+	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, plannedRetroTask, custodyTestAttempt)
 	if err != nil || !found || launch.Claim != r.spec.Claim || launch.ProcessGeneration != r.spec.Generation {
 		t.Fatalf("the spawned retro did not retain its exact process custody: found %t, %v", found, err)
 	}
@@ -161,7 +210,7 @@ func launchGeneratedRetro(t *testing.T, handlers []intake.Handler) *generatedRet
 		return response
 	}
 	rig.conns.Register(r.spec.Claim, fake.NewConn())
-	registered := r.post("/legion/v1/claims/register", claim.RegisterRequest{BootToken: r.spec.BootToken, SessionID: generatedRetroSession, AgentID: generatedRetroSession,
+	registered := r.post("/legion/v1/claims/register", claim.RegisterRequest{BootToken: r.spec.BootToken, SessionID: plannedRetroSession, AgentID: plannedRetroSession,
 		OmpSessionFile: "/sessions/retro.jsonl", PluginContract: api.DaemonAPIVersion()}, http.StatusOK)
 	var answer claim.RegisterResponse
 	if err := json.Unmarshal(registered.Body.Bytes(), &answer); err != nil || answer.Secret == "" {
@@ -174,7 +223,7 @@ func launchGeneratedRetro(t *testing.T, handlers []intake.Handler) *generatedRet
 	}
 	t.Cleanup(unpin)
 	r.machine = machine
-	if err := machine.Handle(ctx, supervise.RequestReady{Claim: r.spec.Claim, Generation: r.spec.Generation, Session: generatedRetroSession}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestReady{Claim: r.spec.Claim, Generation: r.spec.Generation, Session: plannedRetroSession}); err != nil {
 		t.Fatal(err)
 	}
 	if r.client.placement == nil {

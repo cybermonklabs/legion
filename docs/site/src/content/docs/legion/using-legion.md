@@ -123,9 +123,9 @@ later phases fill in their own lines:
   production check's last look, a requirement still unobserved is `pending`, which closes the
   production check as not run, and one observed as not met is a `fail`.
   Legion keeps a separate production check for each eligible merge of the issue, including a linked pull request's merge.
-- Any line your repository's own instructions derive from the paths the change touches, such as a
-  checklist named for each kind of path: after the task's last step, the retro recomputes it for
-  the whole change, the way those instructions say.
+
+- Keep any lines your repository requires for changed paths current.
+  A planned retro checks them against its assigned revision.
 
 Legion's reviewer posts its review as the review App and separately reports its task verdict in Dispatch.
 Use GitHub to give any review the repository requires from you.
@@ -135,7 +135,7 @@ The task's independent evidence records the exact revisions checked and which wo
 
 The merger acts on the pull request its task names when the required checks and evidence stand.
 It submits the exact head it read, using the repository's merge method or queue.
-The retro can run alongside the merger.
+The architect can plan a retro to run alongside the merger.
 
 The repository's branch protection and code-owner rules decide when it lands: a review
 only you can give is waited for. Legion turns auto-merge on nowhere, approves no pull request on
@@ -159,7 +159,7 @@ On its last look a requirement still unobserved is `pending`, which closes the c
 After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
 resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
 a re-admission makes them afresh.
-An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
+A running retro can keep its pod until it finishes after an ordinary close.
 An open production check keeps its checker's session live and the issue's pod with it.
 When its last check closes, the issue's ordinary close removes any remaining pod.
 

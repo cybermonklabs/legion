@@ -1,13 +1,14 @@
 ---
 name: legion-retro
-description: "Use when the Legion daemon assigns a retro for an issue's delivery or close, before or alongside the merge or after the issue closes."
+description: "Use when assigned a delivery retrospective, including beside merge or after close."
 metadata:
   plugins: pi-legion
 ---
 
 # Legion retro
 
-Record defects and reusable lessons. The retro itself neither returns work nor holds the merge or close.
+Record defects and reusable lessons.
+The merger and issue close can proceed while you work.
 
 **Done when:**
 
@@ -15,10 +16,10 @@ Record defects and reusable lessons. The retro itself neither returns work nor h
 - One issue comment records step 7's entries, if any.
 - `handoff_complete` accepts the summary and rating.
 
-Run every step in your own session, even for a small change. A retro can work beside the merger or after close.
+Run every step in your own session, even for a small change.
 Use the delivery and revision in the task brief. Do not edit the working copy, move a branch or bookmark, commit or push.
 Only the assigned merger may integrate the base during the merge.
-The retro is a task with no phase.
+The daemon starts the planned retro when its inputs are ready.
 For read failures or refused Dispatch or GitHub writes, follow [When the retro stops](#when-the-retro-stops).
 Outside the retro, a worker can save its own work on a new recovery branch from a separate copy without moving the reviewed head.
 

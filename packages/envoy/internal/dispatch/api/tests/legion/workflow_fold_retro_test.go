@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T) {
+func TestFoldedIssueKeepsConfirmedPlannedRetroReportOnlyAsHistory(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, disposition, receiptState string
@@ -35,7 +35,8 @@ func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"))
+			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"),
+				map[string]any{"id": plannedRetro, "role": "retro", "needs": []string{"review"}})
 			project := core.LegionProjectOfForTest(f.Issue.Key)
 			parent := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the Legion parent",
 				apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -61,18 +62,13 @@ func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T
 			review := f.Take(t, "review", f.Team)
 			reviewer := f.Worker(t, "session-fold-retro-reviewer")
 			f.ReportReview(t, review, f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
-			generated := generatedRoleSlots(f.Workflow(t), "join", "review")
-			index := slices.IndexFunc(generated, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" && slot.Ready })
-			if index < 0 {
-				t.Fatalf("the reviewed source produced no ready generated retro: %+v", generated)
-			}
-			slot := generated[index]
+			slot := apitest.TaskSlotIn(t, f.Workflow(t), plannedRetro)
 			takePath := "/tasks/" + url.PathEscape(slot.Key) + "/take"
 			take := apitest.TakeTaskBody(f.Team, uuid.NewString(), slot.ReadinessRevision)
-			grant := apitest.DecodeBody[workflowstore.TaskGrant](t, apitest.WantStatus(t, "take the generated retro",
+			grant := apitest.DecodeBody[workflowstore.TaskGrant](t, apitest.WantStatus(t, "take the planned retro",
 				f.Call(t, http.MethodPost, takePath, f.Daemon, take), http.StatusOK))
 			if grant.Attempt == "" || grant.Task != slot.Key || grant.TeamRun != f.Team {
-				t.Fatalf("take granted %+v, want the generated retro %s for %s", grant, slot.Key, f.Team)
+				t.Fatalf("take granted %+v, want the planned retro %s for %s", grant, slot.Key, f.Team)
 			}
 			worker := f.Worker(t, "session-fold-retro-worker")
 			binding := f.ConfirmAt(t, grant.Attempt, worker, apitest.TaskWorkflowHead)
@@ -80,7 +76,7 @@ func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T
 			confirmed := apitest.TaskAttemptIn(t, before, grant.Attempt)
 			if launch := confirmed.LatestLaunch(); !before.Open || !confirmed.Current || confirmed.Report != nil ||
 				launch == nil || launch.Session != worker.Token || launch.Retired || len(confirmed.Launches) != 1 {
-				t.Fatalf("before close, want the open child's bound generated retro: %+v", confirmed)
+				t.Fatalf("before close, want the open child's bound planned retro: %+v", confirmed)
 			}
 			runPath := "/runs/" + grant.Attempt
 			launchEligibility := func() *httptest.ResponseRecorder {

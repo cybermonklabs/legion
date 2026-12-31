@@ -30,16 +30,16 @@ func TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun(
 	)
 	ctx := t.Context()
 	facts := &factCollector{}
-	r := launchGeneratedRetro(t, []intake.Handler{facts})
+	r := launchPlannedRetro(t, []intake.Handler{facts})
 	r.client.launch = r.launch.TaskLaunch
 	retro := r.snapshot.Attempts[0]
-	retro.Launches = []dispatch.WorkflowLaunch{{Number: r.launch.Launch, Session: generatedRetroSession, Placement: r.client.placement}}
+	retro.Launches = []dispatch.WorkflowLaunch{{Number: r.launch.Launch, Session: plannedRetroSession, Placement: r.client.placement}}
 	besideMerge := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Revision: 5, Status: "in_progress", Open: true, Labeled: true,
-		Plan: &dispatch.WorkflowPlan{ID: "selected-plan", Tasks: []dispatch.WorkflowTask{{ID: "build", Role: "implementer", Merges: new(true)}}},
+		Plan: &dispatch.WorkflowPlan{ID: "selected-plan", Tasks: []dispatch.WorkflowTask{{ID: "build", Role: "implementer", Merges: new(true)}, retro.Definition}},
 		Tasks: []dispatch.WorkflowTaskSlot{
 			{ID: "build", Key: build, Role: "implementer", Attempt: buildAttempt, DeliveryReady: new(false)},
 			{ID: merger, Key: merger, Role: "merger", Serves: new(build), Ready: true},
-			{ID: generatedRetroTask, Key: generatedRetroTask, Role: "retro", Serves: new(build), TeamRun: r.team, Attempt: custodyTestAttempt},
+			{ID: plannedRetroID, Key: plannedRetroTask, Role: "retro", TeamRun: r.team, Attempt: custodyTestAttempt},
 		},
 		Attempts: []dispatch.WorkflowAttempt{{ID: buildAttempt, Task: "build", TaskKey: build, Current: true, Decision: "pass", PassStands: true,
 			Delivered: true, Report: &report.Receipt{ID: "build-result", Status: report.Accepted}}, retro},
@@ -49,19 +49,19 @@ func TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun(
 
 	declaredAt := time.Now().UTC()
 	wakeAt := declaredAt.Add(30 * time.Second).Truncate(time.Second)
-	response := r.post("/legion/v1/claims/wait", api.WaitRequest{ClaimToken: r.spec.Claim, SessionID: generatedRetroSession, Secret: r.secret,
+	response := r.post("/legion/v1/claims/wait", api.WaitRequest{ClaimToken: r.spec.Claim, SessionID: plannedRetroSession, Secret: r.secret,
 		WaitingOn: waitingOn, WakeAt: wakeAt.Format(time.RFC3339)}, http.StatusOK)
 	var answer api.WaitResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || answer.Wait == nil {
 		t.Fatalf("decode the retro's declared wait from %s: %v", response.Body, err)
 	}
 	view := *answer.Wait
-	if view.Kind != "task" || view.Issue != custodyTestIssue || view.Claim != r.spec.Claim || view.Task != generatedRetroTask ||
+	if view.Kind != "task" || view.Issue != custodyTestIssue || view.Claim != r.spec.Claim || view.Task != plannedRetroTask ||
 		view.TaskAttempt != custodyTestAttempt || view.TaskLaunch != r.launch.Launch || view.WaitingOn != waitingOn || !view.WakeAt.Equal(wakeAt) {
 		t.Fatalf("the retro's wait 30 seconds ahead = %+v, want the task wait of launch %d of its own attempt %s until %s",
 			view, r.launch.Launch, custodyTestAttempt, wakeAt)
 	}
-	proof := report.TaskWaitProof{Task: generatedRetroTask, Attempt: custodyTestAttempt, Launch: r.launch.Launch, Session: generatedRetroSession,
+	proof := report.TaskWaitProof{Task: plannedRetroTask, Attempt: custodyTestAttempt, Launch: r.launch.Launch, Session: plannedRetroSession,
 		TeamRun: r.team, BindingID: r.launch.BindingID}
 	if declared, _ := r.client.waitWrites(); len(declared) != 1 || declared[0].TaskWaitProof != proof {
 		t.Fatalf("the retro's wait reached Dispatch as %+v, want one declaration with its own launch proof %+v", declared, proof)
@@ -84,7 +84,7 @@ func TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun(
 		return taskgraph.Decide(inputs)
 	}
 	touchesRetro := func(actions []taskgraph.Action) bool {
-		return slices.ContainsFunc(actions, func(action taskgraph.Action) bool { return action.Task == generatedRetroTask })
+		return slices.ContainsFunc(actions, func(action taskgraph.Action) bool { return action.Task == plannedRetroTask })
 	}
 	if actions := decide(besideMerge); !slices.Contains(actions, taskgraph.Action{Kind: taskgraph.Launch, Task: merger}) || touchesRetro(actions) {
 		t.Fatalf("while the retro waits, the decisions beside the merge are %+v; want the merger launched and the retro left running", actions)
@@ -141,9 +141,9 @@ func TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun(
 	}
 	text := "The time of your wait " + view.ID + " came.\nYou waited on this: " + waitingOn +
 		"\nContinue the work as it stands. If you must wait more, declare a new wait."
-	if len(sent) != 1 || sent[0].Target != generatedRetroSession || sent[0].Text != text ||
+	if len(sent) != 1 || sent[0].Target != plannedRetroSession || sent[0].Text != text ||
 		sent[0].IdempotencyKey != record.OutboxPublishKey(row.ID, row.CreatedAt) {
-		t.Fatalf("the retro's deadline sent %+v, want one message %q to its open session %s", sent, text, generatedRetroSession)
+		t.Fatalf("the retro's deadline sent %+v, want one message %q to its open session %s", sent, text, plannedRetroSession)
 	}
 	if _, ended := r.client.waitWrites(); len(ended) != 1 || ended[0] != proof {
 		t.Fatalf("the retro's deadline ended its wait in Dispatch with %+v, want once with its launch proof %+v", ended, proof)

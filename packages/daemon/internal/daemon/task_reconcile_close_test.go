@@ -505,14 +505,20 @@ func (s twoMergeRetroSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime
 	return runtime.SpawnSpec{ReviewHead: s.head}, nil
 }
 
-func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
+func TestTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		change    func(*dispatch.WorkflowLaunch, time.Time)
 		cancelled bool
 		keeps     bool
+		manual    bool
+		child     bool
+		legacy    bool
 	}{
 		{name: "the bound session", keeps: true},
+		{name: "ordinary manual close", keeps: true, manual: true},
+		{name: "child close", keeps: true, child: true},
+		{name: "legacy bound session", keeps: true, legacy: true},
 		{name: "another session", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Session = "ses-other" }},
 		{name: "an ended launch", change: func(l *dispatch.WorkflowLaunch, now time.Time) { l.EndedAt = &now }},
 		{name: "a replaced launch", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Retired = true }},
@@ -520,7 +526,11 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			const issue, project, task = custodyTestIssue, "LEGION", "generated/retro/1/default/build"
+			const issue, project = custodyTestIssue, "LEGION"
+			task, taskID := "default/look-back", "look-back"
+			if tc.legacy {
+				task, taskID = "generated/retro/1/default/build", "generated/retro/1/default/build"
+			}
 			const revision, eventID = 10, 12
 			const rightHead = "e7a6bac7c4d1c5dda7be69c9117095c5bdb70222"
 			now := time.Now().UTC().Truncate(time.Microsecond)
@@ -529,6 +539,14 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			root := record.Issue{Key: issue, Project: project, Tree: issue, Title: "Build",
 				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1,
 				Status: "in_progress", DispatchStatus: "in_progress", Phase: phase.Implementing, Rank: "U", LastDispatchSeq: 1}
+			tree := issue
+			if tc.child {
+				tree = "LEGION-208"
+				parent := root
+				parent.Key, parent.Tree = tree, tree
+				putOutboxIssue(t, pool, records, parent)
+				root.Parent, root.Tree = &tree, tree
+			}
 			putOutboxIssue(t, pool, records, root)
 			st := openOutboxStore(t, pool)
 			rig := newIssueRig(t)
@@ -598,24 +616,38 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 				tc.change(&shown, now)
 			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: project, Revision: revision, Status: "done", Labeled: true,
-				Tasks: []dispatch.WorkflowTaskSlot{{ID: task, Key: task, Role: "retro", Serves: new("default/build"),
+				Tasks: []dispatch.WorkflowTaskSlot{{ID: taskID, Key: task, Role: "retro",
 					Attempt: custodyTestAttempt, TeamRun: take.TeamRun, LaunchReady: true, Cancelled: tc.cancelled}},
 				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Task: task, TaskKey: task, Current: true,
 					TeamProject: project, TeamRun: take.TeamRun, Launches: []dispatch.WorkflowLaunch{shown},
-					Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: "retro"}}},
+					Definition: dispatch.WorkflowTask{ID: taskID, Role: "retro"}}},
+			}
+			if !tc.legacy {
+				snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{snapshot.Attempts[0].Definition}}
+			}
+			actor := map[string]string{"kind": "session", "id": dispatch.DaemonSession(project)}
+			disposition := "verified"
+			if tc.manual {
+				actor = map[string]string{"kind": "user", "id": "alice"}
+				disposition = "ordinary"
+			}
+			if tc.child {
+				snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: tree}
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
 				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/workflow":
 					_ = json.NewEncoder(w).Encode(snapshot)
+				case tc.child && req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue:
+					w.WriteHeader(http.StatusNotFound)
 				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/events" && req.URL.Query().Get("ids") == "12":
 					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []map[string]any{{"id": eventID, "seq": revision, "type": "issue.closed",
 						"issue_key": issue, "project": project, "created_at": now,
-						"actor": map[string]any{"kind": "session", "id": dispatch.DaemonSession(project)},
-						"payload": map[string]any{"key": issue, "status": "done", "title": root.Title, "rank": root.Rank,
+						"actor": actor,
+						"payload": map[string]any{"key": issue, "status": "done", "title": root.Title, "rank": root.Rank, "parent": root.Parent,
 							"labels": []string{"legion"}, "resolved_repo": root.Repo, "closed_at": now,
-							"close": map[string]string{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}}}))
+							"close": map[string]string{"disposition": disposition, "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}}}))
 				default:
 					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL)
 					w.WriteHeader(http.StatusNotFound)
@@ -637,9 +669,23 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			closed, err := store.ReadOnly(ctx, pool, "the verified close", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 				return records.Issue(ctx, tx, issue)
 			})
-			if err != nil || closed == nil || !closed.VerifiedClosedRoot() || !closed.ClosedOnChecksAt.Equal(now) ||
-				closed.Phase != phase.Done || !closed.Lingers() {
-				t.Fatalf("verified close with an unreported retro left issue %+v, error %v", closed, err)
+			if err != nil || closed == nil || closed.Phase != phase.Done ||
+				!tc.manual && (closed.ClosedOnChecksAt == nil || !closed.ClosedOnChecksAt.Equal(now)) || closed.Lingers() == tc.child {
+				t.Fatalf("close with an unreported retro left issue %+v, error %v", closed, err)
+			}
+			if tc.child {
+				parent := dispatch.WorkflowSnapshot{Issue: tree, Project: project, Revision: revision + 1, Status: "done",
+					Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "child", Role: "implementer", ChildIssue: issue}}}}
+				fact := intake.DispatchIssue{Key: tree, Seq: revision + 1, Type: "issue.closed", Status: "done", CreatedAt: now,
+					Title: root.Title, Rank: root.Rank, Labels: []string{"legion"}, ResolvedRepo: root.Repo,
+					DaemonActor: true, VerifiedCloseAt: &now}
+				if err := queue.applyTaskCloseFact(ctx, parent, eventID+1, fact); err != nil {
+					t.Fatalf("close the parent after closing the child: %v", err)
+				}
+				var parentClosed bool
+				if err := pool.QueryRow(ctx, `select status = 'done' from issues where key = $1`, tree).Scan(&parentClosed); err != nil || !parentClosed {
+					t.Fatalf("the parent did not close while its child's retro ran: %t, %v", parentClosed, err)
+				}
 			}
 
 			var suspends int
@@ -650,7 +696,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 				t.Fatalf("issue suspension rows = %d, keep retro = %t", suspends, tc.keeps)
 			}
 			rows, err := pool.Query(ctx, `select id, payload from outbox where issue = $1
-				and kind = 'supervise' and payload->>'op' = 'end_session' order by id`, issue)
+				and kind = 'supervise' and payload->>'op' in ('end_session', 'issue_close') order by id`, issue)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -669,7 +715,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 					t.Fatalf("apply the close's stop row %d: %v", stop.ID, err)
 				}
 			}
-			if got := other.Claim().State; got != supervise.StateQueued {
+			if got := other.Claim().State; got == supervise.StateWorking || got == supervise.StateIdle || got == supervise.StateReady {
 				t.Fatalf("the other worker is %s after close, want its session stopped", got)
 			}
 			got := retro.Claim()

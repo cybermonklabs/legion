@@ -265,7 +265,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	podFree := len(retro) == 0
+	podFree := len(retro) == 0 && len(nativeRetros) == 0
 	var checking claim.Token
 	if len(merges) > 0 && e.checkRole() != "" {
 		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
@@ -314,7 +314,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 	}
-	spared := spareClaim(slices.Clone(retro), checking)
+	spared := spareClaim(slices.Concat(retro, nativeRetros), checking)
 	if !holding || stopNeedsRelease(ctx, issue) {
 		request := record.SuperviseRequest{Op: op, CutsTurn: cutsTurn && status != record.DoneStatus,
 			Release: stopsWork(status) && op == "end_session", Reason: leftReason(issue.Key, status)}
@@ -784,14 +784,14 @@ func InWorkflow(issue record.Issue) bool {
 	return issue.Standing().InWorkflow(record.OutOfWorkflow)
 }
 
-func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, root record.Issue, retros []intake.TaskCloseRetro) ([]claim.Token, error) {
-	project, err := claim.ProjectToken(root.Project)
+func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, retros []intake.TaskCloseRetro) ([]claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return nil, err
 	}
 	var kept []claim.Token
 	for _, retro := range retros {
-		if retro.Issue != root.Key {
+		if retro.Issue != issue.Key && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			continue
 		}
 		var token claim.Token
@@ -802,7 +802,7 @@ func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, root record.Issue, ret
 			join issues i on i.key = team.issue
 			join claims c on c.token = l.claim_token and c.issue = i.key
 			left join pending_task_deliveries d on d.claim_token = c.token
-			where l.issue = $1 and c.tree = $1 and c.project = $2
+			where l.issue = $1 and i.tree = $8 and c.tree in (i.key, i.tree) and c.project = $2
 			  and l.task_key = $3 and l.attempt = $4::uuid and l.launch = $5 and l.team_run = $6::uuid
 			  and l.session = $7 and c.session = l.session and l.session <> '' and l.ended_at is null
 			  and i.stopped_by = '' and not c.over and c.state in ('ready', 'idle', 'working')
@@ -811,7 +811,7 @@ func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, root record.Issue, ret
 			  and (d.claim_token is null or (d.delivery_id = l.binding_id::text and
 			       d.task_launch @> jsonb_build_object('delivery_id', d.delivery_id, 'issue', l.issue, 'task', l.task_key,
 			           'attempt', l.attempt, 'launch', l.launch, 'team_run', l.team_run, 'binding_id', l.binding_id)))`,
-			root.Key, project, retro.Task, retro.Attempt, retro.Launch, retro.TeamRun, retro.Session).Scan(&token)
+			retro.Issue, project, retro.Task, retro.Attempt, retro.Launch, retro.TeamRun, retro.Session, issue.Tree).Scan(&token)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
@@ -879,8 +879,10 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 			spared[member.Key] = spareClaim(spared[member.Key], worker)
 		}
 		keep := spared[member.Key]
-		if member.Key == root.Key {
-			keep = slices.Concat(keep, nativeRetros)
+		for _, token := range nativeRetros {
+			if issue, _ := token.Issue(); issue == member.Key {
+				keep = spareClaim(keep, token)
+			}
 		}
 		request := record.SuperviseRequest{Op: "end_session", CutsTurn: cutsTurn, Release: stops,
 			Reason: fmt.Sprintf("the tree of %s lingers", root.Key)}

@@ -72,11 +72,13 @@ func TestGeneratedMergerTakeUsesRecordedIssueRepositoryWithoutPull(t *testing.T)
 	readRepository(team.Daemon, apitest.SettlementRepo)
 }
 
-func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
+func TestMergerAndPlannedRetroUseOrdinaryTaskCustody(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.HoldSettlementRepository(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
-	doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", ":::plan_task{#work}\nImplement the change.\n:::\n\n:::plan_task{#review}\nReview the change.\n:::\n")
+	doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md",
+		":::plan_task{#work}\nImplement the change.\n:::\n\n:::plan_task{#review}\nReview the change.\n:::\n\n"+
+			":::plan_task{#look-back}\nReview how the plan worked.\n:::\n")
 	planID := uuid.NewString()
 	selectPlan := func(version int) model.PlanRecord {
 		t.Helper()
@@ -86,12 +88,13 @@ func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 				"tasks": []map[string]any{
 					{"id": "work", "role": "implementer", "merges": true},
 					{"id": "review", "role": "reviewer", "attests": []string{"work"}},
+					{"id": plannedRetro, "role": "retro", "needs": []string{"review"}},
 				},
 			}), http.StatusOK))
 	}
 	selected := selectPlan(1)
-	if selected.ID != planID || len(selected.Tasks) != 2 || selected.Tasks[0].ID != "work" || selected.Tasks[1].ID != "review" {
-		t.Fatalf("selected plan = %+v, want the architect's work and review", selected)
+	if selected.ID != planID || len(selected.Tasks) != 3 || selected.Tasks[0].ID != "work" || selected.Tasks[1].ID != "review" || selected.Tasks[2].ID != plannedRetro {
+		t.Fatalf("selected plan = %+v, want the architect's work, review and retro", selected)
 	}
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
 	if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
@@ -119,9 +122,10 @@ func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 
 	ready := generatedRoleSlots(standing, "work", "review")
 	if len(ready) != 2 || !ready[0].Ready || !ready[1].Ready || ready[0].Key == ready[1].Key {
-		t.Fatalf("standing review yielded generated slots %+v, want distinct ready merger and retro", ready)
+		t.Fatalf("standing review yielded slots %+v, want a ready merger and the planned retro", ready)
 	}
-	firstOccurrence := generatedRoleOccurrence(t, f, apitest.TaskSlotIn(t, standing, "work").Key, ready)
+	mergerSlot := apitest.TaskSlotIn(t, standing, "generated/merger/1/"+apitest.TaskSlotIn(t, standing, "work").Key)
+	firstOccurrence := generatedRoleOccurrence(t, f, *mergerSlot.Serves, []workflowstore.TaskSlot{mergerSlot})
 	byRole := make(map[string]workflowstore.TaskAttempt)
 	var retroWorker testserver.TourCaller
 	var retroBinding string
@@ -131,7 +135,7 @@ func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 		binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
 		stored := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
 		if stored.TaskKey != slot.Key || len(stored.Launches) != 1 || stored.Launches[0].Session != worker.Token {
-			t.Fatalf("ordinary confirmation did not bind the generated task %s: %+v", slot.Key, stored)
+			t.Fatalf("ordinary confirmation did not bind task %s: %+v", slot.Key, stored)
 		}
 		byRole[stored.Definition.Role] = stored
 		if stored.Definition.Role == "retro" {
@@ -170,18 +174,16 @@ func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 	after := f.Workflow(t)
 	slots := generatedRoleSlots(after, "work", "review")
 	if len(slots) != 2 {
-		t.Fatalf("replay, edit and retry left %d generated slots, want the original pair: %+v", len(slots), slots)
+		t.Fatalf("replay, edit and retry left %d merger and retro slots, want the original pair: %+v", len(slots), slots)
 	}
-	if current := generatedRoleOccurrence(t, f, apitest.TaskSlotIn(t, after, "work").Key, slots); current != firstOccurrence {
+	if current := generatedRoleOccurrence(t, f, *mergerSlot.Serves, []workflowstore.TaskSlot{apitest.TaskSlotIn(t, after, mergerSlot.ID)}); current != firstOccurrence {
 		t.Fatalf("plan replay, edit or retry changed the merge occurrence from %s to %s", firstOccurrence, current)
 	}
-	for _, slot := range slots {
-		if slot.Key == retro.TaskKey && slot.Attempt == retro.ID && !slot.Ready {
-			continue
-		}
-		if slot.Key != merger.TaskKey || slot.Attempt != merger.ID {
-			t.Fatalf("replay, edit or retry changed generated slot identity or custody: %+v", slot)
-		}
+	if slot := apitest.TaskSlotIn(t, after, mergerSlot.ID); slot.Attempt != merger.ID {
+		t.Fatalf("replay, edit or retry changed merger custody: %+v", slot)
+	}
+	if slot := apitest.TaskSlotIn(t, after, plannedRetro); slot.Attempt != retro.ID || slot.Ready {
+		t.Fatalf("replay, edit or retry changed retro custody: %+v", slot)
 	}
 	if now := apitest.TaskAttemptIn(t, after, retro.ID); now.Report == nil || len(now.Launches) != 1 {
 		t.Fatalf("the original retro lost its result or launched again: %+v", now)
@@ -191,11 +193,7 @@ func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 	}
 }
 
-// R2 and R13: in the default plan, whose tasks are those taskgraph.DefaultGraph makes of an
-// implementer, a reviewer and acceptance, the generated merger and retro wait for the architect's
-// acceptance as well as the independent review. After the review passes neither is ready; the
-// acceptance at the reviewed head makes one of each ready.
-func TestTheDefaultPlansMergerAndRetroWaitForAcceptance(t *testing.T) {
+func TestTheDefaultPlansMergerWaitsForAcceptance(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.HoldSettlementRepository(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
@@ -242,8 +240,8 @@ func TestTheDefaultPlansMergerAndRetroWaitForAcceptance(t *testing.T) {
 		roles = append(roles, slot.Role)
 	}
 	slices.Sort(roles)
-	if !slices.Equal(roles, []string{"merger", "retro"}) {
-		t.Fatalf("acceptance made generated tasks %+v ready, want one merger and one retro", after)
+	if !slices.Equal(roles, []string{"merger"}) {
+		t.Fatalf("acceptance made generated tasks %+v ready, want only the merger", after)
 	}
 }
 
@@ -302,8 +300,8 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 	secondWork := finish("second", secondPull, apitest.LifecycleNextHead)
 	pass("first", apitest.SettlementPull, apitest.TaskWorkflowHead)
 	firstSlots := ready()
-	if len(firstSlots) != 2 {
-		t.Fatalf("only the first pull request has a standing review; ready generated slots = %+v, want its pair", firstSlots)
+	if len(firstSlots) != 1 || firstSlots[0].Role != "merger" {
+		t.Fatalf("only the first pull request has a standing review; ready generated slots = %+v, want its merger", firstSlots)
 	}
 	firstOccurrence := generatedRoleOccurrence(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "first").Key, firstSlots)
 	for _, slot := range firstSlots {
@@ -316,8 +314,8 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 	}
 	pass("second", secondPull, apitest.LifecycleNextHead)
 	secondSlots := ready()
-	if len(secondSlots) != 2 {
-		t.Fatalf("second independent review yielded %+v, want a second ready pair", secondSlots)
+	if len(secondSlots) != 1 || secondSlots[0].Role != "merger" {
+		t.Fatalf("second independent review yielded %+v, want only the second merger", secondSlots)
 	}
 	if secondOccurrence := generatedRoleOccurrence(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "second").Key, secondSlots); firstOccurrence == secondOccurrence {
 		t.Fatalf("two distinct merging tasks share merge occurrence %s", firstOccurrence)
@@ -1021,7 +1019,7 @@ func TestTaskPlanHoldsMergeWorkUntilTheReviewerReportsItsBoundHead(t *testing.T)
 	if result := apitest.TaskAttemptIn(t, after, review); !result.PassStands || result.Report == nil || result.Report.Commit != apitest.TaskWorkflowHead {
 		t.Fatalf("the same bound reviewer could not report the exact head: %+v", result)
 	}
-	if slots := generatedRoleSlots(after, "join", "review"); len(slots) != 2 || !slots[0].Ready || !slots[1].Ready {
+	if slots := generatedRoleSlots(after, "join", "review"); len(slots) != 1 || !slots[0].Ready || slots[0].Role != "merger" {
 		t.Fatalf("the exact-head replacement review left merge work unavailable: %+v", slots)
 	}
 }
@@ -1030,7 +1028,7 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t)
 	doc := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md",
 		":::plan_task{#join}\nJoin the work.\n:::\n\n:::plan_task{#review}\nReview the work.\n:::\n\n"+
-			":::plan_task{#other}\nPrepare the other work.\n:::\n")
+			":::plan_task{#other}\nPrepare the other work.\n:::\n\n:::plan_task{#look-back}\nReview the plan.\n:::\n")
 	planID := uuid.NewString()
 	reviewToProducer := false
 	selectPlan := func(version int, reviewMerges bool) {
@@ -1043,7 +1041,8 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 		}
 		apitest.WantStatus(t, "select the owner plan", f.Call(t, http.MethodPut, "/plans/"+planID, f.Daemon, map[string]any{
 			"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": version,
-			"tasks": []map[string]any{apitest.JoinedTask(), reviewTask, {"id": "other", "role": "implementer", "merges": false}},
+			"tasks": []map[string]any{apitest.JoinedTask(), reviewTask, {"id": "other", "role": "implementer", "merges": false},
+				{"id": plannedRetro, "role": "retro", "needs": []string{"review"}}},
 		}), http.StatusOK)
 	}
 	selectPlan(1, false)
@@ -1078,12 +1077,7 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 		}
 	}
 	requireGatePass("before retro")
-	slots := generatedRoleSlots(f.Workflow(t), "join", "review")
-	index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" })
-	if index < 0 {
-		t.Fatalf("the current review started no generated retro: %+v", slots)
-	}
-	retro := testserver.TakeGeneratedRolesTask(t, f, slots[index])
+	retro := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), plannedRetro))
 	worker := f.Worker(t, "session-gate-retro")
 	f.ReportFor(t, retro, f.ConfirmAt(t, retro, worker, apitest.TaskWorkflowHead), worker, report.Facts{Summary: "Retro complete"})
 	requireGatePass("after retro")
@@ -1178,8 +1172,8 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 		!slices.Equal(accepted.Inputs, []workflowstore.AttemptInput{{Attempt: review}}) {
 		t.Fatalf("acceptance did not stand on the exact reviewer input and shared revision without a pull: %+v", accepted)
 	}
-	if slots := generatedRoleSlots(f.Workflow(t), "join", "review", "accept"); len(slots) != 2 {
-		t.Fatalf("same-head review did not qualify both generated tasks: %+v", slots)
+	if slots := generatedRoleSlots(f.Workflow(t), "join", "review", "accept"); len(slots) != 1 {
+		t.Fatalf("same-head review did not qualify the merger: %+v", slots)
 	}
 	deps := (*api.ServerDepsForTest(f.Served))
 	deps.GitHub = h.GitHubClient()
@@ -1202,8 +1196,8 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 		t.Fatalf("the gate fixture did not verify the actual base merge: %+v, %v", result, err)
 	}
 	after := f.Workflow(t)
-	if slots := generatedRoleSlots(after, "join", "review", "accept"); len(slots) != 2 || !slots[0].Ready || !slots[1].Ready {
-		t.Fatalf("verified forward merge did not carry the needs-only acceptance into merger and retro readiness: %+v", slots)
+	if slots := generatedRoleSlots(after, "join", "review", "accept"); len(slots) != 1 || !slots[0].Ready {
+		t.Fatalf("verified forward merge did not carry the needs-only acceptance into merger readiness: %+v", slots)
 	}
 	if got := apitest.TaskSlotIn(t, after, "review"); got.Ready || got.Attempt != review {
 		t.Fatalf("verified forward merge reopened the existing review: %+v", got)
@@ -1355,20 +1349,9 @@ func (r *recordsIssue) merge(t *testing.T, source string, pull int, head, merge 
 	t.Helper()
 	workflow := r.Workflow(t)
 	served := apitest.TaskSlotIn(t, workflow, source).Key
-	var merger, retro workflowstore.TaskSlot
-	for _, slot := range workflow.Tasks {
-		if slot.Serves == nil || *slot.Serves != served || slot.Cancelled {
-			continue
-		}
-		switch slot.Role {
-		case "merger":
-			merger = slot
-		case "retro":
-			retro = slot
-		}
-	}
-	if !merger.Ready || !retro.Ready {
-		t.Fatalf("the passing review of %s made ready merger %+v and retro %+v, want both", source, merger, retro)
+	merger := apitest.TaskSlotIn(t, workflow, "generated/merger/1/"+served)
+	if !merger.Ready {
+		t.Fatalf("the passing review of %s did not make the merger ready: %+v", source, merger)
 	}
 	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, merger)
 	worker, binding := r.launch(t, attempt, merger.ID, "merge", "merger", pull, head)
@@ -1383,11 +1366,9 @@ func (r *recordsIssue) merge(t *testing.T, source string, pull int, head, merge 
 	}
 	r.finish(t, attempt, binding, worker, report.Facts{Summary: "Merged", Commit: head,
 		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull, MergeCommit: merge}})
-	attempt = testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, retro)
-	worker, binding = r.launch(t, attempt, retro.ID, "retro", "retro", 0, "")
-	traced := r.trace[attempt]
-	traced.pull, traced.start = pull, head
-	r.trace[attempt] = traced
+	retroID := source + "-retro"
+	attempt = r.take(t, retroID)
+	worker, binding = r.launch(t, attempt, retroID, "step", "retro", pull, head)
 	facts := report.Facts{Summary: "Looked back at the plan"}
 	if rated != nil {
 		facts.Rating, facts.RatingReason = rated.Rating, rated.RatingReason
@@ -1446,7 +1427,8 @@ func TestTheIssueReadTakesEachAttemptFromItsLaunchAndItsReport(t *testing.T) {
 	r := newRecordsIssue(t, map[int]string{pull: launched},
 		map[string]any{"id": "work", "role": "implementer", "merges": true},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}},
-		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}},
+		map[string]any{"id": "work-retro", "role": "retro", "needs": []string{"review"}})
 	work := r.take(t, "work")
 	worker, binding := r.launch(t, work, "work", "step", "implementer", pull, launched)
 	r.finish(t, work, binding, worker, report.Facts{Summary: "Work ready", Commit: pushed, Body: "{}",
@@ -1477,7 +1459,9 @@ func TestTheIssueReadKeepsBothDeliveriesAndEachRetrosOwnRating(t *testing.T) {
 		map[string]any{"id": "left", "role": "implementer", "merges": true},
 		map[string]any{"id": "right", "role": "implementer", "merges": true},
 		map[string]any{"id": "left-review", "role": "reviewer", "attests": []string{"left"}},
-		map[string]any{"id": "right-review", "role": "reviewer", "attests": []string{"right"}})
+		map[string]any{"id": "right-review", "role": "reviewer", "attests": []string{"right"}},
+		map[string]any{"id": "left-retro", "role": "retro", "needs": []string{"left-review"}},
+		map[string]any{"id": "right-retro", "role": "retro", "needs": []string{"right-review"}})
 	r.deliver(t, "left", "left-review", first, firstHead, strings.Repeat("a", 40),
 		&report.Facts{Rating: new(4), RatingReason: new("The split kept each merge small.")})
 	r.deliver(t, "right", "right-review", second, secondHead, strings.Repeat("c", 40), nil)

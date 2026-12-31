@@ -109,8 +109,8 @@ func TestTaskCutoverImportKeepsExactlyOneMergeOfADoneTask(t *testing.T) {
 		if got := apitest.TaskAttemptIn(t, view, work); !got.Delivered {
 			t.Fatalf("the import did not carry the delivered task: %+v", got)
 		}
-		if slot := slotOf(view, retro); slot == nil || !slot.Ready {
-			t.Fatalf("the delivered task's retro %s is not ready, so its generated slots are not this generation's: %+v", retro, view.Tasks)
+		if slot := slotOf(view, retro); slot != nil {
+			t.Fatalf("the delivered task offered an unplanned retro: %+v", slot)
 		}
 		if slot := slotOf(view, merger); slot != nil && slot.Ready {
 			t.Fatalf("the delivered task offers a ready merger: %+v", slot)

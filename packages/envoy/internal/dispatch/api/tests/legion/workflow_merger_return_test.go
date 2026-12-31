@@ -34,23 +34,25 @@ type boundMergerFixture struct {
 // newBoundMergerFixture launches a generated merger on the pull request of passing, reviewed work
 // whose required check "CI / Startup" passed at the merged head, as CheckDelivery's live witness
 // did.
-func newBoundMergerFixture(t *testing.T) boundMergerFixture {
+func newBoundMergerFixture(t *testing.T, extra ...map[string]any) boundMergerFixture {
 	t.Helper()
-	return newBoundMergerFixtureAt(t, apitest.TaskWorkflowHead, "")
+	return newBoundMergerFixtureAt(t, apitest.TaskWorkflowHead, "", extra...)
 }
 
-func newBoundMergerFixtureAt(t *testing.T, launchHead, base string) boundMergerFixture {
+func newBoundMergerFixtureAt(t *testing.T, launchHead, base string, extra ...map[string]any) boundMergerFixture {
 	t.Helper()
-	m := takeUnconfirmedMergerAt(t, launchHead, base)
+	m := takeUnconfirmedMergerAt(t, launchHead, base, extra...)
 	m.binding = m.ConfirmAt(t, m.merger, m.mergerWorker, launchHead)
 	return m
 }
 
-func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerFixture {
+func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string, extra ...map[string]any) boundMergerFixture {
 	t.Helper()
-	f := testserver.NewTaskSettlementFixture(t,
-		map[string]any{"id": "work", "role": "implementer", "merges": true},
-		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	tasks := []map[string]any{
+		{"id": "work", "role": "implementer", "merges": true},
+		{"id": "review", "role": "reviewer", "attests": []string{"work"}},
+	}
+	f := testserver.NewTaskSettlementFixture(t, append(tasks, extra...)...)
 	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
 	apitest.SeedExec(t, f.Database, "record the fixture pull's applicability and attribution", `
 		update pull_request_heads set attribution_complete = true, head_ref = 'checked'
@@ -527,10 +529,7 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 	}
 }
 
-// v-merge: a merge has one retro, and the merge does not wait for it. After the merger returns the
-// candidate for a failed required check and the fix passes review again, only a new merger starts,
-// while the one retro keeps its attempt, running or reported. The retry merges the fix with the
-// retro still unreported, and the delivery starts no second retro.
+// The merge retry does not repeat a planned retro that covered the first candidate.
 func TestARetryAfterAReturnedMergeStartsOnlyTheMerger(t *testing.T) {
 	for _, retroReports := range []bool{false, true} {
 		name := "retro running"
@@ -538,17 +537,13 @@ func TestARetryAfterAReturnedMergeStartsOnlyTheMerger(t *testing.T) {
 			name = "retro reported"
 		}
 		t.Run(name, func(t *testing.T) {
-			m := newBoundMergerFixture(t)
+			m := newBoundMergerFixture(t, map[string]any{"id": plannedRetro, "role": "retro"})
 			apitest.SeedExec(t, m.Database, "record the protected default branch", `
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
-			generated := generatedRoleSlots(m.Workflow(t), "work", "review")
-			at := slices.IndexFunc(generated, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" && slot.Ready })
-			if at < 0 {
-				t.Fatalf("the reviewed head started no retro beside its merger: %+v", generated)
-			}
-			retroID, retroKey := generated[at].ID, generated[at].Key
-			retro := testserver.TakeGeneratedRolesTask(t, m.TaskSettlementFixture, generated[at])
+			slot := apitest.TaskSlotIn(t, m.Workflow(t), plannedRetro)
+			retroID, retroKey := slot.ID, slot.Key
+			retro := testserver.TakeGeneratedRolesTask(t, m.TaskSettlementFixture, slot)
 			retroWorker := m.Worker(t, "session-return-retro")
 			retroBinding := m.ConfirmAt(t, retro, retroWorker, apitest.TaskWorkflowHead)
 			if retroReports {
@@ -587,7 +582,7 @@ func TestARetryAfterAReturnedMergeStartsOnlyTheMerger(t *testing.T) {
 			reviewed := m.Workflow(t)
 			requireOneRetro("after the fix passed review", reviewed)
 			var ready []workflowstore.TaskSlot
-			for _, slot := range generatedRoleSlots(reviewed, "work", "review") {
+			for _, slot := range generatedRoleSlots(reviewed, "work", "review", plannedRetro) {
 				if slot.Ready {
 					ready = append(ready, slot)
 				}

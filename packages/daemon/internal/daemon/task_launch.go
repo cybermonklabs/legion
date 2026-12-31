@@ -1474,6 +1474,12 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	if opening != nil {
 		b.Repository, b.PullRequest = opening.Repository, opening.Number
 	}
+	if attempt.Definition.Role == string(claim.RoleRetro) && b.PullRequest == 0 && attempt.PreparedPlacement == nil {
+		if subject := retroInputPlacement(snapshot, attempt, b.Repository); subject.PullRequest > 0 {
+			b.Repository, b.PullRequest = subject.Repository, subject.PullRequest
+			b.Revision = subject.Revision
+		}
+	}
 	if b.Repository == "" && snapshot.Repository != nil {
 		b.Repository = *snapshot.Repository
 	}
@@ -1504,6 +1510,27 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		}
 	}
 	return b
+}
+
+func retroInputPlacement(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, repo string) report.Placement {
+	var subject report.Placement
+	for _, input := range attempt.Inputs {
+		source, found := taskAttemptOf(snapshot, input.Attempt)
+		if !found {
+			continue
+		}
+		pull := taskCloseReportedPull(source)
+		if pull == nil || pull.Number <= 0 || pull.Repository == "" || source.Report.Commit == "" ||
+			repo != "" && !strings.EqualFold(repo, pull.Repository) {
+			continue
+		}
+		if subject.PullRequest != 0 && (subject.PullRequest != pull.Number ||
+			!strings.EqualFold(subject.Repository, pull.Repository) || subject.Revision != source.Report.Commit) {
+			return report.Placement{}
+		}
+		subject.Repository, subject.PullRequest, subject.Revision = pull.Repository, pull.Number, source.Report.Commit
+	}
+	return subject
 }
 
 // importedQueuedTaskDelivery reads the import through w.bootStore, the store the launch path reads its

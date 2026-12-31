@@ -53,11 +53,8 @@ func (plan *Plan) generatedTasks() []generatedTask {
 		if !workflow.SeparatelyMerges(task) {
 			continue
 		}
-		duty := generatedTask{generation: plan.Generation, serves: task.TaskKey()}
-		for _, role := range []string{generatedMerger, generatedRetro} {
-			duty.role = role
-			generated = append(generated, duty)
-		}
+		duty := generatedTask{role: generatedMerger, generation: plan.Generation, serves: task.TaskKey()}
+		generated = append(generated, duty)
 		if plan.ProductionCheckRole != "" {
 			duty.role = generatedProduction
 			generated = append(generated, duty)
@@ -66,10 +63,8 @@ func (plan *Plan) generatedTasks() []generatedTask {
 	return generated
 }
 
-// generatedSource returns the plan task and the attempt that duty serves. Only the current
-// generation's duties have a source, except a retro or production check of an earlier generation
-// whose own slot holds a run taken for the delivered merge: that run keeps serving the merge after
-// a reopen, so it can launch again and report (mergeDutyElsewhere).
+// generatedSource returns the plan task and the attempt that duty serves. A production check
+// already held for a delivered merge keeps serving that merge after a reopen.
 func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAttempt) {
 	if w.Plan == nil {
 		return nil, nil
@@ -79,7 +74,7 @@ func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAtte
 		return nil, nil
 	}
 	attempt := w.TaskResultAttempt(slot)
-	if duty.role != generatedMerger && attempt != nil && attempt.Delivered &&
+	if duty.role == generatedProduction && attempt != nil && attempt.Delivered &&
 		(duty.generation == w.Plan.Generation || w.heldFor(duty, attempt.ID)) {
 		return (*PlanTask)(&attempt.Definition), attempt
 	}
@@ -150,6 +145,9 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 	if attempt != nil {
 		w.deriveHeldTaskSlot(slot, attempt)
 	}
+	if duty.role == generatedRetro {
+		return true
+	}
 	if !w.Open || slot.ClosedAt != nil || slot.Cancelled || slot.ReleaseRequired ||
 		duty.role != generatedMerger && attempt != nil && attempt.Report != nil {
 		return true
@@ -162,16 +160,10 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 	return true
 }
 
-// mergeDutyElsewhere returns the attempt of another slot of key's retro or production check, of any
-// generation of the plan, that does that work for the merge of the source attempt: an attempt that
-// reported on that merge, else one whose slot still holds it. A reopen selects a plan of a new
-// generation, and a generated slot's key names its generation, so the new plan holds a second slot
-// for a merge whose retro or production check an earlier generation ran or still runs. That merge
-// has its one retro and its one production check (R13), and the reopen starts only the requested
-// work (R22), so the second slot is not offered.
+// mergeDutyElsewhere finds an earlier production check of the same merge after a reopen.
 func (w *TaskWorkflow) mergeDutyElsewhere(key, source string) *TaskAttempt {
 	duty, generated := generatedTaskOf(key)
-	if !generated || duty.role == generatedMerger {
+	if !generated || duty.role != generatedProduction {
 		return nil
 	}
 	var held *TaskAttempt
@@ -222,8 +214,9 @@ func (w *TaskWorkflow) MergeProductionCheck(key, merge string) *TaskAttempt {
 func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 	slots := make([]TaskSlot, 0, len(w.Tasks))
 	for _, slot := range w.Tasks {
-		if _, generated := generatedTaskOf(slot.Key); generated {
-			if slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil {
+		if duty, generated := generatedTaskOf(slot.Key); generated {
+			if slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil &&
+				(duty.role != generatedRetro || w.ReleaseOwner(&slot) == nil) {
 				continue
 			}
 			if includeTakeRepository && (slot.Ready || slot.Attempt != "") {
@@ -246,9 +239,16 @@ func (w *TaskWorkflow) RevokedByFold(a *TaskAttempt) bool {
 	return a != nil && w.byAttempt[a.ID].revokedByFold
 }
 
-// HeldRetro allows a current generated retro to finish through a non-cancelling close.
+// HeldRetro allows a retro to finish through a non-cancelling close.
 func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
-	return !w.cancelledClose && attempt != nil && attempt.Current && !w.RevokedByFold(attempt) && IsGeneratedRetro(attempt)
+	if w.cancelledClose || attempt == nil || !attempt.Current || w.RevokedByFold(attempt) || attempt.Definition.Role != "retro" {
+		return false
+	}
+	if !IsGeneratedRetro(attempt) {
+		return true
+	}
+	launch := attempt.LatestLaunch()
+	return launch != nil && launch.Session != "" && !launch.Retired
 }
 
 // ProductionMerge gives the pull request a generated production attempt checks and the one merge it
@@ -318,15 +318,15 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 	if duty.role == generatedProduction {
 		return inputs, source.Delivered && w.Plan.ProductionCheckRole != ""
 	}
-	if source.Delivered {
-		return inputs, duty.role == generatedRetro
+	if source.Delivered || duty.role != generatedMerger {
+		return nil, false
 	}
 	pull := w.ReportedPull(source)
 	if pull == nil && (ResultPullRequest(source) != nil || task.Merges == nil) ||
 		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
 		return nil, false
 	}
-	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeKeepsChecks(source, pull) {
+	if pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeKeepsChecks(source, pull) {
 		return nil, false
 	}
 	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {

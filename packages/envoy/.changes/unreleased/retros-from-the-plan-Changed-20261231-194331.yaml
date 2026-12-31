@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Retrospectives in the task workflow come from the architect's plan.
+  Dispatch accepts the report and rating of a running retro after an ordinary close.
+time: 2026-12-31T19:43:31Z
+custom:
+  Issue: INFRA-3570

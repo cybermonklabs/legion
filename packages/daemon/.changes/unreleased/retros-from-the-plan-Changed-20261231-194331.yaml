@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The daemon starts task retrospectives from the selected plan when their declared inputs are ready.
+  A running retro can finish after the issue closes.
+time: 2026-12-31T19:43:31Z
+custom:
+  Issue: INFRA-3570

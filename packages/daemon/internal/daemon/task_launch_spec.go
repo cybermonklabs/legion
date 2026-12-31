@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -36,12 +35,12 @@ type taskLaunchSpec struct {
 }
 
 func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
-	return role != "" && !stepplan.IsLegionName(string(role)) && task.Definition.RolePrompt == nil && !task.generatedRetro(role)
+	return role != "" && !stepplan.IsLegionName(string(role)) && task.Definition.RolePrompt == nil && !task.usesRetroPrompt(role)
 }
 
-func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
+func (task taskLaunchSpec) usesRetroPrompt(role claim.Role) bool {
 	d := task.Definition
-	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/")
+	return role == claim.RoleRetro && d.Role == string(role) && d.RolePrompt == nil && d.Type == ""
 }
 
 func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
@@ -85,7 +84,7 @@ func (e undefinedTaskRoleError) Error() string {
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
 	var read planRoleReader
 	d := task.Definition
-	if task.generatedRetro(c.Role) {
+	if task.usesRetroPrompt(c.Role) {
 		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 			return record.PlanRole{Role: d.Role, Type: stepplan.TypeReview,
 				Prompt: "# Retro\n\nFollow `skill://legion-retro` for the assigned delivery."}, true, nil

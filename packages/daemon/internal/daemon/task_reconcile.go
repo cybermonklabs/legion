@@ -316,6 +316,8 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 			err = q.applyStopReached(ctx, hint, readEvent)
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint, readEvent)
+		case hint.Kind == "issue.closed" && snapshot.Status == record.DoneStatus && !snapshot.PositionalPlan():
+			err = q.applyTaskCloseObservation(ctx, hint, snapshot, readEvent)
 		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
 			(hint.Kind == "issue.closed" || hint.Kind == "result.recorded")):
 			err = q.applyTaskCloseObservation(ctx, hint, snapshot, readEvent)
@@ -936,30 +938,67 @@ func (q *taskIssueQueue) catchUpTaskClosedPeriod(ctx context.Context, snapshot d
 }
 
 func (q *taskIssueQueue) applyTaskCloseFact(ctx context.Context, snapshot dispatch.WorkflowSnapshot, id int64, fact intake.Fact) error {
-	if closed, ok := fact.(intake.DispatchIssue); ok && closed.VerifiedCloseAt != nil && closed.Parent == "" &&
-		snapshot.Issue == closed.Key && snapshot.Parent == nil && snapshot.Status == record.DoneStatus && !snapshot.Open {
+	if closed, ok := fact.(intake.DispatchIssue); ok && closed.Type == "issue.closed" &&
+		closed.CancelledCloseSeq == 0 && closed.FoldedCloseSeq == 0 &&
+		snapshot.Issue == closed.Key && snapshot.Status == record.DoneStatus && !snapshot.Open && !snapshot.PositionalPlan() {
 		closed.TaskCloseRetros = heldTaskCloseRetros(snapshot)
+		if closed.Parent == "" {
+			retros, err := q.heldChildRetros(ctx, snapshot)
+			if err != nil {
+				return err
+			}
+			closed.TaskCloseRetros = append(closed.TaskCloseRetros, retros...)
+		}
 		fact = closed
 	}
 	return q.applyTaskCloseFactFrom(ctx, "dispatch", id, fact)
 }
 
+func (q *taskIssueQueue) heldChildRetros(ctx context.Context, root dispatch.WorkflowSnapshot) ([]intake.TaskCloseRetro, error) {
+	children, err := store.ReadOnly(ctx, q.work.pool, "read child task launches before closing the root", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select distinct i.key from issues i
+			join task_agent_launches l on l.issue = i.key
+			where i.tree = $1 and i.key <> $1 and i.project = $2 and l.session <> '' and l.ended_at is null`, root.Issue, root.Project)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	})
+	if err != nil {
+		return nil, err
+	}
+	var retros []intake.TaskCloseRetro
+	for _, child := range children {
+		snapshot, err := q.client.WorkflowSnapshot(ctx, child)
+		if err != nil {
+			if dispatch.Missing(err) {
+				continue
+			}
+			return nil, err
+		}
+		if snapshot.Issue == child && snapshot.Project == root.Project && snapshot.Parent != nil &&
+			!snapshot.Open && snapshot.Status == record.DoneStatus && !snapshot.PositionalPlan() {
+			retros = append(retros, heldTaskCloseRetros(snapshot)...)
+		}
+	}
+	return retros, nil
+}
+
 func heldTaskCloseRetros(snapshot dispatch.WorkflowSnapshot) []intake.TaskCloseRetro {
 	var retros []intake.TaskCloseRetro
 	for _, slot := range snapshot.Tasks {
-		if slot.Role != string(claim.RoleRetro) || !strings.HasPrefix(slot.Key, "generated/retro/") ||
-			slot.Serves == nil || *slot.Serves == "" || !slot.LaunchReady || slot.Cancelled || slot.ClosedAt != nil ||
+		if slot.Role != string(claim.RoleRetro) || !slot.LaunchReady || slot.Cancelled || slot.ClosedAt != nil ||
 			uuid.Validate(slot.Attempt) != nil || uuid.Validate(slot.TeamRun) != nil {
 			continue
 		}
 		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
-		if !found || !attempt.Current || attempt.Report != nil || attempt.TaskKey != slot.Key ||
+		if !found || attempt.Definition.Role != string(claim.RoleRetro) || !attempt.Current || attempt.Report != nil || attempt.TaskKey != slot.Key ||
 			attempt.TeamRun != slot.TeamRun || attempt.TeamProject != snapshot.Project ||
 			attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue || len(attempt.Launches) == 0 {
 			continue
 		}
 		launch := attempt.Launches[len(attempt.Launches)-1]
-		if launch.Number == 0 || launch.Session == "" || launch.Retired || launch.EndedAt != nil {
+		if launch.Number == 0 || launch.Session == "" || launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil {
 			continue
 		}
 		retros = append(retros, intake.TaskCloseRetro{
@@ -2258,7 +2297,7 @@ type taskIssueFacts struct {
 	releasedForWait bool
 }
 
-func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
+func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) (result error) {
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		return err
 	}
@@ -2266,7 +2305,12 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if snapshot.Project != w.dispatchProject {
 		return outsideErr
 	}
-	if err := w.closeDelivered(ctx, snapshot); err != nil {
+	if slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Role == string(claim.RoleRetro) && slot.Ready && !taskgraph.LegacyRetro(slot.Key)
+	}) {
+		// Delivery can make the retro ready and the issue closable in the same read.
+		defer func() { result = errors.Join(result, w.closeDelivered(ctx, snapshot)) }()
+	} else if err := w.closeDelivered(ctx, snapshot); err != nil {
 		return err
 	}
 	outsideErr = errors.Join(outsideErr, w.tellTaskCheckFailures(ctx, snapshot))
@@ -2350,9 +2394,8 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 	return nil
 }
 
-// taskMergeOrRetroRuns reports whether a launched retro, or a running merger of the pull request, decides the response
-// to a CI failure on it. A merger holds the failure as Dispatch's mergerHolds does: while its latest launch has a
-// session and is not retired. A merger whose launch names another pull request decides nothing for this one.
+// A merger takes responsibility for a CI failure on its pull request once its launch binds a session.
+// Keep the previous routing for generated retros that are still running during an upgrade.
 func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) bool {
 	return slices.ContainsFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
 		if !attempt.Current || attempt.Report != nil || len(attempt.Launches) == 0 {
@@ -2361,7 +2404,7 @@ func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.Work
 		launch := attempt.Launches[len(attempt.Launches)-1]
 		switch claim.Role(attempt.Definition.Role) {
 		case claim.RoleRetro:
-			return true
+			return taskgraph.LegacyRetro(attempt.TaskKey)
 		case claim.RoleMerger:
 			return !launch.Retired && launch.Session != "" && taskPlacementOnPull(launch.Placement, pull)
 		}
@@ -3039,8 +3082,7 @@ func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {
 		if slot.Cancelled {
 			continue
 		}
-		if backlog && slot.ID == slot.Key && strings.HasPrefix(slot.Key, "generated/retro/") &&
-			slot.Serves != nil && *slot.Serves != "" && slot.MergeOccurrence != nil && *slot.MergeOccurrence != "" {
+		if slot.Role == string(claim.RoleRetro) || taskgraph.LegacyRetro(slot.Key) {
 			continue
 		}
 		id := slot.Attempt

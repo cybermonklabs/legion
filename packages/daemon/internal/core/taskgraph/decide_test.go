@@ -42,6 +42,7 @@ func TestDefaultGraphLeavesAcceptanceBehindBothChecks(t *testing.T) {
 	t.Parallel()
 	tasks := DefaultGraph([]Role{
 		{Name: "planner"}, {Name: "implementer", Type: "implementation"},
+		{Name: "retro"},
 		{Name: "tester", Type: "testing"}, {Name: "reviewer", Type: "review", Together: true},
 		{Name: "acceptance", Agent: "owner"},
 	}, false, false)

@@ -3,6 +3,7 @@ package taskgraph
 import (
 	"slices"
 	"strconv"
+	"strings"
 )
 
 type ActionKind uint8
@@ -71,7 +72,7 @@ func Decide(issue Issue) []Action {
 		if !(issue.Runnable && issue.Admitted || retroAfterClose && own) {
 			continue
 		}
-		if slot.Ready || own && slot.LaunchReady {
+		if !LegacyRetro(slot.Key) && (slot.Ready || own && slot.LaunchReady) {
 			action.Kind = Launch
 			actions = append(actions, action)
 		}
@@ -81,6 +82,8 @@ func Decide(issue Issue) []Action {
 	}
 	return actions
 }
+
+func LegacyRetro(key string) bool { return strings.HasPrefix(key, "generated/retro/") }
 
 func selectedWorkFinished(tasks []TaskSettlement) bool {
 	finished := false
@@ -122,6 +125,9 @@ func DefaultGraph(roles []Role, ownerAlone, existingPullRequest bool) []Task {
 	lastCheck, acceptance := -1, -1
 	ids := make(map[string]int)
 	for _, role := range roles {
+		if role.Name == "retro" {
+			continue
+		}
 		if existingPullRequest && (role.Type == "implementation" || role.Type == "planning" ||
 			role.Name == "implementer" || role.Name == "planner") {
 			continue

@@ -5,7 +5,6 @@ package legion_test
 import (
 	"net/http"
 	"net/url"
-	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -20,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func TestFoldedSourceRefusesFirstLaunchOfHeldOutsideGeneratedRetro(t *testing.T) {
+func TestFoldedSourceRefusesFirstLaunchOfHeldOutsidePlannedRetro(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, disposition string
@@ -31,7 +30,8 @@ func TestFoldedSourceRefusesFirstLaunchOfHeldOutsideGeneratedRetro(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"))
+			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"),
+				map[string]any{"id": plannedRetro, "role": "retro", "needs": []string{"review"}})
 			project := core.LegionProjectOfForTest(f.Issue.Key)
 			person := testserver.TourPerson("alice")
 			parent := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the source's Legion parent",
@@ -55,22 +55,17 @@ func TestFoldedSourceRefusesFirstLaunchOfHeldOutsideGeneratedRetro(t *testing.T)
 			review := f.Take(t, "review", f.Team)
 			reviewer := f.Worker(t, "session-outside-retro-reviewer")
 			f.ReportReview(t, review, f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
-			generated := generatedRoleSlots(f.Workflow(t), "join", "review")
-			index := slices.IndexFunc(generated, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" && slot.Ready })
-			if index < 0 {
-				t.Fatalf("the reviewed source has no ready generated retro: %+v", generated)
-			}
-			slot := generated[index]
+			slot := apitest.TaskSlotIn(t, f.Workflow(t), plannedRetro)
 			executing, team := testserver.ActiveTaskTeam(t, f.RouteTour)
 			take := apitest.OutsideTaskTakeBody(executing.Issue.Key, team, slot.ReadinessRevision, apitest.SettlementRepo, slot.Role)
-			grant := apitest.DecodeBody[workflowstore.TaskGrant](t, apitest.WantStatus(t, "the active outside team takes the generated retro with its matching capability",
+			grant := apitest.DecodeBody[workflowstore.TaskGrant](t, apitest.WantStatus(t, "the active outside team takes the planned retro with its matching capability",
 				f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(slot.Key)+"/take", executing.Daemon, take), http.StatusOK))
 			before := f.Workflow(t)
 			held := apitest.TaskSlotIn(t, before, slot.ID)
 			attempt := apitest.TaskAttemptIn(t, before, grant.Attempt)
 			if !before.Open || grant.Task != slot.Key || grant.TeamRun != team || held.Attempt != grant.Attempt || !held.LaunchReady ||
 				!attempt.Current || attempt.TeamIssue != executing.Issue.Key || attempt.TeamRun != team || len(attempt.Launches) != 0 {
-				t.Fatalf("the open source must hold the outside team's generated retro without a launch: slot=%+v attempt=%+v", held, attempt)
+				t.Fatalf("the open source must hold the outside team's planned retro without a launch: slot=%+v attempt=%+v", held, attempt)
 			}
 
 			if tc.disposition == model.IssueCloseCancelled {

@@ -63,7 +63,7 @@ links the pull request.
 In the standard plan, the architect accepts the work once the current test and review results stand.
 It records its decision against the goal, requirements and evidence at the assigned revision.
 If a requirement is unmet, its report names the affected unmerged task.
-The merger and retro can run together when the required results hold.
+The architect can add a retro task to run alongside the merger when its inputs are ready.
 
 ## 7. The merge
 

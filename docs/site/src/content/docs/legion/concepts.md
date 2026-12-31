@@ -187,9 +187,10 @@ Each named unmerged task returns once. When it reports a corrected revision, its
 An applicable continuous integration (CI) failure reaches the implementer at once, and checks already running send their findings to that fix.
 After three failed rounds the agents plan the fix together and keep working.
 
-The merger and retro can start together when a planned merge's required results hold.
-The merge follows the repository's protections. The retro holds neither the merge nor issue close.
-An incidental defect found during merge or retro goes to the architect. A defect in delivered work becomes a new task on the same issue.
+The merger follows the repository's protections.
+A planned retro can run alongside it and holds neither the merge nor issue close.
+An incidental defect found during merge or retro goes to the architect.
+A defect in delivered work becomes a new task on the same issue.
 
 ### The plan of an issue
 
@@ -202,6 +203,9 @@ Use space-separated Dispatch references for both.
 Use `dispatch://WIDGETS-43/tasks/default/review` for the original `review` task of a documentless default plan.
 An issue reference such as `dispatch://WIDGETS-43` waits until every planned merge has reached its protected base, or until verified close when the issue has no planned merges.
 Dispatch refuses missing references and dependencies that would form a cycle.
+For a retrospective, add a task with `role="retro"` and use `needs` to name the work it reads.
+For example, a retro that needs the review can start alongside the merger after that review passes.
+The daemon starts the retro when its declared inputs are ready.
 `agent` identifies an agent to reuse across tasks. Omit it for a fresh agent on a new task.
 An available agent normally keeps a retry of its own task. An implementation author assigned to check that work gets an independent replacement.
 Use `model` to select a model the deployment lists in `legion.yaml`. A task's model overrides its role's model.
@@ -579,7 +583,7 @@ For work limited to an external record, see [The next change without a pull requ
 When a planned delivery has its required evidence, the merger reads its assigned pull request.
 Merge or submit it to the repository's queue at the exact head read.
 A queue submission waits for the repository to report a merge.
-The retro can run alongside this work.
+A planned retro can run alongside this work.
 
 The merge carries a message the merger writes itself,
 `--subject '<pull request title> (#<n>)' --body ''`. GitHub's own default
@@ -674,7 +678,7 @@ Dispatch identifies obsolete pull requests for the architect to close.
 Dispatch verifies close when all planned work requiring delivery has reached its protected base, each current approved check passes, Dispatch shows each issue beneath it `done` at every depth (a child or grandchild in `icebox`, `triage` or `backlog` still holds the close, and a cancel is `done` with a reason), and there is no open defect or request.
 For a configured production check, each required merge needs its own result.
 A manual close or cancellation creates neither a delivery nor a pass.
-The retro can finish after the issue closes.
+A running retro can finish and report after an ordinary close.
 
 An `after_merge` read counts when its matching branch basis in the same repository names the recorded merge.
 If the recorded merge went into a side branch, Legion uses the repository's default-branch basis instead.
@@ -832,7 +836,7 @@ The daemon asks Dispatch for verified close when the checks pass or when the arc
 Dispatch checks delivery, results, defects and asks, and refuses `CLOSE_CHILD_OPEN` while any issue
 beneath it, at every depth, is not `done`. The daemon leaves the workflow when it receives the close
 from Dispatch.
-At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
+A retro named in the plan can continue after the close.
 After a verified close, Legion retains failures that Dispatch records for the root's next admission.
 A retraction removes the failure from that admission.
 For a closed child, Legion tells only the architect of the parent that owns the remedy.
@@ -1005,29 +1009,24 @@ architect, whether or not its work merged ([the close](#the-close)).
 
 ## The retro after a close
 
-An issue can close before its retro. An architect can end a child with `done`, and you can close
-an issue, also one that waited in `backlog`, `icebox` or `triage`. When an issue that Legion
-started closes and its last run had no retro, Legion runs that retro after the close. An issue
-counts as started when its own first phase, or the first phase of an issue beneath it, started.
-An issue whose last run had its retro gets no other, and an issue that Legion never started gets
-none. A move to `backlog`, `icebox` or `triage` starts no retro: the close after it does.
+For a task plan, the architect adds a retro by writing a `role="retro"` task with the inputs it needs.
+The daemon starts it when those inputs are ready.
+The issue can close while the retro is running.
+The worker keeps its assignment through an ordinary close and reports its findings, plan rating and reason.
 
-Legion gives the retro to its assigned agent.
-The retro records what the plan taught, a rating and its reason.
-The retro keeps its own assignment if it is still running when the issue closes.
+On the retained workflow for issues without task plans, Legion can start a phase retro after the close of an issue whose last run started work and had no retro.
 
-The retro's task says that the issue is closed. The retro moves the closed issue nowhere, and the
-daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to
-the architect of the tree's root, which puts it to you as one decision. A requirement that another
-open child of the same parent carries is pending and goes to no one. If the issue is still open but
-its pull request merged, the retro uses `report_defect` to record the requirement for the issue's
-next change.
+A retro on a closed issue sends any unmet requirement to the root architect.
+The architect puts it to the person as one decision.
+A requirement that another open child of the same parent carries stays pending.
+Only a retained phase assignment authorizes `report_defect`.
+An agent on a plan task sends findings to the root architect.
 
 The retro ends when its agent reports, its claim fails, or the issue moves to another run.
 Only a report rates the plan.
 The retro leaves the issue's closed status in place.
 A live retro that has yet to report can stay open indefinitely and keep its agent and pod.
-`dispatch steps --issue <KEY>` shows the retro as a run of the issue's retro step.
+`dispatch steps --issue <KEY>` shows the attempt and its plan rating.
 
 The retro holds no other issue. The linger of a finished tree ends at its deadline, as it does
 with no retro: Legion hands over each child that waits and closes the rest of the tree. Only the

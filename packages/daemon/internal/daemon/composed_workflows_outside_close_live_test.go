@@ -148,13 +148,7 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 	if err := json.Unmarshal(snapshotBody, &snapshot); err != nil || snapshot.Issue != source.Key || snapshot.Project != f.home.cfg.Project {
 		t.Fatalf("read the owner's workflow for %s: %s (%v)", source.Key, snapshotBody, err)
 	}
-	retroIndex := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
-		return slot.Role == "retro" && slot.Serves != nil && *slot.Serves == held.Key && slot.MergeOccurrence != nil
-	})
-	if retroIndex < 0 || !snapshot.Tasks[retroIndex].Ready || snapshot.Tasks[retroIndex].Attempt != "" {
-		t.Fatalf("the delivered task %s has no pending generated retro: %+v", held.Key, snapshot.Tasks)
-	}
-	retro := snapshot.Tasks[retroIndex]
+	requireComposedNoRetro(t, snapshot)
 	closeMark := f.proxy.count()
 	recordCheck("source-check-result", landed.Merge, "The recorded main merge has the exact reported change as its second parent.")
 	var closed composedCloseState
@@ -185,7 +179,12 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 		!replay.AnsweredAt.Equal(request.AnsweredAt) {
 		t.Fatalf("replaying the daemon's original close changed its response: first %+v, replay %+v", request, replay)
 	}
-	f.captureRetroAfterCloseReplay(source.Key, retro)
+	snapshotBody = f.callWith(f.clients[f.home], "owner-workflow-after-close-replay", http.MethodGet,
+		"/api/v2/issues/"+source.Key+"/workflow", nil, http.StatusOK)
+	if err := json.Unmarshal(snapshotBody, &snapshot); err != nil || snapshot.Issue != source.Key || snapshot.Open {
+		t.Fatalf("read the closed owner's workflow for %s: %s (%v)", source.Key, snapshotBody, err)
+	}
+	requireComposedNoRetro(t, snapshot)
 	var closeEvents []scratchEvent
 	for _, event := range scratchEventsOf(t, f.board.base, source.Key) {
 		if event.Type == "issue.closed" {
@@ -216,38 +215,10 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 	f.finish([]composedWorkerStart{worker.start}, []report.Receipt{receipt})
 }
 
-func (f *composedOutside) captureRetroAfterCloseReplay(issue string, retro dispatch.WorkflowTaskSlot) {
-	t := f.t
+func requireComposedNoRetro(t *testing.T, snapshot dispatch.WorkflowSnapshot) {
 	t.Helper()
-	ctx := t.Context()
-	pool, err := pgxpool.New(ctx, f.board.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	var row struct {
-		Issue                 string  `json:"issue"`
-		TaskKey               string  `json:"task_key"`
-		TaskID                string  `json:"task_id"`
-		SignedMergeOccurrence string  `json:"signed_merge_occurrence"`
-		CurrentAttempt        *string `json:"current_attempt"`
-		ResultAttempt         *string `json:"result_attempt"`
-		Cancelled             bool    `json:"cancelled"`
-		AttemptCount          int     `json:"attempt_count"`
-	}
-	err = pool.QueryRow(ctx, `
-		select s.issue_key, s.task_key, s.task_id, s.attempt::text, s.result_attempt::text, s.cancelled,
-		       (select count(*) from workflow_task_attempts a where a.issue_key = s.issue_key and a.task_key = s.task_key)
-		from workflow_task_slots s where s.issue_key = $1 and s.task_key = $2`, issue, retro.Key).
-		Scan(&row.Issue, &row.TaskKey, &row.TaskID, &row.CurrentAttempt, &row.ResultAttempt, &row.Cancelled, &row.AttemptCount)
-	if err != nil {
-		t.Fatalf("read the generated retro for %s after close and replay: %v", issue, err)
-	}
-	row.SignedMergeOccurrence = *retro.MergeOccurrence
-	composedCapture(t, f.name+"-retro-after-close-replay.json", row)
-	if row.Issue != issue || row.TaskKey != retro.Key || row.TaskID != retro.ID ||
-		row.CurrentAttempt != nil || row.ResultAttempt != nil || row.Cancelled || row.AttemptCount != 0 {
-		t.Fatalf("verified close and replay did not preserve %s with no attempts: %+v", retro.Key, row)
+	if slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Role == "retro" }) {
+		t.Fatalf("the plan for %s named no retro but Dispatch returned %+v", snapshot.Issue, snapshot.Tasks)
 	}
 }
 

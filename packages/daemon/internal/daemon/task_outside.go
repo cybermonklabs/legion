@@ -52,7 +52,8 @@ func outsideTaskRepository(source dispatch.WorkflowSnapshot, task dispatch.Workf
 
 func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun, architectSession string, source dispatch.WorkflowSnapshot, key string, check outsideTaskCapabilityCheck, authorize func() error) (dispatch.TaskGrant, error) {
 	slot, task, found := outsideTaskSlot(source, key)
-	if source.Issue == teamIssue || !source.Open || !found || slot.Cancelled || slot.ClosedAt != nil || slot.Child != nil || task.ChildIssue != "" {
+	if source.Issue == teamIssue || !source.Open || !found || taskgraph.LegacyRetro(slot.Key) ||
+		slot.Cancelled || slot.ClosedAt != nil || slot.Child != nil || task.ChildIssue != "" {
 		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
 	}
 

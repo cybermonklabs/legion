@@ -13,10 +13,11 @@ import (
 
 func newClosedRetroRig(t *testing.T) *pacedLaunchRig {
 	t.Helper()
-	const retro = "generated/retro/1/default/build"
+	const retro = "plan/look-back"
 	task := dispatch.WorkflowTask{ID: retro, BlockID: retro, Role: "retro", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
 	return newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) {
 		s.Open, s.Status, s.PullRequests = false, "done", openPullAt(pacedLaunchHead)
+		s.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{task}}
 		grantOwnTeamPlan(s)
 	})
 }

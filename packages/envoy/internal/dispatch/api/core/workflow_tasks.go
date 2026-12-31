@@ -284,7 +284,14 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	}) {
 		result.Decision = report.TaskStale
 	}
-	if result.Decision != report.TaskFail || workflow.HeldRetro(a) {
+	if result.Decision != report.TaskFail || workflowstore.IsGeneratedRetro(a) || task.Role == "retro" && !workflow.Open {
+		return result, nil
+	}
+	if task.Role == "retro" {
+		if len(facts.FailedTasks) != 0 && !slices.Equal(facts.FailedTasks, []string{a.Task}) {
+			return TaskDecision{}, Errorf(apicode.RunReportInput, "a retro can only retry its own task")
+		}
+		result.Failed = []string{a.ID}
 		return result, nil
 	}
 	failed, valid := workflowstore.TaskFailureTargets(workflow, a, facts.FailedTasks)

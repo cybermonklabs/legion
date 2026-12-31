@@ -44,6 +44,7 @@ The daemon admits issues, reconciles ready tasks, runs workers, manages their pr
 Envoy carries events and messages between sessions and holds no workflow policy.
 Dispatch records issues, specs, asks, people's decisions, selected plans, task custody, attempts, results, delivery and approvals.
 For a plan that lists tasks, it decides task readiness, who holds each attempt, which reports count and which work must run again.
+Retrospectives in the task workflow belong to the architect's selected plan.
 The daemon acts on those decisions.
 
 Each package below belongs to one part or is shared by several; its line names the package's own `ARCHITECTURE.md`.

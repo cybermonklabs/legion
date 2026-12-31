@@ -101,7 +101,7 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 			if err := authorizeGrant(); err != nil {
 				return report.TaskGrant{}, false, err
 			}
-		} else if !w.Open && !w.HeldRetro(saved) {
+		} else if (!w.Open || IsGeneratedRetro(saved)) && !w.HeldRetro(saved) {
 			return report.TaskGrant{}, false, ErrTaskStale
 		}
 		return report.TaskGrant{Task: slot.Key, Attempt: attempt, TeamRun: keptTeam}, false, nil
@@ -319,7 +319,12 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
 		return false
 	}
-	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
+	if IsGeneratedRetro(a) {
+		latest := a.LatestLaunch()
+		return (w.HeldRetro(a) || retainedOutside) && latest != nil && latest.Session != "" &&
+			!latest.Retired && latest.EndedAt == nil && latest.ScopeEndedAt == nil
+	}
+	if !w.Open && w.HeldRetro(a) {
 		return true
 	}
 	if !w.Open && !retainedOutside {

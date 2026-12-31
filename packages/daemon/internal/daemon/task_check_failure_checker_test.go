@@ -283,6 +283,9 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 				Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: session, Retired: retired,
 					Placement: &report.Placement{Repository: liveRepo, PullRequest: onPull}}}}}}
 		}
+		plannedRetro := merger(reloadFailurePull+1, "session-retro", false)
+		plannedRetro.Attempts[0].TaskKey = "default/look-back"
+		plannedRetro.Attempts[0].Definition.Role = "retro"
 		for _, c := range []struct {
 			name    string
 			snap    dispatch.WorkflowSnapshot
@@ -293,9 +296,10 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			{"with no session", merger(reloadFailurePull, "", false), false},
 			{"of this pull request", merger(reloadFailurePull, "session-merger", false), true},
 			{"with no placement", merger(0, "session-merger", false), true},
+			{"a planned retro on another pull request", plannedRetro, false},
 		} {
 			if taskMergeOrRetroRuns(c.snap, pull) != c.holding {
-				t.Errorf("a merger %s holds the notice %t, want %t", c.name, !c.holding, c.holding)
+				t.Errorf("%s holds the notice %t, want %t", c.name, !c.holding, c.holding)
 			}
 		}
 	})

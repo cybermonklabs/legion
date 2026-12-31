@@ -72,6 +72,11 @@ For a conversation spec (`skill://dispatch-writing-specs` says which): hold the 
   Leave `agent` unset for a fresh agent, or name the reusable agent. Select a `model` only from those the deployment lists. Use `workspace` only where the writer and runtime support the placement.
   Put task guidance on `Skills:` and `Docs:` lines. Use `role="joiner"` with the relevant `needs` to combine ready work. Use `merges="true"` or `merges="false"` when the default merge decision would differ.
   Register the version with `register_plan`. Read any refusal for its task and cause. Missing independent evidence belongs on the pull request at merge.
+
+- Register a `plan_task` with `role="retro"` to run a retrospective.
+  Name the delivery in its text and its prerequisites in `needs`.
+  The daemon starts it when those prerequisites are ready.
+  A retro can run beside the merger and finish after an ordinary close.
 - **A wait that needs your action.** Name the event or answer you need in a declared wait. Plan dependencies belong in `needs`.
 - **Start a child.** A child already under your issue is part of the tree, whoever filed it. For a child you manage in `triage` or `backlog` that was never set to `todo`, register its plan with `register_plan`. Then add the `legion` label to it and set its status to `todo` in Dispatch. Admission needs the child's own label. The status confirms the write, not admission. Read the child's `why` with `read_record` if it does not start. A requirement that it adds goes to the root's spec.
 - **A child in `todo` that does not start** waits for its `legion` label, the root's gate, its blockers or a free admission slot. Read the child's `why` with `read_record`.

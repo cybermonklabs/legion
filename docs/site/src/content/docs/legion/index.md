@@ -16,7 +16,8 @@ Each task has one role. Independent tasks assigned to different agents can run a
 An issue can deliver in several pull requests.
 
 A merger follows the repository's branch protection when a planned merge has its required results.
-The retro can start alongside the merger and records what the work taught.
+The architect can plan a retro to record what the work taught.
+The daemon starts it when its plan dependencies are ready.
 Dispatch closes the issue once the required work has reached its protected bases, the applicable checks pass, its children have closed and no defect or request remains open.
 Where the project configures a production check, it runs for each actual merge.
 A defect found after delivery goes into a new task on the same issue.
@@ -39,14 +40,12 @@ flowchart LR
     implementer --> tester
     implementer --> reviewer
     merger
-    retro["retro<br/>(the implementer, beside the merge)"]
     tester -. fails .-> implementer
     reviewer -. changes requested .-> implementer
   end
   tester --> accepting
   reviewer --> accepting["The architect<br/>accepts the change"]
   accepting --> merger
-  accepting --> retro
   accepting -. sends back .-> implementer
   merger --> merge["The merger merges the head it read;<br/>the repository's rules land it"]
   merge --> verifying["Production check<br/>(the role production_check names, on the pull request)"]

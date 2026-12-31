@@ -65,23 +65,14 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 		s.Tasks[0].Attempt = ""
 		s.Attempts[0].Current, s.Attempts[0].PassStands = false, true
 	}
-	withRetros := func(authoredPassed bool) func(*dispatch.WorkflowSnapshot) {
-		return func(s *dispatch.WorkflowSnapshot) {
-			joined(true)(s)
-			s.Plan.Tasks = append(s.Plan.Tasks, dispatch.WorkflowTask{ID: "retrospective", Role: "retro"})
-			const generated = "generated/retro/1/implement"
-			authored := dispatch.WorkflowTaskSlot{ID: "retrospective", Key: "default/retrospective", Role: "retro", Ready: true}
-			if authoredPassed {
-				authored.Attempt, authored.Ready = "a3", false
-				s.Attempts = append(s.Attempts, dispatch.WorkflowAttempt{
-					ID: authored.Attempt, Task: authored.ID, TaskKey: authored.Key, Current: true, PassStands: true,
-				})
-			}
-			s.Tasks = append(s.Tasks, authored, dispatch.WorkflowTaskSlot{
-				ID: generated, Key: generated, Role: "retro", Serves: new("implement"),
-				MergeOccurrence: new("f96be9a2-de19-50eb-aa36-7c5cfdc75e95"), Ready: true,
-			})
-		}
+	withRetros := func(s *dispatch.WorkflowSnapshot) {
+		joined(true)(s)
+		s.Plan.Tasks = append(s.Plan.Tasks, dispatch.WorkflowTask{ID: "retrospective", Role: "retro"})
+		const generated = "generated/retro/1/implement"
+		s.Tasks = append(s.Tasks,
+			dispatch.WorkflowTaskSlot{ID: "retrospective", Key: "default/retrospective", Role: "retro", Ready: true},
+			dispatch.WorkflowTaskSlot{ID: generated, Key: generated, Role: "retro", Serves: new("implement"),
+				MergeOccurrence: new("f96be9a2-de19-50eb-aa36-7c5cfdc75e95"), Ready: true})
 	}
 	for _, tc := range []struct {
 		name      string
@@ -94,9 +85,9 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 		{name: "an unprotected delivery", snapshots: []func(*dispatch.WorkflowSnapshot){unprotected}, refused: -1, rows: []int{0}},
 		{name: "Backlog waits for the joined terminal's delivery", snapshots: []func(*dispatch.WorkflowSnapshot){joined(false), joined(true), joined(true)},
 			refused: -1, rows: []int{0, 1, 1}, status: "backlog"},
-		{name: "Backlog waits for the authored retro while the generated retro stays ready on replay",
-			snapshots: []func(*dispatch.WorkflowSnapshot){withRetros(false), withRetros(true), withRetros(true)},
-			refused:   -1, rows: []int{0, 1, 1}, status: "backlog"},
+		{name: "Backlog closes without waiting for a planned or legacy retro",
+			snapshots: []func(*dispatch.WorkflowSnapshot){withRetros, withRetros},
+			refused:   -1, rows: []int{1, 1}, status: "backlog"},
 		{name: "Backlog uses the selected result after custody ends", snapshots: []func(*dispatch.WorkflowSnapshot){released}, refused: -1, rows: []int{1}, status: "backlog"},
 		{name: "Backlog refuses ambiguous released results", snapshots: []func(*dispatch.WorkflowSnapshot){
 			func(s *dispatch.WorkflowSnapshot) {

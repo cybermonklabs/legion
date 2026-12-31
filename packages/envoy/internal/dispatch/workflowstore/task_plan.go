@@ -553,8 +553,6 @@ func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []
 		if slices.ContainsFunc(contributions, touched) || slices.ContainsFunc(checks, touched) {
 			duty.role = generatedMerger
 			keys = append(keys, duty.key())
-			duty.role = generatedRetro
-			keys = append(keys, duty.key())
 		}
 		if affected[source.ID] {
 			duty.role = generatedProduction

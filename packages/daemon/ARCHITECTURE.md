@@ -423,9 +423,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - At merge, Dispatch checks standing evidence for every named test and review and an independent pass for each included implementation task, except in the architect-only experiment.
   The merger works on the assigned pull request at its recorded head under the repository's rules.
-  Its retro can run alongside it and holds neither the merge nor the close.
+  A retro is an architect-authored task that the daemon starts when its declared inputs are ready.
+  It can run alongside the merger and holds neither the merge nor the close.
+  An ordinary close keeps an already bound retro worker through its report.
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
-  The daemon asks that close when the issue's workflow snapshot shows every task delivered or passed and no merger still at work; it reads no check or pull request for that decision, from GitHub or from the snapshot.
+  The daemon asks that close when the issue's workflow snapshot shows the required tasks delivered or passed and no merger still at work.
+  It reads no GitHub check or pull request for that decision.
   Dispatch refuses a close it cannot verify, as with `CLOSE_CHECK_PENDING` until each required check passes; the daemon leaves the refusal standing and asks again at a later revision of the snapshot, as when a check result arrives.
   A defect found after delivery is a new task of the issue's plan.
   Cancellation and manual close convey neither delivery nor a pass.

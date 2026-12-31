@@ -823,6 +823,9 @@ The four share one module, which pins their dependency versions, and one image; 
 - The issue workflow route reads a single PostgreSQL snapshot of the selected plan, attempts, launches, standing reports, check states and recorded delivery.
   When a check fails, the write records which confirmed checks still owe a report and joins overlapping rounds before returning the named work.
   The snapshot, take and confirmation read only the stored issue facts.
+  A retro is a task in the selected plan and uses its declared inputs.
+  Dispatch accepts a bound retro's report through an ordinary close and preserves the records of older generated retros.
+  Only a previously bound generated retro can still finish.
 
 - Before enabling qualified plan references from the daemon, the deployment owner confirms that compatible Dispatch processes are ready and verifies the departure of every incompatible serving process.
   The database records the confirmation while it holds the deployment's dependency lock exclusive, so no plan or relationship write is open at that moment.
