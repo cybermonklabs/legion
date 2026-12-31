@@ -1181,6 +1181,20 @@ fi
 
 if [[ $group == all || $group == coverage ]]; then
 
+echo "case: a fixture builder must not hide a missing plain test"
+defaults
+norace_race=on
+extra="$(rule "$pkg:flat_cost_builder" go_test_binary off - "$pkg:all_files")"$'\n'
+run_check fixture_does_not_own_test
+check "go-name-lists.test.sh:$LINENO: the fixture does not cover TestPlainOnly" \
+  "$(is "$status:$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build .*no plain target runs it"):$(grep -c . <<<"$out")" '1:true:1')"
+extra=
+
+if [[ ${GO_NAME_LISTS_FIXTURE_ONLY-0} == 1 ]]; then
+  summary "go_name_lists.py does not give a fixture test coverage"
+  exit 0
+fi
+
 echo "case: a failed Go discovery fails build-tag coverage before producing flags"
 python_bin=$(python3 -I -c 'import sys; print(sys.executable)')
 mkdir -p "$work/refusing-go"
@@ -1443,6 +1457,7 @@ check "exits 1" "$(is "$status" 1)"
 check "names the test and the race builds of its package; the tagged wrapper covers none of it" \
   "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build (\`//go:build !race\`, or its body reads raceEnabled), the race build of $pkg:daemon_group1_test, $pkg:daemon_norace_test, $pkg:daemon_test runs the package, and no plain target runs it")"
 check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+
 defaults
 norace_run='^TestPlainOnly$$/^one$$'
 run_check norace_subtest
