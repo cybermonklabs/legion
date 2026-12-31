@@ -34,7 +34,7 @@ describe("a record that holds 32 gaps", () => {
     lose(34);
     expect(await program.beat()).toMatchObject({
       presence: "stands",
-      mail: { state: "unknown", retry_after_ms: 1_000, gaps_full: true },
+      mail: { state: "unknown", retry_after_ms: 1_000 },
     });
     expect(await program.list()).toEqual({ ...TRY_AGAIN, gaps_full: true });
     expect(await program.page()).toEqual(

@@ -472,45 +472,38 @@ describe("MV3, second move: the session is here again, and the saved list is of 
   });
 });
 
-describe("HB2 with gaps_full: the mail part says unknown", () => {
-  const plain: HeartbeatMail = { state: "unknown", retry_after_ms: 3_000 };
-  const full: HeartbeatMail = { ...plain, gaps_full: true };
+describe("HB2: the mail part says unknown", () => {
+  const unknown: HeartbeatMail = { state: "unknown", retry_after_ms: 3_000 };
 
-  test.each([
-    ["with gaps_full", full],
-    ["without it", plain],
-  ])(
-    "the presence stands, and the next heartbeat goes under a new id after the named wait, %s",
-    async (_name, mail) => {
-      const bench = new Bench();
-      bench.start();
-      await bench.run(100);
-      const raw = JSON.stringify({
-        request_id: "$request_id",
-        result: { presence: "stands", mail },
-      });
-      bench.service.plan("heartbeat", { answer: { raw } }, { answer: { raw } });
-      await bench.run(89_910);
-      const first = bench.calls("heartbeat").length;
-      const starts = bench.calls("list").length;
-      await bench.run(2_500);
-      expect(bench.calls("heartbeat")).toHaveLength(first);
-      expect(bench.mail.status().listConfirmedAt).toBeUndefined();
-      await bench.run(1_500);
-      expect(bench.calls("heartbeat")).toHaveLength(first + 1);
-      await bench.run(4_000);
-      const ids = bench
-        .calls("heartbeat")
-        .slice(-3)
-        .map(({ request }) => decodeHeartbeatRequest(request.body, SESSION).request_id);
-      expect(new Set(ids).size).toBe(3);
-      expect(bench.mail.status().listConfirmedAt).toBeDefined();
-      expect(bench.calls("list")).toHaveLength(starts);
-      bench.mail.crash();
-    }
-  );
+  test("the presence stands, and the next heartbeat goes under a new id after the named wait", async () => {
+    const bench = new Bench();
+    bench.start();
+    await bench.run(100);
+    const raw = JSON.stringify({
+      request_id: "$request_id",
+      result: { presence: "stands", mail: unknown },
+    });
+    bench.service.plan("heartbeat", { answer: { raw } }, { answer: { raw } });
+    await bench.run(89_910);
+    const first = bench.calls("heartbeat").length;
+    const starts = bench.calls("list").length;
+    await bench.run(2_500);
+    expect(bench.calls("heartbeat")).toHaveLength(first);
+    expect(bench.mail.status().listConfirmedAt).toBeUndefined();
+    await bench.run(1_500);
+    expect(bench.calls("heartbeat")).toHaveLength(first + 1);
+    await bench.run(4_000);
+    const ids = bench
+      .calls("heartbeat")
+      .slice(-3)
+      .map(({ request }) => decodeHeartbeatRequest(request.body, SESSION).request_id);
+    expect(new Set(ids).size).toBe(3);
+    expect(bench.mail.status().listConfirmedAt).toBeDefined();
+    expect(bench.calls("list")).toHaveLength(starts);
+    bench.mail.crash();
+  });
 
-  test("of two mail parts under one request, one with gaps_full that comes second counts for nothing", async () => {
+  test("of two mail parts under one request, one that says unknown and comes second counts for nothing", async () => {
     const bench = new Bench();
     bench.start();
     await bench.run(100);
@@ -530,7 +523,7 @@ describe("HB2 with gaps_full: the mail part says unknown", () => {
     };
     const beats = bench.calls("heartbeat").length;
     const reads = bench.calls("mail").length;
-    for (const mail of [stands, full])
+    for (const mail of [stands, unknown])
       bench.server.publish(
         `${sessionServiceReplyPrefix(SESSION, context)}.${request_id}`,
         encodeHeartbeatAnswer({ request_id, result: { presence: "stands", mail } })
