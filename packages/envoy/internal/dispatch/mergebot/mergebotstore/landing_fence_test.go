@@ -188,6 +188,10 @@ func TestAFormerLeaseHolderStillRecordsGitHubsAnswer(t *testing.T) {
 			return s.RecordMergeCallEnd(ctx, id)
 		},
 			func(a mergebot.MergeAction) bool { return a.StackCall && a.FailurePlan.CallEndedAt != nil }},
+		{"a call GitHub did not take", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
+			return s.RecordMergeCallNotTaken(ctx, id)
+		},
+			func(a mergebot.MergeAction) bool { return !a.StackCall && a.FailurePlan.CallEndedAt != nil }},
 		{"the stack merge's request", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
 			return s.RecordStackMerge(ctx, id, "request-1")
 		},

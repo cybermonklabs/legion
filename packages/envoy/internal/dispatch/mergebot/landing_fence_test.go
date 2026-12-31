@@ -283,6 +283,7 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 	}{
 		{"GitHub refused", &mergebot.MergeRefusal{Reason: "Repository rule violations found"}},
 		{"that was never sent", &mergebot.MergeNotSent{Reason: "no route to the proxy"}},
+		{"that GitHub did not act on", &mergebot.MergeNotApplied{Reason: "Bad credentials"}},
 	} {
 		t.Run("the lease moves during a stack call "+tc.answer, func(t *testing.T) {
 			t.Parallel()
