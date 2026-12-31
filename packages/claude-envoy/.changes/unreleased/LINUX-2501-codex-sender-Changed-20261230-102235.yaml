@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  In the live view of a Codex session, words Codex holds with no record of who sent them show
+  under "sender not recorded", followed by every sender they could be from, and no longer as a
+  notice. This applies to a hook's context the session's inbox kept no record of, and to a
+  developer item that Codex does not classify. Before, these showed under the name "Codex hook" or
+  "Codex instructions".
+time: 2026-12-30T10:22:35Z
+custom:
+  Issue: LINUX-2501

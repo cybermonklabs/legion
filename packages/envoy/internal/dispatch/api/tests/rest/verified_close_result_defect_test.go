@@ -10,11 +10,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -50,7 +50,7 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 			} else {
 				rig.PatchDone(t, rig.Issue)
 			}
-			late := apitest.DecodeBody[api.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the exact failure while closed",
+			late := apitest.DecodeBody[issues.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the exact failure while closed",
 				testserver.RecordResult(t, rig.Handler, recordingIssue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
 			if late.ID == "" || rig.Status(t) != "done" {
 				t.Fatalf("the exact failure should be stored with the root still closed: %+v", late)

@@ -1,4 +1,12 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Kind } from "../forms/Kind";
 import { Link } from "../forms/Link";
 import { Person } from "../forms/Person";
@@ -14,6 +22,7 @@ import type {
   TimeValue,
 } from "../forms/types";
 import { buttonLook, PressButton } from "../ui/Button";
+import { Checkbox } from "../ui/Checkbox";
 import {
   Combobox,
   ComboboxEmpty,
@@ -29,22 +38,28 @@ import { KindGlyph, type KindGlyphName } from "../ui/KindGlyph";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/Popover";
 import { pressOnce } from "../ui/press-once";
 import { useTooltipsOn } from "../ui/TooltipsOff";
+import { type KindParts, useFittedTitle, watchCompactKind } from "./card-head-fit";
 import {
-  type ActionValue,
   type ButtonActionValue,
+  MenuAction,
+  type MenuActionValue,
   PlaceActions,
   PlaceStatusMessage,
   type StatusMessageValue,
 } from "./places";
+import type { RowSelection } from "./Row";
 
 export const CARD_HEADER_PLACES = [
-  "issue",
+  "mark",
   "urgency",
+  "status",
+  "replied",
+  "issue",
+  "actions",
+  "steps",
   "kind",
   "who",
   "time",
-  "status",
-  "actions",
 ] as const;
 export type CardHeaderPlace = (typeof CARD_HEADER_PLACES)[number];
 
@@ -85,12 +100,21 @@ export type CardHeaderUrgency = Omit<PriorityValue, "inheritedFrom"> & {
   readonly chevron?: boolean;
 };
 
-export type CardHeaderAction =
-  | Exclude<ActionValue, ButtonActionValue>
-  | (ButtonActionValue & {
-      readonly compact?: "snooze" | "pin" | "text";
-      readonly pressed?: boolean;
-    });
+export type CardHeaderMark = Omit<RowSelection, "reveal">;
+
+export interface CardHeaderActions {
+  readonly assign?: ButtonActionValue;
+  readonly snooze?: ButtonActionValue;
+  readonly dismiss?: ButtonActionValue;
+  readonly pin?: ButtonActionValue & { readonly pressed: boolean };
+  readonly more: MenuActionValue;
+}
+
+export interface CardHeaderSteps {
+  readonly previous?: () => void;
+  readonly next?: () => void;
+  readonly list: { readonly hidden: boolean; readonly onToggle: () => void };
+}
 
 export type CardHeaderSnooze =
   | { readonly kind: "indefinite" }
@@ -121,58 +145,20 @@ export interface CardHeaderStatus {
 export interface CardHeaderProps {
   readonly issue?: CardHeaderIssue;
   readonly placement?: "head" | "phone-strip";
+  readonly mark?: CardHeaderMark;
   readonly urgency?: CardHeaderUrgency;
+  readonly status?: CardHeaderStatus;
+  readonly replied?: string;
+  readonly actions?: CardHeaderActions;
+  readonly steps?: CardHeaderSteps;
   readonly kind?: CardHeaderKind;
   readonly who?: CardHeaderWho;
   readonly time?: TimeValue;
-  readonly status?: CardHeaderStatus;
-  readonly actions?: readonly CardHeaderAction[];
   readonly snooze?: CardHeaderSnooze;
 }
 
-function IssueTitle({ title }: { readonly title: string }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  const [shown, setShown] = useState(title);
-  useLayoutEffect(() => {
-    const element = ref.current;
-    const context = document.createElement("canvas").getContext("2d");
-    if (element === null || context === null) return;
-    const ends = Array.from(title.matchAll(/\S+(?=\s|$)/gu), (word) => word.index + word[0].length);
-    const measure = () => {
-      const room = element.clientWidth;
-      if (room <= 0) return;
-      const style = getComputedStyle(element);
-      context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-      const spacing = Number.parseFloat(style.letterSpacing) || 0;
-      const width = (words: string) =>
-        context.measureText(words).width + Math.max(0, Array.from(words).length - 1) * spacing;
-      if (width(title) <= room) {
-        setShown(title);
-        return;
-      }
-      let low = 0;
-      let high = ends.length - 1;
-      let fit = width("…") <= room ? "…" : "";
-      while (low <= high) {
-        const middle = Math.floor((low + high) / 2);
-        const candidate = `${title.slice(0, ends[middle])}…`;
-        if (width(candidate) <= room) {
-          fit = candidate;
-          low = middle + 1;
-        } else high = middle - 1;
-      }
-      setShown(fit);
-    };
-    measure();
-    const observer =
-      typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
-    observer?.observe(element);
-    document.fonts?.addEventListener("loadingdone", measure);
-    return () => {
-      observer?.disconnect();
-      document.fonts?.removeEventListener("loadingdone", measure);
-    };
-  }, [title]);
+export function CardHeaderIssueTitle({ title }: { readonly title: string }) {
+  const { ref, shown } = useFittedTitle(title, "keep");
   return (
     <span
       className="w-0 min-w-0 flex-1 overflow-hidden whitespace-nowrap font-medium text-text"
@@ -204,12 +190,12 @@ export function CardHeaderIssueName({
       ) : issue.itemKind === undefined ? null : (
         <Kind value={issue.itemKind} />
       )}
-      <IssueTitle title={issue.title} />
+      <CardHeaderIssueTitle title={issue.title} />
     </>
   );
-  const face = `flex ${CONTROL_FACE} w-full min-w-0 items-center overflow-hidden rounded-sm text-sm`;
+  const face = `flex ${CONTROL_FACE} w-full min-w-0 items-center rounded-sm text-sm`;
   return issue.href === undefined ? (
-    <span className={face}>
+    <span className={`${face} overflow-hidden`}>
       <span
         aria-hidden="true"
         className="flex w-full min-w-0 items-center"
@@ -223,20 +209,31 @@ export function CardHeaderIssueName({
       </span>
     </span>
   ) : (
-    <Link aria-label={name} className={face} href={issue.href} title={tooltips ? name : undefined}>
-      {words}
+    <Link
+      aria-label={name}
+      className={`${CONTROL_TARGET} ${face}`}
+      href={issue.href}
+      title={tooltips ? name : undefined}
+    >
+      <span className="flex w-full min-w-0 items-center overflow-hidden">{words}</span>
     </Link>
   );
 }
 
 const PRIORITIES = ["Unset", "P0", "P1", "P2", "P3"] as const;
+const AFTER_MARK =
+  "md:@max-card-head-tight/cardhead:-ml-1 md:any-pointer-coarse:before:left-0! md:any-pointer-coarse:before:translate-x-0!";
+const PRESS_WIDTH =
+  "any-pointer-coarse:[&_button]:min-w-11 @max-card-head-tight/cardhead:any-pointer-coarse:[&_button]:min-w-9";
 const PRIORITY_LEVEL = { Unset: null, P0: 0, P1: 1, P2: 2, P3: 3 } as const;
 
 function PriorityPlace({
+  afterMark,
   issueKey,
   reading,
   value,
 }: {
+  readonly afterMark: boolean;
   readonly issueKey: string | undefined;
   readonly reading: boolean;
   readonly value: CardHeaderUrgency;
@@ -258,8 +255,8 @@ function PriorityPlace({
         aria-busy={pending || undefined}
         aria-describedby={source === undefined ? undefined : sourceId}
         aria-label={`${issueKey === undefined ? "Priority" : `Priority of ${issueKey}`}: ${word}`}
-        className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold ${
-          reading ? "@max-[26rem]/cardhead:max-md:px-0!" : ""
+        className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold md:-mx-2 md:border-0 md:px-2! md:@max-card-head-tight/cardhead:-mr-1 ${afterMark ? AFTER_MARK : ""} ${
+          reading ? "@max-card-head-tight/cardhead:max-md:px-0!" : ""
         } ${pending ? "opacity-50" : ""}`}
         render={<button type="button" />}
       >
@@ -276,17 +273,12 @@ function PriorityPlace({
         ) : (
           <PriorityBars level={level} />
         )}
-        <span
-          className={
-            level === null
-              ? "text-text-muted max-md:sr-only @max-[26rem]/cardhead:sr-only"
-              : undefined
-          }
-        >
-          {word}
-        </span>
+        <span className={level === null ? "sr-only" : undefined}>{word}</span>
         {chevron ? (
-          <span className="max-md:hidden @max-[26rem]/cardhead:hidden" data-priority-chevron="">
+          <span
+            className="max-md:hidden md:-mr-1 @max-card-head-tight/cardhead:hidden"
+            data-priority-chevron=""
+          >
             <Icon name="chevron-down" />
           </span>
         ) : null}
@@ -345,59 +337,138 @@ function WhoPlace({ who }: { readonly who: CardHeaderWho }) {
   );
 }
 
-function HeaderActions({ actions }: { readonly actions: readonly CardHeaderAction[] }) {
-  const occurrences = new Map<string, number>();
-  return actions.map((action) => {
-    const name = `${action.kind}:${action.label}`;
-    const index = occurrences.get(name) ?? 0;
-    occurrences.set(name, index + 1);
-    const key = `${name}:${index}`;
-    if (action.kind !== "button" || action.compact === undefined)
-      return <PlaceActions actions={[action]} key={key} />;
-    const compact = action.compact;
-    const refusal = action.refusal ?? (action.disabled ? "This action is unavailable." : undefined);
-    return (
-      <span
-        className={
-          compact === "text"
-            ? "inline-flex [&>button]:max-md:min-w-9 [&>button]:max-md:border-0 [&>button]:max-md:px-0 max-md:any-pointer-coarse:[&>button]:min-w-11 @max-[26rem]/cardhead:max-md:any-pointer-coarse:not-first:-ml-1 @max-[26rem]/cardhead:max-md:any-pointer-coarse:not-last:-mr-1"
-            : "inline-flex [&>button]:max-md:w-9 [&>button]:max-md:px-0 @max-[26rem]/cardhead:[&>button]:px-1"
-        }
-        key={key}
-      >
-        <PressButton
-          aria-label={action.label}
-          aria-pressed={action.pressed}
-          {...(refusal === undefined ? {} : { refused: refusal })}
-          onClick={action.onPress}
-          pending={action.pending ?? false}
-          square={compact === "pin"}
-          variant={action.variant ?? "ghost"}
+function HeadButton({
+  action,
+  square = false,
+  children,
+}: {
+  readonly action: ButtonActionValue & { readonly pressed?: boolean };
+  readonly square?: boolean;
+  readonly children: ReactNode;
+}) {
+  const refusal = action.refusal ?? (action.disabled ? "This action is unavailable." : undefined);
+  return (
+    <PressButton
+      aria-label={action.label}
+      aria-pressed={action.pressed}
+      {...(refusal === undefined ? {} : { refused: refusal })}
+      onClick={action.onPress}
+      pending={action.pending ?? false}
+      square={square}
+      variant={action.variant ?? "ghost"}
+    >
+      {children}
+    </PressButton>
+  );
+}
+
+const GIVES_WAY = {
+  assign: "md:@min-card-head-assign/cardhead:flex",
+  pin: "md:@min-card-head-tight/cardhead:flex",
+} as const;
+
+type GivenWay = keyof typeof GIVES_WAY;
+
+function HeaderActions({
+  actions,
+  snooze,
+}: {
+  readonly actions: CardHeaderActions;
+  readonly snooze: CardHeaderSnooze | undefined;
+}) {
+  const place = useRef<HTMLDivElement>(null);
+  const [away, setAway] = useState<readonly GivenWay[]>([]);
+  const { assign, dismiss, more, pin } = actions;
+  const inMore = away.flatMap((part) => {
+    const action = part === "assign" ? assign : pin;
+    return action === undefined
+      ? []
+      : [
+          {
+            label: action.label,
+            onPress: action.onPress,
+            ...(action.disabled === undefined ? {} : { disabled: action.disabled }),
+          },
+        ];
+  });
+  return (
+    <div
+      className={`${CONTROL_ROW} ml-auto shrink-0 @max-card-head-tight/cardhead:not-any-pointer-coarse:gap-x-1`}
+      data-place="actions"
+      ref={place}
+    >
+      {assign === undefined ? null : (
+        <span
+          className={`hidden shrink-0 items-center ${GIVES_WAY.assign} [&_button]:border-0 [&_button]:px-0`}
+          data-gives-way="assign"
         >
-          {compact === "text" ? (
-            action.label
-          ) : compact === "snooze" ? (
-            <>
-              <span className="hidden max-md:inline-flex @max-[26rem]/cardhead:inline-flex">
-                <Icon name="clock" />
-              </span>
-              <span className="max-md:sr-only @max-[26rem]/cardhead:sr-only">{action.label}</span>
-            </>
+          <PlaceActions actions={[assign]} />
+        </span>
+      )}
+      {snooze === undefined ? null : (
+        <span className="whitespace-nowrap text-xs text-text-muted max-md:hidden @max-card-head-snooze-date/cardhead:sr-only">
+          {snooze.kind === "indefinite" ? (
+            "Snoozed until you clear it"
           ) : (
+            <>
+              Back <Time value={snooze.at} />
+            </>
+          )}
+        </span>
+      )}
+      {actions.snooze === undefined ? null : (
+        <span
+          className={`${PRESS_WIDTH} inline-flex [&>button]:max-md:w-9 [&>button]:max-md:px-0 @max-card-head-tight/cardhead:[&>button]:px-0 @max-card-head-tight/cardhead:not-any-pointer-coarse:[&>button]:w-7`}
+        >
+          <HeadButton action={actions.snooze}>
+            <Icon name="clock" />
+            <span className="max-md:sr-only @max-card-head-snooze-word/cardhead:sr-only">
+              {actions.snooze.label}
+            </span>
+          </HeadButton>
+        </span>
+      )}
+      {dismiss === undefined ? null : (
+        <span className="inline-flex [&>button]:border-0 [&>button]:px-0 [&>button]:max-md:min-w-9 max-md:any-pointer-coarse:[&>button]:min-w-11 @max-card-head-tight/cardhead:max-md:any-pointer-coarse:not-first:-ml-1 @max-card-head-tight/cardhead:max-md:any-pointer-coarse:not-last:-mr-1">
+          <HeadButton action={dismiss}>{dismiss.label}</HeadButton>
+        </span>
+      )}
+      {pin === undefined ? null : (
+        <span
+          className={`hidden shrink-0 items-center ${GIVES_WAY.pin} ${PRESS_WIDTH}`}
+          data-gives-way="pin"
+        >
+          <HeadButton action={pin} square>
             <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 16 16">
               <path
                 d="M5 2.5h6v3l1.5 2v1H9v4.75L8 14.5l-1-1.25V8.5H3.5v-1L5 5.5z"
-                fill={action.pressed ? "currentColor" : "none"}
+                fill={pin.pressed ? "currentColor" : "none"}
                 stroke="currentColor"
                 strokeLinejoin="round"
                 strokeWidth="1.25"
               />
             </svg>
-          )}
-        </PressButton>
+          </HeadButton>
+        </span>
+      )}
+      <span className={`inline-flex ${PRESS_WIDTH}`}>
+        <MenuAction
+          action={{ ...more, items: [...inMore, ...more.items] }}
+          onOpenChange={(open) => {
+            if (!open) return;
+            const parts: readonly GivenWay[] = ["assign", "pin"];
+            setAway(
+              parts.filter(
+                (part) =>
+                  place.current?.querySelector(`[data-gives-way="${part}"]`)?.getClientRects()
+                    .length === 0
+              )
+            );
+          }}
+        />
       </span>
-    );
-  });
+    </div>
+  );
 }
 
 const BADGE_PILL =
@@ -606,110 +677,131 @@ function CardByline({
   );
 }
 
+const PHONE = "(width < 48rem)";
+
+function subscribeToPhone(changed: () => void) {
+  const media = matchMedia(PHONE);
+  media.addEventListener("change", changed);
+  return () => media.removeEventListener("change", changed);
+}
+
+const CARD_KIND_PARTS: KindParts = {
+  glyph: "[data-kind-mark]",
+  issue: '[data-place="issue"]',
+  key: "[data-card-issue-key]",
+  kind: '[data-place="kind"]',
+  word: "[data-kind-word]",
+};
+
+function useCompactKind(
+  line: RefObject<HTMLDivElement | null>,
+  controls: RefObject<HTMLDivElement | null>,
+  measures: boolean,
+  title: string | undefined
+): boolean {
+  const [compact, setCompact] = useState(false);
+  useLayoutEffect(() => {
+    const band = line.current;
+    const parts = controls.current;
+    if (!measures || band === null || parts === null) return;
+    return watchCompactKind(band, parts, CARD_KIND_PARTS, title, setCompact);
+  });
+  return measures && compact;
+}
+
+function MarkPlace({ mark }: { readonly mark: CardHeaderMark }) {
+  return (
+    <div
+      className="flex shrink-0 items-center justify-center max-md:any-pointer-coarse:w-11 [&>label]:gap-0 [&>label]:text-[0px] md:any-pointer-coarse:[&>label]:relative md:any-pointer-coarse:[&>label]:before:absolute! md:any-pointer-coarse:[&>label]:before:top-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:right-0! md:any-pointer-coarse:[&>label]:before:bottom-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:left-[-29px]! md:any-pointer-coarse:[&>label]:before:size-auto! md:any-pointer-coarse:[&>label]:before:min-h-0! md:any-pointer-coarse:[&>label]:before:min-w-0! md:any-pointer-coarse:[&>label]:before:translate-none! md:any-pointer-coarse:[&>label]:before:content-['']"
+      data-place="mark"
+    >
+      <Checkbox
+        aria-label={mark.label}
+        checked={mark.checked}
+        disabled={mark.disabled ?? false}
+        label={mark.label}
+        onCheckedChange={mark.onCheckedChange}
+      />
+    </div>
+  );
+}
+
 export function CardHeader({
   issue,
   placement = "head",
+  mark,
   urgency,
+  status,
+  replied,
+  actions,
+  steps,
   kind,
   who,
   time,
-  status,
-  actions,
   snooze,
 }: CardHeaderProps) {
   const tooltips = useTooltipsOn();
   const reading = placement === "phone-strip";
-  const showIssue = !reading && issue !== undefined;
+  const phone = useSyncExternalStore(
+    subscribeToPhone,
+    () => matchMedia(PHONE).matches,
+    () => false
+  );
+  const shown = reading ? undefined : issue;
+  const stacked = phone && shown !== undefined;
   const issueKey = issue?.kind === "issue" ? issue.issueKey : undefined;
-  const frame = useRef<HTMLDivElement>(null);
+  const line = useRef<HTMLDivElement>(null);
   const controls = useRef<HTMLDivElement>(null);
-  const kindLabel = useRef<HTMLDivElement>(null);
-  const [compactKind, setCompactKind] = useState(false);
-  const measuresKind = kind?.kind === "approval" || (showIssue && issueKey !== undefined);
-  useLayoutEffect(() => {
-    if (!measuresKind) return;
-    const line = frame.current;
-    const parts = controls.current;
-    const label = kindLabel.current;
-    const word = label?.querySelector("[data-kind-word]");
-    const glyph = label?.querySelector("[data-kind-mark]");
-    if (line === null || parts === null || label === null || word == null || glyph == null) return;
-    const measure = () => {
-      const outerWidth = line.clientWidth;
-      if (outerWidth === 0) return;
-      const style = getComputedStyle(line);
-      const width =
-        outerWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
-      const range = document.createRange();
-      range.selectNodeContents(word);
-      const wordWidth = range.getBoundingClientRect().width;
-      const issueElement = line.querySelector('[data-place="issue"]');
-      const key = issueElement?.querySelector("[data-card-issue-key]")?.getBoundingClientRect();
-      const issueBox = issueElement?.getBoundingClientRect();
-      const controlsBox = parts.getBoundingClientRect();
-      const sameLine =
-        issueBox !== undefined &&
-        issueBox.top < controlsBox.bottom &&
-        controlsBox.top < issueBox.bottom;
-      const headGap = Number.parseFloat(style.columnGap) || 0;
-      const gap = Number.parseFloat(getComputedStyle(parts).columnGap) || 0;
-      let controlsWidth = 0;
-      for (const place of parts.children)
-        controlsWidth += place.getBoundingClientRect().width + gap;
-      controlsWidth = Math.max(0, controlsWidth - gap);
-      const remaining =
-        key !== undefined
-          ? width - outerWidth / 2 - key.width - headGap - (sameLine ? controlsWidth + headGap : 0)
-          : showIssue
-            ? width / 2
-            : width - controlsWidth - headGap;
-      setCompactKind(glyph.getBoundingClientRect().width + 8 + wordWidth > remaining + 0.5);
-    };
-    measure();
-    const observer =
-      typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
-    observer?.observe(line);
-    observer?.observe(parts);
-    for (const place of parts.children) observer?.observe(place);
-    document.fonts?.addEventListener("loadingdone", measure);
-    return () => {
-      observer?.disconnect();
-      document.fonts?.removeEventListener("loadingdone", measure);
-    };
-  }, [kind?.word, issueKey, showIssue, measuresKind]);
+  const compactKind = useCompactKind(line, controls, phone && kind !== undefined, shown?.title);
   const record = status?.record;
   const statusGlyph = status?.issue;
   const urgencyWord = urgency?.urgency;
+  const markPlace = mark === undefined ? null : <MarkPlace mark={mark} />;
+  const issuePlace =
+    shown === undefined ? null : (
+      <div
+        className={`flex min-w-0 items-center gap-2 text-sm ${stacked ? "" : "flex-1"}`}
+        data-place="issue"
+      >
+        {stacked ? markPlace : null}
+        <CardHeaderIssueName issue={shown} />
+      </div>
+    );
   return (
     <>
       <header className="@container/cardhead">
         <div
-          className={`grid min-h-9 items-start gap-x-2 rounded-t-lg px-3 py-2 md:min-h-11 md:px-4 ${
-            showIssue
-              ? "grid-cols-[minmax(0,1fr)_minmax(0,max-content)_auto] @max-[44rem]/cardhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/cardhead:gap-y-1 @max-[44rem]/cardhead:pointer-coarse:pt-1 @max-[44rem]/cardhead:pointer-coarse:pb-0"
-              : "grid-cols-[minmax(0,1fr)_auto]"
+          className={`grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 rounded-t-lg px-3 py-2 md:min-h-11 md:px-4 ${
+            stacked
+              ? "gap-y-1 any-pointer-coarse:gap-y-2 pointer-coarse:pt-1 pointer-coarse:pb-0"
+              : ""
           } ${reading ? "max-md:py-0" : ""} ${
             reading && kind !== undefined
-              ? "@max-[26rem]/cardhead:max-md:any-pointer-coarse:gap-x-1"
+              ? "@max-card-head-tight/cardhead:max-md:any-pointer-coarse:gap-x-1"
               : ""
           }`}
           data-card-head-line=""
-          ref={frame}
+          ref={line}
         >
-          {showIssue ? (
-            <div className="min-w-0 text-sm" data-place="issue">
-              <CardHeaderIssueName issue={issue} />
-            </div>
-          ) : null}
+          {stacked ? issuePlace : null}
           <div
-            className={`flex w-full min-w-0 flex-wrap items-center gap-2 @max-[26rem]/cardhead:gap-x-1 ${
-              showIssue ? "@max-[44rem]/cardhead:col-span-2 @max-[44rem]/cardhead:row-start-2" : ""
+            className={`flex w-full min-w-0 flex-wrap items-center gap-2 @max-card-head-tight/cardhead:gap-x-1 md:flex-nowrap ${
+              stacked ? "col-span-2 row-start-2" : ""
             }`}
             ref={controls}
           >
+            {stacked ? null : markPlace}
             {urgency === undefined ? null : (
-              <div className="flex shrink-0 items-center gap-2 max-md:gap-1" data-place="urgency">
-                <PriorityPlace issueKey={issueKey} reading={reading} value={urgency} />
+              <div
+                className="flex shrink-0 items-center gap-2 max-md:gap-1 @max-card-head-tight/cardhead:gap-1"
+                data-place="urgency"
+              >
+                <PriorityPlace
+                  afterMark={mark !== undefined && !stacked}
+                  issueKey={issueKey}
+                  reading={reading}
+                  value={urgency}
+                />
                 {urgencyWord === undefined ? null : (
                   <span
                     aria-label={`Urgency: ${urgencyWord[0]?.toUpperCase()}${urgencyWord.slice(1)}`}
@@ -721,20 +813,9 @@ export function CardHeader({
                 )}
               </div>
             )}
-            {urgency?.write?.kind !== "failed" ? null : (
-              <div
-                className="flex min-w-0 flex-wrap items-center gap-x-2 text-sm text-danger"
-                role="alert"
-              >
-                <p className="whitespace-pre-line">{urgency.write.detail}</p>
-                {urgency.write.retry === undefined ? null : (
-                  <PlaceActions actions={[urgency.write.retry]} />
-                )}
-              </div>
-            )}
             {statusGlyph === undefined && record === undefined ? null : (
               <div
-                className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold"
+                className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-card-head-tight/cardhead:gap-1"
                 data-place="status"
               >
                 {statusGlyph === undefined ? null : <Status value={statusGlyph} />}
@@ -746,23 +827,34 @@ export function CardHeader({
                 )}
               </div>
             )}
-            {actions?.length ? (
-              <div
-                className={`${CONTROL_ROW} ml-auto shrink-0 ${
-                  reading ? "@max-[26rem]/cardhead:not-any-pointer-coarse:gap-x-1" : ""
-                }`}
-                data-place="actions"
+            {replied === undefined ? null : (
+              <span
+                className="max-w-[40%] min-w-0 truncate text-xs text-text-muted md:@max-card-head-replied-word/cardhead:shrink-0"
+                data-place="replied"
+                title={tooltips ? `${replied} replied` : undefined}
               >
-                <HeaderActions actions={actions} />
-              </div>
-            ) : null}
+                <span className="md:@max-card-head-replied-word/cardhead:sr-only">
+                  {`${replied} replied`}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="hidden size-5 items-center justify-center md:@max-card-head-replied-word/cardhead:inline-flex"
+                >
+                  <KindGlyph kind="agent" />
+                </span>
+              </span>
+            )}
+            {stacked ? null : issuePlace}
+            {actions === undefined ? null : <HeaderActions actions={actions} snooze={snooze} />}
+            {steps === undefined || stacked ? null : (
+              <div className="flex shrink-0 items-center gap-2 empty:hidden" data-place="steps" />
+            )}
           </div>
           {kind === undefined ? null : (
             <div
-              className={`inline-flex h-7 items-center gap-2 justify-self-end text-sm font-semibold whitespace-nowrap pointer-coarse:h-9 ${showIssue ? "@max-[44rem]/cardhead:col-start-2 @max-[44rem]/cardhead:row-start-1" : ""}`}
+              className="col-start-2 row-start-1 inline-flex h-7 items-center gap-2 justify-self-end text-sm font-semibold whitespace-nowrap pointer-coarse:h-9 @max-card-head-tight/cardhead:gap-1"
               data-place="kind"
-              ref={kindLabel}
-              title={measuresKind && compactKind && tooltips ? kind.word : undefined}
+              title={tooltips && (!phone || compactKind) ? kind.word : undefined}
             >
               <span
                 aria-hidden="true"
@@ -774,16 +866,27 @@ export function CardHeader({
               <span
                 {...kind.dataAttributes}
                 className={
-                  measuresKind && compactKind
-                    ? "sr-only"
-                    : showIssue
-                      ? undefined
-                      : "@max-[22rem]/cardhead:sr-only"
+                  !phone
+                    ? "@max-card-head-kind-word/cardhead:sr-only"
+                    : compactKind
+                      ? "sr-only"
+                      : undefined
                 }
                 data-kind-word=""
               >
                 {kind.word}
               </span>
+            </div>
+          )}
+          {urgency?.write?.kind !== "failed" ? null : (
+            <div
+              className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 text-sm text-danger"
+              role="alert"
+            >
+              <p className="whitespace-pre-line">{urgency.write.detail}</p>
+              {urgency.write.retry === undefined ? null : (
+                <PlaceActions actions={[urgency.write.retry]} />
+              )}
             </div>
           )}
         </div>
