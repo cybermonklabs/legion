@@ -1034,7 +1034,7 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 			switch {
 			case !slices.Equal(untouchedPieces, candidatePieces):
 				problems = append(problems, fmt.Errorf("%s failure changed after the candidate migrations\nuntouched: %s\nmigrated: %s", name, untouched, candidate))
-			case len(old.unplaced)+len(next.unplaced) == 0:
+			default:
 				fmt.Fprintf(out, "%s not covered: fails on the untouched %s schema\n%s\n", name, release, candidate)
 			}
 		case old.result == "pass" && next.result == "pass" && next.clone:
