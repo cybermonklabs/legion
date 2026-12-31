@@ -12,7 +12,7 @@ import { devSignInPath, dismissInbox, getInbox, listMyReplies } from "./api";
 import { countDismissedThreads, dismissedPageQuery, isDismissedPage } from "./dismissed-seed";
 import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dismissed-view";
 import { targetedListeners } from "./harness-listeners";
-import { harnessVariables, stackIndex, stacksVariable, stackValue } from "./harness-ports";
+import { harnessVariables, stacksVariable, stackValue } from "./harness-ports";
 import { type Harness, startHarness } from "./harness-start";
 import { pressDone } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
@@ -110,7 +110,7 @@ async function withPhysicalFixture(
       string,
       string
     >[];
-    const workerEnv = workerSettings[stackIndex()] ?? {};
+    const workerEnv = workerSettings[testInfo.parallelIndex] ?? {};
     const logDir = testInfo.outputPath("physical-dispatch");
     await mkdir(logDir, { recursive: true });
     step = performance.now();
