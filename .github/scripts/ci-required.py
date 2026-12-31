@@ -16,12 +16,14 @@ VETS = {
     'packages/envoy/infra': ('go_vet_darwin', 'go_vet_live'),
 }
 
+# None is the Go that the tested commit's go.work names. A version written here is the comparison base's, so no pull
+# request could raise it together with the go line of a module.
 NATIVE_VETS = {
-    'tools': 'go1.27.3',
-    'scripts/nats-census': 'go1.27.3',
-    'scripts/red-at-base': 'go1.27.3',
-    'packages/atefake': 'go1.27.3',
-    'packages/envoy/alerts/check': 'go1.27.3',
+    'tools': None,
+    'scripts/nats-census': None,
+    'scripts/red-at-base': None,
+    'packages/atefake': None,
+    'packages/envoy/alerts/check': None,
     'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
 }
 
@@ -50,7 +52,7 @@ DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.d
 
 BROKER_DECLARATION_PACKAGES = {
     '', 'bazel/bun', 'bazel/go', 'bazel/nats', 'bazel/patches', 'bazel/postgres', 'bazel/sh', 'bazel/tools',
-    'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
+    'packages/contracts', 'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
     'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatch',
     'packages/envoy/internal/cipher/api', 'packages/envoy/scripts', 'packages/envoy/testcheckout',
     'plugins/pi-dispatch', 'scripts', 'scripts/e2e/lib',
@@ -67,6 +69,9 @@ GAZELLE_INPUTS = (
 DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
+CLIENT = 'packages/daemon/internal/dispatch'
+CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
+CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
@@ -75,14 +80,22 @@ FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
 BROKER_REFERENCE_SOURCES = 'packages/envoy'
 BROKER_REFERENCE_PACKAGE = 'docs/site'
 GRANT = 'packages/envoy/natsgrant'
+ENVOY = 'packages/envoy'
+DEAD_CODE = ENVOY + '/checks/dead-code'
+SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
+BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
-                'check_biome_design_test', 'dispatch_broker_role_test'},
+                'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
     FENCE: {'formal_model_dispatch_fence'},
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
+    DEAD_CODE: {'deadcode_test', 'unused_test'},
+    **{plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
+    CLIENT: {'api_document_test'},
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
 
@@ -175,10 +188,12 @@ def is_guide(path, package):
 
 
 def is_broker_input(path):
-    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchwire/report/')) or path in {
+    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchbody/',
+                            'packages/envoy/dispatchwire/')) or path in {
         '.bazelversion', 'bazel/sh/deadline.sh', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
         'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
         'bazel/postgres/pg_server_in_memory.sh',
+        'packages/contracts/fixtures/envoy-native/role-service.json',
         'packages/daemon/internal/daemon/dispatch_broker_live_test.go',
         'packages/daemon/internal/daemon/daemon_credentials.go',
         'packages/daemon/internal/fixturegit/jj_rows.yaml',
@@ -194,6 +209,19 @@ def is_broker_input(path):
         'scripts/e2e/lib/loopback-dsn.py', 'scripts/e2e/lib/loopback-dsn.sh', 'scripts/e2e/lib/nats-server.sh',
         'scripts/e2e/lib/run-verdict.sh', 'scripts/e2e/lib/transcript.sh',
     }
+
+
+PROOF_SELECTION_PACKAGES = {
+    'packages/daemon/internal/daemon', 'packages/daemon/internal/runtime/sandbox',
+    'packages/daemon/internal/runtime/tmux', 'packages/envoy/cmd/dispatch', 'scripts/e2e/lib',
+}
+
+
+def is_proof_selection_input(path):
+    """Whether `path` holds a live test or a selection that //scripts:proof_selection_test reads."""
+    parent, _, name = path.rpartition('/')
+    return parent in PROOF_SELECTION_PACKAGES and (name.endswith(('.bzl', '_test.go')) or (
+        parent != 'scripts/e2e/lib' and (name == 'BUILD.bazel' or name.endswith('.sh'))))
 
 
 def changed_inputs(base, head):
@@ -226,6 +254,8 @@ def changed_inputs(base, head):
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
+        if is_proof_selection_input(path):
+            script_tests.add('proof_selection_test')
         if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
             script_tests.add('check_biome_design')
             if PurePosixPath(path).name in DESIGN_CONFIGS:
@@ -249,6 +279,8 @@ def changed_inputs(base, head):
         if path in ('go.mod', 'go.sum') and root_module(paths):
             modules.update(VETS)
             native.update(tree for tree in NATIVE_VETS if tree in paths and f'{tree}/go.mod' not in paths)
+        if path == 'go.work':
+            native.update(tree for tree, go in NATIVE_VETS.items() if go is None and f'{tree}/go.mod' in paths)
         tree = old_paths if status == 'D' else paths
         for parent in parents:
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
@@ -267,13 +299,30 @@ def owners(base, head):
     return changed_inputs(base, head)[:5]
 
 
+def within(package, tree):
+    return package == tree or package.startswith(tree + '/')
+
+
+def changes_envoy_module(changed):
+    return any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed)
+
+
+def dead_code_targets(changed):
+    if not changes_envoy_module(changed):
+        return {}
+    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH))
+    return {DEAD_CODE: RELATED_TESTS[DEAD_CODE] if server else {'deadcode_test'}}
+
+
 def related_targets(changed, definitions, script_tests):
-    targets = {}
+    targets = dead_code_targets(changed)
     if unnamed := script_tests - RELATED_TESTS['scripts']:
         sys.exit(f'RELATED_TESTS does not name the scripts checks {sorted(unnamed)}: name them, so that the selector '
                  'guards them.')
     if script_tests:
         targets['scripts'] = script_tests
+    if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
+        targets.update({plugin: RELATED_TESTS[plugin] for plugin in PLUGINS})
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
     if changed & {'', 'bazel/tools'}:
@@ -283,6 +332,9 @@ def related_targets(changed, definitions, script_tests):
             targets[package] = RELATED_TESTS[package]
     if any(name == BROKER_REFERENCE_SOURCES or name.startswith(BROKER_REFERENCE_SOURCES + '/') for name in changed):
         targets[BROKER_REFERENCE_PACKAGE] = RELATED_TESTS[BROKER_REFERENCE_PACKAGE]
+    if changed & CLIENT_INPUTS or any(
+            name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
+        targets[CLIENT] = RELATED_TESTS[CLIENT]
     return labels_in(targets, definitions)
 
 
@@ -315,6 +367,19 @@ def has_no_vet(path, paths):
     return True
 
 
+def workspace_go(paths):
+    """The Go that the workspace names, or the one module at the repository's root: its toolchain line, else its go line."""
+    manifest = 'go.mod' if root_module(paths) else 'go.work'
+    if paths.get(manifest) not in ('100644', '100755'):
+        sys.exit(f'Expected a regular tracked {manifest}, which names the Go of the native vets')
+    text = Path(manifest).read_text()
+    line = re.search(r'^toolchain go(.*)$', text, re.MULTILINE) or re.search(r'^go (.*)$', text, re.MULTILINE)
+    version = line[1].strip() if line else ''
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+        sys.exit(f'{manifest} must name the Go of the native vets with a patch number, not {version!r}')
+    return f'go{version}'
+
+
 def vet_native_modules(modules, paths, status_pipe):
     for module in sorted(modules):
         directory = Path(module)
@@ -339,10 +404,11 @@ def vet_native_modules(modules, paths, status_pipe):
             continue
         if paths.get(str(manifest)) not in ('100644', '100755') or not manifest.is_file():
             sys.exit(f'Expected a regular tracked {manifest} for native vet')
-        env = dict(os.environ, GOWORK='off', GOENV='off', GOTOOLCHAIN=NATIVE_VETS[module])
+        toolchain = NATIVE_VETS[module] or workspace_go(paths)
+        env = dict(os.environ, GOWORK='off', GOENV='off', GOTOOLCHAIN=toolchain)
         for action in ('list', 'vet'):
             command = ['go', action, '-mod=readonly', './...']
-            print(f'{module} ({NATIVE_VETS[module]}): {" ".join(command)}', file=sys.stderr)
+            print(f'{module} ({toolchain}): {" ".join(command)}', file=sys.stderr)
             result = subprocess.run(command, cwd=module, env=env, stdout=subprocess.PIPE)
             sys.stderr.buffer.write(result.stdout)
             if result.returncode:
@@ -473,7 +539,7 @@ def gazelle_changed(base, head):
         if not changed:
             continue
         builds, paths = tree_files(commit)
-        go = {path.rpartition('/')[0] for path in paths if path.endswith('.go')}
+        go = {path.rpartition('/')[0] for path, mode in paths.items() if path.endswith('.go') and mode != '040000'}
         for status, path in changed:
             parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
             if path.endswith('.go'):
@@ -493,6 +559,7 @@ def select(base, head, mode='required'):
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
      notes_changed, script_tests) = changed_inputs(base, head)
     related, previous, guarded = set(), set(), set()
+    order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     extra_tests = {GAZELLE_TEST} if gazelle else set()
     if mode == 'required':
@@ -505,14 +572,18 @@ def select(base, head, mode='required'):
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related
                        if label[2:].partition(':')[0] not in packages}
-        previous = base_tests(base, before, compared, extra_tests)
+        previous = base_tests(base, before | (order & old_tree.keys()), compared, extra_tests)
     if workspace_changed(base, head):
         extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
-    labels = query_labels(packages, mode, related=related | guarded, extra_tests=extra_tests)
+    labels = query_labels(packages | (order & new_tree.keys()), mode, related=related | guarded,
+                          extra_tests=extra_tests)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
+        unselected = extra_tests.intersection({GAZELLE_TEST, NOTE_CHECK}) - labels
+        if unselected:
+            sys.exit(f'Required test is not a small nonmanual test rule: {" ".join(sorted(unselected))}')
         labels.difference_update(guarded)
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())

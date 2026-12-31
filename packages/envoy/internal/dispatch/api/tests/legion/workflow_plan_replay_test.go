@@ -15,7 +15,6 @@ import (
 )
 
 func TestReplayingAnAuthoredTaskPlanLeavesItsAttemptAndEventUnchanged(t *testing.T) {
-	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", ":::plan_task{#work role=\"implementer\"}\nImplement the change.\n:::\n")
 	planID := uuid.NewString()
