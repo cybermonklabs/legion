@@ -8,6 +8,8 @@ go_library(
         "ancestry_darwin.go",
         "ancestry_linux.go",
         "ancestry_other.go",
+        "kinfo.go",
+        "proc.go",
         "socket.go",
     ],
     importpath = "github.com/sjawhar/envoy/agentsession",
