@@ -4,7 +4,7 @@
 # must fail: TestTheCensusListsEveryConnectionOfEveryDeclaredServer
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -494,6 +494,6 @@
+@@ -544,7 +544,7 @@
  		if account == "" {
  			account = globalAccount
  		}
