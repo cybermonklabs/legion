@@ -786,7 +786,7 @@ export const pageRowOption =
 
 export const pageMenu =
   "min-w-[260px]! rounded-[10px]! border-page-hair! p-1.5! shadow-[0_12px_30px_var(--color-menu-shadow)]!";
-export const pageMenuItem = "cursor-default! rounded-[7px]! py-[7px]! font-medium max-md:min-h-11";
+export const pageMenuItem = "cursor-default! rounded-[7px]! font-medium";
 
 /** The Plan view's Gantt chart (`features/issue-page/plan-filter/GanttChart.tsx`): a row's
  *  planned bar, the step's tint inside a solid rule of the step's colour; its actual bar, solid in

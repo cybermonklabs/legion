@@ -75,6 +75,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   It reads the rows again where it cannot follow a change: its drop or park, a clear it refused, an admission, and a write another store makes, which makes this tab's other stores of the document let go of their counts as it is asked for, and tells them, and other tabs on the `dispatch-pending-edits` broadcast channel, once every write then in flight for the document has settled (`src/pending-notices.ts`).
   A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
 
+- A page that waits for its document gives up a connection that brought no whole message for 30 seconds, and waits twice as long on each one after that, up to five minutes (`src/transport.ts`).
+  What a page missed comes in one message, so the longest wait stays above the time that the server allows for one message (`peerWriteTimeout` in `packages/envoy/internal/dispatch/docs/write_queue.go`).
+  The first wait stays short, because a connection that died without a close looks the same as a slow one.
+
 - The editing session owns a document's typed input, above the editor view (`src/editing-session.ts`):
   a host opens each connection and mounts each view through it, and a view goes only through it, so a teardown cannot drop input the editor has not read.
   Before a view goes, the session has it take that input, an open composition and a DOM change ProseMirror's observer has not read among it, through the construction's `saveInputBeforeTeardown` (`src/flush-input.ts`), which reads `EditorView`'s undeclared DOM observer, whose members `tests/flush-input.test.ts` holds.

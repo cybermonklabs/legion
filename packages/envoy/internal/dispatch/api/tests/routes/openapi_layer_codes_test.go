@@ -22,6 +22,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 type layerRefusal struct {
@@ -73,6 +75,18 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			request: func(t *testing.T) *http.Request {
 				caller, token := brokerToken(t, apitest.ReadOnlyToken)
 				return caller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+tour.Issue(t).Key, token, map[string]any{"title": "Retitled"})
+			},
+		},
+		{
+			layer: "the limited-token gate, the Legion publisher's credential on a read other than its own", method: http.MethodGet,
+			pattern: "/issues/{key}", code: "READ_ONLY_TOKEN",
+			request: func(t *testing.T) *http.Request {
+				caller, token := brokerToken(t, func(jkt string) ciphertoken.Introspection {
+					publisher := apitest.ReadOnlyToken(jkt)
+					publisher.Service = "legion-full-suite-publisher"
+					return publisher
+				})
+				return caller.Presenting(t, http.MethodGet, "/api/v2/issues/"+tour.Issue(t).Key, token, nil)
 			},
 		},
 		{
@@ -279,6 +293,13 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			code, text := testserver.RefusalOf(t, response)
 			if code != refusal.code {
 				t.Fatalf("%s %s answered %d %s %q, want the layer's %s", refusal.method, refusal.pattern, response.Code, code, text, refusal.code)
+			}
+			want := "application/json"
+			if testserver.RefusesInProblems(apptest.ReadOnlyTable(), refusal.method, "/api/v2"+refusal.pattern) {
+				want = apirefusal.ProblemContentType
+			}
+			if media := response.Header().Get("Content-Type"); media != want {
+				t.Errorf("%s /api/v2%s answers %s as %q, want %s, its route's form", refusal.method, refusal.pattern, code, media, want)
 			}
 			if _, listed := operation.RefusalCodes[code]; !listed {
 				t.Errorf("%s /api/v2%s answers %s, which its x-refusal-codes does not list", refusal.method, refusal.pattern, code)

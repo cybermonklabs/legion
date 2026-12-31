@@ -124,7 +124,7 @@ func TestAnUndoThatDispatchRefusedAnswersTheSameUnderItsKey(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	path := w.CarryOutAll(t, "rename the ferry work", apitest.E4Rename(t, issue, "Renamed ferry work"))
 	routes := *api.ServerGoingWritesForTest(w.Server)
-	w.AnswerWritesTo(issue, apicode.ParentStatusConflict.Status(), core.ErrorBodyForTest{Code: apicode.ParentStatusConflict.Name(), Error: "the write was refused"})
+	w.AnswerWritesTo(issue, apicode.ParentStatusConflict, "the write was refused")
 	send := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
 		req.Header.Set(contracts.IdempotencyKeyHeader, "refused-undo")
@@ -186,7 +186,7 @@ func TestUndoTriesAgainEveryReversalThatDispatchRefused(t *testing.T) {
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 			path := w.CarryOutAll(t, "rename the ferry work", apitest.E4Rename(t, issue, "Renamed ferry work"))
 			routes := (*api.ServerGoingWritesForTest(w.Server))
-			w.AnswerWritesTo(issue, tc.code.Status(), core.ErrorBodyForTest{Code: tc.code.Name(), Error: "the write was refused"})
+			w.AnswerWritesTo(issue, tc.code, "the write was refused")
 			first := w.UndoKeyed(t, path, "first-undo", tc.status)
 			if tc.status == http.StatusOK {
 				requireUndoField(t, undoLineOf(t, first, 0), "title", false, "kept; Dispatch refused to reverse it: the write was refused")
@@ -234,7 +234,7 @@ func TestAnUndoWhoseSignInEndsKeepsNoChangeAndRunsAgainAfterASignIn(t *testing.T
 						t.Errorf("end alice's sign-in: %s (%v)", tag, err)
 					}
 					if order.lasting {
-						core.WriteJSON(out, apicode.ParentStatusConflict.Status(), core.ErrorBodyForTest{Code: apicode.ParentStatusConflict.Name(), Error: "the write was refused"})
+						core.WriteErrorForTest(out, r, apicode.ParentStatusConflict, "the write was refused")
 						return
 					}
 					routes.ServeHTTP(out, r)
@@ -281,7 +281,7 @@ func TestTheReadOfARunGivesWhatItsUndoReversedAndOffersUndoWhileAChangeIsNotReve
 		t.Fatalf("control: before any Undo the run reads undoable %t with the reversals %+v, want undoable and none", run.Undoable, run.Reversals)
 	}
 	routes := *api.ServerGoingWritesForTest(w.Server)
-	w.AnswerWritesTo(newer, apicode.ParentStatusConflict.Status(), core.ErrorBodyForTest{Code: apicode.ParentStatusConflict.Name(), Error: "the write was refused"})
+	w.AnswerWritesTo(newer, apicode.ParentStatusConflict, "the write was refused")
 	first := w.Undo(t, path, http.StatusOK)
 	requireUndoField(t, undoLineOf(t, first, 0), "title", true, "reversed")
 	run := readCommandRun(t, w, path)

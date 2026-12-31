@@ -448,20 +448,21 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				refused = err
 			}
 		} else {
-			answer, err := s.ServeGoingReversal(ctx, core.GoingBarCaller(person, true, id), call, mutation)
+			answer, code, err := s.ServeGoingReversal(ctx, core.GoingBarCaller(person, true, id), call, mutation)
 			if err != nil {
 				return line, false, err
 			}
-			code := core.GoingAnswerCode(answer)
 			switch {
+			case code == apicode.WriteConflict:
+				refused = core.WriteConflictRefusal()
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
 				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
-			case code == apicode.KeyInFlight.Name():
+			case code == apicode.KeyInFlight:
 				refused = core.ErrRequestKeyTakenOver
-			case code == apicode.IssueChanged.Name():
+			case code == apicode.IssueChanged:
 			case core.GoingPassingCodes[code]:
-				refused = fmt.Errorf("the write route refused reversal of row %d for now (HTTP %d %s)", l.Row, answer.Status, code)
-			case answer.Status == http.StatusUnauthorized || code == apicode.GoingPlanChanged.Name() || code == apicode.GoingRunNotEnded.Name():
+				refused = fmt.Errorf("the write route refused reversal of row %d for now (HTTP %d %s)", l.Row, answer.Status, code.Name())
+			case answer.Status == http.StatusUnauthorized || code == apicode.GoingPlanChanged || code == apicode.GoingRunNotEnded:
 				refused = core.Errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 			default:
 				why = core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)

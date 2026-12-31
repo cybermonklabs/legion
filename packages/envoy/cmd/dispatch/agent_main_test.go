@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 )
 
@@ -43,7 +44,7 @@ func (w *grantWire) Frames(context.Context, agentwire.FramesRequest) (agentwire.
 
 func (w *grantWire) Call(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 	if request.Kind == agentwire.KindGrant && w.grants.Add(1) > 1 {
-		return agentwire.CallAnswer{}, &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: "the person's session ended", Reason: "SESSION_ENDED"}
+		return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentGrantEnded.FrameName(), Message: "the person's session ended", Reason: "SESSION_ENDED"}
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK}, nil
 }

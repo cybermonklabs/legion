@@ -311,6 +311,16 @@ bun_test(
 )
 
 bun_test(
+    name = "fake_broker_pane_sessions_test",
+    size = "small",
+    srcs = ["e2e/fake-broker-pane-sessions.test.ts"],
+    bun_args = ["e2e/fake-broker-pane-sessions.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
     name = "release_smoke_test",
     size = "small",
     srcs = ["e2e/release-smoke.test.ts"],
@@ -2229,7 +2239,7 @@ _LAYOUT_DATA = _BUILT_DATA + _REAL_SERVER_DATA + [
     "//packages/test-fixtures:srcs",
 ]
 
-_LAYOUT_SHARDS = 24
+_LAYOUT_SHARDS = 30
 
 [
     bun_script_test(

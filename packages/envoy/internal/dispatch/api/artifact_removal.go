@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -70,7 +71,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	bounded, cancel := boundedTransaction(r.Context())
+	bounded, cancel := core.BoundedTransaction(r.Context())
 	defer cancel()
 	r = r.WithContext(bounded)
 	ctx := r.Context()
@@ -170,6 +171,11 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	signals, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if _, err := tx.Exec(ctx, `delete from artifacts where id = $1`, artifact.ID); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
 		return
@@ -183,11 +189,6 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, fmt.Errorf("state the lenses on the removed document %s gone: %w", artifact.ID, err))
 			return
 		}
-	}
-	signals, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
 	}
 	event, err := s.AppendCausingEvent(ctx, tx, model.ArtifactRemoved.New(
 		core.OwnerForArtifact(artifact).Event("", actor, nil), actor, model.ArtifactRemovalEventPayload{Artifact: artifact},
@@ -203,7 +204,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	s.Publish(ctx, event)
 	s.Deps.Docs.PublishRoomSignals(signals)
 	if err := s.Deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
-		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
+		slog.Error("dispatch: close the editor room of a removed document", append([]any{"artifact", artifact.ID}, apirefusal.LogFields(err)...)...)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

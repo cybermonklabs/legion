@@ -12,6 +12,8 @@ import (
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AgentFrameCodesForTest = agentFrameCodes
+
 var AgentListenerEndForTest = (*AgentListener).end
 
 var AgentListenerClaimForTest = (*AgentListener).claim
@@ -131,8 +133,6 @@ var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
 
-var GoingRowCheckRefusalForTest = goingRowCheckRefusal
-
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
@@ -167,6 +167,8 @@ func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 }
 
 var ServerConfirmGoingApprovalForTest = (*Server).confirmGoingApproval
+
+var ServerGoingRowCheckRefusalForTest = (*Server).goingRowCheckRefusal
 
 const GoingWordsHiddenForTest = GoingWordsHidden
 

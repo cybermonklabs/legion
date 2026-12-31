@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -27,8 +28,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"inside the window or not. limit 1 to 200 (default 50) and offset.",
 		Handler:  (&server{Server: s}).listCIReconcilePassesV2,
 		Resource: "ci-reconcile-passes", Kind: core.KindCollectionForAPI, TimeFields: []string{"started_at"},
-		Query:    ciReconcilePassesV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.PassRecord]{}},
-		Refusals: core.ListRefusals(),
+		Query:       ciReconcilePassesV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.PassRecord]{}},
+		Refusals:    core.ListRefusals(apicode.Refusal{Condition: apicode.CIReconcilePassWindowReversed, Code: apicode.InvalidQuery}),
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -32,8 +32,8 @@ func TestCommandBarTellsTheRunsReaderWhatBecameOfEachApprovedChange(t *testing.T
 	path, _ := w.Propose(t, "close all four", apitest.GoingClose(t, made), apitest.GoingClose(t, closed), apitest.GoingClose(t, hidden), needing)
 	apitest.RequireCommandStatus(t, "approve the four closes", w.Review(t, path, w.ReadPlan(t, path),
 		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}, apitest.CommandTick{Row: 2, Tick: true}, apitest.CommandTick{Row: 3, Tick: true}), http.StatusOK)
-	w.AnswerWritesTo(closed, apicode.IssueClosed.Status(), core.ErrorBodyForTest{Code: apicode.IssueClosed.Name(), Error: "the issue is closed"})
-	w.AnswerWritesTo(hidden, apicode.IssueClosed.Status(), core.ErrorBodyForTest{Code: apicode.IssueClosed.Name(), Error: apitest.CommandWitnessProject + "-9999 holds it"})
+	w.AnswerWritesTo(closed, apicode.IssueClosed, "the issue is closed")
+	w.AnswerWritesTo(hidden, apicode.IssueClosed, apitest.CommandWitnessProject+"-9999 holds it")
 	w.PlannerCarriesOut(t, lastTryAtOnce)
 	run := w.Reaches(t, path, "done")
 

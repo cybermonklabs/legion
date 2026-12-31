@@ -245,7 +245,7 @@ type Deps struct {
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
 	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
 	// event stream relay's waits run on the relay's own clock
-	// (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves it; only a test sets
+	// (events.EventStreamRelay). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
 	// holds the server's clock still, as many of this package's do, still has these waits end on
 	// the wall clock.
@@ -295,7 +295,7 @@ type Deps struct {
 	// test-hook call's timeout and its poll (testHookFanout.call), the moment each agent-state
 	// cutoff is judged against (parseAgentStateCutoff refuses a cutoff that stands more than
 	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
-	// (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. A test that hands the
+	// (accesslog.HandlerOn). A test that hands the
 	// server a fake standing at another moment than the wall clock therefore sends its marks from
 	// that fake. This clock also runs the keyed run bound (IdempotencyRunLimit), the claim,
 	// settlement and release bookkeeping bounds (claimRequestKey, settleRequestKey,
@@ -823,7 +823,7 @@ func (s *Server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 }
 
 func MountedServiceList(ctx context.Context) ServiceList {
-	route, mounted := mountedRoute(ctx)
+	route, mounted := MountedRoute(ctx)
 	if !mounted {
 		return serviceListNone
 	}
@@ -841,14 +841,17 @@ func serviceCaller(issuer, subject string) string {
 }
 
 func (s *Server) RecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
-	actor, noted, err := s.resolveRecordedActor(r, caller, present, supplied)
-	if err == nil {
-		noteActorSession(r, noted, supplied)
+	actor, noted, err := s.ResolveRecordedActor(r, caller, present, supplied)
+	if err != nil {
+		return model.Actor{}, err
 	}
-	return actor, err
+	if err := s.writeAsSession(r, caller, noted, supplied); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
 }
 
-func noteActorSession(r *http.Request, noted string, supplied *model.Actor) {
+func NoteActorSession(r *http.Request, noted string, supplied *model.Actor) {
 	if noted == "" {
 		return
 	}
@@ -858,7 +861,7 @@ func noteActorSession(r *http.Request, noted string, supplied *model.Actor) {
 	}
 }
 
-func (s *Server) resolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, string, error) {
+func (s *Server) ResolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, string, error) {
 	if present {
 		return caller.Recorded(), "", nil
 	}
@@ -900,16 +903,19 @@ func actScopes(credential *model.Credential) []string {
 	return credential.Scopes
 }
 
-// BearerSessionActor resolves the session a bearer caller acts as, and charges the request's
-// database time to it or, for a delegated token, to the session that acts for its subject. A caller
-// that may discard the answer takes ResolveBearerSession, which charges nothing, and calls noteActorSession
-// on the branch that proceeds as that session. A check that makes no request takes SessionActorOf.
+// BearerSessionActor resolves the session a bearer caller acts as, records that it is in use, and charges
+// the request's database time to it or, for a delegated token, to the session that acts for its subject. A
+// caller that may discard the answer takes ResolveBearerSession, which records and charges nothing. A
+// check that makes no request takes SessionActorOf.
 func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := s.ResolveBearerSession(r, authenticated, supplied)
-	if err == nil {
-		noteActorSession(r, noted, supplied)
+	if err != nil {
+		return model.Actor{}, err
 	}
-	return actor, err
+	if err := s.writeAsSession(r, authenticated, noted, supplied); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
@@ -1313,7 +1319,9 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 		return model.Actor{}, err
 	}
 	if named := strings.TrimSpace(sent); person.Act != nil && named != "" {
-		accesslog.NoteActingSession(r.Context(), named)
+		if err := s.actThroughSession(r, actor, named); err != nil {
+			return model.Actor{}, err
+		}
 	}
 	if GoingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		person.Act = actor.Act
@@ -1394,7 +1402,14 @@ func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, acto
 		return model.Actor{}, false
 	}
 	if session != "" {
-		accesslog.NoteActingSession(r.Context(), session)
+		caller, _, ok := s.AdmittedCaller(w, r)
+		if !ok {
+			return model.Actor{}, false
+		}
+		if err := s.actThroughSession(r, caller, session); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return model.Actor{}, false
+		}
 	}
 	return acting, true
 }
@@ -1704,7 +1719,7 @@ func (s *Server) PollClock() clock.Clock {
 	return clock.Real()
 }
 
-// begin opens a transaction of the shared pool. Under a boundedTransaction context it sets
+// begin opens a transaction of the shared pool. Under a BoundedTransaction context it sets
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {

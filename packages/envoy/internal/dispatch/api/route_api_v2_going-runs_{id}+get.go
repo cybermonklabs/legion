@@ -17,7 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A stop reason that Dispatch did not write reads as a sentence that says Dispatch does not know the reason. reversals gives what Undo did to each change, as the answer of the Undo gives it in lines, and undoable is true while the run has ended and a change of an issue the caller may read is not reversed, also when the plan is left out.",
 		Handler: (&server{Server: s}).getGoingRun, Resource: "going-runs", Kind: core.KindItemForAPI, Key: "{id}",
 		Read: core.ReadNoHistory, Shape: core.RouteShape{Status: http.StatusOK, Response: goingRunWithPlan{}},
-		IDs:      &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal},
+		IDs:         &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

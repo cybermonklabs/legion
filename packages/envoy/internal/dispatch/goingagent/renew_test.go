@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 func TestARefusedRenewalStopsItsRunForTheLostSource(t *testing.T) {
@@ -16,7 +17,7 @@ func TestARefusedRenewalStopsItsRunForTheLostSource(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	const run, lease = "run-refused", "lease-refused"
-	lost := &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: "the person can no longer see what this run read", Reason: "SOURCE_LOST"}
+	lost := &agentwire.Error{Code: apicode.AgentGrantEnded.FrameName(), Message: "the person can no longer see what this run read", Reason: "SOURCE_LOST"}
 	var claimed atomic.Bool
 	var mu sync.Mutex
 	listed := 0
