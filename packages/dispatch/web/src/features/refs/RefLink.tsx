@@ -59,7 +59,7 @@ export interface ReferenceAnchor {
   readonly wordsKept: boolean;
 }
 
-export const pictureThumbnailClassName = `not-prose inline-block h-10 w-10 shrink-0 rounded border object-cover align-middle ${borderDefault}`;
+export const pictureThumbnailClassName = `not-prose inline-block h-10 w-10 shrink-0 rounded-md border object-cover align-middle ${borderDefault}`;
 
 export interface ReferenceLinking {
   readonly facts: TextReferenceFacts;
