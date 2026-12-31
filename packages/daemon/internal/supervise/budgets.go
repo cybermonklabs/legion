@@ -371,7 +371,7 @@ func (m *Machine) TakeNewTaskAttempt(ctx context.Context) error {
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	if m.claim.State != StateFailed || ClaimOver(&m.claim) {
+	if !IsGone(m.claim.State) || ClaimOver(&m.claim) {
 		return nil
 	}
 	m.log.Info("supervise: a new task attempt queues the failed task claim again with its budgets whole",
