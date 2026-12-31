@@ -37,10 +37,13 @@ const (
 // loses a connection: what it has read stays read, and the passes that follow read the rest.
 //
 // Calls and Stores dial connections that never connect again, and Open opens the stores on the second. Left
-// says how long the hub leaves one, and is an error for a connection on which no role may be served.
+// says how long the hub leaves one, and is an error for a connection on which no role may be served. Hub is an
+// error while no role may be served on the build of a connection's server, or while that build is unknown. A
+// shift whose connection it refuses has no stores and is not ready, and still ends in time for the next one.
 type Shifts struct {
 	Calls   func() (*nats.Conn, error)
 	Stores  func() (*nats.Conn, error)
+	Hub     func(ctx context.Context, conn *nats.Conn) error
 	Open    func(ctx context.Context, conn *nats.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error)
 	Left    func(ctx context.Context, conn *nats.Conn) (time.Duration, error)
 	Trusted TrustedScopes
@@ -56,6 +59,7 @@ type shift struct {
 	calls    *nats.Conn
 	endpoint *Endpoint
 	stores   atomic.Pointer[shiftStores]
+	held     atomic.Pointer[string]
 	next     time.Time
 	ends     time.Time
 	refused  bool
@@ -71,7 +75,8 @@ type shiftStores struct {
 
 // NotReady says why no shift takes every request now, and is empty when one does.
 func (s *Shifts) NotReady() string {
-	switch on := s.on.Load(); {
+	on := s.on.Load()
+	switch {
 	case on == nil || on.calls.IsClosed():
 		if why := s.reported.Load(); why != nil {
 			return *why
@@ -79,6 +84,9 @@ func (s *Shifts) NotReady() string {
 		return "no NATS connection"
 	case on.refused:
 		return "NATS refused a subscription of the service"
+	}
+	if held := on.held.Load(); held != nil {
+		return *held
 	}
 	return ""
 }
@@ -145,7 +153,7 @@ func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
 func (s *Shifts) openStores(ctx context.Context, on *shift) error {
 	ctx, done := context.WithTimeout(ctx, shiftOpen)
 	defer done()
-	if err := s.follow(ctx, on, on.calls); err != nil {
+	if err := errors.Join(s.allows(ctx, on, on.calls), s.follow(ctx, on, on.calls)); err != nil {
 		return err
 	}
 	conn, err := s.Stores()
@@ -166,10 +174,23 @@ func (s *Shifts) openStores(ctx context.Context, on *shift) error {
 }
 
 func (s *Shifts) storesOn(ctx context.Context, on *shift, conn *nats.Conn) (roleservice.Stores, func(), error) {
+	if err := s.allows(ctx, on, conn); err != nil {
+		return roleservice.Stores{}, nil, err
+	}
+	on.held.Store(nil)
 	if err := s.follow(ctx, on, conn); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
 	return s.Open(ctx, conn, s.seen, s.Options.Signals, s.Options.Logger)
+}
+
+func (s *Shifts) allows(ctx context.Context, on *shift, conn *nats.Conn) error {
+	err := s.Hub(ctx, conn)
+	if err != nil {
+		why := err.Error()
+		on.held.Store(&why)
+	}
+	return err
 }
 
 func (s *Shifts) follow(ctx context.Context, on *shift, conn *nats.Conn) error {
