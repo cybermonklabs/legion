@@ -3396,7 +3396,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 			} else if outcome, err = a.applySummary(ctx, tx, summary, live, false); err != nil {
 				return err
 			}
-			if outcome == summaryNeedsRead || outcome == summaryReadmissionUnproven {
+			if outcome == summaryNeedsRead {
 				reread = append(reread, summary.Key)
 			}
 			if outcome == summaryStale {
