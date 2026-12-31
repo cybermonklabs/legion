@@ -255,6 +255,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 		return
 	}
 	start := time.Now()
+	stop := ctx
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	needs, err := s.listNeeds(ctx)
@@ -276,7 +277,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if err := s.recoverLoss(ctx, pass); err != nil {
 		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
 	}
-	s.reportOwed(ctx, pass)
+	s.reportOwed(stop, pass)
 }
 
 var repairAnswers sync.Map

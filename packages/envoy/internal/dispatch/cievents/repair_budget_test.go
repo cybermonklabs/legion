@@ -1012,6 +1012,50 @@ func TestTheOwedCountCountsEachObjectOnce(t *testing.T) {
 	}
 }
 
+// The count of what is owed outlasts the pass's deadline and ends at the server's stop. A stopping
+// server waits for each connection in use, so a count that ran on would hold it past its grace. A
+// lock on the loss rows holds the count here.
+func TestTheOwedCountOutlastsThePassAndEndsAtAStop(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 5, used: 14990, reset: time.Now().Add(20 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.Run(t.Context(), time.Now().Add(-time.Second))
+	if lines := rig.newOwedLines(t); len(lines) != 1 || lines[0]["owed_objects"] != float64(acme.objects) {
+		t.Fatalf("a pass past its deadline logged the owed lines %v, want one with %d objects", lines, acme.objects)
+	}
+	lock, err := rig.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(context.WithoutCancel(t.Context()))
+	if _, err := lock.Exec(t.Context(), `lock table ci_loss_recovery in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		rig.step.reportOwed(ctx, newRepairPass(time.Now(), reconcileInterval))
+	}()
+	lockWaitIn(t.Context(), rig.pool, owedReportTimeout/3)
+	select {
+	case <-ended:
+		t.Fatal("the count ended before the stop, so the lock did not hold it")
+	default:
+	}
+	stop()
+	select {
+	case <-ended:
+	case <-time.After(owedReportTimeout / 3):
+		t.Fatalf("the count runs on %s after the stop", owedReportTimeout/3)
+	}
+	if logs := rig.logs.String(); strings.Contains(logs, "count owed objects") {
+		t.Errorf("a count that a stop ended logged an error:\n%s", logs)
+	}
+}
+
 // A pass of CIRepairReadsPerPass reads for each of two installations ends inside the reconcile's deadline, against a
 // fake GitHub that holds each read for its latency. Time runs at a fifth: 50 ms for GitHub's 250, a 20
 // ms pace for CIRepairReadPace's 100 and a 60 s deadline for the 5-minute pass; each read's own

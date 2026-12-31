@@ -991,11 +991,8 @@ const owedObjects = `select o.account, min(o.repo), count(*) from (
 			and ` + unclaimedReceipt + `
 	) o group by o.account order by o.account`
 
-func (s *RepairStep) reportOwed(ctx context.Context, p *repairPass) {
-	if errors.Is(ctx.Err(), context.Canceled) {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), owedReportTimeout)
+func (s *RepairStep) reportOwed(stop context.Context, p *repairPass) {
+	ctx, cancel := context.WithTimeout(stop, owedReportTimeout)
 	defer cancel()
 	type owedRow struct {
 		account, repo string
@@ -1004,6 +1001,9 @@ func (s *RepairStep) reportOwed(ctx context.Context, p *repairPass) {
 	rows, err := collect(ctx, s.Pool, owedObjects, func(r *owedRow) []any {
 		return []any{&r.account, &r.repo, &r.objects}
 	}, s.Publisher.CopyStream())
+	if stop.Err() != nil {
+		return
+	}
 	if err != nil {
 		s.log().Error("dispatch ci loss recovery: count owed objects", "error", err)
 		return
