@@ -78,9 +78,21 @@ Its Sandbox goes, and its volume and session go with it, so the controller this 
    A `refused` for a table row with other content here means a writer was still running: the session grew on its volume after step 3 copied it, and the import never overwrites a row it already holds, so it refuses the file it now finds; a `refused` for several files of one retained session id means the volume holds several `*_<session>.jsonl` files for that id, which the import names.
    Going on would resume the agent from the older row and lose every turn after it.
    Go back to step 1 instead: scale the earlier daemon back up, stop every writer again as step 1 does, save the list again, and scale it to 0 at once (step 2).
-   First read the server's version on that same database, `psql '<session database URL>' -X -At -c 'SHOW server_version'`, and select the complete write message from `packages/daemon/internal/ompsessions/open.go` by its major: `OpenWrite16` below 17, `OpenWrite17` on 17 and later.
-   Then delete that row and its parts in one transaction opened as the import's own are, on one `psql` connection: `-c` with that whole message as it stands, then `-c "DELETE FROM public.omp_session_files_parts WHERE path = '<path>'"`, `-c "DELETE FROM public.omp_session_files WHERE path = '<path>'"` and `-c COMMIT`, and copy again.
-   Write each `'` of the path twice; a backslash stays as it is, since the message sets `standard_conforming_strings` on.
+   First read the server's version on that same database, `psql '<session database URL>' -X -At -c 'SHOW server_version'`, select the complete write message from `packages/daemon/internal/ompsessions/open.go` by its major (`OpenWrite16` below 17, `OpenWrite17` on 17 and later), and save it as it stands, without its backquotes, to a file `open.sql`.
+   Then delete that row and its parts in one transaction opened as the import's own are, on one `psql` connection, and copy again:
+
+   ```sh
+   psql '<session database URL>' -X -v ON_ERROR_STOP=1 -v path='<path>' -c "$(< open.sql)" -f - <<'SQL'
+   DELETE FROM public.omp_session_files_parts WHERE path = :'path';
+   DELETE FROM public.omp_session_files WHERE path = :'path';
+   COMMIT;
+   SQL
+   ```
+
+   The single quotes around `<path>` hand it to `psql` byte for byte: write each `'` of the path as `'\''`, and each backslash as it is.
+   `psql` writes `:'path'` as a string literal, with each quote and backslash escaped for that connection.
+   `psql` reads no variable in a `-c` command, so the statements that name the path go on standard input (`-f -`), which `psql` runs after the `-c` message on the same connection.
+   Do not write the path between double quotes: there the shell turns two backslashes into one and expands a `$`, so the statements can delete another session's row.
    Nothing writes a row under SQL storage before the switch, so in this runbook a `refused` for a table row with other content has no cause but a writer still running.
 
 5. **Delete the old Sandboxes and their volumes.**
