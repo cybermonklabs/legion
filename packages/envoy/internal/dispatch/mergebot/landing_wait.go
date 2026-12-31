@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +26,11 @@ const LandingWaitLimit = 10 * time.Minute
 // after GitHub refuses the call before it calls once more; the unit leaves after the second refusal,
 // once GitHub shows that it did not merge in another way.
 const MergeCallWait = time.Minute
+
+// GitHubAskLimit is how long GitHub has to give a fact for each other member of a landing, all asked
+// side by side, while the landing waits for that fact of one member. A member for which no answer came
+// by then lacks the fact.
+const GitHubAskLimit = 5 * time.Second
 
 const landingStandsStill = "dispatch: merge bot: landing stands still"
 
@@ -273,11 +279,11 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 }
 
 func (l *landing) askGitHub(ctx context.Context, known gitHubAnswers, awaited Member, fact gitHubFact, now time.Time) (gitHubAnswers, error) {
-	kept := gitHubAnswers{fact: fact, silent: map[int]time.Time{awaited.Number: now}}
-	maps.Copy(kept.silent, known.silent)
-	if known.fact == fact {
-		kept.asked, kept.any = known.asked, known.any
+	if known.fact != fact {
+		known = gitHubAnswers{}
 	}
+	kept := gitHubAnswers{fact: fact, asked: known.asked, any: known.any, silent: map[int]time.Time{awaited.Number: now}}
+	maps.Copy(kept.silent, known.silent)
 	if now.Sub(kept.asked) < MergeCallWait {
 		return kept, nil
 	}
@@ -285,18 +291,16 @@ func (l *landing) askGitHub(ctx context.Context, known gitHubAnswers, awaited Me
 	if err != nil {
 		return kept, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, landUnitBudget/2)
-	defer cancel()
+	members = slices.DeleteFunc(members, func(m Member) bool {
+		return m.Number == awaited.Number || m.Head != l.memberHead(m.Number)
+	})
+	gives := l.askEach(ctx, fact, members)
+	if ctx.Err() != nil {
+		return kept, nil
+	}
 	found := gitHubAnswers{fact: fact, asked: now, silent: map[int]time.Time{awaited.Number: kept.silent[awaited.Number]}}
-	for _, m := range members {
-		if m.Number == awaited.Number || m.Head != l.memberHead(m.Number) {
-			continue
-		}
-		gives := l.askFact(ctx, fact, m)
-		if ctx.Err() != nil {
-			return kept, nil
-		}
-		switch gives {
+	for i, m := range members {
+		switch gives[i] {
 		case givesFact:
 			found.any = true
 		case givesNoFact:
@@ -308,6 +312,18 @@ func (l *landing) askGitHub(ctx context.Context, known gitHubAnswers, awaited Me
 		}
 	}
 	return found, nil
+}
+
+func (l *landing) askEach(ctx context.Context, fact gitHubFact, members []Member) []gitHubGives {
+	ctx, cancel := context.WithTimeout(ctx, GitHubAskLimit)
+	defer cancel()
+	gives := make([]gitHubGives, len(members))
+	var asks sync.WaitGroup
+	for i, m := range members {
+		asks.Go(func() { gives[i] = l.askFact(ctx, fact, m) })
+	}
+	asks.Wait()
+	return gives
 }
 
 func (l *landing) unmergedMembers(ctx context.Context) ([]Member, error) {

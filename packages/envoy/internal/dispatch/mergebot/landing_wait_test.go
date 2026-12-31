@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -471,6 +472,16 @@ func TestOneUnansweredReadAfterALongWaitTakesNobodyOut(t *testing.T) {
 	for name, hold := range map[string]func(*waitingLanding, bool){
 		"for the rules":             func(w *waitingLanding, on bool) { w.readiness.Snapshot.Rules.MergeQueue = on },
 		"for a fact of that member": func(w *waitingLanding, on bool) { w.pull(1).Rank.Known = !on },
+		"for another fact that GitHub gives for nobody": func(w *waitingLanding, on bool) {
+			for _, number := range []int{1, 2, 3} {
+				o := *w.pull(number).GitHubReadiness
+				o.Review = "APPROVED"
+				if on {
+					o.Review = ""
+				}
+				w.pull(number).GitHubReadiness = &o
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -574,6 +585,63 @@ func TestEachMemberThatGitHubDidNotAnswerForLeavesInOneStep(t *testing.T) {
 	w.landSteps(t, w.g, 2)
 	if !landed(t, w.stagingRig) || !slices.Equal(w.g.applied, []int{3, 4}) {
 		t.Fatalf("the others did not merge: %v\n%s", w.g.calls, w.logs.String())
+	}
+}
+
+// hangingRead gives no answer to a read of one pull request until another one is read, or its time ends.
+type hangingRead struct {
+	*landingGitHub
+	hangs, frees int
+	freed        func()
+	free         chan struct{}
+
+	mu     sync.Mutex
+	limits []time.Duration
+}
+
+func (h *hangingRead) PullRequest(ctx context.Context, repo string, number int) (mergebot.PullRequestState, error) {
+	if err := ctx.Err(); err != nil {
+		return mergebot.PullRequestState{}, err
+	}
+	if number == h.frees {
+		h.freed()
+	}
+	if number != h.hangs {
+		return h.landingGitHub.PullRequest(ctx, repo, number)
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		h.mu.Lock()
+		h.limits = append(h.limits, time.Until(deadline))
+		h.mu.Unlock()
+	}
+	select {
+	case <-ctx.Done():
+	case <-h.free:
+	}
+	return mergebot.PullRequestState{}, context.DeadlineExceeded
+}
+
+// A read that GitHub does not answer at all holds back no answer for another member. Both members that
+// GitHub does not answer for leave at the limit, and the one that it answers for merges.
+func TestAReadThatHangsHidesNoAnswerForAnotherMember(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	delete(w.g.pulls, 1)
+	free := make(chan struct{})
+	reads := &hangingRead{landingGitHub: w.g, hangs: 2, frees: 3, free: free, freed: sync.OnceFunc(func() { close(free) })}
+	w.b.StagingGitHub = reads
+	w.step(t)
+	w.stepAfter(t, mergebot.LandingWaitLimit)
+	if left := departures(t, w.stagingRig, w.staging); len(left) != 2 || left[1].reason != mergebot.LeftNotReady || left[2].reason != mergebot.LeftNotReady {
+		t.Fatalf("at the limit %+v left, want #1 and #2\n%s", left, w.logs.String())
+	}
+	if len(reads.limits) == 0 || reads.limits[0] > mergebot.GitHubAskLimit {
+		t.Fatalf("the reads that hang had the limits %v, want first one of at most %s", reads.limits, mergebot.GitHubAskLimit)
+	}
+	if !landed(t, w.stagingRig) {
+		w.landSteps(t, w.g, 1)
+	}
+	if !landed(t, w.stagingRig) || !slices.Equal(w.g.applied, []int{3}) {
+		t.Fatalf("the member that GitHub answers for did not merge: %v\n%s", w.g.calls, w.logs.String())
 	}
 }
 
