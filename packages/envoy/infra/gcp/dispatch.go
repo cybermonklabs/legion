@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -148,6 +149,13 @@ type DispatchArgs struct {
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
+	MeaningGraphBuildMemory   *string            `pulumi:"meaningGraphBuildMemory,optional"`
+	MeaningGraphBuildCpus     *int               `pulumi:"meaningGraphBuildCpus,optional"`
+	MeaningGraphBuildWorkers  *int               `pulumi:"meaningGraphBuildWorkers,optional"`
+	MeaningVectorArms         *bool              `pulumi:"meaningVectorArms,optional"`
+	MeaningSlots              *int               `pulumi:"meaningSlots,optional"`
+	MeaningPrewarmScope       *string            `pulumi:"meaningPrewarmScope,optional"`
+	MeaningPrewarmSessions    *int               `pulumi:"meaningPrewarmSessions,optional"`
 	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
 	ServedOrigins             []string           `pulumi:"servedOrigins,optional"`
 	FormerOrigins             []string           `pulumi:"formerOrigins,optional"`
@@ -652,6 +660,12 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("issueCreateOutageProjects[%d]", i), true
 		}
 	}
+	if args.MeaningGraphBuildMemory != nil && bus.HoldsSeed(*args.MeaningGraphBuildMemory) {
+		return "meaningGraphBuildMemory", true
+	}
+	if args.MeaningPrewarmScope != nil && bus.HoldsSeed(*args.MeaningPrewarmScope) {
+		return "meaningPrewarmScope", true
+	}
 	if args.AzureEmbedKeepWarmInterval != nil && bus.HoldsSeed(*args.AzureEmbedKeepWarmInterval) {
 		return "azureEmbedKeepWarmInterval", true
 	}
@@ -774,6 +788,13 @@ type dispatchSettings struct {
 	issueCreateScope                            bool
 	requireOutsideTaskArchitectSession          bool
 	issueCreateOutageProjects                   []string
+	meaningGraphBuildMemory                     *string
+	meaningGraphBuildCPUs                       *int
+	meaningGraphBuildWorkers                    *int
+	meaningVectorArms                           *bool
+	meaningSlots                                *int
+	meaningPrewarmScope                         *string
+	meaningPrewarmSessions                      *int
 	legionStateTokens                           []string
 	legionStateTokenURLs                        string
 	databaseVersion, databaseTier               string
@@ -1052,6 +1073,104 @@ func newDispatchKeepWarmInterval(raw string) (string, error) {
 	return raw, nil
 }
 
+const (
+	dispatchGraphBuildWorkersMax      = 8
+	dispatchGraphBuildMemoryMinKB     = 64 << 10
+	dispatchGraphBuildMemoryCeilingKB = 44 << 20
+	dispatchMaintenanceWorkMemMaxKB   = 2147483647
+	dispatchMeaningSlotsMin           = 2
+	dispatchMeaningSlotConnections    = 5
+)
+
+var (
+	dispatchGraphBuildMemoryPattern = regexp.MustCompile(`^([0-9]+)(kB|MB|GB|TB)$`)
+	dispatchGraphBuildMemoryUnitsKB = map[string]int64{"kB": 1, "MB": 1 << 10, "GB": 1 << 20, "TB": 1 << 30}
+)
+
+func refuseDispatchMeaning(args *DispatchArgs) error {
+	workers := 0
+	if args.MeaningGraphBuildWorkers != nil {
+		workers = *args.MeaningGraphBuildWorkers
+	}
+	if workers < 0 || workers > dispatchGraphBuildWorkersMax {
+		return core.InputErrorf("meaningGraphBuildWorkers", "meaningGraphBuildWorkers %d must be from 0 to %d", workers, dispatchGraphBuildWorkersMax)
+	}
+	cpus, unset := 1, " (its value when unset)"
+	if args.MeaningGraphBuildCpus != nil {
+		cpus, unset = *args.MeaningGraphBuildCpus, ""
+	}
+	if cpus < 1 {
+		return core.InputErrorf("meaningGraphBuildCpus", "meaningGraphBuildCpus %d must be at least 1", cpus)
+	}
+	if cpus < 1+workers {
+		return core.InputErrorf("meaningGraphBuildCpus", "meaningGraphBuildCpus %d%s is under 1 + meaningGraphBuildWorkers %d: each build counts one CPU and one for each worker", cpus, unset, workers)
+	}
+	if args.MeaningGraphBuildMemory != nil {
+		if err := refuseDispatchGraphBuildMemory(strings.TrimSpace(*args.MeaningGraphBuildMemory), workers); err != nil {
+			return err
+		}
+	}
+	if args.MeaningPrewarmScope != nil {
+		switch scope := strings.TrimSpace(*args.MeaningPrewarmScope); scope {
+		case "", "graphs", "rerank":
+		default:
+			return core.InputErrorf("meaningPrewarmScope", "meaningPrewarmScope %q must be graphs or rerank", scope)
+		}
+	}
+	if args.MeaningPrewarmSessions != nil && *args.MeaningPrewarmSessions < 1 {
+		return core.InputErrorf("meaningPrewarmSessions", "meaningPrewarmSessions %d must be a positive integer", *args.MeaningPrewarmSessions)
+	}
+	if args.MeaningSlots != nil && *args.MeaningSlots < dispatchMeaningSlotsMin {
+		return core.InputErrorf("meaningSlots", "meaningSlots %d must be at least %d: the related-item checks leave one slot to searches", *args.MeaningSlots, dispatchMeaningSlotsMin)
+	}
+	return nil
+}
+
+func refuseDispatchMeaningSlotConnections(s dispatchSettings) error {
+	if s.meaningSlots == nil {
+		return nil
+	}
+	shared := dispatchPoolTable[slices.IndexFunc(dispatchPoolTable[:], func(row dispatchPoolRow) bool { return row.name == "shared" })]
+	size, mask := shared.defaultSize, roles.All
+	for _, role := range s.roles {
+		if !role.hasAPI() {
+			continue
+		}
+		mask = role.roles
+		if override := shared.override(role.poolSizes); override != nil {
+			size = *override
+		}
+	}
+	size -= shared.indexBuildsShare(mask)
+	if *s.meaningSlots > size/dispatchMeaningSlotConnections {
+		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of pool %s (%s) where api runs: the holder of a slot can have %d at once",
+			*s.meaningSlots, size, shared.name, shared.setting, dispatchMeaningSlotConnections)
+	}
+	return nil
+}
+
+func refuseDispatchGraphBuildMemory(memory string, workers int) error {
+	if memory == "" {
+		return nil
+	}
+	parts := dispatchGraphBuildMemoryPattern.FindStringSubmatch(memory)
+	if parts == nil {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is no PostgreSQL size: write a whole number and kB, MB, GB or TB, such as 44GB", memory)
+	}
+	unitKB := dispatchGraphBuildMemoryUnitsKB[parts[2]]
+	number, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || number > dispatchMaintenanceWorkMemMaxKB/unitKB {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is more than PostgreSQL's largest maintenance_work_mem, %dkB", memory, int64(dispatchMaintenanceWorkMemMaxKB))
+	}
+	if number*unitKB < dispatchGraphBuildMemoryMinKB {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is under 64MB, the least a graph build gets", memory)
+	}
+	if workers > 0 && number*unitKB > dispatchGraphBuildMemoryCeilingKB {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is more than 44GB with meaningGraphBuildWorkers %d: a parallel build takes nearly all of it as one shared-memory segment", memory, workers)
+	}
+	return nil
+}
+
 type dispatchRollingUpdate struct {
 	maxUnavailable, maxSurge int
 }
@@ -1130,6 +1249,13 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"issueCreateScope", args.IssueCreateScope},
 		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
+		{"meaningGraphBuildMemory", args.MeaningGraphBuildMemory != nil},
+		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
+		{"meaningGraphBuildWorkers", args.MeaningGraphBuildWorkers != nil},
+		{"meaningVectorArms", args.MeaningVectorArms != nil},
+		{"meaningSlots", args.MeaningSlots != nil},
+		{"meaningPrewarmScope", args.MeaningPrewarmScope != nil},
+		{"meaningPrewarmSessions", args.MeaningPrewarmSessions != nil},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -2163,6 +2289,12 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchMeaning(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	s.meaningGraphBuildMemory, s.meaningGraphBuildCPUs, s.meaningGraphBuildWorkers = args.MeaningGraphBuildMemory, args.MeaningGraphBuildCpus, args.MeaningGraphBuildWorkers
+	s.meaningVectorArms, s.meaningPrewarmScope, s.meaningPrewarmSessions = args.MeaningVectorArms, args.MeaningPrewarmScope, args.MeaningPrewarmSessions
+	s.meaningSlots = args.MeaningSlots
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2288,6 +2420,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if s.roles, err = newDispatchRoles(args.Roles, s); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMeaningSlotConnections(s); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {

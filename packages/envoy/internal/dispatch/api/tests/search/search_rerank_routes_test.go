@@ -213,7 +213,7 @@ func TestASearchHoldsNoMeaningSlotWhileItReranks(t *testing.T) {
 	t.Parallel()
 	var served *api.ServerForTest
 	everySlotFree := func() bool {
-		return allPlacesFree(core.MeaningSlotsSharedForTest(new(api.ServerMeaningSearchSlotsForTest(served))), core.MeaningSearchLimitForTest)
+		return allPlacesFree(core.MeaningSlotsSharedForTest(new(api.ServerMeaningSearchSlotsForTest(served))), core.DefaultMeaningSlots)
 	}
 	embedding, reranking := make(chan bool, 1), make(chan bool, 1)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){
@@ -266,7 +266,7 @@ func TestASearchRunAgainForAProjectGivenToItsReaderReranksOnceAndHoldsNoSlot(t *
 	apitest.ProcessAllPending(t, rig.Database, embedder)
 	testserver.AwaitQuietDatabase(t, rig.Database, false)
 	everySlotFree := func() bool {
-		return allPlacesFree(core.MeaningSlotsSharedForTest(new(api.ServerMeaningSearchSlotsForTest(rig.Served))), core.MeaningSearchLimitForTest)
+		return allPlacesFree(core.MeaningSlotsSharedForTest(new(api.ServerMeaningSearchSlotsForTest(rig.Served))), core.DefaultMeaningSlots)
 	}
 	var reranks atomic.Int32
 	reranking := make(chan bool, 2)

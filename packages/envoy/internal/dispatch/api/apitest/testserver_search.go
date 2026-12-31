@@ -7,18 +7,27 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type SearchTestOptions struct {
-	SearchItemsWorkerRuns bool
-	Embedder              embed.Embedder
-	HedgeEmbedder         embed.Embedder
-	Reranking             core.SearchReranking
-	SearchHedgeAfter      time.Duration
-	SearchAddedIssues     bool
-	SlotWait              time.Duration
-	EmbedBudget           time.Duration
-	WriteSearchBudget     time.Duration
-	CutStatementBound     time.Duration
-	RelatedBound          time.Duration
+	SearchItemsWorkerRuns     bool
+	Embedder                  embed.Embedder
+	HedgeEmbedder             embed.Embedder
+	Reranking                 core.SearchReranking
+	SearchHedgeAfter          time.Duration
+	SearchAddedIssues         bool
+	SlotWait                  time.Duration
+	MeaningSlots              int
+	EmbedBudget               time.Duration
+	WriteSearchBudget         time.Duration
+	CutStatementBound         time.Duration
+	RelatedBound              time.Duration
+	MeaningVectorArms         bool
+	ForceMeaningVectorWalk    bool
+	MeaningVectorExactWindows int64
+	MeaningWalkSettings       []core.MeaningSettingForTest
+	MeaningGraphTuning        func(store.MeaningGraphKind) store.MeaningGraphKind
+	MeaningColdBudget         time.Duration
+	MeaningQueueHelpers       int
 }

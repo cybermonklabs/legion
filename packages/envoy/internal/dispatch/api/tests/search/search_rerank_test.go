@@ -128,6 +128,108 @@ func TestSearchReranksBeforePaginationAndKeepsOrderOnFailure(t *testing.T) {
 	}
 }
 
+func TestAVectorArmsSearchIsRerankedOnlyWithAReranker(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct {
+		name        string
+		armsSetting bool
+		headers     map[string]string
+		everySearch bool
+	}{
+		{"the arms setting and every search reranked", true, nil, true},
+		{"both headers in one request", false, map[string]string{core.MeaningVectorArmsHeader: "on", core.RerankerHeader: "on"}, false},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			const nearTitle, farTitle = "Sextant calibration log", "Chronometer winding log"
+			embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
+				apitest.IssueEmbeddingText(nearTitle, ""): apitest.AngledVector(0.95, 2),
+				apitest.IssueEmbeddingText(farTitle, ""):  apitest.AngledVector(0.9, 3),
+				"barometer":                               apitest.QueryVector(),
+			}}
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: form.armsSetting})
+			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "VRRK", "name": "Vector rerank"}, "alice"); response.Code != http.StatusCreated {
+				t.Fatalf("create project VRRK: status=%d body=%s", response.Code, response.Body.String())
+			}
+			near := apitest.CreateSearchIssue(t, handler, "VRRK", nearTitle, "")
+			far := apitest.CreateSearchIssue(t, handler, "VRRK", farTitle, "")
+			apitest.ProcessAllPending(t, database, embedder)
+			apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+			core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
+			read := func(t *testing.T, suffix string) ([]string, string, testserver.StoredSearchRecord) {
+				t.Helper()
+				target := "/api/v1/search/results?q=barometer&kind=issue" + suffix
+				request := apitest.SearchAs(target, "alice", "rerank-vector-arms-test")
+				for name, value := range form.headers {
+					request.Header.Set(name, value)
+				}
+				response := apitest.ServeSearch(handler, request)
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s answered %d: %s", target, response.Code, response.Body.String())
+				}
+				var body struct {
+					RerankFallback string                `json:"rerank_fallback"`
+					Results        []struct{ ID string } `json:"results"`
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				var ids []string
+				for _, result := range body.Results {
+					ids = append(ids, result.ID)
+				}
+				id := apitest.SearchIDOf(t, target, response)
+				api.ServerDetachedForTest(served).Wait()
+				return ids, body.RerankFallback, oneSearchRecord(t, database, "id = $1::uuid", id)
+			}
+			rerankOutcomes := func(record testserver.StoredSearchRecord) []string {
+				var outcomes []string
+				for _, step := range record.Steps {
+					if step.Name == "rerank" {
+						outcomes = append(outcomes, step.Outcome)
+					}
+				}
+				return outcomes
+			}
+			fused := []string{near, far}
+			for _, tc := range []struct {
+				suffix string
+				want   []string
+			}{{"", fused}, {"&limit=1", fused[:1]}} {
+				got, fallback, record := read(t, tc.suffix)
+				if !slices.Equal(got, tc.want) || fallback != "" || len(rerankOutcomes(record)) != 0 {
+					t.Errorf("with no reranker, %q answered %v with fallback %q and the rerank steps %v, want %v, no fallback and no rerank step", tc.suffix, got, fallback, rerankOutcomes(record), tc.want)
+				}
+				if !strings.HasSuffix(record.Shape, core.SearchShapeVectorsForTest) {
+					t.Fatalf("with no reranker, %q ran as %q, want a search over the meaning vector arms (%s)", tc.suffix, record.Shape, core.SearchShapeVectorsForTest)
+				}
+			}
+			calls := 0
+			api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{EverySearch: form.everySearch, Timeout: 10 * time.Second, Client: rerankForTest(func(_ context.Context, query string, inputs []rerank.Input) ([]int, error) {
+				calls++
+				if query != "barometer" || len(inputs) != len(fused) || inputs[0].OwnerKey != near || inputs[1].OwnerKey != far {
+					t.Errorf("the reranker received %q with %+v, want barometer with %v in their fused order", query, inputs, fused)
+				}
+				return []int{1, 0}, nil
+			})}
+			for _, tc := range []struct {
+				suffix string
+				want   []string
+			}{{"", []string{far, near}}, {"&limit=1", []string{far}}} {
+				calls = 0
+				got, fallback, record := read(t, tc.suffix)
+				if !slices.Equal(got, tc.want) || fallback != "" || calls != 1 || !slices.Equal(rerankOutcomes(record), []string{"reranked"}) {
+					t.Errorf("with a reranker, %q answered %v with fallback %q after %d reranker calls and the rerank steps %v, want %v, no fallback, one call and one reranked step",
+						tc.suffix, got, fallback, calls, rerankOutcomes(record), tc.want)
+				}
+				if !strings.HasSuffix(record.Shape, core.SearchShapeVectorsForTest) {
+					t.Errorf("with a reranker, %q ran as %q, want a search over the meaning vector arms (%s)", tc.suffix, record.Shape, core.SearchShapeVectorsForTest)
+				}
+			}
+		})
+	}
+}
+
 func TestTheRerankerHeaderReranksItsOwnSearchAlone(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -790,6 +892,43 @@ func TestABareRunIDIsNotReranked(t *testing.T) {
 		t.Fatalf("write the run ID into %d messages: %v, %d rows", len(holders), err, written.RowsAffected())
 	}
 	apitest.ProcessAllPending(t, database, embedder)
+	requireExactOrdersKept(t, handler, database, served, []rerankedOrderRow{
+		{"a bare run ID", url.Values{"q": {runID}}, false},
+		{"its second page", url.Values{"q": {runID}, "offset": {"20"}}, false},
+		{"a bare run ID among named kinds", url.Values{"q": {runID}, "kind": {"message"}}, true},
+		{"a run ID in prose", url.Values{"q": {prose}}, true},
+	})
+}
+
+// A bare run ID over the meaning vector arms reads the exact-number page's
+// vector form and keeps its exact order; a named kind or prose is the control.
+func TestABareRunIDOverTheVectorArmsIsNotReranked(t *testing.T) {
+	t.Parallel()
+	const runID, prose = "4815162342", "run 4815162342 passed"
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{runID: apitest.QueryVector(), prose: apitest.QueryVector()}}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder, MeaningVectorArms: true},
+	})
+	host := apitest.CreateInteractionIssue(t, handler, "RUNVEC", "Harbour logbook", "Daily entries.").Key
+	holders := seedSearchMessages(t, database, host, 30)
+	if written, err := database.Pool.Exec(t.Context(), `update messages set body = 'Run ' || $2 || ' passed at the quay.' where id::text = any($1::text[])`,
+		holders, runID); err != nil || written.RowsAffected() != int64(len(holders)) {
+		t.Fatalf("write the run ID into %d messages: %v, %d rows", len(holders), err, written.RowsAffected())
+	}
+	apitest.ProcessAllPending(t, database, embedder)
+	apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
+	for _, query := range []url.Values{{"q": {runID}}, {"q": {runID}, "kind": {"message"}}} {
+		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search/results?"+query.Encode(), "alice", "rerank-exact-vectors-test"))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%v: the search answered %d %s", query, response.Code, response.Body.String())
+		}
+		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+		api.ServerDetachedForTest(served).Wait()
+		if record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID); !strings.HasSuffix(record.Shape, core.SearchShapeVectorsForTest) {
+			t.Fatalf("%v ran as %q, want a search over the meaning vector arms (%s)", query, record.Shape, core.SearchShapeVectorsForTest)
+		}
+	}
 	requireExactOrdersKept(t, handler, database, served, []rerankedOrderRow{
 		{"a bare run ID", url.Values{"q": {runID}}, false},
 		{"its second page", url.Values{"q": {runID}, "offset": {"20"}}, false},
