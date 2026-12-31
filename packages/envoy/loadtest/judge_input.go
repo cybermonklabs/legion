@@ -243,6 +243,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		OutboxBeforeWindow:    unsent.BeforeWindow,
 		OutboxBeforeWindowMax: unsent.BeforeWindowMax,
 		Entries:               replayEntries(sum),
+		EntryCodes:            entryCodes(sum),
 		RequestLineP95:        requestLineP95OfFamilies(lines.byFamily),
 		SearchCosts:           searches,
 		ArtifactsLargestBytes: lines.artifactsLargest,

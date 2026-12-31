@@ -76,17 +76,26 @@ func (d mixDocument) routesPerDay() map[string]float64 {
 	return perDay
 }
 
-func (in judgeInput) agentsPlan() (*mixAgents, []mixPlannedRoute, string) {
+func (in judgeInput) planUnread() string {
 	p := in.Plan
 	switch {
 	case in.Load == nil:
-		return nil, nil, "the run drove no saved mix"
+		return "the run drove no saved mix"
 	case p == nil:
-		return nil, nil, "the judge was given no mix file; name the one that the run drove with -mix"
+		return "the judge was given no mix file; name the one that the run drove with -mix"
 	case p.Unread != "":
-		return nil, nil, p.Unread
+		return p.Unread
 	case p.SHA256 != in.Load.MixSHA256:
-		return nil, nil, fmt.Sprintf("the SHA-256 of %s is %s and the run's record names %s, so the run drove another file", p.Name, p.SHA256, cmp.Or(in.Load.MixSHA256, "none"))
+		return fmt.Sprintf("the SHA-256 of %s is %s and the run's record names %s, so the run drove another file", p.Name, p.SHA256, cmp.Or(in.Load.MixSHA256, "none"))
+	}
+	return ""
+}
+
+func (in judgeInput) agentsPlan() (*mixAgents, []mixPlannedRoute, string) {
+	p, why := in.Plan, in.planUnread()
+	switch {
+	case why != "":
+		return nil, nil, why
 	case p.Doc.Agents == nil:
 		return nil, nil, fmt.Sprintf("%s is a capture of schema %d, which plans no rate for a route; the planned load is in a file with an agents block", p.Name, p.Doc.Schema)
 	}

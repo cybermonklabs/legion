@@ -64,6 +64,7 @@ type judgeInput struct {
 	DiskReadOps             *float64
 	DiskWriteOps            *float64
 	Entries                 []replayEntryCounts
+	EntryCodes              map[string]codeTally
 	RouteCalls              []runRouteCalls
 	Explained               explainedRoutes
 	RequestLineP95          map[routeFamily]float64
@@ -2267,6 +2268,7 @@ func renderReportMarkdown(r report) string {
 	renderLoadPlanMarkdown(&b, r.LoadPlan)
 	renderClosesMarkdown(&b, r.Closes)
 	renderRouteCallsMarkdown(&b, r.RouteCalls)
+	renderRefusalsMarkdown(&b, r.Refusals)
 	renderSearchSlotsMarkdown(&b, r.SearchSlots)
 	renderSearchMarkdown(&b, r.Run.Search)
 	renderGraphQLPricingMarkdown(&b, r.Run.GraphQLPricing)
@@ -2311,6 +2313,7 @@ type judgeInputJSON struct {
 	DiskReadOps             *float64                 `json:"disk_read_ops"`
 	DiskWriteOps            *float64                 `json:"disk_write_ops"`
 	Entries                 []replayEntryCounts      `json:"entries"`
+	EntryCodes              map[string]codeTally     `json:"entry_codes,omitempty"`
 	RouteCalls              []runRouteCalls          `json:"route_calls,omitempty"`
 	IO                      *pgIOWindow              `json:"io,omitempty"`
 	HotSet                  *pgHotSet                `json:"hot_set,omitempty"`
@@ -2394,6 +2397,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		DiskReadOps:             j.DiskReadOps,
 		DiskWriteOps:            j.DiskWriteOps,
 		Entries:                 j.Entries,
+		EntryCodes:              j.EntryCodes,
 		RouteCalls:              j.RouteCalls,
 		IO:                      j.IO,
 		HotSet:                  j.HotSet,
