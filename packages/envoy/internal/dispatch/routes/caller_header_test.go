@@ -320,7 +320,7 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 		},
 		"POST /api/v2/rum/forward": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: rumForwardPath, body: "{}"}}},
 		"/": {
-			noCaller: "the dashboard's files, and the JSON 404 of a path no route answers, read no credential",
+			noCaller: "the dashboard's files, and the JSON refusal of a path no route answers, read no credential",
 			probes:   []callerProbe{{method: http.MethodGet, path: "/"}, {method: http.MethodGet, path: "/api/v1/no-such-route"}},
 		},
 	}
