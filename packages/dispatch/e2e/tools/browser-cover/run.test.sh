@@ -34,7 +34,7 @@ case "$context:$*" in
   'manager:create --dry-run=server '*) cp "$4" "$HOME/job"; echo "${MANAGED_BY:-kueue.x-k8s.io/multikueue}" ;;
   'manager:create '*) cmp "$3" "$HOME/job"; echo coverage ;;
   'manager:get job coverage '*uid*) echo uid ;;
-  'manager:get job coverage '*) echo ' Complete=True' ;;
+  'manager:get job coverage '*) echo " ${JOB_END:-Complete}=True" ;;
   'manager:get workloads.kueue.x-k8s.io '*) echo worker ;;
   'worker-read:get pods '*) echo coverage-pod ;;
   'worker-read:get pod coverage-pod '*) echo terminated ;;
@@ -52,11 +52,17 @@ SH
 cat >"$work/gcloud" <<'SH'
 #!/usr/bin/env bash
 set -eu
-[[ $1 == logging && $2 == read && $3 == *'pod_name="coverage-pod"'* && $* == *'--project example-logs'* ]]
-touch "$HOME/cloud"
-cat "$HOME/report"
+[[ $1 == logging && $2 == read && $* == *'--project example-logs'* ]]
+echo "$3" >>"$HOME/cloud"
+reads=$(wc -l <"$HOME/cloud")
+case $3 in
+  *'labels."k8s-pod/job-name"="coverage"') ((reads <= ${UNNAMED_READS:-0})) || echo coverage-pod ;;
+  *'pod_name="coverage-pod"'*) if ((reads <= ${PARTIAL_READS:-0})); then grep -v '^BS-DONE' "$HOME/report"; else cat "$HOME/report"; fi ;;
+  *) exit 93 ;;
+esac
 SH
-chmod +x "$work/kubectl" "$work/gcloud"
+printf '#!/bin/sh\n' >"$work/sleep"
+chmod +x "$work/kubectl" "$work/gcloud" "$work/sleep"
 shard() { bash "$here/run.sh" "$sha" "${1:-stub}" 1 1 >"$work/output" 2>&1; }
 for bad in 'BS_MANAGER_CONTEXT=' 'BS_WORKER_CONTEXTS={}' 'BS_WORKER_CONTEXTS={"worker":""}' \
   'BS_WORKER_CONTEXTS={"worker":"name\nother"}' 'BS_JOB_OWNER=' 'BS_NODE_SELECTOR={"key":false}'; do
@@ -166,6 +172,24 @@ rc=0
 shard || rc=$?
 [[ $rc == 2 && -f $work/deleted ]] || fail 'accepted directory as result file or skipped cleanup'
 rmdir "$work/result-stub-1.json" || fail 'wrote inside result directory'
+unmapped_from_cloud() {
+  rm -f "$work/deleted" "$work/cloud"
+  : >"$work/calls"
+  env BS_LOG_PROJECT=example-logs BS_WORKER_CONTEXTS='{"other":"elsewhere"}' "$@" bash "$here/run.sh" "$sha" stub 1 1 >"$work/output" 2>&1
+}
+for late in UNNAMED_READS=0 UNNAMED_READS=2 PARTIAL_READS=3; do
+  unmapped_from_cloud "$late" || fail "unmapped worker with its log in Cloud Logging, $late"
+  cmp "$work/out.json" "$work/result-stub-1.json"
+  [[ -f $work/deleted ]] || fail 'unmapped worker was not cleaned up'
+  ! grep -v '^--context manager ' "$work/calls" || fail 'read a worker without its context'
+  rm -f "$work/result-stub-1.json"
+done
+for unknown in UNNAMED_READS=99 PARTIAL_READS=99 JOB_END=Failed; do
+  rc=0
+  unmapped_from_cloud "$unknown" || rc=$?
+  [[ $rc == 2 && -f $work/deleted && ! -e $work/result-stub-1.json ]] || fail "accepted an unmapped worker with $unknown or skipped cleanup"
+done
+rm -f "$work/cloud"
 for project in '' example-logs; do
   rm -f "$work/deleted" "$work/result-stub-1.json"
   BS_LOG_PROJECT=$project shard || fail 'coverage read'

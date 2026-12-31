@@ -68,10 +68,13 @@ while [ -z "$cluster" ]; do
   sleep 10
 done
 admitted=$(date +%s)
-wctx=$(jq -er --arg worker "$cluster" '.[$worker]' <<< "$workers") \
-  || { note "assigned worker $cluster has no context in BS_WORKER_CONTEXTS"; exit 2; }
-k() { kubectl --context "$wctx" -n "$NS" "$@"; }
 note "admitted on $cluster after $(( admitted - created )) s"
+if ! wctx=$(jq -er --arg worker "$cluster" '.[$worker]' <<< "$workers"); then
+  wctx=
+  [ -n "$log_project" ] || { note "assigned worker $cluster has no context in BS_WORKER_CONTEXTS"; exit 2; }
+  note "worker $cluster has no context in BS_WORKER_CONTEXTS: waiting for the Job's end on the manager, then reading its log from Cloud Logging"
+fi
+k() { [ -n "$wctx" ] && kubectl --context "$wctx" -n "$NS" "$@"; }
 
 followed=
 started=
@@ -109,25 +112,25 @@ note "Job $job ended:$state, $(( finished - created )) s after create"
 
 if [ -n "$log_project" ] && ! grep -q '^BS-DONE' "$log" 2> /dev/null; then
   logging() { gcloud logging read "$@" --project "$log_project"; }
-  if [ -z "$followed" ]; then
-    followed=$(logging "resource.type=\"k8s_container\" resource.labels.namespace_name=\"$NS\" labels.\"k8s-pod/job-name\"=\"$job\"" \
-      --freshness=1d --limit 1 --format='value(resource.labels.pod_name)' 2> /dev/null) || followed=
-  fi
-  if [ -n "$followed" ]; then
-    since=$(date -u -d "@$((created - 60))" +%Y-%m-%dT%H:%M:%SZ)
-    for attempt in 1 2 3 4 5 6; do
+  since=$(date -u -d "@$((created - 60))" +%Y-%m-%dT%H:%M:%SZ)
+  for attempt in 1 2 3 4 5 6; do
+    [ -n "$followed" ] ||
+      followed=$(logging "resource.type=\"k8s_container\" resource.labels.namespace_name=\"$NS\" labels.\"k8s-pod/job-name\"=\"$job\"" \
+        --freshness=1d --limit 1 --format='value(resource.labels.pod_name)' 2> /dev/null) || followed=
+    if [ -n "$followed" ]; then
       note "reading pod $followed's log from Cloud Logging (attempt $attempt)"
       logging "resource.type=\"k8s_container\" resource.labels.namespace_name=\"$NS\" resource.labels.pod_name=\"$followed\" resource.labels.container_name=\"check\" timestamp>=\"$since\"" \
         --order=asc --format='value(textPayload)' > "$log" 2> "$work/logging.err" || note "gcloud logging read failed: $(head -c 300 "$work/logging.err")"
       ! grep -q '^BS-DONE' "$log" || break
-      sleep 20
-    done
-  fi
+    fi
+    sleep 20
+  done
 fi
 
 awk '/^BS-RESULT-BEGIN/ {skip = 1; print; next} /^BS-RESULT-END/ {skip = 0} !skip' "$log" 2> /dev/null || true
 echo "== Job $job on ${cluster:-?}: queued $(( admitted - created )) s, ran $(( finished - admitted )) s, log $log"
 grep -q '^BS-SETUP-FAILED' "$log" 2> /dev/null && { note "setup failed in the pod"; exit 2; }
+[ -n "$wctx" ] || [[ $state == *" Complete=True"* ]] || { note "Job $job did not complete:$state"; exit 2; }
 grep -q '^BS-DONE' "$log" 2> /dev/null || { note "no BS-DONE in the log of $job; the shard's result is unknown"; exit 2; }
 decoded=$work/decoded.json
 if ! awk '

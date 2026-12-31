@@ -24,6 +24,7 @@ Both commands use the operator's kubeconfig and the same environment:
 - `BS_JOB_OWNER`, `BS_JOB_PROJECT`, and `BS_LABEL_DOMAIN` supply the build farm's accounting labels and label domain.
 - Set `BS_DRY_RUN=1` to check admission without creating Jobs. The manager must set `spec.managedBy` to `kueue.x-k8s.io/multikueue`.
 - If worker logs also go to Google Cloud Logging, set `BS_LOG_PROJECT` to enable that fallback with the operator's existing logging access.
+  With it, a Job on a worker that `BS_WORKER_CONTEXTS` does not name also gives a result: the launcher reads the Job's end on the manager and the log in Cloud Logging. Without the log's last line, the result is unknown.
 
 Except for a dry run, success requires one complete result for the requested commit, stack and shard, a successful suite and at least one passing row with mapped source coverage.
 JavaScript coverage is sufficient. A real-stack row can also qualify with per-row Go coverage alone, excluding the coverage collector itself.
