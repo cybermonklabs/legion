@@ -65,7 +65,7 @@ const markText = "A mark is the caller's own state on one object, a field that i
 	"pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, " +
 	"unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; " +
 	"document (id a document); thread (id an ask, or the root of a comment or an issue " +
-	"message thread), a row only for a thread the caller wrote in; " +
+	"message thread), a row only for a thread the caller wrote in or was mentioned in; " +
 	"message (id the root of a direct conversation); ask snoozed_until"
 
 const hiddenAgentMarkText = "While a project is private, only the person's own sign-in writes the mark of an agent " +
@@ -212,13 +212,26 @@ var (
 
 func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	statement, viewer := core.HeldStatement(r.Context(), threadHeldSQL, threadSeenSQL)
-	return s.RequireHeldV2(w, r, id, "thread", statement,
-		core.Errorf(apicode.ThreadNotFound, "%s", core.NoThreadText(id)), viewer...)
+	return s.requireSeen(w, r, id, "thread", statement,
+		core.Errorf(apicode.ThreadNotFound, "%s", core.NoThreadText(id)), viewer)
 }
 
 func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id string) bool {
 	statement, viewer := core.HeldStatement(r.Context(), core.MessageHeldSQL, messageSeenSQL)
-	return s.RequireHeldV2(w, r, id, "message", statement, core.MissingMessageV2(id), viewer...)
+	return s.requireSeen(w, r, id, "message", statement, core.MissingMessageV2(id), viewer)
+}
+
+func (s *Server) requireSeen(w http.ResponseWriter, r *http.Request, id, what, statement string, missing error, viewer []any) bool {
+	stop := core.AuthTimeOf(r.Context()).Span()
+	held, err := core.HeldV2(r.Context(), s.Database(), id, what, statement, viewer...)
+	stop()
+	if err == nil && !held {
+		err = missing
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return err == nil
 }
 
 func (s *Server) requireMarkedDocument(w http.ResponseWriter, r *http.Request, id string) bool {

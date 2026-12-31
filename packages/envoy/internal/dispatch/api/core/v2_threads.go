@@ -55,8 +55,8 @@ func MessageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 const MessageThreadText = "Each thread is one row: its root message's own fields at top level, with the root's delivery " +
 	"attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts."
 
-func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held, err := HeldV2(r.Context(), s.Database(), id, what, exists, more...)
+func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error) bool {
+	held, err := HeldV2(r.Context(), s.Database(), id, what, exists)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false

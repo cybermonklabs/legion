@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var judgedRouteStatusListings = []struct{ name, target string }{
+var rosterReads = []struct{ name, target string }{
+	{"GET /api/v1/agents", "/api/v1/agents"},
+	{"GET /api/v2/agents", "/api/v2/agents"},
 	{"GET /api/v1/issues", "/api/v1/issues?route_status=live"},
 	{"GET /api/v2/issues", "/api/v2/issues?route_status=live"},
 	{"GET /api/v2/projects/{key}/issues", "/api/v2/projects/TEST/issues?route_status=live"},
@@ -59,14 +61,14 @@ func requireListenerUnavailable(t *testing.T, who string, response *httptest.Res
 	}
 }
 
-// A client that leaves a listing filtered by route_status=live while its read waits on the shared
-// roster fetch is still answered the 503 ENVOY_UNAVAILABLE, but its line says 499 and the run
-// writes no level=ERROR line: the client's leaving is no fault of the listener's. The control is a
-// second client waiting on the same fetch that stays: once the fetch's own bound
+// A client that leaves a list of agents, or a listing filtered by route_status=live, while its read
+// waits on the shared roster fetch is still answered the 503 ENVOY_UNAVAILABLE, but its line says
+// 499 and the run writes no level=ERROR line: the client's leaving is no fault of the listener's.
+// The control is a second client waiting on the same fetch that stays: once the fetch's own bound
 // (routeRosterTimeout) ends the call the listener never answers, it is answered the same 503 and
 // its line says 503, since a listener's silence stays a server fault, and it writes no line of a
-// closed request. Each row is one listing on a server of its own, over project TEST with one
-// issue routed to role:sre, so each reads the roster in its judged filter. The route is written
+// closed request. Each row is one list on a server of its own, over project TEST with one
+// issue routed to role:sre, so a listing of issues reads the roster in its judged filter. The route is written
 // to the row, as seedRoutedIssues writes its routes, since a PATCH of it would read the roster
 // and wait on the held listener. The listener holds its one call (heldRosterListener), and both
 // reads wait on that one fetch before the first client goes (awaitRosterWaits), so the leaving
@@ -75,8 +77,8 @@ func requireListenerUnavailable(t *testing.T, who string, response *httptest.Res
 // has been answered, as TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound does.
 //
 //nolint:paralleltest // its rows swap the default logger (captureDebugLog, logtest.SetDefault).
-func TestAJudgedRouteStatusListingWhoseClientLeftWhileItWaitedIsLoggedClosed(t *testing.T) {
-	for _, listing := range judgedRouteStatusListings {
+func TestAListWhoseClientLeftWhileItWaitedOnTheRosterIsLoggedClosed(t *testing.T) {
+	for _, listing := range rosterReads {
 		t.Run(listing.name, func(t *testing.T) {
 			fake := clocktest.New(rosterTestStart)
 			listenerURL, calls, _ := apitest.HeldRosterListener(t)
