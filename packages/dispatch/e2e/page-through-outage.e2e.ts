@@ -17,9 +17,12 @@ import {
 } from "./api";
 import { listOf } from "./filters";
 import { expectFocus } from "./held-press";
+import { inboxPane } from "./inbox-pane";
+import { inboxAt, seedOpenPage } from "./inbox-reading-pane";
 import { withIssuePage } from "./issue-page-option";
 import { pagePicker, revealPagePicker } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
 
 const WINDOW_WIDTH = 1280;
 
@@ -175,6 +178,60 @@ test("the conversation tree stays drawn, under the issue's line, while its later
   await expect(row).toBeVisible();
   await expect(refused).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
+});
+
+// SLOW(>=2s): wait for a read of the thread to fail with its retries, twice, and for the one after.
+test("the replies of a decision's thread stay, under a line with Retry, while their later read gets no answer, and give their place to an error with Retry when Dispatch refuses it", async ({
+  browser,
+}) => {
+  const { answeredAskId, answeredThread } = await seedOpenPage();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    let answer: 200 | 403 | 503 = 200;
+    await page.route(
+      ({ pathname }) => pathname === `/api/v1/asks/${answeredAskId}`,
+      (route) =>
+        answer === 200 || route.request().method() !== "GET"
+          ? route.fallback()
+          : route.fulfill({ json: { code: "FAILED", error: "no thread" }, status: answer })
+    );
+    await page.goto(inboxAt(answeredThread));
+    const pane = inboxPane(page);
+    const reply = pane.getByText("The host closes it, then.");
+    const box = pane.getByRole("textbox", { name: "Reply" });
+    await expect(reply).toBeVisible();
+    await box.focus();
+    answer = 503;
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+    );
+
+    const line = lineOf(page, "the replies");
+    await expect(line).toBeVisible();
+    await expect(reply).toBeVisible();
+    await expectFocus(box, { message: "the focus stays in the reply box", timeout: 1000 });
+
+    answer = 403;
+    await line.getByRole("button", { exact: true, name: "Retry" }).focus();
+    await page.keyboard.press("Enter");
+    const refused = pane.getByRole("alert").filter({ hasText: "Could not load this thread." });
+    await expect(refused).toBeVisible();
+    await expect(reply).toHaveCount(0);
+    await expect(line).toHaveCount(0);
+    await expect(pane.locator(`[data-inbox-dismiss="${answeredThread}"]`)).toBeVisible();
+    const retry = refused.getByRole("button", { exact: true, name: "Retry" });
+    await expectFocus(retry, { message: "the error's Retry takes the focus", timeout: 1000 });
+
+    answer = 200;
+    await page.keyboard.press("Enter");
+    await expect(reply).toBeVisible();
+    await expect(refused).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
+  } finally {
+    await alice.close();
+  }
 });
 
 for (const width of [WINDOW_WIDTH, 390]) {
