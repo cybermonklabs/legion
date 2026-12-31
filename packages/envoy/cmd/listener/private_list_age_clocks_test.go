@@ -196,7 +196,7 @@ func TestAPrivateListWithoutReadTimesIsUnknown(t *testing.T) {
 	for _, now := range []time.Time{{}, time.Now()} {
 		private := newPrivateProjects(nil, nil)
 		private.now = func() time.Time { return now }
-		private.view.Store(&privateProjectsView{known: true})
+		private.view.Store(&privateProjectsView{})
 		if got, known := private.current(); known {
 			t.Errorf("with no read timestamps and now %v: list = %v, known; want unknown", now, got)
 		}

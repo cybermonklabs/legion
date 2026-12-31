@@ -50,7 +50,7 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 	const with, without, previous = "ses_scope_judge_with", "ses_scope_judge_without", "ses_scope_judge_previous"
 	projects := map[string][]string{with: {"ALPHA", "INFRA", "PRIV"}, without: {"ALPHA", "INFRA"}}
 	private := newPrivateProjects(nil, nil)
-	private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: private.now(), known: true})
+	private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: private.now()})
 	rig := newPrivateRig(t)
 	for sessionID, named := range projects {
 		if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: named, BrokerToken: true, ProjectsCheckedAt: private.now().UnixMilli()}); err != nil {

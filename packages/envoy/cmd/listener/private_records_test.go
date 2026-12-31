@@ -230,8 +230,8 @@ func TestAPrivateLaneRecordIsWithheldBeforeTheListingNamesItsProject(t *testing.
 		}},
 		{name: "stale", afterSubscribe: func(_ *testing.T, rig *privateRig) {
 			rig.private.view.Store(&privateProjectsView{
-				projects: []string{"PRIV"}, known: true,
-				readAt: rig.private.now().Add(-privateProjectsStale - time.Second),
+				projects: []string{"PRIV"},
+				readAt:   rig.private.now().Add(-privateProjectsStale - time.Second),
 			})
 		}},
 		{name: "no_listing_object", beforeSubscribe: func(_ *testing.T, rig *privateRig) {
@@ -313,7 +313,7 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 	static.static = true
 	static.refresh(t.Context())
 	stale := listedCopy("PRIV")
-	stale.view.Store(&privateProjectsView{projects: []string{"PRIV"}, known: true, readAt: stale.now().Add(-privateProjectsStale - time.Second)})
+	stale.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: stale.now().Add(-privateProjectsStale - time.Second)})
 	const subject = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
 	data := routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), subject, "")
 	for _, listing := range []struct {

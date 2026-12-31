@@ -471,7 +471,7 @@ func TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList(t *testing.T) {
 	rules := newRulesBothWays(t, "ses_pre_upgrade")
 	list := newPrivateProjects(nil, logging.New("test"))
 	list.failed(errPrivateProjectsUnsynced)
-	if _, readable := list.current(); readable || list.present() {
+	if _, readable := list.current(); readable {
 		t.Fatal("UNKNOWN: the list is one a listener may act on, not one whose bucket holds no finished list")
 	}
 	facts := session.ExpiryAccessFacts{Asks: &session.ExpiryAsks{}}

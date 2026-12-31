@@ -1,11 +1,11 @@
 --- a/packages/envoy/cmd/listener/private_frames.go
 +++ b/packages/envoy/cmd/listener/private_frames.go
-@@ -90,7 +90,7 @@
+@@ -123,7 +123,7 @@
  }
  
- func privateListVerdict(originFamily string, present func() bool) frameVerdict {
--	if originFamily != otherOrigin && !present() {
-+	if originFamily == slackOrigin && !present() {
+ func privateListVerdict(originFamily string, current func() (private []string, readable bool)) frameVerdict {
+-	if _, readable := current(); originFamily != otherOrigin && !readable {
++	if _, readable := current(); originFamily == slackOrigin && !readable {
  		return frameGivesBack()
  	}
  	return framePasses()

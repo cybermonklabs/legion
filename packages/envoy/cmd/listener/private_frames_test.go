@@ -183,10 +183,10 @@ func TestAnEventWithoutItsProjectsIsHiddenWhileAProjectIsPrivate(t *testing.T) {
 func TestThePrivateFrameVerdict(t *testing.T) {
 	t.Parallel()
 	known := newPrivateProjects(nil, nil)
-	known.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: known.now(), known: true})
+	known.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: known.now()})
 	blind := newPrivateProjects(nil, nil)
 	public := newPrivateProjects(nil, nil)
-	public.view.Store(&privateProjectsView{readAt: public.now(), known: true})
+	public.view.Store(&privateProjectsView{readAt: public.now()})
 	rig := newPrivateRig(t)
 	for id, entry := range map[string]session.SessionEntry{
 		"ses_infra":       {MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: known.now().UnixMilli()},
@@ -399,7 +399,7 @@ func TestThePrivateRuleCutsWhatItsReaderMayNotSee(t *testing.T) {
 func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 	t.Parallel()
 	private := newPrivateProjects(nil, nil)
-	private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: private.now(), known: true})
+	private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: private.now()})
 	rig := newPrivateRig(t)
 	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: private.now().UnixMilli()}); err != nil {
 		t.Fatal(err)
@@ -479,7 +479,7 @@ func TestASuccessorReceivesAPrivateNoticeOnlyWhenItsTokenNamesTheOriginProject(t
 			t.Parallel()
 			rig := newGateRig(t)
 			private := newPrivateProjects(nil, nil)
-			private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: private.now(), known: true})
+			private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: private.now()})
 			rig.relays.private = private
 			rig.relays.privateWithheld = newPrivateWithheldCounter(rig.harness.metrics)
 			addStreamSubject(t, rig.harness.client.JS(), native.NoticePrefix+">")
@@ -1101,7 +1101,7 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 				genuine.Topic = contracts.RoleTopicPrefix + row.subject
 				scope := messageScope(privIntruder, bus.SessionMessage{Subject: genuine.Topic, Data: marshalListenerEnvelope(t, genuine)})
 				verdict := privateFrameVerdict(mailAccess{known: true, receives: row.projects},
-					func() ([]string, bool) { return []string{"PRIV"}, true }, func() bool { return true }, scope)
+					func() ([]string, bool) { return []string{"PRIV"}, true }, scope)
 				want := framePass
 				if row.withheld {
 					want = frameDrop

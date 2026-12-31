@@ -219,7 +219,6 @@ var errPrivateProjectsUnknown = errors.New("the listener cannot read which proje
 type privateProjectsView struct {
 	projects []string
 	readAt   time.Time
-	known    bool
 }
 
 type privateProjects struct {
@@ -276,12 +275,17 @@ func (p *privateProjects) age(at time.Time) time.Duration {
 
 func (p *privateProjects) fresh() *privateProjectsView {
 	view := p.view.Load()
-	if view == nil || !view.known || p.age(view.readAt) >= p.stale {
+	if view == nil || p.age(view.readAt) >= p.stale {
 		return nil
 	}
 	return view
 }
 
+// current answers the finished list that stands, and whether one stands: one that a full read found,
+// counted from that read or from the stream leader's later word that nothing was written since, for
+// less than 30 s (fresh). Before the first finished list, and once the list is lost or too old, it
+// answers false, so a request that needs the list is refused and a Slack frame waits for it
+// (privateListVerdict).
 func (p *privateProjects) current() ([]string, bool) {
 	view := p.fresh()
 	if view == nil {
@@ -295,14 +299,6 @@ func (p *privateProjects) unknown() int64 {
 		return 0
 	}
 	return 1
-}
-
-// present answers whether a finished list stands: one that a full read found, counted from that read
-// or from the stream leader's later word that nothing was written since, for less than 30 s (fresh).
-// Before the first finished list, and once the list is lost or too old, it is false, so a Slack frame
-// waits for the list (privateListVerdict).
-func (p *privateProjects) present() bool {
-	return p.fresh() != nil
 }
 
 func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
@@ -381,13 +377,13 @@ func (p *privateProjects) reportUnknown() {
 		cause = p.lastErr.Error()
 	}
 	p.logger.Warn(privateProjectsUnknownLine,
-		slog.String("bucket", bus.PrivateProjectsBucket), slog.Bool("read_yet", view != nil && view.known),
+		slog.String("bucket", bus.PrivateProjectsBucket), slog.Bool("read_yet", view != nil),
 		slog.String("effect", "requests that would act for a project the caller's broker token does not name are answered 503 private_projects_unknown, and frames that need the list wait"),
 		slog.String("error", cause))
 }
 
 func (p *privateProjects) recordRead(projects []string, none string, asked time.Time) {
-	p.view.Store(&privateProjectsView{projects: projects, readAt: asked, known: true})
+	p.view.Store(&privateProjectsView{projects: projects, readAt: asked})
 	if p.failing {
 		p.logger.Info("listener reads the private projects again", slog.String("bucket", bus.PrivateProjectsBucket))
 		p.failing = false
@@ -418,7 +414,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 		return nil, nil, err
 	}
 	if view := p.view.Load(); view != nil && state.Unchanged(p.listed) {
-		p.view.Store(&privateProjectsView{projects: view.projects, readAt: asked, known: true})
+		p.view.Store(&privateProjectsView{projects: view.projects, readAt: asked})
 		if p.age(p.fullAt) < bus.PrivateProjectsListedFor {
 			return view.projects, nil, nil
 		}

@@ -49,14 +49,16 @@ func TestSlackWaitsForAReadablePrivateList(t *testing.T) {
 			list := newPrivateProjects(nil, nil)
 			now := time.Unix(1_800_000_000, 0)
 			list.now = func() time.Time { return now }
-			list.view.Store(&privateProjectsView{known: row.known, readAt: now.Add(-row.age), projects: []string{"PRIV"}})
+			if row.known {
+				list.view.Store(&privateProjectsView{readAt: now.Add(-row.age), projects: []string{"PRIV"}})
+			}
 			const subject = "notifications.slack.G01234567.message"
 			data := []byte(`{"source":"slack","topic":"notifications.slack.G01234567.message","payload":"private channel text"}`)
 			scope := messageScope("ses_reader", bus.SessionMessage{Subject: subject, Data: data})
 			if projects, _, err := privateFrameProjects(scope); err != nil || len(projects) != 0 {
 				t.Fatalf("Slack fixture names projects %v, %v; want no independently permitted project", projects, err)
 			}
-			got := privateFrameVerdict(mailAccess{known: true, receives: []string{"INFRA"}}, list.current, list.present, scope)
+			got := privateFrameVerdict(mailAccess{known: true, receives: []string{"INFRA"}}, list.current, scope)
 			if got.action != row.want || got.reason != "" {
 				t.Fatalf("Slack with %s private list: action %d, reason %q; want action %d without a refusal", row.name, got.action, got.reason, row.want)
 			}
