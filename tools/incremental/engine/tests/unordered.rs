@@ -10,8 +10,8 @@ use incremental::message::{Answer, Asked, Complete, Ended, Full, Given, Question
 use incremental::place::Below;
 use incremental::reason::NotUsed;
 use serde_json::json;
-use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::sync::Mutex;
 use std::thread::sleep;
@@ -980,6 +980,68 @@ fn an_answer_on_a_list_is_asked_for_at_the_end_only_where_an_output_in_it_came_a
         let one_ran = count(&["other"]);
         println!("{ground}: {nothing_ran} and {one_ran}, wanted {more} more");
         assert_eq!(one_ran - nothing_ran, *more, "{ground}: {nothing_ran}, {one_ran}");
+    }
+}
+
+/// `use` is kept by an answer that rests on a list, and after that `pack` ends and lists `new`, which gives that list: its first
+/// entries, or other ones than it had in an earlier run of the same engine. The plug-in says something else then, so it is asked
+/// again in the same run, and `use` runs in it. The next run has nothing to do.
+#[test]
+fn an_answer_on_a_list_that_gets_entries_after_the_decision_is_asked_for_in_the_same_run() {
+    for is_given_before in [false, true] {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        // What `pack` lists is asked for once it ended, and only from then on does the plug-in say something else.
+        let (packed, listed, started) = (Cell::new(false), Cell::new(false), RefCell::new(BTreeSet::new()));
+        let says_now = || if listed.get() { "2" } else { "1" };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Own(..) => layer(says_now(), &[Question::View("late".to_owned())]),
+            Question::MayKeep(_) => layer("yes", &[]),
+            Question::Units(Some(_)) => {
+                listed.set(packed.get());
+                let of_first = Seen::Asked(Question::Output("first".to_owned(), "text".to_owned()));
+                let list = if packed.get() { vec![of_first] } else { Vec::new() };
+                let new = Unit { views: [("late".to_owned(), list)].into(), ..needs("new", &["pack"]) };
+                value(if packed.get() || is_given_before { json!([new]) } else { json!([]) })
+            }
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            started.borrow_mut().insert(name.to_owned());
+            let asked = match name {
+                "use" => vec![got(own("param", ""), says_now())],
+                "pack" => {
+                    packed.set(scratch.read("in") == "2");
+                    vec![Asked::Alone(file("in"))]
+                }
+                _ => vec![],
+            };
+            let to = format!("{name}.txt");
+            scratch.write(&to, name);
+            with_path(done(name, asked), "text", &to)
+        };
+        let units = vec![unit("first"), needs("use", &["first"]), Unit { makes: true, ..needs("pack", &["first"]) }];
+        let mut plugin = Closures::new(units, answer, run);
+        // So `use` is decided while `pack` runs.
+        (plugin.takes, plugin.slowest) = (2, Some("pack".to_owned()));
+        let all_runs = |run: &mut dyn FnMut() -> BTreeMap<String, End>| {
+            let mut starts = |expected: &[&str]| {
+                started.borrow_mut().clear();
+                assert!(run().values().all(End::is_good));
+                assert_eq!(*started.borrow(), expected.iter().map(|name| (*name).to_owned()).collect::<BTreeSet<_>>());
+            };
+            starts(if is_given_before { &["first", "new", "pack", "use"] } else { &["first", "pack", "use"] });
+            starts(&[]);
+            scratch.write("in", "2");
+            starts(if is_given_before { &["pack", "use"] } else { &["new", "pack", "use"] });
+            starts(&[]);
+        };
+        if is_given_before {
+            let mut engine = scratch.engine(&mut plugin);
+            all_runs(&mut || drive(&mut engine, &[], 4).unwrap());
+        } else {
+            all_runs(&mut || scratch.drive(&mut plugin));
+        }
     }
 }
 

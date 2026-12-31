@@ -65,8 +65,10 @@ pub(super) enum Fault {
 pub(super) struct Lists {
     views: Views,
     named: Map<QuestionNo, Rc<[Entry]>>,
-    /// Those that got other entries since the run began.
+    /// Those that got their first entries, or other ones, since the first decision of the run.
     changed: Set<QuestionNo>,
+    /// Whether the run decided about any unit yet.
+    has_decided: bool,
     of_unit: HashMap<String, Rc<[Entry]>>,
     /// Today's answers for each list with a name, and for each question that lets a list have none.
     found: Map<QuestionNo, Option<Found>>,
@@ -136,11 +138,12 @@ impl Lists {
     /// Notes that a run begins.
     pub fn begin_run(&mut self) {
         self.changed.clear();
+        self.has_decided = false;
     }
 
     /// The highest number that `of_output` gives for an output in the list with this name, also in a list in it ([`highest`]).
-    /// A list has the highest number there is where nobody gave it, where it got other entries in this run, and where an entry of
-    /// it can have another answer at each decision.
+    /// A list has the highest number there is where nobody gave it, where it got its first entries or other ones after a decision of
+    /// this run, and where an entry of it can have another answer at each decision.
     pub fn highest(
         &self,
         name: QuestionNo,
@@ -229,12 +232,13 @@ impl Engine<'_> {
                 let question = self.number(Question::View(name.clone()));
                 let entries = self.entries(list)?;
                 let before = self.lists.named.insert(question, entries.clone());
+                let is_first = before.is_none();
                 let is_other = before.is_some_and(|before| before != entries);
                 if let Some(other) = said.insert(question, &unit.unit).filter(|_| is_other) {
                     return Err(Error::new(format!("{other} and {} give two lists the name {name}", unit.unit)));
                 }
-                if is_other {
-                    self.lists.epoch += 1;
+                self.lists.epoch += u64::from(is_other);
+                if self.lists.has_decided && (is_first || is_other) {
                     self.lists.changed.insert(question);
                 }
             }
@@ -267,6 +271,7 @@ impl Engine<'_> {
     /// What each of these units sees today. All that they need is settled.
     pub(super) fn sights(&mut self, units: &[&Unit]) -> Result<Vec<Sight>> {
         self.take_lists(units.iter().copied())?;
+        self.lists.has_decided = true;
         self.lists.answers = Map::default();
         let lists: Vec<Option<Rc<[Entry]>>> =
             units.iter().map(|unit| self.lists.of_unit.get(&unit.unit).cloned()).collect();
