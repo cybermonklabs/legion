@@ -252,8 +252,9 @@ func TestWhatACallerHears(t *testing.T) {
 
 	subject, err := native.RoleChainSubject(native.RoleChainCallerListener, "listener-a")
 	require.NoError(t, err)
-	replies, err := native.RoleChainReplyPrefix(native.RoleChainCallerListener, "listener-a")
+	inbox, err := native.RoleChainReplyPrefix(native.RoleChainCallerListener, "listener-a")
 	require.NoError(t, err)
+	replies := inbox + "." + native.RoleReplyToken
 	ask := native.RoleChainRequest{Kind: "chain", Session: "ses_holder"}
 	request, err := native.EncodeRoleChainRequest(ask)
 	require.NoError(t, err)
@@ -286,8 +287,9 @@ func TestTheRecordsOfASessionNameNoPerson(t *testing.T) {
 	}
 }
 
-// TestAForeignInboxGetsNoAnswer sends a call whose answer would go to somebody else, and the question of
-// Dispatch alone, who holds every role, from a session.
+// TestAForeignInboxGetsNoAnswer sends a call whose answer would go to somebody else, the question of
+// Dispatch alone, who holds every role, from a session, and a listener's question whose answer would go
+// to an inbox that the listener keeps for something else.
 func TestAForeignInboxGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	s := startService(t, nil, leaves(time.Hour))
@@ -296,18 +298,29 @@ func TestAForeignInboxGetsNoAnswer(t *testing.T) {
 	contextID := sessionContext(t, "ses_other", acme)
 	subject, err := native.RoleCallSubject(native.RoleCallVerbClaim, "ses_other", contextID)
 	require.NoError(t, err)
-	victim, err := s.admin.SubscribeSync("_INBOX_envoy.session.ses_victim.>")
-	require.NoError(t, err)
+	var others []*nats.Subscription
+	for _, inbox := range []string{"_INBOX_envoy.session.ses_victim.>", "_INBOX_envoy.listener.listener-a.>"} {
+		sub, err := s.admin.SubscribeSync(inbox)
+		require.NoError(t, err)
+		others = append(others, sub)
+	}
 	require.NoError(t, s.admin.PublishRequest(subject, "_INBOX_envoy.session.ses_victim.x", []byte("{}")))
 	ofDispatch := native.RoleServicePrefix + holdersVerb + ".session.ses_victim." + contextID
 	require.NoError(t, s.admin.PublishRequest(ofDispatch, "_INBOX_envoy.session.ses_victim."+contextID+".x", []byte("{}")))
-	testwait.Until(t, "both refusals in the log", func() (string, bool) {
-		logs := s.logs.String()
-		return logs, strings.Count(logs, "role call not answered") == 2
-	})
-	pending, _, err := victim.Pending()
+	successors, err := native.RoleChainSubject(native.RoleChainCallerListener, "listener-a")
 	require.NoError(t, err)
-	require.Zero(t, pending)
+	question, err := native.EncodeRoleChainRequest(native.RoleChainRequest{Kind: "chain", Session: "ses_holder"})
+	require.NoError(t, err)
+	require.NoError(t, s.admin.PublishRequest(successors, "_INBOX_envoy.listener.listener-a.kept.x", question))
+	testwait.Until(t, "each refusal in the log", func() (string, bool) {
+		logs := s.logs.String()
+		return logs, strings.Count(logs, "role call not answered") == 3
+	})
+	for _, other := range others {
+		pending, _, err := other.Pending()
+		require.NoError(t, err)
+		require.Zero(t, pending, other.Subject)
+	}
 }
 
 // TestTheProgramGoesOnWithNewStores ends the connection to the stores, as the hub does after a login.
