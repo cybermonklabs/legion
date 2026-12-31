@@ -754,13 +754,15 @@ prepare_run() {
   local part=$1 delete_after=$2 private=$3 name started snapshot multiple i
   SCRATCH_STEPS='[]' PREPARE_GRAPH_DROP=null PREPARE_BEFORE_WRITES='[]'
   started=$(utc_ms)
-  scratch_sql_run create "$part" "$delete_after" ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"}
+  scratch_sql_run create "$part" "$delete_after" ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"} "${SCRATCH_LOG_CREATE[@]}"
   name=$SCRATCH_SQL_NAME SCRATCH_KEPT=$SCRATCH_SQL_NAME
+  scratch_log_flags "$name"
   scratch_track_io "$name"
   scratch_step create "$started"
   started=$(utc_ms)
   scratch_up "$name"
   scratch_step up "$started"
+  scratch_log_before_rows
   started=$(utc_ms)
   if [ -n "$SEED_MANIFEST" ]; then
     restore_seed_run "$SEED_MANIFEST" "$SEED_ISSUE" "$SEED_WAIT" "$DUMP_SA" "$DUMP_JOBS"
@@ -1186,6 +1188,7 @@ prepare_m1_clone() {
   note "prepare: the 1x clone's --m1-life ${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT} ends at $PREPARE_M1_DELETE_AFTER, no later than the copy's --delete-after"
   scratch_clone "$1" "${2#"$SCRATCH_PREPARED_PART"}-m1" "$PREPARE_M1_DELETE_AFTER"
   PREPARE_M1=$SCRATCH_SQL_NAME line=$RUN_DIR/instance-$SCRATCH_SQL_NAME.json
+  scratch_log_flags "$PREPARE_M1"
   PREPARE_M1_ADDRESS=$(jq -er '.address | strings' "$line") && PREPARE_M1_SECRET=$(jq -er '.secret | strings' "$line") ||
     die "prepare: reading the 1x clone $PREPARE_M1's address and login Secret from $line failed"
   scratch_step clone-m1 "$started"
@@ -1365,6 +1368,47 @@ SCRATCH_SETTINGS_SQL="select name || '=' || current_setting(name) from pg_settin
 SCRATCH_RAW_SETTINGS_SQL="select json_object_agg(name, json_build_array(setting, current_setting(name))) from pg_settings"
 SCRATCH_EXTENSIONS_SQL="select extname || '=' || extversion from pg_extension order by 1"
 
+# Cloud SQL keeps an instance's log outside the instance, where it outlives the copy. So an instance that
+# holds a copy's rows logs no statement, no parameter and no value of a row, and nobody signs in to it with
+# a Google account. prepare makes its instance with these flags, and a clone has its source's.
+SCRATCH_LOG_FLAGS=(cloudsql.iam_authentication=off log_duration=off log_error_verbosity=terse log_min_duration_statement=-1
+  log_min_error_statement=panic log_min_messages=log log_parameter_max_length=0 log_parameter_max_length_on_error=0 log_statement=none)
+SCRATCH_LOG_WHY="no statement, parameter or row of the copy may be in Cloud SQL's log"
+# Cloud SQL has no flag for these two, and each can log a statement.
+SCRATCH_LOG_SAMPLES=(log_min_duration_sample=-1 log_transaction_sample_rate=0)
+mapfile -t SCRATCH_LOG_CREATE < <(printf -- '--flag\n%s\n' "${SCRATCH_LOG_FLAGS[@]}")
+
+# scratch_log_flags NAME: the tool's answer for an instance, before anything connects to it.
+scratch_log_flags() {
+  local name=$1 file=$SCRATCH_SQL_DIR/instance-$1.json open
+  # shellcheck disable=SC2016
+  open=$(jq -r '(.databaseFlags // {}) as $held
+    | [$ARGS.positional[] | capture("^(?<name>[^=]*)=(?<want>.*)$") | select($held[.name] != .want) | "\(.name) \($held[.name] // "not set"), not \(.want)"]
+      + [$held | to_entries[] | select((.key == "cloudsql.enable_auto_explain" or .key == "cloudsql.enable_pgaudit") and .value == "on") | "\(.key) on, not off"]
+    | join("; ")' --args "${SCRATCH_LOG_FLAGS[@]}" <"$file") || die "$CMD: reading $name's log flags from the tool's answer $file failed"
+  [ -z "$open" ] || die "$CMD: nothing connects to $name, since $SCRATCH_LOG_WHY: $open"
+}
+
+# scratch_log_held RAW DATABASE: the settings that a session of DATABASE runs with, a role's or a database's own among them.
+scratch_log_held() {
+  local open
+  # shellcheck disable=SC2016
+  open=$(jq -r '. as $held | [$ARGS.positional[] | capture("^(?<name>[^=]*)=(?<want>.*)$") | select($held[.name][0] != .want)
+    | "\(.name) \($held[.name][0] // "not in force"), not \(.want)"] | join("; ")' --args "${SCRATCH_LOG_FLAGS[@]}" "${SCRATCH_LOG_SAMPLES[@]}" <<<"$1") ||
+    die "$CMD: reading the log settings of database $2 failed"
+  [ -z "$open" ] || die "$CMD: database $2 does not run with the log settings it must have, since $SCRATCH_LOG_WHY: $open"
+}
+
+# The restore makes the database dispatch, so the reading before the first row takes the database postgres.
+scratch_log_before_rows() {
+  local log=$RUN_DIR/logs/$CMD-log-settings.log raw rc=0
+  sql_pod_up "$CMD: the log settings before the restore"
+  raw=$(sql_pod_psql 600 postgres -c "$SCRATCH_RAW_SETTINGS_SQL" 2>>"$log") || rc=$?
+  restore_delete
+  ((rc == 0)) && [ -n "$raw" ] || die "$CMD: reading the instance's log settings before the restore ended with $rc; $log says why"
+  scratch_log_held "$raw" postgres
+}
+
 scratch_track_io() {
   local name=$1 file=$CLUSTER_ROOT/instances/instance-$1.json first after set=false
   first=$(jq -r '.databaseFlags.track_io_timing // "unset"' "$file") || die "$CMD: reading $name's flags from the tool's answer $file failed"
@@ -1408,11 +1452,11 @@ scratch_production_flags() {
     return 0
   fi
   # shellcheck disable=SC2016
-  SCRATCH_PRODUCTION_FLAGS=$(jq -c --slurpfile i "$file" --slurpfile production "$PRODUCTION_FLAGS_FILE" --argjson why "$FLAG_DIFFERS" "$SCRATCH_FLAG_FORM_JQ"'
-    . as $held | $production[0].flags as $want
+  SCRATCH_PRODUCTION_FLAGS=$(jq -c --slurpfile i "$file" --slurpfile production "$PRODUCTION_FLAGS_FILE" --argjson why "$FLAG_DIFFERS" --arg closed "$SCRATCH_LOG_WHY" "$SCRATCH_FLAG_FORM_JQ"'
+    . as $held | $production[0].flags as $want | ($ARGS.positional | map({key: ., value: $closed}) | from_entries) as $log
     | {reading: $production[0], not_compared: null, differences: [$want + ($i[0].databaseFlags // {}) | keys[] | . as $n
         | select(($want | has($n) | not) or ($held[$n] // [] | any(.[]; form == ($want[$n] | form)) | not))
-        | {name: $n, production: $want[$n], instance: $held[$n][0], reason: $why[$n]}]}' <<<"$raw") ||
+        | {name: $n, production: $want[$n], instance: $held[$n][0], reason: ($why[$n] // $log[$n])}]}' --args "${SCRATCH_LOG_FLAGS[@]%%=*}" <<<"$raw") ||
     die "$CMD: comparing the settings of $name's database with production's flags ($PRODUCTION_FLAGS_FILE) failed"
   # shellcheck disable=SC2016
   apart=$(jq -r --argjson why "$FLAG_DIFFERS" '[.differences[].name] as $differ
@@ -1434,6 +1478,7 @@ scratch_settings() {
   track=$(sed -n 's/^track_io_timing=//p' <<<"$lines")
   [ "$track" = on ] ||
     die "$CMD: database dispatch runs with track_io_timing ${track:-unset}, not on, though the tool answers the instance's flag on: the statements' and pg_stat_io's read times the judge reads are zero without it"
+  scratch_log_held "$raw" dispatch
   scratch_flags "$raw"
   # shellcheck disable=SC2016
   SCRATCH_SETTINGS=$(jq -cn --argjson f "$SCRATCH_FLAGS" --argjson pf "$SCRATCH_PRODUCTION_FLAGS" --arg s "$(printf '%s\n' "$lines" | sha256sum | cut -d' ' -f1)" --argjson n "$(wc -l <<<"$lines")" --arg t "$track" --arg e "$exts" \
@@ -1882,6 +1927,7 @@ derive_run() {
   started=$(utc_ms)
   scratch_clone "$prepared" "$part" "$delete_after"
   name=$SCRATCH_SQL_NAME SCRATCH_KEPT=$SCRATCH_SQL_NAME
+  scratch_log_flags "$name"
   scratch_step clone "$started"
   if ((${#SHAPE_ARGS[@]} > 0)); then
     started=$(utc_ms)
