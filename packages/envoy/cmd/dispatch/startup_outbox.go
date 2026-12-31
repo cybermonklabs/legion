@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7486
 package main
 
 import (
@@ -38,7 +37,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	if outboxPool == nil {
 		return
 	}
-	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
+	ctx, replyPath, database := startup.ctx, startup.replyPath, startup.database
 	broker, met, runner := startup.broker, startup.met, &startup.runner
 	logCopiesOwedBeforeIntents(ctx, database)
 	outboxPublishFailures := met.NewCounter(
@@ -49,31 +48,39 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	outboxWindows := met.NewCounter(
+		"envoy_dispatch_outbox_windows_total",
+		"Runs of one owner's publishes to one destination (its topics, a session or a dependent issue) the outbox handed to a JetStream fast batch, by outcome: batch (the batch covered the run whole), stopped (the batch stopped or went unanswered part-way, some of it sent) or one_at_a_time (none of it sent: the stream or its server takes no fast batch, or a refusal came before the first send)",
+	)
 	outboxSendTimes := outbox.NewSendTimes(met)
 	outboxEventsPublished := met.NewCounter(outbox.EventsPublishedMetric,
 		"Events the outbox's batch records moved from unpublished to published: each unique Envoy message, whatever number of destinations it was sent to")
-	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
-	deps.Broker = broker
+	deps := outbox.Deps{Store: &store.Store{Pool: outboxPool}, Broker: broker, SessionCopyForm: startup.boot.SessionCopyForm}
 	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
 		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
 	}
 	deps.RunRankOrders = startup.background.RunRankOrders
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	deps.SendTimes = outboxSendTimes
-	if natsClient != nil {
+	if replyPath != nil {
 		deps.UnsentReads = database.Pool
-		deps.Publisher = natsClient
-		deps.KeptLanes = natsClient
+		holders := roles.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
+		deps.Publisher, deps.KeptLanes, deps.LaneWindow = replyPath, replyPath, startup.outboxLaneWindow
+		deps.RoleClaims, deps.Sessions = holders, holders
+		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
+			return roles.WatchControllerClaims(ctx, startup.natsClient, wake)
+		}
 		deps.QueueUndelivered = startup.background.QueueUndelivered
 		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeys
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
+		deps.Windows = outboxWindows
 		deps.EventsPublished = outboxEventsPublished
 		deps.Metrics = met
 	}
 	running := outbox.New(deps)
-	if natsClient != nil {
+	if replyPath != nil {
 		startup.outboxPublisher = running
 	}
 	serving := startup.serving

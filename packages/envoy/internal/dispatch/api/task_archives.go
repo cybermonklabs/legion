@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -21,12 +22,12 @@ func (s *server) verifyTaskArchives(ctx context.Context, submitted []workflowsto
 		owner, repo, validRepo := strings.Cut(archive.Repository, "/")
 		if duplicate || archive.Task == "" || archive.Tag == "" || strings.HasPrefix(archive.Tag, "refs/") ||
 			!validRepo || owner == "" || repo == "" || strings.Contains(repo, "/") || !commitid.Valid(archive.Commit) {
-			return nil, errorf(apicode.PlanInput, "task %s needs one archive with an exact repository, tag and revision", archive.Task)
+			return nil, core.Errorf(apicode.PlanInput, "task %s needs one archive with an exact repository, tag and revision", archive.Task)
 		}
-		client := s.deps.GitHub
+		client := s.Deps.GitHub
 		token, _, err := client.RepositoryContentsToken(ctx, owner, repo)
 		if err != nil {
-			return nil, errorf(apicode.PlanInput, "cannot read the remote archive for task %s", archive.Task)
+			return nil, core.Errorf(apicode.PlanInput, "cannot read the remote archive for task %s", archive.Task)
 		}
 		root := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
 		ref := "refs/tags/" + archive.Tag
@@ -39,13 +40,13 @@ func (s *server) verifyTaskArchives(ctx context.Context, submitted []workflowsto
 			} `json:"object"`
 		}
 		if err != nil || status != http.StatusOK || json.Unmarshal(body, &named) != nil || named.Ref != ref || !commitid.Valid(named.Object.SHA) {
-			return nil, errorf(apicode.PlanInput, "the remote tag %s for task %s could not be verified", archive.Tag, archive.Task)
+			return nil, core.Errorf(apicode.PlanInput, "the remote tag %s for task %s could not be verified", archive.Tag, archive.Task)
 		}
 		tip := named.Object.SHA
 		if named.Object.Type != "commit" {
 			tip, err = client.Ref(ctx, token, owner, repo, ref)
 			if err != nil {
-				return nil, errorf(apicode.PlanInput, "the remote tag %s for task %s has no confirmed commit", archive.Tag, archive.Task)
+				return nil, core.Errorf(apicode.PlanInput, "the remote tag %s for task %s has no confirmed commit", archive.Tag, archive.Task)
 			}
 		}
 		if tip != archive.Commit {
@@ -56,7 +57,7 @@ func (s *server) verifyTaskArchives(ctx context.Context, submitted []workflowsto
 				} `json:"merge_base_commit"`
 			}
 			if err != nil || status != http.StatusOK || json.Unmarshal(body, &comparison) != nil || comparison.MergeBase.SHA != archive.Commit {
-				return nil, errorf(apicode.PlanInput, "the remote tag %s does not reach task %s's retained revision %s", archive.Tag, archive.Task, archive.Commit)
+				return nil, core.Errorf(apicode.PlanInput, "the remote tag %s does not reach task %s's retained revision %s", archive.Tag, archive.Task, archive.Commit)
 			}
 		}
 		verified[archive.Task] = archive
@@ -69,7 +70,7 @@ func guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string, previous, s
 ) error {
 	if !previous.TaskForm() {
 		if len(verified) != 0 {
-			return errorf(apicode.PlanInput, "task archives require an existing plan of tasks")
+			return core.Errorf(apicode.PlanInput, "task archives require an existing plan of tasks")
 		}
 		return nil
 	}
@@ -85,7 +86,7 @@ func guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string, previous, s
 	}
 	for key := range verified {
 		if _, dropping := removed[key]; !dropping {
-			return errorf(apicode.PlanInput, "archive for %s does not name a task this plan removes", key)
+			return core.Errorf(apicode.PlanInput, "archive for %s does not name a task this plan removes", key)
 		}
 	}
 	if len(removed) == 0 {
@@ -115,7 +116,7 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, re
 		archive, ok := verified[slot.Key]
 		if reported != nil && !reported.Delivered {
 			if reasons[id] == "" {
-				return errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs an explicit disposition: transfer it or cancel it with its verified remote archive", id, reported.Report.Commit)
+				return core.Errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs an explicit disposition: transfer it or cancel it with its verified remote archive", id, reported.Report.Commit)
 			}
 			var repository string
 			for _, launch := range reported.Launches {
@@ -125,7 +126,7 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, re
 				}
 			}
 			if !ok || !strings.EqualFold(archive.Repository, repository) || archive.Commit != reported.Report.Commit {
-				return errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs its verified remote archive", id, reported.Report.Commit)
+				return core.Errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs its verified remote archive", id, reported.Report.Commit)
 			}
 		}
 		if !ok {
@@ -140,13 +141,13 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, re
 		switch {
 		case launch != nil && launch.Session != "" && launch.Placement != nil:
 			if reasons[id] == "" {
-				return errorf(apicode.PlanInput, "task %s needs a cancellation disposition to record its verified remote archive", id)
+				return core.Errorf(apicode.PlanInput, "task %s needs a cancellation disposition to record its verified remote archive", id)
 			}
 			if !strings.EqualFold(archive.Repository, launch.Placement.Repository) {
-				return errorf(apicode.PlanInput, "task %s's archive does not match the confirmed launch repository", id)
+				return core.Errorf(apicode.PlanInput, "task %s's archive does not match the confirmed launch repository", id)
 			}
 		case reported == nil:
-			return errorf(apicode.PlanInput, "task %s has no confirmed producing launch for its archive", id)
+			return core.Errorf(apicode.PlanInput, "task %s has no confirmed producing launch for its archive", id)
 		case reported.Delivered:
 			continue
 		}

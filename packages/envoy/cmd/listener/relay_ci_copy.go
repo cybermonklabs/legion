@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg bus.SessionMessage) (bus.SessionMessage, bool, error) {
@@ -18,8 +22,8 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	if subject == "" {
 		return msg, true, nil
 	}
-	var envelope contracts.Envelope
-	if json.Unmarshal(msg.Data, &envelope) != nil || envelope.Source != "envoy" {
+	envelope, err := roleframe.DecodeEnvelope(msg.Data)
+	if err != nil || envelope.Source != "envoy" {
 		return msg, true, nil
 	}
 	if envelope.Topic != msg.Subject {
@@ -35,6 +39,7 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	raw, _, err := bus.BoundedOnConnection(call, m.cfg.client, func() (*nats.RawStreamMsg, error) {
 		return m.cfg.client.JS().GetMsg(cievidence.CopiesStream, reference.RawSequence, nats.Context(call))
 	})
+	eventline.APIError("sessionRelays.resolveCICopy", "STREAM.MSG.GET", err)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return msg, false, nil
 	}
@@ -59,7 +64,11 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	if err != nil {
 		return msg, false, err
 	}
-	switch m.edgeWithholds(sessionID, msg).action {
+	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		return msg, false, fmt.Errorf("resolved CI frame: %s", refusal)
+	}
+	switch m.edgeCheckedWithholds(sessionID, msg, checked).action {
 	case framePass:
 		return msg, true, nil
 	case frameDrop:

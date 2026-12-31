@@ -1,6 +1,9 @@
 ---
 title: Dispatch client
 parent: legion
-depends_on: {envoy-client: build, contracts: build, dispatch-server: runtime}
+depends_on:
+  contracts: build
+  dispatch-server: runtime
+  envoy-client: build
 paths: [packages/dispatch-client]
 ---

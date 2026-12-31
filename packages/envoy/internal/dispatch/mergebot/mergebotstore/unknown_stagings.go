@@ -73,15 +73,18 @@ func (s *Store) StagingUnitHold(ctx context.Context, repo string, members []merg
 	return (holdReader{s.pool}).StagingUnitHold(ctx, repo, members)
 }
 
-func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason, mode string) (bool, error) {
-	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason, mode, nil)
+// EndUnknownStaging ends a unit for a reason that names no culprit. namesOnlyMembers is
+// mergebot.Cause.UnknownNamesOnlyMembers of that reason. Where it is false, as in a row stored
+// without it, UntoldLeft says that the pull requests the unit's notices name are not known.
+func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason string, namesOnlyMembers bool, mode string) (bool, error) {
+	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason, &namesOnlyMembers, mode, nil)
 }
 
 func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected mergebot.StagingProgress, reason, mode string) (bool, error) {
-	return s.endUnclassifiedStaging(ctx, repo, id, expected.Push, expected.Run, mergebot.StagingStalled, reason, mode, &expected)
+	return s.endUnclassifiedStaging(ctx, repo, id, expected.Push, expected.Run, mergebot.StagingStalled, reason, nil, mode, &expected)
 }
 
-func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason, mode string, expected *mergebot.StagingProgress) (bool, error) {
+func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason string, namesOnlyMembers *bool, mode string, expected *mergebot.StagingProgress) (bool, error) {
 	if reason == "" {
 		return false, errors.New("unclassified staging needs a reason")
 	}
@@ -102,7 +105,7 @@ func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid
 		if err != nil {
 			return false, err
 		}
-		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,unknown_reason=$4,hold_count=$5,cooldown_count=$6,ended_at=now(),ended_mode=$7 where repo=$1 and id=$2 and verdict is null`, repo, id, verdict, reason, holdCount, cooldownCount, mode)
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,unknown_reason=$4,hold_count=$5,cooldown_count=$6,ended_at=now(),ended_mode=$7,unknown_names_only_members=$8 where repo=$1 and id=$2 and verdict is null`, repo, id, verdict, reason, holdCount, cooldownCount, mode, namesOnlyMembers)
 		return tag.RowsAffected() == 1, err
 	})
 }

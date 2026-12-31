@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -56,6 +57,13 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 	}
 	if err := (runtime.Known{Claim: spec.Claim, Locator: prev}).Validate(); err != nil {
 		return runtime.Locator{}, fmt.Errorf("sandbox runtime: resume: %w", err)
+	}
+	if spec.AgentProgram != "" && prev != nil && prev.Sandbox != nil {
+		state, connected := r.launchers.state(spec.Claim, prev.Sandbox.PodUID)
+		if connected && state.LastExit != nil && state.LastExit.Generation == prev.Sandbox.Generation &&
+			state.LastExit.Code == shimwire.LauncherExitConversationUnknown {
+			return runtime.Locator{}, runtime.ErrSessionFileMissing
+		}
 	}
 	return r.relaunch(ctx, prev, spec)
 }
@@ -560,7 +568,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		r.join(loc)
 		return loc, nil
 	}
-	if spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.resumesBySession(spec.Claim, loc.Sandbox.PodUID) {
+	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.resumesBySession(spec.Claim, loc.Sandbox.PodUID) {
 		return fail("resume session "+spec.ResumeSession+" by its id", fmt.Errorf(
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
@@ -645,6 +653,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	command := launcherCommand(l, r)
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
+	}
+	if err := r.launchers.checkAgentRun(spec.Claim, session, command); err != nil {
+		return fail("check the launcher's agent program", err)
 	}
 	if err := r.launchers.recordKeptPod(starting, session); err != nil {
 		return fail("record its pod with its kept volume", err)
@@ -1450,7 +1461,7 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 	if named := s.Annotations[displacedAnnotation]; named != "" {
 		r.strand(l.name, named)
 	}
-	if err := r.deleteStoredSandbox(ctx, l.name); err != nil {
+	if _, err := r.deleteStoredSandbox(ctx, s, nil); err != nil {
 		return nil, err
 	}
 	deadline := r.clock.Now().Add(r.bootTimeout)
@@ -2249,7 +2260,8 @@ func (e ownEnd) annotations() map[string]*string {
 }
 
 type daemonEnd struct {
-	storeOnly bool
+	storeOnly              bool
+	issueSuspensionReceipt string
 }
 
 func (e daemonEnd) meanToEnd(ctx context.Context, r *Runtime, s *sandbox) {
@@ -2260,7 +2272,12 @@ func (e daemonEnd) meanToEnd(ctx context.Context, r *Runtime, s *sandbox) {
 	r.meanToEndPodOf(ctx, s, daemonSuspendedAct)
 }
 
-func (daemonEnd) annotations() map[string]*string { return map[string]*string{} }
+func (e daemonEnd) annotations() map[string]*string {
+	if e.issueSuspensionReceipt != "" {
+		return map[string]*string{issueSuspensionReceiptAnnotation: &e.issueSuspensionReceipt}
+	}
+	return map[string]*string{}
+}
 
 func (r *Runtime) suspendRecordingEnd(ctx context.Context, s *sandbox, pod *corev1.Pod) (*sandbox, error) {
 	var names suspensionNames = daemonEnd{}
@@ -2308,7 +2325,11 @@ func (r *Runtime) annotate(ctx context.Context, s *sandbox, annotations map[stri
 }
 
 func (r *Runtime) mergePatch(ctx context.Context, s *sandbox, mode string, annotations map[string]*string) (*sandbox, error) {
-	patch := map[string]any{"metadata": map[string]any{"uid": string(s.UID), "annotations": annotations}}
+	metadata := map[string]any{"uid": string(s.UID), "annotations": annotations}
+	if _, recordsSuspension := annotations[issueSuspensionReceiptAnnotation]; recordsSuspension {
+		metadata["resourceVersion"] = s.ResourceVersion
+	}
+	patch := map[string]any{"metadata": metadata}
 	if mode != "" {
 		patch["spec"] = map[string]any{"operatingMode": mode}
 	}

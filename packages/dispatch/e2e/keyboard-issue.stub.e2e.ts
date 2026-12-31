@@ -40,7 +40,7 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=49106fdc-ca6d-40b3-ba16-cf46b66951ef&limit=100&order=activity",
+      "GET //stub/api/v1/issues/CORE-1/comments?artifact=4f219600-a923-4ee1-b34c-3aad12be63e1&limit=100&order=activity",
     row: "the project List view roves with j/k and opens the focused row with Enter and o",
   }
 );

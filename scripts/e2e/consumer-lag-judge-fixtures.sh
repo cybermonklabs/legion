@@ -3,6 +3,15 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 fixtures="$here/testdata/consumer-lag"
 
+part=1 parts=1
+if (( $# > 0 )); then
+  if [[ $# != 2 || $1 != [1-9] || $2 != [1-9] ]] || (( $1 > $2 )); then
+    echo 'usage: consumer-lag-judge-fixtures.sh [part total-parts]' >&2
+    exit 2
+  fi
+  part=$1 parts=$2
+fi
+
 declare -A reason=(
   [pass]='PASS: 1440 distinct minutes'
   [uncounted-60]='PASS: 1380 distinct minutes'
@@ -47,30 +56,48 @@ declare -A reason=(
   [uncounted-60-unparsed]='FAIL: fewer than 1380 distinct minutes (1 lines could not be parsed)'
 )
 
-count=0
-for name in "${!reason[@]}"; do
-  [ -f "$fixtures/$name.jq" ] && [ -f "$fixtures/$name.expect" ] || { echo "UNKNOWN: missing fixture $name" >&2; exit 1; }
-  expected=$(cat "$fixtures/$name.expect")
-  from=2026-01-01T00:00:00Z started=2026-01-01T00:00:00Z project=ACME
-  [ ! -f "$fixtures/$name.from" ] || from=$(cat "$fixtures/$name.from")
-  [ ! -f "$fixtures/$name.started" ] || started=$(cat "$fixtures/$name.started")
-  [ ! -f "$fixtures/$name.project" ] || project=$(cat "$fixtures/$name.project")
-  to=$(date -u -d "$from + 24 hours" +%Y-%m-%dT%H:%M:%S.%NZ)
-  input=$(jq -n -c -L "$fixtures" -f "$fixtures/$name.jq" | jq -r '.[] | if type == "string" then . else tojson end')
-  output=$(printf '%s' "$input" | bash "$here/consumer-lag-judge.sh" --project "$project" --from "$from" \
-    --to "$to" --started "$started" 2>&1) && status=0 || status=$?
-  case "$expected:$status" in
-    pass:0 | fail:1) ;;
-    *) echo "FAIL $name: expected $expected, exit $status: $output" >&2; exit 1 ;;
-  esac
-  [[ $output == "${reason[$name]}" ]] || { echo "FAIL $name: wrong verdict line: $output" >&2; exit 1; }
-  echo "PASS $name: $output"
-  count=$((count + 1))
-done
-for program in "$fixtures"/*.jq; do
-  name=$(basename "$program" .jq)
-  test "$name" = samples || test -n "${reason[$name]+set}" || { echo "FAIL: fixture $name has no expected verdict line here" >&2; exit 1; }
-done
+judge_fixtures() {
+  local fixture_parts=$1 count=0 ordered index name expected from started project to input output status program
+  local -a names
+  ordered=$(printf '%s\n' "${!reason[@]}" | LC_ALL=C sort) ||
+    { echo 'UNKNOWN: could not sort judge fixture names' >&2; exit 1; }
+  mapfile -t names <<<"$ordered"
+  for index in "${!names[@]}"; do
+    name=${names[index]}
+    [ -f "$fixtures/$name.jq" ] && [ -f "$fixtures/$name.expect" ] || { echo "UNKNOWN: missing fixture $name" >&2; exit 1; }
+    (( index % fixture_parts == part - 1 )) || continue
+    expected=$(cat "$fixtures/$name.expect")
+    from=2026-01-01T00:00:00Z started=2026-01-01T00:00:00Z project=ACME
+    [ ! -f "$fixtures/$name.from" ] || from=$(cat "$fixtures/$name.from")
+    [ ! -f "$fixtures/$name.started" ] || started=$(cat "$fixtures/$name.started")
+    [ ! -f "$fixtures/$name.project" ] || project=$(cat "$fixtures/$name.project")
+    to=$(date -u -d "$from + 24 hours" +%Y-%m-%dT%H:%M:%S.%NZ)
+    input=$(jq -n -c -L "$fixtures" -f "$fixtures/$name.jq" | jq -r '.[] | if type == "string" then . else tojson end')
+    output=$(printf '%s' "$input" | bash "$here/consumer-lag-judge.sh" --project "$project" --from "$from" \
+      --to "$to" --started "$started" 2>&1) && status=0 || status=$?
+    case "$expected:$status" in
+      pass:0 | fail:1) ;;
+      *) echo "FAIL $name: expected $expected, exit $status: $output" >&2; exit 1 ;;
+    esac
+    [[ $output == "${reason[$name]}" ]] || { echo "FAIL $name: wrong verdict line: $output" >&2; exit 1; }
+    echo "PASS $name: $output"
+    count=$((count + 1))
+  done
+  for program in "$fixtures"/*.jq; do
+    name=${program##*/}
+    name=${name%.jq}
+    test "$name" = samples || test -n "${reason[$name]+set}" || { echo "FAIL: fixture $name has no expected verdict line here" >&2; exit 1; }
+  done
+  test "$count" -gt 0 || { echo "UNKNOWN: no fixtures ran in judge part $part of $fixture_parts" >&2; exit 1; }
+  echo "PASS judge fixture part $part of $fixture_parts: $count cases"
+}
+
+if (( parts == 1 )); then
+  judge_fixtures 1
+elif (( part < parts )); then
+  judge_fixtures "$((parts - 1))"
+  exit 0
+fi
 
 output=$(jq -n -c -L "$fixtures" 'include "samples"; day | .[:1380] | .[]' |
   bash "$here/consumer-lag-judge.sh" --project ACME --from 2026-01-01T00:00:00Z --to 2026-01-01T23:00:00Z \
@@ -132,5 +159,3 @@ test "$(wc -l <"$scratch/slow.jsonl")" -eq 1 && test "$(jq -r '.error' "$scratch
   { echo "FAIL slow read: the sampler wrote $(cat "$scratch/slow.jsonl")" >&2; exit 1; }
 test "$took" -lt 10 || { echo "FAIL slow read: the sampler took ${took}s, want it cut at its 1 s limit, well before the stand-in's 30 s" >&2; exit 1; }
 echo "PASS slow read: after ${took}s, $(cat "$scratch/slow.jsonl")"
-
-test "$count" -gt 0 || { echo 'UNKNOWN: no fixtures ran' >&2; exit 1; }

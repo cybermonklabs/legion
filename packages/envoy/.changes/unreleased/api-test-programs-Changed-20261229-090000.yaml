@@ -1,0 +1,4 @@
+kind: Changed
+body: |
+  Dispatch API tests compile in separate subject packages, with shared test-only helpers.
+  Benchmark commands and generated fixture checks follow the new package paths.

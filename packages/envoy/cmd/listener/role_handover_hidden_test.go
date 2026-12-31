@@ -199,6 +199,47 @@ func TestAClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAMissingOneIs(t *tes
 	rig.requireHandedOver(t, 1, refused...)
 }
 
+func TestARefusedClaimOfASessionNamedLikeAHandoverHandsNothingOver(t *testing.T) {
+	t.Parallel()
+	const previous, heir = "ses_handover_unclaimed", "ses_handover_heir"
+	const claimant, role = "handover-" + heir, "role-handover-unclaimed"
+	rig := newHiddenHandoverRig(t)
+	client, ctx := rig.harness.client, testwait.Context(t)
+	registerScoped(t, rig.deps.known, stranger, []string{"PRIV"}, previous, heir)
+	rig.storeOn(t, contracts.LegacyAgentSubject(previous))
+	token := rig.personToken(claimant, gatePerson)
+	rig.registerOn(t, token, claimant)
+	rig.listenerClock.pin(time.Now())
+	rig.claimNaming(t, token, claimant, role, previous)
+	ids := func() bus.StoredMessage {
+		t.Helper()
+		stored, err := client.LastStoredMessage(ctx, bus.HandoverNoticeSubject(role, previous, claimant))
+		if err != nil {
+			t.Fatalf("read the ids of the claim's notice: %v", err)
+		}
+		return stored
+	}
+	written := ids()
+	for _, when := range []string{"before a sweep", "after a sweep"} {
+		successors, err := client.HandoverSuccessors(ctx, previous)
+		if err != nil || len(successors) != 0 {
+			t.Errorf("%s the successors of %s = %v, %v; want none, since its one claim was refused", when, previous, successors, err)
+		}
+		records, err := client.TakeoverRecords(ctx, "")
+		if err != nil || len(records) != 0 {
+			t.Errorf("%s the refused claim leaves the handovers %+v, %v; want none", when, records, err)
+		}
+		rig.sweepPass()
+	}
+	if got := rig.stored(t, contracts.LegacyAgentSubject(heir)); len(got) != 0 {
+		t.Errorf("%s, which claimed nothing, holds %d messages of %s", heir, len(got), previous)
+	}
+	if now := ids(); now.Sequence != written.Sequence || string(now.Data) != string(written.Data) {
+		t.Errorf("a sweep changed the notice's ids from %s to %s", written.Data, now.Data)
+	}
+	rig.requireOneNoticeOf(t, claimant, previous)
+}
+
 // TestAHoldersConditionalClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAMissingOneIs: a session that holds
 // its role claims it again on the conditional route, and names the session it replaces there.
 func TestAHoldersConditionalClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAMissingOneIs(t *testing.T) {
@@ -369,7 +410,7 @@ func TestAHandoverRecordOrNoticeThatDoesNotStoreIsOneRefusal(t *testing.T) {
 	for _, id := range []string{unwritten, untold, hidden} {
 		claim := rig.postOn(t, rig.personToken(claimantOf(id), gatePerson), "/v1/roles/set",
 			fmt.Sprintf(`{"session_id":%q,"role":%q,"previous_session_id":%q}`, claimantOf(id), handedRole(id), id))
-		if body := claim.Body.String(); claim.Code != http.StatusServiceUnavailable || claim.Header().Get("Retry-After") != "1" || !strings.Contains(body, errHandoverUnrecorded.Error()+`"`) {
+		if body := claim.Body.String(); claim.Code != http.StatusServiceUnavailable || claim.Header().Get("Retry-After") != "1" || !strings.Contains(body, handoverRefusalText(errHandoverUnrecorded, handedRole(id))+`"`) {
 			t.Errorf("a claim that names %s answers %d (Retry-After %q) %s, want 503 with Retry-After: 1 and %q alone", id, claim.Code, claim.Header().Get("Retry-After"), body, errHandoverUnrecorded)
 		}
 		if !strings.Contains(rig.harness.logs.String(), id+" does not store") {

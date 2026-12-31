@@ -139,11 +139,7 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	err = procgroup.Run(cmd, start)
 	var unswept error
 	if user != nil {
-		sweep := sweepUserNamespace
-		if s.sweepNamespace != nil {
-			sweep = s.sweepNamespace
-		}
-		unswept = sweep(user)
+		unswept = s.sweepNamespace(user)
 		_ = user.Close()
 	}
 	_ = write.Close()

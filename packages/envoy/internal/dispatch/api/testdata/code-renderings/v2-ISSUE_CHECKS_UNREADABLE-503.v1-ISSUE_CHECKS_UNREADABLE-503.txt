@@ -1,0 +1,3 @@
+v1 v2 ISSUE_CHECKS_UNREADABLE 503, v1 ISSUE_CHECKS_UNREADABLE 503	503	application/json	{}	{"code":"ISSUE_CHECKS_UNREADABLE","error":"m"}
+v2 problem v2 ISSUE_CHECKS_UNREADABLE 503, v1 ISSUE_CHECKS_UNREADABLE 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_checks_unreadable","title":"Service Unavailable","status":503,"detail":"m","code":"ISSUE_CHECKS_UNREADABLE","error":"m"}
+v2 v2 ISSUE_CHECKS_UNREADABLE 503, v1 ISSUE_CHECKS_UNREADABLE 503	503	application/json	{}	{"code":"ISSUE_CHECKS_UNREADABLE","error":"m"}
