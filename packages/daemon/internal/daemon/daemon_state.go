@@ -282,7 +282,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	if found {
+	if found && release.Runs() {
 		view, err := api.ProjectReleaseResponseOf(release)
 		if err != nil {
 			return api.State{}, nil, err
