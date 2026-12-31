@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -53,6 +54,7 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 		{"asks", w.writeEvalAsks},
 		{"comments", w.writeComments},
 		{"messages", w.writeMessages},
+		{"session pairs", w.writeSessionPairs},
 		{"event order", w.orderEvents},
 		{"counters", w.settleCounters},
 	}
@@ -333,6 +335,64 @@ func (w *seedWriter) writeLinks(ctx context.Context) error {
 
 func relatesComment(link Link) Comment {
 	return Comment{ID: "relates-" + link.From + "-" + link.To, Owner: link.From, Body: fmt.Sprintf("Related to dispatch://%s.", link.To)}
+}
+
+// writeSessionPairs places each session in the projects it acted in, as a deployment's backfill of
+// session_projects leaves them: the project of each issue it claims, holds a role on or is routed
+// to, and of each message, comment and ask it wrote. It then marks the fill finished. Without the
+// marker, while any project is private, the agent roster shows nobody's session but the viewer's own.
+func (w *seedWriter) writeSessionPairs(ctx context.Context) error {
+	first := map[[2]string]time.Time{}
+	place := func(session, reference string, at time.Time) {
+		if _, known := w.sessions[session]; !known || reference == "" {
+			return
+		}
+		pair := [2]string{session, projectOfReference(reference)}
+		if seen, placed := first[pair]; !placed || at.Before(seen) {
+			first[pair] = at
+		}
+	}
+	for _, issue := range w.seed.Issues {
+		if issue.Claim != nil {
+			place(issue.Claim.Session, issue.Key, issue.Claim.At)
+		}
+		for _, holder := range issue.RoleHolders {
+			place(holder.Session, issue.Key, issue.CreatedAt)
+		}
+		place(issue.Route, issue.Key, issue.CreatedAt)
+	}
+	for _, message := range w.seed.Messages {
+		place(message.Author, message.Issue, message.CreatedAt)
+	}
+	for _, comment := range w.seed.Comments {
+		place(comment.Author, comment.Owner, comment.CreatedAt)
+	}
+	for _, ask := range w.seed.Asks {
+		place(ask.AskedBy, ask.Owner, ask.CreatedAt)
+	}
+	pairs := slices.SortedFunc(maps.Keys(first), func(a, b [2]string) int {
+		return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]))
+	})
+	for _, pair := range pairs {
+		if _, err := w.tx.Exec(ctx, `insert into session_projects (session_id, project_key, first_at) values ($1, $2, $3)`,
+			pair[0], pair[1], first[pair]); err != nil {
+			return fmt.Errorf("place session %s in project %s: %w", pair[0], pair[1], err)
+		}
+	}
+	if _, err := w.tx.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
+		return fmt.Errorf("mark the session pairs filled: %w", err)
+	}
+	return nil
+}
+
+// projectOfReference answers the project of an issue key, of a project's document reference
+// (PROJECT/artifact/slug) or of an issue's document reference (KEY/artifact/slug).
+func projectOfReference(reference string) string {
+	head, _, _ := strings.Cut(reference, "/artifact/")
+	if project, _, err := issueNumber(head); err == nil {
+		return project
+	}
+	return head
 }
 
 type owner struct {

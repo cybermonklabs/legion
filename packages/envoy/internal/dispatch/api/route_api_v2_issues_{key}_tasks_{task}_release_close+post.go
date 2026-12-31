@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A daemon can supply the release ID it will use to retry that close. " +
 			"For an untaken selected task, omit the team run, attempt and release ID and use the issue's own proven daemon or a signed-in person's credential. " +
 			"The reply identifies the release and the launches whose end must be observed before opening it.",
-		Going:   goingapi.Declared{Row: "Close the custody of a task of", Words: goingReleaseWords},
+		Going:   goingapi.Declared{Row: "Close the custody of a task of", Words: goingReleaseWords, Example: "close the custody of the build task"},
 		Handler: (&server{Server: s}).closeTask, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{task}",
 		Body:         core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.TaskCloseInput{}},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: report.TaskRelease{}},

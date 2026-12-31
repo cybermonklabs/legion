@@ -117,7 +117,7 @@ func TestACallKeepsItsNumbersAndSendsTheDeclaredQuery(t *testing.T) {
 	if got := read.Target(operation); got != "/api/v2/artifacts/X?include=text" {
 		t.Errorf("the read sends %s, want its default query", got)
 	}
-	read.Query = map[string]string{"include": "blocks", "stray": "1"}
+	read.Query = map[string]QueryValues{"include": {"blocks"}, "stray": {"1"}}
 	if got := read.Target(operation); got != "/api/v2/artifacts/X?include=blocks" {
 		t.Errorf("the read sends %s, want its own value over the default and no undeclared key", got)
 	}
@@ -131,6 +131,56 @@ func TestACallKeepsItsNumbersAndSendsTheDeclaredQuery(t *testing.T) {
 	}
 	if _, err := ParseCall(json.RawMessage(`{"method":"GET","path":"/api/v2/artifacts/X","headers":{}}`)); err == nil {
 		t.Error("a call with a member the tool does not take was taken")
+	}
+}
+
+func TestAQueryKeyWhoseSchemaTakesAListSendsEachValueAndAnyOtherKeyOne(t *testing.T) {
+	t.Parallel()
+	states := Operation{
+		Name: "GET /api/v2/agents/states", Method: http.MethodGet, Pattern: "/api/v2/agents/states", Group: "agents",
+		Query: []Parameter{
+			{Name: "id", Schema: json.RawMessage(`{"type":"array","items":{"type":"string"}}`)},
+			{Name: "limit", Schema: json.RawMessage(`{"type":"integer","minimum":1}`)},
+		},
+	}
+	catalogue, err := New([]Operation{states}, nil, nil)
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	read := call(t, `{"method":"GET","path":"/api/v2/agents/states","query":{"id":["session-b","session-a"],"limit":"5"}}`)
+	if !slices.Equal(read.Query["id"], QueryValues{"session-b", "session-a"}) || !slices.Equal(read.Query["limit"], QueryValues{"5"}) {
+		t.Fatalf("the call reads its query as %v, want each id in order and one limit", read.Query)
+	}
+	operation, _, err := catalogue.Resolve(read)
+	if err != nil {
+		t.Fatalf("a read of two ids of a key that takes a list was refused: %v", err)
+	}
+	if got := read.Target(operation); got != "/api/v2/agents/states?id=session-b&id=session-a&limit=5" {
+		t.Errorf("the read sends %s, want each id in order and the limit", got)
+	}
+	raw, err := read.Raw()
+	if err != nil || !strings.Contains(string(raw), `"id":["session-b","session-a"]`) || !strings.Contains(string(raw), `"limit":"5"`) {
+		t.Errorf("the stored call is %s (%v), want the ids as a list and the one limit as a string", raw, err)
+	}
+	if again, err := ParseCall(raw); err != nil || again.Target(operation) != read.Target(operation) {
+		t.Errorf("the stored call reads back as %v (%v), want the call it stored", again, err)
+	}
+	shown := catalogue.Values(operation, read, nil)
+	at := slices.IndexFunc(shown, func(value Value) bool { return value.Name == "id" })
+	if at < 0 || string(shown[at].Value) != `["session-b","session-a"]` {
+		t.Errorf("the row shows the ids as %v, want both of them", shown)
+	}
+	twice := call(t, `{"method":"GET","path":"/api/v2/agents/states","query":{"limit":["5","6"]}}`)
+	if _, _, err := catalogue.Resolve(twice); err == nil || !strings.Contains(err.Error(), `takes one value of the query key "limit"`) {
+		t.Errorf("a key that takes one value, sent twice, was resolved with %v, want a refusal", err)
+	}
+	if _, _, err := catalogue.Resolve(call(t, `{"method":"GET","path":"/api/v2/agents/states","query":{"id":[]}}`)); err == nil {
+		t.Error("a key sent with no value was resolved")
+	}
+	for _, bad := range []string{`{"method":"GET","path":"/x","query":{"id":3}}`, `{"method":"GET","path":"/x","query":{"id":[3]}}`, `{"method":"GET","path":"/x","query":{"id":null}}`} {
+		if _, err := ParseCall(json.RawMessage(bad)); err == nil {
+			t.Errorf("the call %s was read, want a query value of a string or a list of strings", bad)
+		}
 	}
 }
 

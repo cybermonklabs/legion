@@ -14,10 +14,41 @@ import (
 // Call is one call of the command bar's dispatch tool: a method and a path of this Dispatch, the
 // query it sends, and the JSON body of a write.
 type Call struct {
-	Method string            `json:"method"`
-	Path   string            `json:"path"`
-	Query  map[string]string `json:"query,omitempty"`
-	Body   map[string]any    `json:"body,omitempty"`
+	Method string                 `json:"method"`
+	Path   string                 `json:"path"`
+	Query  map[string]QueryValues `json:"query,omitempty"`
+	Body   map[string]any         `json:"body,omitempty"`
+}
+
+// QueryValues are the values a call sends for one query key, in order: one value, or each value
+// of a key whose route's schema takes a list. One value is written as a JSON string and several as
+// a JSON list of strings, so a call of one value reads as it always has.
+type QueryValues []string
+
+// MarshalJSON writes one value as a string and any other count as a list.
+func (v QueryValues) MarshalJSON() ([]byte, error) {
+	if len(v) == 1 {
+		return json.Marshal(v[0])
+	}
+	return json.Marshal(append([]string{}, v...))
+}
+
+// UnmarshalJSON reads a string as one value and a list of strings as each of its values.
+func (v *QueryValues) UnmarshalJSON(raw []byte) error {
+	var one string
+	if raw = bytes.TrimSpace(raw); len(raw) != 0 && raw[0] == '"' {
+		if err := json.Unmarshal(raw, &one); err != nil {
+			return err
+		}
+		*v = QueryValues{one}
+		return nil
+	}
+	var each []string
+	if len(raw) == 0 || raw[0] != '[' || json.Unmarshal(raw, &each) != nil {
+		return errors.New("a query value is a string or a list of strings")
+	}
+	*v = each
+	return nil
 }
 
 // ParseCall reads one call from the arguments of a dispatch tool call or a plan row. Numbers in
@@ -44,7 +75,7 @@ func ParseCall(raw json.RawMessage) (Call, error) {
 func (c Call) Raw() (json.RawMessage, error) { return json.Marshal(c) }
 
 // Target is the path the call sends, with the operation's default query and the call's own, each
-// key kept only where the operation's route declares it.
+// key kept only where the operation's route declares it, and each value of a key sent in order.
 func (c Call) Target(operation Operation) string {
 	values := url.Values{}
 	takes := func(key string) bool {
@@ -55,9 +86,9 @@ func (c Call) Target(operation Operation) string {
 			values.Set(key, value)
 		}
 	}
-	for key, value := range c.Query {
+	for key, sent := range c.Query {
 		if takes(key) {
-			values.Set(key, value)
+			values[key] = slices.Clone(sent)
 		}
 	}
 	if len(values) == 0 {
@@ -66,17 +97,23 @@ func (c Call) Target(operation Operation) string {
 	return c.Path + "?" + values.Encode()
 }
 
-// Resolve matches the call to the catalogue's operation, and checks its body against the schema
-// that operation declares. The answer names what is wrong in words Dispatch writes, never in an
-// upstream's.
+// Resolve matches the call to the catalogue's operation, and checks its query and its body against
+// what that operation declares: a query key sends one value, or more than one where its schema
+// takes a list. The answer names what is wrong in words Dispatch writes, never in an upstream's.
 func (c Catalogue) Resolve(call Call) (Operation, map[string]string, error) {
 	operation, values, held := c.Match(call.Method, call.Path, call.Body)
 	if !held {
 		return Operation{}, nil, fmt.Errorf("%s %s is no operation of this Dispatch", call.Method, call.Path)
 	}
-	for key := range call.Query {
-		if !slices.ContainsFunc(operation.Query, func(parameter Parameter) bool { return parameter.Name == key }) {
+	for key, sent := range call.Query {
+		at := slices.IndexFunc(operation.Query, func(parameter Parameter) bool { return parameter.Name == key })
+		switch {
+		case at < 0:
 			return Operation{}, nil, fmt.Errorf("%s takes no query key %q", operation.Name, key)
+		case len(sent) == 0:
+			return Operation{}, nil, fmt.Errorf("%s: the call gives the query key %q no value", operation.Name, key)
+		case len(sent) > 1 && !c.TakesList(operation.Query[at]):
+			return Operation{}, nil, fmt.Errorf("%s takes one value of the query key %q, and the call sends it %d times", operation.Name, key, len(sent))
 		}
 	}
 	if !operation.Writes() {

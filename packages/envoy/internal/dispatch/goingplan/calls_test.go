@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -449,7 +450,7 @@ func TestAReviewEditsTheQueryValueOfACallRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if call.Query["include"] != "blocks" || call.Query["limit"] != "7" || call.Query["exact"] != "false" {
+	if !slices.Equal(call.Query["include"], goingapi.QueryValues{"blocks"}) || !slices.Equal(call.Query["limit"], goingapi.QueryValues{"7"}) || !slices.Equal(call.Query["exact"], goingapi.QueryValues{"false"}) {
 		t.Errorf("the edited call sends the query %v, want include blocks, limit 7 and exact false", call.Query)
 	}
 	if limit, _ := call.Body["limit"].(json.Number); limit.String() != "3" {
@@ -467,7 +468,7 @@ func TestAReviewEditsTheQueryValueOfACallRow(t *testing.T) {
 	if edited, err = editCall(shadowed, map[string]json.RawMessage{"title": json.RawMessage(`"New"`)}); err != nil {
 		t.Fatalf("edit a body member a query key shares its name with: %v", err)
 	}
-	if call, err = goingapi.ParseCall(edited.Arguments); err != nil || call.Body["title"] != "New" || call.Query["title"] != "Old" {
+	if call, err = goingapi.ParseCall(edited.Arguments); err != nil || call.Body["title"] != "New" || !slices.Equal(call.Query["title"], goingapi.QueryValues{"Old"}) {
 		t.Errorf("an edit of the body member title sends body %v and query %v (%v), want the body changed and the query kept", call.Body, call.Query, err)
 	}
 }

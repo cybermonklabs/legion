@@ -40,6 +40,7 @@ const (
 
 var (
 	recordID    = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	twoPartName = regexp.MustCompile(`^([A-Za-z0-9][\w.-]*)/([\w.-]*[A-Za-z0-9])$`)
 	numberToken = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?$`)
 	pageNouns   = map[string]string{"issues": "issue", "projects": "project", "agents": "agent session", "blocks": "block"}
 )
@@ -77,7 +78,7 @@ type filler struct {
 	page      going.Page
 	asks      chooser
 	path      map[string]string
-	query     map[string]string
+	query     map[string]goingapi.QueryValues
 	body      map[string]any
 	issues    map[string]*Issue
 	projects  []string
@@ -102,7 +103,7 @@ func fillOperation(ctx context.Context, source Source, catalogue goingapi.Catalo
 		return agentwire.PlanChange{}, "", err
 	}
 	f := &filler{ctx: ctx, source: source, writes: source, catalogue: catalogue, operation: operation, request: request, said: said, latest: latest, page: page,
-		asks: chooser{ctx: ctx, source: source, state: state}, path: map[string]string{}, query: map[string]string{}, body: map[string]any{}, issues: map[string]*Issue{}}
+		asks: chooser{ctx: ctx, source: source, state: state}, path: map[string]string{}, query: map[string]goingapi.QueryValues{}, body: map[string]any{}, issues: map[string]*Issue{}}
 	if err := f.fill(); err != nil {
 		return agentwire.PlanChange{}, "", err
 	}
@@ -529,13 +530,32 @@ func (f *filler) named(s *slot) ([]string, error) {
 	case "block":
 		return nil, nil
 	}
-	var named []string
+	named := f.partsNamed(s.name)
 	for _, id := range recordID.FindAllString(f.said, -1) {
 		if !slices.Contains(named, id) {
 			named = append(named, id)
 		}
 	}
 	return named, nil
+}
+
+func (f *filler) partsNamed(name string) []string {
+	segments := strings.Split(f.operation.Pattern, "/")
+	for at := 1; at < len(segments); at++ {
+		part := slices.Index([]string{segments[at-1], segments[at]}, "{"+name+"}")
+		if part < 0 || !strings.HasPrefix(segments[at-1], "{") || !strings.HasPrefix(segments[at], "{") {
+			continue
+		}
+		var named []string
+		for _, word := range strings.Fields(f.said) {
+			found := twoPartName.FindStringSubmatch(strings.Trim(word, "\"'“”‘’()[],.;:?!"))
+			if found != nil && !slices.Contains(named, found[1+part]) {
+				named = append(named, found[1+part])
+			}
+		}
+		return named
+	}
+	return nil
 }
 
 func (f *filler) describeIssues(s *slot) error {
@@ -702,7 +722,7 @@ func (f *filler) settle(s slot, found answers) {
 	}
 	switch {
 	case s.query:
-		f.query[s.name] = answer.Choice
+		f.query[s.name] = goingapi.QueryValues{answer.Choice}
 	case s.member:
 		f.body[s.name] = answer.Choice
 	default:
@@ -727,14 +747,26 @@ func (f *filler) put(field field, value any) {
 		f.body[field.name] = value
 		return
 	}
+	each, list := value.([]any)
+	if !list {
+		f.query[field.name] = goingapi.QueryValues{queryText(value)}
+		return
+	}
+	sent := make(goingapi.QueryValues, 0, len(each))
+	for _, item := range each {
+		sent = append(sent, queryText(item))
+	}
+	f.query[field.name] = sent
+}
+
+func queryText(value any) string {
 	switch typed := value.(type) {
 	case string:
-		f.query[field.name] = typed
+		return typed
 	case bool:
-		f.query[field.name] = strconv.FormatBool(typed)
-	default:
-		f.query[field.name] = fmt.Sprint(typed)
+		return strconv.FormatBool(typed)
 	}
+	return fmt.Sprint(value)
 }
 
 func (f *filler) readRecords(slots []slot) error {
@@ -935,7 +967,7 @@ func (f *filler) settleField(field field, found answers) error {
 		return nil
 	case fillOther:
 		if field.required {
-			return askError{question: cannotFill}
+			return askError{question: f.fieldAsk(field)}
 		}
 		return f.leave(f.leftOut(field))
 	}
@@ -1008,6 +1040,9 @@ func (f *filler) call() (goingapi.Call, error) {
 		call.Body = f.body
 	}
 	if _, _, err := f.catalogue.Resolve(call); err != nil {
+		if f.read {
+			return goingapi.Call{}, askError{question: cannotResolveRead}
+		}
 		return goingapi.Call{}, askError{question: cannotResolve}
 	}
 	return call, nil
