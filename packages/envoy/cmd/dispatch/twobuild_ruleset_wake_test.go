@@ -21,10 +21,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// rulesetWakeRefusal is the error the release before this one (legion-envoy-v67.4.1) logs where a
-// row of merge_window_readiness_policy_fences is a policy the branch's effective rules do not show.
-const rulesetWakeRefusal = "do not show the delivered policy of ruleset"
-
 // releaseBeforeRuleset is the id of the ruleset whose row the release before stored in production
 // (recorded at 2026-12-31 01:34:44Z, the table's only row when read at 10:50:55Z).
 const releaseBeforeRuleset = 30826390
@@ -43,8 +39,10 @@ const releaseBeforeRuleset = 30826390
 // rules, build and lint, as current.
 //
 // Fails where the release before leaves #7's facts without the rules GitHub applies after this
-// build's wake, or logs after the wake that the effective rules do not show the wake's policy or the
-// policy of ruleset 30826390, which this build's wake left in the table.
+// build's wake: it refuses the rules while a row of the fence table holds a policy the branch's
+// effective rules do not show, such as the row of ruleset 30826390 that requires build alone. Its log
+// names that refusal only as "could not read or verify the readiness rules", with no ruleset id, so
+// the test reads #7's facts row and not the log.
 func TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
@@ -137,7 +135,6 @@ func TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence(t *testing.T) {
 	if err := delivery.ApplyWindowEnvelope(ctx, pool, []string{windowOffRepo}, wake); err != nil {
 		t.Fatalf("apply the ruleset delivery: %v", err)
 	}
-	woken := len(previous.Output.String())
 	var fences int
 	if err := pool.QueryRow(ctx, `select count(*) from merge_window_readiness_policy_fences where repo = $1`, windowOffRepo).Scan(&fences); err != nil || fences == 0 {
 		t.Fatalf("control: the wake recorded %d fence rows (%v), want its own", fences, err)
@@ -147,14 +144,8 @@ func TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence(t *testing.T) {
 		kind     string
 		current  bool
 		required []string
-		refused  string
 	}
-	got := testwait.Until(t, "the release before to read #7's rules, build and lint, after the wake", func() (rules, bool) {
-		if after := previous.Output.String()[woken:]; strings.Contains(after, rulesetWakeRefusal) {
-			_, refusal, _ := strings.Cut(after, rulesetWakeRefusal)
-			refusal, _, _ = strings.Cut(refusal, "\n")
-			return rules{refused: rulesetWakeRefusal + refusal}, true
-		}
+	testwait.Until(t, "the release before to read #7's rules, build and lint, after the wake", func() (rules, bool) {
 		var r rules
 		err := pool.QueryRow(ctx, `select coalesce(jsonb_typeof(github_readiness->'rules'), ''),
 			coalesce((github_readiness->>'read_at')::timestamptz > github_readiness_invalidated_at, false),
@@ -163,9 +154,6 @@ func TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence(t *testing.T) {
 			from pull_request_window_facts where repo = $1 and number = 7`, windowOffRepo).Scan(&r.kind, &r.current, &r.required)
 		return r, err == nil && r.kind == "object" && r.current && slices.Equal(r.required, []string{"build", "lint"})
 	})
-	if got.refused != "" {
-		t.Fatalf("after the wake the release before refused a row of the fence table: its output says the effective rules %s", got.refused)
-	}
 }
 
 // rulesetWakeGitHub answers the GitHub reads of one open pull request, #7 of acme/window, whose
