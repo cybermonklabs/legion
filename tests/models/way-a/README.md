@@ -236,6 +236,9 @@ Not covered:
 - **The second look after 60 seconds**, with which a name leaves `unfinished` (the field `leaving`): neither form has it.
 
 - **Three orders of losses:** a loss whose numbers are given again and then a recovery, the bucket falling back while copies carry a newer loss value, and a recovery while a sign stands.
+- **A restore of the log that leaves a session no list:** no start of `way-a-log-restore` combines a restore with age or with a list that is written again, since its profile `logRestore` has no budget for either.
+  With both, the core breaks `AtLeastOnce`: a message that no list on the log asks for any more is neither copied nor told.
+  The core has neither the read service's write-back of the lists nor its gap entry after a restore, so this does not show that the design loses the message.
 
 ## Planted faults
 

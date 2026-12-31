@@ -10,9 +10,11 @@
 // floor. Nothing at or below the floor is read or written. Within one stay, with copies alone, this is module
 // wayABehind's refusal rule: the floor is the newest copy's place (wayABehind's `lastPlace`), every waiting copy at or
 // below it is dropped, and the reader reads nothing at or below it; `singleStayCaseStaysTest` repeats wayABehind's
-// `refusedEarlyCaseBehindTest` here. Other writers' entries land at any time: a former owner of the present stay writes
-// its next copy in order or a gap with no number, at most twice, and the subagent gap comes once. The writer may stop
-// once; the next owner starts at the start place, knowing no entry and no floor. Not modelled: the row (the subagent
+// `refusedEarlyCaseBehindTest` here. Other writers' entries land at any time, two at most: a former owner of the
+// present stay writes its next copy in order, a gap with no number, or a gap that names the next message as its last
+// lost number, or a gap comes whose header names no valid stay, which counts as an earlier stay's. As one of these two,
+// the writer's own copy can be stored while its answer is lost. The subagent gap comes once. The writer may stop once;
+// the next owner starts at the start place, knowing no entry and no floor. Not modelled: the row (the subagent
 // gap gives it no number), ageing, topics. Faults: SF1 "floor-from-earlier-stay" takes the floor from an earlier stay's
 // entry too; SF2 "subagent-gap-number" gives the subagent gap the number of the present stay's next owed message, which
 // then sets a floor; SF3 "gap-loses-copy-floor" takes the floor from the mailbox's newest entry alone, so a gap with no
@@ -24,7 +26,7 @@ module wayAStays {
   pure val K = 4
   pure val SP = 2
   // A mailbox entry: a copy of message `src`, a gap ("gap", its last lost number in `src`, 0: none) or the subagent
-  // gap ("sub"), and the stay that wrote it.
+  // gap ("sub"), and the stay that wrote it, 0 where its header names no valid one.
   type MEnt = { kind: str, src: int, stay: int }
   // The writer: the last place it read, the messages to copy, the mailbox entries it knows, and the refusal floor.
   type Wr = { pos: int, buf: List[int], known: int, top: int }
@@ -45,8 +47,11 @@ module wayAStays {
       else f)
   pure def stayCopyPlaces(mb: List[MEnt]): Set[int] = mb.indices().filter(i => mb[i].kind == "copy" and mb[i].stay == 2)
   pure def stayCopies(mb: List[MEnt]): Set[int] = stayCopyPlaces(mb).map(i => mb[i].src)
-  // A former owner of the present stay copies in order from the start place.
-  def nextOwn: int = stayCopies(mbox).fold(SP, (a, x) => max2(a, x)) + 1
+  // The last lost number that the present stay's gaps tell of, 0: none.
+  pure def gapTold(mb: List[MEnt]): int =
+    mb.foldl(0, (f, e) => if (e.kind == "gap" and e.stay == 2) max2(f, e.src) else f)
+  // A former owner of the present stay copies in order from the start place, and goes on behind its numbered gap.
+  def nextOwn: int = max2(gapTold(mbox), stayCopies(mbox).fold(SP, (a, x) => max2(a, x))) + 1
   // The present stay's first owed message with no copy yet.
   def nextOwed: int = (SP + 1).to(N).filter(p => not(stayCopies(mbox).contains(p))).fold(N, (a, p) => if (p < a) p else a)
 
@@ -82,12 +87,24 @@ module wayAStays {
     mbox' = mbox.append({ kind: "sub", src: if (FAULT == "subagent-gap-number") nextOwed else 0, stay: 2 }),
     wr' = wr, lates' = lates, stops' = stops,
   }
-  action step = any { read, writeCopy, restart, lateCopy, lateGap, subGap }
+  action numberedGap(stay: int): bool = all {
+    lates < 2, nextOwn <= N, mbox' = mbox.append({ kind: "gap", src: nextOwn, stay: stay }), lates' = lates + 1,
+    wr' = wr, subbed' = subbed, stops' = stops,
+  }
+  // The writer's copy is stored, and the writer does not hear of it.
+  action unheardCopy: bool = all {
+    lates < 2, wr.buf.length() > 0, mbox.length() == wr.known,
+    mbox' = mbox.append({ kind: "copy", src: wr.buf.head(), stay: 2 }), lates' = lates + 1, wr' = wr, subbed' = subbed,
+    stops' = stops,
+  }
+  action step = any {
+    read, writeCopy, restart, lateCopy, lateGap, subGap, numberedGap(2), numberedGap(0), unheardCopy,
+  }
 
-  // Each message that the present stay owes and that its writer has passed is copied in the present stay, or waits in
-  // the writer's memory.
-  val BehindNoLossInStay: bool =
-    (SP + 1).to(N).forall(p => p > wr.pos or wr.buf.indices().exists(i => wr.buf[i] == p) or stayCopies(mbox).contains(p))
+  // Each message that the present stay owes and that its writer has passed is copied in the present stay, waits in the
+  // writer's memory, or is told of by a numbered gap of the present stay.
+  val BehindNoLossInStay: bool = (SP + 1).to(N).forall(p =>
+    p > wr.pos or wr.buf.indices().exists(i => wr.buf[i] == p) or stayCopies(mbox).contains(p) or p <= gapTold(mbox))
   // No message has two copies in the present stay.
   val NoRepeatInStay: bool = stayCopies(mbox).size() == stayCopyPlaces(mbox).size()
 }
