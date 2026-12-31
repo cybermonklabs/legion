@@ -358,6 +358,23 @@ class RoutingTest(unittest.TestCase):
             with self.subTest(missing=missing):
                 self.assertEqual(ROUTER['plan'](packages - {missing}), ['layout', 'web', 'other'])
 
+    def test_envoy_vets_run_apart_from_both_plugins_with_web_and_client(self):
+        self.assert_parts(layout=LAYOUT, web=[WEB], client=['//packages/envoy-client:unit'],
+                          vets=['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                          other=['//packages/claude-envoy:unit', '//packages/contracts:unit',
+                                 '//packages/envoy/checks/dead-code:unused_test',
+                                 '//packages/envoy/checks/subject-order:subject_order_windows_test',
+                                 '//packages/envoy:edited_migrations', '//packages/pi-envoy:unit'])
+        packages = {'packages/dispatch', 'packages/envoy', 'packages/envoy-client', 'packages/claude-envoy',
+                    'packages/pi-envoy'}
+        plan = ['layout', 'web', 'client', 'vets', 'other']
+        self.assertEqual(ROUTER['plan'](packages), plan)
+        for missing, part in {'packages/envoy': {'client', 'vets'}, 'packages/envoy-client': {'client', 'vets'},
+                              'packages/claude-envoy': {'vets'}, 'packages/pi-envoy': {'vets'}}.items():
+            with self.subTest(missing=missing):
+                self.assertEqual(ROUTER['plan'](packages - {missing}), [name for name in plan if name not in part])
+        self.assertEqual(ROUTER['plan'](packages | {'scripts'}), ['layout', 'web', 'client', 'tools', 'plugins', 'other'])
+
     def test_daemon_and_envoy_vets_run_apart_from_the_daemon_tests(self):
         self.assert_parts(vets=['//packages/daemon:go_vet_darwin', '//packages/envoy:go_vet_linux'],
                           other=['//packages/daemon/internal/daemon:unit', '//packages/envoy:unit'])
