@@ -203,7 +203,7 @@ func (r *coverageRevocation) matchesFailure(row verdictRow) bool {
 func (m *member) keepsCoverageFailure(c change) bool {
 	v := c.verdict
 	if _, lost := m.lostStatuses[v.Head]; !lost || !c.row.coverageRevocation.matchesFailure(c.row) ||
-		v.Conclusion != "failure" || len(v.PullRequests) == 0 {
+		v.Conclusion != unreadConclusion || len(v.PullRequests) == 0 {
 		return false
 	}
 	return !slices.ContainsFunc(v.PullRequests, func(p PullRequestVerdict) bool {

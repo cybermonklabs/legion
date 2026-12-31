@@ -9,7 +9,7 @@ body: |-
   job of that attempt, or answers 404 for its jobs. The pass lists that attempt's jobs once in the
   process's life when GitHub answers with them or a 404 (a listing that fails otherwise is asked
   again at the next pass and holds the listing meanwhile), reads nothing else of the run, logs it
-  once at WARN (`ci reconcile skips a
+  once at WARNING (`ci reconcile skips a
   CI-results run GitHub left queued for more than a day`, with `reason` `no_job` or
   `run_not_found`, `repository`, `run_id`, `attempt`, `created_at` and `queued_since`), and counts
   it on its line as `ci_results_runs_abandoned` (no job) or `ci_results_runs_not_found` (404). A
