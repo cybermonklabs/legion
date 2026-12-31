@@ -118,7 +118,7 @@
 --   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 -f <group.sql>
 -- once. If a statement fails, that invocation exits without committing the transaction. Correct the
 -- failure. Rerun the whole transaction rather than its remaining suffix. Do not run a grouped block
--- again at its separate printed position.
+-- again at its separate position.
 --
 -- A full crossing drops pod_replacements.pause_hold_id, pod_replacements and
 -- idle_release_declines.told_pod. It recreates workspace_bundles, empty, and drops
@@ -142,7 +142,7 @@
 --
 -- A rollback past 20261207034849_workspace_no_reader first takes the audit-table export steps in
 -- the header of 20261207034849_workspace_no_reader.up.sql. Its way back is in the last paragraph of
--- its migration's header and runs in the printed order,
+-- its migration's header and runs
 -- before the grouped transaction above drops
 -- idle_release_declines.
 --

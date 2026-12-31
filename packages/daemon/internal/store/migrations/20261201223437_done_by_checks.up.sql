@@ -68,8 +68,7 @@
 -- release of 20261204000400_tree_run is the first that does, and a release before it fails such a
 -- row at every attempt and moves no issue out of verifying. So a rollback to a release that holds
 -- 20261201223437 and not 20261204000400_tree_run runs block A alone, once for each project, at this
--- migration's place in the order, although the command that prints the ways back prints none of
--- this migration.
+-- migration's place in the order.
 --
 -- Block A first prints the list that a person keeps, as two notices: the issues of the project that
 -- stand in verifying, and the open defects of the project. psql prints each notice: keep both. On

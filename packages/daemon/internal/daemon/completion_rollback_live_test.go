@@ -442,7 +442,7 @@ func (r *lateCompletionLive) applyDocumentedCompletionRollback(target twoTreeBui
 			continue
 		}
 		if omitStepRuns && strings.HasSuffix(migration.Name, "_step_runs.up.sql") {
-			r.note("control omit-step-runs: omitted only printed group %s", migration.Name)
+			r.note("control omit-step-runs: omitted only group %s", migration.Name)
 			continue
 		}
 		before := r.rollbackRows(stepRecordsStartRows)
