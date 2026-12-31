@@ -71,7 +71,7 @@ func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts 
 // StartIntakes and NewHeldDurable take them.
 type IntakeOption func(*intakeTuning)
 
-// WithIntakeRepository limits GitHub delivery and job intake to the broker reader's repository.
+// WithIntakeRepository limits the GitHub intake to the broker reader's repository.
 func WithIntakeRepository(repository string) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.repository = repository }
 }
@@ -86,9 +86,9 @@ func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 
 // IntakeLimits lowers the delivery intake's head-write bounds for a test build of the server
 // (cmd/dispatch's build settings): the deliveries an envelope whose own write failed gets before
-// the intake gives it up (headWriteMaxDeliveries), and the delay of each of its hand-backs
-// (headWriteRedeliverAfter). A zero field keeps production's bound, so the zero IntakeLimits is
-// production's.
+// the intake keeps what failed or gives it up (headWriteMaxDeliveries), and the delay of each of
+// its hand-backs (headWriteRedeliverAfter). A zero field keeps production's bound, so the zero
+// IntakeLimits is production's.
 type IntakeLimits struct {
 	HeadWriteMaxDeliveries  uint64
 	HeadWriteRedeliverAfter time.Duration

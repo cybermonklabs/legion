@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -71,6 +72,9 @@ func (socket planDocumentSocket) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	reader := ctx.Value(documentSocketReaderKey{}).(documentSocketReader)
 	if room := r.PathValue("room"); !reader.caller.ReadOnly && apiform.CanonicalUUID(room) {
 		protected, err := managedPlanRoom(ctx, socket.server.Deps.Store.Pool, room)
+		if socket.server.refusedBySocketCheck(w, r) {
+			return
+		}
 		if err != nil {
 			socket.server.WriteHandlerError(w, r, err)
 			return
@@ -104,7 +108,7 @@ func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
 	room := r.PathValue("room")
 	allowed, err := reader.credential.canReadRoom(r.Context(), s.Deps.Store.Pool, room)
 	if err != nil {
-		s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
+		s.Log().Error("dispatch: read the project of a document socket's room", append([]any{"room", room}, apirefusal.LogFields(err)...)...)
 		return err
 	}
 	if !allowed {
