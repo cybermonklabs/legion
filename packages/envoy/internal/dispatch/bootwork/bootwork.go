@@ -75,6 +75,25 @@ var Works = []Work{
 		count:  rowCount(`select case when exists (select from public.search_items_bm25_terms_fill where done) then 0 else 1 end`),
 	},
 	{
+		Name:   "key_fills",
+		What:   "the key fill of the rows stored before their table had key columns, unless it is paused or its watch has ended",
+		Needs:  []string{"key_fills", "key_fill_control"},
+		Tables: []string{"key_fills", "key_fill_control"},
+		count: rowCount(`select count(*) from public.key_fills where done_at is null
+			and exists (select from public.key_fill_control 
+				where not paused and (watched_until is null or watched_until >= now()))`),
+	},
+	{
+		Name:   "session_tuple_marks",
+		What:   "the sessions whose graph tuples owe new keys, which wait for the key fill while everything is public",
+		Needs:  []string{"session_tuple_marks", "key_fills", "key_fill_control", "people.member_kind"},
+		Tables: []string{"session_tuple_marks"},
+		count: rowCount(`select count(*) from public.session_tuple_marks
+			where public.dispatch_privacy_active() or exists (select from public.people where member_kind is distinct from 'full')
+				or exists (select from public.key_fill_control where not paused and (watched_until is null or watched_until >= now()
+					or not exists (select from public.key_fills where done_at is null)))`),
+	},
+	{
 		Name:   "search_text_versions_fill",
 		What:   "the keyword fill's events past its cursor",
 		Needs:  []string{"search_text_versions_fill", "events"},
