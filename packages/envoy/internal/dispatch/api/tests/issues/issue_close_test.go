@@ -236,18 +236,18 @@ func TestATokensRepeatOfARefusedCloseNamesOnlyWhatTheTokenMayRead(t *testing.T) 
 	for _, tc := range []struct {
 		name, private, counted string
 		code                   apicode.Code
-		block                  func(t *testing.T, rig testserver.VerifiedCloseRig, private string) string
+		block                  func(t *testing.T, rig testserver.CloseRig, private string) string
 	}{
 		{
 			name: "an open child of a private project", private: "VCPX", counted: "1 it cannot name", code: apicode.CloseChildOpen,
-			block: func(t *testing.T, rig testserver.VerifiedCloseRig, private string) string {
+			block: func(t *testing.T, rig testserver.CloseRig, private string) string {
 				t.Helper()
 				return apitest.CreateChildIssue(t, rig.Handler, private, rig.Issue, "A child of a private project\n").Key
 			},
 		},
 		{
 			name: "a joining pull request of a private project", private: "VCPY", counted: "1 joining pull request it cannot name", code: apicode.CloseDeliveryMissing,
-			block: func(t *testing.T, rig testserver.VerifiedCloseRig, private string) string {
+			block: func(t *testing.T, rig testserver.CloseRig, private string) string {
 				t.Helper()
 				joiner := apitest.IssueOfProject(t, rig.Handler, private, "The joiner's issue", apitest.AfterMergeChecks)
 				apitest.SeedJoinedPulls(t, rig.Database, rig.Issue, &joiner, true)
@@ -1652,12 +1652,12 @@ func TestAVerifiedCloseTakesADefectAsAnsweredOnlyByAReasonedCancellation(t *test
 func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 	t.Parallel()
 	type productionRig struct {
-		testserver.VerifiedCloseRig
+		testserver.CloseRig
 		work, extra, merge, extraMerge, other string
 	}
 	setup := func(t *testing.T, project string) productionRig {
 		t.Helper()
-		rig := productionRig{VerifiedCloseRig: testserver.NewCloseRig(t, project), merge: uuid.NewString(), extraMerge: uuid.NewString(), other: uuid.NewString()}
+		rig := productionRig{CloseRig: testserver.NewCloseRig(t, project), merge: uuid.NewString(), extraMerge: uuid.NewString(), other: uuid.NewString()}
 		rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
 		plan := map[string]any{"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": true}),
 			apitest.CloseTask("extra", map[string]any{"merges": true}), apitest.CloseTask("notes", map[string]any{"merges": false})}}
@@ -1730,7 +1730,7 @@ const (
 )
 
 type containedClose struct {
-	testserver.VerifiedCloseRig
+	testserver.CloseRig
 	parent, terminalIssue, commit string
 }
 
@@ -1766,7 +1766,7 @@ func newContainedClose(t *testing.T, project string, tracer pgx.QueryTracer) con
 	apitest.SeedExec(t, child.Database, "bind the parent's delivery to the accepted child revision", `update workflow_task_attempts
 		set task = jsonb_set(task, '{dependency_inputs}', $3::jsonb) where issue_key = $1 and id = $2`,
 		parent.Issue, deliveryAttempt, []report.TaskDependencyResult{input})
-	return containedClose{VerifiedCloseRig: child, parent: parent.Issue, terminalIssue: terminalIssue, commit: childCommit}
+	return containedClose{CloseRig: child, parent: parent.Issue, terminalIssue: terminalIssue, commit: childCommit}
 }
 
 func (c containedClose) store(ctx context.Context, issue string, number int, head, merge string) error {
@@ -1936,7 +1936,7 @@ func TestAVerifiedCloseReadsADefaultBranchWithoutMovingItsRevision(t *testing.T)
 	caller := testserver.NewBrokerCaller(t)
 	token := "a-close-daemon-token-" + project
 	tour.BrokerSays(token, testserver.LiveDaemonTokenOf(caller.Jkt, project))
-	rig := testserver.VerifiedCloseRig{RouteTour: tour, Project: project, Issue: issue.Key, Daemon: testserver.TourCaller{Token: token, Broker: caller}}
+	rig := testserver.CloseRig{RouteTour: tour, Project: project, Issue: issue.Key, Daemon: testserver.TourCaller{Token: token, Broker: caller}}
 	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
 	rig.ApproveVerification(t, apitest.CloseDocumentCheck)
 	for _, merged := range []struct {
@@ -2002,7 +2002,7 @@ func TestAVerifiedCloseReturnsTheAnswerItsRequestGotDuringItsReadAndWritesNothin
 			caller := testserver.NewBrokerCaller(t)
 			token := "a-close-daemon-token-" + project
 			tour.BrokerSays(token, testserver.LiveDaemonTokenOf(caller.Jkt, project))
-			rig := testserver.VerifiedCloseRig{RouteTour: tour, Project: project, Issue: issue.Key, Daemon: testserver.TourCaller{Token: token, Broker: caller}}
+			rig := testserver.CloseRig{RouteTour: tour, Project: project, Issue: issue.Key, Daemon: testserver.TourCaller{Token: token, Broker: caller}}
 			rig.ApproveVerification(t, apitest.CloseDocumentCheck)
 			rig.ProtectedMerge(t, 12)
 			rig.Record(t, "d1", "pass", apitest.MergeCommit)
@@ -2014,7 +2014,7 @@ func TestAVerifiedCloseReturnsTheAnswerItsRequestGotDuringItsReadAndWritesNothin
 			}
 			request, revision := uuid.NewString(), rig.Revision(t)
 			if name == "another_copy_answered_during_the_read" {
-				named := testserver.VerifiedCloseRig{RouteTour: tour, Project: project, Issue: other.Key, Daemon: rig.Daemon}
+				named := testserver.CloseRig{RouteTour: tour, Project: project, Issue: other.Key, Daemon: rig.Daemon}
 				stale := uuid.NewString()
 				testserver.WantCloseRefused(t, named.Close(t, rig.Daemon, stale, named.Revision(t)+1000), apicode.CloseRevisionStale)
 				record := func() {

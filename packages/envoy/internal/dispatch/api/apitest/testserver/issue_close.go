@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-type VerifiedCloseRig struct {
+type CloseRig struct {
 	*RouteTour
 	Project string
 	Issue   string
@@ -31,12 +31,12 @@ type VerifiedCloseRig struct {
 	Github  *githubtest.Counter
 }
 
-func NewCloseRig(t *testing.T, project string, routes ...apitest.GitHubRoute) VerifiedCloseRig {
+func NewCloseRig(t *testing.T, project string, routes ...apitest.GitHubRoute) CloseRig {
 	t.Helper()
 	return NewTracedCloseRig(t, project, nil, routes...)
 }
 
-func NewTracedCloseRig(t *testing.T, project string, tracer pgx.QueryTracer, routes ...apitest.GitHubRoute) VerifiedCloseRig {
+func NewTracedCloseRig(t *testing.T, project string, tracer pgx.QueryTracer, routes ...apitest.GitHubRoute) CloseRig {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
 	options, github := ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
@@ -55,61 +55,61 @@ func NewTracedCloseRig(t *testing.T, project string, tracer pgx.QueryTracer, rou
 	caller := NewBrokerCaller(t)
 	token := "a-close-daemon-token-" + project
 	tour.BrokerSays(token, LiveDaemonTokenOf(caller.Jkt, project))
-	return VerifiedCloseRig{RouteTour: tour, Project: project, Issue: issue.Key, Daemon: TourCaller{Token: token, Broker: caller}, Github: github}
+	return CloseRig{RouteTour: tour, Project: project, Issue: issue.Key, Daemon: TourCaller{Token: token, Broker: caller}, Github: github}
 }
 
-func (rig VerifiedCloseRig) Close(t *testing.T, caller TourCaller, request string, revision int) *httptest.ResponseRecorder {
+func (rig CloseRig) Close(t *testing.T, caller TourCaller, request string, revision int) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.CloseWith(t, caller, map[string]any{"request_id": request, "expected_revision": revision})
 }
 
-func (rig VerifiedCloseRig) CloseWith(t *testing.T, caller TourCaller, body map[string]any) *httptest.ResponseRecorder {
+func (rig CloseRig) CloseWith(t *testing.T, caller TourCaller, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
 	return rig.Serve(rig.Request(t, route, TourRequest{As: caller, Body: body}, ""))
 }
 
-func (rig VerifiedCloseRig) Revision(t *testing.T) int {
+func (rig CloseRig) Revision(t *testing.T) int {
 	t.Helper()
 	return apitest.ReadMarkedIssueState(t, rig.Database, rig.Issue).LastSeq
 }
 
-func (rig VerifiedCloseRig) ProtectedMerge(t *testing.T, number int) {
+func (rig CloseRig) ProtectedMerge(t *testing.T, number int) {
 	t.Helper()
 	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, number, apitest.HeadCommit, rig.Issue, "main", apitest.MergeCommit)
 	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, number)
 }
 
-func (rig VerifiedCloseRig) Verification(t *testing.T, content string) string {
+func (rig CloseRig) Verification(t *testing.T, content string) string {
 	t.Helper()
 	return apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "verification.md", content).Artifact.ID
 }
 
-func (rig VerifiedCloseRig) ApproveVerification(t *testing.T, content string) {
+func (rig CloseRig) ApproveVerification(t *testing.T, content string) {
 	t.Helper()
 	apitest.ApproveVersion(t, rig.Handler, rig.Verification(t, content), "alice", 1)
 }
 
-func (rig VerifiedCloseRig) Record(t *testing.T, check, verdict, commit string) {
+func (rig CloseRig) Record(t *testing.T, check, verdict, commit string) {
 	t.Helper()
 	if response := RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody(check, verdict, commit, nil)); response.Code != http.StatusCreated {
 		t.Fatalf("record a %s of %s at %s: %d %s", verdict, check, commit, response.Code, response.Body.String())
 	}
 }
 
-func (rig VerifiedCloseRig) PassStands(t *testing.T, check, answer string) {
+func (rig CloseRig) PassStands(t *testing.T, check, answer string) {
 	t.Helper()
 	if got := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue), check).PassStands; got.Answer != answer {
 		t.Fatalf("before the close %s answers pass_stands %+v, want %s", check, got, answer)
 	}
 }
 
-func (rig VerifiedCloseRig) Events(t *testing.T, eventType string) int {
+func (rig CloseRig) Events(t *testing.T, eventType string) int {
 	t.Helper()
 	return rig.EventCount(t, rig.Issue, eventType)
 }
 
-func (rig VerifiedCloseRig) CloseRecords(t *testing.T) int {
+func (rig CloseRig) CloseRecords(t *testing.T) int {
 	t.Helper()
 	var count int
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from issue_close_requests where issue_key = $1`, rig.Issue).Scan(&count); err != nil {
@@ -153,18 +153,18 @@ func WantCloseError(t *testing.T, response *httptest.ResponseRecorder, code apic
 	}
 }
 
-func (rig VerifiedCloseRig) Status(t *testing.T) string {
+func (rig CloseRig) Status(t *testing.T) string {
 	t.Helper()
 	return apitest.ReadMarkedIssueState(t, rig.Database, rig.Issue).Status
 }
 
-func (rig VerifiedCloseRig) CloseState(t *testing.T, caller TourCaller) issues.IssueCloseStateForTest {
+func (rig CloseRig) CloseState(t *testing.T, caller TourCaller) issues.IssueCloseStateForTest {
 	t.Helper()
 	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
 	return apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close state", rig.Serve(rig.Request(t, route, TourRequest{As: caller}, "")), http.StatusOK))
 }
 
-func (rig VerifiedCloseRig) ClosedMark(t *testing.T) *model.IssueCloseMark {
+func (rig CloseRig) ClosedMark(t *testing.T) *model.IssueCloseMark {
 	t.Helper()
 	var mark *model.IssueCloseMark
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select payload->'close' from events where issue_key = $1 and type = 'issue.closed'
@@ -174,14 +174,14 @@ func (rig VerifiedCloseRig) ClosedMark(t *testing.T) *model.IssueCloseMark {
 	return mark
 }
 
-func (rig VerifiedCloseRig) PatchDone(t *testing.T, key string) {
+func (rig CloseRig) PatchDone(t *testing.T, key string) {
 	t.Helper()
 	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("close %s: %d %s", key, response.Code, response.Body.String())
 	}
 }
 
-func (rig VerifiedCloseRig) RecordPositionalPass(t *testing.T, task, role string, place, number int, head string) {
+func (rig CloseRig) RecordPositionalPass(t *testing.T, task, role string, place, number int, head string) {
 	t.Helper()
 	path := "/api/v2/issues/" + rig.Issue + "/steps/" + uuid.NewString()
 	put := func(path string, body map[string]any) *httptest.ResponseRecorder {
@@ -195,14 +195,14 @@ func (rig VerifiedCloseRig) RecordPositionalPass(t *testing.T, task, role string
 	apitest.WantStatus(t, "record the passing step's commit", put(path+"/commit-set", map[string]any{"end_commit": head}), http.StatusOK)
 }
 
-func (rig VerifiedCloseRig) PutPlan(t *testing.T, id string, body map[string]any) *httptest.ResponseRecorder {
+func (rig CloseRig) PutPlan(t *testing.T, id string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	body["source"], body["generation"] = "default", 1
 	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.Issue + "/plans/" + id}})
 	return rig.Serve(rig.Request(t, route, TourRequest{As: rig.Daemon, Body: body}, ""))
 }
 
-func (rig VerifiedCloseRig) SeedAttempt(t *testing.T, task, attempt, receipt, pullRequest string) {
+func (rig CloseRig) SeedAttempt(t *testing.T, task, attempt, receipt, pullRequest string) {
 	t.Helper()
 	var pull report.ResultPullRequest
 	if err := json.Unmarshal([]byte(pullRequest), &pull); err != nil {
@@ -231,7 +231,7 @@ func (rig VerifiedCloseRig) SeedAttempt(t *testing.T, task, attempt, receipt, pu
 	}
 }
 
-func (rig VerifiedCloseRig) SeedProductionCheck(t *testing.T, key, input, decision, commit string) {
+func (rig CloseRig) SeedProductionCheck(t *testing.T, key, input, decision, commit string) {
 	t.Helper()
 	attempt := uuid.NewString()
 	for _, step := range []struct {
@@ -254,7 +254,7 @@ func (rig VerifiedCloseRig) SeedProductionCheck(t *testing.T, key, input, decisi
 	}
 }
 
-func (rig VerifiedCloseRig) SeedDefect(t *testing.T) string {
+func (rig CloseRig) SeedDefect(t *testing.T) string {
 	t.Helper()
 	apitest.WantStatus(t, "register a task plan", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("work", nil)}}), http.StatusOK)
 	attempt, receipt := uuid.NewString(), uuid.NewString()

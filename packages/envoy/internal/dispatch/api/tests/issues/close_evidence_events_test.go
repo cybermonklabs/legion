@@ -270,7 +270,7 @@ func TestAVerifiedCloseLeavesAnIrrelevantMixedDiscoveryUnstored(t *testing.T) {
 const closeEvidenceHead = "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f"
 
 type closeEvidenceRig struct {
-	testserver.VerifiedCloseRig
+	testserver.CloseRig
 	repo, other     string
 	answer          *[]byte
 	pullAnswer      *atomic.Pointer[http.HandlerFunc]
@@ -326,7 +326,7 @@ func newCloseEvidenceRig(t *testing.T, project, stored, fetched string, parent, 
 		}})
 	}
 	rig := closeEvidenceRig{
-		VerifiedCloseRig: testserver.NewCloseRig(t, project, routes...), repo: repo,
+		CloseRig: testserver.NewCloseRig(t, project, routes...), repo: repo,
 		pullAnswer: &pullAnswer, otherPull: &otherPull, discoveryAnswer: &discoveryAnswer,
 	}
 	checks := apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully.")
@@ -987,7 +987,7 @@ func TestTheTimerFinalizesTheMergeThatACloseStoredForAnotherIssue(t *testing.T) 
 	t.Run("a task that waits for the merge starts", func(t *testing.T) {
 		t.Parallel()
 		rig := closeEvidenceOwedMerge(t, "VCFC")
-		owner := rig.VerifiedCloseRig
+		owner := rig.CloseRig
 		owner.Issue = rig.other
 		apitest.WantStatus(t, "select the task that merges", owner.PutPlan(t, uuid.NewString(), map[string]any{
 			"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": true})},
@@ -1024,7 +1024,7 @@ func TestTheTimerFinalizesTheMergeThatACloseStoredForAnotherIssue(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := closeEvidenceOwedMerge(t, tc.project)
-			owner := rig.VerifiedCloseRig
+			owner := rig.CloseRig
 			owner.Issue = rig.other
 			owner.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
 			owner.Record(t, "k1", "pass", owedMergeHead)
@@ -1042,7 +1042,7 @@ func TestTheTimerFinalizesTheMergeThatACloseStoredForAnotherIssue(t *testing.T) 
 func TestARefusedVerifiedCloseKeepsTheCreditItStored(t *testing.T) {
 	t.Parallel()
 	rig := newCloseEvidenceRig(t, "VCER", "open", "open", false, true, true)
-	donor := rig.VerifiedCloseRig
+	donor := rig.CloseRig
 	donor.Issue = rig.other
 	donor.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
 	donor.ProtectedMerge(t, 71)
@@ -1263,7 +1263,7 @@ func TestAReasonedCloseKeepsMainCancellationBeforeStoredProof(t *testing.T) {
 			f := newFoldRig(t)
 			apitest.SeedExec(t, f.rig.Database, "remove the child blocker from the reasoned-close fixture",
 				`update issues set status = 'done' where parent_key = $1`, f.child)
-			proof := testserver.VerifiedCloseRig{RouteTour: &testserver.RouteTour{Handler: f.rig.Handler, Database: f.rig.Database, Served: f.rig.Served}, Issue: f.child}
+			proof := testserver.CloseRig{RouteTour: &testserver.RouteTour{Handler: f.rig.Handler, Database: f.rig.Database, Served: f.rig.Served}, Issue: f.child}
 			f.recordProvenResults(t)
 			source, fake := closeDiscoveryRig(t, apitest.CloseRepo)
 			fake.Answers(func(repo, sha string) string {
@@ -1319,7 +1319,7 @@ func TestAReasonedCloseCancelsALiveHeldCheckRefusal(t *testing.T) {
 			f := newFoldRig(t)
 			apitest.SeedExec(t, f.rig.Database, "remove children from the check-refusal case",
 				`update issues set status = 'done' where parent_key = $1`, f.child)
-			proof := testserver.VerifiedCloseRig{RouteTour: &testserver.RouteTour{Handler: f.rig.Handler, Database: f.rig.Database, Served: f.rig.Served}, Issue: f.child}
+			proof := testserver.CloseRig{RouteTour: &testserver.RouteTour{Handler: f.rig.Handler, Database: f.rig.Database, Served: f.rig.Served}, Issue: f.child}
 			f.recordProvenResults(t)
 			source, fake := closeDiscoveryRig(t, apitest.CloseRepo)
 			fake.Answers(apitest.OpenPullAt(91, f.child))
