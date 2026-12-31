@@ -1122,7 +1122,7 @@ class NativeVetTest(RequiredFixture):
             'scripts/nats-census': 'go1.27.5',
             'scripts/red-at-base': 'go1.27.5',
             'packages/envoy/alerts/check': 'go1.27.5',
-            'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.5',
+            'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
         }
         for module in modules:
             self.write(f'{module}/go.mod')
