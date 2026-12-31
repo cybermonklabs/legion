@@ -52,6 +52,7 @@ go_test(
     srcs = [
         "board_rules_test.go",
         "client_test.go",
+        "crowded_hooks_test.go",
         "crowded_test.go",
         "daemon_state_contract_test.go",
         "durable_acks_test.go",

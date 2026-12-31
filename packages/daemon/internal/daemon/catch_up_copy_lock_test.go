@@ -39,7 +39,7 @@ func duringAPass(t *testing.T, pool *store.Pool, pass longPass, write func() err
 		go func() { ended <- write() }()
 		testwait.Eventually(t, "the write to wait for the pass, or to end", func() bool {
 			var waiting int
-			err := pool.QueryRow(t.Context(), "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&waiting)
+			err := pool.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&waiting)
 			return len(ended) == 1 || err == nil && waiting+pool.FactGateWaiting() == 1
 		})
 		if len(ended) == 1 {
@@ -50,6 +50,11 @@ func duringAPass(t *testing.T, pool *store.Pool, pass longPass, write func() err
 			if _, err := tx.Exec(ctx, "select from "+table+" for update nowait"); err != nil {
 				return fmt.Errorf("the write holds a row of %s while it waits for the pass: %w", table, err)
 			}
+		}
+		var writers int
+		if err := pool.QueryRow(t.Context(), `select count(distinct pid) from pg_locks join pg_stat_activity using (pid)
+			where datname = current_database() and backend_type = 'client backend' and mode in ('RowShareLock', 'RowExclusiveLock')`).Scan(&writers); err != nil || writers != 0 {
+			t.Errorf("%d transactions had written or locked a row while the write waited for the pass (%v), want none", writers, err)
 		}
 		return nil
 	}); err != nil {
