@@ -49,6 +49,7 @@ func storeSizedFrom(t *testing.T, rig *relayRig, subject, origin string, size in
 		size -= bus.MessageBytes(msg)
 	}
 	item := listenerTestEnvelope(subject, "relay-too-large-"+id.New())
+	item.Payload = ""
 	for _, apply := range change {
 		apply(&item)
 	}
@@ -781,7 +782,7 @@ func TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413(t *testing.T) {
 // itself, of the server's max payload to the byte, where a forwarded role frame stands: on the
 // holder's own agent subject, on the role's lane, with the role mark and the epoch of the holder's
 // claim (envelopeHolderEpoch). The claim names the holder, so the relay sends the frame rather than
-// copy it away (takeOverFrame), and the publish refuses it for its size.
+// copy it away (takeOverCheckedFrame), and the publish refuses it for its size.
 func TestTheNoticeOfARoleFrameTooLargeToPublishCarriesItsHolderEpoch(t *testing.T) {
 	t.Parallel()
 	rig, _ := newRelayRigOnFakeClock(t)

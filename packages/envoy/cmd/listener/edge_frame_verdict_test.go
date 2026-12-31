@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -39,7 +40,7 @@ func newRulesBothWays(t *testing.T, sessionID string) rulesBothWays {
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session registry: %v", err)
 	}
-	if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true}); err != nil {
+	if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	return rulesBothWays{sessionID: sessionID, sessions: sessions}
@@ -47,13 +48,21 @@ func newRulesBothWays(t *testing.T, sessionID string) rulesBothWays {
 
 func requireRecordedVerdict(t *testing.T, rule string, relays *sessionRelays, sessionID string, msg bus.SessionMessage, live frameVerdict) {
 	t.Helper()
-	stored := bus.StoredMessage{Subject: msg.Subject, Data: msg.Data, Keep: bus.KeepOf(msg.Subject, msg.Header)}
+	frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		if live.action != frameDrop || live.reason != refusal {
+			t.Errorf("%s judges a frame the door refuses as %s {action %d, reason %q}, want a drop under the refusal", rule, refusal, live.action, live.reason)
+		}
+		return
+	}
+	origin := bus.KeepOf(msg.Subject, msg.Header).Origin
 	var facts session.ExpiryAccessFacts
-	if err := json.Unmarshal(mustJSON(t, relays.expiryAccessFacts(sessionID, stored)), &facts); err != nil {
+	if err := json.Unmarshal(mustJSON(t, relays.expiryCheckedAccessFacts(sessionID, origin, frame)), &facts); err != nil {
 		t.Fatalf("read the recorded facts: %v", err)
 	}
 	if sessionNamedBy(msg.Subject) == "" {
-		walked := relays.recipientCandidate(sessionID, relays.expiryCandidate("", "", stored), stored).AccessFacts
+		stored := bus.StoredMessage{Subject: msg.Subject, Data: msg.Data, Keep: bus.KeepOf(msg.Subject, msg.Header)}
+		walked := relays.recipientCandidate(sessionID, relays.expiryCandidate("", "", stored, frame), stored, frame).AccessFacts
 		if !walked.Equal(facts) {
 			t.Errorf("%s: the walk reads the facts %s of a message on %s for %s, and the search of the session reads %s",
 				rule, mustJSON(t, walked), msg.Subject, sessionID, mustJSON(t, facts))
@@ -141,6 +150,8 @@ func TestARecordWaitsForAnAnswerWhereItsDeliveryDoes(t *testing.T) {
 		{"another session's mention key", "comment.created", plain, payloadPerson, []string{reader, other}, waits, passes, passes},
 		{"the reader's own mention key", "comment.created", plain, payloadPerson, []string{reader}, passes, passes, passes},
 		{"a quote of an unknown source", "comment.created", `{"id":"c-1","body":"one","reply_block":{"node":"comment/c-0#b1","block_id":"b1","text":"quoted"}}`,
+			payloadPerson, nil, waits, passes, waits},
+		{"a list of references that was cut", "issue.updated", `{"title":"one","references_changed":[{"kind":"issue","id":"PRIV-2"}],"references_changed_truncated":true,"references_changed_truncated_kinds":["issue"]}`,
 			payloadPerson, nil, waits, passes, passes},
 		{"an issue of another project", "issue.updated", `{"blocked_by":["PUB-2"]}`, payloadPerson, nil, waits, passes, waits},
 		{"a result of the event's own project", "check.state_changed", `{"roles":["tester"],"results":["r-1"],"result_sources":[{"project":"PRIV","role":"tester"}]}`,
@@ -191,7 +202,7 @@ func TestARecordWaitsForAnAnswerWhereItsDeliveryDoes(t *testing.T) {
 		})
 	}
 	const every = "ses_asks_every"
-	if err := rules.sessions.Put(every, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV", "PUB"}, BrokerToken: true}); err != nil {
+	if err := rules.sessions.Put(every, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV", "PUB"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	const kind = "check.state_changed"
@@ -260,7 +271,7 @@ func TestFactsWithoutTheMessagesAsksWaitOnlyWhileAnAnswerIsMissing(t *testing.T)
 			[]string{"PRIV"}, []string{"PRIV"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			written := (&sessionRelays{}).expiryAccessFacts(reader, bus.StoredMessage{Subject: row.subject, Data: row.data, Keep: bus.KeepOf(row.subject, nil)})
+			written := (&sessionRelays{}).expiryCheckedAccessFacts(reader, bus.KeepOf(row.subject, nil).Origin, checkedStoredFrame(t, row.subject, row.data))
 			var before factsBefore
 			if err := json.Unmarshal(mustJSON(t, written), &before); err != nil {
 				t.Fatalf("an earlier build cannot read the facts: %v", err)
@@ -414,7 +425,7 @@ func TestEdgeFrameVerdict(t *testing.T) {
 		{"the session's own list is withheld", native.SessionListPrefix + session, own, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame on the session's own subject whose topic is its agent subject of no project is withheld", own, ownNoProject, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame on the session's own subject whose topic is another session's agent subject of no project is withheld", own, contracts.AgentSubject(contracts.NoProject, "ses_other"), "", frameDrops(withheldProjectNotHeld)},
-		{"a frame on the session's agent subject with an empty project is withheld", contracts.AgentTopicPrefix + "." + session, own, "", frameDrops(withheldProjectNotHeld)},
+		{"a frame on the session's agent subject with an empty project is withheld", contracts.AgentTopicPrefix + "." + session, own, "", frameDrops(copyrules.ForgedTopic)},
 		{"a frame stored on the session's agent subject of no project is withheld", ownNoProject, ownNoProject, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame stored on the session's agent subject of no project whose topic is its agent subject is withheld", ownNoProject, own, "", frameDrops(withheldProjectNotHeld)},
 	} {

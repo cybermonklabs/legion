@@ -416,11 +416,15 @@ export function useMarginItems(
   });
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
-  const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, {
-    everyAskAtOnce: asksRead?.everyAskAtOnce ?? !(showsDecisions && tab === "comments"),
-    issueRead: asksRead?.issueRead ?? true,
-    reached: (asksRead?.reached ?? false) || tab === "pinned",
-  });
+  const answeredAsks = useAnsweredAsks(
+    owner,
+    visibleArtifact?.id,
+    {
+      everyAskAtOnce: asksRead?.everyAskAtOnce ?? !(showsDecisions && tab === "comments"),
+      issueRead: asksRead?.issueRead ?? true,
+    },
+    tab === "pinned"
+  );
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
   const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
   const pinnedMessageIds = useMemo(
@@ -663,6 +667,7 @@ export function useMarginItems(
     key: readonly unknown[];
     previous: Comment[] | undefined;
   }>({
+    comments: comments.data,
     holds: ({ id, kind }) => ({ endsOn: commentWritten(id, kind), keys: [commentsQueryKey] }),
     issue: issueKey,
     onError: (_error, _input, context) => {
@@ -730,6 +735,7 @@ export function useMarginItems(
     openAskCount,
     pendingActionIds,
     pinned: pinnedIds.length === 0 ? [] : (pinned.data ?? []),
+    pinnedAsksStatus: answeredAsks.pinnedAsksStatus,
     pinnedConversations: pinnedCards,
     pinnedIds,
     resolvedThreads,

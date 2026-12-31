@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -317,14 +318,13 @@ func decodeStoredState(doc *crdt.Doc, state []byte) error {
 }
 
 func (s *Service) bootstrapLoadedState(room string, doc *crdt.Doc, state []byte) (err error) {
+	doc.SetFormatCleanup(false)
 	if len(state) == 0 {
 		return nil
 	}
 	if s.bootstrapping != nil {
 		s.bootstrapping(room, state)
 	}
-	doc.SetFormatCleanup(false)
-	defer doc.SetFormatCleanup(true)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("decode room %q: %w: %v", room, errLoadPanic, recovered)
@@ -388,6 +388,14 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 		return ErrIssueClosed
 	}
 	return nil
+}
+
+type loadRendering struct {
+	admissionRendering
+	schema    pmdoc.Schema
+	askBlocks map[string]struct{}
+	blocks    []roomBlock
+	err       error
 }
 
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
@@ -458,16 +466,30 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if value, ok := s.roomLoads.Load(room); ok {
 		size, rendered = value.(*roomLoad).takeLoaded()
 	}
-	var renderErr error
-	if rendered.tree == nil || rendered.rendering == nil {
-		rendered.tree, renderErr = treeOf(doc)
-		if renderErr == nil {
-			if s.admissionRendered != nil {
-				s.admissionRendered(room)
+	loaded, err := underOneSchema(ctx, func(_ context.Context, schema pmdoc.Schema) (loadRendering, error) {
+		attempt := loadRendering{admissionRendering: rendered, schema: schema}
+		if attempt.tree == nil || !attempt.rendering.madeUnder(schema) {
+			attempt.tree, attempt.err = treeOf(doc)
+			if attempt.err == nil {
+				if s.admissionRendered != nil {
+					s.admissionRendered(room)
+				}
+				attempt.rendering, attempt.err = layoutRenderingOf(schema, attempt.tree)
 			}
-			rendered.rendering, renderErr = layoutRenderingOf(rendered.tree)
 		}
+		if attempt.err == nil {
+			attempt.askBlocks = askBlockIDs(attempt.tree)
+			attempt.blocks = blocksWithAsks(doc, attempt.tree)
+		}
+		return attempt, schemaMovedFrom(schema)
+	})
+	if err != nil {
+		return err
 	}
+	if s.afterLoadRendered != nil {
+		s.afterLoadRendered(room)
+	}
+	rendered, schema, renderErr := loaded.admissionRendering, loaded.schema, loaded.err
 	var askBlocks map[string]struct{}
 	switch {
 	case errors.Is(renderErr, ErrDocOutsideSchema):
@@ -477,7 +499,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	case renderErr != nil:
 		return renderErr
 	default:
-		askBlocks = askBlockIDs(rendered.tree)
+		askBlocks = loaded.askBlocks
 	}
 	s.countResidentBytes(counted, int64(size))
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
@@ -514,7 +536,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if gone && !settlementLoads {
 		s.roomReread.roomRemoved(ctx, room)
 	}
-	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
+	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, loaded.blocks, renderErr, schema)
 	instance := s.keepInstance(room, doc, counted, retired, refused, deletes)
 	rendering.cursor, rendering.instance = &instance.cursor, instance
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {

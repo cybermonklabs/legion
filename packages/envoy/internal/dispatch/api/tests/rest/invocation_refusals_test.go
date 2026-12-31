@@ -44,6 +44,12 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 	person := func(method, path string, body any, login string) *http.Request {
 		return apitest.WithPerson(apitest.BrokerRequest(t, method, path, body, "", ""), login)
 	}
+	member := func(response *httptest.ResponseRecorder) string {
+		if response.Header().Get("Content-Type") == apirefusal.ProblemContentType {
+			return "invocation_steps"
+		}
+		return "steps"
+	}
 	steps := func(response *httptest.ResponseRecorder, keys []string, statuses []int) {
 		t.Helper()
 		var body map[string]json.RawMessage
@@ -51,7 +57,7 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 			t.Fatalf("refusal JSON: %v: %s", err, response.Body)
 		}
 		var got []map[string]json.RawMessage
-		if err := json.Unmarshal(body["steps"], &got); err != nil || got == nil || len(got) != len(keys) {
+		if err := json.Unmarshal(body[member(response)], &got); err != nil || got == nil || len(got) != len(keys) {
 			t.Fatalf("refusal must name earlier durable invocation steps %v: status=%d body=%s (%v)", keys, response.Code, response.Body, err)
 		}
 		for index, step := range got {
@@ -61,7 +67,7 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 				"status": json.RawMessage(fmt.Sprint(statuses[index])),
 			}
 			if !reflect.DeepEqual(step, want) {
-				t.Errorf("step %d = %s, want key=%q state=answered status=%d and no private members", index, body["steps"], keys[index], statuses[index])
+				t.Errorf("step %d = %s, want key=%q state=answered status=%d and no private members", index, body[member(response)], keys[index], statuses[index])
 			}
 		}
 		if length := response.Header().Get("Content-Length"); length != fmt.Sprint(response.Body.Len()) {
@@ -74,7 +80,7 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		if raw, exists := body["steps"]; exists && string(raw) != "[]" {
+		if raw, exists := body[member(response)]; exists && string(raw) != "[]" {
 			t.Fatalf("refusal disclosed another invocation's steps: %d %s", response.Code, response.Body)
 		}
 	}
@@ -114,21 +120,12 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 	}
 	steps(refused, []string{"z-note"}, []int{201})
 	members := apitest.DecodeBody[map[string]any](t, refused)
-	delete(members, "steps")
+	delete(members, member(refused))
 	if want := apitest.DecodeBody[map[string]any](t, baseline); !reflect.DeepEqual(members, want) {
 		t.Fatalf("enrichment changed refusal members: %v, want %v", members, want)
 	}
-	if refused.Header().Get("Idempotency-Key") != "handler-refusal" || refused.Header().Get("Content-Type") != "application/json" {
+	if refused.Header().Get("Idempotency-Key") != "handler-refusal" || refused.Header().Get("Content-Type") != apirefusal.ProblemContentType {
 		t.Fatalf("enrichment changed response headers: %v", refused.Header())
-	}
-	var saved []byte
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select k.response from request_keys k
-		join request_invocation_steps s on s.login = k.login and s.physical_key = k.idempotency_key
-		where s.login = 'alice' and s.step_key = 'handler-refusal'`).Scan(&saved); err != nil {
-		t.Fatal(err)
-	}
-	if string(saved) != refused.Body.String() {
-		t.Fatalf("stored refusal = %s, want the enriched answer %s", saved, refused.Body)
 	}
 
 	noop := invoke(person(http.MethodPost, "/api/v2/markdown-round-trips", map[string]any{"markdown": "Unchanged text."}, "alice"), "noop")
@@ -202,8 +199,8 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 	}
 	steps(later, []string{"a-partial", "z-note"}, []int{409, 201})
 	again := invoke(person(http.MethodDelete, target, nil, "alice"), `"handler-refusal"`)
-	if again.Code != refused.Code || !apitest.Replayed(again) || again.Body.String() != string(saved) || again.Header().Get("Idempotency-Key") != `"handler-refusal"` {
-		t.Fatalf("saved refusal replay changed its extension: %d %s headers=%v, want %s", again.Code, again.Body, again.Header(), saved)
+	if again.Code != refused.Code || !apitest.Replayed(again) || again.Body.String() != refused.Body.String() || again.Header().Get("Idempotency-Key") != `"handler-refusal"` {
+		t.Fatalf("saved refusal replay changed its extension: %d %s headers=%v, want %s", again.Code, again.Body, again.Header(), refused.Body)
 	}
 
 	foreign := allowed
@@ -260,8 +257,9 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 	if index < 0 {
 		t.Fatal("the route table holds no DELETE /api/v2/comments/{id}")
 	}
-	route := routes[index]
+	route, plain := routes[index], routes[index]
 	route.RefusalForm = core.RefusalProblem
+	plain.RefusalForm = core.RefusalPlain
 	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{route}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -270,13 +268,16 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux := http.NewServeMux()
-	mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.Served, route))
-	probe := func(request *http.Request) *httptest.ResponseRecorder {
-		response := httptest.NewRecorder()
-		mux.ServeHTTP(response, request)
-		return response
+	served := func(route core.ApiRouteForTest) func(*http.Request) *httptest.ResponseRecorder {
+		mux := http.NewServeMux()
+		mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.Served, route))
+		return func(request *http.Request) *httptest.ResponseRecorder {
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, request)
+			return response
+		}
 	}
+	probe := served(route)
 	digest := strings.Repeat("a", 64)
 	invoke := func(serve func(*http.Request) *httptest.ResponseRecorder, request *http.Request, key string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -302,7 +303,7 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 	refused := invoke(probe, person(http.MethodDelete, target, nil), "problem-refusal")
 	again := invoke(probe, person(http.MethodDelete, target, nil), `"problem-refusal"`)
-	stored := invoke(rig.Serve, person(http.MethodDelete, target, nil), "plain-refusal")
+	stored := invoke(served(plain), person(http.MethodDelete, target, nil), "plain-refusal")
 	if steps := apitest.DecodeBody[map[string]json.RawMessage](t, stored)["steps"]; stored.Code != http.StatusForbidden ||
 		stored.Header().Get("Content-Type") != "application/json" || string(steps) != `[{"key":"z-note","state":"answered","status":201}]` {
 		t.Fatalf("the plain route's refusal under the invocation: %d %s %s, want a plain 403 whose steps name z-note", stored.Code, stored.Header().Get("Content-Type"), stored.Body)

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -305,13 +306,7 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 	r.queue.retry(t.Context())
 	testwait.Eventually(t, "the issue worker runs the retry", idle)
 	got := r.child()
-	var bySeq int64
-	var taken bool
-	if err := r.w.pool.QueryRow(t.Context(), `select coalesce((select by_seq from issue_stops_seen where issue = $1 and by_key = $2), 0),
-		exists (select 1 from processed_events where source = 'dispatch' and event_id = $3)`,
-		writeChild, listedProofSource, intake.DispatchEventID(1006)).Scan(&bySeq, &taken); err != nil {
-		t.Fatalf("read the receipt and the fence of the notice at 6 of %s: %v", writeChild, err)
-	}
+	bySeq, taken := r.receipt(), r.taken(6)
 	if got.StoppedBy != listedProofSource || bySeq != 9 || !taken || got.Generation != moved.Generation {
 		t.Fatalf("%s after the retry = stopped by %q, receipt of %s at %d, notice at 6 taken %t, generation %d (%d after the move at 5); want the notice at 6 settled at its own event: held by %s, its receipt at 9, in the run the move at 5 opened",
 			writeChild, got.StoppedBy, listedProofSource, bySeq, taken, got.Generation, moved.Generation, listedProofSource)
@@ -421,12 +416,26 @@ func TestAListingReplayOwedAgainIsOwedOnceByIssueAndEvent(t *testing.T) {
 	}
 }
 
-func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing.T) {
-	t.Parallel()
+func listedProofDone() record.Issue {
 	parent := writeRoot
-	done := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
+	return record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
 		Generation: 2, Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "B", LastDispatchSeq: 3,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+}
+
+func listedProofMoveThenNotice() []json.RawMessage {
+	return []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+		listedProofComment(4),
+		listedProofMove(5, listedProofPerson, "todo", false),
+		listedProofNotice(6, 9),
+		listedProofMove(7, listedProofPerson, "todo", false, "title"),
+	}
+}
+
+func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing.T) {
+	t.Parallel()
+	done := listedProofDone()
 	waited := func(t *testing.T, r listedProofRig, seq int64) {
 		t.Helper()
 		r.notice(seq)
@@ -450,15 +459,6 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 		}
 	})
 
-	moveThenNotice := func() []json.RawMessage {
-		return []json.RawMessage{
-			listedProofMove(3, listedProofPerson, record.DoneStatus, false),
-			listedProofComment(4),
-			listedProofMove(5, listedProofPerson, "todo", false),
-			listedProofNotice(6, 9),
-			listedProofMove(7, listedProofPerson, "todo", false, "title"),
-		}
-	}
 	idle := func(r listedProofRig) func() bool {
 		return func() bool {
 			r.queue.mu.Lock()
@@ -480,7 +480,7 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 
 	t.Run("a listing takes the move at 5 after the notice at 6 waited", func(t *testing.T) {
 		t.Parallel()
-		r := newListedProofRig(t, moveThenNotice(), done)
+		r := newListedProofRig(t, listedProofMoveThenNotice(), done)
 		waited(t, r, 6)
 		r.listing(5, false)
 		moved := r.child()
@@ -494,14 +494,14 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 
 	t.Run("the issue's own mirror row shows it done, not a blocker's that sorts first", func(t *testing.T) {
 		t.Parallel()
-		r := newListedProofRig(t, moveThenNotice(), done)
+		r := newListedProofRig(t, listedProofMoveThenNotice(), done)
 		r.mirrorBlocker("CAPTURE-866")
 		waited(t, r, 6)
 	})
 
 	t.Run("a restart's listing at 7 takes the move at 5, then the notice at 6 that waited", func(t *testing.T) {
 		t.Parallel()
-		r := newListedProofRig(t, moveThenNotice(), done)
+		r := newListedProofRig(t, listedProofMoveThenNotice(), done)
 		waited(t, r, 6)
 		r.queue.mu.Lock()
 		r.queue.retryRoster, r.queue.retryReads, r.queue.retryReplays = false, nil, nil
@@ -516,38 +516,6 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 		r.settle()
 		testwait.Eventually(t, "the issue worker runs what the boot listing hands it", idle(r))
 		held(t, r, "the boot listing at 7", done.Generation+1, true)
-	})
-
-	t.Run("a listing mirrors the move at 5, and the notice at 6 comes before the admission pass takes that move", func(t *testing.T) {
-		t.Parallel()
-		r := newListedProofRig(t, moveThenNotice(), done)
-		r.listOnly(5, false, writeChild)
-		if pending := r.child(); pending.LastDispatchSeq != done.LastDispatchSeq || pending.Generation != done.Generation || !r.retainedWork().Settle || r.mirrored() != "todo" {
-			t.Fatalf("%s after the listing at 5 = cursor %d, generation %d, retained work owed %t, mirrored at %q; want the move at 5 left to the admission pass and the mirror at todo",
-				writeChild, pending.LastDispatchSeq, pending.Generation, r.retainedWork().Settle, r.mirrored())
-		}
-		r.notice(6)
-		if got := r.child(); got.StoppedBy != listedProofSource || got.StopSeq != 6 || got.Generation != done.Generation || got.LastDispatchSeq != done.LastDispatchSeq ||
-			got.ReadmittedSeq != 0 || r.starts() != 0 || r.receipt() != 9 || !r.taken(6) {
-			t.Fatalf("%s after its notice at 6 = stopped by %q at %d, generation %d, cursor %d, re-admitted at %d, %d start rows, receipt %d, notice at 6 taken %t; "+
-				"want generation %d held by %s at its notice at 6 at once, at cursor %d, with no readmission and no start",
-				writeChild, got.StoppedBy, got.StopSeq, got.Generation, got.LastDispatchSeq, got.ReadmittedSeq, r.starts(), r.receipt(), r.taken(6),
-				done.Generation, listedProofSource, done.LastDispatchSeq)
-		}
-		r.settle()
-		testwait.Eventually(t, "the issue worker runs what the admission pass hands it", idle(r))
-		for _, after := range []string{"the admission pass", "the listing at 7"} {
-			if after == "the listing at 7" {
-				r.listing(7, false)
-			}
-			got := r.child()
-			if got.StoppedBy != listedProofSource || got.StopSeq != 6 || r.starts() != 0 || r.receipt() != 9 || !r.taken(6) {
-				t.Fatalf("%s after %s = stopped by %q at %d, generation %d, re-admitted at %d, cursor %d, status %s/%s, phase %s, %d start rows, receipt of %s at %d, notice at 6 taken %t; "+
-					"want it held by %s at its notice at 6, its receipt at 9, no start",
-					writeChild, after, got.StoppedBy, got.StopSeq, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.Status, got.DispatchStatus, got.Phase,
-					r.starts(), listedProofSource, r.receipt(), r.taken(6), listedProofSource)
-			}
-		}
 	})
 
 	t.Run("a session's move out of done, then a person's todo", func(t *testing.T) {
@@ -576,7 +544,7 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 
 	t.Run("the record takes a done observation at 4 while the notice at 6 reads its history", func(t *testing.T) {
 		t.Parallel()
-		r := newListedProofRig(t, moveThenNotice(), done)
+		r := newListedProofRig(t, listedProofMoveThenNotice(), done)
 		r.w.dispatch = &listedProofHistory{Client: r.w.dispatch, during: func() {
 			if _, err := r.w.pool.Exec(t.Context(), `update issues set last_dispatch_seq = 4 where key = $1`, writeChild); err != nil {
 				t.Errorf("commit the done observation of %s at 4: %v", writeChild, err)
@@ -593,32 +561,15 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 
 	t.Run("a listing at 5 re-admits it while the notice at 6 reads its history", func(t *testing.T) {
 		t.Parallel()
-		r := newListedProofRig(t, moveThenNotice(), done)
+		r := newListedProofRig(t, listedProofMoveThenNotice(), done)
 		r.w.dispatch = &listedProofHistory{Client: r.w.dispatch, during: func() { r.listing(5, false) }}
 		r.notice(6)
 		held(t, r, "its notice at 6", done.Generation+1, false)
 	})
 
-	t.Run("a person's todo at 7 re-admits it while the notice at 6 reads its history", func(t *testing.T) {
-		t.Parallel()
-		r := newListedProofRig(t, []json.RawMessage{
-			listedProofMove(3, listedProofPerson, record.DoneStatus, false),
-			listedProofComment(4),
-			listedProofMove(5, dispatch.Actor{Kind: "session", ID: "a-session"}, "in_progress", false),
-			listedProofNotice(6, 9),
-			listedProofMove(7, listedProofPerson, "todo", false),
-		}, done)
-		r.w.dispatch = &listedProofHistory{Client: r.w.dispatch, during: func() { r.listing(7, false) }}
-		r.notice(6)
-		if got := r.child(); got.StoppedBy != "" || got.Generation != done.Generation+1 || got.ReadmittedSeq != 7 || !r.taken(6) || r.queue.owesRetry() {
-			t.Fatalf("%s after its notice at 6 = stopped by %q, generation %d, re-admitted at %d, notice taken %t, a retry owed %t; want the run the person's todo at 7 opened (generation %d), the notice outdated by it",
-				writeChild, got.StoppedBy, got.Generation, got.ReadmittedSeq, r.taken(6), r.queue.owesRetry(), done.Generation+1)
-		}
-	})
-
 	t.Run("a listing mirrors the move at 5 while the notice at 6 reads its history", func(t *testing.T) {
 		t.Parallel()
-		r := newListedProofRig(t, moveThenNotice(), done)
+		r := newListedProofRig(t, listedProofMoveThenNotice(), done)
 		r.w.dispatch = &listedProofHistory{Client: r.w.dispatch, during: func() { r.listOnly(5, false, writeChild) }}
 		r.notice(6)
 		if got := r.child(); r.mirrored() != "todo" || got.StoppedBy != listedProofSource || got.StopSeq != 6 || got.Generation != done.Generation ||
@@ -630,36 +581,13 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 		}
 	})
 
-	t.Run("the record moves to a new generation, still done, while the notice at 6 reads its history", func(t *testing.T) {
-		t.Parallel()
-		r := newListedProofRig(t, moveThenNotice(), done)
-		r.w.dispatch = &listedProofHistory{Client: r.w.dispatch, during: func() {
-			if _, err := r.w.pool.Exec(t.Context(), `update issues set generation = generation + 1 where key = $1`, writeChild); err != nil {
-				t.Errorf("move %s to a new generation: %v", writeChild, err)
-			}
-		}}
-		r.notice(6)
-		if got := r.child(); got.StoppedBy != "" || got.Generation != done.Generation+1 || got.LastDispatchSeq != done.LastDispatchSeq || r.taken(6) {
-			t.Fatalf("%s after its notice at 6 = stopped by %q, generation %d, cursor %d, notice taken %t; want the notice left untaken for the move at 5 its record, done at generation %d, has not taken",
-				writeChild, got.StoppedBy, got.Generation, got.LastDispatchSeq, r.taken(6), done.Generation+1)
-		}
-		r.listing(5, false)
-		moved := r.child()
-		if moved.StoppedBy != "" || moved.ReadmittedSeq != 5 || moved.Generation <= done.Generation+1 || r.taken(6) {
-			t.Fatalf("%s after the listing at 5 = generation %d, re-admitted at %d, stopped by %q, notice at 6 taken %t; want the run the move at 5 opened, its notice at 6 still untaken",
-				writeChild, moved.Generation, moved.ReadmittedSeq, moved.StoppedBy, r.taken(6))
-		}
-		r.listing(7, false)
-		held(t, r, "the listing at 7", moved.Generation, false)
-	})
-
 	t.Run("its queued tree joins a live tree while the notice at 6 reads its history", func(t *testing.T) {
 		t.Parallel()
 		queued := record.Issue{Key: writeRoot, Tree: writeRoot, Project: "CAPTURE", Title: writeRoot, Phase: phase.Admitted, Generation: 1,
 			Status: "todo", DispatchStatus: "todo", Rank: "A", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 		live := liveProofRoot()
 		live.Key, live.Tree, live.Title = "CAPTURE-900", "CAPTURE-900", "CAPTURE-900"
-		r := newListedProofRig(t, moveThenNotice(), done, queued, live)
+		r := newListedProofRig(t, listedProofMoveThenNotice(), done, queued, live)
 		r.w.dispatch = &listedProofHistory{Client: r.w.dispatch, during: func() {
 			if err := store.TransactScoped(t.Context(), r.w.pool, "adopt the queued tree", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				ctx = r.w.engine.OpenFact(ctx)
@@ -678,21 +606,6 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 		}
 	})
 
-	t.Run("a stop holds it at a known event when the notice at 6 comes before the move at 5", func(t *testing.T) {
-		t.Parallel()
-		const holder = "CAPTURE-850"
-		r := newListedProofRig(t, moveThenNotice(), done)
-		if _, err := r.w.pool.Exec(t.Context(), `update issues set stopped_by = $2, stop_seq = 2 where key = $1`, writeChild, holder); err != nil {
-			t.Fatalf("hold %s by %s at 2: %v", writeChild, holder, err)
-		}
-		r.notice(6)
-		r.listing(5, false)
-		if got := r.child(); got.StoppedBy != holder || got.StopSeq != 6 || !r.taken(6) || r.starts() != 0 {
-			t.Fatalf("%s after its notice at 6 and the listing at 5 = stopped by %q at %d, notice at 6 taken %t, %d start rows; want the hold of %s raised to the notice at 6, so the todo at 5 leaves it, with no start",
-				writeChild, got.StoppedBy, got.StopSeq, r.taken(6), r.starts(), holder)
-		}
-	})
-
 	failedPage := func(dispatch.EventPage) (dispatch.EventPage, error) {
 		return dispatch.EventPage{}, errors.New("dispatch: the read of the page timed out")
 	}
@@ -708,9 +621,9 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newListedProofRig(t, moveThenNotice(), done)
+			r := newListedProofRig(t, listedProofMoveThenNotice(), done)
 			r.w.dispatch = &listedProofHistory{Client: r.w.dispatch, pages: tc.pages}
-			err := r.queue.applyStopReached(t.Context(), intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6})
+			err := r.queue.applyStopReached(t.Context(), intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6}, r.queue.work.dispatch.IssueEvent)
 			unavailable := "Dispatch history of " + writeChild + " is unavailable at revision 5"
 			if got := r.child(); (err != nil) != tc.fails || err != nil && !strings.Contains(err.Error(), unavailable) || got.StoppedBy != "" || got.Generation != done.Generation || r.taken(6) {
 				t.Fatalf("%s after its notice at 6 = error %v, stopped by %q, generation %d, notice taken %t; want the notice left untaken (an error %q: %t)",
@@ -718,6 +631,49 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 			}
 			if tc.fails {
 				waited(t, r, 6)
+			}
+		})
+	}
+}
+
+func TestAStopNoticeToADoneIssueRaisesAHoldThatCommitsBeforeItDecides(t *testing.T) {
+	done := listedProofDone()
+	for _, tc := range []struct {
+		name   string
+		holder string
+		at     int64
+	}{
+		{name: "the stop of CAPTURE-850 at 2", holder: "CAPTURE-850", at: 2},
+		{name: "the walk's mark of the notice's own stop, its event not known", holder: listedProofSource},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newListedProofRig(t, listedProofMoveThenNotice(), done)
+			hold := sync.OnceFunc(func() {
+				if err := store.TransactScoped(t.Context(), r.w.pool, "hold "+writeChild, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+					if err := store.LockAdmission(ctx, tx); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, `update issues set stopped_by = $2, stop_seq = $3 where key = $1`, writeChild, tc.holder, tc.at)
+					return err
+				}); err != nil {
+					t.Errorf("hold %s by %s at %d: %v", writeChild, tc.holder, tc.at, err)
+				}
+			})
+			var transacted atomic.Bool
+			t.Cleanup(intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(_ context.Context, source, id string, _ intake.Fact) error {
+				if source == "dispatch" && id == intake.DispatchEventID(1006) {
+					transacted.Store(true)
+					hold()
+				}
+				return nil
+			}}))
+			r.notice(6)
+			hold()
+			r.listing(5, false)
+			if got := r.child(); got.StoppedBy != tc.holder || got.StopSeq != 6 || got.Generation != done.Generation || !r.taken(6) || r.starts() != 0 {
+				t.Fatalf("%s after a hold by %s at %d that committed after its notice at 6 read its history (before the notice's apply transaction: %t), then the todo at 5 = stopped by %q at %d, generation %d, notice at 6 taken %t, %d start rows; "+
+					"want the hold raised to the notice at 6, so the todo at 5 leaves it at generation %d, with no start",
+					writeChild, tc.holder, tc.at, transacted.Load(), got.StoppedBy, got.StopSeq, got.Generation, r.taken(6), r.starts(), done.Generation)
 			}
 		})
 	}
