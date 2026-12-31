@@ -2,13 +2,11 @@ package main
 
 import (
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -323,15 +321,15 @@ var backgroundLoops = []backgroundLoopDef{
 			how: "the sweep runs every minute (api.MaintenanceSweepInterval) and a spent DPoP proof's record is owed about two minutes after it"},
 	},
 	{
-		name: "delivery intakes", unit: "messages", consumers: boundConsumers(delivery.IntakeDuties()),
-		class: classPhase, why: "step 1 waits for each consumer the server binds for them to hold no message; step 3's webhook sender (loadgen webhooks), " +
+		name: "delivery intakes", unit: "messages", consumers: []backgroundConsumer{{bus.Stream, bus.DispatchDeliveryDurable}, {bus.Stream, bus.DispatchJobDurable}},
+		class: classPhase, why: "step 1 waits for both consumers to hold no message; step 3's webhook sender (loadgen webhooks), " +
 			"through the listener, and the merges driver publish GitHub's notifications at the multiple while the worker is " +
 			"stopped, and a message acknowledged cannot be owed again",
 		drain: &phaseDrain{bound: 5 * time.Minute,
 			how: "the intakes take each message as it comes (delivery.StartIntakes)"},
 	},
 	{
-		name: "Legion state intake", unit: "messages", consumers: boundConsumers(legion.Duties()),
+		name: "Legion state intake", unit: "messages", consumers: []backgroundConsumer{{bus.Stream, bus.DispatchLegionStateDurable}},
 		class: classPhase, why: "step 1 waits for its consumer to hold no message; from step 2 stub-legion holds publishing, " +
 			"step 3 publishes each fixed-seed multiple-1 arrival M times as separate transactions with separate message ids, " +
 			"and publishing holds again until step 7, so only step 3 adds the phase's M-fold pending messages " +
@@ -529,15 +527,4 @@ var backgroundOutLoops = []backgroundOut{
 	{"architecture import", "a leased pass over the enabled architecture sources, and an import at a push (cmd/dispatch/startup_github_loops.go's startGitHubLoops); no owed work stands between passes"},
 	{"GitHub rate reading", "reads each App installation's rate counters every 10 minutes (cmd/dispatch/startup_github_loops.go's startGitHubLoops), a fixed count of reads"},
 	{"GitHub rate messages", "publishes one github_rate message for each scope of this process's GitHub API use every minute on the notification stream (cmd/dispatch/startup_github_loops.go's startGitHubLoops); per-process state, which no write owes work"},
-}
-
-func boundConsumers(duties []string) []backgroundConsumer {
-	leasePrefix := delivery.DurableDuties("")[0]
-	var consumers []backgroundConsumer
-	for _, duty := range duties {
-		if durable, ok := strings.CutPrefix(duty, leasePrefix); ok {
-			consumers = append(consumers, backgroundConsumer{bus.Stream, durable})
-		}
-	}
-	return consumers
 }
