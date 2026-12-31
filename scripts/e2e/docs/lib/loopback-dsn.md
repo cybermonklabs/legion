@@ -98,8 +98,7 @@ Each value is decoded with `errors="surrogateescape"`, which round-trips every b
 Every refusal is one line and prints no host, address, service, password or passphrase value.
 
 `--reject-sslpassword` additionally refuses the presence of `sslpassword`, including empty values and percent-encoded URL keys.
-The compose credential proof and `dev-stack.sh` opt in because they pass URLs through `pg-url.sh` to `psql`; `nats-callout-sessions.sh` opts in because it hands its URL to `dev-stack.sh`.
-[`dispatch-subscriber-reads.sh`](../dispatch-subscriber-reads.md#dispatch-subscriber-readssh) opts in because its `psql_env` would give `psql` the passphrase as an argument.
+The compose credential proof, `dev-stack.sh` and [`dispatch-subscriber-reads.sh`](../dispatch-subscriber-reads.md#dispatch-subscriber-readssh) opt in because they pass URLs through `pg-url.sh` to `psql`; `nats-callout-sessions.sh` opts in because it hands its URL to `dev-stack.sh`.
 That splitter moves the password into `PGPASSWORD`, and reads a query key as libpq does, with percent escapes decoded and the spaces around it dropped.
 It refuses a URL that holds an SSL client key's passphrase, since libpq reads one from no environment variable.
 Default calls to `host_and_keywords(dsn, what)` and `rewritten(dsn, what, database)`, and `--dbname` without the option, still preserve valid `sslpassword` values for direct-libpq consumers.
