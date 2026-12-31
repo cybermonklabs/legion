@@ -234,7 +234,6 @@ go_library(
         "routes_table.go",
         "routes_versions.go",
         "safe_delete_test_hooks.go",
-        "seed_events.go",
         "server.go",
         "server_embedding.go",
         "sight.go",

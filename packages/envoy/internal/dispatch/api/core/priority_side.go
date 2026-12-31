@@ -41,9 +41,10 @@ func (r *priorityShareRead) current(ctx context.Context, c clock.Clock, read fun
 }
 
 func (s *Server) prioritySideDrops(ctx context.Context, levels []int16, none bool) bool {
-	if drops, fixed := s.Hooks.beforePrioritySide(); fixed {
-		return drops
-	}
+	return s.Hooks.aroundPrioritySide(s.statisticsDropSide)(ctx, levels, none)
+}
+
+func (s *Server) statisticsDropSide(ctx context.Context, levels []int16, none bool) bool {
 	named := map[int16]bool{}
 	for _, level := range levels {
 		named[level] = true

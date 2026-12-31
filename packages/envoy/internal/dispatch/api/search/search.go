@@ -241,7 +241,3 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	response.SearchID = trace.RecordID()
 	return response, nil
 }
-
-func firstTerm(query string) string {
-	return core.ReadSearchQuery(query).FirstTerm()
-}

@@ -183,3 +183,8 @@ func (inputs cliOperationInputs) bodyType(body core.RequestBodyForAPI, fixed []c
 	}
 	return nil
 }
+
+func multipartFieldDeclared(name string) bool {
+	_, declared := MultipartSchema(false)["properties"].(map[string]any)[name]
+	return declared
+}

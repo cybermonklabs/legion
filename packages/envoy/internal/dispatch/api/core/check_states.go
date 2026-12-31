@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -22,13 +21,6 @@ import (
 type CheckStatesSchedule struct {
 	MinGap, Retry, RetryMax time.Duration `json:"-" dispatch:"private"`
 	Batch, Rounds, Part     int           `json:"-" dispatch:"private"`
-}
-
-type CheckStatesHooks struct {
-	AfterMarks   func(issue string) `json:"-" dispatch:"private"`
-	AfterCompute func(issue string) `json:"-" dispatch:"private"`
-	AfterPart    func(issue string) `json:"-" dispatch:"private"`
-	Woken        duty.WokenHooks    `json:"-" dispatch:"private"`
 }
 
 type CheckStateSubject struct {

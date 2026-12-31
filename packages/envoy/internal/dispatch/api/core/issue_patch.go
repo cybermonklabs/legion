@@ -614,10 +614,11 @@ func (s *Server) PrepareIssueWrite(
 	closes, p0 := read.closes, read.p0()
 	fold, verifiedRead := read.fold, opened.verified
 	tx, ledger, documentCtx := opened.Tx, opened.Ledger, opened.DocumentCtx
-	if err := s.nameIssueWrite(ctx, tx); err != nil {
-		return IssueWriteResult{}, err
+	var rankPlan boardrank.Plan
+	err := s.nameIssueWrite(ctx, tx)
+	if err == nil {
+		rankPlan, err = planBoardMove(ctx, tx, call)
 	}
-	rankPlan, err := planBoardMove(ctx, tx, call)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}

@@ -376,11 +376,11 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	var intentIDs []string
 	if len(addedMentions) > 0 {
-		if err := core.QueueMentionIntents(ledger, comment, addedMentions, &intentIDs); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		err := core.QueueMentionIntents(ledger, comment, addedMentions, &intentIDs)
+		if err == nil {
+			err = s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs)
 		}
-		if err := s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs); err != nil {
+		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -70,7 +69,7 @@ type RosterCache struct {
 	fetch       *rosterFetch
 	storing     *rosterStorage
 	pending     *rosterStorage
-	waiting     atomic.Int32
+	hooks       rosterCacheHooks
 }
 
 type rosterFetch struct {
@@ -192,8 +191,7 @@ func (s *Server) currentRouteRoster(ctx context.Context, read *queuedRouteRoster
 }
 
 func (c *RosterCache) await(ctx context.Context, done <-chan struct{}) error {
-	c.waiting.Add(1)
-	defer c.waiting.Add(-1)
+	defer c.hooks.beforeWait()()
 	select {
 	case <-done:
 		return nil

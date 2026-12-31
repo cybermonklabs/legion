@@ -627,8 +627,6 @@ func refusedPrevention(err error, document core.Premortem, preventions map[int]p
 	return err
 }
 
-const premortemConvertRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts/{slug}/premortem-convert"
-
 type PremortemConvertInput struct {
 	Actor       *model.Actor    `json:"actor"`
 	PreventedBy json.RawMessage `json:"prevented_by" required:"true"`

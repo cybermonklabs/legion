@@ -1165,8 +1165,6 @@ func issueRowReadForm(ctx context.Context, key string, progress bool) (core.Issu
 	return form, arguments
 }
 
-var issueBlocksStatement = issueBlocksSelect(`issue_links where target_key = $1 and kind = 'blocked_by'`)
-
 var issueBlocksStatementAtCut = issueBlocksSelect(core.IssueCandidates(asof.IssuesNamingBlocker(`$1`)) + `
 		cross join lateral (
 			select l.issue_key from issue_links l

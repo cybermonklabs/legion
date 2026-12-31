@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -61,20 +60,24 @@ func (s *Server) RepairIssueAsksOnTick(ctx context.Context, markedSince *time.Ti
 	return &since, unrepaired
 }
 
-var closedIssueHoldingOpenAsk = `i.closed_at is not null
+// ClosedIssueHoldingOpenAsk is the condition on `issues i` for an issue whose open asks the repair
+// withdraws.
+var ClosedIssueHoldingOpenAsk = `i.closed_at is not null
 	and exists (select 1 from ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a where a.issue_key = i.key and a.row_open)`
 
-var openIssueHoldingWithdrawnAsk = `i.closed_at is null
+// OpenIssueHoldingWithdrawnAsk is the condition on `issues i` for an issue whose withdrawn asks the
+// repair restores.
+var OpenIssueHoldingWithdrawnAsk = `i.closed_at is null
 	and exists (select 1 from ` + askrows.Unchecked(askrows.IssueKey, askrows.Restorable) + ` a where a.issue_key = i.key and a.restorable)`
 
 var issueAskRepairCandidates = `
 	select statement_timestamp(), array(
 		select key from (
 			select i.key, 0 as pass from issues i
-			where ` + closedIssueHoldingOpenAsk + `
+			where ` + ClosedIssueHoldingOpenAsk + `
 			union all
 			select i.key, 0 from issues i
-			where ` + openIssueHoldingWithdrawnAsk + `
+			where ` + OpenIssueHoldingWithdrawnAsk + `
 			union all
 			select i.key, 1 from issues i
 			where i.closed_at is not null
@@ -89,18 +92,6 @@ var issueAskRepairCandidates = `
 		order by min(pass), key
 	)
 `
-
-var issueAsksOwed = `
-	select (select count(*) from issues i where ` + closedIssueHoldingOpenAsk + `),
-	       (select count(*) from issues i where ` + openIssueHoldingWithdrawnAsk + `)
-`
-
-func IssueAsksOwed(ctx context.Context, database *store.Store) (closedWithOpen, openWithWithdrawn int, err error) {
-	if err = database.Pool.QueryRow(ctx, issueAsksOwed).Scan(&closedWithOpen, &openWithWithdrawn); err != nil {
-		return 0, 0, fmt.Errorf("count the issues whose asks a repair would withdraw or restore: %w", err)
-	}
-	return closedWithOpen, openWithWithdrawn, nil
-}
 
 func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, retry []string) (core.IssueAskRepair, time.Time, []string, error) {
 	var total core.IssueAskRepair
@@ -121,7 +112,7 @@ func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, re
 			unrepaired = append(unrepaired, issues[index:]...)
 			break
 		}
-		repair, err := s.RepairIssueAsksOf(ctx, issueKey, nil)
+		repair, err := s.RepairIssueAsksOf(ctx, issueKey)
 		if errors.Is(err, docs.ErrSchemaChangedDuringWrite) {
 			unrepaired = append(unrepaired, issueKey)
 			continue

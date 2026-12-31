@@ -905,10 +905,6 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 			events = append(events, refreshEvent)
 		}
 	}
-	if err := s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	var keep func(context.Context, pgx.Tx) error
 	if mutation := GoingMutation(r.Context()); mutation != nil {
 		if comment.Suggestion == nil || comment.Anchor == nil || comment.IssueKey == nil ||
@@ -926,7 +922,11 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 			}, http.StatusCreated)
 		}
 	}
-	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+	err = s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs)
+	if err == nil {
+		err = ledger.CommitReading(r.Context(), keep)
+	}
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

@@ -37,7 +37,7 @@ func IssueBlockActorsForTest(v *IssueBlock) core.ActorDecodeCache { return v.act
 
 var IssueBlocksStatementAtCutForTest = issueBlocksStatementAtCut
 
-var IssueBlocksStatementForTest = issueBlocksStatement
+var IssueBlocksStatementForTest = issueBlocksSelect(`issue_links where target_key = $1 and kind = 'blocked_by'`)
 
 var IssueChildrenStatementAtCutForTest = issueChildrenStatementAtCut
 

@@ -26,7 +26,7 @@ go_library(
         "going_plan_undo.go",
         "going_routes.go",
         "going_run_stream.go",
-        "going_tools_adapter.go",
+        "going_tools_adapter_testhooks.go",
         "route_api_v1_going_capability+get.go",
         "route_api_v1_going_catalogue+get.go",
         "route_api_v2_going-actions+get.go",

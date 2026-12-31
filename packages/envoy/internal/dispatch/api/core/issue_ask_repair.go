@@ -32,13 +32,13 @@ func (r *IssueAskRepair) Add(other IssueAskRepair) {
 	r.LeftResolved += other.LeftResolved
 }
 
-func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string, opened *[]string) (IssueAskRepair, error) {
+func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string) (IssueAskRepair, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (IssueAskRepair, error) {
-		return s.repairIssueAsksUnderSchema(ctx, issueKey, opened)
+		return s.repairIssueAsksUnderSchema(ctx, issueKey)
 	})
 }
 
-func (s *Server) repairIssueAsksUnderSchema(ctx context.Context, issueKey string, opened *[]string) (IssueAskRepair, error) {
+func (s *Server) repairIssueAsksUnderSchema(ctx context.Context, issueKey string) (IssueAskRepair, error) {
 	var repair IssueAskRepair
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -123,9 +123,7 @@ func (s *Server) repairIssueAsksUnderSchema(ctx context.Context, issueKey string
 		return IssueAskRepair{}, err
 	}
 	s.Publish(ctx, AppendedEvents(events...)...)
-	if opened != nil {
-		*opened = restored
-	}
+	s.Hooks.afterAskRepair(ctx, restored)
 	if repair.Changed() {
 		s.Log().Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
 	}

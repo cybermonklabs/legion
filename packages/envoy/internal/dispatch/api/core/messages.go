@@ -158,10 +158,11 @@ func (s *Server) CreateStoredMessage(
 		return model.Message{}, nil, err
 	}
 	message := plan.Message
-	if err := s.Hooks.beforeMessageCommit(ctx, tx, message, plan.intents); err != nil {
-		return model.Message{}, nil, err
+	err = s.Hooks.beforeMessageCommit(ctx, tx, message, plan.intents)
+	if err == nil {
+		err = tx.Commit(ctx)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err != nil {
 		return model.Message{}, nil, err
 	}
 	s.Publish(ctx, plan.Event)

@@ -1,4 +1,4 @@
-package issues
+package eval
 
 import (
 	"context"
@@ -8,11 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func SeedIssueCreatedPayload(ctx context.Context, tx pgx.Tx, key string, created func(*model.Issue)) (model.IssueEventPayload, error) {
+func issueCreatedPayload(ctx context.Context, tx pgx.Tx, key string, created func(*model.Issue)) (model.IssueEventPayload, error) {
 	issue, err := seededIssue(ctx, tx, key)
 	if err != nil {
 		return model.IssueEventPayload{}, err
@@ -25,7 +25,7 @@ func SeedIssueCreatedPayload(ctx context.Context, tx pgx.Tx, key string, created
 	return core.NewIssueEventPayload(ctx, tx, issue, changes, core.IssueChangedFields(core.UnsetIssue, issue))
 }
 
-func SeedIssueUpdatedPayload(ctx context.Context, tx pgx.Tx, key string, before, after func(*model.Issue)) (model.IssueEventPayload, error) {
+func issueUpdatedPayload(ctx context.Context, tx pgx.Tx, key string, before, after func(*model.Issue)) (model.IssueEventPayload, error) {
 	from, err := seededIssue(ctx, tx, key)
 	if err != nil {
 		return model.IssueEventPayload{}, err
@@ -42,7 +42,7 @@ func SeedIssueUpdatedPayload(ctx context.Context, tx pgx.Tx, key string, before,
 	return core.NewIssueEventPayload(ctx, tx, to, changes, changed)
 }
 
-func SeedIssueClaimedPayload(ctx context.Context, tx pgx.Tx, key string, claimed func(*model.Issue)) (model.IssueClaimEventPayload, error) {
+func issueClaimedPayload(ctx context.Context, tx pgx.Tx, key string, claimed func(*model.Issue)) (model.IssueClaimEventPayload, error) {
 	issue, err := seededIssue(ctx, tx, key)
 	if err != nil {
 		return model.IssueClaimEventPayload{}, err
@@ -61,4 +61,15 @@ func SeedIssueClaimedPayload(ctx context.Context, tx pgx.Tx, key string, claimed
 func seededIssue(ctx context.Context, tx pgx.Tx, key string) (model.Issue, error) {
 	issue, _, err := core.LoadIssueForm(ctx, tx, key, core.IssueRowForm{Progress: true, Eligibility: true})
 	return issue, err
+}
+
+func artifactCreatedPayload(ctx context.Context, tx pgx.Tx, id string, changes model.ReferenceChanges) (model.ArtifactCreatedEventPayload, error) {
+	artifact, err := core.LoadArtifactRowByID(ctx, tx, id)
+	if err != nil {
+		return model.ArtifactCreatedEventPayload{}, err
+	}
+	if err := core.LoadArtifactDetails(ctx, tx, []*model.Artifact{&artifact}); err != nil {
+		return model.ArtifactCreatedEventPayload{}, err
+	}
+	return docs.ArtifactCreatedEventPayload(artifact, changes), nil
 }

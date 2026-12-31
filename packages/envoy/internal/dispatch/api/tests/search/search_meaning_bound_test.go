@@ -1045,7 +1045,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "BOUND", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	apitest.SearchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	apitest.ProcessAllPending(t, database, embedder)
-	apiMoveSearch.RefreshEverySearchTermStats(context.Background(), database.Pool)
+	apiMoveSearch.RefreshEverySearchTermStats(context.Background(), database.Pool, &apiMoveSearch.SearchTermStatsSkip{})
 
 	sets := len((*core.SearchStatementsByKindsForTest))
 	texts, keywordTexts := map[string]string{}, map[string]bool{}

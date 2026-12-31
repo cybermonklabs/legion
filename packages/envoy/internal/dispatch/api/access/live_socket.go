@@ -38,7 +38,7 @@ const (
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *core.LiveSocket {
 	ctx, cancel := context.WithCancel(ctx)
-	socket := &core.LiveSocket{
+	return &core.LiveSocket{
 		Conn:       conn,
 		Ctx:        accesslog.EndsWithItsClient(ctx),
 		Cancel:     cancel,
@@ -51,8 +51,6 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 		Subs:       map[string]*core.LiveSub{},
 		Clock:      cmp.Or[clock.Clock](deadlines, clock.Real()),
 	}
-	socket.Shut.Open()
-	return socket
 }
 
 type LiveSocketReadKey struct{}
@@ -157,6 +155,7 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket.Caller = actor
 	socket.Read, _ = r.Context().Value(LiveSocketReadKey{}).(core.LiveSocketRead)
 	socket.Hooks = s.LiveSocketHooks
+	socket.Shut.AfterAgeStarts(aged)
 	socket.RelayClock, socket.RelayLatency = s.Clock(), s.AgentFrameRelayLatency
 	if retired {
 		s.Log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))

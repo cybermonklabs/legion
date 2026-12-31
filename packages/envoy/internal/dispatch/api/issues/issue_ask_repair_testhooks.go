@@ -19,7 +19,7 @@ func (s *Server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var opened []string
-	if _, err := s.RepairIssueAsksOf(r.Context(), key, &opened); err != nil {
+	if _, err := s.RepairIssueAsksOf(core.WithRestoredAsks(r.Context(), &opened), key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

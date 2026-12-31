@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
-	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -90,12 +89,6 @@ type GoingRouteV2 struct {
 	Method  string                     `json:"method"`
 	Pattern string                     `json:"pattern"`
 	Body    map[string]json.RawMessage `json:"body,omitempty"`
-}
-
-// GoingDoer is the one thing a caller needs of an HTTP client, so a test watches what was sent
-// and whether anything was sent at all.
-type GoingDoer interface {
-	Do(*http.Request) (*http.Response, error)
 }
 
 // GoingArgumentError is the refusal of a call the action's own schema does not accept, raised
