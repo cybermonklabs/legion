@@ -5786,10 +5786,17 @@ async function pluginsReloaded(scenarios: Scenarios, dir: string, which: Reload)
   void watching.catch(() => undefined);
   const readBy = (words: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, words));
   const refusals: string[] = [];
-  const words = { ofAnAgent: tag("after-the-reload-of-an-agent"), ofAPerson: tag("after-the-reload-of-a-person") };
+  const words = { atTheReload: tag("at-the-reload-of-an-agent"), ofAnAgent: tag("after-the-reload-of-an-agent"), ofAPerson: tag("after-the-reload-of-a-person") };
   let sentAt = 0;
+  let sentAtTheReload = 0;
   let screen = "";
+  const isSettled = (each: string): boolean =>
+    relay.deliveries.filter(({ data }) => String(data).includes(each)).some((copy) => relay.answers(copy).some(({ data }) => data === "done"));
   try {
+    // The new plugin can wait for its server here, and the message with it.
+    await Bun.sleep(300);
+    sentAtTheReload = Date.now();
+    await relay.publish(session, words.atTheReload);
     await Bun.sleep(20_000);
     screen = await host.file("output");
     await host.capture("after-the-reload");
@@ -5800,6 +5807,8 @@ async function pluginsReloaded(scenarios: Scenarios, dir: string, which: Reload)
       taken: () => undefined,
     });
     await soon(() => readBy(words.ofAnAgent).length > 0, Math.max(0, sentAt + SHOWS_WITHIN_MS - Date.now()));
+    // The listener sends a message again a minute after a server took it and did not answer.
+    await soon(() => Object.values(words).every((each) => readBy(each).length > 0 && isSettled(each)), SHOWS_WITHIN_MS);
     await Bun.sleep(QUIET_MS);
   } finally {
     isOver = true;
@@ -5831,8 +5840,8 @@ async function pluginsReloaded(scenarios: Scenarios, dir: string, which: Reload)
     messages: Object.fromEntries(
       Object.entries(words).map(([name, each]) => [
         name,
-        { readAfterMs: readBy(each)[0] === undefined ? null : readBy(each)[0]!.at - sentAt, rows: matching(transcript, session, each).length, most: whatTheAgentHad(scenarios, each, asked),
-          isDone: relay.deliveries.filter(({ data }) => String(data).includes(each)).some((copy) => relay.answers(copy).some(({ data }) => data === "done")) },
+        { readAfterMs: readBy(each)[0] === undefined ? null : readBy(each)[0]!.at - (name === "atTheReload" ? sentAtTheReload : sentAt), rows: matching(transcript, session, each).length, most: whatTheAgentHad(scenarios, each, asked),
+          isDone: isSettled(each) },
       ])
     ),
   };
