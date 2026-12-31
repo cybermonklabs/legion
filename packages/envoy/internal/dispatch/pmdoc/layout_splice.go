@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -18,6 +19,11 @@ func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	spliced, err := l.splice(markdown, offsets, runs, read)
 	if err != nil || spliced == nil {
 		return "", nil, nil, false
+	}
+	for index := range spliced.offsets {
+		if spliced.offsets[index].Attributes == nil {
+			spliced.offsets[index].Attributes = make([]blockwire.BlockAttributeValue, 0)
+		}
 	}
 	return spliced.markdown, spliced.offsets, spliced.layout, true
 }
