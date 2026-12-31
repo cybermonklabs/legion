@@ -422,6 +422,7 @@ In the release of that code, do not drop or rename a table or column, change a c
 
 - Raise the block schema's `version` alone, and move no `creatable_since` or `issue_tree_creatable_since` of a stored element.
   The previous build serves those numbers and closes every open document connection where they change, so whoever types is cut off while the migration runs; the new build holds a creation back by its own `pmdoc/schema/blocks.json` ([Stored documents](../../../../../docs/site/src/content/docs/dispatch/server/processes.md)).
+  Name a migration that writes a block type in `quietTypeMigrations`, so that no running server reads the types while the release rolls out.
 
 - Drop an index the release before reads no earlier than the release after the one that stops reading it, in the store, in a process whose roles include `worker` once it serves, rather than in a migration ([Retired indexes](#retired-indexes)).
 
@@ -822,7 +823,8 @@ Where that test and `ClassOf` disagree, change the reader and not the record.
 
 The role's default `statement_timeout` (`RoleStatementTimeout`) ends a statement that runs past it, so a statement known to run longer sets a bound of its own, unless its only work is to take a lock or to build an index concurrently.
 In a transaction, send a statement whose only work is to take a lock through a lock-wait helper such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
-On a connection that holds no transaction, send it through `ExecSessionLockWait`.
+An advisory lock whose key has a row in the registry goes through its take in `advisorystore` instead, on a transaction and on a session alike ([the registry](advisorystore/README.md)), except the callers that still take through store's helpers until they move to the registry: the take lifts the default by itself.
+Send any other lock of a session, on a connection that holds no transaction, through `ExecSessionLockWait`.
 A lock inside a statement that also reads or writes rows keeps that statement's timeout, the default or its own, unless the statement goes through such a helper, as `keptHeadRead` in `internal/dispatch/delivery` and `search_upkeep_touch_slots` do.
 No lint finds a new lock wait that misses this rule, so a review has to.
 Give a statement that Query Insights named past 30 s twice its longest measurement, rounded up to 10 s, or 140 s where Query Insights gives only a band, 16.8 to 67 s.
@@ -1155,6 +1157,7 @@ While nobody is a limited member, a request whose session's use is not recorded 
 What that request writes can keep the session alone as its owner, so each case is a warning, `dispatch: a session's use was not recorded, so the request goes on without the record`, with its `reason` (`lock`, `time` or `error`) and the `count` of such cases with that reason since the server started.
 Once a person is a limited member, such a request is refused instead.
 It is refused too while the token lists a project that is not public and the session's record lacks that project, because the record alone places an agent in a project, and without it the agent shows to a reader who may not see that project.
+Where the token is held to that one project, the record also has to place the session in a project (`agent_sessions.project_key`), because a list of projects alone hides no agent in `envoy-dispatch issue-records`.
 Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
 
 A change that adds a step to the fill is released before the fill starts, or its migration sets `paused = true` in `key_fill_control`.

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -102,6 +103,7 @@ func TestImplicitProducerKeepsItsOwnMergeWithAnExplicitNonmergingReview(t *testi
 }
 
 func TestCustomPlanWithoutReviewStillNeedsAnIndependentPassToMerge(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	f := testserver.NewTaskSettlementFixture(t)
 	const planText = ":::plan_task{#work role=\"implementer\"}\nImplement the change.\n:::\n"
 	doc := apitest.UploadVersionsTo(t, f.Handler, f.Issue.Key, "plan.md", planText)
