@@ -436,6 +436,38 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 	}
 }
 
+// TestASessionWithNoTokenIsGrantedNoPrivateTopicWhileTheKnownStoreIsClosed: a session that registered with
+// the shared credential asks for a topic of a private project, and the known-session store is gone or not
+// open. The session has no token to judge the topic by, so the registration is answered a 503 that it may
+// retry, and the session's stored state and its consumer stay as they were.
+func TestASessionWithNoTokenIsGrantedNoPrivateTopicWhileTheKnownStoreIsClosed(t *testing.T) {
+	t.Parallel()
+	const open, followed = "ses_shared_while_the_store_is_closed", "notifications.team.open"
+	for _, state := range []string{knownStoreGone, knownStoreNotOpen} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			requireStatus(t, rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(open, "epoch-1", followed)), http.StatusOK, "register the session with no token of its own")
+			rig.makePrivate(t, "PRIV")
+			mailAuthorizationKnownStore(t, rig, state)
+			before, filters := mailAuthorizationState(t, rig, open), mailAuthorizationFilters(t, rig, open)
+
+			answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(open, "epoch-1", followed, privTopic))
+
+			requireStatus(t, answer, http.StatusServiceUnavailable, "the registration that asks for a private project's topic")
+			if retry := answer.Header().Get("Retry-After"); retry != "1" || !strings.Contains(answer.Body.String(), listenerwire.CodeKnownRecordUnreadable) {
+				t.Errorf("the registration is answered %s with Retry-After %q, want %s with Retry-After 1", answer.Body.String(), retry, listenerwire.CodeKnownRecordUnreadable)
+			}
+			if after := mailAuthorizationState(t, rig, open); !reflect.DeepEqual(after, before) {
+				t.Errorf("the refused registration changed the stored state: before %+v, after %+v", before, after)
+			}
+			if after := mailAuthorizationFilters(t, rig, open); !slices.Equal(after, filters) {
+				t.Errorf("the refused registration changed the consumer: %v -> %v", filters, after)
+			}
+		})
+	}
+}
+
 func TestAnAuthorizedPrivateRefusalPreservesPublicFollowsAndCanRegisterAgain(t *testing.T) {
 	t.Parallel()
 	for _, proof := range []bool{false, true} {
