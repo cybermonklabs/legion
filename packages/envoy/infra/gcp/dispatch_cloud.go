@@ -261,9 +261,6 @@ func newDispatchExistingCluster(name string, vpc *dispatchNetwork, cluster *disp
 	}
 }
 
-// dispatchKubeconfig is plain: it holds the endpoint, the CA certificate and the
-// gke-gcloud-auth-plugin command, and no credential. It takes them from the cluster's masterAuth,
-// whose client key makes the whole output secret.
 func dispatchKubeconfig(dispatch string, cluster *container.Cluster) pulumi.StringOutput {
 	kubeconfig := pulumi.All(cluster.Endpoint, cluster.MasterAuth.ClusterCaCertificate(), cluster.Name).ApplyT(func(values []interface{}) (string, error) {
 		parts, err := outputStrings(dispatch, values, "the cluster's endpoint", "the cluster's CA certificate", "the cluster's name")
