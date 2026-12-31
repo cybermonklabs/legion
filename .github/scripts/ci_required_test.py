@@ -1118,12 +1118,17 @@ class GazelleInputsTest(unittest.TestCase):
 
 
 class NativeVetTest(RequiredFixture):
+    def setUp(self):
+        super().setUp()
+        self.write('go.work', 'go 1.30.1\n')
+        self.base = self.commit()
+
     def test_native_vets_run_once_per_module_alongside_aggregate_vets(self):
         modules = {
-            'tools': 'go1.27.3',
-            'scripts/nats-census': 'go1.27.3',
-            'scripts/red-at-base': 'go1.27.3',
-            'packages/envoy/alerts/check': 'go1.27.3',
+            'tools': 'go1.30.1',
+            'scripts/nats-census': 'go1.30.1',
+            'scripts/red-at-base': 'go1.30.1',
+            'packages/envoy/alerts/check': 'go1.30.1',
             'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
         }
         for module in modules:
@@ -1150,6 +1155,41 @@ class NativeVetTest(RequiredFixture):
         self.assertEqual(expected, log.read_text().splitlines())
         self.env['GO_FAIL'] = 'vet'
         self.assertIn('go vet failed', self.select(head, rows, fails=True).stderr)
+
+    def test_a_changed_workspace_go_vets_each_module_that_uses_it(self):
+        for module in ('tools', 'scripts/nats-census', 'packages/envoy/infra/frontdoor-tailscale/servetest'):
+            self.write(f'{module}/go.mod')
+        self.base = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        self.env['WORKSPACE_GUARD_SIZE'] = 'small'
+        log = self.stub_go()
+        workspace = self.root / 'go.work'
+
+        def tested():
+            self.git('add', 'go.work')
+            self.git('commit', '-qm', 'fixture')
+            log.write_text('')
+            return self.git('rev-parse', 'HEAD')
+
+        for text, version in (('go 1.30.2\n', 'go1.30.2'), ('go 1.30.1\n\ntoolchain go1.30.3\n', 'go1.30.3')):
+            with self.subTest(text=text):
+                workspace.write_text(text)
+                self.select(tested(), rows)
+                self.assertEqual([f'{self.root}/{module} off off {version} {action} -mod=readonly ./...'
+                                  for module in ('scripts/nats-census', 'tools') for action in ('list', 'vet')],
+                                 log.read_text().splitlines())
+        for text in ('go 1.30\n', 'go 1.30rc1\n', 'go 1.30.2 local\n', 'toolchain golocal\ngo 1.30.2\n', 'use ./tools\n'):
+            with self.subTest(text=text):
+                workspace.write_text(text)
+                self.assertIn('go.work must name the Go', self.select(tested(), rows, fails=True).stderr)
+                self.assertEqual('', log.read_text())
+        workspace.unlink()
+        workspace.symlink_to('tools/go.mod')
+        self.assertIn('regular tracked go.work', self.select(tested(), rows, fails=True).stderr)
+        workspace.unlink()
+        self.assertIn('regular tracked go.work', self.select(tested(), rows, fails=True).stderr)
+        self.assertEqual('', log.read_text())
 
     def test_native_vet_required_even_with_zero_labels(self):
         self.write('scripts/red-at-base/go.mod')
@@ -1351,7 +1391,7 @@ class RootModuleTest(RequiredFixture):
         for module in self.MODULES:
             self.write(f'{module}/go.mod')
             self.write(f'{module}/main.go')
-        self.write('go.work')
+        self.write('go.work', 'go 1.30.1\n')
         for path in ('docs/testdata/one.go', 'scripts/e2e/lib/auth.go',
                      'packages/envoy-client/test/fixtures/ci-report/case.go',
                      'packages/pi-legion/scripts/skill-scenarios/one/main.go'):
@@ -1362,7 +1402,7 @@ class RootModuleTest(RequiredFixture):
     def fold(self):
         for path in ('go.work', *(f'{module}/go.mod' for module in self.MODULES)):
             (self.root / path).unlink()
-        self.write('go.mod')
+        self.write('go.mod', 'module example\n\ngo 1.30.2\n')
         self.write('go.sum')
 
     def folded(self):
@@ -1382,6 +1422,7 @@ class RootModuleTest(RequiredFixture):
         self.fold()
         self.assertEqual((['//bazel/go:check_go_mod_tidy', *self.VETS], self.NATIVE),
                          self.selected(self.commit(), self.ROWS + self.SCRIPTS))
+        self.assertEqual({'go1.30.2'}, {line.split(' ')[3] for line in (self.root / 'go.log').read_text().splitlines()})
 
     def test_a_dependency_change_vets_every_tree_of_the_root_module(self):
         self.folded()
