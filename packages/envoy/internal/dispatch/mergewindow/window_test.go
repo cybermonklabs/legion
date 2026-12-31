@@ -355,7 +355,7 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 				21: {Take: true}, 22: {Unread: fact}, 23: {Take: true},
 			}}
 			edges := conflictEdges("h23", "h21")
-			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.NotJudged, "Not judged: #23 waits for "+fact)
+			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.NotJudged, "Not judged: #23 waits for whether #21 holds it; "+fact)
 			s.Bot.Takes[22] = mergewindow.BotTake{Take: true}
 			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Held, "", 21)
 		})
@@ -373,7 +373,7 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 						Excluded: []mergewindow.HeadRef{{Number: 22, Head: "h22"}}}
 				}
 				edges := conflictEdges("h23", "h21")
-				requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.NotJudged, "Not judged: #23 waits for the queue of #22")
+				requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.NotJudged, "Not judged: #23 waits for whether #21 holds it; the queue of #22")
 				s.PullRequests[1].Unread, s.PullRequests[1].Queued = nil, true
 				requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Held, "", 21)
 			})
@@ -1191,16 +1191,16 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 		t.Run("the upper layer's stack not read", func(t *testing.T) {
 			s := window(upper(func(p *mergewindow.PullRequest) { p.StackKnown = false }), layer, alias)
 			v := mergewindow.Evaluate(s, answer(s, toUpper)).Heads
-			requireKind(t, v, 3, mergewindow.NotJudged, "Not judged: #3 waits for whether #2 holds #4; the stack of #2")
-			requireKind(t, v, 4, mergewindow.NotJudged, "Not judged: #3 waits for whether #2 holds #4; the stack of #2")
+			requireKind(t, v, 3, mergewindow.NotJudged, "Not judged: #3 waits for the stack of #2")
+			requireKind(t, v, 4, mergewindow.NotJudged, "Not judged: #3 waits for the stack of #2")
 		})
 		// A failed read leaves #2's older stack in place, but it is not evidence
 		// that #2 is a current holder or that it belongs to #3's stack.
 		t.Run("the upper layer's stack read failed", func(t *testing.T) {
 			s := window(upper(func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), layer, alias)
 			v := mergewindow.Evaluate(s, answer(s, toUpper)).Heads
-			requireKind(t, v, 3, mergewindow.NotJudged, "Not judged: #3 waits for whether #2 holds #4; the stack of #2")
-			requireKind(t, v, 4, mergewindow.NotJudged, "Not judged: #3 waits for whether #2 holds #4; the stack of #2")
+			requireKind(t, v, 3, mergewindow.NotJudged, "Not judged: #3 waits for the stack of #2")
+			requireKind(t, v, 4, mergewindow.NotJudged, "Not judged: #3 waits for the stack of #2")
 		})
 	})
 	t.Run("a chain that reaches no open pull request is broken", func(t *testing.T) {
@@ -2475,7 +2475,7 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 		shown  string // the answer both lines show after it, "" for none
 		hidden string // text of an answer no line shows
 		judged []int  // the pull requests with a verdict
-		bare   bool   // #1's title names no possible holder: #2's trunk is read, and is not the default branch
+		bare   bool
 	}{
 		{"its reviews", nil, map[string]string{mergewindow.UnreadReviews: reviews}, unreadReview,
 			"GitHub's review decision for #2", reviews, "", []int{1, 2}, false},
@@ -2597,6 +2597,30 @@ func TestANotJudgedTitleNamesItsOwnFactBeforeOneTheReplaySortsFirst(t *testing.T
 	}
 	if want := "Not judged: #3 waits for its Dispatch issue"; head.Title != want {
 		t.Fatalf("#3's title = %q, want %q", head.Title, want)
+	}
+}
+
+// A fork at the commit of a stack's bottom layer does not hide that layer from the replay. #1 is
+// the bottom layer, ready, and the bot takes it; #2, the layer above it at rank 5, has its required
+// checks not read at its head; #3 at rank 20 is ready, the bot takes it, and its change conflicts with
+// #1's; #4 at rank 10 is a fork at #1's commit, not in the queue, with its reviews not read. If
+// #2's checks pass, #1 lands with #2's rank and holds #3, so #3 is Not judged on #2's required checks, not
+// Free. Control: keeping one replay question for each conflict key drops #1's question, which
+// shares #4's commit, and #3 is Free.
+func TestAForkAtAStackBottomsCommitKeepsTheBottomInTheReplay(t *testing.T) {
+	t.Parallel()
+	s := window(
+		pull(1, issueAt("ACME", 40), layerOf(7, "main")),
+		pull(2, issueAt("ACME", 5), layerOf(7, "b1"), unreadChecks),
+		pull(3, issueAt("ACME", 20)),
+		pull(4, issueAt("ACME", 10), atHead("h1"), func(p *mergewindow.PullRequest) {
+			p.CrossRepository, p.Unread = true, []string{mergewindow.UnreadReviews}
+		}),
+	)
+	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 3: {Take: true}}}
+	_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{"h3", "h1"})).Heads, 3)
+	if v.Kind != mergewindow.NotJudged || !slices.ContainsFunc(v.Unread, func(f string) bool { return strings.HasPrefix(f, "the required checks of #2") }) {
+		t.Fatalf("#3 = kind %d on %q, want Not judged on the required checks of #2", v.Kind, v.Unread)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -203,7 +204,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	s.Publish(ctx, event)
 	s.Deps.Docs.PublishRoomSignals(signals)
 	if err := s.Deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
-		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
+		slog.Error("dispatch: close the editor room of a removed document", append([]any{"artifact", artifact.ID}, apirefusal.LogFields(err)...)...)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -31,5 +31,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.SessionMoveRegistrationUnsupported, Code: apicode.NotAuthor},
 			{Condition: apicode.SessionMoveRegistrationUnavailable, Code: apicode.EnvoyUnavailable},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

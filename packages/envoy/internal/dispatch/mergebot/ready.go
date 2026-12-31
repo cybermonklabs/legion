@@ -88,14 +88,15 @@ func readyBeforeIssue(pr mergewindow.PullRequest, admission *mergewindow.Admissi
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)
 	}
-	if pr.CrossRepository {
-		return Readiness{Reason: LeftOutFromFork}
+	refusal := mergewindow.BotRefuses(pr)
+	if refusal == mergewindow.BotRefusesFork {
+		return Readiness{Reason: LeftOutReason(refusal)}
 	}
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
-	if pr.ClaimIssueMissing {
-		return Readiness{Reason: LeftOutDispatchClaimUnknownIssue}
+	if refusal != "" {
+		return Readiness{Reason: LeftOutReason(refusal)}
 	}
 	if admission != nil {
 		switch admission.Kind {
@@ -166,7 +167,7 @@ func issueReadinessWithWait(claimed bool, results IssueResults, allowWaiting boo
 }
 
 func requiredChecksWhileRunning(pr mergewindow.PullRequest, s mergewindow.Snapshot, base string) ([]mergewindow.RunningCheck, bool) {
-	if s.DefaultBranch == "" || pr.CrossRepository || pr.ClaimIssueMissing || !pr.Rank.Known {
+	if s.DefaultBranch == "" || mergewindow.BotRefuses(pr) != "" || !pr.Rank.Known {
 		return nil, false
 	}
 	producer := CheckProducer()

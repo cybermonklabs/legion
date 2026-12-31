@@ -215,7 +215,7 @@ func TestOnFreshNamesTheSweepGivesUpAFailingMessageOfEachDurable(t *testing.T) {
 	consumers := openIntake(t, js, pool, spec)
 	consumers.sweepEvery = 100 * time.Millisecond
 	defer runConsumers(t, consumers, alwaysFails)()
-	for _, logical := range fixedNames(spec.Project) {
+	for _, logical := range changingNames(spec.Project) {
 		t.Run(logical, func(t *testing.T) {
 			if given := waitGivenUp(t, pool, logical, failing[logical]); given.GiveUpReason != record.GiveUpConsumerMovedPast {
 				t.Fatalf("the record of %s's message %d = %+v, want it given up by Run's sweep because its current moved past it", logical, failing[logical], given)

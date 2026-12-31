@@ -15,8 +15,19 @@ const nodeChangedKeysDownHead = `-- Puts back events_row_security_stamp as 20261
 `
 
 func eventsOfEveryProject(judged []string) string {
-	return "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "]) or t.type <> all (array[" + QuoteLiterals(judged) + "])"
+	return "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "]) or " + eventTypeOutside("t.type", judged)
 }
+
+func eventTypeOutside(column string, judged []string) string {
+	return column + " <> all (array[" + QuoteLiterals(judged) + "])"
+}
+
+// JudgesEventType reports whether the row rule judges events of the type: it reads each item that such an event can name.
+// An event of any other type is for readers of every project.
+func JudgesEventType(eventType string) bool { return slices.Contains(judgedEventTypes, eventType) }
+
+// UnjudgedEventTypeSQL is the opposite of JudgesEventType as a condition on the column that holds the event type.
+func UnjudgedEventTypeSQL(column string) string { return eventTypeOutside(column, judgedEventTypes) }
 
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	events := classes["events"]
