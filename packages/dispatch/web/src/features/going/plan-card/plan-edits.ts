@@ -259,6 +259,9 @@ function proposed(row: PlanRow, field: string): unknown {
 }
 
 function fieldsOf(row: PlanRow): ReadonlySet<string> {
+  if (row.tool === CALL_TOOL && row.class === "create_plain") {
+    return new Set(row.editable?.includes("title") === true ? ["title"] : []);
+  }
   if (
     row.class === "document" ||
     row.class === "claim" ||

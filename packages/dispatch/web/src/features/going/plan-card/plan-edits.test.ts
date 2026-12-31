@@ -92,6 +92,20 @@ test("a field row of the one dispatch tool edits only the body members the serve
   expect(editedArguments(patched, { priority: "2" })).toEqual({ priority: 2 });
   expect(kinds({ ...patched, editable: [] })).toEqual([]);
   expect(kinds({ ...patched, class: "create_plain" })).toEqual([]);
+  const filed = {
+    ...patched,
+    arguments: {
+      body: { project: "DEMO", title: "Parse footnotes" },
+      method: "POST",
+      path: "/api/v2/issues",
+    },
+    class: "create_plain" as const,
+    editable: ["project", "title"],
+  };
+  expect(kinds(filed)).toEqual(["title:text:Parse footnotes"]);
+  expect(editedArguments(filed, { title: "Parse every footnote" })).toEqual({
+    title: "Parse every footnote",
+  });
 });
 
 test("a closing row edits its reason, and a row with no reason cannot be moved to done", () => {

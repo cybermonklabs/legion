@@ -26,7 +26,7 @@ import {
   wordsOf,
   writes,
 } from "./plan-bar-fixture";
-import { changePlan, changeRun, planRow } from "./plan-fixture";
+import { callRow, changePlan, changeRun, planRow } from "./plan-fixture";
 import type { PlanRow } from "./run-api";
 import { keepRun, resetKeptRun } from "./run-store";
 
@@ -85,6 +85,73 @@ test("a row unticked and a title edited stay so after the bar closes and opens, 
         ],
       }),
     ]);
+  } finally {
+    bar.restore();
+  }
+});
+
+function filedCall(row: number, title: string): PlanRow {
+  return callRow(
+    row,
+    "POST",
+    "/api/v2/issues",
+    [
+      {
+        editable: true,
+        in: "body",
+        label: "parent",
+        name: "parent",
+        type: "string",
+        value: "DEMO-6",
+      },
+      {
+        editable: true,
+        in: "body",
+        label: "project",
+        name: "project",
+        type: "string",
+        value: "DEMO",
+      },
+      { editable: true, in: "body", label: "title", name: "title", type: "string", value: title },
+    ],
+    {
+      after: { assignee: ASKER, parent: "DEMO-6", title },
+      class: "create_plain",
+      fields: ["issue"],
+      item: "DEMO",
+      says: `Create an issue: parent DEMO-6; project DEMO; title ${title}`,
+    }
+  );
+}
+
+test("a title edited on a new issue that the one dispatch tool files is sent with Approve", async () => {
+  const bar = openBar();
+  const filed = changePlan([
+    filedCall(0, "Keyboard: move a card up and down"),
+    filedCall(1, "Keyboard: move a card to another column"),
+    filedCall(2, "Keyboard: announce card moves to screen readers"),
+  ]);
+  bar.answers.set(`PUT ${REVIEW}`, () => ({ ...filed, state: "approved" }));
+  try {
+    await planSeen(bar, filed);
+    const title = within(runView()).getByRole("textbox", {
+      name: "Title of the new issue in row 3",
+    });
+    await bar.user.clear(title);
+    await bar.user.type(title, "Keyboard: read each card move aloud");
+    await tick(600, 100);
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    expect(reviewed(bar)).toEqual([
+      expect.objectContaining({
+        rows: [
+          { row: 0, tick: true },
+          { row: 1, tick: true },
+          { row: 2, tick: true, values: { title: "Keyboard: read each card move aloud" } },
+        ],
+      }),
+    ]);
+    expect(within(runView()).queryByRole("button", { name: /^Edit the values/u })).toBeNull();
   } finally {
     bar.restore();
   }
