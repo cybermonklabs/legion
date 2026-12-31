@@ -751,10 +751,6 @@ func TestPrepareGenerationRejectsPartialCompressorInput(t *testing.T) {
 	}
 }
 
-func storeTestSeedReceiptName(generation string) string {
-	return "v1/" + objectTestRepo + "/repositories/123456789/engines/" + objectTestEngineHash + "/seed-receipts/" + generation + ".json"
-}
-
 // InitializeIndex writes an index only where none exists, with a create-only write, and keeps the
 // index of a writer that created one first.
 func TestInitializeIndexCreatesOnlyAnAbsentIndex(t *testing.T) {
@@ -828,11 +824,16 @@ func TestInitializeIndexRefusesMissingIndexWithSeedReceipt(t *testing.T) {
 	if err := store.writeSeedReceipt(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash, objectTestGeneration); err != nil {
 		t.Fatal(err)
 	}
+	receipts, err := store.ReadSeedReceipts(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash)
+	if err != nil || len(receipts) != 1 {
+		t.Fatalf("ReadSeedReceipts after the receipt write = %v, %v, want one receipt", receipts, err)
+	}
 	start := len(fake.history())
-	err := store.InitializeIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)
-	receipt := "gs://" + objectTestBucket + "/" + storeTestSeedReceiptName(objectTestGeneration)
-	if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), receipt) {
-		t.Fatalf("InitializeIndex = %v, want UNKNOWN naming %s", err, receipt)
+	err = store.InitializeIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)
+	for receipt := range receipts {
+		if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), receipt) {
+			t.Fatalf("InitializeIndex = %v, want UNKNOWN naming %s", err, receipt)
+		}
 	}
 	for _, request := range fake.history()[start:] {
 		if request.kind == "upload" {
@@ -920,16 +921,25 @@ func TestReadSeedReceiptsChecksEachReceiptIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fake, store := newObjectTestStore(t)
 			serveFixtureObjectList(fake)
-			if tc.name == "written" {
-				if err := store.writeSeedReceipt(t.Context(), objectTestBucket, own.Repo, own.RepositoryID, own.Engine, own.Generation); err != nil {
-					t.Fatal(err)
+			if err := store.writeSeedReceipt(t.Context(), objectTestBucket, own.Repo, own.RepositoryID, own.Engine, own.Generation); err != nil {
+				t.Fatal(err)
+			}
+			var written []string
+			for _, request := range fake.history() {
+				if request.kind == "upload" {
+					written = append(written, request.name)
 				}
-			} else {
-				fake.putJSON(storeTestSeedReceiptName(own.Generation), tc.receipt)
+			}
+			if len(written) != 1 {
+				t.Fatalf("writeSeedReceipt uploaded %v, want one receipt", written)
+			}
+			if tc.name != "written" {
+				// Another body under the key that the writer used.
+				fake.putJSON(written[0], tc.receipt)
 			}
 			receipts, err := store.ReadSeedReceipts(t.Context(), objectTestBucket, own.Repo, own.RepositoryID, own.Engine)
 			if tc.name == "written" {
-				want := map[string]string{"gs://" + objectTestBucket + "/" + storeTestSeedReceiptName(own.Generation): own.Generation}
+				want := map[string]string{"gs://" + objectTestBucket + "/" + written[0]: own.Generation}
 				if err != nil || !maps.Equal(receipts, want) {
 					t.Fatalf("ReadSeedReceipts = %v, %v, want %v", receipts, err, want)
 				}
