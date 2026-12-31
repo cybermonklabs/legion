@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -67,6 +68,7 @@ type Pool struct {
 	roles       roles.Set
 	poolSizes   effectivePoolSizes
 	baseAppName string
+	identity    uuid.UUID
 	turns       *turnQueue
 	// onPgError is the shared pool's handler of a Postgres error before WithIdleSessionEnded's report, which names the pool,
 	// so that each separate pool reports under its own name (ConfigNamed).
@@ -651,17 +653,16 @@ func rawHealthConn(conn net.Conn) net.Conn {
 	return nil
 }
 
-// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Four
+// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Three
 // connections dial through it - the event stream relay's listener, held only while something
-// subscribes to it, the events outbox's listener, the process's shared listener hub (pglisten.Hub,
-// on which the document rooms' room sync, the delivery hub and cmd/dispatch's woken background
-// loops are registered, one connection for all of their channels) and the document rooms' NOTIFY
-// sender - and a fifth, the test hooks' (api/test_hooks_fanout.go), in dispatchd-test alone, the
-// build with -tags testhooks that production never runs. Each connection is hijacked as soon as it
-// is opened, so it leaves with its caller and the pool holds none between dials: what one bounds is
-// dials in flight, not connections held. A caller redialling while another dials waits that dial
-// out, which is what a loop that dials and then waits for notifications for the life of the process
-// can afford, and what the sender's first send after a failure can afford too.
+// subscribes to it, the events outbox's listener, and the process's shared listener hub
+// (pglisten.Hub, on which the document rooms' room sync, the delivery hub and cmd/dispatch's woken
+// background loops are registered, one connection for all of their channels) - and a fourth, the
+// test hooks' (api/test_hooks_fanout.go), in dispatchd-test alone, the build with -tags testhooks
+// that production never runs. Each connection is hijacked as soon as it is opened, so it leaves
+// with its caller and the pool holds none between dials: what one bounds is dials in flight, not
+// connections held. A caller redialling while another dials waits that dial out, which is what a
+// loop that dials and then waits for notifications for the life of the process can afford.
 const listenerPoolSize = 1
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
@@ -683,12 +684,13 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 }
 
 // Dedicated returns one connection of its own, as Listener does, that pg_stat_activity names
-// applicationName. The caller closes it. It is outside the nested-acquire guard
-// (poolguard.ErrNestedAcquire) for the reason the other separate pools are: a connection that belongs to no
-// shared-pool caller cannot close the cycle the guard prevents, so a request holding one of the
-// shared pool's transactions may use one. The hub and room-sync sender keep their exact names
-// because room sync discovers members by prefix. Other production listeners include the shared
-// pool's application name, if set.
+// applicationName, with the process's identity at the end (SessionName). The caller closes it. It is
+// outside the nested-acquire guard (poolguard.ErrNestedAcquire) for the reason the other separate
+// pools are: a connection that belongs to no shared-pool caller cannot close the cycle the guard
+// prevents, so a request holding one of the shared pool's transactions may use one. The hub keeps
+// its exact name, which ends with that identity already, because a server of an earlier release
+// finds the other servers by its prefix (ListenerApplicationPrefix). Other production listeners
+// include the shared pool's application name, if set.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	if err := p.conn.CheckContext(ctx, "Dedicated"); err != nil {
 		return nil, err
@@ -697,10 +699,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 		if err := poolTable[kind].checkRoles(p.roles); err != nil {
 			return nil, err
 		}
-		if kind != hubListener && kind != roomSyncSenderListener {
+		if kind != hubListener {
 			applicationName = p.applicationName(applicationName)
 		}
 	}
+	applicationName = p.SessionName(applicationName)
 	conn, err := p.Listener(ctx)
 	if err != nil {
 		return nil, err
@@ -768,7 +771,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the BM25 counts fill (api.RunSearchCounts).
 //   - search-word-counts-fill: the search word counts' walk (api.RunSearchCounts), which
-//     follows the BM25 counts fill in one job on one caller.
+//     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
 //     (api.RunAnchorArtifactSpellingFill).
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
@@ -841,7 +844,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 142 connections
+// A process running all roles at the default sizes opens at most 141 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -1166,9 +1169,9 @@ const registryPoolSize = 1
 // RegistryPoolSize returns the maximum number of connections in the server process registry's pool.
 func RegistryPoolSize() int32 { return registryPoolSize }
 
-// ListenerConnections counts the production listener rows for all roles: the shared hub,
-// room-sync sender, event relay and outbox LISTEN. The event relay holds its listener only while
-// subscribed. The test hooks' fan-out is not included because only dispatchd-test holds one.
+// ListenerConnections counts the production listener rows for all roles: the shared hub, event
+// relay and outbox LISTEN. The event relay holds its listener only while subscribed.
+// The test hooks' fan-out is not included because only dispatchd-test holds one.
 const ListenerConnections = int(poolKindCount - hubListener)
 
 // HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze
@@ -1483,7 +1486,7 @@ func (p *Pool) Horizon() (*pgxpool.Pool, error) {
 }
 
 func (p *Pool) wrapSeparate(pool *pgxpool.Pool) *Pool {
-	return (&Pool{pool: pool, roles: p.roles, poolSizes: p.poolSizes, baseAppName: p.baseAppName, turns: p.turns}).under(p.decorators)
+	return (&Pool{pool: pool, roles: p.roles, poolSizes: p.poolSizes, baseAppName: p.baseAppName, identity: p.identity, turns: p.turns}).under(p.decorators)
 }
 
 const eventWakesPoolSize = 1
@@ -1748,19 +1751,27 @@ func (p *Pool) refusePrepared(config *pgxpool.Config, name string) {
 }
 
 func (p *Pool) applicationName(name string) string {
-	if p.baseAppName == "" {
-		return name
+	if p.baseAppName != "" {
+		name = p.baseAppName + "/" + name
 	}
-	return p.baseAppName + "/" + name
+	return p.SessionName(name)
 }
+
+// Identity is what the pool's sessions carry at the end of their application_name (WithIdentity),
+// or uuid.Nil.
+func (p *Pool) Identity() uuid.UUID { return p.identity }
+
+// SessionName is SessionName under the pool's identity, for a session or a transaction that its
+// caller names.
+func (p *Pool) SessionName(name string) string { return SessionName(name, p.identity) }
 
 // separateConfig is a pool configuration copied from the shared pool's and sized at size. Its
 // connections name themselves applicationName in pg_stat_activity, after the shared pool's own name
-// when it has one (applicationName), or keep the shared pool's name when it is empty, and send
-// settings in their startup message beside the shared pool's (sessionSettings). The copy keeps the
-// shared pool's tracer, so its connections give back a large statement's arguments on release too
-// (argumentReleaser), and keeps any MaxConnIdleTime and HealthCheckPeriod configured on the shared
-// pool (WithMaxConnIdleTime).
+// when it has one and before the process's identity (applicationName), or keep the shared pool's
+// name when it is empty, and send settings in their startup message beside the shared pool's
+// (sessionSettings). The copy keeps the shared pool's tracer, so its connections give back a large
+// statement's arguments on release too (argumentReleaser), and keeps any MaxConnIdleTime and
+// HealthCheckPeriod configured on the shared pool (WithMaxConnIdleTime).
 func (p *Pool) separateConfig(size int, name, applicationName string, settings map[string]string) *pgxpool.Config {
 	config := p.ConfigNamed(name)
 	config.MaxConns = int32(size)
@@ -2246,18 +2257,15 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 			accesslog.TimingOf(ctx).AddAccessCheck(time.Since(started))
 		}
 		if err != nil {
-			rollbackBounded(ctx, tx)
+			RollbackDetached(ctx, tx)
 			return nil, fmt.Errorf("store: resolve the transaction viewer: %w", err)
 		}
 		request.viewerContext = viewerContext
 	}
-	if settings != nil {
-		if err := observeRequestViewer(ctx, tx, beginSQL(options)); err != nil {
-			rollbackBounded(ctx, tx)
-			return nil, err
-		}
+	if settings == nil {
+		return tx, nil
 	}
-	return tx, nil
+	return observeRequestViewer(ctx, tx, beginSQL(options))
 }
 
 // ErrAcquireWait reports that the pool waited for capacity or made a connection.

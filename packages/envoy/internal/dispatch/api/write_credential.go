@@ -49,7 +49,8 @@ func (s *server) withWriteCredentialCheck(next http.HandlerFunc) http.HandlerFun
 			if fresh {
 				return committed, nil
 			}
-			if err := s.callerResolvesAgain(r.WithContext(store.WithoutBeforeCommit(ctx))); err != nil {
+			check := r.WithContext(store.AsideFromRequest(ctx))
+			if err := s.callerResolvesAgain(check); err != nil {
 				return nil, core.RefuseWrite(ctx, held, err)
 			}
 			return committed, nil
@@ -66,10 +67,9 @@ func (s *server) askAtCommit(held *core.WriteCredential, r *http.Request) store.
 		if admitted {
 			return nil
 		}
-		if err := s.CredentialStandsOn(ctx, tx, r); err != nil {
+		if err := s.AskCredential(r, func() error { return s.CredentialStandsOn(ctx, tx, r) }); err != nil {
 			return core.RefuseWrite(r.Context(), held, err)
 		}
-		s.CredentialResolved(r)
 		return nil
 	}
 }

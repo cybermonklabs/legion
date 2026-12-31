@@ -28,16 +28,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
 			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +
 			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null for an open one. " +
-			"close_request_id is the request ID that close names: a verified close's or a parent's reasoned cancellation's close request, " +
+			"close_request_id is the request ID that close names: a verified close's or a reasoned cancellation's close request, " +
 			"and null for a fold, an ordinary close or an open issue. A cancelled close returns its close_sequence. " +
 			"A fold, a cancelled close whose close_request_id is null, also returns folded_into and reason for a readable receiving issue. " +
-			"Request is the record of the issue's newest close request or null if it has none. A cancelled request records the parent's reason. " +
+			"Request is the record of the issue's newest close request or null if it has none. A cancelled request records the reason it was sent with. " +
 			"A refusal names open children and joining pull requests the reader may read and counts the rest. 404 ISSUE_NOT_FOUND.",
 		Handler: (&Server{Server: s}).readIssueClose, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: issueCloseState{}},
 		NoCommand: "program-only:verified-close",
-		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
-			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged}),
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
+			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged})...),
 	}
 })
 
@@ -66,7 +66,7 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 			return issueCloseState{}, err
 		}
 		answer := issueCloseState{Issue: key, Blockers: []core.IssueCloseBlocker{}}
-		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			issue := model.Issue{Key: key}
 			if err := tx.QueryRow(ctx, `select project_key, status, last_seq from issues where key = $1`, key).
 				Scan(&issue.Project, &issue.Status, &issue.LastSeq); err != nil {
