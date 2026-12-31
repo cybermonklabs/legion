@@ -108,8 +108,11 @@ func TestMergeBotStagingRouteUsesDepartureIssueVisibilityAfterRelink(t *testing.
 	handler, db := testserver.NewTestHandlerWithStore(t)
 	apitest.SeedPeople(t, db, "alice", "bob")
 	apitest.CreateTestProject(t, handler, "OLD", "NEXT")
-	apitest.SeedExec(t, db, "independent private projects", `update projects
-		set owner=case key when 'NEXT' then 'alice' else 'bob' end, visibility='private'
+	// Since main's #18088 a reader who misses any project sees no not_ready test, so alice must see OLD
+	// for the relinked departure to show. bob sees OLD and not NEXT: the departure's issue still hides its comment.
+	apitest.SeedExec(t, db, "bob's public project and alice's private one", `update projects
+		set owner=case key when 'NEXT' then 'alice' else 'bob' end,
+			visibility=case key when 'NEXT' then 'private' else 'public' end
 		where key in ('OLD','NEXT')`)
 	apitest.SeedExec(t, db, "departure issue", `insert into issues(key,project_key,number,title,status,created_by,rank)
 		values ('NEXT-1','NEXT',1,'New issue','todo','{"kind":"user","id":"alice"}','U')`)
