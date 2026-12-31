@@ -317,7 +317,7 @@ func TestDispatchSendsToARoleOfAPrivateProject(t *testing.T) {
 	rig.send(t, passOf(t, passSession(passSender, "INFRA"), passEnvelope(role, "agent", passSender, "private-"+id.New(), "not its project"))).
 		require(t, "a session of another project", http.StatusForbidden)
 	event := passEvent(role)
-	event.Payload = formsEnvelope(t, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "for the role")), event.Topic, "")).Payload
+	event.Payload = payloadOf(t, dispatchFrame(t, "role forward: PRIV's issue event on the token's role's lane"))
 	for _, item := range []contracts.Envelope{passPost(role), event} {
 		rig.send(t, passOf(t, passDispatch(), item)).require(t, item.PayloadSummary+" of Dispatch's", http.StatusAccepted)
 	}
@@ -473,11 +473,20 @@ func testALaterAttemptIsKeptUnderItsOwnID(t *testing.T, options ...bus.ConnectOp
 	hours.claim(l, holder, role, liveRoleActEntry)
 	rig.send(t, attempt(4)).require(t, "the fourth attempt, to a live holder", http.StatusOK)
 	rig.send(t, attempt(5)).requireOwnRepeat(t, "the fifth attempt, to the same holder", item.EventID)
-	taken := passEvent(role)
-	taken.DedupeKey = bus.TakenFrameDedupeKey(taken.DedupeKey, taken.Source, 7)
-	again := passOf(t, passDispatch(), taken)
-	again.PublicationID = bus.KeptAttemptMsgID(taken.DedupeKey, role, 2)
-	rig.send(t, again).require(t, "the second attempt of an event that a takeover gave its key", http.StatusOK)
+	const unheld = "pass-attempts-unheld"
+	var taken contracts.Envelope
+	for to, status := range map[string]int{role: http.StatusOK, unheld: http.StatusAccepted} {
+		item := passEvent(to)
+		item.DedupeKey = bus.TakenFrameDedupeKey(item.DedupeKey, item.Source, 7)
+		again := passOf(t, passDispatch(), item)
+		again.PublicationID = bus.KeptAttemptMsgID(item.DedupeKey, to, 2)
+		rig.send(t, again).require(t, "the second attempt of an event that a takeover gave its key", status)
+		if to == role {
+			taken = item
+		} else if kept := hours.laneCopies(to); len(kept) != 1 || kept[0].item.DedupeKey != item.DedupeKey {
+			t.Fatalf("the lane of a role that nobody holds has %+v, want the event that a takeover gave its key", kept)
+		}
+	}
 	if forwards := hours.envelopesOn(contracts.LegacyAgentSubject(holder)); len(forwards) != 2 || forwards[0].DedupeKey != roleForwardDedupePrefix+item.DedupeKey || forwards[1].EventID != taken.EventID {
 		t.Fatalf("the holder was sent %+v, want the event once, under the forward's usual key, and the one taken over", forwards)
 	}
