@@ -170,6 +170,7 @@ var (
 	MemberKindUncheckable    = v2Only("MEMBER_KIND_UNCHECKABLE", http.StatusServiceUnavailable, "The secrets broker could not read whether Dispatch calls the person a restricted member, so it refused the request.")
 	NoSuchCode               = v2Only("NO_SUCH_CODE", http.StatusNotFound, "No pending machine login has the code.")
 	NotApprover              = v2Only("NOT_APPROVER", http.StatusForbidden, "The caller may not act on the record: they are not its approver or a member of the group that is its approver, or Dispatch calls them a restricted member, who approves no secret and no service's machine login.")
+	PageInvalid              = v2Only("PAGE_INVALID", http.StatusBadRequest, "The page of the list of credential requests is not one the secrets broker answers.")
 	PersonRequired           = v2Only("PERSON_REQUIRED", http.StatusBadRequest, "The secrets broker refused the request: it names no person.")
 	ProjectAccessUnavailable = v2Only("PROJECT_ACCESS_UNAVAILABLE", http.StatusServiceUnavailable, "The secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released. Ask again once Dispatch answers.")
 	RecordIDInput            = v2Only("RECORD_ID_INPUT", http.StatusBadRequest, "The credential request id in the path is not one the secrets broker reads.")
