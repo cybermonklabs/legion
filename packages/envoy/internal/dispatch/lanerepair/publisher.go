@@ -73,13 +73,16 @@ func (p *Publisher) Pending(ctx context.Context) (pending uint64, exists bool, e
 }
 
 // AnswersPending is how many published answers the intake has not fetched yet: the num_pending of its
-// durable (AnswersDurable), 0 where the hub holds none.
-func (p *Publisher) AnswersPending(ctx context.Context) (uint64, error) {
+// durable (AnswersDurable), 0 where the hub holds none. applied reports that the intake has applied them
+// all. It acknowledges an answer after the commit that applies it, so one that the durable has delivered
+// and holds unacknowledged can still be open. The row of the answers' position cannot tell: it names the
+// last answer as open until the next one is fetched.
+func (p *Publisher) AnswersPending(ctx context.Context) (pending uint64, applied bool, err error) {
 	state, err := p.Bus.CIConsumerInfoOn(ctx, AnswersStream, AnswersDurable)
 	if err != nil {
-		return 0, fmt.Errorf("lanerepair: read %s: %w", AnswersDurable, err)
+		return 0, false, fmt.Errorf("lanerepair: read %s: %w", AnswersDurable, err)
 	}
-	return state.NumPending, nil
+	return state.NumPending, state.Exists && state.NumPending == 0 && state.NumAckPending == 0, nil
 }
 
 // AnswersFill is how full the stream of the answers is (AnswersStream). At its limit that stream

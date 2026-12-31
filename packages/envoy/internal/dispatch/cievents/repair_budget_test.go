@@ -761,6 +761,39 @@ func ackAnswers(t *testing.T, js natsgo.JetStreamContext) {
 	ackPending(t, js, testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
 }
 
+func fetchOpen(t *testing.T, js natsgo.JetStreamContext, stream, durable string) []*natsgo.Msg {
+	t.Helper()
+	info, err := js.ConsumerInfo(stream, durable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe(info.Config.FilterSubject, "", natsgo.Bind(stream, durable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var open []*natsgo.Msg
+	for want := int(info.NumPending) + info.NumAckPending; len(open) < want; {
+		more, err := sub.Fetch(want-len(open), natsgo.Context(t.Context()))
+		if err != nil {
+			t.Fatalf("fetch %d messages of %s: %v after %d", want, durable, err, len(open))
+		}
+		open = append(open, more...)
+	}
+	if len(open) == 0 {
+		t.Fatalf("%s holds no open message", durable)
+	}
+	return open
+}
+
+func settle(t *testing.T, open []*natsgo.Msg, answer func(*natsgo.Msg, ...natsgo.AckOpt) error) {
+	t.Helper()
+	for _, msg := range open {
+		if err := answer(msg, natsgo.Context(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func ackPending(t *testing.T, js natsgo.JetStreamContext, stream, durable string) {
 	t.Helper()
 	info, err := js.ConsumerInfo(stream, durable)

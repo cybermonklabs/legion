@@ -76,13 +76,15 @@ func (s *RepairStep) listNeeds(ctx context.Context) ([]owed, error) {
 		s.log().Warn("dispatch ci repair: the intake is stuck or holds no position; no owed object is read this pass")
 		return nil, nil
 	}
-	pending, err := s.Publisher.AnswersPending(ctx)
+	pending, applied, err := s.Publisher.AnswersPending(ctx)
 	if err != nil {
 		return nil, err
 	}
-	answersThrough, _, err := s.appliedThrough(ctx, lanerepair.AnswersDurable, pending, now)
-	if err != nil {
-		return nil, fmt.Errorf("read the position of the repair's answers: %w", err)
+	answersThrough := now
+	if !applied {
+		if answersThrough, _, err = s.appliedThrough(ctx, lanerepair.AnswersDurable, pending, now); err != nil {
+			return nil, fmt.Errorf("read the position of the repair's answers: %w", err)
+		}
 	}
 	var due []owed
 	if err := s.underNeedsLimit(ctx, readOfDue, "begin read only", func(ctx context.Context, tx pgx.Tx) (err error) {

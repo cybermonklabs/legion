@@ -162,3 +162,53 @@ func TestARefusedDeliveryWhoseCopyIsLostIsReadFromGitHubByItsReceipt(t *testing.
 		t.Errorf("GitHub was read with %q, want the lost run alone, %q", got, runRead(run))
 	}
 }
+
+// GitHub answers the lost run with a 404, which does not prove it, so the commit's other owed object, a suite
+// that lacks its run, waits 10 minutes from that read. The real intake applies the 404 as the last answer: no
+// other answer and no copy comes after it. The pass then lists the suite's runs all the same, and the record
+// holds the run. Mutants: the pass takes the row of the answers' position as it stands, which names the last
+// answer as open until the next one is fetched; the pass does not wait.
+func TestACommitsOwedSuiteIsReadThoughA404WasTheLastAnswer(t *testing.T) {
+	t.Parallel()
+	r := newHeardRig(t)
+	sha, at := repairSHA(133), time.Now().UTC().Truncate(time.Second)
+	const lost, lostSuite, kept, suite = 71030, 70030, 71031, 70031
+	r.openHead(133, sha)
+	stop := r.startDedicated()
+	r.hear(contracts.GithubCheckSuite, "recorded-suite", withSuiteCreated(
+		suiteSeed{id: suite, sha: sha, status: "completed", conclusion: "success", latest: 1, updated: at}.delivery("completed"), suite, at), http.StatusOK)
+	r.awaitCopiesAndReceipts()
+	stop()
+
+	r.record.refusal = errors.New("the CI record takes no write")
+	r.hear(contracts.GithubCheckRun, "refused-run", withSuiteCreated(
+		runSeed{id: lost, suite: lostSuite, sha: sha, status: "completed", conclusion: "success", at: at}.delivery("completed"), lostSuite, at), http.StatusServiceUnavailable)
+	r.set(listingPage(suite, 1), http.StatusOK, fmt.Sprintf(`{"total_count":1,"check_runs":[%s]}`,
+		runSeed{id: kept, suite: suite, sha: sha, status: "completed", conclusion: "success", at: at}.json()))
+	r.expireCopies(r.lastSequence(cievidence.CopiesStream))
+
+	defer r.startDedicated()()
+	r.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, r.lastSequence(cievidence.ReceiptsStream))
+	r.repairUntilRead()
+	read := r.clock.Now()
+	r.awaitFloor(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, r.lastSequence(testnatsstream.NotificationsStream))
+	listing := fmt.Sprintf("GET /repos/%s/check-suites/%d/check-runs", repairRepo, suite)
+	for _, pass := range []struct {
+		after time.Duration
+		want  []string
+	}{{5 * time.Minute, []string{runRead(lost)}}, {11 * time.Minute, []string{runRead(lost), listing}}} {
+		r.clock.set(read.Add(pass.after))
+		r.step.Run(t.Context(), time.Now().Add(time.Minute))
+		var got []string
+		for _, request := range r.ciReads() {
+			got = append(got, request.Method+" "+request.Path)
+		}
+		if !slices.Equal(got, pass.want) {
+			t.Fatalf("%s after the read of the lost run GitHub was asked %q, want %q\n%s", pass.after, got, pass.want, r.stepLogs.String())
+		}
+	}
+	r.awaitFloor(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, r.lastSequence(testnatsstream.NotificationsStream))
+	if !r.storedRun(kept).held {
+		t.Errorf("the record lacks run %d of the listed suite: %+v", kept, r.head(sha))
+	}
+}
