@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -27,12 +29,7 @@ func hubOfAGrantedListener(t *testing.T) (*testnats.Granted, *natsgo.Conn) {
 		Publish:   testnats.GrantRules{Allow: append(grant.Publish, natsgrant.PrivateProjectsRead()...), Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 	}})
-	client, err := bus.Connect([]string{hub.URL()}, bus.WithEnvironment(func(key string) (string, bool) {
-		if key == bus.NkeySeedEnvVar {
-			return seed, true
-		}
-		return "", false
-	}))
+	client, err := bus.Connect([]string{hub.URL()}, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -131,6 +128,54 @@ func TestAListenerTakesNoEntryThatTheServerWrote(t *testing.T) {
 			}
 			requireList("a completion marker that a person wrote", "PRIV")
 			requireNoCallRefused(t, hub)
+		})
+	}
+}
+
+// TestAListenerSaysOnceThatItFoundTheBucket: a completion marker that the server wrote stands between the
+// bucket that no listing could count and Dispatch's first pass.
+func TestAListenerSaysOnceThatItFoundTheBucket(t *testing.T) {
+	t.Parallel()
+	for _, provisioned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bucket provisioned %t", provisioned), func(t *testing.T) {
+			t.Parallel()
+			hub, granted := hubOfAGrantedListener(t)
+			conn := testnats.Connect(t, hub.AdminURL)
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			logs := &logtest.Buffer{}
+			reader := newPrivateProjects(func() *natsgo.Conn { return granted }, logging.NewWithWriter("test", logs))
+			provision := func() {
+				t.Helper()
+				if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+					t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
+				}
+			}
+			requireRead := func(what string, absent, unknown int64, found int) {
+				t.Helper()
+				reader.refresh(t.Context())
+				if reader.absent() != absent || reader.unknown() != unknown {
+					t.Errorf("%s: envoy_private_projects_absent %d and envoy_private_projects_unknown %d, want %d and %d", what, reader.absent(), reader.unknown(), absent, unknown)
+				}
+				if got := strings.Count(logs.String(), privateProjectsFoundLine); got != found {
+					t.Errorf("%s: the log says %d times that the listener found the bucket, want %d:\n%s", what, got, found, logs.String())
+				}
+			}
+			if provisioned {
+				provision()
+			}
+			requireRead("before Dispatch's first pass", 1, 0, 0)
+			if !provisioned {
+				provision()
+			}
+			testnats.ServerWrites()[0].Write(t, conn, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, "")
+			requireRead("beside the server's completion marker", 0, 1, 0)
+			pass := dispatchsPass(t, hub.AdminURL, map[string]bus.ProjectPrivacy{"PRIV": {Explained: true, Newest: 5, NewestState: "committed"}})
+			pass()
+			requireRead("after Dispatch's first pass", 0, 0, 1)
+			requireRead("at the read after that", 0, 0, 1)
 		})
 	}
 }

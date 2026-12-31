@@ -16,12 +16,13 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// PublishHeaderBlock publishes on subject, as the nkey user whose seed is seed, a message whose
-// header block is block byte for byte and whose payload is data, on a connection of its own to uri
-// that speaks the client protocol itself, and closes the connection once the server has taken the
-// message: its PING after the HPUB is answered. nats.go writes a message's header block from its
-// Header map, which holds no empty line inside a block, so a test that needs a stored block with
-// bytes past its first empty line sends it this way. A refusal, the server's -ERR, fails t.
+// PublishHeaderBlock publishes on subject, as the nkey user whose seed is seed or, with no seed, as
+// the user that uri names, a message whose header block is block byte for byte and whose payload is
+// data, on a connection of its own to uri that speaks the client protocol itself, and closes the
+// connection once the server has taken the message: its PING after the HPUB is answered. nats.go
+// writes a message's header block from its Header map, which holds no empty line inside a block, so a
+// test that needs a stored block with bytes past its first empty line sends it this way. A refusal,
+// the server's -ERR, fails t.
 func PublishHeaderBlock(t testing.TB, uri, seed, subject string, block, data []byte) {
 	t.Helper()
 	parsed, err := url.Parse(uri)
@@ -47,22 +48,17 @@ func PublishHeaderBlock(t testing.TB, uri, seed, subject string, block, data []b
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(strings.TrimSpace(info), "INFO ")), &greeting); err != nil {
 		t.Fatalf("decode the server's INFO %q: %v", info, err)
 	}
-	user, err := nkeys.FromSeed([]byte(seed))
-	if err != nil {
-		t.Fatalf("read the seed: %v", err)
-	}
-	public, err := user.PublicKey()
-	if err != nil {
-		t.Fatalf("read the seed's public key: %v", err)
-	}
-	signed, err := user.Sign([]byte(greeting.Nonce))
-	if err != nil {
-		t.Fatalf("sign the server's nonce: %v", err)
-	}
-	connect, err := json.Marshal(map[string]any{
+	options := map[string]any{
 		"verbose": false, "pedantic": false, "protocol": 1, "headers": true, "no_responders": true,
-		"name": t.Name() + " raw publish", "nkey": public, "sig": base64.RawURLEncoding.EncodeToString(signed),
-	})
+		"name": t.Name() + " raw publish",
+	}
+	if seed == "" {
+		password, _ := parsed.User.Password()
+		options["user"], options["pass"] = parsed.User.Username(), password
+	} else {
+		options["nkey"], options["sig"] = signedNonce(t, seed, greeting.Nonce)
+	}
+	connect, err := json.Marshal(options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,4 +77,21 @@ func PublishHeaderBlock(t testing.TB, uri, seed, subject string, block, data []b
 			t.Fatalf("the server refused the raw publish on %s: %s", subject, strings.TrimSpace(line))
 		}
 	}
+}
+
+func signedNonce(t testing.TB, seed, nonce string) (public, signature string) {
+	t.Helper()
+	user, err := nkeys.FromSeed([]byte(seed))
+	if err != nil {
+		t.Fatalf("read the seed: %v", err)
+	}
+	public, err = user.PublicKey()
+	if err != nil {
+		t.Fatalf("read the seed's public key: %v", err)
+	}
+	signed, err := user.Sign([]byte(nonce))
+	if err != nil {
+		t.Fatalf("sign the server's nonce: %v", err)
+	}
+	return public, base64.RawURLEncoding.EncodeToString(signed)
 }

@@ -987,9 +987,6 @@ func TestAnEntryThatTheServerWroteChangesNoProject(t *testing.T) {
 // private and no switch says why, so the pass records one as it does beside no key.
 func TestAPrivateProjectWithoutItsSwitchGetsItsKeyOverTheServersEntry(t *testing.T) {
 	for _, written := range testnats.ServerWrites() {
-		if written.Name != "a deletion" && written.Name != "the value that Dispatch would write" {
-			continue
-		}
 		t.Run(written.Name, func(t *testing.T) {
 			r := newPublicRig(t)
 			r.exec(t, `update projects set visibility = 'private' where key = 'ONE'`)

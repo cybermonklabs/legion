@@ -90,10 +90,11 @@ func (p *PrivateProjects) AwaitConnected(ctx context.Context) bool {
 // error of a write that failed.
 //
 // Three forms of an entry do not count as written by Dispatch or by a person: one with the headers of a
-// message that the NATS server wrote, one with an empty value, and one whose value is a JSON object. Of the
-// three, only the first applies to a deletion. Sync tells read of no such entry, and puts in its place what
-// read says of the project: its key, or a deletion where read says nothing of it. Any other value that a
-// person writes by hand counts as a switch to private.
+// message that the NATS server wrote, or with a header block in any other form than JetStream's own, one with
+// an empty value, and one whose value is a JSON object. Of the three, only the first applies to a deletion.
+// Sync tells read of no such entry, and puts in its place what read says of the project: its key, or a
+// deletion where read says nothing of it. Any other value that a person writes by hand counts as a switch to
+// private.
 func (p *PrivateProjects) Sync(ctx context.Context, read func(ctx context.Context, named map[string]int64) (map[string]ProjectPrivacy, error)) (PrivateProjectsSync, error) {
 	synced, err := p.writer.Sync(ctx, func(ctx context.Context, named map[string]int64) (map[string]bus.ProjectPrivacy, error) {
 		projects, err := read(ctx, named)

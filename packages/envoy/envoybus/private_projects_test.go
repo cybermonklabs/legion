@@ -519,6 +519,24 @@ func TestASyncMarksNoBucketThatLacksAPrivateProject(t *testing.T) {
 	require.NotZero(t, hub.marked(t))
 }
 
+// TestASyncMarksABucketThatHoldsAPrivateProjectUnderAnotherValue: a listener reads the key alone, so a value
+// that Dispatch did not write holds the project private too, until the project's repair writes its own.
+func TestASyncMarksABucketThatHoldsAPrivateProjectUnderAnotherValue(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	writer := hub.writer(t, "writer")
+	stands := database{"AA": at(1, committed), "BB": {}}
+	_, err := hub.bucket(t).Put("BB", []byte(`{"type":"an answer"}`))
+	require.NoError(t, err)
+	unexplained := []envoybus.UnexplainedProject{{Project: "BB"}}
+	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"AA"}, Unexplained: unexplained}, stands)
+	require.NotZero(t, hub.marked(t), "the bucket reads as incomplete, although it holds each private project")
+	require.Equal(t, `{"type":"an answer"}`, hub.value(t, "BB"))
+	stands["BB"] = at(2, committed)
+	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"BB"}, Foreign: []envoybus.ForeignEntry{{Key: "BB", Found: "another value"}}}, stands)
+	require.Equal(t, "2 committed", hub.value(t, "BB"))
+}
+
 func (h privateProjectsHub) purgeSubject(t *testing.T, key string) {
 	t.Helper()
 	const stream = "KV_envoy_private_projects"

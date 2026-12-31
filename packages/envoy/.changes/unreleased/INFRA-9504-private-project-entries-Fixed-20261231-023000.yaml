@@ -11,6 +11,9 @@ body: |-
   marker `synced` is such an entry or holds no time.
   A key that a person writes by hand still makes its project private, but no longer with an empty
   value or a JSON object.
+  A read of a bucket's stream leader now takes an entry whose header block has any other form than
+  JetStream's own for one that the NATS server wrote, in each bucket that the listener and Dispatch
+  read that way.
 time: 2026-12-31T02:30:00Z
 custom:
   Issue: INFRA-9504

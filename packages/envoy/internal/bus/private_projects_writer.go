@@ -26,14 +26,17 @@ const PrivateProjectsSyncedKey = "synced"
 // NATS server wrote among them, and whether it counts: the server did not write it, and its value is a time
 // in RFC3339Nano.
 func PrivateProjectsMarker(listed Held) (found, counts bool) {
-	served := slices.Contains(listed.ServerWritten, PrivateProjectsSyncedKey)
 	for _, entry := range listed.Entries {
 		if entry.Key() == PrivateProjectsSyncedKey {
-			_, err := time.Parse(time.RFC3339Nano, string(entry.Value()))
-			return true, !served && err == nil
+			return true, markerCounts(entry)
 		}
 	}
-	return served, false
+	return false, false
+}
+
+func markerCounts(entry nats.KeyValueEntry) bool {
+	_, err := time.Parse(time.RFC3339Nano, string(entry.Value()))
+	return !isServerWritten(entry) && err == nil
 }
 
 // PrivateProjectsListedFor is how long a Sync or listener trusts a complete list while its stream
@@ -137,9 +140,10 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 // has read no marker since it started takes every project for public.
 //
 // Three forms of an entry do not count as written by Dispatch or by a person: one with the headers of a
-// message that the NATS server wrote, one with an empty value, and one whose value is a JSON object. Of the
-// three, only the first applies to a deletion. Sync tells read of no such entry, and puts in its place what
-// read says of the project: its key, or a deletion where read says nothing of it.
+// message that the NATS server wrote, or with a header block in any other form than JetStream's own, one with
+// an empty value, and one whose value is a JSON object. Of the three, only the first applies to a deletion.
+// Sync tells read of no such entry, and puts in its place what read says of the project: its key, or a
+// deletion where read says nothing of it.
 func (p *PrivateProjects) Sync(ctx context.Context, read ReadPrivacy) (PrivateProjectsSync, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -202,7 +206,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			pass.Unexplained = append(pass.Unexplained, UnexplainedProject{
 				Project: project, Revision: key.revision, State: key.state,
 			})
-			complete = complete && key.at != 0 && key.foreign == ""
+			complete = complete && key.at != 0 && key.foreign != foundDeletion
 		}
 	}
 	var failed []error
@@ -276,14 +280,21 @@ func readProjectKey(entry nats.KeyValueEntry) projectKey {
 	revision, err := strconv.ParseInt(number, 10, 64)
 	named := err == nil && revision > 0 && (state == switchPreparing || state == switchCommitted)
 	switch foreign := foreignValue(entry); {
-	case foreign && named:
+	case foreign && named && entry.Operation() == nats.KeyValuePut:
 		return projectKey{at: entry.Revision(), foreign: string(entry.Value())}
 	case foreign:
-		return projectKey{at: entry.Revision(), foreign: foundOther}
+		return projectKey{at: entry.Revision(), foreign: foundIn(entry)}
 	case !named:
 		revision, state = entry.Created().UnixMicro(), ""
 	}
 	return projectKey{at: entry.Revision(), revision: revision, state: state}
+}
+
+func foundIn(entry nats.KeyValueEntry) string {
+	if entry.Operation() != nats.KeyValuePut {
+		return foundDeletion
+	}
+	return foundOther
 }
 
 func foreignValue(entry nats.KeyValueEntry) bool {
@@ -356,22 +367,13 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 		p.copies.Listed(p.client.log(), PrivateProjectsBucket, listed)
 		standing := privateProjectsStanding{keys: make(map[string]projectKey, len(listed.Entries)), deleted: listed.Deleted, state: listed.State}
 		for _, entry := range listed.Entries {
-			if projectKeyPattern.MatchString(entry.Key()) {
-				standing.keys[entry.Key()] = readProjectKey(entry)
-			}
-		}
-		found, counts := PrivateProjectsMarker(listed)
-		standing.marked = counts
-		if found && !counts {
-			standing.foreignMarker = foundOther
-		}
-		for _, key := range listed.ServerWritten {
-			at, deleted := listed.Deleted[key]
-			switch {
-			case deleted && key == PrivateProjectsSyncedKey:
-				standing.foreignMarker = foundDeletion
-			case deleted && projectKeyPattern.MatchString(key):
-				standing.keys[key] = projectKey{at: at, foreign: foundDeletion}
+			switch key := entry.Key(); {
+			case key == PrivateProjectsSyncedKey && markerCounts(entry):
+				standing.marked = true
+			case key == PrivateProjectsSyncedKey:
+				standing.foreignMarker = foundIn(entry)
+			case projectKeyPattern.MatchString(key):
+				standing.keys[key] = readProjectKey(entry)
 			}
 		}
 		if standing.projects, err = read(ctx, standing.named()); err != nil {

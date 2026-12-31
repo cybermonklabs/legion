@@ -362,14 +362,12 @@ func (p *privateProjects) refresh(ctx context.Context) {
 		p.view.Store(nil)
 		p.failed(err)
 	case errors.Is(err, errPrivateProjectsUnsynced), errors.Is(err, errPrivateProjectsMarker):
-		p.view.Store(nil)
+		p.dropView()
 		p.failed(err)
 	case errors.Is(err, bus.ErrPublishDenied):
 		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		p.refusedOn, p.refusedUntil = conn, p.now().Add(privateProjectsRefusalBackoff)
-		if view := p.view.Swap(nil); view != nil && view.absent {
-			p.leftAbsent = true
-		}
+		p.dropView()
 		p.failed(fmt.Errorf("the listener's NATS grant does not read the bucket: %w", err))
 	case ctx.Err() != nil && errors.Is(err, context.Canceled):
 	default:
@@ -377,11 +375,16 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	}
 }
 
+func (p *privateProjects) dropView() {
+	if view := p.view.Swap(nil); view != nil && view.absent {
+		p.leftAbsent = true
+	}
+}
+
 func (p *privateProjects) failed(err error) {
 	p.lastErr = err
 	if view := p.view.Load(); view != nil && view.absent {
-		p.view.Store(nil)
-		p.leftAbsent = true
+		p.dropView()
 	}
 	if !p.failing || p.now().Sub(p.failedLogged) >= privateProjectsUnknownLogEvery {
 		p.failedLogged = p.now()
@@ -478,7 +481,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 	case !counts:
 		return nil, nil, errPrivateProjectsMarker
 	}
-	projects := append(make([]string, 0, len(held.Entries)), held.ServerWritten...)
+	projects := make([]string, 0, len(held.Entries))
 	for _, entry := range held.Entries {
 		if entry.Key() != bus.PrivateProjectsSyncedKey {
 			projects = append(projects, entry.Key())

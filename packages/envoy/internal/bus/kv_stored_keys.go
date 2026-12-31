@@ -63,16 +63,15 @@ func (e *UnreadKeysError) Error() string {
 func (e *UnreadKeysError) Is(target error) bool { return target == ErrUnreadableSubject }
 
 // Held is what a bucket holds: the leader's state that the listing started from, and the live entries in the
-// list's order. Deleted is the revision of each listed key whose newest message is a deletion. FromCopy names
-// the keys that the leader lists and did not give, and that another copy of the stream gave. ServerWritten
-// names the keys whose newest message, a value or a deletion, has the headers of one that the NATS server
-// wrote. A key of FromCopy is never among them, because another copy gives no headers.
+// list's order. A deletion that the NATS server wrote deletes nothing, so it is among them, with its operation.
+// Deleted is the revision of each listed key whose newest message is any other deletion. FromCopy names the
+// keys that the leader lists and did not give, and that another copy of the stream gave. Another copy gives no
+// headers, so there each deletion counts.
 type Held struct {
-	State         StreamState
-	Entries       []nats.KeyValueEntry
-	Deleted       map[string]uint64
-	FromCopy      []string
-	ServerWritten []string
+	State    StreamState
+	Entries  []nats.KeyValueEntry
+	Deleted  map[string]uint64
+	FromCopy []string
 }
 
 // HeldEntries is HeldEntriesFrom the state that the stream's leader gives now.
@@ -106,12 +105,9 @@ func (kv KeyValue) HeldEntriesFrom(ctx context.Context, keys string, state Strea
 	held := func() Held {
 		answer := Held{State: state, Deleted: map[string]uint64{}}
 		for _, entry := range entries {
-			if isServerWritten(entry) {
-				answer.ServerWritten = append(answer.ServerWritten, entry.Key())
-			}
 			switch {
 			case entry == nil:
-			case entry.Operation() == nats.KeyValuePut:
+			case entry.Operation() == nats.KeyValuePut, isServerWritten(entry):
 				answer.Entries = append(answer.Entries, entry)
 			default:
 				answer.Deleted[entry.Key()] = entry.Revision()

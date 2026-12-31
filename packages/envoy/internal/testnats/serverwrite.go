@@ -3,6 +3,7 @@
 package testnats
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -98,8 +99,9 @@ type ServerWrite struct {
 	Write func(t testing.TB, conn *natsgo.Conn, bucket, key, value string) uint64
 }
 
+// ServerWrites is every form of an entry that a reader of a bucket must take for no client's.
 func ServerWrites() []ServerWrite {
-	return []ServerWrite{
+	return append([]ServerWrite{
 		{"a JSON answer", func(t testing.TB, conn *natsgo.Conn, bucket, key, _ string) uint64 {
 			t.Helper()
 			return ServerWritesKey(t, conn, bucket, key, StreamInfo("KV_"+bucket), nil)
@@ -109,43 +111,58 @@ func ServerWrites() []ServerWrite {
 			request, data := NoWaitPull(t, conn, bucket)
 			return ServerWritesKey(t, conn, bucket, key, request, data)
 		}},
-		{"a stored message's text", func(t testing.TB, conn *natsgo.Conn, bucket, key, _ string) uint64 {
+		{"an empty value without headers", func(t testing.TB, conn *natsgo.Conn, bucket, key, _ string) uint64 {
 			t.Helper()
-			return serverCopiesWrite(t, conn, bucket, key, func(kv natsgo.KeyValue, written string) error {
-				_, err := kv.Put(written, []byte("a stored message"))
-				return err
-			})
+			before := LastSequence(t, conn, bucket, key)
+			if err := conn.Publish(KVSubject(bucket, key), nil); err != nil {
+				t.Fatalf("publish an empty value on %s: %v", KVSubject(bucket, key), err)
+			}
+			return awaitStored(t, "an empty value to be stored under "+KVSubject(bucket, key), conn, bucket, key, before)
 		}},
-		{"the value that Dispatch would write", func(t testing.TB, conn *natsgo.Conn, bucket, key, value string) uint64 {
-			t.Helper()
-			return serverCopiesWrite(t, conn, bucket, key, func(kv natsgo.KeyValue, written string) error {
-				_, err := kv.Put(written, []byte(value))
-				return err
-			})
-		}},
-		{"a deletion", func(t testing.TB, conn *natsgo.Conn, bucket, key, _ string) uint64 {
-			t.Helper()
-			return serverCopiesWrite(t, conn, bucket, key, func(kv natsgo.KeyValue, written string) error {
-				return kv.Delete(written)
-			})
-		}},
-	}
+	}, serverCopies()...)
 }
 
-func serverCopiesWrite(t testing.TB, conn *natsgo.Conn, bucket, key string, write func(kv natsgo.KeyValue, written string) error) uint64 {
+func serverCopies() (forms []ServerWrite) {
+	const (
+		deletion   = "KV-Operation: DEL\r\n"
+		pastTheEnd = "\r\nX-Note: after the empty line\r\n"
+		undecoded  = "no header line\r\n"
+		emptyNames = "Nats-Stream: \r\nNats-Subject: \r\nNats-Sequence: \r\nNats-Time-Stamp: \r\n"
+	)
+	for _, form := range []struct {
+		name, headers string
+		value         func(value string) string
+	}{
+		{"a stored message's text", "", func(string) string { return "a stored message" }},
+		{"the value that Dispatch would write", "", func(value string) string { return value }},
+		{"a deletion", deletion, func(string) string { return "" }},
+		{"a value whose header block goes on past its end", "X-Note: first\r\n" + pastTheEnd, func(value string) string { return value }},
+		{"a deletion whose header block goes on past its end", deletion + pastTheEnd, func(string) string { return "" }},
+		{"a value whose header block does not decode", undecoded, func(value string) string { return value }},
+		{"a deletion whose header block does not decode", deletion + undecoded, func(string) string { return "" }},
+		{"a value stored with empty headers of the server's names", emptyNames, func(value string) string { return value }},
+	} {
+		forms = append(forms, ServerWrite{form.name, func(t testing.TB, conn *natsgo.Conn, bucket, key, value string) uint64 {
+			t.Helper()
+			return serverCopiesMessage(t, conn, bucket, key, form.headers, form.value(value))
+		}})
+	}
+	return forms
+}
+
+func serverCopiesMessage(t testing.TB, conn *natsgo.Conn, bucket, key, headers, value string) uint64 {
 	t.Helper()
 	const source, written = "server-write-source", "written"
 	js, err := conn.JetStream(MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: source, Storage: natsgo.MemoryStorage})
-	if err != nil {
+	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: source, Storage: natsgo.MemoryStorage}); err != nil {
 		t.Fatalf("create %s: %v", source, err)
 	}
-	if err := write(kv, written); err != nil {
-		t.Fatalf("write %s in %s: %v", written, source, err)
-	}
+	before := LastSequence(t, conn, source, written)
+	PublishHeaderBlock(t, conn.ConnectedUrl(), "", KVSubject(source, written), []byte("NATS/1.0\r\n"+headers+"\r\n"), []byte(value))
+	awaitStored(t, "the message to copy to be stored under "+KVSubject(source, written), conn, source, written, before)
 	return ServerCopiesKey(t, conn, bucket, key, source, written)
 }
 
@@ -183,16 +200,21 @@ func (s newestSequence) String() string { return fmt.Sprintf("newest sequence %d
 
 func LastSequence(t testing.TB, conn *natsgo.Conn, bucket, key string) uint64 {
 	t.Helper()
-	js, err := conn.JetStream(MaxWait(t))
+	answer, err := conn.RequestWithContext(Context(t), "$JS.API.STREAM.MSG.GET.KV_"+bucket, []byte(`{"last_by_subj":"`+KVSubject(bucket, key)+`"}`))
 	if err != nil {
-		t.Fatalf("JetStream: %v", err)
+		t.Fatalf("ask for the newest message of %s: %v", KVSubject(bucket, key), err)
 	}
-	message, err := js.GetLastMsg("KV_"+bucket, KVSubject(bucket, key))
-	if errors.Is(err, natsgo.ErrMsgNotFound) {
-		return 0
+	var newest struct {
+		Error   *natsgo.APIError `json:"error"`
+		Message struct {
+			Sequence uint64 `json:"seq"`
+		} `json:"message"`
 	}
-	if err != nil {
-		t.Fatalf("read the newest message of %s: %v", KVSubject(bucket, key), err)
+	if err := json.Unmarshal(answer.Data, &newest); err != nil {
+		t.Fatalf("decode the newest message of %s: %v", KVSubject(bucket, key), err)
 	}
-	return message.Sequence
+	if newest.Error != nil && !errors.Is(newest.Error, natsgo.ErrMsgNotFound) {
+		t.Fatalf("read the newest message of %s: %v", KVSubject(bucket, key), newest.Error)
+	}
+	return newest.Message.Sequence
 }
