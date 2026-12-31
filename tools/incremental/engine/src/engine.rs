@@ -3956,12 +3956,15 @@ impl<'a> Engine<'a> {
         for (unit, name, kept) in all {
             let Kept::Path(path, content) = kept else { continue };
             let Some(at) = self.world.places().at(path) else { continue };
+            let (kind, has_others) = (world::kind_of(content).0, self.with_others(unit) == Some(name));
+            if kind == world::Kind::Link && has_others {
+                continue;
+            }
             is_output(&at);
             // Few of the directories lie above one, and the list of what is in one is read from the store.
-            let is_dir = world::kind_of(content).0 == world::Kind::Tree;
-            if is_dir
+            if kind == world::Kind::Tree
+                && !has_others
                 && left::number(&at).is_some_and(|number| above.contains(&number))
-                && self.with_others(unit) != Some(name)
             {
                 let entries = self.store.entries(content).ok().flatten();
                 entries.into_iter().flatten().for_each(|(below, _)| is_output(&at.join(below)));
@@ -4822,16 +4825,16 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Why the result of a unit that just ran is not one to keep, where a directory among its outputs has a file that a result of
-    /// another unit left: the run did not write it, no whole result of the unit has it, and one of the other unit had it there. A
-    /// run from nothing would not make it, and once such a directory is put back nothing shows whose the file was. A file counts
-    /// as not written if its time does not say that it is.
+    /// Why the result of a unit that just ran is not one to keep, where a directory among its outputs has a file or a link that a
+    /// result of another unit left, or an output is such a link, through which the unit wrote: the run did not make it, no whole
+    /// result of the unit has it, and one of the other unit had it there. A run from nothing would not make it, and once such an
+    /// output is put back nothing shows whose the file was. It counts as not made if its time does not say that it is.
     fn holds_what_another_left(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Option<Missing> {
         let began = clock::time_of(self.held.get(unit)?.seen_by);
         // A place is a directory, by its number, and a name in it.
         let place = |at: &Path| Some((left::number(at.parent()?)?, at.file_name()?.to_owned()));
         let mut left = HashMap::new();
-        self.each_in_a_directory(outputs, |name, at, content| {
+        self.each_that_can_be_left(outputs, |name, at, content| {
             if fs::symlink_metadata(&at).is_ok_and(|there| clock::changed(&there) <= began)
                 && let Some(place) = place(&at)
             {
@@ -4842,7 +4845,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         for record in self.store.records(unit).iter().filter(|record| record.complete == Complete::Yes) {
-            self.each_in_a_directory(&record.outputs, |_, at, content| {
+            self.each_that_can_be_left(&record.outputs, |_, at, content| {
                 place(&at)
                     .filter(|place| left.get(place).is_some_and(|(.., is)| *is == content))
                     .map(|at| left.remove(&at));
@@ -4857,9 +4860,16 @@ impl<'a> Engine<'a> {
                     && let Some(at) = self.world.places().at(path).and_then(|at| place(&at))
                     && let Some((name, at, _)) = left.get(&at).filter(|(.., is)| is == content)
                 {
+                    let is_whole = matches!(outputs.get(name), Some(Kept::Path(path, _)) if self.world.places().at(path).is_some_and(|own| own == *at));
                     let at = self.shown(at);
-                    let why =
-                        format!("its output {name} has {at}, which it did not write and a result of {other} left");
+                    let why = match is_whole {
+                        true => format!(
+                            "its output {name} is the link {at}, which it did not make and a result of {other} left"
+                        ),
+                        false => {
+                            format!("its output {name} has {at}, which it did not write and a result of {other} left")
+                        }
+                    };
                     return Some(Missing::new(Gap::OutputUnsure { output: name.clone() }, why));
                 }
             }
@@ -4867,8 +4877,8 @@ impl<'a> Engine<'a> {
         None
     }
 
-    /// The output of this unit that is a directory with a file which a result of another unit left ([`Engine::holds_what_another_left`]),
-    /// if the unit ran in this run and has one. What is in it is not all its own.
+    /// The output of this unit that has, or is, what a result of another unit left ([`Engine::holds_what_another_left`]), if the unit
+    /// ran in this run and has one. It is not all its own.
     fn with_others(&self, unit: &str) -> Option<&str> {
         match &self.of_own_run(unit)?.complete {
             Complete::No(missing) => match &*missing.gap {
@@ -4879,17 +4889,25 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Shows each file in a directory that is one of these outputs, with the name of that, where it is and its content.
-    fn each_in_a_directory(&self, outputs: &BTreeMap<String, Kept>, mut show: impl FnMut(&str, PathBuf, String)) {
+    /// Shows each file and each link in a directory that is one of these outputs, and each output that is a link, with the name of
+    /// the output, where it is and its content.
+    fn each_that_can_be_left(&self, outputs: &BTreeMap<String, Kept>, mut show: impl FnMut(&str, PathBuf, String)) {
         for (name, kept) in outputs {
             let Kept::Path(path, content) = kept else { continue };
-            if world::kind_of(content).0 != world::Kind::Tree {
+            let kind = world::kind_of(content).0;
+            if !matches!(kind, world::Kind::Tree | world::Kind::Link) {
                 continue;
             }
-            let Some(dir) = self.world.places().at(path) else { continue };
+            let Some(at) = self.world.places().at(path) else { continue };
+            if kind == world::Kind::Link {
+                show(name, at, content.clone());
+                continue;
+            }
             for (below, entry) in self.store.entries(content).ok().flatten().into_iter().flatten() {
-                if let foreseen::Entry::File(content) = entry {
-                    show(name, dir.join(below), content);
+                match entry {
+                    foreseen::Entry::File(content) => show(name, at.join(below), content),
+                    foreseen::Entry::Link(to) => show(name, at.join(below), world::link_content(&to)),
+                    _ => {}
                 }
             }
         }

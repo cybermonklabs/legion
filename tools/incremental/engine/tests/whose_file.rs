@@ -1587,6 +1587,36 @@ fn nothing_is_kept_that_rests_on_what_was_left_in_the_directory_of_another_unit(
     }
 }
 
+/// `one` left a link, and `two` writes through it, as most tools do. So a link is in the result of `two`, where a run from nothing
+/// makes a file: that result is never kept, nor is one of who looks at it, until the link goes. Where `two` makes the link itself,
+/// it is its own. `two` waits, so that the time of what it writes says that it did.
+#[test]
+fn nothing_is_kept_that_rests_on_a_link_of_another_unit_through_which_a_unit_wrote() {
+    for (two, read, is_made_anew) in [
+        ("waits, out/d/: k l", "read 1 lists out/d", false),
+        ("waits, out/d/: k l", "read 1 reads out/d/l", false),
+        ("waits, out/d/l", "read 1 reads out/d/l", false),
+        ("waits, out/d/: k l>k", "read 1 reads out/d/l", true),
+        ("waits, out/d/k, out/d/l -> k", "read 1 reads out/d/l", true),
+    ] {
+        let scratch = Scratch::new();
+        let says = Says { needs: [("two", "one"), ("read", "two")].into(), ..Says::new(&scratch) };
+        let drive = |one: &str, two: &str| words(&says.drive(&[("one", one), ("two", two), ("read", read)], &[]));
+        drive("out/d/k, out/d/l -> k", "far/2");
+        let does = if is_made_anew { "kept" } else { "ran" };
+        assert_eq!(drive("far/1", two), format!("one ran, read {does}, two ran"), "{two}, {read}");
+        assert_eq!(scratch.read("out/d/l"), "the same");
+        for _ in 0..2 {
+            assert_eq!(drive("far/1", two), format!("one kept, read {does}, two {does}"), "{two}, {read}");
+        }
+        for path in ["out/d/l", "out/d/k"] {
+            fs::remove_file(scratch.path(path)).unwrap();
+        }
+        drive("far/1", two);
+        assert_eq!(drive("far/1", two), "one kept, read kept, two kept", "{two}, {read}, deleted");
+    }
+}
+
 /// A file that moved from one unit to another is what that one has now, also in a run that is asked for neither. Where that one has
 /// another result that is whole too, nobody can tell there which of the two is wanted, and the file is in doubt.
 #[test]
@@ -1596,6 +1626,8 @@ fn what_another_unit_has_now_is_not_left_though_the_run_is_asked_for_neither() {
         (&[], true, "one kept, read kept, two kept"),
         (&["read"], false, "read kept"),
         (&["read"], true, "read ran"),
+        // Here `one` left the file, and `two`, which can still want it, has no say.
+        (&["one", "read"], false, "one kept, read ran"),
     ] {
         let scratch = Scratch::new();
         let says = Says::new(&scratch);

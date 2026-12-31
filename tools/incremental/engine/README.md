@@ -298,9 +298,10 @@ That unit runs each time, its reason names the file and the unit that left it, a
 So it is also where the unit still writes the file and does not name it as an output any more: name it.
 Once an older result of that unit is put back, the engine takes such a file away, since a result named it, and whoever reads it finds nothing there.
 Where such a file lies in a directory that another unit has as a whole, it stays, since that unit did not empty its directory, and it counts all the same.
+So does a link that another unit left, in such a directory or at the path of an output, where a unit writes through it: no result with that link is kept until somebody deletes it.
 A file in the directory that a unit has as a whole is that unit's own where only that unit's results had it: a tool can keep it there from run to run.
 Delete that directory once if you want it as from nothing.
-A unit that writes through a link which another unit left at the path of its output has the link as its output, and whoever reads it there is kept with that.
+In the same way a link is a unit's own that one of its own results had, also where the unit writes through it now.
 A file that no result ever named is not known to the engine: where a unit wrote one and does not write it any more, whoever reads it is kept with it.
 A directory that was an output as a whole goes in the same way, if that holds for each file in it.
 Else all of it stays with such a line, as with `stays: not all that is in it is as it was then` once you put something into it.
