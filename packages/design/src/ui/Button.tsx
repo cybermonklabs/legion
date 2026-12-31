@@ -10,6 +10,7 @@ import { useTooltipsOn } from "./TooltipsOff";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
+export type TextCorner = "lg" | "full";
 export type IconButtonVariant = StandardButtonVariant | "secondary-small";
 
 const COMPACT_SECONDARY =
@@ -30,6 +31,11 @@ const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
   text: `${TEXT_NAME} text-sm font-medium text-text`,
   "text-muted": `${TEXT_NAME} text-sm font-medium text-text-muted`,
   "text-inherit": TEXT_NAME,
+};
+
+const CORNER: Readonly<Record<TextCorner, string>> = {
+  lg: "rounded-lg any-pointer-coarse:before:rounded-lg",
+  full: "rounded-full any-pointer-coarse:before:rounded-full",
 };
 
 export { buttonLook };
@@ -65,14 +71,25 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: never;
+        readonly corner?: never;
         readonly type?: "button" | "submit";
       }
     | {
         readonly square: false;
-        readonly variant?: StandardButtonVariant | OwnLookVariant | TextVariant;
+        readonly variant?: StandardButtonVariant | OwnLookVariant;
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: boolean | "over-a-note";
+        readonly corner?: never;
+        readonly type?: "button" | "submit";
+      }
+    | {
+        readonly square: false;
+        readonly variant: TextVariant;
+        readonly presentation?: never;
+        readonly surface?: never;
+        readonly wrap?: never;
+        readonly corner?: TextCorner;
         readonly type?: "button" | "submit";
       }
     | ({
@@ -80,6 +97,7 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly type?: "button";
         readonly variant: "inline";
         readonly wrap?: never;
+        readonly corner?: never;
       } & InlinePresentation)
   );
 
@@ -96,6 +114,7 @@ function pressButtonLook(all: PressButtonProps): string {
   }
   const variant = all.variant ?? "secondary";
   const look = isStandard(variant) ? buttonLook(variant, all.square) : OWN_LOOK[variant];
+  if (all.corner !== undefined) return `${look} ${CORNER[all.corner]}`;
   if (!all.wrap) return look;
   if (variant === "link" || variant === "link-danger") return `${look} ${LINK_WRAPS}`;
   return `${look} ${all.wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS}`;
@@ -108,6 +127,7 @@ export function PressButton(all: PressButtonProps) {
     presentation,
     surface,
     wrap,
+    corner,
     refused,
     pending = false,
     square,

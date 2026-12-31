@@ -8,7 +8,6 @@ import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { armHandOff, armHeldControl } from "./focus-place";
 import { heldPress } from "./held-press";
 import type { MenuEntry } from "./MoreMenuBody";
-import type { PanelTriggerAppearance } from "./PanelTrigger";
 import { usePanelParts } from "./panel-parts-store";
 import { WaitingPanel } from "./WaitingPanel";
 
@@ -46,7 +45,7 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
   if (entry !== null && parts === undefined) menu = <WaitingPanel {...place} align="right" />;
   if (entry !== null && parts !== undefined) {
     const { MoreMenuBody, MoreMenuItem, MorePanelItem } = parts;
-    const appearance: PanelTriggerAppearance = { Item: MorePanelItem, kind: "item" };
+    const appearance = { Item: MorePanelItem, kind: "item" } as const;
     menu = (
       <MoreMenuBody {...place} entry={entry}>
         {display === undefined ? null : (
@@ -56,13 +55,9 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
           const { checked, label, onPress, panel } = action;
           if (panel !== undefined) {
             return (
-              <PanelAction
-                action={action}
-                appearance={appearance}
-                key={label}
-                panel={panel}
-                shown={words(action)}
-              />
+              <PanelAction action={action} appearance={appearance} key={label} panel={panel}>
+                {words(action)}
+              </PanelAction>
             );
           }
           const pressed = () => {

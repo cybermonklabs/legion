@@ -432,7 +432,7 @@ export function MountedLiveViews({
           <div
             className={
               shown
-                ? "-mx-1 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-clip px-1"
+                ? "-mx-1 -mb-2 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-clip px-1 pb-2"
                 : "contents"
             }
             style={
