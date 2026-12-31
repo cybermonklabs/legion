@@ -238,6 +238,7 @@ type personHandoverRig struct {
 	handovers        handoverHold
 	tune             func(*overrides)
 	experimentSource func(uint64) (uint64, error)
+	observeAdmit     func(string, time.Time)
 	daemonLog        io.Writer
 }
 
@@ -1085,10 +1086,23 @@ func (r *personHandoverRig) notQueued(key, status string, lines int) {
 func (r *personHandoverRig) admit(key string) func() string {
 	t := r.t
 	t.Helper()
+	observe := r.observeAdmit
+	var started time.Time
+	if observe != nil {
+		started = time.Now()
+	}
+	finishPhase := func(phase string) {
+		if observe != nil {
+			observe(phase, started)
+			started = time.Now()
+		}
+	}
 	setDispatchStatus(t, r.baseURL, key, "todo")
+	finishPhase("status_move")
 	settled(t, r.d, "admit "+key+" into a slot", func(s api.State) bool {
 		return slices.Contains(s.Admission.Active, key)
 	})
+	finishPhase("slot_wait")
 	architect := r.architectToken(key)
 	testwait.Eventually(t, "the daemon to launch the architect of "+key, func() bool {
 		for _, call := range r.rt.Calls() {
@@ -1099,9 +1113,12 @@ func (r *personHandoverRig) admit(key string) func() string {
 		return false
 	})
 	launch := lastLaunch(t, r.rt, architect)
+	finishPhase("architect_launch")
 	session, secret := registerLaunch(t, r.d, launch)
 	r.architects[key] = rigArchitect{launch: launch, session: session, secret: secret}
+	finishPhase("architect_register")
 	awaitDispatchStatus(t, r.baseURL, key, "in_progress")
+	finishPhase("dispatch_in_progress")
 	return sessionGrants(t, r.d, session, secret, key)
 }
 

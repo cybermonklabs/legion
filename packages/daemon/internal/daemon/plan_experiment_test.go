@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,9 +28,11 @@ import (
 
 func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
+	suiteStarted := time.Now()
 	t.Run("owner", func(t *testing.T) {
 		t.Parallel()
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
+		timing := newExperimentTiming(t, suiteStarted)
+		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")}, timing)
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "a" || issue.plan != string(config.PlanGroupOwner) {
 				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm a, whose plan is owner", issue.key, issue)
@@ -41,7 +45,8 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 
 	t.Run("default", func(t *testing.T) {
 		t.Parallel()
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")})
+		timing := newExperimentTiming(t, suiteStarted)
+		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")}, timing)
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "b" || issue.plan != string(config.PlanGroupDefault) {
 				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm b, whose plan is default", issue.key, issue)
@@ -54,8 +59,9 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 
 	t.Run("shares", func(t *testing.T) {
 		t.Parallel()
+		timing := newExperimentTiming(t, suiteStarted)
 		declared := planningExperiment(config.ExperimentRandom, "")
-		issues := tenIssuesUnder(t, []config.Experiment{declared})
+		issues := tenIssuesUnder(t, []config.Experiment{declared}, timing)
 		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
 			t.Fatal(err)
 		}
@@ -83,8 +89,9 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 
 	t.Run("children", func(t *testing.T) {
 		t.Parallel()
+		timing := newExperimentTiming(t, suiteStarted)
 		declared := planningExperiment(config.ExperimentRandom, "")
-		issues := childrenUnder(t, declared)
+		issues := childrenUnder(t, declared, timing)
 		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +100,8 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 
 	t.Run("control-no-experiment", func(t *testing.T) {
 		t.Parallel()
-		issues := tenIssuesUnder(t, nil)
+		timing := newExperimentTiming(t, suiteStarted)
+		issues := tenIssuesUnder(t, nil, timing)
 		err := drawnAsTheSeed(issues, planningExperiment(config.ExperimentRandom, ""), 11)
 		if err == nil {
 			t.Fatal("the comparison of the recorded arms with the seed's draws passed for a project that declares no experiment; want it to fail, since no issue holds a row of planning")
@@ -161,53 +169,178 @@ type planAnswer struct {
 	failure api.Failure
 }
 
-func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue {
+type experimentPhaseTiming struct {
+	Count   int           `json:"count"`
+	TotalNS time.Duration `json:"total_ns"`
+}
+
+func (phase *experimentPhaseTiming) add(started time.Time) {
+	phase.TotalNS += time.Since(started)
+	phase.Count++
+}
+
+type experimentTiming struct {
+	Subtest       string                           `json:"subtest"`
+	Failed        bool                             `json:"failed"`
+	StartOffsetNS time.Duration                    `json:"start_offset_ns"`
+	BodyNS        time.Duration                    `json:"body_ns"`
+	CleanupNS     time.Duration                    `json:"cleanup_ns"`
+	Phases        map[string]experimentPhaseTiming `json:"phases"`
+	StateRequests experimentPhaseTiming            `json:"state_requests"`
+
+	started, bodyEnded time.Time
+}
+
+func newExperimentTiming(t *testing.T, suiteStarted time.Time) *experimentTiming {
+	started := time.Now()
+	timing := &experimentTiming{
+		Subtest:       t.Name(),
+		StartOffsetNS: started.Sub(suiteStarted),
+		Phases:        make(map[string]experimentPhaseTiming),
+		started:       started,
+	}
+	t.Cleanup(func() {
+		timing.CleanupNS = time.Since(timing.bodyEnded)
+		timing.Failed = t.Failed()
+		summary, _ := json.Marshal(timing)
+		t.Logf("experiment_timing %s", summary)
+	})
+	return timing
+}
+
+func (timing *experimentTiming) markBodyEnd() {
+	timing.bodyEnded = time.Now()
+	timing.BodyNS = timing.bodyEnded.Sub(timing.started)
+}
+
+func (timing *experimentTiming) record(name string, started time.Time) {
+	phase := timing.Phases[name]
+	phase.add(started)
+	timing.Phases[name] = phase
+}
+
+func (timing *experimentTiming) observeDaemon(r *personHandoverRig) {
+	r.observeAdmit = timing.record
+	r.d.client.Transport = experimentStateTransport{
+		Transport: r.d.transport,
+		requests:  &timing.StateRequests,
+	}
+}
+
+type experimentStateTransport struct {
+	*http.Transport
+	requests *experimentPhaseTiming
+}
+
+func (transport experimentStateTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Method != http.MethodGet || request.URL.Path != "/legion/v1/state" || request.URL.RawQuery != "" {
+		return transport.Transport.RoundTrip(request)
+	}
+	started := time.Now()
+	response, err := transport.Transport.RoundTrip(request)
+	if err != nil {
+		transport.requests.add(started)
+		return response, err
+	}
+	response.Body = &experimentStateBody{ReadCloser: response.Body, started: started, requests: transport.requests}
+	return response, nil
+}
+
+type experimentStateBody struct {
+	io.ReadCloser
+	started  time.Time
+	requests *experimentPhaseTiming
+}
+
+func (body *experimentStateBody) Close() error {
+	err := body.ReadCloser.Close()
+	body.requests.add(body.started)
+	return err
+}
+
+func tenIssuesUnder(t *testing.T, experiments []config.Experiment, timing *experimentTiming) []drawnIssue {
 	t.Helper()
+	defer t.Cleanup(timing.markBodyEnd)
+	started := time.Now()
 	r := newPersonHandoverRig(t, len(experimentTitles))
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
+	timing.record("fixture_create", started)
+	started = time.Now()
 	r.boot()
+	timing.record("daemon_boot", started)
+	timing.observeDaemon(r)
 	issues := make([]drawnIssue, len(experimentTitles))
 	created := make([]scratchIssue, len(experimentTitles))
 	grants := make([]func() string, len(experimentTitles))
 	for i, title := range experimentTitles {
+		started = time.Now()
 		created[i] = r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
+		timing.record("issue_create", started)
 		grants[i] = r.admit(created[i].Key)
 		issues[i].key = created[i].Key
 	}
 	for i, issue := range created {
+		started = time.Now()
 		document := r.uploadDocument(issue.Key, "plan.md", ownersPlan(issue.Key))
-		issues[i].answers = []planAnswer{r.givePlan(issue.Key, document, grants[i]), r.givePlan(issue.Key, document, grants[i])}
+		timing.record("plan_upload", started)
+		started = time.Now()
+		first := r.givePlan(issue.Key, document, grants[i])
+		timing.record("register_plan_first", started)
+		started = time.Now()
+		second := r.givePlan(issue.Key, document, grants[i])
+		timing.record("register_plan_second", started)
+		issues[i].answers = []planAnswer{first, second}
+		started = time.Now()
 		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
+		timing.record("gate_register", started)
+		started = time.Now()
 		r.approve(issue.PrimaryArtifactID)
+		timing.record("gate_approve", started)
 	}
 	for i := range issues {
-		r.readDrawn(&issues[i])
+		r.readDrawn(&issues[i], timing)
 	}
 	t.Logf("the ten issues came to %+v", issues)
 	return issues
 }
 
-func childrenUnder(t *testing.T, declared config.Experiment) []drawnIssue {
+func childrenUnder(t *testing.T, declared config.Experiment, timing *experimentTiming) []drawnIssue {
 	t.Helper()
+	defer t.Cleanup(timing.markBodyEnd)
+	started := time.Now()
 	r := newPersonHandoverRig(t, len(experimentTitles)+1)
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: []config.Experiment{declared}}
 	r.experimentSource = seeded(11)
+	timing.record("fixture_create", started)
+	started = time.Now()
 	r.boot()
+	timing.record("daemon_boot", started)
+	timing.observeDaemon(r)
+	started = time.Now()
 	root := r.create(asSession, "Platform migration umbrella", map[string]any{"labels": []string{"legion"}})
+	timing.record("issue_create", started)
 	r.admit(root.Key)
 	issues := []drawnIssue{{key: root.Key}}
 	for _, title := range experimentTitles {
+		started = time.Now()
 		child := r.create(asPerson, title, map[string]any{"labels": []string{"legion"}, "parent": root.Key})
+		timing.record("issue_create", started)
+		started = time.Now()
 		r.setStatus(child.Key, "todo")
+		timing.record("status_move", started)
+		started = time.Now()
 		settled(t, r.d, "record the child "+child.Key, func(s api.State) bool {
 			recorded, ok := s.Issues[child.Key]
 			return ok && recorded.Tree == root.Key
 		})
+		timing.record("child_tree_wait", started)
 		issues = append(issues, drawnIssue{key: child.Key})
 	}
 	for i := range issues {
+		started = time.Now()
 		r.readGroup(&issues[i])
+		timing.record("draw_read", started)
 	}
 	return issues
 }
@@ -230,11 +363,14 @@ func (r *personHandoverRig) givePlan(key, document string, grant func() string) 
 	return answer
 }
 
-func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
+func (r *personHandoverRig) readDrawn(issue *drawnIssue, timing *experimentTiming) {
 	r.t.Helper()
+	began := time.Now()
 	r.readGroup(issue)
+	timing.record("draw_read", began)
 	var selected dispatch.WorkflowSnapshot
 	var started []string
+	began = time.Now()
 	testwait.Eventually(r.t, "Dispatch to start the first task of "+issue.key+"'s plan under its approved basis", func() bool {
 		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.key+"/workflow", nil, &selected)
 		started = nil
@@ -245,6 +381,7 @@ func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 		}
 		return selected.Plan != nil && selected.Approval.Approved && len(started) != 0
 	})
+	timing.record("first_task_wait", began)
 	if len(started) != 1 {
 		r.t.Fatalf("Dispatch started the tasks %v of %s's plan %+v, want its one first task", started, issue.key, selected.Plan)
 	}
