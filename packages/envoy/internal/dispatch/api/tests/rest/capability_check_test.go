@@ -475,6 +475,7 @@ func TestABorrowedTokensCheckPassesTheFenceBeforeItsTransaction(t *testing.T) {
 		{"a second read of the fence", check.WithASecondFenceRead(), []string{fence}},
 		{"a record of the use without the fence's step", check.WithTheUseUnfenced(), []string{use, person}},
 		{"a record of the person without the fence's step", check.WithThePersonUnfenced(), []string{person}},
+		{"a second record of the person that no trace saw", check.WithThePersonRepeatedUntraced(), []string{person}},
 	} {
 		faults := row.check.Faults()
 		found := strings.ToLower(strings.Join(faults, "\n"))

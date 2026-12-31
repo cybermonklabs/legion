@@ -242,7 +242,7 @@ func (caller capabilityCaller) markRecord(statements []apitest.RequestTraceState
 		if statements[i].Connection != statements[first].Connection || statements[i].Failed {
 			return
 		}
-		if slices.Contains(liftedPrepares(), sql) || !statements[i].Traced && sql == previous {
+		if slices.Contains(liftedPrepares(), sql) || !statements[i].Traced && sql == previous && expected[next-1].args == nil {
 			continue
 		}
 		if !statements[i].Traced || sql != expected[next].sql || !caller.binds(sent[i], expected[next].args) {
@@ -277,6 +277,7 @@ func (caller capabilityCaller) binds(statement storetest.SentStatement, recorded
 			if got, ok := statement.Integer(index); !ok || got != argument {
 				return false
 			}
+		case pgx.QueryRewriter:
 		default:
 			return false
 		}

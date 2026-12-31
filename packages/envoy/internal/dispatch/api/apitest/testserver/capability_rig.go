@@ -387,6 +387,16 @@ func (check BorrowedCheck) WithThePersonUnfenced() BorrowedCheck {
 	return check.without(check.person+1, check.personStep+1)
 }
 
+// WithThePersonRepeatedUntraced is the check that records the session's person twice, the second time
+// with no status observation of the statement.
+func (check BorrowedCheck) WithThePersonRepeatedUntraced() BorrowedCheck {
+	again := check.statements[check.person]
+	again.Traced = false
+	check.statements = slices.Insert(slices.Clone(check.statements), check.person+1, again)
+	check.sent = slices.Insert(slices.Clone(check.sent), check.person+1, check.sent[check.person])
+	return check
+}
+
 func (check BorrowedCheck) without(from, to int) BorrowedCheck {
 	check.statements = slices.Delete(slices.Clone(check.statements), from, to)
 	check.sent = slices.Delete(slices.Clone(check.sent), from, to)

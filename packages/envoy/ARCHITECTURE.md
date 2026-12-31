@@ -902,6 +902,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A row that an agent session writes takes its project from that session's row in `agent_sessions`, so a request records the session's use before it writes anything.
   It records the use where it is charged for its database time, once it goes on as that session or through it (`WriteAsSession` and `ActThroughSession`, `internal/dispatch/api/core/session_use.go`), so one place names the session for both.
   A session that its own token proves is recorded earlier, when the token is checked.
+  Where a Legion daemon borrowed that token for a write, the record waits until the daemon's fence has let the write through.
   A check that can still discard the session records nothing (`ResolveBearerSession`).
   A daemon's write with a borrowed token records it later, after the fence's first check.
   A read at a past time records the use too, because the agent gets what its credential may see now.

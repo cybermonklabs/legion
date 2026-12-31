@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The first write that a Legion daemon makes with a session's token always records whose session it
+  is, also where it waits for a raise of the project's fence that then fails. Before, the write could
+  go on without that record.
+time: 2026-12-31T02:00:00Z
+custom:
+  Issue: INFRA-7307
