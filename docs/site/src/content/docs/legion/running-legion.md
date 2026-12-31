@@ -632,8 +632,8 @@ Dispatch read them, delete the files, then install every App from
   Claude Code agent's conversation, which the session database holds. A Codex role's session home
   is on the issue's disk, so it outlives the pod only where that disk does.
   The daemon keeps admitted issues' pods between turns.
-  Ordinary issue teardown can delete the pod without reading its workspace.
-  A separate cleanup pass ends such a pod that still stands after the close, once no role of it works, and reads no workspace either.
+  Ordinary issue teardown deletes the pod without reading its workspace.
+  So does the separate cleanup pass for a pod that still stands after its issue's close, once no role of it works.
   The daemon saves and restores no workspace.
   The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the

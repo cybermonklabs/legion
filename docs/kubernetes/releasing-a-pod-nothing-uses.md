@@ -17,7 +17,9 @@ The issue's park or close was its one close: it stopped or closed each of its cl
 Nothing else of its tree closes it again before the tree's cleanup: where a root leaves the workflow, its linger passes over each child that the daemon had recorded as closed (`beginLinger`, `internal/workflow/linger.go`).
 Once a pod that stands after the close has no turn in progress, no delivery waiting for a role of it and no background work reported, the pass finishes that close:
 it stops each live claim and suspends the issue's Sandbox, which deletes it with the pod and the disk.
-The pass reads no workspace, so a commit or a change that only that disk holds goes with the pod: durable work belongs in pushed commits or in Dispatch.
+The pass reads no workspace, and it pushes and saves nothing, so work that only the pod's disk holds goes with the pod.
+That is every commit and edit not pushed, `$TMPDIR`, every ignored file, each role's home with its Oh My Pi state, a test Postgres and the workspace's CodeGraph index.
+To take such work out first, follow [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod).
 The stops and the suspension carry the newest turn start the pass read, so a turn that starts after it leaves them without acting, and the next pass decides the close again.
 The close keeps the pod while a role stop or a Sandbox suspension of the issue is still queued, or a look of the issue's production check or a retro after its close is open (`tree_not_live`).
 A retro that is a task in Dispatch is open until it has reported, as long as its attempt is current and its team holds its plan.
@@ -36,28 +38,6 @@ When a tree starts lingering, it keeps a verifying member's production-check wor
 The member's last open check or retro queues teardown of its Sandbox when it ends and neither kind of work remains open.
 The pod does not wait for the tree's linger to end or for an idle timer.
 An issue whose Sandbox the runtime does not hold, which is nearly every such issue, is passed over with no line and no record.
-
-**What a read of a workspace counts.**
-The release of a project reads the workspace of each pod ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)); the close of a left pod makes no such read.
-The read counts every commit under a working copy, a local bookmark, a local tag or a side head the clone made that no branch or tag on origin reaches, and a change in the working copy (`workspace.ReadWork`, `internal/workspace/work.go`).
-A side head the clone made is a visible head that no working copy and no bookmark reaches and that origin's branches and tags did not reach at the jj operation that made it, such as a role's change left behind when the role ran `jj new <base>` over it; jj's evolution log names that operation (`ownSideHeads`).
-A commit with no change and no description counts for nothing, and so does a commit that an origin branch or a tag known to be on origin reaches.
-So the heads of branches the remote deleted after their merge, which Legion's clones keep visible (`git.abandon-unreachable-commits = false`), and `main`'s commits newer than the issue's branch read as nothing unpushed.
-An otherwise-unreferenced commit that an origin fetch left visible after origin rewrote or deleted its branch does not count: origin's branch reached it when the fetch brought it in, and it may be another issue's or person's work.
-An older pod's reader can answer the ordinary read without counting side heads.
-When such a reader answers clean, the daemon asks that pod's launcher for the all-head read instead.
-That read also counts commits a fetch left visible, so it can keep a pod for those commits.
-If the launcher cannot affirm the all-head read, the read fails.
-Where jj lists work, Git reads each commit's actual parents and leaves out work reached by origin branches, origin tag targets recorded by jj or merged heads (`lessGitReaches`, `internal/workspace/work.go`).
-If the jj query for origin tag targets fails, the read fails.
-Issue pods do not fetch origin tags by default, so a tag a role fetches into the clone with Git can still count as local work until the daemon's [bounded live check of origin](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) confirms it.
-The daemon sends the read only confirmed final heads of merged pull requests in the issue's own repository (`store.Store.MergedHeads`), validated as whole SHA-1 or SHA-256 commit ids and never all zeros.
-The repository match ignores case and uses `github_repo`, or `repo` when `github_repo` is empty.
-A queued start, pending delivery, next-change start, linked repository or missing repository identity authorizes no exclusion.
-The read leaves each confirmed head in the workspace's object format and its ancestors out, because a squash merge leaves a pull request's final head on no branch of `origin` once GitHub deletes the branch, and ignores merged heads of another object format before excluding commits or traversing Git history.
-Current daemon code sets neither `merge_head_confirmed` nor `head_confirmed`, so historical unconfirmed squash-merge heads are not excluded.
-On an ephemeral disk nothing else is kept: `$TMPDIR`, every ignored file, every file jj does not snapshot, each role's home with its Oh My Pi state, a test Postgres and the workspace's CodeGraph index go with the pod, and a kept volume keeps those of them that are on it.
-To take a pod whose workspace holds such work, follow [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod).
 
 **What an operator reads.**
 Each issue of `GET /legion/v1/state` carries the standing hold of its pod as `podHold`: `{reason, firstAt, at, detail}`, the hold's recorded name, the first and the newest pass of its streak, and its detail cut to its first 200 characters, absent where the record holds none.
