@@ -414,6 +414,7 @@ Two names with one number can cost a run, and never a wrong keep.
 - `views` gives lists a name, and `{"view": "name"}` in a list stands for all that the other list has.
   So put together once what a module gives to all who import it: the lists of its own imports, and then itself.
   A name counts in the whole project, for any unit.
+  Where two units give one name in a run, they give the same list, also where one of them is listed only once its maker ended: another list is an error.
   An answer of yours to a known question can rest on a list too, such as `"rests_on": [{"view": "name"}]`.
 - An entry `[question, answer]` gives a question with its answer.
   Do that only where the answer cannot change while the engine runs, as for the files of a compiler.

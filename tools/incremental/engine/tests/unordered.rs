@@ -1147,6 +1147,76 @@ fn an_answer_on_a_list_that_gets_entries_after_the_decision_is_asked_for_in_the_
     }
 }
 
+/// `first`, `old`, `pack`, and `new`, which `pack` makes. `old` gives the name `late` the list `of_old`, where that is one, and `new`
+/// gives it `of_new`. Both are asked for whenever the units are.
+fn two_that_give_one_name<'a>(
+    scratch: &'a Scratch,
+    of_old: impl Fn() -> Option<Vec<Seen>> + 'a,
+    of_new: impl Fn() -> Vec<Seen> + 'a,
+) -> Closures<'a> {
+    let answer = move |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => {
+            let views = of_old().into_iter().map(|list| ("late".to_owned(), list)).collect();
+            let pack = Unit { makes: true, ..needs("pack", &["first"]) };
+            value(json!([unit("first"), Unit { views, ..unit("old") }, pack]))
+        }
+        Question::Units(Some(_)) => {
+            value(json!([Unit { views: [("late".to_owned(), of_new())].into(), ..needs("new", &["pack"]) }]))
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let to = format!("{name}.txt");
+        scratch.write(&to, name);
+        with_path(done(name, vec![]), "text", &to)
+    };
+    Closures::new(vec![], answer, run)
+}
+
+fn of_first() -> Vec<Seen> {
+    vec![Seen::Asked(Question::Output("first".to_owned(), "text".to_owned()))]
+}
+
+/// `old` gives the name from the start, and `new` once `pack` ended. The same list is no error, and another one is, in each run. In a
+/// later run of the same engine `old` gives it no more, and `new` can give what it likes.
+#[test]
+fn two_units_that_give_one_name_two_lists_are_an_error_also_where_one_is_listed_later() {
+    let scratch = Scratch::new();
+    let (old, new) = (RefCell::new(Some(Vec::new())), RefCell::new(Vec::new()));
+    let mut plugin = two_that_give_one_name(&scratch, || old.borrow().clone(), || new.borrow().clone());
+    let mut engine = scratch.engine(&mut plugin);
+    let mut run = || drive(&mut engine, &[], 4).map(|ends| ends.values().filter(|end| end.is_good()).count());
+    assert_eq!(run().unwrap(), 4, "the same list");
+    new.replace(of_first());
+    for number in 0..2 {
+        let why = run().expect_err("two lists").to_string();
+        assert!(why.contains("old and new give two lists the name late"), "{number}: {why}");
+    }
+    old.replace(None);
+    assert_eq!(run().unwrap(), 4, "`old` gives it no more");
+    old.replace(Some(of_first()));
+    assert_eq!(run().unwrap(), 4, "the same list again");
+    old.replace(Some(Vec::new()));
+    new.replace(Vec::new());
+    assert_eq!(run().unwrap(), 4, "both give the list that they gave before");
+}
+
+/// The two give the same list, until the units of the project are asked for again once `pack` ran: `old` gives another one then, and
+/// what `pack` makes is as it was.
+#[test]
+fn a_name_that_gets_another_list_at_the_end_of_the_run_is_an_error_where_another_unit_gives_it() {
+    let scratch = Scratch::new();
+    let is_listed = Cell::new(false);
+    let of_old = || Some(if is_listed.get() { of_first() } else { Vec::new() });
+    let of_new = || {
+        is_listed.set(true);
+        Vec::new()
+    };
+    let mut plugin = two_that_give_one_name(&scratch, of_old, of_new);
+    let why = drive(&mut scratch.engine(&mut plugin), &[], 4).expect_err("two lists").to_string();
+    assert!(why.contains("old and new give two lists the name late"), "{why}");
+}
+
 /// Answers that rest on the load of the project, of a plug-in that names no program that loads it. They count for one run: its end
 /// does not ask for them again after a unit ran, and the next run asks for them anew, so what the plug-in says otherwise there
 /// starts the unit.

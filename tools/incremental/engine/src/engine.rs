@@ -2505,15 +2505,21 @@ impl<'a> Engine<'a> {
         self.find(None, &[question])?;
         let answer = self.answer(None, question).clone();
         let of_unit = of.map(str::to_owned);
+        self.lists.is_asked_for(&of_unit);
         let before = self.listed.get(&of_unit);
         if let Some(units) = before.filter(|(before, _)| *before == answer && answer != Answer::Unknown) {
-            return Ok(units.1.clone());
+            let units = units.1.clone();
+            // The project's list can have got another list since for a name that one of these gives too.
+            if of.is_some() {
+                self.take_lists(units.iter(), Some(&of_unit))?;
+            }
+            return Ok(units);
         }
         let units = self
             .listed_units(question, of)?
             .ok_or_else(|| Error::new(format!("{} has no value", text(self.store.facts.questions.get(question)))))?;
         let units: Rc<[Unit]> = units.into();
-        self.take_lists(units.iter())?;
+        self.take_lists(units.iter(), Some(&of_unit))?;
         self.listed.insert(of_unit, (answer, units.clone()));
         Ok(units)
     }

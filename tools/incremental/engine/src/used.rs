@@ -21,7 +21,7 @@ use crate::store::{Record, Sees};
 use crate::today::highest;
 use crate::views::{self, Item, Keys, Pair, SetNo, ViewNo, Views};
 use crate::world::{Moment, Since, World};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -69,6 +69,8 @@ pub(super) struct Lists {
     changed: Set<QuestionNo>,
     /// Whether the run decided about any unit yet.
     has_decided: bool,
+    /// Whose units were asked for since those of the project were: theirs, and those that a unit makes.
+    asked_for: HashSet<Option<String>>,
     of_unit: HashMap<String, Rc<[Entry]>>,
     /// Today's answers for each list with a name, and for each question that lets a list have none.
     found: Map<QuestionNo, Option<Found>>,
@@ -139,6 +141,15 @@ impl Lists {
     pub fn begin_run(&mut self) {
         self.changed.clear();
         self.has_decided = false;
+    }
+
+    /// Notes that the units of the project are asked for, or those that this one makes. What a maker lists can be another thing
+    /// once the project's units are asked for again, so no list from before that counts beside them.
+    pub fn is_asked_for(&mut self, of: &Option<String>) {
+        if of.is_none() {
+            self.asked_for.clear();
+        }
+        self.asked_for.insert(of.clone());
     }
 
     /// The highest number that `of_output` gives for an output in the list with this name, also in a list in it ([`highest`]).
@@ -215,8 +226,14 @@ impl Engine<'_> {
         self.lists.from_runs = true;
     }
 
-    /// Takes the lists of these units.
-    pub(super) fn take_lists<'u>(&mut self, units: impl Iterator<Item = &'u Unit>) -> Result<()> {
+    /// Takes the lists of these units, which the plug-in gave just now as those `of` the project or of a unit that makes them,
+    /// or which are decided now. A name has one list in a run, whoever gives it: a unit that is kept by it would else stay kept
+    /// on the one, where a run would see the other.
+    pub(super) fn take_lists<'u>(
+        &mut self,
+        units: impl Iterator<Item = &'u Unit>,
+        of: Option<&Option<String>>,
+    ) -> Result<()> {
         let mut said: Map<QuestionNo, &str> = Map::default();
         for unit in units {
             match &unit.sees {
@@ -231,12 +248,15 @@ impl Engine<'_> {
             for (name, list) in &unit.views {
                 let question = self.number(Question::View(name.clone()));
                 let entries = self.entries(list)?;
-                let before = self.lists.named.insert(question, entries.clone());
+                let before = self.lists.named.get(&question);
                 let is_first = before.is_none();
-                let is_other = before.is_some_and(|before| before != entries);
-                if let Some(other) = said.insert(question, &unit.unit).filter(|_| is_other) {
+                let is_other = before.is_some_and(|before| *before != entries);
+                let other = said.insert(question, &unit.unit).filter(|_| is_other);
+                let elsewhere = || self.gives_otherwise(of.filter(|_| is_other)?, unit, name, list);
+                if let Some(other) = other.or_else(elsewhere) {
                     return Err(Error::new(format!("{other} and {} give two lists the name {name}", unit.unit)));
                 }
+                self.lists.named.insert(question, entries);
                 self.lists.epoch += u64::from(is_other);
                 if self.lists.has_decided && (is_first || is_other) {
                     self.lists.changed.insert(question);
@@ -244,6 +264,15 @@ impl Engine<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Another unit that gives this name another list, among those that were asked for since the project's were ([`Lists::is_asked_for`])
+    /// and that are not `of` the same.
+    fn gives_otherwise(&self, of: &Option<String>, unit: &Unit, name: &str, list: &[Seen]) -> Option<&str> {
+        let lists = self.listed.iter().filter(|(one, _)| *one != of && self.lists.asked_for.contains(*one));
+        let mut others = lists.flat_map(|(_, (_, units))| units.iter()).filter(|other| other.unit != unit.unit);
+        let gives = |other: &&Unit| other.views.get(name).is_some_and(|given| given[..] != *list);
+        others.find(gives).map(|other| other.unit.as_str())
     }
 
     fn entries(&mut self, list: &[Seen]) -> Result<Rc<[Entry]>> {
@@ -270,7 +299,7 @@ impl Engine<'_> {
 
     /// What each of these units sees today. All that they need is settled.
     pub(super) fn sights(&mut self, units: &[&Unit]) -> Result<Vec<Sight>> {
-        self.take_lists(units.iter().copied())?;
+        self.take_lists(units.iter().copied(), None)?;
         self.lists.has_decided = true;
         self.lists.answers = Map::default();
         let lists: Vec<Option<Rc<[Entry]>>> =
