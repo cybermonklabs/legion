@@ -154,6 +154,11 @@ struct Held {
     content: Option<String>,
 }
 
+/// An answer that is kept, with how many outputs were foreseen to be put back when it was found ([`Foreseen::count`]), and with the
+/// time right before that where the question [`is_of_entries`]. The last part says whether what it rests on is another one after it
+/// was read than the kept looks say, once somebody asked ([`World::moved_by_read`]).
+type KeptAnswer = (Option<Answer>, u64, Option<SystemTime>, Option<bool>);
+
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
 struct Looks {
     /// No other looks of this process have this number. What is worked out from them holds as long as it is the same. It is
@@ -172,9 +177,7 @@ struct Looks {
     /// How each directory on the way of a path leads elsewhere ([`Ways`]), by the bytes of its path as [`Path::components`]
     /// gives it. Each was worked out from the looks at paths and links above, and goes with any of them.
     ways: Map<Vec<u8>, Option<Rc<Way>>>,
-    /// The answers, each with how many outputs were foreseen to be put back when it was found ([`Foreseen::count`]), and with
-    /// the time right before that where the question [`is_of_entries`].
-    answers: Map<Question, (Option<Answer>, u64, Option<SystemTime>)>,
+    answers: Map<Question, KeptAnswer>,
     /// The questions whose answers went while the others stayed, each with the number of the looks since then.
     gone: Vec<(u64, Question)>,
     /// Where the engine put an output while these looks stayed, each with the number of the looks since then.
@@ -512,7 +515,7 @@ impl All {
                 theirs.into_iter().for_each(|(path, look)| self.look(path, follow, look));
             }
         }
-        for (question, (answer, _, at)) in looks.answers {
+        for (question, (answer, _, at, _)) in looks.answers {
             if let Some(at) = at {
                 self.answer(question, answer, at, places);
             }
@@ -1140,7 +1143,7 @@ impl World {
         // is another one now, although nothing changed: that costs time, and nothing is overlooked.
         let another = another.or_else(|| {
             let kept = kept.iter().flat_map(|looks| &looks.answers);
-            let kept = kept.filter_map(|(question, (answer, _, at))| Some((question, answer, (*at)?)));
+            let kept = kept.filter_map(|(question, (answer, _, at, _))| Some((question, answer, (*at)?)));
             let answers = all.answers.iter().map(|(question, (answer, at))| (question, answer, *at)).chain(kept);
             let paths =
                 answers.filter_map(|(question, then, at)| Some((question, then, at, self.place(path_of(question)?))));
@@ -1250,7 +1253,7 @@ impl World {
                 looks.links.remove(bytes(&path));
             }
             for question in questions {
-                if let Some((answer, _, Some(at))) = looks.answers.remove(&question)
+                if let Some((answer, _, Some(at), _)) = looks.answers.remove(&question)
                     && let Some(all) = &mut *all
                 {
                     all.answer(question.clone(), answer, at, &self.places);
@@ -1721,7 +1724,7 @@ impl World {
         let kept = looks.as_ref().filter(|_| !is_anew).and_then(|looks| looks.answers.get(question).cloned());
         drop(looks);
         // An answer from before an output was foreseen to be put back holds where it is not about that output.
-        if let Some((kept, of, _)) = kept
+        if let Some((kept, of, ..)) = kept
             && (of == count || !self.is_about_foreseen(question, of))
         {
             if of != count
@@ -1742,7 +1745,7 @@ impl World {
         let at = is_of_entries(question).then(SystemTime::now);
         let found = self.answer_now(question);
         if let Some(looks) = &mut *self.looks.borrow_mut() {
-            looks.answers.insert(question.clone(), (found.clone(), count, at));
+            looks.answers.insert(question.clone(), (found.clone(), count, at, None));
             if let Some(by_path) = &mut looks.by_path {
                 by_path.add_question(question);
             }
@@ -2296,6 +2299,38 @@ impl World {
     /// same now. That shows no more than that: what was not there may have come and gone, and nobody can tell. For what the
     /// kernel makes up when it is read it is all that can be known, and this then says [`Since::Same`].
     pub fn since(&self, question: &Question, moment: Moment, is_known: bool) -> Since {
+        if self.moved_by_read(question) {
+            return Since::Changed;
+        }
+        self.since_by_looks(question, moment, is_known)
+    }
+
+    /// No look from before an answer was read may vouch for that answer: whoever writes a file between the look and the read is not
+    /// in the look, and what he wrote is in the answer. The look can be of the same question, or of another one about the same
+    /// file, as of a tree and of a file in it, or of a file and a link to it. So what an answer rests on is looked at once more
+    /// after the read, the first time that somebody asks. Where that shows a change that the looks which are kept do not show, the
+    /// answer counts as changed for as long as it is kept. Without looks that are kept, each look comes after the read anyway.
+    fn moved_by_read(&self, question: &Question) -> bool {
+        let looks = self.looks.borrow();
+        let Some((at, moved)) = looks.as_ref().and_then(|looks| Some((looks.at, looks.answers.get(question)?.3)))
+        else {
+            return false;
+        };
+        drop(looks);
+        // Where the clock was put back, no look tells anything, and `since` says so itself.
+        if moved.is_some() || at.is_lost() {
+            return moved == Some(true);
+        }
+        let by_kept = self.anew_since(None, || self.since_by_looks(question, at, true));
+        let after = self.anew_since(Some(SystemTime::now()), || self.since_by_looks(question, at, true));
+        let moved = after > by_kept;
+        if let Some(one) = self.looks.borrow_mut().as_mut().and_then(|looks| looks.answers.get_mut(question)) {
+            one.3 = Some(moved);
+        }
+        moved
+    }
+
+    fn since_by_looks(&self, question: &Question, moment: Moment, is_known: bool) -> Since {
         let _span = Span::new(Class::Look);
         // Each of these is the same for as long as this process runs.
         if let Question::Variable(_)
@@ -2381,10 +2416,13 @@ impl World {
     /// of the directories on the way, and not from its times. So the right is looked at once more, and only another answer
     /// counts, or a time that shows that the mode, owner or access list changed since the moment ([`World::look`]).
     pub fn right_since(&self, question: &Question, then: &Answer, moment: Moment) -> Since {
-        self.anew_since(Some(SystemTime::now()), || match self.answer_now(question) {
-            Some(now) if now == *then => self.since(question, moment, true),
+        match self.anew_since(Some(SystemTime::now()), || self.answer_now(question)) {
+            // Not by a look from before this answer, as in `moved_by_read`.
+            Some(now) if now == *then => {
+                self.anew_since(Some(SystemTime::now()), || self.since_by_looks(question, moment, true))
+            }
             _ => Since::Changed,
-        })
+        }
     }
 
     /// Notes that the times of this directory say which entries it has, where that has to be so still later.
