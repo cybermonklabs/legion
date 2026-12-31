@@ -741,6 +741,8 @@ func closeAtTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 		testwait.Returns(t, "every connection of "+what+" to come back, so the pool closes", pool.Close)
 		return
 	}
+	before, late := probeHeld(pool), time.Since(hangGuardAt(end))
+	began := time.Now()
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
@@ -751,7 +753,13 @@ func closeAtTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 	select {
 	case <-closed:
 	case <-guard.C:
-		t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, hangGuardPastEnd())
+		at := probeHeld(pool)
+		select {
+		case <-closed:
+			t.Fatalf("PROBE %s: the cleanup began %s past the guard; acquired/total before Close: %s; at the guard: %s; Close returned %s after it began", what, late, before, at, time.Since(began))
+		case <-time.After(3 * time.Second):
+			t.Fatalf("PROBE %s: the cleanup began %s past the guard; acquired/total before Close: %s; Close had not returned 3s later: %s", what, late, before, probeHeld(pool))
+		}
 	}
 }
 
@@ -2109,4 +2117,12 @@ func randomSuffix() (string, error) {
 		return "", fmt.Errorf("random database name: %w", err)
 	}
 	return hex.EncodeToString(suffix[:]), nil
+}
+
+func probeHeld(pool *store.Pool) string {
+	var held []string
+	for _, s := range pool.Stats() {
+		held = append(held, fmt.Sprintf("%s %d/%d", s.Name, s.Stat.AcquiredConns(), s.Stat.TotalConns()))
+	}
+	return strings.Join(held, ", ")
 }
