@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"runtime/pprof"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -152,11 +151,7 @@ func (p *PoolStatements) Drive(t *testing.T, what string, send func()) {
 }
 
 func goroutinesOfWindow(window string) string {
-	label := driveWindowLabel + ": " + strconv.Quote(window)
-	return strings.Join(slices.DeleteFunc(goroutinetest.Traces(), func(trace string) bool {
-		header, frames, _ := strings.Cut(trace, "\n")
-		return !strings.Contains(header, label) || !strings.Contains(frames, "github.com/sjawhar/envoy/")
-	}), "\n\n")
+	return strings.Join(goroutinetest.Labelled(driveWindowLabel, window, "github.com/sjawhar/envoy/"), "\n\n")
 }
 
 func (p *PoolStatements) Settle(t *testing.T, what string) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,10 +18,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -417,7 +418,8 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
-	r.start()
+	const label, intake = "gap check", "the intake"
+	pprof.Do(t.Context(), pprof.Labels(label, intake), func(context.Context) { r.start() })
 	r.awaitBound()
 	release, reached := r.blockCommits(nil)
 	t.Cleanup(release)
@@ -428,18 +430,13 @@ func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 		_, err := r.js.GetMsg(testnatsstream.NotificationsStream, blocked)
 		return err, errors.Is(err, natsgo.ErrMsgNotFound)
 	})
-	var expired time.Time
-	if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&expired); err != nil {
-		t.Fatalf("read the database's clock: %v", err)
+	running := goroutinetest.Labelled(label, intake, "delivery.(*CIIntake).")
+	held := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).commit(") })
+	watching := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).deliver.func") })
+	if len(running) != 2 || !held || !watching {
+		t.Fatalf("while its commit is held the intake runs %d goroutines, want two, its delivery loop in the commit and the watch on its hold: a gap check on a timer would be one more\n%s",
+			len(running), strings.Join(running, "\n\n"))
 	}
-	testwait.Until(t, "the intake to renew its hold a second after the message expired", func() (time.Time, bool) {
-		var until time.Time
-		if err := r.pool.QueryRow(t.Context(), `select expires_at from duty_holds where name = $1`,
-			intakeHoldName(bus.DispatchCIDurable)).Scan(&until); err != nil {
-			t.Fatalf("read the intake's hold: %v", err)
-		}
-		return until, until.Add(-intakeHoldTTL).After(expired.Add(time.Second))
-	})
 	if gaps := r.gapRows(); len(gaps) != 0 || r.watches.Load() != watched {
 		t.Fatalf("checks while blocked: %d; gaps %+v", r.watches.Load()-watched, gaps)
 	}

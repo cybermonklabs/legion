@@ -47,6 +47,14 @@ func Trace(id uint64) (string, bool) {
 	return header + "has returned", false
 }
 
+func Labelled(key, value, frame string) []string {
+	label := key + ": " + strconv.Quote(value)
+	return slices.DeleteFunc(Traces(), func(trace string) bool {
+		header, frames, _ := strings.Cut(trace, "\n")
+		return !strings.Contains(header, label) || !strings.Contains(frames, frame)
+	})
+}
+
 func Running(frame string) []uint64 {
 	var ids []uint64
 	for _, trace := range Traces() {
