@@ -27,6 +27,7 @@ type nodeSnapshot struct {
 	fields                                           map[string]string
 	serves, informedBy                               []string
 	siblings                                         []graphstore.Sibling
+	wording                                          graphstore.ConversationWording
 }
 
 func (n nodeSnapshot) parent(issue string) conversationKey {
@@ -61,7 +62,9 @@ var nodeSnapshotSQL = `
 	                 select distinct on (t.to_kind, t.to_id) t.to_kind || '/' || t.to_id as source, t.asserted from graph_tuples t
 	                 where t.from_kind = key.kind and t.from_id = key.id and t.kind = '` + graphstore.TupleInformedBy + `'
 	                 order by t.to_kind, t.to_id, t.seq desc) i where i.asserted), '{}'::text[]),
-	       coalesce(` + graphstore.NodeRevisionSQL("key.kind", "key.id") + `, '')
+	       coalesce(` + graphstore.NodeRevisionSQL("key.kind", "key.id") + `, ''),
+	       case when key.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
+	            then ` + graphstore.ConversationLogSQL("key.kind", "key.id") + ` end
 	from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
 	join graph_nodes node on node.kind = key.kind and node.id = key.id
 	left join lateral (
@@ -99,10 +102,15 @@ func readNodeSnapshots(ctx context.Context, q store.Queryer, keys []conversation
 	for rows.Next() {
 		var key conversationKey
 		var node nodeSnapshot
-		var author, fields []byte
+		var author, fields, log []byte
 		if err := rows.Scan(&key.kind, &key.id, &node.state, &author, &node.text, &node.underKind, &node.underID, &node.place,
-			&fields, &node.serves, &node.informedBy, &node.revision); err != nil {
+			&fields, &node.serves, &node.informedBy, &node.revision, &log); err != nil {
 			return nil, fmt.Errorf("read a node a write changed: %w", err)
+		}
+		if log != nil {
+			if node.wording, err = graphstore.ReadConversationWording(log); err != nil {
+				return nil, fmt.Errorf("read what is in force of %s/%s: %w", key.kind, key.id, err)
+			}
 		}
 		if err := json.Unmarshal(author, &node.author); err != nil {
 			return nil, fmt.Errorf("decode the author of %s/%s: %w", key.kind, key.id, err)
@@ -251,6 +259,7 @@ func (s *Server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.A
 			before = was
 		}
 		node.Fields, node.Serves = changedFields(before, now)
+		addAccepted(&node, issue, was.state, now)
 		nodes = append(nodes, node)
 	}
 	if len(nodes) == 0 {
@@ -276,14 +285,17 @@ func nodeAct(was *nodeSnapshot, now nodeSnapshot, writer model.Actor) string {
 	case was.state == now.state && (was.revision == now.revision || now.state == graphstore.StateGone || sameContent(*was, now)):
 		return ""
 	case now.state == graphstore.StateGone && was.state != graphstore.StateGone:
-		if graphstore.SameWriter(now.author, writer) {
-			return model.NodeActWithdrawn
-		}
-		return model.NodeActRejected
+		return removalAct(now.author, writer)
 	case was.state == graphstore.StateGone:
 		return model.NodeActRestored
 	case was.state == graphstore.StateProposed && now.state == graphstore.StateSettled:
+		if change := now.wording.Decided; change != nil && now.wording.Current.Same(change.Accepted) &&
+			!(graphstore.MaySettleConversationNode(writer) && change.Proposed.Same(change.Accepted)) {
+			return removalAct(change.By, writer)
+		}
 		return model.NodeActAccepted
+	case was.state == graphstore.StateSettled && now.wording.Waiting != nil && graphstore.MaySettleConversationNode(writer):
+		return model.NodeActRestored
 	case was.text != now.text:
 		return model.NodeActEdited
 	case was.underKind != now.underKind || was.underID != now.underID || was.place != now.place:
@@ -292,6 +304,40 @@ func nodeAct(was *nodeSnapshot, now nodeSnapshot, writer model.Actor) string {
 		return model.NodeActProposed
 	}
 	return model.NodeActEdited
+}
+
+func removalAct(author, writer model.Actor) string {
+	if graphstore.SameWriter(author, writer) {
+		return model.NodeActWithdrawn
+	}
+	return model.NodeActRejected
+}
+
+func addAccepted(node *model.ChangedNode, issue, before string, now nodeSnapshot) {
+	change := now.wording.Waiting
+	if before == graphstore.StateProposed && now.state == graphstore.StateSettled {
+		change = now.wording.Decided
+	}
+	if change == nil {
+		return
+	}
+	accepted, proposed := versionSnapshot(change.Accepted), versionSnapshot(change.Proposed)
+	node.ChangeAuthor = &change.By
+	node.Accepted = &model.AcceptedVersion{Text: accepted.text, Under: underReference(issue, accepted.underKind, accepted.underID)}
+	node.Accepted.Fields, node.Accepted.Serves = changedFields(proposed, accepted)
+	if change == now.wording.Decided {
+		node.Text, node.Under = proposed.text, underReference(issue, proposed.underKind, proposed.underID)
+		node.Fields, node.Serves = changedFields(accepted, proposed)
+	}
+}
+
+func versionSnapshot(version graphstore.ConversationVersion) nodeSnapshot {
+	snapshot := nodeSnapshot{text: version.Text(), fields: map[string]string{}, serves: slices.Sorted(slices.Values(version.Serves()))}
+	snapshot.underKind, snapshot.underID = version.Parent()
+	for name, value := range version.Values {
+		snapshot.fields[name] = value.Value
+	}
+	return snapshot
 }
 
 func sameContent(was, now nodeSnapshot) bool {
@@ -335,17 +381,29 @@ func changedFields(was, now nodeSnapshot) (map[string]string, []string) {
 }
 
 type cutPiece struct {
-	node  int
-	field string
 	words string
+	put   func(words string, cut bool)
+}
+
+func cutPieces(text *string, textCut *bool, fields map[string]string, fieldsCut *bool) []cutPiece {
+	pieces := []cutPiece{{words: *text, put: func(words string, cut bool) { *text, *textCut = words, cut }}}
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		pieces = append(pieces, cutPiece{words: fields[name], put: func(words string, cut bool) {
+			if cut {
+				fields[name], *fieldsCut = words, true
+			}
+		}})
+	}
+	return pieces
 }
 
 func cutNodeTexts(nodes []model.ChangedNode) {
 	var pieces []cutPiece
-	for index, node := range nodes {
-		pieces = append(pieces, cutPiece{node: index, words: node.Text})
-		for _, name := range slices.Sorted(maps.Keys(node.Fields)) {
-			pieces = append(pieces, cutPiece{node: index, field: name, words: node.Fields[name]})
+	for index := range nodes {
+		node := &nodes[index]
+		pieces = append(pieces, cutPieces(&node.Text, &node.TextCut, node.Fields, &node.FieldsCut)...)
+		if accepted := node.Accepted; accepted != nil {
+			pieces = append(pieces, cutPieces(&accepted.Text, &accepted.TextCut, accepted.Fields, &accepted.FieldsCut)...)
 		}
 	}
 	order := make([]int, len(pieces))
@@ -356,18 +414,10 @@ func cutNodeTexts(nodes []model.ChangedNode) {
 	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(units[a], units[b]) })
 	left := contracts.DispatchEventBodyMax
 	for place, index := range order {
-		share := left / (len(order) - place)
-		if units[index] > share {
-			piece := &pieces[index]
-			var cut bool
-			piece.words, cut = model.EventBodyWithin(piece.words, share)
-			units[index] = text.Units16(piece.words)
-			node := &nodes[piece.node]
-			if piece.field == "" {
-				node.Text, node.TextCut = piece.words, cut
-			} else if cut {
-				node.Fields[piece.field], node.FieldsCut = piece.words, true
-			}
+		if share := left / (len(order) - place); units[index] > share {
+			words, cut := model.EventBodyWithin(pieces[index].words, share)
+			units[index] = text.Units16(words)
+			pieces[index].put(words, cut)
 		}
 		left -= units[index]
 	}

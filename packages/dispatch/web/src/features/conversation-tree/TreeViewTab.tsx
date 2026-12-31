@@ -1,11 +1,15 @@
-import { memo, type ReactNode, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { memo, type ReactNode, useRef, useState } from "react";
 
+import { whoAmIQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
+import { useKeymap } from "../shell/keymap";
 import { type AssembledTree, assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
 import { useConversationTree } from "./useConversationTree";
+import { useNodeActs } from "./useNodeActs";
 import { TreeView, type TreeViewName, type TreeViewProps } from "./views/TreeView";
 
 const ASSEMBLED = new WeakMap<readonly ConversationNode[], AssembledTree>();
@@ -29,11 +33,19 @@ function drawnAlready(before: DrawnProps, after: DrawnProps): boolean {
   return names.every((name) => Object.is(before[name], after[name]));
 }
 
+const NOTHING_HELD = {
+  forget: () => {},
+  isOpen: () => false,
+};
+
 const DrawnView = memo(function DrawnView({
+  accept,
   hrefOf,
   issueKey,
   maySettle,
+  notes,
   onOpen,
+  reject,
   titles,
   tree,
   view,
@@ -41,10 +53,13 @@ const DrawnView = memo(function DrawnView({
   return (
     <TreeTitlesProvider titles={titles}>
       <TreeView
+        accept={accept}
         hrefOf={hrefOf}
         issueKey={issueKey}
         maySettle={maySettle}
+        notes={notes}
         onOpen={onOpen}
+        reject={reject}
         tree={tree}
         view={view}
       />
@@ -73,6 +88,20 @@ export default function TreeViewTab({
   const nodes = visible ? read.nodes : held;
   const tree = assembledOnce(nodes);
   const titles = useTreeTitles(issueKey, nodes);
+  const treeNow = useRef(tree);
+  treeNow.current = tree;
+  const login = useQuery(whoAmIQuery()).data?.login;
+  const acts = useNodeActs({ ...NOTHING_HELD, issueKey, login, treeNow });
+  useKeymap("issue", [
+    {
+      effect: "moves nothing",
+      id: "tree-view-undo",
+      keys: "$mod+z",
+      label: TREE_WORDS.writeLabel.undo,
+      run: acts.undo,
+      when: () => visible && acts.undoSteps.length > 0,
+    },
+  ]);
   if (read.error !== null && read.nodes.length === 0) {
     return (
       <QueryError
@@ -86,10 +115,13 @@ export default function TreeViewTab({
   if (read.first === undefined) return null;
   return (
     <DrawnView
+      accept={acts.accept}
       hrefOf={hrefOf}
       issueKey={issueKey}
       maySettle={!isClosed && read.first.may_settle === true}
+      notes={acts.notes}
       onOpen={onOpen}
+      reject={acts.reject}
       titles={titles}
       tree={tree}
       view={view}

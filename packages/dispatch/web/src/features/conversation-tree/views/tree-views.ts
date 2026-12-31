@@ -1,5 +1,5 @@
-import { type AssembledTree, answerRowId, rowIdOf, type TreeRow } from "../assemble";
-import type { NodeState } from "../conversation-wire";
+import { type AssembledTree, answerRowId, assembleTree, rowIdOf, type TreeRow } from "../assemble";
+import { acceptedNode, type NodeState } from "../conversation-wire";
 
 const STANDING: ReadonlySet<NodeState> = new Set(["live", "proposed", "settled"]);
 
@@ -9,6 +9,27 @@ export function stands(tree: AssembledTree, row: TreeRow): boolean {
   if (row.kind !== "answer") return STANDING.has(row.state);
   const question = row.parent === null ? undefined : tree.rows.get(row.parent);
   return question !== undefined && STANDING.has(question.state);
+}
+
+export function treeInForce(tree: AssembledTree): AssembledTree {
+  const above = new Map<string, string | null>();
+  for (const row of tree.rows.values()) above.set(row.id, row.parent);
+  let changes = 0;
+  const nodes = tree.order.flatMap((id) => {
+    const row = tree.rows.get(id);
+    if (row === undefined || row.kind === "answer") return [];
+    if (row.node.accepted === undefined) return [row.node];
+    changes += 1;
+    const accepted = acceptedNode(row.node);
+    const parent =
+      accepted.parent === null ? null : rowIdOf(accepted.parent.kind, accepted.parent.id);
+    for (let up = parent; up !== null; up = above.get(up) ?? null) {
+      if (up === id) return [{ ...accepted, parent: row.node.parent }];
+    }
+    above.set(id, parent);
+    return [accepted];
+  });
+  return changes === 0 ? tree : assembleTree(nodes);
 }
 
 function rowsOf(tree: AssembledTree, kind: TreeRow["kind"]): readonly TreeRow[] {
@@ -63,9 +84,10 @@ export function specGroups(tree: AssembledTree): readonly SpecGroup[] {
 export interface VerificationEntry {
   readonly requirement: string;
   readonly checks: readonly string[];
+  readonly proposed: readonly string[];
 }
 
-export function verificationEntries(tree: AssembledTree): readonly VerificationEntry[] {
+function checksByRequirement(tree: AssembledTree): ReadonlyMap<string, readonly string[]> {
   const checksOf = new Map<string, string[]>();
   const add = (requirement: string, check: string): void => {
     const checks = checksOf.get(requirement) ?? [];
@@ -81,10 +103,23 @@ export function verificationEntries(tree: AssembledTree): readonly VerificationE
       add(check.parent, check.id);
     }
   }
-  return rowsOf(tree, "requirement").map((row) => ({
-    checks: checksOf.get(row.id) ?? [],
-    requirement: row.id,
-  }));
+  return checksOf;
+}
+
+export function verificationEntries(
+  tree: AssembledTree,
+  newest: AssembledTree = tree
+): readonly VerificationEntry[] {
+  const inForce = checksByRequirement(tree);
+  const now = newest === tree ? inForce : checksByRequirement(newest);
+  return rowsOf(tree, "requirement").map((row) => {
+    const checks = inForce.get(row.id) ?? [];
+    return {
+      checks,
+      proposed: (now.get(row.id) ?? []).filter((id) => !checks.includes(id)),
+      requirement: row.id,
+    };
+  });
 }
 
 export interface DecisionEntry {

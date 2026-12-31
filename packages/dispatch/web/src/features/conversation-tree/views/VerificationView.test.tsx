@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { waitFor } from "@testing-library/react";
+import { waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { checkFields } from "../check-fields";
 import type { ConversationNode } from "../conversation-wire";
+import { TREE_WORDS } from "../tree-words";
 import {
   drawView,
   LONG_REQUIREMENT,
@@ -12,6 +13,7 @@ import {
   VIEW_IDS,
   VIEW_ROWS,
   viewNodes,
+  withChange,
   wordsOf as words,
 } from "./view-fixtures";
 import { VIEW_WORDS } from "./view-words";
@@ -183,6 +185,61 @@ test("a check whose serves, attributes or time has the wrong shape keeps its pla
     );
     expect(c2.querySelector("[data-view-runs]")).toBeNull();
     expect(c2.querySelector('[data-view-field="run"]')).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a check whose Fails when and requirements an agent changed keeps what was accepted, with the change directly under it", async () => {
+  const fails = "a requirement is drawn without the words that caused it.";
+  const view = drawView("verification", {
+    nodes: withChange(VIEW_IDS.c1, {
+      attributes: { negative_control: fails, when: "before_merge" },
+      serves: [`dispatch://requirement/${VIEW_IDS.r1}`, `dispatch://requirement/${VIEW_IDS.r3}`],
+    }),
+  });
+  try {
+    const under = view.part("data-view-requirement", VIEW_ROWS.r1);
+    const accepted = under.querySelector<HTMLElement>(`[data-view-check="${VIEW_ROWS.c1}"]`);
+    const change = accepted?.nextElementSibling as HTMLElement | null;
+    if (accepted === null || change === null) throw new Error("no change stands under the check");
+    expect(words(accepted)).toContain("every requirement is drawn at the root of the tree.");
+    expect(accepted.querySelector("[data-view-waits]")).toBeNull();
+    expect(change.getAttribute("data-view-change")).toBe(VIEW_ROWS.c1);
+    expect(words(change)).toContain(`${VIEW_WORDS.failsWhen} ${fails}`);
+    const serves = words(change.querySelector('[data-view-field="serves"]') ?? change);
+    expect(serves).toContain("A requirement stands under the answer or the post that caused it");
+    expect(serves).toContain("At 800 px wide, a requirement and its source stand one under");
+    await userEvent
+      .setup()
+      .click(within(change).getByRole("button", { name: TREE_WORDS.acts.reject }));
+    expect(view.pressed).toEqual([`reject ${VIEW_ROWS.c1}`]);
+
+    const dropped = view.part("data-view-requirement", VIEW_ROWS.r2);
+    expect(view.ids("data-view-check", dropped)).toEqual([VIEW_ROWS.c1]);
+    const added = view.part("data-view-requirement", VIEW_ROWS.r3);
+    expect(view.ids("data-view-check", added)).toEqual([]);
+    expect(view.ids("data-view-change", added)).toEqual([VIEW_ROWS.c1]);
+    expect(added.querySelector("[data-view-no-check]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a changed requirement stands in Verification with its accepted words and the change directly under them, above no check", async () => {
+  const text = "The Spec shows the person's words above each requirement.";
+  const view = drawView("verification", { nodes: withChange(VIEW_IDS.r2, { text }) });
+  try {
+    const entry = view.part("data-view-requirement", VIEW_ROWS.r2);
+    const change = entry.querySelector<HTMLElement>(`[data-view-change="${VIEW_ROWS.r2}"]`);
+    if (change === null) throw new Error("the entry holds no change of the requirement");
+    await waitFor(() =>
+      expect(words(change.previousElementSibling ?? entry)).toContain(
+        "The Spec shows beside each requirement the person's words that caused it."
+      )
+    );
+    expect(words(change)).toContain(text);
+    expect(view.ids("data-view-check", entry)).toEqual([VIEW_ROWS.c1]);
   } finally {
     view.unmount();
   }

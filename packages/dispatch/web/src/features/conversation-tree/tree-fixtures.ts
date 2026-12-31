@@ -63,6 +63,25 @@ export function answered(
   };
 }
 
+export function changed(
+  node: ConversationNode,
+  change: Partial<ConversationNode>,
+  parent?: ConversationNode
+): ConversationNode {
+  return {
+    ...node,
+    ...(parent === undefined ? {} : { parent: parentOf(parent) }),
+    ...change,
+    accepted: {
+      attributes: node.attributes,
+      text: node.text,
+      ...(node.parent === null ? {} : { parent: { id: node.parent.id, kind: node.parent.kind } }),
+      ...(node.serves === undefined ? {} : { serves: [...node.serves] }),
+    },
+    state: "proposed",
+  };
+}
+
 export function conversationPage(
   nodes: readonly ConversationNode[],
   partial: Partial<ConversationPage> = {}

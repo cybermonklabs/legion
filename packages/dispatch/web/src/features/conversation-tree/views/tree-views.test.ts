@@ -3,8 +3,14 @@ import { expect, test } from "bun:test";
 import { assembleTree, rowIdOf } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
 import { answered, KEY, READER, treeNode } from "../tree-fixtures";
-import { decisionEntries, furtherSources, specGroups, verificationEntries } from "./tree-views";
-import { VIEW_IDS, VIEW_ROWS, viewNodes } from "./view-fixtures";
+import {
+  decisionEntries,
+  furtherSources,
+  specGroups,
+  treeInForce,
+  verificationEntries,
+} from "./tree-views";
+import { VIEW_IDS, VIEW_ROWS, viewNodes, withChange } from "./view-fixtures";
 import { storyNodes } from "./view-story-fixture";
 
 function informedBy(values: readonly unknown[]): ConversationNode[] {
@@ -132,4 +138,54 @@ test("Decisions lists forty thousand requirements of one answer in one pass", ()
   expect(performance.now() - started).toBeLessThan(DECISIONS_BUDGET_MS);
   expect(entries[0]?.requirements).toHaveLength(count);
   expect(entries[0]?.requirements.at(-1)).toBe(rowIdOf("requirement", `r-${count - 1}`));
+});
+
+test("what is in force of a changed requirement is the version a person accepted, under the answer it was accepted under, with every other row where it was", () => {
+  const before = treeInForce(assembleTree(viewNodes()));
+  const tree = treeInForce(
+    assembleTree(withChange(VIEW_IDS.r2, { text: "Another text." }, VIEW_IDS.post))
+  );
+  expect(tree.rows.get(VIEW_ROWS.r2)).toMatchObject({
+    parent: VIEW_ROWS.answer1,
+    state: "settled",
+    text: before.rows.get(VIEW_ROWS.r2)?.text,
+  });
+  expect([...tree.order].sort()).toEqual([...before.order].sort());
+  const beside = specGroups(tree).find((group) => group.source === VIEW_ROWS.answer1);
+  expect(new Set(beside?.requirements)).toEqual(new Set([VIEW_ROWS.r1, VIEW_ROWS.r2]));
+});
+
+test("a tree with no waiting change of an accepted node is in force as it is", () => {
+  const tree = assembleTree(viewNodes());
+  expect(treeInForce(tree)).toBe(tree);
+});
+
+test("an accepted place that now stands beneath the node keeps no row out of the views", () => {
+  const nodes = withChange(VIEW_IDS.r4, { text: "Another text." }, VIEW_IDS.q2);
+  const beneath = nodes.map((node) =>
+    node.id === VIEW_IDS.post
+      ? { ...node, parent: { first_line: "", id: VIEW_IDS.r4, kind: "requirement", supertag: "" } }
+      : node
+  );
+  const tree = treeInForce(assembleTree(beneath));
+  expect(tree.rows.get(VIEW_ROWS.r4)).toMatchObject({
+    parent: VIEW_ROWS.answer2,
+    state: "settled",
+    text: "Each check names how it could fail.",
+  });
+  expect(tree.rows.has(VIEW_ROWS.post)).toBe(true);
+});
+
+test("a check stands under the requirements it was accepted for, and its change alone under one it would newly serve", () => {
+  const now = assembleTree(
+    withChange(VIEW_IDS.c1, {
+      serves: [`dispatch://requirement/${VIEW_IDS.r1}`, `dispatch://requirement/${VIEW_IDS.r3}`],
+    })
+  );
+  expect(verificationEntries(treeInForce(now), now)).toEqual([
+    { checks: [VIEW_ROWS.c1], proposed: [], requirement: VIEW_ROWS.r1 },
+    { checks: [VIEW_ROWS.c1], proposed: [], requirement: VIEW_ROWS.r2 },
+    { checks: [], proposed: [VIEW_ROWS.c1], requirement: VIEW_ROWS.r3 },
+    { checks: [VIEW_ROWS.c2], proposed: [], requirement: VIEW_ROWS.r4 },
+  ]);
 });

@@ -624,3 +624,41 @@ func TestOnlyAnApproverRestatesASettledRequirementAsItsSettler(t *testing.T) {
 		t.Fatalf("the requirement is %s, stated by %q (%v), want settled by bob", held.State, held.StatedBy.ID, err)
 	}
 }
+
+func TestAnAgentSettlesOnlyByPuttingBackExactlyTheAcceptedVersion(t *testing.T) {
+	t.Parallel()
+	r := newConversationRules(t)
+	alice, agent, another := model.BrowserActor("alice"), agentOfPerson("alice", "ses_a1b2c3d4e5f6"), agentOfPerson("alice", "ses_f6e5d4c3b2a1")
+	const accepted, changed = "Writes keep their order.", "Writes keep the order they were sent in."
+	text := func(id, words string, who model.Actor) Tuple {
+		return r.tuple(id, AttributeText, KindValue, words, true, who)
+	}
+	id := r.requirement(r.comment(), StateSettled, alice)
+	if err := r.moved(id, StateProposed, agent, text(id, changed, agent)); err != nil {
+		t.Fatalf("the agent changes the accepted requirement: %v", err)
+	}
+	for _, row := range []struct {
+		name   string
+		who    model.Actor
+		tuples []Tuple
+	}{
+		{"the agent settles its own change", agent, nil},
+		{"the agent settles other words than the accepted ones", agent, []Tuple{text(id, "Writes keep any order.", alice)}},
+		{"the agent puts the accepted words back and adds a place", agent,
+			[]Tuple{text(id, accepted, alice), r.tuple(id, AttributePlace, KindValue, "a0", true, agent)}},
+		{"another agent puts the accepted words back", another, []Tuple{text(id, accepted, alice)}},
+	} {
+		var permission *ConversationPermissionError
+		if err := r.moved(id, StateSettled, row.who, row.tuples...); !errors.As(err, &permission) {
+			t.Fatalf("%s: %v, want a ConversationPermissionError", row.name, err)
+		}
+	}
+	if err := r.moved(id, StateSettled, agent, text(id, accepted, alice)); err != nil {
+		t.Fatalf("the agent puts the accepted words back: %v", err)
+	}
+	held, _, err := ReadConversationNode(r.ctx, r.database.Pool, KindRequirement, id)
+	if err != nil || held.State != StateSettled || held.Wording.Current.Text() != accepted || held.Wording.Waiting != nil {
+		t.Fatalf("the requirement is %s with %q and the change %+v (%v), want the accepted words settled and no change",
+			held.State, held.Wording.Current.Text(), held.Wording.Waiting, err)
+	}
+}

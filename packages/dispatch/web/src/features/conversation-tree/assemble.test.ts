@@ -17,7 +17,7 @@ import {
   waitsOnReader,
 } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
-import { AGENT, answered, IDS, KEY, READER, sampleNodes, treeNode } from "./tree-fixtures";
+import { AGENT, answered, changed, IDS, KEY, READER, sampleNodes, treeNode } from "./tree-fixtures";
 import { keepStanding } from "./tree-standing";
 
 const Q1 = rowIdOf("ask", IDS.q1);
@@ -981,4 +981,23 @@ test("a question closed with no answer, or a deleted post, no longer waits on th
   expect(waitsOnReader(rowOf(open), true, READER.id)).toBe(true);
   expect(waitsOnReader(rowOf(closed), true, READER.id)).toBe(false);
   expect(isRemoved("deleted")).toBe(true);
+});
+
+test("a change of an accepted requirement is one row, and Contents counts it once", () => {
+  const [q1] = sampleNodes();
+  if (q1 === undefined) throw new Error("the sample holds no question");
+  const accepted = treeNode(
+    {
+      id: "r-accepted",
+      kind: "requirement",
+      made_at: "2026-12-20T11:05:00Z",
+      state: "settled",
+      text: "Writes keep their order.",
+    },
+    q1
+  );
+  const tree = assembleTree([q1, changed(accepted, { text: "Writes keep any order." })]);
+  expect(tree.order).toEqual([Q1, ANSWER, rowIdOf("requirement", "r-accepted")]);
+  const [entry] = treeMap(tree, true, READER.id);
+  expect(entry).toMatchObject({ id: Q1, requirements: 1, waiting: true });
 });

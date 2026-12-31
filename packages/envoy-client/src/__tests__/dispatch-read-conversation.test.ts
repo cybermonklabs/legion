@@ -235,6 +235,87 @@ test("dispatch read --view conversation prints every page as one outline of the 
   expect(run.output).not.toContain("Tree tab");
 });
 
+test("dispatch read --view conversation shows the accepted words as accepted, and under them the change that waits", async () => {
+  const other = "01234567-0000-4000-8000-000000000011";
+  const run = await read(() =>
+    Response.json({
+      issue: "DSP-1",
+      view: "conversation",
+      cursor: null,
+      remaining: null,
+      may_write: true,
+      may_settle: false,
+      nodes: [
+        node("requirement", KEPT, ["comment", COMMENT], {
+          state: "proposed",
+          revision: "51",
+          text: "A reload keeps the rows of the reader.",
+          accepted: {
+            text: "A reload keeps every saved row.",
+            attributes: {},
+            parent: { kind: "ask", id: ASK },
+          },
+        }),
+        node("check", CHECK, ["requirement", KEPT], {
+          state: "proposed",
+          revision: "52",
+          text: "Reload the page and count the rows.",
+          serves: [`dispatch://requirement/${KEPT}`, `dispatch://requirement/${other}`],
+          attributes: { negative_control: "Drop two rows.", when: "nightly" },
+          accepted: {
+            text: "Reload the page and count the rows.",
+            attributes: { negative_control: "Drop the write.", surface: "browser", when: "nightly" },
+            parent: { kind: "requirement", id: KEPT },
+            serves: [`dispatch://requirement/${KEPT}`],
+          },
+        }),
+        node("check", WITHDRAWN, ["requirement", KEPT], {
+          state: "proposed",
+          revision: "53",
+          text: "Count the rows of each reader.",
+          serves: [`dispatch://requirement/${KEPT}`],
+          accepted: {
+            text: "Count the rows of each reader.",
+            attributes: {},
+            parent: { kind: "requirement", id: KEPT },
+            serves: [`dispatch://requirement/${KEPT}`],
+          },
+        }),
+      ],
+    })
+  );
+  expect(run.code, run.output).toBe(0);
+  expect(run.output).toContain(
+    [
+      `  - [requirement, accepted, a change waits] dispatch://requirement/${KEPT} by session s-architect · revision 51`,
+      "    | A reload keeps every saved row.",
+      `    accepted under dispatch://DSP-1/ask/${ASK}`,
+      "    a change waits:",
+      "      | A reload keeps the rows of the reader.",
+      `      under dispatch://DSP-1/comment/${COMMENT}`,
+      `    - [check, accepted, a change waits] dispatch://check/${CHECK} by session s-architect · revision 52`,
+      "      | Reload the page and count the rows.",
+      `      serves dispatch://requirement/${KEPT}`,
+      "      negative_control:",
+      "      | Drop the write.",
+      "      surface:",
+      "      | browser",
+      "      when:",
+      "      | nightly",
+      "      a change waits:",
+      `        serves dispatch://requirement/${KEPT}, dispatch://requirement/${other}`,
+      "        negative_control:",
+      "        | Drop two rows.",
+      "        surface:",
+      `    - [check, accepted, a change waits] dispatch://check/${WITHDRAWN} by session s-architect · revision 53`,
+      "      | Count the rows of each reader.",
+      `      serves dispatch://requirement/${KEPT}`,
+      "      a change waits: its place in the tree",
+    ].join("\n")
+  );
+  expect(run.output).toContain("the words above that line are the accepted ones and stay in force");
+});
+
 test("dispatch read --view conversation reads the first page again when the tree changed under its cursor", async () => {
   const run = await read(pages((request) => request === 2));
   expect(run.code, run.output).toBe(0);

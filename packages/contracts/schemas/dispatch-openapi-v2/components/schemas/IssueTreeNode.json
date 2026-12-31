@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "accepted": {
+      "$ref": "#/components/schemas/IssueTreeAccepted"
+    },
     "answer": {
       "$ref": "#/components/schemas/IssueTreeAnswer"
     },

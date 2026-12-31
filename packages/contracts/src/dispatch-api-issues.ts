@@ -472,6 +472,18 @@ export const NodeChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
               fields: z.record(z.string(), z.string()).optional(),
               fields_cut: z.boolean().optional(),
               serves: z.array(z.string()).optional(),
+              accepted: z
+                .strictObject({
+                  text: z.string(),
+                  text_cut: z.boolean(),
+                  under: z.string(),
+                  fields: z.record(z.string(), z.string()).optional(),
+                  fields_cut: z.boolean().optional(),
+                  serves: z.array(z.string()).optional(),
+                })
+                .readonly()
+                .optional(),
+              change_author: ActorSchema.optional(),
             })
             .readonly()
         ),
@@ -514,6 +526,20 @@ export const InboundNodeChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
             fields: z.record(z.string(), z.string()).optional(),
             fields_cut: z.boolean().optional(),
             serves: z.array(z.string()).optional(),
+            accepted: z
+              .object({
+                text: z.string().optional(),
+                text_cut: z.boolean().optional(),
+                under: z.string().optional(),
+                fields: z.record(z.string(), z.string()).optional(),
+                fields_cut: z.boolean().optional(),
+                serves: z.array(z.string()).optional(),
+              })
+              .optional(),
+            change_author: z
+              .object({ kind: z.string(), id: z.string() })
+              .passthrough()
+              .optional(),
           })
         )
         .optional(),

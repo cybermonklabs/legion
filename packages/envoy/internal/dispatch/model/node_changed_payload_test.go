@@ -34,6 +34,17 @@ func nodeChangedForm() NodeChangedEventPayload {
 			StateBefore: new("proposed"), StateAfter: "settled", Act: NodeActAccepted, Author: Actor{Kind: "session", ID: "ses_architect01", Proven: true},
 			Fields: map[string]string{"of": "answer"},
 		},
+		{
+			Address: "dispatch://check/2f4e6a8c-1b3d-4c5e-8f70-9a1b2c3d4e5f", Kind: "check",
+			Text: "Three writes read back in order.", Under: "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10",
+			StateBefore: new("proposed"), StateAfter: "settled", Act: NodeActRejected, Author: Actor{Kind: "user", ID: "alice"},
+			Fields: map[string]string{"surface": "api"},
+			Accepted: &AcceptedVersion{
+				Text: "Two writes read back in order.", TextCut: true, Under: "dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c",
+				Fields: map[string]string{"surface": ""}, FieldsCut: true, Serves: []string{"dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10"},
+			},
+			ChangeAuthor: &Actor{Kind: "session", ID: "ses_architect01", Proven: true},
+		},
 	}, ByPerson: true}
 }
 

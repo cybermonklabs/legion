@@ -234,7 +234,11 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	document.slug, document.kind, document.is_primary, document.seen, document.gone,
 	coalesce(removal.who, retraction.who), coalesce(removal.at, retraction.at),
 	coalesce(c.deleted_at, m.deleted_at), coalesce(c.deleted_by, m.deleted_by),
-	responds.to_kind, responds.to_id
+	responds.to_kind, responds.to_id,
+	case when k.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `') and n.state = '` + graphstore.StateProposed + `'
+		and exists (select from graph_tuples s where s.from_kind = k.kind and s.from_id = k.id and s.kind = '` + graphstore.AttributeState + `'
+			and s.to_kind = '` + graphstore.KindValue + `' and s.to_id = '` + graphstore.StateSettled + `')
+		then ` + graphstore.ConversationLogSQL("k.kind", "k.id") + ` end
 	from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality k(kind, id, above_kind, above_id, position)
 	left join graph_nodes n on n.kind = k.kind and n.id = k.id
 	left join comments c on c.id = (case when k.kind = 'comment' then k.id end)::uuid
@@ -414,6 +418,14 @@ func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.Issu
 		}
 	}
 	page.Nodes, err = s.conversationNodes(ctx, listed, project)
+	for index := range page.Nodes {
+		accepted := page.Nodes[index].Accepted
+		if accepted != nil && !slices.ContainsFunc(order, func(row conversationRow) bool {
+			return row.aboveKind != "" && accepted.Parent != nil && row.kind == accepted.Parent.Kind && row.id == accepted.Parent.ID
+		}) {
+			accepted.Parent = nil
+		}
+	}
 	if err == nil && superseded {
 		err = s.supersede(ctx, page.Nodes)
 	}
@@ -526,14 +538,14 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		var kind, id, text, supertag, state, visibility, aboveWords string
 		var madeAt *time.Time
 		var editedAt, removedAt, deletedAt *time.Time
-		var author, aboveAuthor, attributes, values, answer, nodeAnswer, resolution, removedBy, deletedBy []byte
+		var author, aboveAuthor, attributes, values, answer, nodeAnswer, resolution, removedBy, deletedBy, log []byte
 		var askState, firstAnswered, revision, respondsKind, respondsID *string
 		var serves, informedBy []string
 		var on conversationAnchor
 		if err := rows.Scan(&position, &kind, &id, &text, &supertag, &state, &visibility, &madeAt, &author, &editedAt,
 			&attributes, &values, &askState, &answer, &nodeAnswer, &firstAnswered, &resolution, &serves, &informedBy, &revision, &aboveWords, &aboveAuthor,
 			&on.anchored, &on.quote, &on.issue, &on.project, &on.session, &on.slug, &on.kind, &on.primary, &on.seen, &on.gone,
-			&removedBy, &removedAt, &deletedAt, &deletedBy, &respondsKind, &respondsID); err != nil {
+			&removedBy, &removedAt, &deletedAt, &deletedBy, &respondsKind, &respondsID, &log); err != nil {
 			return nil, fmt.Errorf("read a conversation node of %s: %w", s.issue, err)
 		}
 		who, err := conversationActor(author)
@@ -589,6 +601,16 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		}
 		if err := conversationAttributes(&n, attributes, values); err != nil {
 			return nil, err
+		}
+		if log != nil {
+			wording, err := graphstore.ReadConversationWording(log)
+			if err != nil {
+				return nil, fmt.Errorf("read what is in force of %s/%s: %w", kind, id, err)
+			}
+			if waiting := wording.Waiting; waiting != nil {
+				n.Accepted = conversationAccepted(waiting.Accepted)
+				n.Accepted.Text = project(who, n.Accepted.Text)
+			}
 		}
 		if askState != nil {
 			ask, err := asks.ReadAnswer(id, *askState, answer, nodeAnswer)
@@ -665,6 +687,25 @@ func conversationActor(stored []byte) (model.Actor, error) {
 	return who, err
 }
 
+var conversationOwnMembers = []string{graphstore.AttributeText, graphstore.AttributePlace, graphstore.AttributeVisibility,
+	graphstore.AttributeState, graphstore.AttributeProject, graphstore.AttributeParties}
+
+func conversationAccepted(version graphstore.ConversationVersion) *displaymodel.IssueTreeAccepted {
+	accepted := &displaymodel.IssueTreeAccepted{Text: version.Text(), Attributes: map[string]string{}}
+	for name, value := range version.Values {
+		if !slices.Contains(conversationOwnMembers, name) {
+			accepted.Attributes[name] = value.Value
+		}
+	}
+	for _, id := range version.Serves() {
+		accepted.Serves = append(accepted.Serves, ConversationAddress("", graphstore.KindRequirement, id))
+	}
+	if kind, id := version.Parent(); kind != "" {
+		accepted.Parent = &displaymodel.IssueTreeEnd{Kind: kind, ID: id}
+	}
+	return accepted
+}
+
 func conversationAttributes(n *displaymodel.IssueTreeNode, stored, values []byte) error {
 	for _, source := range [][]byte{stored, values} {
 		var held map[string]json.RawMessage
@@ -672,9 +713,7 @@ func conversationAttributes(n *displaymodel.IssueTreeNode, stored, values []byte
 			return fmt.Errorf("decode the attributes of %s/%s: %w", n.Kind, n.ID, err)
 		}
 		for key, value := range held {
-			switch key {
-			case graphstore.AttributeText, graphstore.AttributePlace, graphstore.AttributeVisibility, graphstore.AttributeState,
-				graphstore.AttributeProject, graphstore.AttributeParties:
+			if slices.Contains(conversationOwnMembers, key) {
 				continue
 			}
 			var text string

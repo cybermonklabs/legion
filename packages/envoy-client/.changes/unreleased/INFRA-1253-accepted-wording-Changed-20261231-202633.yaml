@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A session that changed an accepted requirement or check reads what became of the change: whether a person accepted, rejected, edited or brought it back, the words of the change, and the words that it replaced or that stay in force.
+  `dispatch read --view conversation` shows such a node as accepted, with the accepted words, and under them the change that waits.
+  `dispatch requirement --node ... --delete` and `dispatch check --node ... --delete` take back a session's own change that waits. Their output then says that the accepted version stays and that nothing was deleted.
+time: 2026-12-31T20:26:33Z
+custom:
+  Issue: INFRA-1253

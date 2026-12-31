@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { waitFor } from "@testing-library/react";
+import { waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { rowIdOf } from "../assemble";
 import { READER, treeNode } from "../tree-fixtures";
+import { TREE_WORDS } from "../tree-words";
 import {
   drawView,
   LONG_REQUIREMENT,
@@ -12,6 +13,7 @@ import {
   VIEW_IDS,
   VIEW_ROWS,
   viewNodes,
+  withChange,
   wordsOf as words,
 } from "./view-fixtures";
 import { VIEW_WORDS } from "./view-words";
@@ -294,6 +296,77 @@ test("a link to a place carries the row's address, a plain click opens it here, 
     expect(leftToBrowser).toEqual([false, true, true]);
   } finally {
     window.removeEventListener("click", record);
+    view.unmount();
+  }
+});
+
+const R2_WORDS = "The Spec shows beside each requirement the person's words that caused it.";
+const R2_CHANGE = "The Spec shows the person's words above each requirement.";
+
+test("an accepted requirement that an agent changed keeps the accepted words as an accepted row, with the change that waits directly under it", async () => {
+  const view = drawView("spec", { nodes: withChange(VIEW_IDS.r2, { text: R2_CHANGE }) });
+  try {
+    expect(view.ids("data-view-requirement")).toEqual([
+      VIEW_ROWS.r1,
+      VIEW_ROWS.r2,
+      VIEW_ROWS.r3,
+      VIEW_ROWS.r4,
+    ]);
+    const accepted = view.part("data-view-requirement", VIEW_ROWS.r2);
+    await waitFor(() => expect(words(accepted)).toContain(R2_WORDS));
+    expect(words(accepted)).not.toContain(R2_CHANGE);
+    expect(accepted.querySelector("[data-view-waits]")).toBeNull();
+    const change = view.part("data-view-change", VIEW_ROWS.r2);
+    expect(accepted.nextElementSibling).toBe(change);
+    expect(view.ids("data-view-change")).toEqual([VIEW_ROWS.r2]);
+    expect(words(change)).toContain(R2_CHANGE);
+    expect(change.querySelector("[data-view-waits]")?.textContent).toBe(VIEW_WORDS.waits);
+    const user = userEvent.setup();
+    await user.click(within(change).getByRole("button", { name: TREE_WORDS.acts.accept }));
+    expect(document.activeElement).toBe(accepted.querySelector("a"));
+    await user.click(within(change).getByRole("button", { name: TREE_WORDS.acts.reject }));
+    expect(view.pressed).toEqual([`accept ${VIEW_ROWS.r2}`, `reject ${VIEW_ROWS.r2}`]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a requirement that an agent moved stays beside the words it was accepted under, and its change names the words it would stand under", () => {
+  const view = drawView("spec", { nodes: withChange(VIEW_IDS.r2, {}, VIEW_IDS.post) });
+  try {
+    const group = view.part("data-view-group", VIEW_ROWS.answer1);
+    expect(view.ids("data-view-requirement", group)).toContain(VIEW_ROWS.r2);
+    const change = view.part("data-view-change", VIEW_ROWS.r2);
+    expect(group.contains(change)).toBe(true);
+    expect(view.ids("data-view-informed", change)).toEqual([VIEW_ROWS.post]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a reader who may not settle sees the change that waits and no Accept or Reject", () => {
+  const view = drawView("spec", {
+    maySettle: false,
+    nodes: withChange(VIEW_IDS.r2, { text: R2_CHANGE }),
+  });
+  try {
+    const change = view.part("data-view-change", VIEW_ROWS.r2);
+    expect(change.querySelector("[data-view-waits]")?.textContent).toBe(VIEW_WORDS.proposed);
+    expect(within(change).queryAllByRole("button")).toHaveLength(0);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused Accept or Reject says why on the change", () => {
+  const view = drawView("spec", {
+    nodes: withChange(VIEW_IDS.r2, { text: R2_CHANGE }),
+    notes: new Map([[VIEW_ROWS.r2, TREE_WORDS.notes.changed]]),
+  });
+  try {
+    const change = view.part("data-view-change", VIEW_ROWS.r2);
+    expect(within(change).getByRole("status").textContent).toBe(TREE_WORDS.notes.changed);
+  } finally {
     view.unmount();
   }
 });

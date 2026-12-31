@@ -68,6 +68,40 @@
       "fields": {
         "of": "answer"
       }
+    },
+    {
+      "address": "dispatch://check/2f4e6a8c-1b3d-4c5e-8f70-9a1b2c3d4e5f",
+      "kind": "check",
+      "text": "Three writes read back in order.",
+      "text_cut": false,
+      "under": "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10",
+      "state_before": "proposed",
+      "state_after": "settled",
+      "act": "rejected",
+      "author": {
+        "kind": "user",
+        "id": "alice"
+      },
+      "fields": {
+        "surface": "api"
+      },
+      "accepted": {
+        "text": "Two writes read back in order.",
+        "text_cut": true,
+        "under": "dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c",
+        "fields": {
+          "surface": ""
+        },
+        "fields_cut": true,
+        "serves": [
+          "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10"
+        ]
+      },
+      "change_author": {
+        "kind": "session",
+        "id": "ses_architect01",
+        "proven": true
+      }
     }
   ],
   "by_person": true

@@ -50,7 +50,61 @@ function stateOf(node: IssueTreeNode): string {
     if (node.answer !== undefined) return "answered";
     return node.resolution === undefined ? "open" : "closed";
   }
+  if (node.accepted !== undefined) return "accepted, a change waits";
   return NODE_STATES[node.state] ?? "";
+}
+
+function partLines(
+  serves: readonly string[] | undefined,
+  attributes: Readonly<Record<string, string>>,
+  pad: string
+): string[] {
+  return [
+    ...(serves === undefined || serves.length === 0
+      ? []
+      : [`${pad}serves ${serves.map(inline).join(", ")}`]),
+    ...Object.entries(attributes)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .flatMap(([name, value]) => [`${pad}${inline(name)}:`, ...quotedLines(value, pad)]),
+  ];
+}
+
+function sameServes(a: readonly string[] = [], b: readonly string[] = []): boolean {
+  return a.length === b.length && a.every((address) => b.includes(address));
+}
+
+function waitingLines(
+  issue: string,
+  node: IssueTreeNode,
+  accepted: NonNullable<IssueTreeNode["accepted"]>,
+  pad: string
+): string[] {
+  const placed = accepted.parent;
+  const under = node.parent;
+  const moved =
+    placed !== undefined &&
+    under != null &&
+    (placed.kind !== under.kind || placed.id !== under.id);
+  const names = new Set([...Object.keys(node.attributes), ...Object.keys(accepted.attributes)]);
+  const attributes = Object.fromEntries(
+    [...names]
+      .filter((name) => node.attributes[name] !== accepted.attributes[name])
+      .map((name) => [name, node.attributes[name] ?? ""])
+  );
+  const parts = [
+    ...(node.text === accepted.text ? [] : quotedLines(node.text, `${pad}  `)),
+    ...(moved ? [`${pad}  under ${inline(nodeAddress(issue, under.kind, under.id))}`] : []),
+    ...partLines(
+      sameServes(node.serves, accepted.serves) ? undefined : node.serves,
+      attributes,
+      `${pad}  `
+    ),
+  ];
+  return [
+    ...(moved ? [`${pad}accepted under ${inline(nodeAddress(issue, placed.kind, placed.id))}`] : []),
+    `${pad}a change waits:${parts.length === 0 ? " its place in the tree" : ""}`,
+    ...parts,
+  ];
 }
 
 function quotedLines(text: string | null | undefined, pad: string): string[] {
@@ -68,7 +122,7 @@ function nodeLines(issue: string, node: IssueTreeNode, depth: number): string[] 
   const revision = node.revision === undefined ? "" : ` · revision ${inline(node.revision)}`;
   const lines = [
     `${pad}- [${inline(node.kind)}${state === "" ? "" : `, ${state}`}] ${inline(nodeAddress(issue, node.kind, node.id))} by ${writer(node.author[0])}${revision}`,
-    ...quotedLines(node.text, `${pad}  `),
+    ...quotedLines(node.accepted?.text ?? node.text, `${pad}  `),
   ];
   if (node.state === "rejected" && node.rejected_by !== undefined) {
     lines.push(`${pad}  rejected by ${writer(node.rejected_by)}${atTime(node.rejected_at)}`);
@@ -84,18 +138,15 @@ function nodeLines(issue: string, node: IssueTreeNode, depth: number): string[] 
     const slug = node.on.slug === undefined ? "a document" : inline(node.on.slug);
     lines.push(`${pad}  on ${slug}: ${oneLineJson(node.on.quote)}`);
   }
-  if (node.serves !== undefined && node.serves.length > 0) {
-    lines.push(`${pad}  serves ${node.serves.map(inline).join(", ")}`);
-  }
+  const spec = node.kind === "requirement" || node.kind === "check";
+  const held = node.accepted ?? node;
+  lines.push(...partLines(held.serves, {}, `${pad}  `));
   if (node.informed_by !== undefined && node.informed_by.length > 0) {
     lines.push(`${pad}  informed by ${node.informed_by.map(inline).join(", ")}`);
   }
-  if (node.kind === "requirement" || node.kind === "check") {
-    for (const [name, value] of Object.entries(node.attributes).sort(([a], [b]) =>
-      a.localeCompare(b)
-    )) {
-      lines.push(`${pad}  ${inline(name)}:`, ...quotedLines(value, `${pad}  `));
-    }
+  if (spec) lines.push(...partLines(undefined, held.attributes, `${pad}  `));
+  if (node.accepted !== undefined) {
+    lines.push(...waitingLines(issue, node, node.accepted, `${pad}  `));
   }
   if (node.answer !== undefined) {
     const chose = node.answer.selected.map(oneLineJson).join(", ");
@@ -158,7 +209,7 @@ export async function conversationViewRead(
   const nodes = pages.flatMap((page) => page.nodes);
   const lines = [
     `Conversation tree of ${issueKey}: ${nodes.length} node${nodes.length === 1 ? "" : "s"}, read in ${pages.length} page${pages.length === 1 ? "" : "s"}.`,
-    "Each node shows its kind, state, address and writer, and stands under the node it answers or is placed under. A proposed requirement or check waits for a person to accept it in the issue's Conversation tab; a rejected one names the person who turned it down, and a withdrawn one the writer who took it back.",
+    "Each node shows its kind, state, address and writer, and stands under the node it answers or is placed under. A proposed requirement or check waits for a person to accept it in the issue's Conversation tab; a rejected one names the person who turned it down, and a withdrawn one the writer who took it back. Where `a change waits`, the words above that line are the accepted ones and stay in force, and the parts under it are the change, which waits for a person.",
     "An ask is open only while nobody has answered it and nobody has closed it: an answered one carries its answer, and a closed one the kind of close, its writer and the reason, so count your open questions from the open ones alone.",
     `A line whose first sign after its indentation is \`${QUOTE}\` quotes what a writer wrote: the words of a node or an answer, or the value of a check's field. This command starts no line of its own with \`${QUOTE}\`, so such a line is never a state, a writer or a node of the tree. Chosen options and quotes from a document stand in double quotes.`,
     "`under` is the address a post was placed under, and `responds to` the earlier ask or comment beside it that the post responds to.",

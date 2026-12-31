@@ -17,6 +17,7 @@ import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { SendStoppedError } from "../writes/keyed-write";
 import ConversationTreeTab from "./ConversationTreeTab";
 import {
+  acceptedNode,
   type ConversationNode,
   type ConversationPage,
   conversationTreeKey,
@@ -28,6 +29,7 @@ import {
   AGENT,
   answered,
   askReadOf,
+  changed,
   conversationPage,
   IDS,
   KEY,
@@ -72,6 +74,7 @@ interface Server {
   sent: NodeOperation[][];
   refuse?: (ops: readonly NodeOperation[]) => Error | undefined;
   answerAfter?: Promise<void>;
+  answered?: Pick<NodeOperationResult, "revision" | "state">;
   readAfter?: Promise<void>;
   asks?: IssueAskRow[];
   asksHeld?: Promise<void>;
@@ -156,6 +159,10 @@ async function withTree(
     const refusal = given.refuse?.(ops);
     await given.answerAfter;
     if (refusal !== undefined) throw refusal;
+    const { answered } = given;
+    if (answered !== undefined) {
+      return { nodes: ops.map((op) => ({ ...answered, address: op.node })) };
+    }
     return applyOps(given, ops);
   }) as never);
   const user = userEvent.setup();
@@ -233,6 +240,74 @@ test("Reopen in the menu of an accepted proposal sends one unsettle at its revis
     expect(menuActs(), "a proposal that waits has nothing to reopen").not.toContain("reopen");
   });
 });
+
+const R2_CHANGE = "A rejected requirement stays drawn in its place for a day.";
+
+function changedPage(): ConversationPage {
+  const page = samplePage();
+  return {
+    ...page,
+    nodes: page.nodes.map((node) =>
+      node.id === IDS.r2
+        ? changed(node, { revision: "48", text: R2_CHANGE })
+        : node.id === IDS.c1
+          ? { ...node, serves: [R2_ADDRESS] }
+          : node
+    ),
+  };
+}
+
+for (const { act, op, words } of [
+  { act: "accept", op: "settle", words: R2_CHANGE },
+  {
+    act: "reject",
+    op: "delete",
+    words: "A rejected requirement stays drawn in its place until the page is loaded again.",
+  },
+] as const) {
+  test(`the tree draws a change of an accepted requirement as its newest words, waiting; ${act} shows before the answer and takes no check with it, and Ctrl+Z makes the change wait again`, async () => {
+    const answer = Promise.withResolvers<void>();
+    const given = server(changedPage());
+    given.answerAfter = answer.promise;
+    const decided = given.page.nodes.map((node) =>
+      node.id === IDS.r2
+        ? { ...acceptedNode(node), revision: "60", text: words, text_tree: undefined }
+        : node
+    );
+    const waiting = given.page.nodes.map((node) =>
+      node.id === IDS.r2 ? { ...node, revision: "61" } : node
+    );
+    await withTree(given, async ({ row, user }) => {
+      const before = drawnRows();
+      expect([stateOf(row(R2)), row(R2).textContent]).toEqual([
+        "proposed",
+        expect.stringContaining(R2_CHANGE),
+      ]);
+      await user.click(button(row(R2), TREE_WORDS.acts[act]));
+      expect(stateOf(row(R2)), "drawn before the answer").toBe("settled");
+      expect(row(R2).textContent).toContain(words);
+      expect(given.sent).toEqual([[{ node: R2_ADDRESS, op, revision: "48" }]]);
+      given.page = { ...given.page, nodes: decided };
+      given.answered = { revision: "60", state: "settled" };
+      answer.resolve();
+      await waitFor(() => expect(given.reads).toBeGreaterThan(1));
+      expect(stateOf(row(R2))).toBe("settled");
+      expect(stateOf(row(C1)), "its check was not decided").toBe("proposed");
+      given.answered = { revision: "61", state: "proposed" };
+      const reads = given.reads;
+      given.page = { ...given.page, nodes: waiting };
+      await user.keyboard("{Control>}z{/Control}");
+      await waitFor(() => expect(given.sent).toHaveLength(2));
+      expect(given.sent[1]).toEqual([{ node: R2_ADDRESS, op: "restore", revision: "60" }]);
+      await waitFor(() => expect(given.reads).toBeGreaterThan(reads));
+      expect([stateOf(row(R2)), row(R2).textContent]).toEqual([
+        "proposed",
+        expect.stringContaining(R2_CHANGE),
+      ]);
+      expect(drawnRows(), "no row moved").toEqual(before);
+    });
+  });
+}
 
 test("a reader who may not settle gets no Reopen on an accepted proposal", async () => {
   const given = server(samplePage({ may_settle: false, may_write: false }));

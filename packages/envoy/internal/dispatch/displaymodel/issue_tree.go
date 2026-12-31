@@ -154,6 +154,10 @@ type IssueTreeDocumentNode struct {
 // the nearest that waits. The row's own members say what they say without a mark: a requirement with
 // Superseded settled is not in the spec, and one with Superseded proposed waits for the person.
 // SupersededAnswers is each answer of an ask that has a mark, oldest first, the current one included.
+//
+// Accepted is on a requirement or a check whose State is proposed because a writer without approve
+// changed what a person had accepted (graphstore.ReadConversationWording): the version a person
+// accepted, which stays in force. The row's own members are the change that waits.
 type IssueTreeNode struct {
 	ChildCount     int                  `json:"child_count"`
 	ChildrenCursor *string              `json:"children_cursor,omitempty"`
@@ -201,6 +205,18 @@ type IssueTreeNode struct {
 	Supersession      *IssueTreeSupersession      `json:"supersession,omitempty"`
 	Superseded        *IssueTreeSuperseded        `json:"superseded,omitempty"`
 	SupersededAnswers []IssueTreeSupersededAnswer `json:"superseded_answers,omitempty"`
+	Accepted          *IssueTreeAccepted          `json:"accepted,omitempty"`
+}
+
+// IssueTreeAccepted is the version of a requirement or a check that is in force while a change of it
+// waits: its text, a check's fields, the node it stands under and the requirements a check serves, each
+// as the row's own members name them. Parent is absent where the read lists no such node for the reader.
+type IssueTreeAccepted struct {
+	Text       string            `json:"text"`
+	TextTree   DisplayTree       `json:"text_tree,omitempty"`
+	Attributes map[string]string `json:"attributes" nullable:"false"`
+	Parent     *IssueTreeEnd     `json:"parent,omitempty"`
+	Serves     []string          `json:"serves,omitempty"`
 }
 
 // IssueTreeSupersession is the mark that supersedes a branch: its id (its address is

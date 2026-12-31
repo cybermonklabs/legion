@@ -115,6 +115,30 @@ export function nodeAddress(node: Pick<ConversationNode, "kind" | "id">): string
   return `dispatch://${node.kind}/${node.id}`;
 }
 
+export function withoutChange(node: ConversationNode): ConversationNode {
+  const { accepted, ...decided } = node;
+  return { ...decided, state: accepted === undefined ? node.state : "settled" };
+}
+
+export function acceptedNode(node: ConversationNode): ConversationNode {
+  const { accepted } = node;
+  if (accepted === undefined) return node;
+  const { parent } = accepted;
+  return {
+    ...withoutChange(node),
+    attributes: accepted.attributes,
+    parent:
+      parent === undefined
+        ? null
+        : parent.kind === node.parent?.kind && parent.id === node.parent.id
+          ? node.parent
+          : { first_line: "", supertag: parent.kind, ...parent },
+    serves: accepted.serves,
+    text: accepted.text,
+    text_tree: accepted.text_tree,
+  };
+}
+
 export function readConversationPage(
   issueKey: string,
   cursor: string | null,

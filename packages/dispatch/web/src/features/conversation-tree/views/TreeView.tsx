@@ -4,13 +4,14 @@ import type { AssembledTree } from "../assemble";
 import { READING_PAPER } from "../TreeRow";
 import { DecisionsView } from "./DecisionsView";
 import { SpecView } from "./SpecView";
+import { treeInForce } from "./tree-views";
 import { VerificationView } from "./VerificationView";
-import { ViewProvider } from "./view-parts";
+import { type ViewActs, ViewProvider } from "./view-parts";
 import { VIEW_WORDS } from "./view-words";
 
 export type TreeViewName = "spec" | "verification" | "decisions";
 
-export interface TreeViewProps {
+export interface TreeViewProps extends ViewActs {
   readonly view: TreeViewName;
   readonly tree: AssembledTree;
   readonly issueKey: string;
@@ -32,10 +33,24 @@ export function TreeView({
   maySettle,
   onOpen,
   hrefOf,
+  accept,
+  reject,
+  notes,
 }: TreeViewProps): ReactNode {
+  const inForce = useMemo(() => treeInForce(tree), [tree]);
   const hands = useMemo(
-    () => ({ hrefOf, issueKey, maySettle, onOpen, tree }),
-    [hrefOf, issueKey, maySettle, onOpen, tree]
+    () => ({
+      accept,
+      hrefOf,
+      issueKey,
+      maySettle,
+      newest: tree,
+      notes,
+      onOpen,
+      reject,
+      tree: inForce,
+    }),
+    [accept, hrefOf, inForce, issueKey, maySettle, notes, onOpen, reject, tree]
   );
   const Drawn = VIEWS[view];
   return (

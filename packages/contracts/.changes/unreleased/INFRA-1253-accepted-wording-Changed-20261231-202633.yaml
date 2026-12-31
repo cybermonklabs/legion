@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `NodeChangedEventPayloadSchema` takes two more members on a node: `accepted`, the version of a requirement or a check that a person accepted, beside a change of it, and `change_author`, who wrote the change.
+  A node of the conversation read (`IssueTreeNode`) takes `accepted`, the version that stays in force while a change waits.
+time: 2026-12-31T20:26:33Z
+custom:
+  Issue: INFRA-1253

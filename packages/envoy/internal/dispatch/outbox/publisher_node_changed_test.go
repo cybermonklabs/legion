@@ -46,6 +46,10 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 		payload := model.NodeChangedEventPayload{Nodes: nodes, ByPerson: actor.Kind == "user"}
 		return model.Event{IssueKey: issue, Type: model.NodeChangedEventType, Actor: actor, Payload: payload}
 	}
+	withChangeBy := func(event model.Event, author model.Actor) model.Event {
+		event.Payload.(model.NodeChangedEventPayload).Nodes[0].ChangeAuthor = &author
+		return event
+	}
 	withMoves := func(event model.Event, kinds ...string) model.Event {
 		payload := event.Payload.(model.NodeChangedEventPayload)
 		moves := make([]model.ChangedNode, len(kinds))
@@ -92,6 +96,12 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 			claim: &claimant,
 			event: changed(alice, model.NodeActRejected, claimant),
 			want:  []string{issueTopic, claimantTopic},
+		},
+		{
+			name:  "a person's decision on a change of her own requirement reaches the claimant and the session that wrote the change",
+			claim: &claimant,
+			event: withChangeBy(changed(alice, model.NodeActRejected, alice), proposer),
+			want:  []string{issueTopic, claimantTopic, proposerTopic},
 		},
 		{
 			name:  "a person's accept on an unclaimed issue reaches the writer of its spec and the proposal's author",

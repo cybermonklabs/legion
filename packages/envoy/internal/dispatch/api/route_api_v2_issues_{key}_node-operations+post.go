@@ -35,15 +35,22 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"source, each one the writer reads, else 400 INFORMED_BY_UNREADABLE; set replaces the whole list, [] clears it, " +
 			"and the source rule of under does not apply to it. A credential that " +
 			"holds approve, which a signed-in browser's does, writes a node settled and settles, unsettles, deletes and " +
-			"restores any node; another writes proposed, its edit of a settled node makes it proposed again but for a change " +
-			"of informed_by alone, it deletes " +
+			"restores any node; another writes proposed, its edit of a settled node but for a change of informed_by alone makes it " +
+			"proposed with a change that waits beside the accepted version, which stays in force, it deletes " +
 			"only a node it wrote itself that was never settled, and it restores only such a node whose delete it wrote: " +
 			"itself is the same author, kind and id acting through one session its credential proved both times, or, " +
 			"with no proved session, through one token, or, with neither, one person at the browser both times, so two " +
 			"sessions of one person are two writers, an act at the browser is no token's, and the shared bearer is nobody; " +
 			"else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. An edit of a settled node by a credential that holds " +
 			"approve keeps it settled and names that writer as the one who settled it. delete and " +
-			"restore act on the node alone, and restore brings back the state the node held before its delete. These four " +
+			"restore act on the node alone, and restore brings back the state the node held before its delete. " +
+			"While a change waits beside an accepted version, settle accepts the change, and delete rejects it: the node is settled " +
+			"again with the text, fields, place and serves that were accepted, and a later delete, in the same write too, deletes the " +
+			"node itself. In a write whose delete rejected a requirement's change, a delete of a check that serves the requirement " +
+			"writes nothing. A credential without approve deletes, and so takes back, only a change it wrote whole. A restore of the " +
+			"settled node by a credential that holds approve makes the change wait again, while nothing changed the node since its " +
+			"settle or its delete. A delete that rejects also puts back a source or a requirement that is gone since, and is 409 " +
+			"REQUIREMENT_HAS_CHECKS where each requirement a check served is gone. unsettle leaves nothing in force. These four " +
 			"read no text, under, after, serves, informed_by or fields, and a write that names one of those with them is 400 NODE_OPERATION_INPUT. A restore " +
 			"brings a node back only under a source a create could name, or for a check under a requirement it serves, " +
 			"else 400 NODE_NEEDS_SOURCE: one whose source went while it was gone stays gone. Every op but " +
@@ -78,11 +85,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"in order, as the store holds the node after the last op; the state of an ask or a comment is live. A write that " +
 			"changes a node appends one node.changed event of the issue naming each requirement, check and supersession it changed and each " +
 			"ask and comment it moved, its words, the node it stands under (the issue itself at the top of the tree), its state " +
-			"before and after and the act, which for an ask or a comment is moved, and edited where nothing else says more, as for " +
+			"before and after, on a change of an accepted node and on the write that decides it the accepted version and who wrote the " +
+			"change, and the act, which for an ask or a comment is moved, and edited where nothing else says more, as for " +
 			"a change of informed_by alone, which the event does not name. A node that the write leaves as it was is not in it, " +
 			"also where its revision changed, as by a delete and a restore in one write. A write that changes none, the same " +
 			"words again and a move that leaves a node where it stands included, appends none. A person's write notifies the sessions a person's comment on the issue reaches and " +
-			"the author session of each requirement, check and supersession it changed; a write that only moves asks and comments, and an " +
+			"the author session of each requirement, check and supersession it changed, and of each change it decided; a write that only moves asks and comments, and an " +
 			"agent's write, notify nobody, and a move of a post is no reason to notify its author.",
 		Handler:  (&server{Server: s}).writeNodeOperations,
 		Resource: "node-operations", Kind: core.KindCollectionForAPI,

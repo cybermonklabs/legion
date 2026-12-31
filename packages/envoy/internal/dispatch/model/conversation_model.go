@@ -13,7 +13,9 @@ const NodeChangedEventType = "node.changed"
 // serves, or anything else that gave it a new revision, such as what informed it; withdrawn a delete by the writer that wrote the node (graphstore.SameWriter): through
 // the same session or token, or the same person with nothing acting for them; rejected every other
 // delete; restored the undo of a delete; moved a change of the node it stands under or of its
-// place among its siblings.
+// place among its siblings. Of a change that waited beside an accepted version (ChangedNode.Accepted),
+// accepted is the settle, withdrawn or rejected the delete that put the accepted version back, and
+// restored the undo of either.
 const (
 	NodeActProposed  = "proposed"
 	NodeActAccepted  = "accepted"
@@ -45,6 +47,12 @@ type NodeChangedEventPayload struct {
 // its own read shows, the state its graph node holds, and the issue itself as what it stands under
 // at the top of the tree; the move takes only a post every reader of the issue sees, so its words
 // are no more private than the event.
+//
+// Accepted and ChangeAuthor are on a requirement or a check with a change that waits beside the
+// version a person accepted, and on the write that decides such a change. The node's own members then
+// tell the change, also where the write rejected it, and Accepted the version it was made of: the one
+// in force while the change waits and after a reject, and the one an accept replaced. ChangeAuthor is
+// who began the change, who need not be the node's author.
 type ChangedNode struct {
 	Address     string            `json:"address"`
 	Kind        string            `json:"kind" enum:"requirement,check,supersession,ask,comment"`
@@ -58,6 +66,22 @@ type ChangedNode struct {
 	Fields      map[string]string `json:"fields,omitempty"`
 	FieldsCut   bool              `json:"fields_cut,omitempty"`
 	Serves      []string          `json:"serves,omitempty"`
+
+	Accepted     *AcceptedVersion `json:"accepted,omitempty"`
+	ChangeAuthor *Actor           `json:"change_author,omitempty"`
+}
+
+// AcceptedVersion is the version of a node a person accepted, beside a change of it: its words, cut
+// as the node's are, and the node it stands under. Fields and Serves are there where the change
+// differs in them: each such field of a check, empty where the accepted version holds none, and every
+// requirement it serves.
+type AcceptedVersion struct {
+	Text      string            `json:"text"`
+	TextCut   bool              `json:"text_cut"`
+	Under     string            `json:"under"`
+	Fields    map[string]string `json:"fields,omitempty"`
+	FieldsCut bool              `json:"fields_cut,omitempty"`
+	Serves    []string          `json:"serves,omitempty"`
 }
 
 // MovesPost reports whether n is an ask or a comment a write moved, the one act a write does to a

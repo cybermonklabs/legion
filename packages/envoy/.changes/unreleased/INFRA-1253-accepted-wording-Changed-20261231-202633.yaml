@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  An agent's change of an accepted requirement or check waits beside the accepted version, which stays in force until a person accepts the change.
+  Before, the change took the accepted version out of force.
+  A change is a new text, field, parent, place or list of served requirements. A credential that holds `approve` still changes the node at once.
+  In `GET /api/v2/issues/{key}/tree?view=conversation` the node keeps the state `proposed` and its newest words, and `accepted` carries the text, fields, parent and served requirements that are in force. `accepted` leaves out the parent where the tree does not list it.
+  This also brings back the accepted version of a node that an agent changed before this release.
+  In `POST /api/v2/issues/{key}/node-operations`, `settle` accepts such a change and `delete` rejects it, which puts the accepted version back. A second `delete`, in the same write or later, deletes the node itself.
+  When a write rejects a requirement's change with `delete`, a later `delete` in it of a check that serves the requirement writes nothing.
+  An agent takes back a change that it alone wrote with `delete` and needs no `approve`.
+  `restore` by a credential that holds `approve` makes the change wait again after a `settle` or a `delete`, while nothing changed the node since.
+  `node.changed` carries the accepted version in `accepted` and the writer of the change in `change_author`. When a person decides a change, the session that wrote it gets the event too.
+time: 2026-12-31T20:26:33Z
+custom:
+  Issue: INFRA-1253

@@ -1,5 +1,16 @@
 import { commandLine } from "./dispatch-command";
 
+type NodeWriter = { readonly kind: string; readonly id: string; readonly act?: unknown };
+
+interface NodeVersion {
+  readonly text?: string | undefined;
+  readonly text_cut?: boolean | undefined;
+  readonly under?: string | undefined;
+  readonly fields?: Readonly<Record<string, string>> | undefined;
+  readonly fields_cut?: boolean | undefined;
+  readonly serves?: readonly string[] | undefined;
+}
+
 export interface ChangedNodeFields {
   readonly address?: string | undefined;
   readonly kind?: string | undefined;
@@ -9,15 +20,15 @@ export interface ChangedNodeFields {
   readonly state_before?: string | null | undefined;
   readonly state_after?: string | undefined;
   readonly act?: string | undefined;
-  readonly author?:
-    | { readonly kind: string; readonly id: string; readonly act?: unknown }
-    | undefined;
+  readonly author?: NodeWriter | undefined;
   readonly fields?: Readonly<Record<string, string>> | undefined;
   readonly fields_cut?: boolean | undefined;
   readonly serves?: readonly string[] | undefined;
+  readonly accepted?: NodeVersion | undefined;
+  readonly change_author?: NodeWriter | undefined;
 }
 
-function actingSession(author: ChangedNodeFields["author"]): string | undefined {
+function actingSession(author: NodeWriter | undefined): string | undefined {
   if (author === undefined) return undefined;
   if (author.kind === "session") return author.id;
   const act = author.act;
@@ -29,8 +40,8 @@ function actingSession(author: ChangedNodeFields["author"]): string | undefined 
     : undefined;
 }
 
-function wroteIt(node: ChangedNodeFields, sessionID: string): boolean {
-  return sessionID !== "" && actingSession(node.author) === sessionID;
+function wroteIt(author: NodeWriter | undefined, sessionID: string): boolean {
+  return sessionID !== "" && actingSession(author) === sessionID;
 }
 
 const ACT_VERBS: Readonly<Record<string, string>> = {
@@ -68,11 +79,16 @@ function headLine(actor: string, node: ChangedNodeFields, whose: string, address
   return `${actor} ${ACT_VERBS[node.act ?? ""] ?? node.act ?? "changed"} ${whose} ${kind} ${address}${under}${stateChange(node)}.`;
 }
 
-function changedLine(node: ChangedNodeFields, whole: string): string | undefined {
-  const parts = Object.entries(node.fields ?? {}).map(
+function changedParts(version: NodeVersion): string[] {
+  const parts = Object.entries(version.fields ?? {}).map(
     ([name, value]) => `${name} ${JSON.stringify(value)}`
   );
-  if (node.serves !== undefined) parts.push(`serves ${JSON.stringify(node.serves)}`);
+  if (version.serves !== undefined) parts.push(`serves ${JSON.stringify(version.serves)}`);
+  return parts;
+}
+
+function changedLine(node: ChangedNodeFields, whole: string): string | undefined {
+  const parts = changedParts(node);
   if (parts.length === 0) return undefined;
   return `Changed: ${parts.join("; ")}${node.fields_cut === true ? whole : ""}`;
 }
@@ -87,12 +103,16 @@ function proposeAgain(issue: string, node: ChangedNodeFields): string {
   return `dispatch check --issue ${issue} ${serves} ${under} --text ... --negative-control ...`;
 }
 
+function reasonLine(issue: string): string {
+  return `The reason, if one was given, stands under the node: ${commandLine("dispatch_read", { issue, view: "conversation" })}`;
+}
+
 function answerLines(issue: string, node: ChangedNodeFields, address: string): string[] {
   const comment = commandLine("dispatch_comment", { issue, under: address, body: "..." });
   switch (node.act) {
     case "rejected":
       return [
-        `The reason, if one was given, stands under the node: ${commandLine("dispatch_read", { issue, view: "conversation" })}`,
+        reasonLine(issue),
         `To propose it again, write under the reason: ${proposeAgain(issue, node)}`,
       ];
     case "edited":
@@ -150,6 +170,79 @@ function markLines(
   ];
 }
 
+function changeHeadLine(
+  actor: string,
+  node: ChangedNodeFields,
+  accepted: NodeVersion,
+  sessionID: string
+): string {
+  const waits = ": it waits for a person, and the accepted version stays in force";
+  const own = `${node.kind ?? "node"} ${node.address ?? "?"}`;
+  const under = node.act === "accepted" ? node.under : accepted.under;
+  const at = under === undefined || under === "" ? own : `${own} under ${under}`;
+  const whose = wroteIt(node.author, sessionID) ? "your" : "the";
+  const change = wroteIt(node.change_author, sessionID)
+    ? `your change to the ${at}`
+    : `the change to ${whose} ${at}`;
+  if (node.state_after !== "proposed") {
+    return `${actor} ${ACT_VERBS[node.act ?? ""] ?? "decided"} ${change}.`;
+  }
+  if (node.act === "restored") return `${actor} brought back ${change}${waits}.`;
+  if (node.state_before === "settled") return `${actor} changed ${whose} ${at}${waits}.`;
+  return `${actor} ${ACT_VERBS[node.act ?? ""] ?? "changed"} ${change}${waits}.`;
+}
+
+function versionLine(
+  label: string,
+  version: NodeVersion,
+  other: NodeVersion,
+  whole: string
+): string[] {
+  const cut = version.text_cut === true || version.fields_cut === true;
+  const parts = [
+    ...(version.text === other.text ? [] : [`words ${JSON.stringify(version.text ?? "")}`]),
+    ...(version.under === other.under ? [] : [`under ${version.under ?? "?"}`]),
+    ...changedParts(version),
+  ];
+  return parts.length === 0 ? [] : [`${label}: ${parts.join("; ")}${cut ? whole : ""}`];
+}
+
+const CHANGE_LABELS: Readonly<Record<string, readonly [string, string]>> = {
+  accepted: ["In force now", "Replaced"],
+  rejected: ["Rejected", "Still in force"],
+  withdrawn: ["Taken back", "Still in force"],
+};
+
+function changeLines(
+  issue: string,
+  actor: string,
+  node: ChangedNodeFields,
+  accepted: NodeVersion,
+  sessionID: string,
+  whole: string
+): readonly string[] {
+  const address = node.address ?? "?";
+  const [changed, held] = CHANGE_LABELS[node.act ?? ""] ?? ["Waiting", "Still in force"];
+  const answers =
+    node.act === "rejected"
+      ? [
+          reasonLine(issue),
+          `To propose it again, change the node: dispatch ${node.kind === "check" ? "check" : "requirement"} --issue ${issue} --node ${address} --revision <its revision> --text ...`,
+        ]
+      : node.state_after === "proposed"
+        ? [`To answer: ${commandLine("dispatch_comment", { issue, under: address, body: "..." })}`]
+        : [];
+  return [
+    `On ${issue}, ${changeHeadLine(actor, node, accepted, sessionID)}`,
+    ...(node.text === accepted.text
+      ? [`Words: ${JSON.stringify(node.text ?? "")}${node.text_cut === true ? whole : ""}`]
+      : []),
+    ...versionLine(changed, node, accepted, whole),
+    ...versionLine(held, accepted, node, whole),
+    ...answers,
+  ];
+}
+
 export function nodeChangeLines(
   issue: string,
   actor: string,
@@ -157,9 +250,12 @@ export function nodeChangeLines(
   sessionID: string
 ): readonly string[] {
   const address = node.address ?? "?";
-  const whose = wroteIt(node, sessionID) ? "your" : "the";
+  const whose = wroteIt(node.author, sessionID) ? "your" : "the";
   if (node.kind === "supersession") return markLines(issue, actor, node, whose);
   const whole = ` (cut; the whole stands in ${commandLine("dispatch_read", { issue, view: "conversation" })})`;
+  if (node.accepted !== undefined) {
+    return changeLines(issue, actor, node, node.accepted, sessionID, whole);
+  }
   const lines = [
     `On ${issue}, ${headLine(actor, node, whose, address)}`,
     `Words: ${JSON.stringify(node.text ?? "")}${node.text_cut === true ? whole : ""}`,
@@ -174,5 +270,6 @@ export function nodeChangeHead(node: ChangedNodeFields): string {
   if (node.kind === "supersession") {
     return `${node.act ?? "changed"} supersession of ${markedBranch(node)}`;
   }
-  return `${node.act ?? "changed"} ${node.kind ?? "node"} ${node.address ?? "?"}`;
+  const change = node.accepted === undefined ? "" : "change of ";
+  return `${node.act ?? "changed"} ${change}${node.kind ?? "node"} ${node.address ?? "?"}`;
 }

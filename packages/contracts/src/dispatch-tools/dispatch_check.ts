@@ -48,7 +48,7 @@ export function dispatch_check() {
       delete: z
         .boolean()
         .describe(
-          "With --node: delete the check. A session deletes only a proposal it wrote that a person never accepted; for any other check Dispatch refuses with DELETE_NOT_PERMITTED, and a person rejects it in the issue's Conversation tab."
+          "With --node: delete the check, or take back your change of an accepted check while it waits, which leaves the check as it was accepted. A session deletes only a proposal it wrote that a person never accepted, and takes back only a change it wrote whole; otherwise Dispatch refuses with DELETE_NOT_PERMITTED, and a person rejects it in the issue's Conversation tab."
         )
         .optional(),
     }),

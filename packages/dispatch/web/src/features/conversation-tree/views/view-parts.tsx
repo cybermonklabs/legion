@@ -1,15 +1,23 @@
-import { createContext, type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, useContext, useRef } from "react";
 
 import type { Actor } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
 import { type AssembledTree, firstLineIn, isProposalKind, type TreeRow } from "../assemble";
-import { BULLET, rowDomId, TreeRowMarkdown } from "../TreeRow";
+import { ActButton, BULLET, RefusalNote, rowDomId, TreeRowMarkdown } from "../TreeRow";
 import { NodeActor } from "../tree-names";
+import { TREE_WORDS } from "../tree-words";
 import { stands } from "./tree-views";
 import { VIEW_WORDS } from "./view-words";
 
-export interface ViewHands {
+export interface ViewActs {
+  readonly accept: (row: TreeRow) => void;
+  readonly reject: (row: TreeRow) => void;
+  readonly notes: ReadonlyMap<string, string>;
+}
+
+export interface ViewHands extends ViewActs {
   readonly tree: AssembledTree;
+  readonly newest: AssembledTree;
   readonly issueKey: string;
   readonly maySettle: boolean;
   readonly onOpen: (rowId: string) => void;
@@ -213,6 +221,67 @@ export function WaitLine({ row }: { readonly row: TreeRow }): ReactNode {
   return (
     <div className="mt-1 text-xs">
       <WaitMark row={row} />
+    </div>
+  );
+}
+
+export function Informed({ id }: { readonly id: string }): ReactNode {
+  const { tree } = useView();
+  const row = tree.rows.get(id);
+  if (row === undefined) return null;
+  const words = row.chosen.length > 0 ? row.chosen.join(", ") : firstLineIn(tree, row.text, 120);
+  return (
+    <div className="truncate text-xs text-page-quiet" data-view-informed={id}>
+      <OpenLink className={INLINE_LINK} id={id} label={VIEW_WORDS.open(words)}>
+        {words}
+      </OpenLink>
+    </div>
+  );
+}
+
+export function Change({
+  id,
+  children,
+}: {
+  readonly id: string;
+  readonly children: (row: TreeRow) => ReactNode;
+}): ReactNode {
+  const { accept, maySettle, newest, notes, reject, tree } = useView();
+  const place = useRef<HTMLDivElement>(null);
+  const row = newest.rows.get(id);
+  if (row?.node.accepted === undefined) return null;
+  const note = notes.get(id);
+  const decide = (act: (row: TreeRow) => void) => {
+    place.current?.previousElementSibling?.querySelector("a")?.focus({ preventScroll: true });
+    act(row);
+  };
+  return (
+    <div data-view-change={id} ref={place}>
+      <Item row={row}>
+        {children(row)}
+        {row.parent === null || row.parent === tree.rows.get(id)?.parent ? null : (
+          <div className="mt-1">
+            <Informed id={row.parent} />
+          </div>
+        )}
+        <div className="mt-1 flex min-w-0 items-center gap-2 text-xs">
+          <WaitMark row={row} />
+          {maySettle ? (
+            <span className="flex shrink-0 items-center gap-1">
+              <ActButton act="accept" onPress={() => decide(accept)} tabStop>
+                {TREE_WORDS.acts.accept}
+              </ActButton>
+              <ActButton act="reject" onPress={() => decide(reject)} tabStop>
+                {TREE_WORDS.acts.reject}
+              </ActButton>
+            </span>
+          ) : null}
+          {note === undefined ? null : <RefusalNote place="alone" words={note} />}
+          <span className="sr-only" role="status">
+            {note}
+          </span>
+        </div>
+      </Item>
     </div>
   );
 }

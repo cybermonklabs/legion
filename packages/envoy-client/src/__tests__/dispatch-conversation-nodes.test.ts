@@ -258,6 +258,23 @@ test("an edit sends one operation per change, the revision on the first, and pri
   expect(deleted.output).toBe(`${first}\nState: gone.\nRevision: 45\n`);
 });
 
+test("a delete that leaves an accepted node settled says that only the waiting change is gone", async () => {
+  for (const [kind, node] of [
+    ["requirement", first],
+    ["check", check],
+  ] as const) {
+    const run = await cli(
+      [kind, "--issue", "DSP-1", "--node", node, "--delete"],
+      written([node, "settled", "46"])
+    );
+    expect(run.code, run.output).toBe(0);
+    expect(run.ops).toEqual([[{ op: "delete", node }]]);
+    expect(run.output).toBe(
+      `${node}\nState: settled. The change that waited was taken back. The accepted version stays, and the ${kind} is not deleted.\nRevision: 46\n`
+    );
+  }
+});
+
 test("each refusal of the route prints Dispatch's words and the next step on its line", async () => {
   const create = ["requirement", "--issue", "DSP-1", "--under", ask, "--text", "Keep each row."];
   const edit = ["check", "--issue", "DSP-1", "--node", check, "--when", "before_merge"];

@@ -6,7 +6,7 @@ import { ApiError, api } from "../../../api/client";
 
 import { answerRowId, assembleTree, rowIdOf } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
-import { answered, KEY, READER, treeNode } from "../tree-fixtures";
+import { answered, changed, KEY, READER, treeNode } from "../tree-fixtures";
 import { TreeView, type TreeViewName } from "./TreeView";
 
 export const VIEW_IDS = {
@@ -200,9 +200,20 @@ export function viewNodes(): ConversationNode[] {
   return [q1, r1, c1, r2, rGone, reply, q2, r3, q3, post, r4, c2, cGone, constraint];
 }
 
+export function withChange(
+  id: string,
+  change: Partial<ConversationNode>,
+  parent?: string
+): ConversationNode[] {
+  const nodes = viewNodes();
+  const under = nodes.find((node) => node.id === parent);
+  return nodes.map((node) => (node.id === id ? changed(node, change, under) : node));
+}
+
 export interface DrawnView {
   readonly container: HTMLElement;
   readonly opened: readonly string[];
+  readonly pressed: readonly string[];
   readonly unmount: () => void;
   readonly part: (attribute: string, id: string) => HTMLElement;
   readonly ids: (attribute: string, within?: HTMLElement) => readonly string[];
@@ -214,17 +225,27 @@ export function drawView(
     maySettle = true,
     nodes = viewNodes(),
     hrefOf,
-  }: { maySettle?: boolean; nodes?: ConversationNode[]; hrefOf?: (rowId: string) => string } = {}
+    notes = new Map(),
+  }: {
+    maySettle?: boolean;
+    nodes?: ConversationNode[];
+    hrefOf?: (rowId: string) => string;
+    notes?: ReadonlyMap<string, string>;
+  } = {}
 ): DrawnView {
   const opened: string[] = [];
+  const pressed: string[] = [];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const drawn = render(
     <QueryClientProvider client={client}>
       <TreeView
+        accept={(row) => pressed.push(`accept ${row.id}`)}
         hrefOf={hrefOf}
         issueKey={KEY}
         maySettle={maySettle}
+        notes={notes}
         onOpen={(id) => opened.push(id)}
+        reject={(row) => pressed.push(`reject ${row.id}`)}
         tree={assembleTree(nodes)}
         view={view}
       />
@@ -239,7 +260,7 @@ export function drawView(
     [...within.querySelectorAll(`[${attribute}]`)].map(
       (each) => each.getAttribute(attribute) ?? ""
     );
-  return { container: drawn.container, ids, opened, part, unmount: drawn.unmount };
+  return { container: drawn.container, ids, opened, part, pressed, unmount: drawn.unmount };
 }
 
 export function refuseReads(): () => void {

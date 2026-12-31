@@ -1070,7 +1070,7 @@ func TestATokenNeverRestoresWhatItsPersonDeletedAtTheBrowser(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAnAgentOfAPersonDeletesOnlyAProposalItWroteThatWasNeverSettled(t *testing.T) {
+func TestAnAgentTakesBackOnlyItsOwnWaitingChangeAndDeletesOnlyItsOwnProposal(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	key := brokerTreeIssue(t, rig)
@@ -1084,13 +1084,13 @@ func TestAnAgentOfAPersonDeletesOnlyAProposalItWroteThatWasNeverSettled(t *testi
 		}
 		return rig.Serve(by.caller.Presenting(t, http.MethodPost, path, by.session, map[string]any{"ops": ops}))
 	}
-	write := func(name string, by *treeAgent, op map[string]any) nodeOperationAnswer {
+	write := func(name string, by *treeAgent, ops ...map[string]any) nodeOperationAnswer {
 		t.Helper()
-		response := send(by, op)
+		response := send(by, ops...)
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s, want 200", name, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[nodeOperationsAnswer](t, response).Nodes[0]
+		return apitest.DecodeBody[nodeOperationsAnswer](t, response).Nodes[len(ops)-1]
 	}
 	refused := func(name string, response *httptest.ResponseRecorder) {
 		t.Helper()
@@ -1098,19 +1098,57 @@ func TestAnAgentOfAPersonDeletesOnlyAProposalItWroteThatWasNeverSettled(t *testi
 			t.Errorf("%s: status=%d body=%s, want 403 DELETE_NOT_PERMITTED", name, response.Code, response.Body.String())
 		}
 	}
+	read := func(node nodeOperationAnswer) wordedNode {
+		t.Helper()
+		response := rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+key+"/tree?view=conversation", nil)
+		for _, each := range apitest.DecodeBody[struct {
+			Nodes []wordedNode `json:"nodes"`
+		}](t, response).Nodes {
+			if "dispatch://"+each.Kind+"/"+each.ID == node.Address {
+				return each
+			}
+		}
+		t.Fatalf("the conversation lists no %s: status=%d body=%s", node.Address, response.Code, response.Body.String())
+		return wordedNode{}
+	}
+	takesBack := func(name string, accepted nodeOperationAnswer, changes ...map[string]any) nodeOperationAnswer {
+		t.Helper()
+		before := read(accepted)
+		changed := write(name+": the agent changes it", a, changes...)
+		if before.State != graphstore.StateSettled || changed.State != graphstore.StateProposed {
+			t.Fatalf("%s is %s, and %s after the agent's change, want settled, then proposed", name, before.State, changed.State)
+		}
+		refused(name+": another agent of alice deletes it", send(b, nodeOp("delete", changed)))
+		waiting := read(changed)
+		if waiting.State != graphstore.StateProposed || waiting.Accepted == nil {
+			t.Fatalf("%s is %s beside the accepted %+v after another agent's delete, want the change still waiting", name, waiting.State, waiting.Accepted)
+		}
+		sameVersion(t, name+": the accepted version beside the change", *waiting.Accepted, before.acceptedVersion)
+		back := write(name+": the agent takes its change back", a, nodeOp("delete", changed))
+		after := read(back)
+		if back.State != graphstore.StateSettled || after.State != graphstore.StateSettled || after.Accepted != nil {
+			t.Fatalf("%s: the take-back answers %s, and the node is %s beside the accepted %+v, want settled with no change waiting",
+				name, back.State, after.State, after.Accepted)
+		}
+		sameVersion(t, name+": the version after the take-back", after.acceptedVersion, before.acceptedVersion)
+		refused(name+": the agent deletes what alice accepted", send(a, nodeOp("delete", back)))
+		return back
+	}
 	create := map[string]any{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": source}
 
 	accepted := write("alice writes a requirement", nil, create)
-	edited := write("an agent of alice edits it", a, nodeOp("text", accepted, "text", "Writes keep the order they were sent in."))
-	if accepted.State != graphstore.StateSettled || edited.State != graphstore.StateProposed {
-		t.Fatalf("alice's requirement is %s and %s after her agent's edit, want settled, then proposed", accepted.State, edited.State)
-	}
-	refused("that agent deletes the requirement it made proposed", send(a, nodeOp("delete", edited)))
+	accepted = takesBack("alice's requirement", accepted, nodeOp("text", accepted, "text", "Writes keep the order they were sent in."))
 
 	proposal := write("an agent proposes a requirement", a, create)
 	settled := write("alice accepts it", nil, nodeOp("settle", proposal))
-	reworded := write("the agent edits it", a, nodeOp("text", settled, "text", "Writes keep the order they were sent in."))
-	refused("the agent deletes its proposal, which was accepted once", send(a, nodeOp("delete", reworded)))
+	settled = takesBack("the agent's accepted requirement", settled, nodeOp("text", settled, "text", "Writes keep the order they were sent in."),
+		map[string]any{"op": "move", "node": settled.Address, "under": brokerTreeSource(t, rig, key)})
+	checked := write("the agent proposes a check", a, map[string]any{"op": "create", "kind": "check", "text": "Two readers list one order.",
+		"under": settled.Address, "serves": []string{settled.Address}, "fields": map[string]string{
+			"surface": "api", "run": "go test ./store", "negative_control": "Sort by arrival."}})
+	checked = write("alice accepts the check", nil, nodeOp("settle", checked))
+	checked = takesBack("the agent's accepted check", checked, nodeOp("set", checked, "serves", []string{settled.Address, accepted.Address},
+		"fields", map[string]string{"negative_control": "Sort by the reader's clock."}))
 
 	own := write("an agent proposes another requirement", a, create)
 	var stored []byte
@@ -1130,7 +1168,7 @@ func TestAnAgentOfAPersonDeletesOnlyAProposalItWroteThatWasNeverSettled(t *testi
 	gone := write("the agent that wrote it deletes it", a, nodeOp("delete", own))
 	refused("another agent of alice restores it", send(b, nodeOp("restore", gone)))
 	back := write("the agent that deleted it restores it", a, nodeOp("restore", gone))
-	for _, node := range []nodeOperationAnswer{edited, reworded, back} {
+	for _, node := range []nodeOperationAnswer{checked, accepted, settled, back} {
 		write("alice deletes "+node.Address, nil, nodeOp("delete", node))
 	}
 }

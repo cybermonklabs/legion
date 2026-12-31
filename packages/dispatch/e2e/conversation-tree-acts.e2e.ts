@@ -3,8 +3,9 @@
  *  option and send it, Ctrl+Z takes back the person's own post, Delete and Ctrl+Z open the
  *  person's own question and post again as they stood, no state word is cut seven levels down at
  *  800 and 390 px, a session's own title names its rows, the tree mode's views carry no margin,
- *  a tab pulled up the tab bar by an answer moves nothing under it, and a row's open menu is
- *  drawn whole and takes a real pointer */
+ *  a tab pulled up the tab bar by an answer moves nothing under it, a row's open menu is
+ *  drawn whole and takes a real pointer, and a session's change of an accepted requirement waits
+ *  under the accepted words in the Spec until the person decides it */
 
 import { setLiveSessions } from "./agents";
 import {
@@ -36,6 +37,7 @@ interface ReadNode {
   readonly kind: string;
   readonly id: string;
   readonly state: string;
+  readonly revision?: string;
   readonly author?: readonly {
     readonly kind: string;
     readonly id: string;
@@ -1170,4 +1172,85 @@ test("tree-answer-words: no word of an answer that chose three options and wrote
     if (words.length > 0) broken.push(`${width} px: ${words.join(" ")}`);
   }
   expect(broken, "widths where a word of the note is drawn in two pieces").toEqual([]);
+});
+
+const ACCEPTED = "Readers agree on the order of the writes.";
+const FIRST_CHANGE = "Readers agree on the order of the writes within a minute.";
+const SECOND_CHANGE = "Readers agree on the order of the writes, and a late one says so.";
+
+// SLOW(>=2s): three page loads; a session changes an accepted requirement twice and the person decides each change.
+test("tree-accepted-words: a session's change of an accepted requirement waits under the accepted words in the Spec; Reject keeps those words, Ctrl+Z makes the change wait again, and a second change is in force once accepted", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+  const key = await newIssue("Accepted words stay in force");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const proposed = await propose(key, `dispatch://${key}/comment/${post}`, ACCEPTED);
+  const accepted = await operate(
+    key,
+    { node: proposed.address, op: "settle", revision: proposed.revision },
+    "alice"
+  );
+  const change = async (text: string, revision: string) =>
+    operate(key, { node: proposed.address, op: "text", revision, text }, "session");
+  const id = nodeRow(proposed.address);
+  const requirement = page.locator(`[data-view-requirement="${id}"]`);
+  const waiting = page.locator(`[data-view-change="${id}"]`);
+  await page.goto(`/issues/${key}/spec?conversation=tree`);
+  await expect(requirement).toContainText(ACCEPTED);
+  await expect(waiting).toHaveCount(0);
+  const before = await topOf(requirement);
+
+  await change(FIRST_CHANGE, accepted.revision);
+  await expect(waiting).toContainText(FIRST_CHANGE);
+  await expect(requirement).toContainText(ACCEPTED);
+  await expect(requirement).not.toContainText(FIRST_CHANGE);
+  expect(Math.abs((await topOf(requirement)) - before), "the accepted row stays").toBeLessThan(1);
+  for (const width of [390, 800]) {
+    await page.setViewportSize({ height: 900, width });
+    for (const name of ["Accept", "Reject"]) {
+      await expect(waiting.getByRole("button", { exact: true, name })).toBeInViewport({ ratio: 1 });
+    }
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      ),
+      `nothing runs past the page at ${width} px`
+    ).toBe(0);
+  }
+
+  await waiting.getByRole("button", { exact: true, name: "Reject" }).click();
+  await expect(waiting).toHaveCount(0);
+  await expect(requirement).toContainText(ACCEPTED);
+  await expect
+    .poll(async () => (await readNodes(key)).find((node) => id.endsWith(node.id))?.state)
+    .toBe("settled");
+  await page.keyboard.press("Control+z");
+  await expect(waiting).toContainText(FIRST_CHANGE);
+  await expect
+    .poll(async () => (await readNodes(key)).find((node) => id.endsWith(node.id))?.state)
+    .toBe("proposed");
+  await waiting.getByRole("button", { exact: true, name: "Reject" }).click();
+  await expect
+    .poll(async () => (await readNodes(key)).find((node) => id.endsWith(node.id))?.state)
+    .toBe("settled");
+  await page.reload();
+  await expect(requirement).toContainText(ACCEPTED);
+  await expect(waiting).toHaveCount(0);
+
+  const read = (await readNodes(key)).find((node) => id.endsWith(node.id));
+  await change(SECOND_CHANGE, read?.revision ?? "");
+  await expect(waiting).toContainText(SECOND_CHANGE);
+  await expect(requirement).toContainText(ACCEPTED);
+  await waiting.getByRole("button", { exact: true, name: "Accept" }).click();
+  await expect(waiting).toHaveCount(0);
+  await expect(requirement).toContainText(SECOND_CHANGE);
+  await expect
+    .poll(async () => (await readNodes(key)).find((node) => id.endsWith(node.id))?.state)
+    .toBe("settled");
+  await page.reload();
+  await expect(requirement).toContainText(SECOND_CHANGE);
+  await expect(requirement).not.toContainText(ACCEPTED);
+  await expect(waiting).toHaveCount(0);
 });

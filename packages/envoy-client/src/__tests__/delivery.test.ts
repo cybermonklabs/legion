@@ -1655,6 +1655,123 @@ describe("renderInbound dispatch events", () => {
       );
     });
 
+    describe("a change of a node a person accepted", () => {
+      const other = "dispatch://DSP-1/message/0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+      const old = "Writes keep their order.";
+      const next = "Writes keep the order they were sent in.";
+      const changed = (
+        fields: Readonly<Record<string, unknown>>,
+        accepted: Readonly<Record<string, unknown>> = {}
+      ) =>
+        node({
+          text: next,
+          author: person,
+          change_author: { kind: "session", id: reader },
+          accepted: { text: old, text_cut: false, under: message, ...accepted },
+          ...fields,
+        });
+
+      test("an accept says the session's change is in force, and which words it replaced", () => {
+        expect(read(changed({ act: "accepted" })).content).toBe(
+          [
+            `On DSP-1, alice accepted your change to the requirement ${requirement} under ${message}.`,
+            `In force now: words "${next}"`,
+            `Replaced: words "${old}"`,
+          ].join("\n")
+        );
+      });
+
+      test("a reject says the accepted words stay in force, where the reason stands and how to change the node again", () => {
+        expect(read(changed({ act: "rejected" })).content).toBe(
+          [
+            `On DSP-1, alice rejected your change to the requirement ${requirement} under ${message}.`,
+            `Rejected: words "${next}"`,
+            `Still in force: words "${old}"`,
+            `The reason, if one was given, stands under the node: ${tree}`,
+            `To propose it again, change the node: dispatch requirement --issue DSP-1 --node ${requirement} --revision <its revision> --text ...`,
+          ].join("\n")
+        );
+      });
+
+      test("each part that differs is named on both sides, and what is equal once", () => {
+        expect(
+          read(
+            changed(
+              {
+                act: "rejected",
+                kind: "check",
+                address: check,
+                text: old,
+                under: other,
+                fields: { surface: "api" },
+                fields_cut: true,
+                serves: [requirement],
+              },
+              { fields: { surface: "" }, serves: [requirement, requirement] }
+            )
+          ).content
+        ).toBe(
+          [
+            `On DSP-1, alice rejected your change to the check ${check} under ${message}.`,
+            `Words: "${old}"`,
+            `Rejected: under ${other}; surface "api"; serves ["${requirement}"] (cut; the whole stands in ${tree})`,
+            `Still in force: under ${message}; surface ""; serves ["${requirement}","${requirement}"]`,
+            `The reason, if one was given, stands under the node: ${tree}`,
+            `To propose it again, change the node: dispatch check --issue DSP-1 --node ${check} --revision <its revision> --text ...`,
+          ].join("\n")
+        );
+      });
+
+      test("a change that waits says so, and that the accepted words stay in force", () => {
+        const waits = "it waits for a person, and the accepted version stays in force";
+        const parts = [`Waiting: words "${next}"`, `Still in force: words "${old}"`];
+        const answer = `To answer: dispatch comment --issue DSP-1 --under ${requirement} --body ...`;
+        expect(
+          read(changed({ act: "edited", state_before: "settled", state_after: "proposed" })).content
+        ).toBe(
+          [
+            `On DSP-1, alice changed the requirement ${requirement} under ${message}: ${waits}.`,
+            ...parts,
+            answer,
+          ].join("\n")
+        );
+        expect(
+          read(changed({ act: "edited", state_before: "proposed", state_after: "proposed" }))
+            .content
+        ).toBe(
+          [
+            `On DSP-1, alice edited your change to the requirement ${requirement} under ${message}: ${waits}.`,
+            ...parts,
+            answer,
+          ].join("\n")
+        );
+        expect(
+          read(changed({ act: "restored", state_before: "settled", state_after: "proposed" }))
+            .content
+        ).toBe(
+          [
+            `On DSP-1, alice brought back your change to the requirement ${requirement} under ${message}: ${waits}.`,
+            ...parts,
+            answer,
+          ].join("\n")
+        );
+      });
+
+      test("a change another session wrote is not the reader's, whoever wrote the node", () => {
+        const change_author = { kind: "session", id: "ses_other" };
+        expect(read(changed({ act: "accepted", change_author })).content.split("\n")[0]).toBe(
+          `On DSP-1, alice accepted the change to the requirement ${requirement} under ${message}.`
+        );
+        expect(
+          read(
+            changed({ act: "rejected", change_author, author: { kind: "session", id: reader } })
+          ).content.split("\n")[0]
+        ).toBe(
+          `On DSP-1, alice rejected the change to your requirement ${requirement} under ${message}.`
+        );
+      });
+    });
+
     describe("a mark that supersedes a branch", () => {
       const mark = "dispatch://supersession/9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
       const post = "dispatch://DSP-1/comment/3c2b1a09-8f7e-4d6c-9b5a-4a3b2c1d0e9f";
@@ -1793,6 +1910,8 @@ describe("renderInbound dispatch events", () => {
         )
       ) as object;
       const cut = ` (cut; the whole stands in ${tree})`;
+      const changedCheck = "dispatch://check/2f4e6a8c-1b3d-4c5e-8f70-9a1b2c3d4e5f";
+      const acmeAsk = "dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c";
       expect(renderInbound(dispatchEvent("node.changed", payload, person), reader).content).toBe(
         [
           `On DSP-1, alice proposed the requirement ${requirement} under dispatch://ACME-1/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7.`,
@@ -1810,6 +1929,12 @@ describe("renderInbound dispatch events", () => {
           "The branch is that answer with everything under it and the later posts that respond to it.",
           "Its requirements and checks are out of the spec: build on what takes its place, not on the branch.",
           `To find what takes its place: ${tree}`,
+          "",
+          `On DSP-1, alice rejected the change to the check ${changedCheck} under ${acmeAsk}.`,
+          `Rejected: words "Three writes read back in order."; under ${requirement}; surface "api"`,
+          `Still in force: words "Two writes read back in order."; under ${acmeAsk}; surface ""; serves ["${requirement}"]${cut}`,
+          `The reason, if one was given, stands under the node: ${tree}`,
+          `To propose it again, change the node: dispatch check --issue DSP-1 --node ${changedCheck} --revision <its revision> --text ...`,
         ].join("\n")
       );
     });

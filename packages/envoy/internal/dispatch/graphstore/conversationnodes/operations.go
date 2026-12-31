@@ -67,6 +67,11 @@ const (
 // a value whose newest tuple a person's act that held approve wrote: an agent never replaces a
 // person's words unseen. In serves and under of a create, op:N names the node that op N of the same
 // write created, N counting from 1, so one write proposes a requirement and the check that serves it.
+// On a node with a change that waits beside the version a person accepted (graphstore.ConversationWording),
+// delete rejects the change, or takes it back for the writer that wrote all of it, and restore of the
+// settled node, by a writer who holds approve, makes the change decided last wait again. In a write
+// whose delete rejected a requirement's change, a delete of a check that serves it writes nothing: a
+// page of an earlier build rejects a requirement together with its checks.
 // A move also takes, as its node, an ask or a root comment of the issue that every reader of the
 // issue sees (dispatch://ISSUE/ask/<uuid>, dispatch://ISSUE/comment/<uuid>), and gives it a new
 // place in the tree (movePost): no other op takes one.
@@ -138,6 +143,7 @@ type batch struct {
 	at      time.Time
 	checked map[nodeKey]bool
 	placed  map[nodeKey]bool
+	kept    map[nodeKey]bool
 	before  map[nodeKey]string
 	ops     []NodeOperation
 	made    []nodeKey
@@ -152,7 +158,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 		return nil, refuse(apicode.NodeOperationInput, "a write takes 1 to %d ops, and this one holds %d", MaxOperations, len(ops))
 	}
 	b := &batch{
-		tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{},
+		tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{}, kept: map[nodeKey]bool{},
 		before: map[nodeKey]string{}, ops: ops, made: make([]nodeKey, len(ops)),
 	}
 	var open bool
@@ -316,7 +322,8 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	if err := b.refuseOldRevision(ctx, op, key); err != nil {
 		return key, err
 	}
-	if err := refuseHeldState(op, key, held); err != nil {
+	bringsBack := op.Op == OpRestore && held.Wording.Decided != nil && graphstore.MaySettleConversationNode(b.writer)
+	if err := refuseHeldState(op, key, held); err != nil && !bringsBack {
 		return key, err
 	}
 	switch op.Op {
@@ -327,8 +334,11 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	case OpUnsettle:
 		return key, b.writeState(ctx, key, held, graphstore.StateProposed)
 	case OpDelete:
-		return key, b.writeState(ctx, key, held, graphstore.StateGone)
+		return key, b.delete(ctx, key, held)
 	case OpRestore:
+		if bringsBack {
+			return key, b.bringBackChange(ctx, key, held)
+		}
 		if err := b.writeState(ctx, key, held, held.RestoresTo()); err != nil || key.kind != graphstore.KindSupersession {
 			return key, err
 		}
@@ -341,7 +351,8 @@ func refuseHeldState(op NodeOperation, key nodeKey, held graphstore.Conversation
 	address := Address(key.kind, key.id)
 	switch {
 	case op.Op == OpRestore && held.State != graphstore.StateGone:
-		return refuse(apicode.NodeNotGone, "the %s %s is %s, and only a gone node is restored", key.kind, address, held.State)
+		return refuse(apicode.NodeNotGone, "the %s %s is %s: only a gone node is restored, or, by a credential that holds approve, "+
+			"the change of a settled one that a settle or a delete ended last", key.kind, address, held.State)
 	case op.Op == OpRestore:
 		return nil
 	case held.State == graphstore.StateGone:
@@ -555,14 +566,8 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		if err != nil {
 			return err
 		}
-		beneath, err := graphstore.StandsUnder(ctx, b.tx, parent.kind, parent.id, key.kind, key.id)
-		if err != nil {
+		if err := b.refuseBeneath(ctx, key, parent, op.Under); err != nil {
 			return err
-		}
-		if beneath {
-			return refuse(apicode.NodeUnderItself,
-				"%[1]s stands beneath the %[2]s dispatch://%[2]s/%[3]s, or is that %[2]s, and a node cannot stand under itself: name a source that is not beneath it",
-				op.Under, key.kind, key.id)
 		}
 		placed, err := graphstore.CurrentOut(ctx, b.tx, key.kind, key.id, []string{graphstore.TuplePartOf})
 		if err != nil {
@@ -681,6 +686,64 @@ func (b *batch) writeState(ctx context.Context, key nodeKey, held graphstore.Con
 		return err
 	}
 	return b.write([]graphstore.Node{node}, nil)
+}
+
+func (b *batch) refuseBeneath(ctx context.Context, key, parent nodeKey, address string) error {
+	beneath, err := graphstore.StandsUnder(ctx, b.tx, parent.kind, parent.id, key.kind, key.id)
+	if err != nil {
+		return err
+	}
+	if beneath {
+		return refuse(apicode.NodeUnderItself,
+			"%[1]s stands beneath the %[2]s dispatch://%[2]s/%[3]s, or is that %[2]s, and a node cannot stand under itself: name a source that is not beneath it",
+			address, key.kind, key.id)
+	}
+	return nil
+}
+
+func (b *batch) delete(ctx context.Context, key nodeKey, held graphstore.ConversationHeld) error {
+	if slices.ContainsFunc(held.Wording.Current.Serves(), func(id string) bool {
+		return b.kept[nodeKey{kind: graphstore.KindRequirement, id: id}]
+	}) {
+		return nil
+	}
+	waiting := held.Wording.Waiting
+	if waiting == nil {
+		delete(b.kept, key)
+		return b.writeState(ctx, key, held, graphstore.StateGone)
+	}
+	if !graphstore.MaySettleConversationNode(b.writer) && !waiting.OwnedBy(b.writer) {
+		return &graphstore.ConversationPermissionError{Kind: key.kind, ID: key.id, From: held.State, To: graphstore.StateGone}
+	}
+	b.kept[key] = true
+	return b.writeVersion(ctx, key, graphstore.StateSettled, b.writer, held.Wording.Current, waiting.Accepted)
+}
+
+// The change comes back with its own writers, so the one that wrote it may still take it back.
+func (b *batch) bringBackChange(ctx context.Context, key nodeKey, held graphstore.ConversationHeld) error {
+	decided := held.Wording.Decided
+	if err := b.writeVersion(ctx, key, graphstore.StateSettled, b.writer, held.Wording.Current, decided.Accepted); err != nil {
+		return err
+	}
+	return b.writeVersion(ctx, key, graphstore.StateProposed, decided.By, decided.Accepted, decided.Proposed)
+}
+
+func (b *batch) writeVersion(ctx context.Context, key nodeKey, state string, writer model.Actor, from, to graphstore.ConversationVersion) error {
+	node, err := b.stateNode(ctx, key, state)
+	if err != nil {
+		return err
+	}
+	node.MadeBy = writer
+	var parent nodeKey
+	parent.kind, parent.id = to.Parent()
+	if err := b.refuseBeneath(ctx, key, parent, b.sourceAddress(parent)); err != nil {
+		return err
+	}
+	changes := from.ChangesTo(to, key.kind, key.id, writer)
+	for index := range changes {
+		changes[index].At = b.at
+	}
+	return b.write([]graphstore.Node{node}, changes)
 }
 
 func nodeText(words string) (string, error) {
@@ -869,11 +932,11 @@ var informedBySQL = `
 	order by key.position
 	limit 1`
 
-func (b *batch) informedByAddress(source nodeKey) string {
-	if source.kind == graphstore.KindConstraint {
+func (b *batch) sourceAddress(source nodeKey) string {
+	if source.kind == graphstore.KindConstraint || graphstore.IsConversationKind(source.kind) {
 		return Address(source.kind, source.id)
 	}
-	return "dispatch://" + b.issue + "/" + source.kind + "/" + source.id
+	return PostAddress(b.issue, source.kind, source.id)
 }
 
 func (b *batch) unreadable(address string) error {
@@ -920,7 +983,7 @@ func (b *batch) informedBy(ctx context.Context, key nodeKey, addresses []string)
 	case err != nil:
 		return nil, fmt.Errorf("read the nodes informed_by names: %w", err)
 	}
-	return nil, b.unreadable(b.informedByAddress(unseen))
+	return nil, b.unreadable(b.sourceAddress(unseen))
 }
 
 func (b *batch) informedByChanges(ctx context.Context, key nodeKey, addresses []string) ([]graphstore.Tuple, error) {

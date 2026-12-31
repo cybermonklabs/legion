@@ -7,6 +7,7 @@ import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
 import {
+  acceptedNode,
   type ConversationNode,
   type ConversationPage,
   conversationTreeKey,
@@ -18,6 +19,7 @@ import {
   nodeChangedOf,
   type StateOperation,
   sendNodeOperations,
+  withoutChange,
 } from "./conversation-wire";
 import {
   editRequest,
@@ -50,6 +52,7 @@ export interface UndoStep {
   readonly text?: string;
   readonly created?: StoredNode & { readonly line: string };
   readonly place?: NodePlace;
+  readonly change?: ConversationNode;
   readonly request?: WriteRequest;
   readonly remakes?: LineKind;
 }
@@ -402,9 +405,26 @@ export function useNodeActs({
     [revisionOf]
   );
 
+  const decide = useCallback(
+    (act: "accept" | "reject", row: TreeRow, address: string, decided: NodePatch) => {
+      patchRead(client, issueKey, new Map([[address, decided]]));
+      send({
+        act,
+        ops: [withRevision({ node: address, op: act === "accept" ? "settle" : "delete" })],
+        rows: [row.id],
+        step: { addresses: [address], change: row.node, kind: act, rows: [row.id] },
+      });
+    },
+    [client, issueKey, send, withRevision]
+  );
+
   const accept = useCallback(
     (row: TreeRow) => {
       if (row.address === undefined) return;
+      if (row.node.accepted !== undefined) {
+        decide("accept", row, row.address, withoutChange);
+        return;
+      }
       const ops = [withRevision({ node: row.address, op: "settle" })];
       send({
         act: "accept",
@@ -413,7 +433,7 @@ export function useNodeActs({
         step: { addresses: [row.address], kind: "accept", rows: [row.id] },
       });
     },
-    [send, withRevision]
+    [decide, send, withRevision]
   );
 
   const reopen = useCallback(
@@ -490,6 +510,10 @@ export function useNodeActs({
   const reject = useCallback(
     (row: TreeRow) => {
       if (row.address === undefined) return;
+      if (row.node.accepted !== undefined) {
+        decide("reject", row, row.address, acceptedNode);
+        return;
+      }
       const current = treeNow.current;
       const rows = [
         row.id,
@@ -508,7 +532,7 @@ export function useNodeActs({
         step: { addresses, kind: "reject", rows },
       });
     },
-    [client, issueKey, send, treeNow, withRevision]
+    [client, decide, issueKey, send, treeNow, withRevision]
   );
 
   const save = useCallback(
@@ -598,13 +622,20 @@ export function useNodeActs({
       note(step.rows, TREE_WORDS.notes.keptDeleted);
       return;
     }
+    const { change } = step;
+    if (change !== undefined) {
+      const ops = step.addresses.map((address) => withRevision({ node: address, op: "restore" }));
+      patchRead(client, issueKey, new Map([[nodeAddress(change), () => change]]));
+      send({ act: "undo", ops, rows: step.rows, undone: step });
+      return;
+    }
     const ops: NodeOperation[] = step.addresses.map((address) =>
       step.kind === "text"
         ? withRevision({ node: address, op: "text", text: step.text ?? "" })
         : withRevision({ node: address, op: UNDO_OP[step.kind] ?? "restore" })
     );
     send({ act: "undo", ops, rows: step.rows, undone: step });
-  }, [forget, note, placeOps, send, takeBack, undoSteps, withRevision]);
+  }, [client, forget, issueKey, note, placeOps, send, takeBack, undoSteps, withRevision]);
 
   const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
 

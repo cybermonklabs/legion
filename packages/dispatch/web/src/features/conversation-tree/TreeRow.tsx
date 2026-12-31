@@ -395,7 +395,7 @@ const NOTE_PLACE: Record<NotePlace, string> = {
   slot: "absolute inset-0 flex items-center @min-[480px]/status:hidden",
 };
 
-function RefusalNote({
+export function RefusalNote({
   words,
   place,
 }: {
@@ -473,14 +473,16 @@ const ACT_LOOK: Readonly<Record<"accept" | "edit" | "reject", string>> = {
   reject: "border-page-hair text-page-failed hover:border-page-quiet",
 };
 
-function ActButton({
+export function ActButton({
   act,
-  pending,
+  pending = false,
+  tabStop = false,
   onPress,
   children,
 }: {
   readonly act: keyof typeof ACT_LOOK;
-  readonly pending: boolean;
+  readonly pending?: boolean;
+  readonly tabStop?: boolean;
   readonly onPress: () => void;
   readonly children: string;
 }): ReactNode {
@@ -495,7 +497,7 @@ function ActButton({
       onClick={() => {
         if (!pending) onPress();
       }}
-      tabIndex={-1}
+      tabIndex={tabStop ? 0 : -1}
       type="button"
     >
       {children}

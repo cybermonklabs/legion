@@ -15,6 +15,7 @@ go_library(
         "changed_by_run.go",
         "comment.go",
         "conversation_nodes.go",
+        "conversation_wording.go",
         "graphstore.go",
         "interaction.go",
         "lens_catalogue.go",

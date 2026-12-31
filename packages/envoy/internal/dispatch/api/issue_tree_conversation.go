@@ -61,6 +61,9 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 		if node.Answer != nil {
 			reader.TextOf(&node.Answer.TextTree, node.Answer.Text)
 		}
+		if node.Accepted != nil {
+			reader.TextIn(texttrees.ModeOfKind(node.Kind), &node.Accepted.TextTree, node.Accepted.Text)
+		}
 		for index := range node.SupersededAnswers {
 			answer := &node.SupersededAnswers[index]
 			reader.TextOf(&answer.TextTree, answer.Text)
