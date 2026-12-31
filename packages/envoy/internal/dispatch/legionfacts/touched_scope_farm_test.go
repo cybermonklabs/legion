@@ -164,14 +164,15 @@ func runWorkload(t *testing.T, pool *store.Pool, project, label string, writes [
 
 func startWorkloadProcess(t *testing.T, pool *store.Pool, name string) {
 	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
 	hub := &pglisten.Hub{Owner: "legionfacts workload " + name, Dial: pool.Listener}
 	deps := Deps{
 		Pool: pool, Build: "3663d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3", Horizon: events.NewHorizon(pool),
 		Leases: storetest.Leases(t, pool), Events: hub.Wake(workloadEventsChannel),
 		Observations: hub.Wake(legion.StateChannel), Deliveries: hub.Wake(delivery.ChangesChannel),
-		Logger: slog.Default().With("process", name),
+		Changes: delivery.NewChangeMover(ctx, pool),
+		Logger:  slog.Default().With("process", name),
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	hubDone, loopDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(hubDone); hub.Run(ctx) }()
 	go func() {
