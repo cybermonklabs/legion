@@ -55,18 +55,25 @@ func TestIntakeReaderSettingsKeepTheWorkSubscriptionRegion(t *testing.T) {
 	}
 }
 
-func TestIntakeReaderSettingsKeepTheSmallListenerDefaultForPubSub(t *testing.T) {
+func TestIntakeReaderSettingsKeepTheSameDefaultsAcrossProviders(t *testing.T) {
 	t.Parallel()
-	env := map[string]string{
-		"ENVOY_INTAKE_READ_CI":    "pubsub://test-project/ci",
-		"ENVOY_INTAKE_READ_OTHER": "pubsub://test-project/other",
-		"ENVOY_INTAKE_FAILED":     "pubsub://test-project/failed",
+	settingsFor := func(prefix string) intakeSettings {
+		t.Helper()
+		env := map[string]string{
+			intakeReadCI:    prefix + "/ci",
+			intakeReadOther: prefix + "/other",
+			intakeFailed:    prefix + "/failed",
+		}
+		cfg, err := readIntakeSettings(func(name string) string { return env[name] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
 	}
-	cfg, err := readIntakeSettings(func(name string) string { return env[name] })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.ciInHand != 8 || cfg.otherInHand != 4 {
-		t.Fatalf("default in-hand limits are CI=%d other=%d, want 8 and 4", cfg.ciInHand, cfg.otherInHand)
+	pubsub := settingsFor("pubsub://test-project")
+	sqs := settingsFor("https://sqs.us-west-2.amazonaws.com/123456789012")
+	if pubsub.ciInHand != sqs.ciInHand || pubsub.otherInHand != sqs.otherInHand {
+		t.Fatalf("default in-hand limits: Pub/Sub CI=%d other=%d, SQS CI=%d other=%d",
+			pubsub.ciInHand, pubsub.otherInHand, sqs.ciInHand, sqs.otherInHand)
 	}
 }

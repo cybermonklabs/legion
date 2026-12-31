@@ -119,7 +119,7 @@ func TestListenerDrainGivesBackIntakeWhenSignalContextIsLive(t *testing.T) {
 }
 
 func TestListenerBoundsPubSubCIProcessingWhileConfirmationsWait(t *testing.T) {
-	const deliveries = 9
+	const deliveries = pubSubCIHandlers + 1
 	confirming := make(chan struct{}, deliveries)
 	fixture := queuetest.NewPubSub(t, func(ctx context.Context, operation, resource string) error {
 		if operation == "Acknowledge" && strings.HasSuffix(resource, "/ci-pull") {
@@ -139,7 +139,7 @@ func TestListenerBoundsPubSubCIProcessingWhileConfirmationsWait(t *testing.T) {
 	t.Setenv(intakeReadCI, "PUBSUB://"+strings.TrimPrefix(ciAddress, "pubsub://"))
 	t.Setenv(intakeReadOther, otherAddress)
 	t.Setenv(intakeFailed, failedAddress)
-	t.Setenv(intakeInHandCI, "9")
+	t.Setenv(intakeInHandCI, strconv.Itoa(deliveries))
 	settings, err := readIntakeSettings(os.Getenv)
 	if err != nil {
 		t.Fatal(err)
@@ -168,13 +168,15 @@ func TestListenerBoundsPubSubCIProcessingWhileConfirmationsWait(t *testing.T) {
 		parts.stopIntake()
 		testwait.ReceiveInCleanup(t, "the capacity reader to shut down", parts.intakeDone)
 	})
-	for range deliveries - 1 {
-		testwait.Receive(t, "the first eight CI deliveries to enter their handlers", entered)
+	for range pubSubCIHandlers {
+		testwait.Receive(t, "a CI delivery to enter its handler", entered)
 	}
 	if id, ok := testwait.Within(entered, 200*time.Millisecond); ok {
-		t.Fatalf("delivery %s entered while eight other CI handlers were held", id)
+		t.Fatalf("delivery %s entered while %d other CI handlers were held", id, pubSubCIHandlers)
 	}
 	finish <- struct{}{}
 	testwait.Receive(t, "the first provider confirmation to block", confirming)
-	testwait.Receive(t, "the ninth CI handler before provider confirmation returns", entered)
+	if _, ok := testwait.Within(entered, 2*time.Second); !ok {
+		t.Fatal("the waiting CI delivery did not enter while the provider confirmation was blocked")
+	}
 }
