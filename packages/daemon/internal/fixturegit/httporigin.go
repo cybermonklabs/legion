@@ -21,6 +21,7 @@ type HTTPOrigin struct {
 	token     string
 	mu        sync.Mutex
 	passwords []string
+	requests  int
 }
 
 func NewHTTPOrigin(tb testing.TB, remote, repository, token string) *HTTPOrigin {
@@ -41,11 +42,12 @@ func NewHTTPOrigin(tb testing.TB, remote, repository, token string) *HTTPOrigin 
 	backend := &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, password, ok := r.BasicAuth()
+		o.mu.Lock()
+		o.requests++
 		if ok {
-			o.mu.Lock()
 			o.passwords = append(o.passwords, password)
-			o.mu.Unlock()
 		}
+		o.mu.Unlock()
 		if !ok || user != "x-access-token" || password != o.token {
 			w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
 			http.Error(w, "Invalid username or token.", http.StatusUnauthorized)
@@ -63,4 +65,11 @@ func (o *HTTPOrigin) Presented() []string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return slices.Clone(o.passwords)
+}
+
+// Requests is the number of requests the origin received, with a credential or without.
+func (o *HTTPOrigin) Requests() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.requests
 }
