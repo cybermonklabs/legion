@@ -19,7 +19,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Device and inode.
-type Number = (u64, u64);
+pub type Number = (u64, u64);
 
 /// Whose a file is that a result left.
 enum Whose {
@@ -135,6 +135,9 @@ pub struct Left<'l> {
     /// The number of each directory that was asked for, where it is there.
     numbers: HashMap<PathBuf, Option<Number>>,
     there: Vec<PathBuf>,
+    /// Whether a link goes though a result had it of a unit of which nobody knows which one is wanted: it has no text of its own
+    /// to lose, and that unit gets it back.
+    pub links_go: bool,
 }
 
 /// The same for each two names that a file system can take for one: it may not tell upper from lower case, and there are several
@@ -143,9 +146,14 @@ fn alike(name: &OsStr) -> String {
     name.to_str().filter(|name| name.is_ascii()).map(str::to_lowercase).unwrap_or_default()
 }
 
+/// The number of this directory, where it is one.
+pub fn number(dir: &Path) -> Option<Number> {
+    fs::metadata(dir).ok().filter(fs::Metadata::is_dir).map(|there| (there.dev(), there.ino()))
+}
+
 /// Whether both paths are the same name in the same directory.
 pub fn is_one(one: &Path, other: &Path) -> bool {
-    let dir = |at: &Path| fs::metadata(at.parent()?).ok().map(|there| (there.dev(), there.ino()));
+    let dir = |at: &Path| at.parent().and_then(number);
     one.file_name() == other.file_name() && dir(one).is_some_and(|is| dir(other) == Some(is))
 }
 
@@ -187,6 +195,7 @@ impl<'l> Left<'l> {
             above: HashMap::new(),
             numbers: HashMap::new(),
             there: Vec::new(),
+            links_go: false,
         }
     }
 
@@ -222,7 +231,7 @@ impl<'l> Left<'l> {
         if let Some(known) = self.numbers.get(dir) {
             return *known;
         }
-        let there = fs::metadata(dir).ok().filter(fs::Metadata::is_dir).map(|there| (there.dev(), there.ino()));
+        let there = number(dir);
         self.numbers.insert(dir.to_owned(), there);
         there
     }
@@ -350,7 +359,13 @@ impl<'l> Left<'l> {
     }
 
     fn is_unsure(&mut self, no: usize, at: &Path, has: &Has) {
-        if let Whose::Nobodys = self.files[no].is {
+        let file = &self.files[no];
+        let goes = || self.links_go && world::kind_of(&file.content).0 == Kind::Link;
+        // What another result of the unit itself had is nobody else's.
+        if !has.is_now && (goes() || file.of.iter().any(|of| of == has.unit)) {
+            return;
+        }
+        if let Whose::Nobodys = file.is {
             let why = match self.files[no].at == at {
                 true => format!("a result of {} had it too, and this run does not come to that unit", has.unit),
                 false => format!("{} of {} may be the same file by another path", self.shown(at), has.unit),

@@ -146,6 +146,8 @@ fn two_results_of_which_one_has_its_output_where_the_other_has_one() {
     for (first, second) in [("out", "out"), ("out", "out/b"), ("out/b", "out"), ("out/b", "out/b")] {
         let scratch = Scratch::new();
         let run = |name: &str| {
+            // So that the time of the file says that it was written after the unit was decided.
+            std::thread::sleep(Duration::from_millis(30));
             scratch.write("out/b", "text");
             with_path(done(name, Vec::new()), "text", if name == "a" { first } else { second })
         };
@@ -770,7 +772,7 @@ fn a_file_that_the_kernel_makes_up_is_compared_by_its_content_alone() {
     };
     let run = |name: &str| {
         fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(30));
         let asked = if name == "steady" { &steady } else { &moving };
         done(name, if known.get() { Vec::new() } else { vec![Asked::Alone(asked.clone())] })
     };
@@ -859,7 +861,7 @@ fn a_unit_that_reads_what_an_older_record_of_another_one_brings_back() {
     };
     let mut plugin = Closures::new(vec![unit("makes"), unit("reads")], answer, run);
     for mode in ["x one", "x two", "y three", "x one", "x one"] {
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(30));
         scratch.write("mode", mode);
         let ends = scratch.drive(&mut plugin);
         assert_eq!(scratch.read("seen"), scratch.read("x"), "{mode}: {ends:?}");
@@ -890,7 +892,7 @@ fn a_unit_whose_older_record_reads_what_another_one_brings_back() {
     builds.extend((0..17).map(|other| ("two", format!("z{other}"))));
     builds.extend([("one", "x".to_owned()), ("one", "x".to_owned())]);
     for (mode, reads) in builds {
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(30));
         scratch.write("mode", mode);
         scratch.write("reads", &reads);
         if reads != "x" {
