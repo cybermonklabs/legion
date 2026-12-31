@@ -347,10 +347,11 @@ module stall_notice_envoy {
     pushBaseWith(c, lose)
   }
 
+  def canCompute(i: str): bool = gh.get(i).state == OPEN and not(gh.get(i).computed)
+
   /// GitHub computes `mergeable` for the head and the base as they stand.
   action compute(i: str): bool = all {
-    gh.get(i).state == OPEN,
-    not(gh.get(i).computed),
+    canCompute(i),
     gh' = gh.set(i, { ...gh.get(i), computed: true }),
     net' = net, rec' = rec, inflight' = inflight, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env, watch' = watch,
   }
@@ -400,10 +401,11 @@ module stall_notice_envoy {
     gh' = gh, net' = net, rec' = rec, inflight' = inflight, subs' = subs, session' = session, stream' = stream, inbox' = inbox, watch' = watch,
   }
 
+  def canGoOnline(i: str): bool = subs.get(i) and not(live.get(i))
+
   /// The subscribed session connects again.
   action online(i: str): bool = all {
-    subs.get(i),
-    not(live.get(i)),
+    canGoOnline(i),
     live' = live.set(i, true),
     gh' = gh, net' = net, rec' = rec, inflight' = inflight, subs' = subs, session' = session, stream' = stream, inbox' = inbox, env' = env, watch' = watch,
   }
@@ -456,15 +458,19 @@ module stall_notice_envoy {
     gh' = gh, net' = net, rec' = rec, inflight' = inflight, subs' = subs, session' = session, live' = live, stream' = stream, env' = env,
   }
 
+  def canDeliver(i: str): bool = live.get(i) and inbox.get(i).size() > 0
+
   action deliver(i: str): bool = nondet h = inbox.get(i).oneOf() deliverWith(i, h)
 
+
+  def canApplyHeadEvent(i: str): bool = net.heads.get(i).length() > 0
 
   /// The webhook route hands a pull_request delivery (opened, synchronize, reopened) to the
   /// listener's requester (mergestate.Requester.Observe): a pull request with a subscriber owes a
   /// read, and an answer read before it no longer answers it. Before the change the delivery is
   /// published and nothing else happens.
   action applyHeadEvent(i: str): bool = all {
-    net.heads.get(i).length() > 0,
+    canApplyHeadEvent(i),
     val owing = env.reads and (subs.get(i) or rec.get(i).kept)
     all {
       rec' = if (owing) rec.set(i, observeTerminal({ ...owe(rec.get(i)), interest: if (subs.get(i)) 3 else 0 }, gh.get(i).state)) else rec,
@@ -475,10 +481,12 @@ module stall_notice_envoy {
     gh' = gh, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
   }
 
+  val canApplyBaseEvent = net.bases.length() > 0
+
   /// The webhook route hands a push to the base to the requester: each pull request on that base
   /// with a record and a subscriber owes a read (mergestate.Requester.Observe, basePushed).
   action applyBaseEvent: bool = all {
-    net.bases.length() > 0,
+    canApplyBaseEvent,
     val owing = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed) and subs.get(i))
     val known = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed))
     all {
@@ -492,14 +500,18 @@ module stall_notice_envoy {
     gh' = gh, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
   }
 
-  /// The listener's scan of the interest rows (mergestate.Listener.scan): a pull request with a
-  /// subscriber and no record gets one, which owes a read.
-  action scan(i: str): bool = all {
+  def canScan(i: str): bool = and {
     not(env.namespace.enabled) or (env.namespace.resolved and env.namespace.targets.contains(i)),
     env.reads,
     subs.get(i),
     not(env.retired.contains(i)),
     not(rec.get(i).kept) or rec.get(i).interest < 3 or not(rec.get(i).observed.contains(session.get(i))),
+  }
+
+  /// The listener's scan of the interest rows (mergestate.Listener.scan): a pull request with a
+  /// subscriber and no record gets one, which owes a read.
+  action scan(i: str): bool = all {
+    canScan(i),
     val fresh = not(rec.get(i).kept) or (not(rec.get(i).observed.contains(session.get(i))) and rec.get(i).standing < 0)
     all {
       rec' = rec.set(i, { ...(if (fresh) owe(rec.get(i)) else rec.get(i)), interest: 3, observed: rec.get(i).observed.union(Set(session.get(i))) }),
@@ -509,13 +521,14 @@ module stall_notice_envoy {
     gh' = gh, net' = net, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
   }
 
+  def canPublish(i: str): bool = env.reads and (rec.get(i).pending >= 0 or rec.get(i).prepared.size() > 0)
+
   /// The listener publishes the record's pending event (mergestate.Listener.publish): the stream
   /// stores it once for its head (its Nats-Msg-Id names the head), the subscribed session's consumer
   /// takes a stored message, and the record's pending event is cleared, unless the listener crashes
   /// before that write (crash).
   action publishWith(i: str, crash: bool): bool = all {
-    env.reads,
-    rec.get(i).pending >= 0 or rec.get(i).prepared.size() > 0,
+    canPublish(i),
     crash implies env.spent.crash < env.limits.crash,
     val h = rec.get(i).pending
     val s = session.get(i)
@@ -540,19 +553,18 @@ module stall_notice_envoy {
 
   action publish(i: str): bool = publishWith(i, false)
 
+  def canCopyToLateSubscriber(i: str): bool = {
+    val x = rec.get(i)
+    env.reads and subs.get(i) and x.kept and x.standing >= 0 and x.pending < 0 and not(x.owed) and not(x.reached.contains(session.get(i)))
+  }
+
   /// The listener's scan finds a subscribed session that the standing conflict's event never
   /// reached (it subscribed after the publish, or nobody was subscribed then), while no trigger
   /// waits on a read, and sends that session a copy on its own topic (mergestate.Listener.copyOne).
   action copyToLateSubscriber(i: str): bool = all {
-    env.reads,
-    subs.get(i),
+    canCopyToLateSubscriber(i),
     val x = rec.get(i)
     all {
-      x.kept,
-      x.standing >= 0,
-      x.pending < 0,
-      not(x.owed),
-      not(x.reached.contains(session.get(i))),
       rec' = rec.set(i, { ...x, reached: x.reached.union(Set(session.get(i))), history: x.history.union(Set((x.standing, session.get(i)))) }),
       inbox' = if (stream.get(i).contains((x.standing, session.get(i)))) inbox else inbox.set(i, inbox.get(i).union(Set(x.standing))),
       watch' = { ...watch, copied: if (not(stream.get(i).contains((x.standing, session.get(i)))))
@@ -563,13 +575,13 @@ module stall_notice_envoy {
   }
 
 
+  def canReadNormally(i: str): bool = env.reads and due(rec.get(i)) and inflight.get(i).length() == 0
+
   /// Dispatch's reader reads GitHub for a record whose read is due (mergestate.Reader.Pass, up to
   /// mergestate.QueryChunk pull requests of one installation in a GraphQL query): GitHub answers for
   /// the head and the base as they stand.
   action readStartNormal(i: str): bool = all {
-    env.reads,
-    due(rec.get(i)),
-    inflight.get(i).length() == 0,
+    canReadNormally(i),
     val g = gh.get(sourceFor(env.namespace,i))
     val m = if (not(g.computed)) UNKNOWN else if (g.conflicts) CONFLICTING else MERGEABLE
     inflight' = inflight.set(i, List({ state: g.state, head: g.head, mergeable: m, stale: false })),
@@ -577,8 +589,10 @@ module stall_notice_envoy {
     gh' = gh, net' = net, rec' = rec, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
   }
 
+  def canClaimClockRead(i: str): bool = env.clock.owner.get(i) == 0 or env.clock.until.get(i) <= env.clock.now
+
   action claimClockRead(i: str, owner: int): bool = all {
-    env.clock.owner.get(i)==0 or env.clock.until.get(i)<=env.clock.now,
+    canClaimClockRead(i),
     val c = env.clock
     val acquired = {...c,owner:c.owner.set(i,owner),until:c.until.set(i,chunkClaimUntil(c.passAt,c.now)),phase:c.phase+1}
     env' = {...env,clock:acquired},
@@ -587,6 +601,8 @@ module stall_notice_envoy {
   }
 
   action readStart(i: str): bool = if (env.clock.enabled) claimClockRead(i,1) else readStartNormal(i)
+
+  def canReadStart(i: str): bool = if (env.clock.enabled) canClaimClockRead(i) else canReadNormally(i)
 
   action completeEarlierChunk: bool = {
     val c = env.clock
@@ -616,10 +632,12 @@ module stall_notice_envoy {
     else if(env.clock.phase==5)competingChunkReader
     else stutter
 
+  def canApplyAnswer(i: str): bool = inflight.get(i).length() > 0
+
   /// Dispatch's reader writes the answer it read to the record (mergestate.Record.Apply, under the
   /// bucket's compare-and-swap).
   action applyAnswer(i: str): bool = all {
-    inflight.get(i).length() > 0,
+    canApplyAnswer(i),
     val a = inflight.get(i)[0]
     val pre = rec.get(i)
     val post = apply(pre, a)
@@ -683,8 +701,10 @@ module stall_notice_envoy {
     gh' = gh, net' = net, inflight' = inflight, subs' = subs, session' = session, live' = live,
   }
 
+  val canRequestNamespace = env.namespace.enabled and not(env.namespace.requested) and not(env.namespace.rejected)
+
   action requestNamespace: bool = all {
-    env.namespace.enabled,not(env.namespace.requested),not(env.namespace.rejected),
+    canRequestNamespace,
     val n=env.namespace
     val normalized=n.aliases.filter(pair => pair._1==n.subject).fold(n.subject,(_,pair) => pair._2)
     val valid=validTopicNumber(n.number)
@@ -692,8 +712,10 @@ module stall_notice_envoy {
     gh'=gh,net'=net,rec'=rec,inflight'=inflight,subs'=subs,session'=session,live'=live,stream'=stream,inbox'=inbox,watch'=watch,
   }
 
+  val canDiscoverNamespace = env.namespace.enabled and env.namespace.requested and not(env.namespace.resolved)
+
   action discoverNamespace: bool = all {
-    env.namespace.enabled,env.namespace.requested,not(env.namespace.resolved),
+    canDiscoverNamespace,
     val n=env.namespace
     val names=resolveCanonical(n.catalog.map(entry => (entry._1,entry._2)),n.normalized)
     val selected=n.catalog.filter(entry => entry._1==n.normalized and names.contains(entry._2))
@@ -758,12 +780,16 @@ module stall_notice_envoy {
   /// permits scans exactly after every expiry and starves the intermittently enabled reader.
   val scanBeforeLeaseExpiry = PRS.forall(i => not(subs.get(i) and rec.get(i).interest == 1))
 
-  /// 30 seconds pass while a first read or an `unknown` answer waits. The reader writes each answer
-  /// it read before the next tick (a stated bound).
-  action tick: bool = all {
+  val canTick = and {
     PRS.forall(i => inflight.get(i).length() == 0),
     env.limits.scanDeadline implies scanBeforeLeaseExpiry,
     PRS.exists(i => rec.get(i).interest > 0 or rec.get(i).ladder or (rec.get(i).first.head >= 0 and rec.get(i).first.age < CONFIRM_TICKS)),
+  }
+
+  /// 30 seconds pass while a first read or an `unknown` answer waits. The reader writes each answer
+  /// it read before the next tick (a stated bound).
+  action tick: bool = all {
+    canTick,
     rec' = rec.keys().mapBy(i => {
       val x = rec.get(i)
       val f = if (x.first.head >= 0 and x.first.age < CONFIRM_TICKS) { ...x.first, age: x.first.age + 1 } else x.first
@@ -846,14 +872,19 @@ module stall_notice_envoy {
 
   val vars = (gh, net, rec, inflight, subs, session, live, stream, inbox, env, watch)
 
-  temporal fairEvents = PRS.forall(i => weakFair(applyHeadEvent(i), vars)) and weakFair(applyBaseEvent, vars)
-  temporal fairGitHub = PRS.forall(i => weakFair(compute(i), vars))
-  temporal fairDiscovery = weakFair(requestNamespace,vars) and weakFair(discoverNamespace,vars)
-  temporal fairReads = fairDiscovery and PRS.forall(i =>
-    weakFair(readStart(i), vars) and weakFair(applyAnswer(i), vars) and weakFair(scan(i), vars) and weakFair(copyToLateSubscriber(i), vars))
-  temporal fairTicks = weakFair(tick, vars)
-  temporal fairPublish = PRS.forall(i => weakFair(publish(i), vars))
-  temporal fairSessions = PRS.forall(i => weakFair(online(i), vars) and weakFair(deliver(i), vars))
+  /// The listed actions change at least one variable whenever their guard holds.
+  temporal guardedFair(canRun: bool, a: bool): bool =
+    always(eventually(not(canRun))) or always(eventually(mustChange(a, vars)))
+
+  temporal fairEvents = PRS.forall(i => guardedFair(canApplyHeadEvent(i), applyHeadEvent(i))) and guardedFair(canApplyBaseEvent, applyBaseEvent)
+  temporal fairGitHub = PRS.forall(i => guardedFair(canCompute(i), compute(i)))
+  temporal fairDiscovery = guardedFair(canRequestNamespace, requestNamespace) and guardedFair(canDiscoverNamespace, discoverNamespace)
+  temporal fairReadsBeforeCopy = PRS.forall(i =>
+    guardedFair(canReadStart(i), readStart(i)) and guardedFair(canApplyAnswer(i), applyAnswer(i)) and guardedFair(canScan(i), scan(i)))
+  temporal fairReads = fairDiscovery and fairReadsBeforeCopy and PRS.forall(i => guardedFair(canCopyToLateSubscriber(i), copyToLateSubscriber(i)))
+  temporal fairTicks = guardedFair(canTick, tick)
+  temporal fairPublish = PRS.forall(i => guardedFair(canPublish(i), publish(i)))
+  temporal fairSessions = PRS.forall(i => guardedFair(canGoOnline(i), online(i)) and guardedFair(canDeliver(i), deliver(i)))
 
   temporal toldWhileStuck = PRS.forall(i => 0.to(MAX_HEAD).forall(h => 1.to(MAX_SUBSCRIBE + 1).forall(s =>
     eventually(always(stuckAt(i, h) and session.get(i) == s)) implies eventually(received(i, s, h)))))
@@ -886,7 +917,7 @@ module stall_notice_envoy {
   temporal toldWithoutScanDeadline = (fair and consumedBeforeExpiry) implies (healthy implies toldWhileStuck)
   temporal toldWithoutLateCopies = and {
     consumedBeforeExpiry,scanWithinLease,fairEvents,fairGitHub,fairTicks,fairPublish,fairSessions,fairDiscovery,
-    PRS.forall(i => weakFair(readStart(i),vars) and weakFair(applyAnswer(i),vars) and weakFair(scan(i),vars)),
+    fairReadsBeforeCopy,
   } implies (healthy implies PRS.forall(i => 0.to(MAX_HEAD).forall(h =>
     (eventually(watch.receipts.contains((i, 1, h))) and eventually(always(stuckAt(i, h) and session.get(i) == 2)))
       implies eventually(received(i, 2, h)))))
@@ -904,7 +935,7 @@ module stall_notice_envoy {
   temporal toldCurrentWithoutScanDeadline = (fair and consumedBeforeExpiry) implies (healthy implies toldCurrentWhileStuck)
   temporal toldCurrentWithoutLateCopies = and {
     consumedBeforeExpiry,scanWithinLease,fairEvents,fairGitHub,fairTicks,fairPublish,fairSessions,fairDiscovery,
-    PRS.forall(i => weakFair(readStart(i),vars) and weakFair(applyAnswer(i),vars) and weakFair(scan(i),vars)),
+    fairReadsBeforeCopy,
   } implies (healthy implies toldCurrentWhileStuck)
   temporal toldCurrentWithoutRetention = (fair and scanWithinLease) implies (healthy implies toldCurrentWhileStuck)
 

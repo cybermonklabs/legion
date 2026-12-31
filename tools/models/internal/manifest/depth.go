@@ -304,7 +304,7 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 			ints = append(ints, "sharded_samples")
 		}
 	} else {
-		bounds, err = v.fields(value, field, "workers heap", "main module temporal_module timeout timeouts view")
+		bounds, err = v.fields(value, field, "workers heap", "main module temporal_main temporal_module timeout timeouts view")
 		if err != nil {
 			return err
 		}
@@ -344,6 +344,14 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 	}
 	if bounds.has("main") {
 		if _, err := v.path(bounds.get("main"), field+".main", facts.dir, "file"); err != nil {
+			return err
+		}
+	}
+	if bounds.has("temporal_main") {
+		if !bounds.has("temporal_module") {
+			return v.error(field+".temporal_main", "requires temporal_module")
+		}
+		if _, err := v.path(bounds.get("temporal_main"), field+".temporal_main", facts.dir, "file"); err != nil {
 			return err
 		}
 	}

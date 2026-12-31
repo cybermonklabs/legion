@@ -320,11 +320,12 @@ func (d Depth) Leg(name string) (Leg, bool) {
 }
 
 type Search struct {
-	Main, Module, TraceModule, TemporalModule, Seed, Heap string
-	Samples, Steps, Workers                               json.Number
-	SimulateTimeout                                       time.Duration
-	Timeouts                                              map[string]string
-	View                                                  string
+	Main, Module, TraceModule, TemporalMain, TemporalModule string
+	Seed, Heap                                              string
+	Samples, Steps, Workers                                 json.Number
+	SimulateTimeout                                         time.Duration
+	Timeouts                                                map[string]string
+	View                                                    string
 }
 
 // The inductive stage's bounds where the manifest omits them.
@@ -418,8 +419,9 @@ func runnerDepth(o object) Depth {
 			return nil
 		}
 		s := o.obj(stage)
-		bounds := &Search{Main: s.text("main"), Module: s.text("module"), TraceModule: s.text("trace_module"), TemporalModule: s.text("temporal_module"),
-			Seed: s.text("seed"), Heap: s.text("heap"), Samples: number(s, "samples"), Steps: number(s, "steps"), Workers: number(s, "workers")}
+		bounds := entryBounds(s)
+		bounds.Seed, bounds.Heap = s.text("seed"), s.text("heap")
+		bounds.Samples, bounds.Steps, bounds.Workers = number(s, "samples"), number(s, "steps"), number(s, "workers")
 		switch stage {
 		case "simulate":
 			bounds.SimulateTimeout = duration(s.get("timeout"))
@@ -430,7 +432,7 @@ func runnerDepth(o object) Depth {
 				bounds.Timeouts[kind] = tlcTimeout(s, kind)
 			}
 		}
-		return bounds
+		return &bounds
 	}
 	seeds := texts(o, "seeds")
 	for i, seed := range seeds {

@@ -1,53 +1,7 @@
 // -*- mode: Bluespec; -*-
 
-module stall_notice_envoy_scenarios {
-  pure val idle = {
-    head:0,base:0,lost:0,repeat:0,close:0,offline:0,leave:0,subscribe:0,crash:0,
-    lateRecovery:0,streamExpiry:false,scanDeadline:true,
-  }
-  pure val conflict = {conflicts:true,subscribed:true,reads:true,limits:idle,namespace:0,number:"1"}
-  pure val nextHead = {...conflict,limits:{...idle,head:1}}
-  pure val cleanBase = {...conflict,conflicts:false,limits:{...idle,base:1}}
-  pure val repeatedBase = {...conflict,limits:{...idle,base:2}}
-  pure val redelivery = {...conflict,limits:{...idle,repeat:1}}
-  pure val terminal = {...conflict,limits:{...idle,close:1}}
-  pure val offline = {...conflict,limits:{...idle,offline:1}}
-  pure val newcomer = {...conflict,subscribed:false,limits:{...idle,subscribe:1}}
-  pure val replacement = {...conflict,limits:{...idle,leave:1,subscribe:1}}
-  pure val crashReplacement = {...replacement,limits:{...replacement.limits,crash:1}}
-  pure val cleanReplacement = {...replacement,conflicts:false,limits:{...replacement.limits,base:1}}
-  pure val inactiveHead = {...replacement,limits:{...replacement.limits,head:1}}
-  pure val inactiveBase = {...replacement,limits:{...replacement.limits,base:1}}
-  pure val inactiveReopen = {...replacement,limits:{...replacement.limits,close:1}}
-  pure val lostBase = {...cleanBase,limits:{...cleanBase.limits,lost:1}}
-  pure val returning = {...conflict,limits:{...idle,head:1,repeat:1,streamExpiry:true}}
-  pure val lateRecovery = {...conflict,limits:{...idle,crash:1,lateRecovery:1}}
-  pure val beforeChange = {...conflict,reads:false}
-  pure val noSubscriber = {...conflict,subscribed:false}
-  pure val unboundedScan = {...conflict,limits:{...idle,scanDeadline:false}}
-  pure val ci = Set(
-    conflict,nextHead,cleanBase,repeatedBase,redelivery,terminal,offline,newcomer,replacement,
-    crashReplacement,cleanReplacement,lostBase,returning,lateRecovery,beforeChange,noSubscriber,unboundedScan,
-    inactiveHead,inactiveBase,inactiveReopen,
-    {...conflict,namespace:1}, {...conflict,namespace:2}, {...conflict,namespace:3},
-    {...conflict,namespace:4,number:"0"}, {...conflict,namespace:5,number:"2147483648"}, {...conflict,namespace:6,number:"2147483647"},
-    {...conflict,namespace:7},
-  )
-  pure val deep = ci.union(Set(
-    {...conflict,limits:{...idle,head:2}},
-    {...conflict,limits:{...idle,base:3}},
-    {...conflict,limits:{...idle,repeat:2}},
-    {...conflict,limits:{...idle,close:2}},
-    {...conflict,limits:{...idle,offline:2}},
-    {...conflict,limits:{...idle,leave:2,subscribe:2}},
-    {...conflict,limits:{...idle,crash:2}},
-    {...conflict,limits:{...idle,head:1,base:1}},
-  ))
-}
-
-
 module stall_notice_envoy_deep {
-  import stall_notice_envoy_scenarios as S
+  import stall_notice_envoy_scenarios as S from "./stall_notice_envoy_scenarios"
   import stall_notice_envoy(
     PRS=Set("A","B"),READS=Set(false,true),MAX_HEAD=2,MAX_BASE=3,
     MAX_LOST=1,MAX_REPEAT=2,MAX_CLOSE=2,MAX_OFFLINE=2,
@@ -287,7 +241,7 @@ module stall_notice_envoy_unread_expiry_replay {
 }
 
 module stall_notice_envoy_fast {
-  import stall_notice_envoy_scenarios as S
+  import stall_notice_envoy_scenarios as S from "./stall_notice_envoy_scenarios"
   import stall_notice_envoy(
     PRS=Set("A","B"),READS=Set(false,true),MAX_HEAD=2,MAX_BASE=2,MAX_LOST=1,MAX_REPEAT=1,
     MAX_CLOSE=1,MAX_OFFLINE=1,MAX_LEAVE=1,MAX_SUBSCRIBE=1,MAX_CRASH=1,
@@ -472,54 +426,4 @@ module stall_notice_envoy_claim_clock_replay {
   ) as M from "./stall_notice_envoy"
   action init = M::initClaimClock
   action step = M::claimClockStep
-}
-
-module stall_notice_envoy_fast_liveness {
-  import stall_notice_envoy_scenarios as S
-  import stall_notice_envoy(
-    PRS=Set("A"),READS=Set(false,true),MAX_HEAD=1,MAX_BASE=1,MAX_LOST=1,MAX_REPEAT=0,
-    MAX_CLOSE=1,MAX_OFFLINE=0,MAX_LEAVE=1,MAX_SUBSCRIBE=1,MAX_CRASH=0,
-  ) as M from "./stall_notice_envoy"
-  var phase: int
-  action init = {
-    nondet scenario=0.to(4).oneOf()
-    nondet reads=Set(false,true).oneOf()
-    all {
-      phase'=if(scenario==3) 0 else 12,
-      M::initWithLimits(Map("A"->true),Map("A"->scenario!=1),Map("A"->true),if(scenario==0) reads else true,
-        if(scenario==3) {...S::idle,leave:1,subscribe:1,close:1}
-        else if(scenario==1) {...S::idle,base:1,lost:1}
-        else if(scenario==2) {...S::idle,scanDeadline:false}
-        else if(scenario==4) {...S::idle,head:1}
-        else S::idle),
-    }
-  }
-  action step = any {
-      all {phase<12,phase'=phase+1,any {
-        all {phase==0,M::applyHeadEvent("A")},
-        all {phase==1,M::compute("A")},
-        all {Set(2,6).contains(phase),M::readStart("A")},
-        all {Set(3,7).contains(phase),M::applyAnswer("A")},
-        all {Set(4,5).contains(phase),M::tick},
-        all {phase==8,M::publish("A")},
-        all {phase==9,M::deliver("A")},
-        all {phase==10,M::leave("A")},
-        all {phase==11,M::subscribe("A")},
-      }},
-      all {phase>=12,phase'=phase,M::step},
-      all {phase'=phase,M::stutter},
-  }
-  temporal told = M::told
-  temporal toldCurrent = M::toldCurrent
-  temporal toldBeforeTheChange = M::toldBeforeTheChange or M::toldCurrentBeforeTheChange
-  temporal toldDespiteALostEvent = M::toldDespiteALostEvent or M::toldCurrentDespiteALostEvent
-  temporal toldWithoutEvents = M::toldWithoutEvents or M::toldCurrentWithoutEvents
-  temporal toldWithoutGitHub = M::toldWithoutGitHub or M::toldCurrentWithoutGitHub
-  temporal toldWithoutReads = M::toldWithoutReads or M::toldCurrentWithoutReads
-  temporal toldWithoutTicks = M::toldWithoutTicks or M::toldCurrentWithoutTicks
-  temporal toldWithoutPublish = M::toldWithoutPublish or M::toldCurrentWithoutPublish
-  temporal toldWithoutSessions = M::toldWithoutSessions or M::toldCurrentWithoutSessions
-  temporal toldWithoutLateCopies = M::toldWithoutLateCopies or M::toldCurrentWithoutLateCopies
-  temporal toldWithoutScanDeadline = M::toldWithoutScanDeadline or M::toldCurrentWithoutScanDeadline
-  temporal toldWithoutRetention = M::toldWithoutRetention or M::toldCurrentWithoutRetention
 }

@@ -699,6 +699,7 @@
             "heap": "4G",
             "main": "stall_notice_envoy_checks.qnt",
             "module": "stall_notice_envoy_fast",
+            "temporal_main": "stall_notice_envoy_fast_liveness.qnt",
             "temporal_module": "stall_notice_envoy_fast_liveness",
             "timeout": "1m",
             "timeouts": {

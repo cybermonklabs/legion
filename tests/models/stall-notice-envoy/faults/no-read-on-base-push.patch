@@ -4,7 +4,7 @@ diff --git a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt b/tests/mode
 @@ -479,7 +479,7 @@
    /// with a record and a subscriber owes a read (mergestate.Requester.Observe, basePushed).
    action applyBaseEvent: bool = all {
-     net.bases.length() > 0,
+     canApplyBaseEvent,
 -    val owing = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed) and subs.get(i))
 +    val owing = PRS.filter(i => false)
      val known = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed))
