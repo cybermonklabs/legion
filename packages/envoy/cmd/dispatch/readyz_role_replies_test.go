@@ -122,17 +122,6 @@ func (p *dispatchProcess) awaitRoleReplies(t *testing.T, want string) {
 	})
 }
 
-func (p *dispatchProcess) requireReadyz(t *testing.T, status int, missing ...string) {
-	t.Helper()
-	var got readyzResponse
-	if err := json.Unmarshal(p.call(t, http.MethodGet, "/readyz", "", status), &got); err != nil {
-		t.Fatalf("read /readyz: %v", err)
-	}
-	if !slices.Equal(got.Missing, missing) {
-		t.Fatalf("/readyz names %q as missing, want %q", got.Missing, missing)
-	}
-}
-
 func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 	t.Parallel()
 	anyMissing := logLine("dispatch: NATS access is missing")
@@ -143,7 +132,7 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 		hub := startRightHub(t)
 		hub.refuses.Store(true)
 		web := hub.startDispatch(t, "api,rooms")
-		web.requireReadyz(t, http.StatusOK)
+		waitReadyz(t, web)
 		if told, _ := web.roleHealth(t); told.Delivery != roleDeliveryService || told.Replies != nil {
 			t.Errorf("a process that sends no role message says %+v on /healthz, want %q and no state", told, roleDeliveryService)
 		}
@@ -152,7 +141,7 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 		}
 
 		worker := hub.startDispatch(t, "worker")
-		worker.requireReadyz(t, http.StatusServiceUnavailable, roleServiceReplies)
+		waitReadyz(t, worker, roleServiceReplies)
 		worker.awaitRoleReplies(t, "refused")
 		worker.awaitLoggedLine(t, missingLine)
 		if count := hub.roleConnections(t); count != 1 {
@@ -161,7 +150,7 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 
 		hub.giveOnNewConnections(t, true)
 		worker.awaitRoleReplies(t, "confirmed")
-		worker.requireReadyz(t, http.StatusOK)
+		waitReadyz(t, worker)
 	})
 	t.Run("refused after it was given", func(t *testing.T) {
 		t.Parallel()
@@ -175,10 +164,10 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 		hub.giveOnNewConnections(t, false)
 		worker.awaitRoleReplies(t, "refused")
 		worker.awaitLoggedLine(t, missingLine)
-		worker.requireReadyz(t, http.StatusOK)
+		waitReadyz(t, worker)
 
 		hub.giveOnNewConnections(t, true)
 		worker.awaitRoleReplies(t, "confirmed")
-		worker.requireReadyz(t, http.StatusOK)
+		waitReadyz(t, worker)
 	})
 }
