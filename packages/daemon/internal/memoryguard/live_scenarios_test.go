@@ -47,15 +47,21 @@ func TestMemoryGuardEndsTheGrowerAtTheMarkAndNamesItsProcesses(t *testing.T) {
 	readAndTick(h, 3300*mib)
 	h.requireKilled()
 	pod.resize(&grower, grower.anon+liveGrowStep)
+	markAt := h.clock.Now().Add(h.pending.d)
 	readAndTick(h, mark)
 	h.requireKilled(growerPID)
 	kill := h.killed()[0]
-	if took := h.clock.Now().Sub(kill.At); kill.ReadingBytes != mark || took < 0 || took > harnessStart.Interval {
-		t.Errorf("the first kill reported reading=%d at %s, want reading=%d within %s of the tick at %s", kill.ReadingBytes, kill.At, mark, harnessStart.Interval, h.clock.Now())
+	if took := kill.At.Sub(markAt); kill.ReadingBytes != mark || took < 0 || took > harnessStart.Interval {
+		t.Errorf("the first kill reported reading=%d at %s, want reading=%d within %s after the reading at %s", kill.ReadingBytes, kill.At, mark, harnessStart.Interval, markAt)
 	}
 	readAndTick(h, 2800*mib)
 
 	lines := processesLines(t, h)
+	for _, line := range lines {
+		if line.named != len(line.processes) {
+			t.Errorf("the %s scan reports named=%d but lists %d processes", line.trigger, line.named, len(line.processes))
+		}
+	}
 	band, afterKill := withTrigger(lines, triggerBand), withTrigger(lines, triggerKill)
 	if len(band) != 1 || band[0].reading != firstBand || band[0].at != bandAt {
 		t.Fatalf("the band's process reports are %+v, want the single scan at reading %d at %s", band, firstBand, bandAt)
@@ -96,6 +102,9 @@ func TestMemoryGuardEndsTheGrowerAtTheMarkAndNamesItsProcesses(t *testing.T) {
 			t.Errorf("the %s scan's rest has %d processes of %d bytes, want at least %d processes of %d bytes", sample.line.trigger, sample.line.restCount, sample.line.restBytes, smallCount, smallCount*liveSmallBytes)
 		}
 		wantTotal := roleSum{Count: len(sample.line.processes) + sample.line.restCount, Bytes: namedBytes + sample.line.restBytes}
+		if count := len(sample.want) + smallCount; wantTotal.Count != count {
+			t.Errorf("the %s scan counted %d processes, want %d", sample.line.trigger, wantTotal.Count, count)
+		}
 		if total := sample.line.roles[liveRole]; total != wantTotal || len(sample.line.roles) != 1 || sample.line.noRole != (roleSum{}) {
 			t.Errorf("the %s scan reported role sums %v and no-role %+v, want %q = %+v alone", sample.line.trigger, sample.line.roles, sample.line.noRole, liveRole, wantTotal)
 		}

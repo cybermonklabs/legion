@@ -51,7 +51,10 @@ func TestControllerPodMemoryGuardReportsTheReadingAndFieldsOfEachKill(t *testing
 			if k.Rule == "" || k.Sizes == "" || k.WarmUp == "" || k.First == "" {
 				t.Errorf("kill %d has unset rule, sizes, warm_up or first: %+v", i+1, k)
 			}
-			fields, _, _ := strings.Cut(ended[i], ` executable="`)
+			fields, _, hasExecutable := strings.Cut(ended[i], ` executable="`)
+			if !hasExecutable {
+				t.Errorf("the guard's ended line %q is missing the quoted executable field", ended[i])
+			}
 			for _, want := range []string{fmt.Sprintf("pid=%d", k.PID), fmt.Sprintf("reading=%d", k.ReadingBytes),
 				"rule=" + k.Rule, "sizes=" + k.Sizes, "warm_up=" + k.WarmUp, "first=" + k.First} {
 				if !slices.Contains(strings.Fields(fields), want) {
