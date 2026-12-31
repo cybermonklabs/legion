@@ -276,3 +276,5 @@ repository	GET /api/v2/deploys	items[].url
 repository	GET /api/v2/merge-window/decisions	events[].head
 repository	GET /api/v2/merge-window/decisions	events[].holders[].head
 repository	GET /api/v2/merge-window/decisions	events[].source_id
+repository	GET /api/v2/merge-window/tail	building[].group
+repository	GET /api/v2/merge-window/tail	building[].head

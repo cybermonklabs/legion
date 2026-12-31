@@ -159,6 +159,7 @@ func (p sightPlanter) plantWindow() {
 		p.f.PlantOf("repository", "planted59group", "the head of its group in that queue", "merge_window_queues")
 	}
 	p.call("GET /api/v1/merge-window/repos/{owner}/{name}/tail", "/api/v1/merge-window/repos/"+sightWindowRepo+"/tail", nil)
+	p.call("GET /api/v2/merge-window/tail", "/api/v2/merge-window/tail", url.Values{"repo": {sightWindowRepo}})
 }
 
 func openSightWindow(tour *testserver.RouteTour) {
@@ -196,6 +197,9 @@ func (p sightPlanter) plantCI() (proven apitest.ProjectFixture) {
 	for _, project := range []string{apitest.SightHidden, apitest.SightSeen} {
 		for _, sha := range []string{head, elsewhere, apitest.HeadCommit} {
 			p.call("GET /api/v1/projects/{key}/results", "/api/v1/projects/"+project+"/results", url.Values{"commit": {sha}})
+			for _, read := range []string{"spec-check-results", "spec-check-run-reads"} {
+				p.call("GET /api/v2/projects/{key}/"+read, "/api/v2/projects/"+project+"/"+read, url.Values{"commit": {sha}})
+			}
 		}
 	}
 	return proven

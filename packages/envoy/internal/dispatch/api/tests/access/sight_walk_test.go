@@ -97,10 +97,12 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/server-processes":                             "the processes that serve Dispatch, no project's row",
 	"GET /api/v2/server-processes":                             "the processes that serve Dispatch, no project's row",
 	"GET /api/v2/settings/credential-broker":                   "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/settings/delivery": "the delivery settings, whose last error alone can name an issue and which the walk's server leaves empty; " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
-	"GET /api/v2/settings/delivery": "the delivery settings, whose last error alone can name an issue and which the walk's server leaves empty; " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v1/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
+	"GET /api/v2/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
 	"GET /api/v2/settings/text-model": "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/signins":             "the caller's own sign-ins and devices, no project's row",
 	"GET /api/v2/source-maps/{file}":  "a source map of the page that the server hands out, no project's row",
