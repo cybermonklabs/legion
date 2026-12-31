@@ -47,6 +47,7 @@ type Hub struct {
 	registry             *metrics.Registry
 	settings             natscallout.Settings
 	deps                 natscallout.Deps
+	decide               natscallout.DecideFunc
 
 	mu      sync.Mutex
 	service *natscallout.Service
@@ -54,6 +55,12 @@ type Hub struct {
 }
 
 func Start(t testing.TB, services string, verify Verifier, options ...Option) *Hub {
+	t.Helper()
+	return StartDeciding(t, services, verify, natscallout.Decide, options...)
+}
+
+// StartDeciding is Start for a hub whose auth service decides with decide.
+func StartDeciding(t testing.TB, services string, verify Verifier, decide natscallout.DecideFunc, options ...Option) *Hub {
 	t.Helper()
 	if verify == nil {
 		t.Fatal("testnatscallout: a hub verifies each service token with the test's Verifier, and Start was given none")
@@ -84,7 +91,7 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 	h := &Hub{
 		url: url, server: server,
 		adminKey: adminKey, serviceKey: keys.ServicePublic, adminSign: admin.Sign, adminSeedFile: write("admin.seed", adminSeed),
-		log: log, registry: registry,
+		log: log, registry: registry, decide: decide,
 		settings: natscallout.Settings{
 			URLs:     []string{url},
 			SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
@@ -121,6 +128,19 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 }
 
 type Option func(testing.TB, *natscallout.Deps)
+
+// WithoutSubscription leaves subject out of each grant, as an auth service of a release before that
+// right does.
+func WithoutSubscription(subject string) natscallout.DecideFunc {
+	return func(ctx context.Context, deps natscallout.Deps, services []config.NATSService, request natscallout.Request) (natscallout.Decision, error) {
+		decision, err := natscallout.Decide(ctx, deps, services, request)
+		decision.Grant.Subscribe = slices.DeleteFunc(slices.Clone(decision.Grant.Subscribe), func(granted string) bool {
+			granted, _, _ = strings.Cut(granted, " ")
+			return granted == subject
+		})
+		return decision, err
+	}
+}
 
 func DaemonProjects(account string, projects ...string) Option {
 	return func(_ testing.TB, deps *natscallout.Deps) {
@@ -219,7 +239,7 @@ func (h *Hub) StartService(t testing.TB) {
 	if running {
 		t.Fatal("testnatscallout: start the hub's auth service while it runs")
 	}
-	service, err := natscallout.Start(t.Context(), h.settings, h.deps)
+	service, err := natscallout.StartDeciding(t.Context(), h.settings, h.deps, h.decide)
 	if err != nil {
 		t.Fatalf("testnatscallout: start the auth service: %v", err)
 	}
