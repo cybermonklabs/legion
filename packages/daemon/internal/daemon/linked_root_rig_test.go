@@ -38,6 +38,7 @@ type rootStep struct {
 	asked            bool
 	closes, fails    bool
 	unverified       bool
+	halts            bool
 }
 
 var (
@@ -151,13 +152,22 @@ type historyRig struct {
 
 func newHistoryRig(t *testing.T, edit rootEdit) *historyRig {
 	t.Helper()
-	h := &historyRig{xpRig: newXPRig(t, xpShape{}), edit: edit, parent: edit.before, status: "in_progress", labeled: true}
+	return historyRigOf(t, edit, xpShape{})
+}
+
+func historyRigOf(t *testing.T, edit rootEdit, shape xpShape) *historyRig {
+	t.Helper()
+	h := &historyRig{xpRig: newXPRig(t, shape), edit: edit, parent: edit.before, status: "in_progress", labeled: true}
 	h.exec(`update issues set parent = nullif($2, '') where key = $1`, xpRoot, edit.before)
 	putOutboxIssue(t, h.pool, record.NewStore(), record.Issue{Key: liveParent, Tree: liveParent, Project: "LEGION", Title: liveParent, Repo: gcRepo,
 		DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "A", LastDispatchSeq: 1, HandedOver: true})
 	h.exec(`insert into slots (issue, index, admitted_at) values ($1, 1, now())`, liveParent)
-	for _, tree := range []string{liveParent, xpRoot} {
+	trees := []string{liveParent}
+	if !shape.unrecorded {
+		trees = append(trees, xpRoot)
+	}
+	for _, tree := range trees {
 		if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), h.pool, func(ctx context.Context, tx pgx.Tx) error { return openTreeTx(ctx, tx, "LEGION", tree) }); err != nil {
 			t.Fatal(err)
 		}
@@ -182,6 +192,9 @@ func (h *historyRig) store(step rootStep) intake.IssueHint {
 		return h.board.store(xpRoot, "result.recorded", actor, map[string]any{"issue": xpRoot, "check_issue": xpRoot,
 			"result_id": fmt.Sprintf("3ab0fc1f-926a-4b93-a902-%012d", h.board.revision(xpRoot)), "check_block_id": "default-doc", "verdict": "fail",
 			"commit_sha": "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"})
+	}
+	if step.halts {
+		return h.notice()
 	}
 	if step.asked {
 		recordOwnWriteIn(h.t, h.pool, record.OwnWriteAsker{Issue: xpRoot, ReadingSeq: h.board.revision(xpRoot), Status: step.status,
@@ -321,7 +334,7 @@ func (h *historyRig) end() rootEnd {
 	got := h.issue()
 	end := rootEnd{Tree: got.Tree, Phase: string(got.Phase), Status: got.Status, DispatchStatus: got.DispatchStatus, StoppedBy: got.StoppedBy,
 		Generation: got.Generation, ReadmittedSeq: got.ReadmittedSeq, StopSeq: got.StopSeq, Cursor: got.LastDispatchSeq,
-		ClosedOnChecks: got.ClosedOnChecksAt != nil, Lingers: got.Lingers(), Slotted: h.slotted(), Failing: strings.Join(append(h.failing, h.broken...), "; ")}
+		ClosedOnChecks: got.ClosedOnChecksAt != nil, Lingers: got.Lingers(), Slotted: h.slotted() || h.reserved(), Failing: strings.Join(append(h.failing, h.broken...), "; ")}
 	if err := h.pool.QueryRow(h.t.Context(), `select count(*), count(*) filter (where carried_by = $2) from defects where issue = $1 and kind = 'check'`,
 		xpRoot, got.Generation).Scan(&end.Kept, &end.Carried); err != nil {
 		h.t.Fatal(err)

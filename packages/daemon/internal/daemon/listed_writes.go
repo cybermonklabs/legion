@@ -353,12 +353,16 @@ func (w *workflowRuntime) offerListedEvents(ctx context.Context, events []intake
 }
 
 func (w *workflowRuntime) listingPassesOwnStop(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
-	if recorded.StoppedBy != "" || recorded.Parent == nil || recorded.ReadmittedSeq <= 0 || recorded.ReadmittedSeq >= upTo {
+	after := recorded.ReadmittedSeq
+	if after <= 0 {
+		after = recorded.LastDispatchSeq
+	}
+	if recorded.StoppedBy != "" || after >= upTo {
 		return nil, nil
 	}
-	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.ReadmittedSeq)
+	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, after)
 	if err != nil {
-		return nil, fmt.Errorf("read the event log of %s after its readmission at %d for a stop notice the listing would pass: %w", recorded.Key, recorded.ReadmittedSeq, err)
+		return nil, fmt.Errorf("read the event log of %s after %d for a stop notice the listing would pass: %w", recorded.Key, after, err)
 	}
 	entries, err := decodeEventLog(w.dispatchProject, recorded.Key, log)
 	if err != nil {
@@ -369,7 +373,7 @@ func (w *workflowRuntime) listingPassesOwnStop(ctx context.Context, recorded rec
 		if entry.seq > upTo {
 			break
 		}
-		if entry.seq <= recorded.ReadmittedSeq {
+		if entry.seq <= after {
 			continue
 		}
 		notice, err := ownStopNotice(log[i])

@@ -264,6 +264,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An `issue.stopped` notice can leave out the stopped ancestor, where the daemon may not know that issue.
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
+  A listing newer than a stop notice that the daemon has not taken offers that notice to the issue worker and leaves the waiting root's record where it stands, so the root does not start over the stop (`listingPassesOwnStop` in `internal/daemon/listed_writes.go`).
   Resuming a parent does not resume its stopped descendants.
   Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
   Verification parks with no stop recorded still resume on an in-workflow status.
