@@ -17,6 +17,7 @@ import {
   AGENT_INPUT_VERSION,
   DISPATCH_AGENT_PREFIX,
   dispatchAgentSubject,
+  dispatchEndpointPrefix,
   ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_AUTHORITY_RECORD_PREFIX,
@@ -33,6 +34,8 @@ import {
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DAEMON_INBOX_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
+  ENVOY_DISPATCH_ENDPOINTS,
+  ENVOY_DISPATCH_IDENTITY_MAX_BYTES,
   ENVOY_INBOX_ROOT,
   ENVOY_MAILBOX_FENCE_PREFIX,
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
@@ -68,6 +71,7 @@ import {
   goNamedValues,
   goRegexp,
   goRegexpShape,
+  goWord,
   goWordList,
   splitAtSentinels,
 } from "./gen-go-words";
@@ -216,6 +220,21 @@ const inboxRoot = ${JSON.stringify(ENVOY_INBOX_ROOT)}
 // NatsSizeFieldMaxDigits: 4 + 1 + (35 + id) + 1 + (88 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 151 ≤
 // 4,096, so id ≤ 1,972. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
 const RoleChainIdentityMaxBytes = ${ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES}
+
+// The endpoints that the listener serves for Dispatch alone, each <service>_<verb> of its request
+// subject (DispatchEndpointSubject). Generated from ENVOY_DISPATCH_ENDPOINTS.
+${goWordList("DispatchEndpoint", "dispatchEndpoints", "endpoint", "ENVOY_DISPATCH_ENDPOINTS", ENVOY_DISPATCH_ENDPOINTS)}
+
+// dispatchEndpointPrefixes is each endpoint's request subject up to the identity. Generated from
+// dispatchEndpointPrefix.
+var dispatchEndpointPrefixes = map[string]string{
+${ENVOY_DISPATCH_ENDPOINTS.map((endpoint) => `\tDispatchEndpoint${goWord(endpoint)}: ${JSON.stringify(dispatchEndpointPrefix(endpoint))},`).join("\n")}
+}
+
+// DispatchIdentityMaxBytes is the most bytes a Dispatch's identity holds: the longest name JetStream
+// gives a consumer, since the identity is the machine id as its listener's durable spells it.
+// Generated from ENVOY_DISPATCH_IDENTITY_MAX_BYTES.
+const DispatchIdentityMaxBytes = ${ENVOY_DISPATCH_IDENTITY_MAX_BYTES}
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and

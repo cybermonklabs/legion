@@ -97,6 +97,14 @@ func ViewerHidesRows(ctx context.Context) bool {
 	return held && !access.SeesEveryRow(viewer)
 }
 
+func HeldStatement(ctx context.Context, every, held string, args ...any) (string, []any) {
+	viewer, named := ViewerFrom(ctx)
+	if !named || access.SeesEveryRow(viewer) {
+		return every, args
+	}
+	return held, append(args, access.VisibilityArgument(viewer))
+}
+
 func ProjectSeen(ctx context.Context) func(project string) bool {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) {
@@ -412,6 +420,7 @@ var (
 	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
 	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
 	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
+	sightDefinitionQuery   = `select ` + DefinitionVisible("d", "$2") + ` from definitions d where d.id = $1`
 	sightResultStatement   = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
 )
 
@@ -434,6 +443,15 @@ func SightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 		}
 	}
 	return code, message
+}
+
+func ReadSightDefinition(ctx context.Context, q Queryer, id string, viewer model.Viewer) (found, sees bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
+	canonical, valid := access.CanonicalID(id)
+	if !valid {
+		return false, false, nil
+	}
+	return ScanSeen(q.QueryRow(ctx, sightDefinitionQuery, canonical, access.VisibilityArgument(viewer)), "the definition "+canonical)
 }
 
 func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
