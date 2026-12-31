@@ -14,7 +14,7 @@ body: |-
   releases open, both before the deploy and before a rollback. At the default pool sizes, a process
   with `api` and without `worker` opens 78 in `legion-envoy-v66.0.0` and 81 in the release before it,
   one with `worker` and without `api` opens 142 and 140, and one with both opens 144 and 145. In this
-  release the three numbers are 78, 140 and 142. The budget is the number for one process times
+  release the three numbers are 78, 141 and 142. The budget is the number for one process times
   `DISPATCH_CONNECTION_PROCESSES`.
   Where you set each process's environment by hand, set `DISPATCH_SEARCH_FILL` and
   `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` on the processes with `worker`, and keep them on those with

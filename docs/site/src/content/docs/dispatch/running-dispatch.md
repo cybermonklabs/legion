@@ -914,6 +914,10 @@ more, so each such start logs the ERROR again until this statement gives those c
 update comment_fallback_copies set settled_at = now() where settled_at is null;
 ```
 
+`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 50 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, live pages, the outbox and the private-projects list can lag. The first failure logs at WARN and the read that ends them at INFO.
+
+`envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest change of the Legion facts has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#legion-facts), 0 when none waits. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages and the Legion facts do not wait for that move.
+
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until
@@ -992,16 +996,17 @@ labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the ha
 `code`. A read that fails counts under the form that it tried, and one refused before a form was
 chosen is not counted.
 
-`envoy_dispatch_overload_refusals_total` counts each answer in which the server refused work to stay within a limit, labelled `method`, `route` and `code` as the histogram above, and `error`, the refusal's code.
+`envoy_dispatch_overload_refusals_total` counts each `EDIT_QUEUE_FULL` that the web server answers, labelled `method`, `route` and `code` as the histogram above, and `error`, the refusal's code.
 An answer counts once, however many of its parts were refused.
-`EDIT_QUEUE_FULL` is a conditional edit that found the queue of such edits on its document full, or a write of an approved Going row that waited 10 seconds for other writes of its issue, document or project, which the row then tries again.
+`EDIT_QUEUE_FULL` is a write that found too many others waiting for its issue, document or project, and the server sets no limit on them.
+A write of an approved Going row that waited 10 seconds for other writes of its issue, document or project gets the same code from the listener of its agent, which counts nothing here: `envoy_dispatch_owner_turn_wait_seconds` has it as `expired`, and the row then tries again.
 A series appears at the first refusal.
 
 Four series show how writes wait for their turn on an issue, a document or a project, labelled `writer`: `request` for a request that has committed nothing yet, `committed` for one that has, and `server` for the server's own writes.
-`envoy_dispatch_owner_turn_wait_seconds` is a histogram of the time from a write's start to its turn, also labelled `outcome`: `granted`, `expired` for a wait past its limit, `full` for too many waiting, or `failed`.
+`envoy_dispatch_owner_turn_wait_seconds` is a histogram of the time from a write's start to its turn, without the time in which an edit loads its document, also labelled `outcome`: `granted`, `expired` for a wait past its limit, `full` for too many waiting, or `failed`.
 No request has a limit, in time or in number, but the write of an approved Going row, so `full` stays at 0 and `expired` counts such rows alone.
 `envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
-`envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection: at most eight.
+`envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection: at most eight, or, in a pool of two to eight connections, one less than the pool has.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, so that a caller, who needs no credential, adds no label of its own, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
@@ -1380,14 +1385,14 @@ The [lease pool](/legion/dispatch/reference/limits/) holds those connections, an
 A second server also costs connections: each server opens its own, under Postgres's one limit.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
 for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds, and the keyword fill, search upkeep and embedding queue holds,
-for saving what people type in documents, for loading documents, for compacting documents,
-for the background fill of display trees, for the health check, for publishing notifications,
-for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
+for saving what people type in documents, for loading documents, for checking documents, for compacting documents,
+for the background fill of display trees, for the health check, for publishing notifications, for delivering messages, for the slots of its reads from GitHub's GraphQL API,
+for reading where the event log is safe to stream from (the event horizon) and how far it has come (the event wakes), for building indexes in the background,
+and for its entry in the list of running servers,
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
-The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for delivery, the live socket's event-feed relay, publishing notifications,
+The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for the live socket's event-feed relay, publishing notifications,
 and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
-The other servers on the same database find each server by the name of that shared connection when they count the conditional edits that wait for one document.
 A separate connection sends the cursors of the server's document sessions, and its answers when a server of the version before asks about a document.
 It opens the first time the server has one to send.
 A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
@@ -1542,6 +1547,7 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |
 | Event horizon | `api`, `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_EVENT_HORIZON` | `dispatch-horizon` |
+| Event wakes | Every role | 1 | — | — | `dispatch-event-wakes` |
 | Rooms | Every role | 4 | 1 | `DISPATCH_POOL_SIZE_ROOMS` | `dispatch-rooms` |
 | Room appends | Every role | 8 | 1 | `DISPATCH_POOL_SIZE_ROOM_APPENDS` | `dispatch-room-appends` |
 | Compaction | Every role | 2 | 1 | `DISPATCH_POOL_SIZE_COMPACTION` | `dispatch-compaction` |
@@ -1557,18 +1563,17 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
 | Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
-| Delivery hub listener | `api` | 1 | — | — | `dispatch-delivery-hub` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
 The shared pool keeps the `application_name` that `DATABASE_URL` gives.
-Each other pool, and the event relay, delivery hub, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
+Each other pool, and the event relay, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
 The room-sync listener and sender always use `dispatch-listener <process id>` and `dispatch-sender <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 78 | 0 |
-| `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 140 | 50 |
+| `rooms` | 71 | 0 |
+| `worker` or `rooms,worker` | 141 | 50 |
 | `api,worker` or `all` | 142 | 50 |
 
 Every lease caller is of `worker`: among them are the key fill's, the anchor artifact spelling fill's, the keyword fill's and its hold renewal's, one for the BM25 counts fill and the search word counts' walk together, one for the search coverage report, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, four for the holds of the two take-over intakes and their renewals, and two each for the holds of the push sender, the embedding queue and the search upkeep, with their renewals.
