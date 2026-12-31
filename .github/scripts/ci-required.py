@@ -101,6 +101,9 @@ BROKER_CHECKS = {'broker_reference_test', 'broker_refusals_test'}
 # coverage and still pass. check_demotions refuses that as it refuses a demotion.
 BROKER_LABELS = {f'//{BROKER_PACKAGE}:{name}' for name in BROKER_CHECKS}
 
+PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
+BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
+
 KNOWN_FAILURES = {
 }
 
@@ -128,7 +131,8 @@ def is_guide(path, package):
 
 
 def is_broker_input(path):
-    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchwire/report/')) or path in {
+    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchbody/',
+                            'packages/envoy/dispatchwire/')) or path in {
         '.bazelversion', 'bazel/sh/deadline.sh', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
         'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
         'bazel/postgres/pg_server_in_memory.sh',
@@ -278,6 +282,8 @@ def related_targets(changed, definitions, script_tests, census):
     targets = dead_code_targets(changed)
     if script_tests:
         targets['scripts'] = script_tests
+    if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
+        targets.update({plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS})
     if changed & FENCE_INPUTS:
         targets[FENCE] = {FENCE_TEST}
     if changed & PIN_INPUTS:
