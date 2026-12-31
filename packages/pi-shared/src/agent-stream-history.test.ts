@@ -1238,6 +1238,58 @@ const failureNotice = (timestamp: number): AgentStreamEvent => ({
   timestamp,
 });
 
+test("after a Retry withdrew a notice, every answer holds the rows it holds without one, whatever room is left", async () => {
+  const text = (at: number, length: number) => ({
+    ...assistant(at, ""),
+    content: Array.from({ length: Math.ceil(length / partChars) }, (_, index) => ({
+      text: "x".repeat(Math.min(partChars, length - index * partChars)),
+      type: "text" as const,
+    })),
+  });
+  const read = async (oldest: number, later: number, retried: boolean) => {
+    const rows: (AssistantMessage | AgentStreamEvent)[] = [
+      text(1, oldest),
+      text(2, 510_000),
+      ...(retried ? [failureNotice(2)] : []),
+      text(3, 4),
+      ...Array.from({ length: later }, (_, index) => text(4 + index, 15_900)),
+    ];
+    const stream = publisher();
+    stream.attachHistory(SESSION, { read: () => materializedHistory(rows) });
+    stream.noteViewer();
+    for (const row of rows) stream.record(SUBJECT, row, false);
+    for (const notice of stream.following()) stream.withdrawFollowing(SUBJECT, notice);
+    if (retried) rows.splice(2, 1);
+    const replay = stream.replay(SESSION);
+    const answers = [replay.frames];
+    let cursor = replay.earlier;
+    while (typeof cursor === "string") {
+      const page = await older(stream, cursor);
+      answers.push(page.frames);
+      cursor = page.earlier;
+    }
+    return answers;
+  };
+  const withdrawnIn = (answers: Awaited<ReturnType<typeof read>>) =>
+    answers.flat().flatMap((frame) => (frame.kind === "message" ? (frame.supersedes ?? []) : []));
+  for (const later of [0, 40]) {
+    const answerOf = (answers: Awaited<ReturnType<typeof read>>) =>
+      answers.find((frames) => ids(frames).includes("a2")) ?? [];
+    const free = historyBytes - wireBytes(answerOf(await read(8_000, later, false)));
+    const seen = new Set<number>();
+    for (const room of [0, 10, 25, 30, 35, 40, 60, 500]) {
+      const plain = await read(8_000 + free - room, later, false);
+      const retried = await read(8_000 + free - room, later, true);
+      expect([room, retried.map(ids)]).toEqual([room, plain.map(ids)]);
+      for (const frames of retried) expect(wireBytes(frames)).toBeLessThanOrEqual(historyBytes);
+      const withdrawn = withdrawnIn(retried);
+      seen.add(withdrawn.length);
+      if (room >= 60) expect(withdrawn).toEqual(["e:failed:2"]);
+    }
+    expect([...seen].sort()).toEqual([0, 1]);
+  }
+});
+
 test.each([false, true])(
   "failed replies' notices move no other row to another answer, and each stands straight after its reply where the answer has room (after a restart: %p)",
   async (restarted) => {

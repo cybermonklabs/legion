@@ -34,6 +34,7 @@ export interface OrderedHistoryEntry {
   readonly key: string;
   readonly at: number;
   readonly follows?: string | undefined;
+  readonly withdraws?: readonly string[] | undefined;
   historyTie?: string;
 }
 
@@ -502,14 +503,37 @@ export class TranscriptRows {
   }
 }
 
+export function withdrawing<T extends AgentStreamFrame>(
+  frame: T,
+  withdraws: readonly string[] | undefined
+): T {
+  if (withdraws === undefined || frame.kind !== "message") return frame;
+  return { ...frame, supersedes: [...(frame.supersedes ?? []), ...withdraws] };
+}
+
 export function addNotices(
   frames: AgentStreamFrame[],
+  entries: readonly OrderedHistoryEntry[],
   notices: readonly { readonly follows: string; readonly frame: AgentStreamFrame }[],
   rowLimit = Number.POSITIVE_INFINITY
 ): AgentStreamFrame[] {
-  if (notices.length === 0) return frames;
+  const withdrawn = new Map(
+    entries.flatMap(({ key, withdraws }) =>
+      withdraws === undefined ? [] : [[key.slice(2), withdraws] as const]
+    )
+  );
+  if (notices.length === 0 && withdrawn.size === 0) return frames;
   const byReply = new Map(notices.map(({ follows, frame }) => [follows.slice(2), frame]));
   let bytes = jsonBytes(frames);
+  for (const [at, row] of frames.entries()) {
+    const withdraws = row.kind === "message" ? withdrawn.get(row.message.id) : undefined;
+    if (withdraws === undefined) continue;
+    const marked = withdrawing(row, withdraws);
+    const grown = bytes + jsonBytes(marked) - jsonBytes(row);
+    if (grown > AGENT_STREAM_LIMITS.historyBytes) continue;
+    bytes = grown;
+    frames[at] = marked;
+  }
   for (let at = frames.length - 1; at >= 0 && frames.length < rowLimit; at -= 1) {
     const row = frames[at];
     const notice = row?.kind === "message" ? byReply.get(row.message.id) : undefined;
@@ -568,7 +592,12 @@ export async function buildHistoryPage<T extends OrderedHistoryEntry>(
     kind: "history",
     session_id: sessionID,
     v: AGENT_STREAM_PROTOCOL,
-    frames: addNotices(kept.finish(), notices, AGENT_STREAM_LIMITS.historyMessages),
+    frames: addNotices(
+      kept.finish(),
+      selection.candidates,
+      notices,
+      AGENT_STREAM_LIMITS.historyMessages
+    ),
     ...((selection.more || kept.cut) && { earlier: historyCursor(secret, kept.first) }),
   };
 }

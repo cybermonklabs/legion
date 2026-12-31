@@ -66,6 +66,7 @@ import {
   type TranscriptEntry,
   TranscriptRows,
   type UncountedRows,
+  withdrawing,
   withoutNotices,
 } from "./agent-stream-history";
 import {
@@ -1500,23 +1501,26 @@ export class AgentStreamPublisher {
     }
     if (bearer === undefined) return;
     this.#following.delete(key);
-    this.#supersedeWith(subject, bearer, key);
+    this.#forget(key);
+    const entry: RingEntry = {
+      ...bearer,
+      seq: ++this.#seq,
+      withdraws: [...(bearer.withdraws ?? []), key.slice(2)],
+    };
+    this.#history.set(entry.key, entry);
+    this.#show(subject, entry);
   }
 
   supersede(subject: string, key: string, superseded: string): void {
     const previous = this.#history.get(key);
     if (previous === undefined || key === superseded || !this.#history.has(superseded)) return;
-    this.#supersedeWith(subject, previous, superseded);
-  }
-
-  #supersedeWith(subject: string, previous: RingEntry, superseded: string): void {
     this.#forget(superseded);
     const entry: RingEntry = {
       ...previous,
       seq: ++this.#seq,
       supersedes: [...(previous.supersedes ?? []), superseded.slice(2)],
     };
-    this.#history.set(entry.key, entry);
+    this.#history.set(key, entry);
     this.#show(subject, entry);
   }
 
@@ -1556,13 +1560,14 @@ export class AgentStreamPublisher {
         ? this.#deps.now()
         : undefined;
     const history = this.#attachedHistory(subject);
-    const described = frameFor(entry, this.#cleared, {
+    const row = frameFor(entry, this.#cleared, {
       hasHistory: history !== undefined,
       images: this.#images(history),
       tools: this.#tools,
       publishedAt,
     });
-    if (described === undefined || described === null) return;
+    if (row === undefined || row === null) return;
+    const described = withdrawing(row, entry.withdraws);
     const frame =
       this.#tools.describer !== undefined &&
       jsonBytes(described) + JSON_ARRAY_BYTES > AGENT_STREAM_LIMITS.historyBytes
@@ -1954,6 +1959,7 @@ export class AgentStreamPublisher {
       streaming: stillStreaming,
       written,
       ...(previous?.supersedes !== undefined && { supersedes: previous.supersedes }),
+      ...(previous?.withdraws !== undefined && { withdraws: previous.withdraws }),
     };
     this.#history.set(key, entry);
     if (!stillStreaming) this.#settled.add(key);
@@ -2060,7 +2066,7 @@ export class AgentStreamPublisher {
       const frame = follows && frameFor(entry, this.#cleared, presentation);
       return follows && frame ? [{ follows, frame }] : [];
     });
-    addNotices(frames, notices);
+    addNotices(frames, ordered, notices);
     const earlier =
       history === undefined
         ? undefined
