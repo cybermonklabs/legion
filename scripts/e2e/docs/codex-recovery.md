@@ -50,6 +50,7 @@ The staging runner requires an authorization for the exact stopped issue and eve
 Its cleanup receipt records the authorized sequence.
 After a confirmed stop, cleanup may retry the ref operations while the issue remains stopped.
 If the issue reopens, the command reports that state and refuses another stop.
+The final workflow census checks the issue's dense event history from the authorized sequence through the confirmed workflow revision.
 After a lost stop reply, a retry at a newer sequence checks the dense event history for a completed stop and any subsequent reopen.
 Retrying the same fence requires a read started after the 660-second Dispatch write and lease window.
 Cleanup permits three write-capable turns and two ref-only turns per case.
