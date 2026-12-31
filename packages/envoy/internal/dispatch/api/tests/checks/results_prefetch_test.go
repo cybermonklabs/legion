@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -151,6 +152,31 @@ func TestAQueuedCommitThatAnotherReadFinishedIsNotAskedAgain(t *testing.T) {
 				rig.wantStands(t, read, "k1", last, want)
 			})
 		})
+	}
+}
+
+// A pull request that nobody holds waits for a repository id recorded after its read, so a read of
+// GitHub that took long is stored under the time at which it began, not the time of its write.
+func TestAFetchedCommitAnswerIsStoredUnderTheTimeOfItsRead(t *testing.T) {
+	t.Parallel()
+	pair := newParityPair(t, apitest.FixtureAppPEM(t))
+	issue := pair.Issue(t, "PFT", siblingChecks)
+	pair.Record(t, issue, "k1", apitest.HeadCommit)
+	began := pair.clock.Now()
+	pair.each(func(stack *parityStack) {
+		stack.github.answersPulls(func(string) string {
+			pair.clock.advance(20 * time.Second)
+			return parityOpenPull(61, apitest.HeadCommit, issue)
+		})
+	})
+	pair.writersRead(t, issue, "a read that GitHub answers twenty seconds later").Calls(t, parityPulls, 1)
+	var checkedAt time.Time
+	if err := pair.writer.rig.Database.Pool.QueryRow(t.Context(),
+		`select checked_at from pull_request_heads where repo = $1 and number = 61`, parityRepo).Scan(&checkedAt); err != nil {
+		t.Fatal(err)
+	}
+	if !checkedAt.Equal(began) {
+		t.Errorf("the pull request is stored as read at %s, want %s, when its read began", checkedAt, began)
 	}
 }
 

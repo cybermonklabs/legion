@@ -62,6 +62,9 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 	sees := core.CloseSight(ctx)
 	for range core.CloseCheckAttempts {
 		read, err := s.ReadVerifiedCloseState(ctx, key)
+		if errors.Is(err, core.ErrStaleCloseChecks) {
+			continue
+		}
 		if err != nil {
 			return issueCloseState{}, err
 		}

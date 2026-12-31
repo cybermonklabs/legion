@@ -109,12 +109,10 @@ func (st closeStatement) inputsOf(key string, verified bool) (closeCheckInputs, 
 	if err != nil || (!verified && !basis.merged) || st.inputs.artifact == "" {
 		return inputs, err
 	}
-	inputs.artifact, inputs.approvedVersion = st.inputs.artifact, st.inputs.approvedVersion
-	if verified {
-		inputs.approvalRequired = st.inputs.approvalRequired
-		if inputs.approvalRequired && inputs.approvedVersion == 0 {
-			return inputs, nil
-		}
+	inputs.artifact = st.inputs.artifact
+	inputs.approvedVersion, inputs.approvalRequired = st.inputs.approvedVersion, st.inputs.approvalRequired
+	if verified && inputs.approvalRequired && inputs.approvedVersion == 0 {
+		return inputs, nil
 	}
 	inputs.version, inputs.update = st.inputs.version, st.inputs.update
 	inputs.results = slices.Clone(st.inputs.results)
@@ -810,18 +808,14 @@ func (f *viewFacts) AnnotateWords(_ context.Context, check *displaymodel.CheckBl
 		}
 		moved := false
 		if check.SHA256 != result.CheckSHA256 && check.Version != result.CheckVersion {
-			history, held := f.words.checks[checkWordsKey{check.ArtifactID, check.BlockID, check.Version}]
+			history := f.words.checks[checkWordsKey{check.ArtifactID, check.BlockID, check.Version}]
+			var held bool
+			moved, held = history.moved[checkWordStamp{result.CheckVersion, result.CheckSHA256}]
+			if history.stored && len(history.current) == 0 {
+				moved, held = true, true
+			}
 			if !held {
 				return errCloseFactMissing
-			}
-			if history.current == "" {
-				moved = true
-			} else {
-				var held bool
-				moved, held = history.moved[checkWordStamp{result.CheckVersion, result.CheckSHA256}]
-				if !held {
-					return errCloseFactMissing
-				}
 			}
 		}
 		result.CheckWordsMoved = &moved

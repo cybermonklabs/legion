@@ -51,6 +51,18 @@ func closeRequestClose(t *testing.T, handler http.Handler, issue string, path cl
 	return apitest.DispatchRequest(t, handler, path.method, path.path(issue), map[string]any{path.field: "done"}, "alice")
 }
 
+func TestAStateWriteSaysThatItsCheckAnswersStayedUnconfirmed(t *testing.T) {
+	t.Parallel()
+	rig := closeRequiredHeadsCase("store_fails", true, false, true, nil).build(t, closeByPatch)
+	if rig.finish != nil {
+		defer rig.finish()
+	}
+	status := closeMatrixStatus(t, rig.database, rig.issue)
+	answer := apitest.DispatchRequest(t, rig.handler, http.MethodPut, apitest.IssueStatePath(rig.issue), map[string]any{"state": "done"}, "alice")
+	apitest.CloseCheckRefusal(t, answer, closeUnconfirmed.status, closeUnconfirmed.code, closeUnconfirmed.names...)
+	apitest.CloseCheckStatus(t, rig.database, rig.issue, status, false)
+}
+
 func closeRequestDiverged(string, string) (int, string) {
 	return http.StatusOK, "diverged"
 }

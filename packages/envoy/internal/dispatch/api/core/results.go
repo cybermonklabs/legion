@@ -129,9 +129,7 @@ func (s *Server) discoverIssueChecks(
 	case atCut:
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	case projection != nil:
-		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection, view.selected.approvedVersion)
-	case view.selected != nil:
-		checks, err = selectedVerificationChecks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, view.selected.approvedVersion)
+		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, artifact, trees, projection, view.selected.approvedVersion)
 	default:
 		checks, err = CheckBlocksOf(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees)
 	}

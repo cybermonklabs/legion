@@ -723,7 +723,11 @@ func (s *Server) verifiedCloseChecksOf(ctx context.Context, pool *store.Pool, is
 	if err != nil || artifact.ID == "" || (inputs.approvalRequired && inputs.approvedVersion == 0) {
 		return inputs, nil, err
 	}
-	checks, err := selectedVerificationChecks(ctx, pool, s.Deps.Docs, artifact, nil, inputs.approvedVersion)
+	projection, err := s.closeVerification(ctx, inputs)
+	if err != nil {
+		return inputs, nil, err
+	}
+	checks, err := preparedCheckBlocks(ctx, pool, artifact, nil, projection, inputs.approvedVersion)
 	if err != nil || len(checks) == 0 {
 		return inputs, nil, err
 	}
