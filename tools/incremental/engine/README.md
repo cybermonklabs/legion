@@ -298,7 +298,8 @@ Use them only if the new result is the same as one from nothing.
   A directory counts where the call made or removed a name in it. With `--watch` the recorder gives it.
   Where the unit read a file and changed it, and the file holds again what the unit read while its time moved, the run is as complete as before only where that time is at most 10 ms after this moment.
   Else somebody else can have put back what the unit read after it wrote there, and a run of the unit on that would write there again, so the next run starts it.
-  Without a moment for such a path the next run starts it too, and so it does for a unit that writes a file longer than 10 ms after it opened it.
+  A unit that writes a file longer than 10 ms after it opened it runs again in the next run too.
+  A path without a moment counts as the unit left it, as before the recorder gave moments: that is a change that the recorder did not see, such as one that only the plug-in says. Only there the gap of before stays open, and a plug-in that gives no moments has it too.
   Somebody else who puts back what the unit read within one tick (`clock::TICK`, 10 ms) after that moment is not seen: the time of a file comes from a coarse clock, so its time is then within those 10 ms, and the run counts as complete.
   Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it with nothing beside it.
   So a unit must not wait for something that another unit does, unless it names that one in its `needs`: alone, it waits without an end. With `--jobs 1` it always did.

@@ -144,3 +144,21 @@ fn a_unit_that_writes_a_file_over_several_ticks_is_never_kept_wrongly() {
         "WRONG KEEP, `own` was kept with `in` at 1, though a build from nothing writes 2 into it: {kept:?}"
     );
 }
+
+/// While the unit runs, and before it reads `in`, somebody writes into `in` the text that is there. The plug-in says that the unit
+/// changed `in`, though no call of the unit did, so nobody says when the unit changed it. The file holds what the unit read, and the
+/// run after keeps the unit, as it did before the recorder said when.
+#[test]
+fn a_unit_that_its_plug_in_says_changed_its_input_is_kept_where_the_input_holds_what_it_read() {
+    let _turn = TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scratch = with_one();
+    let unit = "own=claims:in:: > memory/wrote; while ! test -e memory/back; do sleep 0.01; done; cat in";
+    let first = once(&scratch, unit, Some("echo 1 > in"));
+    assert!(first.starts_with("ran"), "UNKNOWN: it did not run: {first}");
+    assert_eq!(scratch.read("in"), "1\n", "UNKNOWN: somebody changed the text");
+    std::thread::sleep(Duration::from_millis(60));
+    let second = once(&scratch, unit, None);
+    println!("test note: said changed by the plug-in: first {first}; second {second}");
+    assert!(!second.contains("moved: "), "UNKNOWN: the recorder saw `in` change under the unit: {second}");
+    assert!(second.starts_with("kept"), "NEEDLESS START: the unit ran again, though `in` holds what it read: {second}");
+}

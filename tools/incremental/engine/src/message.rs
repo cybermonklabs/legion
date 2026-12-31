@@ -780,7 +780,8 @@ pub struct Own {
     /// clock and taken before the call: one that wrote, made, renamed, removed or set rights or times there, and for a
     /// directory one that made or removed a name in it. A file that it read and changed counts as the run left it only where
     /// its time is at most 10 ms after that moment; else somebody else can have changed it after the unit. Where the moment is
-    /// left out for a path that the unit changed, the engine does not take what is there as the unit's.
+    /// left out for a path that the unit changed, the engine takes what is there as the unit's where it holds what the unit read,
+    /// as it did before there were moments.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub changed_at: BTreeMap<String, u64>,
 }

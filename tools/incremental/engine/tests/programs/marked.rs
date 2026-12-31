@@ -27,6 +27,8 @@
 //!
 //! A unit `needs:<file>:<line>` gives the line to a shell, and the plug-in says before it runs that it needs that file.
 //!
+//! A unit `claims:<file>:<line>` gives the line to a shell, and the plug-in says that the unit changed that file, whatever it did.
+//!
 //! With `HAND_OUT` a unit can lose its end: the line of `cut:<line>` ends the process that marks the unit, the plug-in ends that of
 //! `limited:<line>` once the file `started` is there, and `unbuilt:` never gets a process. Each of them failed.
 //!
@@ -100,7 +102,7 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
-        "shell" | "by" | "unless" | "needs" | "cut" | "limited" => {
+        "shell" | "by" | "unless" | "needs" | "claims" | "cut" | "limited" => {
             let is_whole = ["shell", "cut", "limited"].contains(&how);
             let line = if is_whole { what } else { what.split_once(':').expect("programs or a file, and a line").1 };
             let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
@@ -381,6 +383,7 @@ fn main() {
                 }
                 let done = worker.output();
                 let outputs: Value = serde_json::from_slice(&done.expect("a worker").stdout).expect("what it made");
+                let claimed = (how == "claims").then(|| what.split(':').next().unwrap_or_default().to_owned());
                 let files = match how {
                     "cache" | "peek" | "wait" | "waitcache" => json!(["memory", what]),
                     _ if what.contains("gone") => json!(["memory", "gone"]),
@@ -388,7 +391,10 @@ fn main() {
                 };
                 let asked = if how == "asks" { json!([[{"own": ["line", "plan.txt"]}, what]]) } else { json!([]) };
                 let parts = json!([{"files": files, "asked": asked}]);
-                let ran = json!({"ran": {"unit": name, "ended": "done", "outputs": outputs, "parts": parts}});
+                let mut ran = json!({"ran": {"unit": name, "ended": "done", "outputs": outputs, "parts": parts}});
+                if let Some(file) = claimed {
+                    ran["ran"]["own"] = json!({"changed": [file]});
+                }
                 if how == "peek" {
                     late.push(ran)
                 } else {
