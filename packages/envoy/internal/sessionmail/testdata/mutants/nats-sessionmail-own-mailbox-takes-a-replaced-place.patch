@@ -1,0 +1,14 @@
+# nats-sessionmail-own-mailbox-takes-a-replaced-place: a report of a session's own mailbox and 64 replaced ones is refused as invalid, so the operator sees nothing of the session with the most to show.
+# package: ./cmd/envoy-admin/
+# must fail: TestCommandCasesAndNoContentEscapes
+--- a/packages/envoy/internal/sessionmail/client.go
++++ b/packages/envoy/internal/sessionmail/client.go
+@@ -260,7 +260,7 @@
+ }
+ 
+ func validReport(report Report) bool {
+-	if len(report.Mailboxes) > native.SessionMaxMailboxes || len(report.AtHost) > 256 {
++	if len(report.Mailboxes) >= native.SessionMaxMailboxes || len(report.AtHost) > 256 {
+ 		return false
+ 	}
+ 	for _, reason := range report.Reasons {

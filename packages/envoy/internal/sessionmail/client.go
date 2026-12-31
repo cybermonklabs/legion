@@ -260,7 +260,7 @@ func (c *Client) ask(ctx context.Context, subject, requestID string, request, re
 }
 
 func validReport(report Report) bool {
-	if len(report.Mailboxes) > 64 || len(report.AtHost) > 256 {
+	if len(report.Mailboxes) > native.SessionMaxMailboxes || len(report.AtHost) > 256 {
 		return false
 	}
 	for _, reason := range report.Reasons {

@@ -41,6 +41,14 @@ func reportWith(reason string) string {
 	return fmt.Sprintf(`{"status":"report","session":"session-a","at":1798525800000,"mailbox_id":"mailbox-1","log_id":"log-1","unread":[],"reasons":[{"code":%q,"since":1798525100000,"by":"session-b","session":"session-before","change":8,"seq":48212,"log_seq":19205,"lag_ms":70100,"log_behind":9,"why":"loss_look","direct_mail":true}],"mailboxes":[{"session":"session-a","place":{"seq":48210,"log_seq":19200},"newest":48213,"waiting":2,"waiting_is_least":true,"log_may_hold_more":true,"oldest":{"seq":48212,"log_seq":19205,"first_at":1798524900000},"withheld_newest":48211,"passed_unseen":48209}],"mailboxes_left_out":3,"at_host":[{"session":"session-a","seq":48212,"log_seq":19205,"message_id":%q,"first_at":1798524900000},{"session":"session-before","seq":48213}],"at_host_left_out":4,"refused_above_place":[{"seq":48214,"notice":"0123456789abcdef0123456789abcdef"}],"gaps":[{"kind":"lost","session":"session-a","mailbox_id":"mailbox-1","since":1798524900000,"noted":false,"reason":"future_gap_reason"}],"given_again":[{"session":"session-a","since":1798416000000,"given_at":1798525800000,"next":48002,"to":48210},{"session":"session-before","since":1798416000000,"given_at":1798525700000,"next":32011,"to":33000}],"late":5,"fanout":[{"slice":3,"sessions":["session-a"],"passed":19205,"log_last":19210,"written_at":1798525799000,"lag_ms":400},{"slice":4,"sessions":["session-before"],"passed":19000,"log_last":19210,"written_at":1798525798000,"lag_ms":800}]}`, reason, mailID)
 }
 
+func reportOfMailboxes(count int) string {
+	mailboxes := make([]string, count)
+	for i := range mailboxes {
+		mailboxes[i] = fmt.Sprintf(`{"session":"session-%d"}`, i)
+	}
+	return `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[],"mailboxes":[` + strings.Join(mailboxes, ",") + `],"mailboxes_left_out":3}`
+}
+
 type operatorCase struct {
 	name                       string
 	args                       []string
@@ -64,6 +72,8 @@ func operatorCases() []operatorCase {
 		operatorCase{name: "absent_is_unknown", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":["record"],"reasons":[],"mailboxes":[{"session":"session-a"}]}`, want: []string{"waiting: unknown", "oldest: unknown", "withheld_newest: unknown"}, absent: []string{"waiting: 0", "oldest: none", "withheld_newest: none"}, calls: 1},
 		operatorCase{name: "other_mailbox_identity", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"mailbox_id":"mailbox-new","unread":[],"reasons":[],"mailboxes":[{"session":"session-a","newest":17}]}`, want: []string{"waiting: unknown", "oldest: unknown"}, absent: []string{"waiting: 0", "oldest: none"}, calls: 1},
 		operatorCase{name: "place_wrong_without_unread", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[{"code":"place_wrong","session":"session-a"}],"mailboxes":[{"session":"session-a","newest":17}]}`, want: []string{"waiting: unknown", "oldest: unknown", "place_wrong"}, absent: []string{"waiting: 0", "oldest: none"}, calls: 1},
+		operatorCase{name: "own_mailbox_and_64_replaced", args: reportArgs, report: reportOfMailboxes(65), want: []string{"mailbox: session-64 ", "mailboxes_left_out: 3"}, calls: 1},
+		operatorCase{name: "too_many_mailboxes", args: reportArgs, report: reportOfMailboxes(66), code: 4, want: []string{"invalid"}, calls: 1},
 		operatorCase{name: "replaced_chain_ends", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[{"code":"replaced"}]}`, want: []string{"chain leads nowhere", "mail stays here"}, calls: 1},
 		operatorCase{name: "fanout_no_owner", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[{"code":"fanout_still"}]}`, want: []string{"no owner runs", "or it hangs"}, calls: 1},
 		operatorCase{name: "away_without_since", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[{"code":"away"}]}`, want: []string{"stopped by itself", "more than an hour ago"}, calls: 1},
