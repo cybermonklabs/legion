@@ -11,25 +11,9 @@ import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { answerIssueReadMarks, routeLayoutSockets } from "./layout-sockets";
 import { inboxApprovalDrawn } from "./review-routes";
-import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
-const abortsUnanswered = knownMisses(
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/6e1e502b-2ea3-4cde-9f1c-89343664dfe6",
-    row: "a resize of an opened approval raises no window error, at 360 and 1440 px",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/6e1e502b-2ea3-4cde-9f1c-89343664dfe6/text",
-    row: "a resize of an opened approval raises no window error, at 360 and 1440 px",
-  }
-);
-
 const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
-
-test.use({ abortsUnanswered });
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 

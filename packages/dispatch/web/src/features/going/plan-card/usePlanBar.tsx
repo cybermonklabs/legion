@@ -558,11 +558,22 @@ function lineOf(element: HTMLElement): number {
 function readOn(view: HTMLElement, marks: Map<number, Marks>): boolean {
   const { read } = markRows(view, marks);
   const place = planView(view);
-  const next = place?.rows.find((element) => {
+  const unseen = place?.rows.find((element) => {
     const at = element.getBoundingClientRect();
     return !seen(marks.get(rowOf(element)), at.bottom - at.top);
   });
-  if (place === undefined || next === undefined || read === "all") return false;
+  if (place === undefined || unseen === undefined || read === "all") return false;
+  const cut = place.rows.find((element) => {
+    const at = element.getBoundingClientRect();
+    return (
+      fitsIn(place, at) &&
+      at.top >= place.top - 1 &&
+      at.top < place.bottom - 1 &&
+      at.bottom > place.bottom + 1
+    );
+  });
+  const next =
+    cut !== undefined && place.rows.indexOf(cut) < place.rows.indexOf(unseen) ? cut : unseen;
   const at = next.getBoundingClientRect();
   const line = lineOf(view);
   const room = place.bottom - place.top;

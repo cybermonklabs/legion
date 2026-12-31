@@ -10,19 +10,9 @@
 import { expect } from "@playwright/test";
 
 import { attachShot, drawer, peekTrigger, seedAsk } from "./inbox-drawer";
-import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
-const abortsUnanswered = knownMisses({
-  project: "stub-phone",
-  request:
-    "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F24cb2278-47c8-4dbe-960e-93c18a76efc5",
-  row: "on a phone the inbox drawer opens from the compact top bar and covers the screen @phone @phone-only",
-});
-
 const test = stubbed(() => seedAsk("Which label for the drawer?"));
-
-test.use({ abortsUnanswered });
 
 const shortcutTest = stubbed(async () => ({
   ...(await seedAsk("Is the shortcut listed?")),
