@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -256,12 +257,12 @@ func tryLeaseAfterBound(t *testing.T, ctx context.Context, database *store.Store
 	}
 	defer other.Release()
 	var taken bool
-	if err := other.QueryRow(ctx, duty.TakeLease, duty.LeaseNamespace, name).Scan(&taken); err != nil {
+	if err := other.QueryRow(ctx, duty.TakeLease, advisorystore.LeaseNamespace, name).Scan(&taken); err != nil {
 		t.Fatalf("try taking %s from another session: %v", name, err)
 	}
 	if taken {
 		var freed bool
-		if err := other.QueryRow(ctx, duty.FreeLease, duty.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
+		if err := other.QueryRow(ctx, duty.FreeLease, advisorystore.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
 			t.Fatalf("release %s from the other session: freed %t, error %v", name, freed, err)
 		}
 	}
