@@ -9,7 +9,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -967,65 +966,99 @@ func requireWriteLimits(t *testing.T) {
 			memory := newMemoryHarness(t)
 			probe("harness cloned")
 			insert := map[string]any{"op": "insert", "after": shape.after, "markdown": shape.chunk}
-			server := memory.startWriter(t, blockIndexWakeSetting+"=1", "DISPATCH_PPROF_PORT=0", "GODEBUG=gctrace=1")
-			server.indexWoken = true
+			server := memory.startIndexWokenWriter(t)
 			probe("growth server ready, pid %d", server.pid)
-			var address string
-			var listening bool
-			testwait.Eventually(t, "the growth server's line naming its profiler's address, or its exit", func() bool {
-				address, listening = pprofListeningAddress(server.output.String())
-				select {
-				case <-server.exited:
-					return true
-				default:
-					return listening
-				}
-			})
-			if !listening {
-				t.Fatalf("the growth server logged no profiler address:\n%s", server.outputTail())
-			}
 			issue := server.createIssue(t, "Growth by "+shape.name, shape.spec)
 			probe("issue created")
 			before := server.text(t, issue.PrimaryArtifactID)
 			probe("text read")
 			refused, taken := false, 0
 			var refusal []byte
-			profiles := filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "headings-growth")
-			if err := os.MkdirAll(profiles, 0o755); err != nil {
-				t.Logf("probe: make %s: %v", profiles, err)
+			ctx := context.Background()
+			tableCounts := func() map[string][3]int64 {
+				counts := map[string][3]int64{}
+				rows, err := memory.database.Pool.Query(ctx, `select relname, n_tup_ins, n_tup_upd, n_tup_del from pg_stat_user_tables`)
+				if err != nil {
+					t.Logf("probe: table stats: %v", err)
+					return counts
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var name string
+					var inserted, updated, deleted int64
+					if rows.Scan(&name, &inserted, &updated, &deleted) == nil {
+						counts[name] = [3]int64{inserted, updated, deleted}
+					}
+				}
+				return counts
+			}
+			countsBefore := tableCounts()
+			var super bool
+			if err := memory.database.Pool.QueryRow(ctx, `select rolsuper from pg_roles where rolname = current_user`).Scan(&super); err != nil {
+				t.Logf("probe: role: %v", err)
+			}
+			if super {
+				_, setErr := memory.database.Pool.Exec(ctx, `alter system set log_min_duration_statement = '15ms'`)
+				_, reloadErr := memory.database.Pool.Exec(ctx, `select pg_reload_conf()`)
+				t.Logf("probe: superuser; log_min_duration_statement 15ms: %v %v", setErr, reloadErr)
+			} else {
+				t.Logf("probe: not a superuser; no statement log")
 			}
 			loopStart := 0
 			server.unindexed(t, func() {
 				probe("lease held and the worker's skip seen")
 				loopStart = server.output.Len()
-				stopProfiles := make(chan struct{})
-				var profiling sync.WaitGroup
-				profiling.Add(1)
+				stopSampling := make(chan struct{})
+				var sampling sync.WaitGroup
+				samples, waits, ticks := map[string]int{}, map[string]int{}, 0
+				sampling.Add(1)
 				go func() {
-					defer profiling.Done()
-					for index := 0; ; index++ {
+					defer sampling.Done()
+					for {
 						select {
-						case <-stopProfiles:
+						case <-stopSampling:
 							return
 						default:
 						}
-						from := time.Since(began)
-						response, err := http.Get("http://" + address + "/debug/pprof/profile?seconds=3")
+						rows, err := memory.database.Pool.Query(ctx, `select coalesce(wait_event_type, '') || ':' || coalesce(wait_event, ''), left(regexp_replace(query, '\s+', ' ', 'g'), 220) from pg_stat_activity where datname = current_database() and state = 'active' and pid <> pg_backend_pid()`)
 						if err != nil {
-							t.Logf("probe: profile %d: %v", index, err)
+							t.Logf("probe: sample: %v", err)
 							return
 						}
-						body, readErr := io.ReadAll(response.Body)
-						_ = response.Body.Close()
-						name := filepath.Join(profiles, fmt.Sprintf("cpu-%02d.pprof", index))
-						writeErr := os.WriteFile(name, body, 0o644)
-						t.Logf("probe: profile %d covers %.3fs-%.3fs: status %d, %d bytes, read %v, write %v, %s", index, from.Seconds(), time.Since(began).Seconds(), response.StatusCode, len(body), readErr, writeErr, name)
+						ticks++
+						for rows.Next() {
+							var wait, query string
+							if rows.Scan(&wait, &query) == nil {
+								samples[query]++
+								waits[wait]++
+							}
+						}
+						rows.Close()
+						time.Sleep(2 * time.Millisecond)
 					}
 				}()
 				defer func() {
-					close(stopProfiles)
-					profiling.Wait()
-					probe("profiles done")
+					close(stopSampling)
+					sampling.Wait()
+					probe("db sampling done: %d ticks", ticks)
+					type count struct {
+						key string
+						n   int
+					}
+					var top []count
+					for key, n := range samples {
+						top = append(top, count{key, n})
+					}
+					slices.SortFunc(top, func(a, b count) int { return b.n - a.n })
+					for index, entry := range top {
+						if index >= 40 {
+							break
+						}
+						t.Logf("probe db sample %5d: %s", entry.n, entry.key)
+					}
+					for key, n := range waits {
+						t.Logf("probe db wait %5d: %s", n, key)
+					}
 				}()
 				for index := range shape.inserts {
 					cpuBefore := readProcCPUSeconds(server.pid)
@@ -1058,17 +1091,11 @@ func requireWriteLimits(t *testing.T) {
 				}
 			})
 			probe("lease released; no block-index pass in the window")
-			gcs, lastGC := 0, ""
-			for _, line := range strings.Split(server.outputFrom(loopStart), "\n") {
-				if strings.HasPrefix(line, "gc ") {
-					gcs++
-					if gcs == 1 {
-						t.Logf("probe first gc of the inserts: %s", line)
-					}
-					lastGC = line
-				}
+			if super {
+				_, setErr := memory.database.Pool.Exec(ctx, `alter system reset log_min_duration_statement`)
+				_, reloadErr := memory.database.Pool.Exec(ctx, `select pg_reload_conf()`)
+				t.Logf("probe: statement log reset: %v %v", setErr, reloadErr)
 			}
-			t.Logf("probe: %d collections in the inserts' window; last: %s", gcs, lastGC)
 			accessLines("growth", server.outputFrom(loopStart))
 			if !refused {
 				t.Errorf("all %d inserts were taken, want the document's growth refused", shape.inserts)
@@ -1094,6 +1121,27 @@ func requireWriteLimits(t *testing.T) {
 			}
 			server.stop(t)
 			probe("growth server stopped")
+			time.Sleep(1200 * time.Millisecond)
+			countsAfter := tableCounts()
+			type delta struct {
+				name string
+				d    [3]int64
+			}
+			var deltas []delta
+			for name, after := range countsAfter {
+				was := countsBefore[name]
+				d := [3]int64{after[0] - was[0], after[1] - was[1], after[2] - was[2]}
+				if d[0]+d[1]+d[2] > 0 {
+					deltas = append(deltas, delta{name, d})
+				}
+			}
+			slices.SortFunc(deltas, func(a, b delta) int {
+				return int((b.d[0] + b.d[1] + b.d[2]) - (a.d[0] + a.d[1] + a.d[2]))
+			})
+			for _, entry := range deltas {
+				t.Logf("probe rows over the growth: %-48s ins %7d upd %7d del %7d", entry.name, entry.d[0], entry.d[1], entry.d[2])
+			}
+			probe("table deltas read (after a 1.2 s pause)")
 			for _, write := range []struct {
 				name string
 				op   map[string]any
@@ -1102,6 +1150,9 @@ func requireWriteLimits(t *testing.T) {
 				{"a refused insert", insert, refusedWithAdvice},
 				{"a one-word edit", map[string]any{"op": "replace", "find": "sentinel", "with": "marker"}, func(answer response) bool { return answer.status == http.StatusOK }},
 			} {
+				drained := time.Now()
+				memory.drainBeforeStart(t, "0")
+				probe("drain before the cold server for %s took %s", write.name, time.Since(drained).Round(time.Millisecond))
 				cold := memory.start(t)
 				probe("cold server ready for %s", write.name)
 				var answer response
@@ -1118,6 +1169,9 @@ func requireWriteLimits(t *testing.T) {
 					t.Errorf("%s of the %d-byte document held %d MiB above idle, want at most %d MiB", write.name, len(text), peak>>20, requestMemoryBound>>20)
 				}
 			}
+			drained := time.Now()
+			memory.drainBeforeStart(t, "0")
+			probe("drain before the reader took %s", time.Since(drained).Round(time.Millisecond))
 			reader := memory.start(t)
 			probe("reader ready")
 			text = reader.text(t, issue.PrimaryArtifactID)
