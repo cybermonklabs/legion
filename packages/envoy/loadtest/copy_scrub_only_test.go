@@ -19,7 +19,8 @@ import (
 // TestACopyMadeInTwoPartsEqualsOneMadeInOne scrubs a source in one run and multiplies it in the next,
 // and copies the same source in one run that starts when the second one did. Then every table holds the
 // same rows with the same times, those that a copy wrote by its own clock left out. Between the two
-// parts, -check-complete and a run with no multiple are refused; after them, another multiple is. A
+// parts, -check-complete and a run with no multiple are refused; after them, another multiple is. The
+// first part ends with an error while the server holds another database, and ends once that is gone. A
 // copy of the database, taken between the parts as a copy of its disk is, takes a multiple of its own.
 func TestACopyMadeInTwoPartsEqualsOneMadeInOne(t *testing.T) {
 	t.Parallel()
@@ -39,7 +40,8 @@ func TestACopyMadeInTwoPartsEqualsOneMadeInOne(t *testing.T) {
 			issues := countTable(t, ctx, parts.Pool, "issues")
 			written := issueCreated(t, parts)
 			whole := storetest.Twin(t, parts)
-			copyOf := func(database *store.Store, opts copyOptions) (*copyRecord, error) {
+			copyOf := func(database *store.Store, opts copyOptions, beside ...string) (*copyRecord, error) {
+				opts.Probe = ownServerProbe{pgCopyProbe{pool: database.Pool}, beside}
 				return copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
 			}
 			refused := func(what string, err error, want string) {
@@ -52,9 +54,11 @@ func TestACopyMadeInTwoPartsEqualsOneMadeInOne(t *testing.T) {
 			// A copy counts its shift in whole seconds, and a first part with a shift of 0 would hide a
 			// second part that adds its own shift to the first one's.
 			time.Sleep(time.Until(opts.RecoveryPoint.Add(time.Second)))
+			_, err := copyOf(parts, opts, copyRankDatabase)
+			refused("the scrub alone, beside the ranking copy", err, "the disk still holds "+copyRankDatabase+" unscrubbed")
 			scrubbed, err := copyOf(parts, opts)
 			if err != nil {
-				t.Fatalf("the scrub alone: %v", err)
+				t.Fatalf("the scrub alone, with the ranking copy dropped: %v", err)
 			}
 			if scrubbed.TimeShiftSeconds < 1 {
 				t.Fatalf("premise: the first part's shift is %v seconds, want 1 or more", scrubbed.TimeShiftSeconds)
@@ -206,8 +210,9 @@ func rowsBeforeStart(t *testing.T, database *store.Store, start time.Time) map[s
 
 // TestTheSecondPartMovesTheFirstPartsOwnTimesOnce shifts a table whose times a server or the copy wrote
 // after the recovery point, in a copy that was scrubbed two days before it is multiplied. A time of the
-// source moves by the shift. One that the first part wrote moves by the two days, so it keeps its age,
-// and one that the second part wrote stays. A repeated shift moves nothing.
+// source moves by the shift. One that was written before the first part moves by the two days, so it
+// keeps its age. One that the first part wrote moves to the second part's start and never past it, and one
+// that the second part wrote stays. A repeated shift moves nothing.
 func TestTheSecondPartMovesTheFirstPartsOwnTimesOnce(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -222,7 +227,8 @@ func TestTheSecondPartMovesTheFirstPartsOwnTimesOnce(t *testing.T) {
 	}{
 		{"the source", recovery.Add(-time.Hour), start.Add(-time.Hour)},
 		{"the image's migration", recovery.Add(20 * time.Hour), start.Add(-4 * time.Hour)},
-		{"the first part", scrub.Add(time.Minute), start.Add(time.Minute)},
+		{"the first part", scrub.Add(time.Minute), start},
+		{"the first part, hours later", scrub.Add(9 * time.Hour), start},
 		{"the second part", start.Add(time.Minute), start.Add(time.Minute)},
 	} {
 		if _, err := database.Pool.Exec(ctx, `insert into embedding_window_states (kind, owner_key, block_state, written_at) values ('ask_part', $1, '', $2)`, c.of, c.written); err != nil {

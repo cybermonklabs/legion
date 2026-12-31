@@ -73,7 +73,7 @@ func TestACopyLeavesNoReplacedValueInTheStatistics(t *testing.T) {
 		}
 	}
 	scrub := opts
-	scrub.ScrubOnly, scrub.Multiple = true, 0
+	scrub.ScrubOnly, scrub.Multiple, scrub.Probe = true, 0, ownServerProbe{pgCopyProbe: pgCopyProbe{pool: parts.Pool}}
 	stoppedAndResumed("the scrub alone", copyStepScrubStatistics, scrub)
 	renewed("the scrub alone", parts, emptied, rewritten)
 	opts.Multiple = 1

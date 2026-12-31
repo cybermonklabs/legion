@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,7 +15,27 @@ import (
 
 // copyScrubOnlyPrivacy says what a database holds between its scrub and its multiply. The shift of the
 // multiply replaces these values, and the title check then looks for them in every column.
-const copyScrubOnlyPrivacy = "until its multiply ends, the database still holds production's session titles, session group names and origin directories, so keep it and each copy of its disk as closed as the dump"
+const copyScrubOnlyPrivacy = "until its multiply ends, the database still holds production's session titles, session group names, token names, " +
+	"the directory, host, machine, tmux session and pane of each origin, and the titles in delivery errors and delivery events. " +
+	"The disk also holds old row versions, index pages and log from before the scrub, which a superuser can read after the multiply too. " +
+	"So keep the database and each copy of its disk as closed as the dump"
+
+// copyServerDatabases are the databases that a server has from its start.
+var copyServerDatabases = []string{"postgres", "template0", "template1", "cloudsqladmin"}
+
+// refuseDatabasesBeside ends a finished scrub with an error while its server holds a database beside own.
+// Whoever copies the disk copies that one too, and the ranking copy is the source from before the scrub.
+func refuseDatabasesBeside(ctx context.Context, probe copyTargetProbe, own string) error {
+	held, err := probe.listDatabases(ctx)
+	if err != nil {
+		return err
+	}
+	held = slices.DeleteFunc(held, func(name string) bool { return name == own || slices.Contains(copyServerDatabases, name) })
+	if len(held) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the scrub is done, and the disk still holds %s unscrubbed: drop them before the disk is copied, then run this again", strings.Join(held, ", "))
+}
 
 const copyRuleNoMultiple = "not chosen yet (-scrub-only); " + copyScrubOnlyPrivacy
 
@@ -119,11 +140,12 @@ func (rec *copyRecord) multiplyScrubbed(opts copyOptions, target copyTargetInfo)
 
 // ownTimeSQL is a time of a rule with OwnTimes: $2 is the recovery point, and a later time is of a write
 // on the copy. Where the copy was scrubbed in an earlier run, such a time from before this run's start,
-// $3, moves by the $4 seconds between the two starts and keeps its age.
+// $3, moves by the $4 seconds between the two starts and keeps its age, up to $3 itself: a write hours
+// into the scrub would otherwise lie in the future of a multiply that takes less.
 func (rec *copyRecord) ownTimeSQL(col, shifted string) string {
 	own := col
 	if rec.ScrubStartedAt != nil {
-		own = "case when " + col + " < $3 then " + col + " + make_interval(secs => $4) else " + col + " end"
+		own = "case when " + col + " < $3 then least(" + col + " + make_interval(secs => $4), $3) else " + col + " end"
 	}
 	return "case when " + col + " > $2 then " + own + " else " + shifted + " end"
 }

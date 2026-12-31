@@ -440,6 +440,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
 			return nil, err
 		}
+		if err := refuseDatabasesBeside(ctx, probe, targetInfo.DatabaseName); err != nil {
+			return nil, err
+		}
 		logger.Printf("copy %s ended after its scrub; %s. Go on with it, on this database or on a copy of its disk, with -copy-id %s and -multiple N; no server runs on it before that multiply ends",
 			rec.CopyID, copyScrubOnlyPrivacy, rec.CopyID)
 		return rec, nil
