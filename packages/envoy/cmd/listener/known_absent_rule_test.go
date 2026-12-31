@@ -659,38 +659,43 @@ func TestARegistrationWithoutATokenIsRefusedByTheKeyThatRegistered(t *testing.T)
 }
 
 // TestTheFirstKeyOfASessionThatRegisteredWithoutOneIsAccepted: on an ordinary listener without the
-// store, a session that registered without a broker token claims a role with its first key. A
-// registration after it is accepted, with that key and without one: a claim makes no key the
-// registration's.
+// store, a session that registered without a broker token, with the shared bearer or a verified
+// identity, claims a role with its first key. A registration after it is accepted, with that key and
+// without one: a claim makes no key the registration's.
 func TestTheFirstKeyOfASessionThatRegisteredWithoutOneIsAccepted(t *testing.T) {
 	t.Parallel()
 	for _, listener := range storelessListeners {
 		if listener.edge {
 			continue
 		}
-		for _, keyed := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/the registration after the claim brings the key: %t", listener, keyed), func(t *testing.T) {
-				t.Parallel()
-				c := listener.start(t)
-				owner := ownerOf(c)
-				s := storelessSession{"ses_storeless_first_key", []string{"OSS"}}
-				tokenless := func() *httptest.ResponseRecorder {
-					return c.private.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(s.id, "epoch-1", c.topics("OSS")...))
-				}
-				requireStatus(t, tokenless(), http.StatusOK, "the registration without a token")
-				listener.lose(t, c)
+		for _, registered := range []struct {
+			by   string
+			call func(p *privateRig, t *testing.T, method, path, body string) *httptest.ResponseRecorder
+		}{{"the shared bearer", (*privateRig).callShared}, {"an identity", (*privateRig).callDispatch}} {
+			for _, keyed := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/%s/the registration after the claim brings the key: %t", listener, registered.by, keyed), func(t *testing.T) {
+					t.Parallel()
+					c := listener.start(t)
+					owner := ownerOf(c)
+					s := storelessSession{"ses_storeless_first_key", []string{"OSS"}}
+					tokenless := func() *httptest.ResponseRecorder {
+						return registered.call(c.private, t, http.MethodPost, subscribeRoute, consumerRegistration(s.id, "epoch-1", c.topics("OSS")...))
+					}
+					requireStatus(t, tokenless(), http.StatusOK, "the registration without a token")
+					listener.lose(t, c)
 
-				token := owner.token(c, s.id, "OSS")
-				requireWarned(t, claimRequest.send(t, c, owner, token, s, s.projects), knownBucketNotOpenRefusal, "the first key's claim")
-				if !keyed {
-					requireWarned(t, tokenless(), knownBucketNotOpenWarning, "the registration without a token after the claim")
-					return
-				}
-				requireWarned(t, registrationRequest.send(t, c, owner, token, s, s.projects), knownBucketNotOpenWarning, "the first key's registration")
-				if after := s.state(t, c); !slices.Equal(after.Projects, s.projects) {
-					t.Errorf("the session's entry names %v, want %v", after.Projects, s.projects)
-				}
-			})
+					token := owner.token(c, s.id, "OSS")
+					requireWarned(t, claimRequest.send(t, c, owner, token, s, s.projects), knownBucketNotOpenRefusal, "the first key's claim")
+					if !keyed {
+						requireWarned(t, tokenless(), knownBucketNotOpenWarning, "the registration without a token after the claim")
+						return
+					}
+					requireWarned(t, registrationRequest.send(t, c, owner, token, s, s.projects), knownBucketNotOpenWarning, "the first key's registration")
+					if after := s.state(t, c); !slices.Equal(after.Projects, s.projects) {
+						t.Errorf("the session's entry names %v, want %v", after.Projects, s.projects)
+					}
+				})
+			}
 		}
 	}
 }

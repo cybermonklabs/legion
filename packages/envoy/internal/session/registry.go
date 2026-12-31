@@ -86,10 +86,15 @@ type SessionEntry struct {
 	// ClaimedAt is the UpdatedAt that the refresh of a role claim stamped, of the claim that last
 	// recorded its projects on the entry. A claim that refreshed the entry before that one records
 	// nothing (ClaimCredentialWithin). It is 0 until a claim records its projects there.
-	ClaimedAt     int64            `json:"claimed_at,omitempty"`
-	RepositoryGap string           `json:"repository_gap,omitempty"`
-	ToldResumeGap *ToldResumePoint `json:"told_resume_gap,omitempty"`
-	ConfirmsGap   bool             `json:"confirms_gap,omitempty"`
+	ClaimedAt int64 `json:"claimed_at,omitempty"`
+	// KeylessAdmission is set by a role claim with a broker token on the entry of a registration that
+	// had none, before it sets BrokerToken there: the AdmissionToken of that registration. It counts
+	// only while it equals AdmissionToken, since a listener of an earlier build copies a field that it
+	// does not know into the entry of the next registration.
+	KeylessAdmission string           `json:"keyless_admission,omitempty"`
+	RepositoryGap    string           `json:"repository_gap,omitempty"`
+	ToldResumeGap    *ToldResumePoint `json:"told_resume_gap,omitempty"`
+	ConfirmsGap      bool             `json:"confirms_gap,omitempty"`
 
 	RefusedProjects   []string `json:"refused_projects,omitempty"`
 	ProjectsCheckedAt int64    `json:"projects_checked_at,omitempty"`
@@ -1313,7 +1318,8 @@ const (
 
 // OwnerFor judges a caller of this principal and key, none for a caller without one, by the entry's
 // admission token alone. BrokerToken tells a registration without a broker token from one whose key
-// an earlier build left out, and only where the token names no key: a role claim sets that mark too.
+// an earlier build left out, and only where the token names no key. A role claim sets that mark too,
+// and KeylessAdmission then says that the registration had none.
 func (e SessionEntry) OwnerFor(principal, key string) EntryOwner {
 	if e.AdmissionToken == "" {
 		return OwnerNone
@@ -1324,7 +1330,7 @@ func (e SessionEntry) OwnerFor(principal, key string) EntryOwner {
 		return OwnerUnnamed
 	case admission.names(principal, key):
 		return OwnerCaller
-	case admission.ofKey("") && (!e.BrokerToken || admission.ofPrincipal("")):
+	case admission.ofKey("") && (!e.BrokerToken || e.KeylessAdmission == e.AdmissionToken || admission.ofPrincipal("")):
 		return OwnerNone
 	case admission.ofKey(""):
 		return OwnerUnkeyed
@@ -1406,6 +1412,9 @@ func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID s
 		}
 		claimed.Recorded = true
 		entry.ClaimedAt = registration.UpdatedAt
+		if brokerToken && !entry.BrokerToken {
+			entry.KeylessAdmission = entry.AdmissionToken
+		}
 		entry.BrokerToken, entry.CredentialAt = brokerToken, entry.UpdatedAt
 		entry.SetTokenProjects(projects)
 		if brokerToken && len(projects.Named) == 0 {
