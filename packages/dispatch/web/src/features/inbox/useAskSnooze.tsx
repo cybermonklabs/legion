@@ -58,9 +58,10 @@ function trustedSnooze(
 ): string | null | typeof UNLISTED | undefined {
   let read = false;
   let trusted: { readonly at: number; readonly row: InboxRow | undefined } | undefined;
+  const ownRead = !filteredListStands(client);
   for (const query of client.getQueryCache().findAll({ queryKey: inboxKey })) {
     const own = query.queryKey.length === inboxKey.length;
-    if (!listStands(query)) {
+    if (!listStands(query) && !(own && ownRead && query.state.data !== undefined)) {
       read ||= own && query.state.status === "error";
       continue;
     }
