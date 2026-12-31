@@ -1164,6 +1164,54 @@ func TestOnlyAnUnreadMessageGetsATurnAfterARestart(t *testing.T) {
 	}
 }
 
+func TestAProofThatIsHalfSavedIsCompletedAfterADeath(t *testing.T) {
+	for name, tc := range map[string]struct {
+		read bool
+		want []string
+	}{
+		"unread": {want: []string{"Do it.", "you have not read yet"}},
+		"read":   {read: true, want: []string{"Do it."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				r.agent.Steering, r.agent.Unshown = true, true
+				r.launch()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						turn.ShowSteered(<-turn.Steers())
+					}
+					return agentruntest.Outcome{}
+				}
+				s.unseen.Store(!tc.read)
+				v := r.viewAs(ana, "write")
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				s.unread.Store(true)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(time.Second)
+				before := filepath.Join(t.TempDir(), "journal")
+				if err := os.CopyFS(before, os.DirFS(r.settings.Journal)); err != nil {
+					t.Fatal(err)
+				}
+				s.unread.Store(false)
+				pass(2 * time.Second)
+				v.wantStates("m-81", "saved")
+				wantPrompts(t, r, "Do it.")
+				// The launcher died when it had saved the writer of the message, and not yet the proof.
+				if err := errors.Join(r.end(), os.RemoveAll(r.settings.Journal), os.CopyFS(r.settings.Journal, os.DirFS(before))); err != nil {
+					t.Fatal(err)
+				}
+				r.launch()
+				pass(time.Hour)
+				wantPrompts(t, r, tc.want...)
+				wantShown(t, r, "Use main.", 1)
+			})
+		})
+	}
+}
+
 func TestAMessageThatALaterTurnReadGoesInOnceOverARestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := steered(t)

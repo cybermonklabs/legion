@@ -144,7 +144,19 @@ func (r *runner) readsNow(id string, message journal.Message) bool {
 	return true
 }
 
+// watchUnread waits for each message that is in the conversation and that the model did not read. When the last
+// launcher died between the two saves of prove, only the file of writers has the message, so the journal gets the
+// proof first.
 func (r *runner) watchUnread() {
+	for id := range r.saved {
+		message := r.journal.Message(id)
+		if message.Turn == "" || message.State == journal.MessageStarted {
+			continue
+		}
+		if err := r.failure(r.journal.Shown(message.Turn, id)); err != nil {
+			r.log.Error("the proof of a message is not saved", "turn", message.Turn, "message", id, "error", err)
+		}
+	}
 	for _, id := range r.journal.Unread() {
 		r.watchers.Go(func() { r.untilRead(id) })
 	}
