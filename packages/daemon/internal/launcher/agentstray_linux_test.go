@@ -310,27 +310,23 @@ func TestALauncherToldToEndStaysUntilTheAgentsProcessesAreGone(t *testing.T) {
 	}
 }
 
-// TestAStopDoesNotWaitForASlowDisk holds the runner in the save of its journal, as a disk does whose
-// sync does not return: the file that the save writes first is a pipe that nobody reads.
-func TestAStopDoesNotWaitForASlowDisk(t *testing.T) {
+// TestAStopDoesNotWaitForARunnerThatIsHeld holds the runner right after the save of a turn's start,
+// under its lock: while the hold file is there, the daemon's Changed does not return.
+func TestAStopDoesNotWaitForARunnerThatIsHeld(t *testing.T) {
 	t.Parallel()
 	a := newStrayRig(t)
 	conversation := a.conversation(t)
-	saving := filepath.Join(a.state, agentJournalDir, "state.json.new")
-	if err := unix.Mkfifo(saving, 0o600); err != nil {
+	hold := filepath.Join(a.state, agentJournalDir) + heldChangedSuffix
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if pipe, err := os.OpenFile(saving, os.O_RDONLY|unix.O_NONBLOCK, 0); err == nil {
-			_ = pipe.Close()
-		}
-	})
+	t.Cleanup(func() { _ = os.Remove(hold) })
 	asked := a.ask(t, strayGeneration, conversation, "Do it.")
 	if err := asked.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if read, err := asked.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("the runner answered (%d bytes, %v), so its save did not hold it and this test shows nothing", read, err)
+		t.Fatalf("the runner answered (%d bytes, %v), so nothing held it and this test shows nothing", read, err)
 	}
 	a.orderStop(strayGeneration, time.Minute)
 	if !testwait.Holds(writersStopWithin, testwait.Poll, func() bool { return len(stillAlive(t, a.agent)) == 0 }) {
