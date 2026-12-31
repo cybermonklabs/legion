@@ -380,7 +380,7 @@ export function AgentTokensSection(): ReactNode {
 
       {shownToken === undefined ? null : (
         <div
-          className={`mt-6 rounded-xl border p-4 focus-within:ring-2 ${focusWithinRing} ${card}`}
+          className={`mt-6 rounded-lg border p-4 focus-within:ring-2 ${focusWithinRing} ${card}`}
           role="status"
         >
           <h3
@@ -456,8 +456,8 @@ export function AgentTokensSection(): ReactNode {
       {tokens.isSuccess ? <TokenList actions={actions} now={now} tokens={tokens.data} /> : null}
 
       {signInServed ? (
-        <div className={`mt-6 rounded-xl border p-4 ${borderDefault}`}>
-          <h3 className={`text-base font-semibold ${textPrimaryOnCanvas}`}>
+        <div className={`mt-6 rounded-lg border p-4 ${borderDefault}`}>
+          <h3 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>
             Sign in a session or tool
           </h3>
           <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>

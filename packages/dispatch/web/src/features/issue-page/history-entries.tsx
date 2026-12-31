@@ -466,9 +466,8 @@ function DocumentLine({
   const linked = description.findIndex((part) => typeof part === "string" && part.includes(name));
   return (
     <span>
-      <SentenceParts
-        parts={description}
-        text={(part, index) => {
+      <SentenceParts parts={description}>
+        {(part, index) => {
           if (index !== linked) return part;
           const at = part.lastIndexOf(name);
           return (
@@ -484,7 +483,7 @@ function DocumentLine({
             </>
           );
         }}
-      />
+      </SentenceParts>
     </span>
   );
 }
@@ -521,10 +520,9 @@ function BlockLine({
 }): ReactNode {
   return (
     <span>
-      <SentenceParts
-        parts={description}
-        text={(part, index) => (index === block.part ? <BlockName block={block.block} /> : part)}
-      />
+      <SentenceParts parts={description}>
+        {(part, index) => (index === block.part ? <BlockName block={block.block} /> : part)}
+      </SentenceParts>
     </span>
   );
 }

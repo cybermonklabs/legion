@@ -20,7 +20,7 @@ import {
   useAddressTarget,
 } from "../address-target";
 import { useCurrentPoint } from "../current-point";
-import { useOutlineEditing } from "../IssuePresetPanels";
+import { IssuePresetPanels, useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
 import { issueAddress, presetPath } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
@@ -150,7 +150,7 @@ export function BodySlot({
           />
         )}
       </div>
-      {panels}
+      <IssuePresetPanels {...panels} />
     </NoTooltips>
   );
 }

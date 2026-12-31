@@ -20,7 +20,12 @@ import {
   textMutedOnCanvas,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
-import { dangerText, textPrimaryOnCanvas, textSecondaryOnSurface } from "../../theme/shell-classes";
+import {
+  dangerText,
+  pressClearance,
+  textPrimaryOnCanvas,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -221,7 +226,7 @@ export function ProjectPage(): ReactNode {
             </span>
           ) : sources.isError && sources.data === undefined ? (
             <span
-              className={`flex flex-wrap items-center gap-2 text-xs ${dangerText}`}
+              className={`flex flex-wrap items-center gap-2 text-xs ${pressClearance} ${dangerText}`}
               role="alert"
             >
               Could not check for an architecture.
