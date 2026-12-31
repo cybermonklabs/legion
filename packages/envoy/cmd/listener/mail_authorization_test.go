@@ -375,9 +375,13 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 	t.Parallel()
 	for _, unopened := range []bool{false, true} {
 		for _, asked := range []struct {
-			name            string
-			explicit, blind bool
-		}{{name: "explicit=false"}, {name: "explicit=true", explicit: true}, {name: "explicit=true/unread-list", explicit: true, blind: true}} {
+			name                         string
+			explicit, blind, entryUnread bool
+		}{
+			{name: "explicit=false"}, {name: "explicit=true", explicit: true},
+			{name: "explicit=true/unread-list", explicit: true, blind: true},
+			{name: "explicit=true/unread-list/unread-entry", explicit: true, blind: true, entryUnread: true},
+		} {
 			t.Run(fmt.Sprintf("unopened=%t/%s", unopened, asked.name), func(t *testing.T) {
 				t.Parallel()
 				rig := newPrivateRig(t)
@@ -387,6 +391,13 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 					mailAuthorizationKnownStore(t, rig, knownStoreGone)
 				} else {
 					mailAuthorizationKnownStore(t, rig, knownStoreUnanswered)
+				}
+				if asked.entryUnread {
+					entries := &knownLeaderReads{}
+					entries.openBucket(t, rig.url, bus.SessionBucket)
+					(&accessCase{private: rig, rig: rig.edgeRig}).reopenSessions(t, entries.wrap)
+					rig.rebuildRoutes()
+					entries.arm(privOwner, func(context.Context, int) error { return errors.New("session leader read failed") }, nil)
 				}
 				before := mailAuthorizationState(t, rig, privOwner)
 				filters := mailAuthorizationFilters(t, rig, privOwner)
@@ -401,17 +412,24 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 				recorded, _ := rig.deps.registry.RenewalFailedWithin(privRole, privOwner, time.Hour)
 				counted, cause := countsRefusals(rig.deps), refusal.KnownRecordUnreadable
 				answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", topics...))
-				requireStatus(t, answer, http.StatusServiceUnavailable, "cleanup with unread registration authority")
-				if asked.blind {
-					requirePrivateListOutage(t, answer, "a registration while neither the list nor the known record can be read")
+				want, retry := http.StatusServiceUnavailable, "1"
+				if !asked.entryUnread && (unopened || asked.blind) {
+					want, retry, cause = http.StatusForbidden, "", refusal.RegistrationContinuity
+				}
+				requireStatus(t, answer, want, "cleanup with unread registration authority")
+				if asked.entryUnread {
 					cause = refusal.PrivateProjectsUnknown
+					lines := linesIn(rig.harness.logs.String(), "listener could read neither which projects are private nor who may register the session", map[string]any{"level": "WARN"})
+					if len(lines) != 1 || !unopened && !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "known leader read failed") || !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "session leader read failed") {
+						t.Errorf("the outage logged %v, want one line that names both failed reads", lines)
+					}
 				}
 				counted(t, cause, 1)
 				if after, _ := rig.deps.registry.RenewalFailedWithin(privRole, privOwner, time.Hour); !reflect.DeepEqual(after, recorded) {
 					t.Errorf("the unread record permitted a new renewal failure of %s: before %+v, after %+v", privRole, recorded, after)
 				}
-				if answer.Header().Get("Retry-After") != "1" {
-					t.Errorf("the unread authority answer has Retry-After %q", answer.Header().Get("Retry-After"))
+				if got := answer.Header().Get("Retry-After"); got != retry {
+					t.Errorf("the unread authority answer %d has Retry-After %q, want %q", answer.Code, got, retry)
 				}
 				if after := mailAuthorizationState(t, rig, privOwner); !reflect.DeepEqual(after, before) {
 					t.Errorf("the unread record permitted mutation: before %+v, after %+v", before, after)
@@ -1085,29 +1103,34 @@ func TestAPublicRegistrationCannotReplaceABrokerEntryWithoutItsKnownRecord(t *te
 	}
 }
 
-// A registration that carries no broker token is refused for what the listener could not read: the
-// session's entry, or the list of private projects while the known-session store is away. It counts
-// under that, and its answer keeps the text of the failed read and names the code of that read's
-// failure, which for the entry is bus_unanswered. Control: each of them counted as
-// known_record_unreadable.
+// A registration is refused for what the listener could not read: the session's entry, or the list of
+// private projects while the known-session store is away. It counts under that, and its answer holds
+// the text of the failed read and names the code of that read's failure, which for the entry is
+// bus_unanswered. Control: each of them counted as known_record_unreadable.
 func TestARegistrationRefusedForAnUnreadEntryOrListCountsThatCause(t *testing.T) {
 	t.Parallel()
 	const public = "notifications.team.authorization"
 	for _, row := range []struct {
 		name      string
 		topic     string
+		keyless   bool
 		storeGone bool
 		listGone  bool
 	}{
 		{name: "the entry, before a private topic is refused", topic: privTopic},
-		{name: "the entry, after the registration was admitted", topic: public},
+		{name: "the entry, before the registration is admitted", topic: public},
+		{name: "the entry, after the registration was admitted", topic: public, keyless: true},
 		{name: "the entry, while the known-session store is away", topic: public, storeGone: true},
 		{name: "the list, while the known-session store is away", topic: public, storeGone: true, listGone: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPrivateRig(t)
-			mailAuthorizationClaimant(t, rig, "PRIV")
+			if row.keyless {
+				requireStatus(t, rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", row.topic)), http.StatusOK, "register the session without a broker token")
+			} else {
+				mailAuthorizationClaimant(t, rig, "PRIV")
+			}
 			rig.makePrivate(t, "PRIV")
 			if row.storeGone {
 				mailAuthorizationKnownStore(t, rig, knownStoreGone)
@@ -1121,22 +1144,30 @@ func TestARegistrationRefusedForAnUnreadEntryOrListCountsThatCause(t *testing.T)
 				}
 			}
 			before := mailAuthorizationState(t, rig, privOwner)
+			register := rig.callShared
 			unread, cause, code := errors.New("the leader of the session entries does not answer"), refusal.RegistryUnavailable, listenerwire.CodeBusUnanswered
-			restore := func() {}
 			if row.listGone {
 				rig.private.view.Store(nil)
+				own := rig.personToken(privOwner, "PUB")
+				register = func(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
+					t.Helper()
+					return rig.call(t, method, own, path, body)
+				}
 				unread, cause, code = errPrivateProjectsUnknown, refusal.PrivateProjectsUnknown, listenerwire.CodePrivateProjectsUnknown
 			} else {
-				restore = rig.deps.sessions.SetStoredByWriterSeamForTest(privOwner, session.SessionEntry{}, false, unread)
+				entries := &knownLeaderReads{}
+				entries.openBucket(t, rig.url, bus.SessionBucket)
+				(&accessCase{private: rig, rig: rig.edgeRig}).reopenSessions(t, entries.wrap)
+				rig.rebuildRoutes()
+				entries.arm(privOwner, func(context.Context, int) error { return unread }, nil)
 			}
 			counted := countsRefusals(rig.deps)
-			answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", row.topic))
-			restore()
-			requireStatus(t, answer, http.StatusServiceUnavailable, "a registration without a broker token")
+			answer := register(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", row.topic))
+			requireStatus(t, answer, http.StatusServiceUnavailable, "a registration for which the listener could not read what it needs")
 			counted(t, cause, 1)
 			var body listenerwire.APIError
-			if err := json.Unmarshal(answer.Body.Bytes(), &body); err != nil || body.Error != unread.Error() || body.Code != code || answer.Header().Get("Retry-After") != "1" {
-				t.Errorf("the answer is %s with Retry-After %q, %v; want %q with code %q and 1", answer.Body.String(), answer.Header().Get("Retry-After"), err, unread, code)
+			if err := json.Unmarshal(answer.Body.Bytes(), &body); err != nil || !strings.Contains(body.Error, unread.Error()) || body.Code != code || answer.Header().Get("Retry-After") != "1" {
+				t.Errorf("the answer is %s with Retry-After %q, %v; want one that holds %q, with code %q and 1", answer.Body.String(), answer.Header().Get("Retry-After"), err, unread, code)
 			}
 			if after := mailAuthorizationState(t, rig, privOwner); !reflect.DeepEqual(after, before) {
 				t.Errorf("the refused registration changed the session: before %+v, after %+v", before, after)
