@@ -111,6 +111,5 @@ test.each(cases)(
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }
-  },
-  30_000
+  }
 );

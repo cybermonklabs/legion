@@ -11,6 +11,19 @@ fail() { echo "::error::$plugin: $*" >&2; exit 1; }
 names=$(jq -r --arg plugin "$plugin" '.binaries | to_entries[] | select(.value.plugins | index($plugin)) | .key' "$list")
 manifest=$(tar -xzOf "$tarball" package/package.json)
 members=$(tar -tzf "$tarball")
+launcher=$root/packages/legion-cli/launcher.js
+unpacked=$(mktemp -d)
+trap 'rm -rf "$unpacked"' EXIT
+tar -xzf "$tarball" -C "$unpacked"
+copies=$(find "$unpacked" -type f -size "$(wc -c < "$launcher" | tr -d ' ')c")
+while IFS= read -r file; do
+  if [[ -z $file ]] || ! cmp -s "$file" "$launcher"; then continue; fi
+  member=${file#"$unpacked"/}
+  name=${member#package/bin/}
+  if [[ $member != "package/bin/$name" ]] || ! grep -qxF -- "$name" <<< "$names"; then
+    fail "the packed tarball holds packages/legion-cli/launcher.js at $member, which .github/legion-cli.json does not name for it"
+  fi
+done <<< "$copies"
 if [[ -z $names ]]; then
   if grep -qxF package/bin/legion-cli.json <<< "$members" ||
     jq -e '.optionalDependencies // {} | keys | any(startswith("@sjawhar/legion-cli-"))' <<< "$manifest" >/dev/null; then
@@ -21,6 +34,8 @@ fi
 [[ -f $expect/version ]] || fail "the release list names it, but the carry step did not run"
 version=$(<"$expect/version")
 [[ -n $version ]] || fail "the release list names it, but the plan resolves no Legion CLI version"
+[[ -f $expect/bin-type ]] || fail "the carry step did not record the package's bin"
+bin_type=$(<"$expect/bin-type")
 stamp=$(tar -xzOf "$tarball" package/bin/legion-cli.json) || fail "the packed tarball holds no bin/legion-cli.json"
 repository=https://github.com/${GITHUB_REPOSITORY:-cybermonklabs/legion}
 while IFS= read -r os_arch; do
@@ -45,7 +60,9 @@ while IFS= read -r name; do
   [[ $listing == "-rwxr-xr-x "* ]] || fail "bin/$name is not a regular file with mode 0755"
   tar -xzOf "$tarball" "package/bin/$name" | cmp -s - "$root/packages/legion-cli/launcher.js" ||
     fail "bin/$name is not packages/legion-cli/launcher.js"
-  jq -e --arg name "$name" '(.bin | type) != "object" or .bin[$name] == "bin/" + $name' <<< "$manifest" >/dev/null ||
-    fail "package.json does not name bin/$name as its $name bin"
+  if [[ $bin_type == object ]]; then
+    jq -e --arg name "$name" '(.bin | type) == "object" and .bin[$name] == "bin/" + $name' <<< "$manifest" >/dev/null ||
+      fail "package.json does not name bin/$name as its $name bin"
+  fi
 done <<< "$names"
 echo "$plugin carries the Legion CLI $version: $(paste -sd ' ' <<< "$names")"

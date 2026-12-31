@@ -387,6 +387,7 @@ case $program in
       fi
     elif [[ $1 == scripts/build.ts && ${2:-} == --codex-out ]]; then
       mkdir -p "$3"
+      echo '{"name": "@sjawhar/codex-envoy"}' > "$3/package.json"
     elif [[ $* == "pm pack --destination "* ]]; then
       cp "$RUNNER_TEMP"/codex-envoy-packed/*.tgz "$4"
     fi ;;
@@ -674,6 +675,8 @@ class ReleaseFixtures:
             (self.seed / path).mkdir(parents=True, exist_ok=True)
             (self.seed / path / f"sjawhar-{package}.tgz").write_bytes(
                 packed("package/package.json", {"name": f"@sjawhar/{package}", "version": FAMILIES[family][1]}))
+        for package in ("pi-envoy", "claude-envoy"):
+            (self.seed / "repo/packages" / package / "package.json").write_text(json.dumps({"name": f"@sjawhar/{package}"}))
         for name in ("legion-envoy-amd64", "merge-bot-check-amd64"):
             (self.seed / f"repo/packages/envoy/{name}.tar.gz").write_text(name)
         (self.seed / "temp/dispatch-grant.json").write_text("{}")

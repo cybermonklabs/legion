@@ -96,9 +96,27 @@ repack binentry
 check sample "$work/binentry.tgz"
 refused 'does not name bin/alpha as its alpha bin' 'a package bin object without the launcher passed'
 
+cp -a "$work/good" "$work/binstring"
+jq '.bin = "bin/dispatch"' "$work/good/package/package.json" > "$work/binstring/package/package.json"
+repack binstring
+check sample "$work/binstring.tgz"
+refused 'does not name bin/alpha as its alpha bin' 'a package whose bin object became a string passed'
+
+cp -a "$work/good" "$work/extra"
+cp "$repo/packages/legion-cli/launcher.js" "$work/extra/package/bin/beta"
+chmod 0755 "$work/extra/package/bin/beta"
+repack extra
+check sample "$work/extra.tgz"
+refused 'holds packages/legion-cli/launcher.js at package/bin/beta' 'a launcher of a command the list does not name passed'
+
+cp -a "$work/temp" "$work/temp-nobin"
+rm "$work/temp-nobin/legion-cli-carry/sample/bin-type"
+temp=$work/temp-nobin check sample "$work/good.tgz"
+refused "the carry step did not record the package's bin" 'a check with no record of the package bin passed'
+
 temp=$work/fresh-temp check sample "$work/good.tgz"
 refused 'the carry step did not run' 'a check with no carry passed'
-echo 'PASS the check refuses a changed checksum, pin, dist-tag, launcher, mode, bin entry, or a missing carry'
+echo 'PASS the check refuses a changed checksum, pin, dist-tag, launcher, mode, bin entry or bin type, an extra launcher, or a missing carry'
 
 carry sample skip "$skipped"
 [[ $status == 0 ]] || { cat "$work/out" >&2; fail 'carry with the published checksums'; }
@@ -126,4 +144,22 @@ refused 'which .github/legion-cli.json does not name for it' 'an unnamed plugin 
 carry other plain "$reserved" "$(jq -Rsc . "$sums")"
 check other "$work/plain.tgz"
 [[ $status == 0 ]] || { cat "$work/out" >&2; fail 'an unnamed plugin with nothing carried'; }
-echo 'PASS floating commands use latest, and an unnamed plugin carries nothing'
+cp -a "$work/floating" "$work/stamponly"
+rm "$work/stamponly/package/bin/alpha"
+repack stamponly
+check other "$work/stamponly.tgz"
+refused 'the packed tarball carries the Legion CLI, which' 'an unnamed plugin carrying the stamp passed'
+cp -a "$work/plain" "$work/stray"
+mkdir -p "$work/stray/package/bin"
+cp "$repo/packages/legion-cli/launcher.js" "$work/stray/package/bin/envoy"
+chmod 0755 "$work/stray/package/bin/envoy"
+repack stray
+check other "$work/stray.tgz"
+refused 'holds packages/legion-cli/launcher.js at package/bin/envoy' 'an unnamed plugin with a stray launcher passed'
+jq '.binaries = {}' "$repo/.github/legion-cli.json" > "$work/empty-list.json"
+mv "$work/empty-list.json" "$repo/.github/legion-cli.json"
+check sample "$work/stray.tgz"
+refused 'holds packages/legion-cli/launcher.js at package/bin/envoy' 'a stray launcher passed under an empty list'
+check sample "$work/plain.tgz"
+[[ $status == 0 ]] || { cat "$work/out" >&2; fail 'a clean package under an empty list'; }
+echo 'PASS floating commands use latest, and an unnamed plugin or an empty list carries no stamp and no launcher'

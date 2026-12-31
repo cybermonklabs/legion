@@ -18,4 +18,5 @@ case $(jq -er .legion_cli.state <<< "$PLAN") in
   *) fail "the plan neither releases nor resolves the Legion CLI $version" ;;
 esac
 [[ -s $expect/SHA256SUMS ]] || fail "this run has no SHA256SUMS of the Legion CLI $version"
+jq -r '.bin | type' "$directory/package.json" > "$expect/bin-type"
 bun "$root/packages/legion-cli/carry.ts" "$plugin" "$directory" --version "$version" --sums "$expect/SHA256SUMS"
