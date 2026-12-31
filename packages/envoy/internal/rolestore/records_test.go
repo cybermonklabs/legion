@@ -88,6 +88,9 @@ func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
 		"the marker was deleted":       func(t *testing.T) { r.drop(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey) },
 		"the marker has another text":  marker("private"),
 		"the marker is an empty value": marker(""),
+		// Times in RFC3339Nano that Dispatch does not write: it writes time.Now().UTC().Format(time.RFC3339Nano).
+		"the marker is a time in another zone": marker("2026-12-31T16:05:09.12345678+02:00"),
+		"the marker's fraction ends in a zero": marker("2026-12-31T14:05:09.123456780Z"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			r.empty(t, projectsStream)
