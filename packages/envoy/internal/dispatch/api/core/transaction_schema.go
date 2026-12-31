@@ -6,6 +6,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -17,13 +19,15 @@ func DecodedWriteSchema(r *http.Request) bool {
 }
 
 type SchemaAnswer struct {
-	request   http.ResponseWriter
-	header    http.Header
-	status    int
-	body      bytes.Buffer
-	json      any
-	holdsJSON bool
-	refusal   string
+	request    http.ResponseWriter
+	header     http.Header
+	status     int
+	body       bytes.Buffer
+	json       any
+	holdsJSON  bool
+	refusal    string
+	code       apicode.Code
+	callStatus int
 }
 
 func (answer *SchemaAnswer) Header() http.Header { return answer.header }
@@ -34,6 +38,12 @@ func (answer *SchemaAnswer) Unwrap() http.ResponseWriter { return answer.request
 // HoldRefusal keeps the name of the refusal the step wrote, so that it implements
 // accesslog.RefusalHolder: only the answer that goes out names it on the request's line.
 func (answer *SchemaAnswer) HoldRefusal(name string) { answer.refusal = name }
+
+// RecordRefusalCode keeps the code of the refusal the step wrote, so that it implements
+// apirefusal.CodeRecorder: only the answer that goes out hands its code to the request's writer.
+func (answer *SchemaAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
+	answer.code, answer.callStatus = code, callStatus
+}
 
 func (answer *SchemaAnswer) WriteHeader(status int) {
 	if answer.status == 0 {
@@ -80,6 +90,9 @@ func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Re
 	}
 	if made.answer.refusal != "" {
 		accesslog.NoteRefusal(w, made.answer.refusal)
+	}
+	if !made.answer.code.IsZero() {
+		apirefusal.RecordCode(w, made.answer.code, made.answer.callStatus)
 	}
 	if made.answer.holdsJSON {
 		WriteJSON(w, made.answer.status, made.answer.json)
