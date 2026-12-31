@@ -333,7 +333,9 @@ func (s *randomSchedule) store() {
 		}
 		data := marshalListenerEnvelope(s.t, listenerTestEnvelope(subject, fmt.Sprintf("expiry-random-%d", len(s.steps))))
 		if project != "" {
-			data = routed(s.t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), subject, "")
+			// Project mail is a Dispatch copy on the session's subject: it carries the class a hand-stored copy has
+			// (storeProjectMail).
+			data = deliberateFrame(s.t, routed(s.t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), subject, ""))
 		}
 		ack, err := s.js.Publish(subject, data)
 		if err != nil {
