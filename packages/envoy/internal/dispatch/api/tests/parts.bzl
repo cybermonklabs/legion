@@ -282,6 +282,10 @@ _PARTS = {
         ["independent_attestation"],
         check = _SKIPS_CHECK,
     ),
+    "kept_items_test": _part(
+        ["kept_items"],
+        check = _SKIPS_CHECK,
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
