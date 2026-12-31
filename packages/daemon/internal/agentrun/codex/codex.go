@@ -6,7 +6,8 @@
 //
 // The row token_usage_record says that the model answered a request, which had each message before that row. At the end
 // of a turn, Codex writes the messages that wait and asks the model nothing more. The request for the summary of a
-// compaction writes the same row, and the row of the compaction comes some milliseconds later.
+// compaction writes the same row, and the row of the compaction comes some milliseconds later. The command /compact takes
+// no instructions: Codex does not read them.
 //
 // When a command ends in the background, Codex tells the model with its next request only that it can collect the
 // output. Codex 0.180.0 also names the commands that run on and those that ended, 16 at the most. Codex writes the end
