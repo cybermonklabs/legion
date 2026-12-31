@@ -216,6 +216,7 @@ const tables = [
   "event_recipients_catch_up",
   "delivery_intents",
   "outbox_role_undelivered_notes",
+  "outbox_role_given_up_notes",
   "event_horizon",
   "graph_backfill_horizon",
 ];
