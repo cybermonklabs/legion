@@ -23,7 +23,7 @@ export function pluginDataDirectory(
     : configuredValue(environment["CLAUDE_PLUGIN_DATA"])
 }
 
-export function configuredSessionId(environment: ClaudeSessionEnvironment): string | undefined {
+function configuredSessionId(environment: ClaudeSessionEnvironment): string | undefined {
   return (
     configuredValue(environment.ENVOY_SESSION_ID) ??
     configuredValue(environment.CLAUDE_CODE_SESSION_ID)

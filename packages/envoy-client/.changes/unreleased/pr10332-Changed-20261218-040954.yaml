@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  `tradeFailureReason` moved from `@legion/envoy-client/nats-credential` to the new
-  `@legion/envoy-client/trade-failure`, which imports no NATS and no identity source, and it now
+  `tradeFailureReason` left `@legion/envoy-client/nats-credential` for a module of its own,
+  which imports no NATS and no identity source and which the package does not export, and it now
   prints cipher-client's new `SettingError` whole, scrubbed of held secrets, where it printed
   "Error (message withheld)". `SettingError` (`@legion/cipher-client/error-text`) is what the
   client throws for a trade this machine's settings stop before anything is sent: a person signed
