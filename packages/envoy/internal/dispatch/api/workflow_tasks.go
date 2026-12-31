@@ -783,8 +783,7 @@ func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workfl
 func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, number int64) bool {
 	latest := a.LatestLaunch()
 	return latest == nil || latest.Retired && number == latest.Number+1 &&
-		(latest.EndResult == report.CheckoutMismatch ||
-			a.Definition.PullRequest > 0 && (workflowstore.GeneratedMerger(a.TaskKey) || workflowstore.IsGeneratedRetro(a)))
+		(latest.EndResult == report.CheckoutMismatch || a.Definition.PullRequest > 0 && workflowstore.GeneratedMerger(a.TaskKey))
 }
 
 func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, issue string, a *workflowstore.TaskAttempt, number int64) (*workflowstore.AttemptLaunch, error) {
