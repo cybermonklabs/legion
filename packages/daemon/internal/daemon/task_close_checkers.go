@@ -42,56 +42,82 @@ func (w *workflowRuntime) wakeTaskSlotSoon(c supervise.Claim) {
 	}()
 }
 
-// closedTaskCheckers answers, for an issue Dispatch shows done, the worker of an open production check
-// that holds an own task of the issue, by task key: the worker ran a launch of the slot's current attempt. The done issue's task reconcile keeps each such task,
-// and the process its launch runs, until the check closes (taskgraph.Slot.Checking): the checking session
-// stays live and reachable between looks after its issue closes ("The production check" in
-// docs/site/src/content/docs/legion/concepts.md). The workers are the claims the linger and the grant route
-// keep for an open check (record.LingerCheckWorkers). A stop of the issue keeps none, as the grant route
-// keeps none (api.lingerKeeps). Nor does a done root without its legion label: the label's removal is a
-// stop (R36) that no stop record carries for a closed issue, so the current label decides, as
-// taskGraphInputs stops an open issue Legion no longer manages.
-func (w *workflowRuntime) closedTaskCheckers(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) (map[string]claim.Token, error) {
+// closedTaskWorkers holds, for an issue Dispatch shows done, each own task of the issue whose current attempt's
+// launch ran a claim the issue still uses, by task key (closedTaskCheckers).
+type closedTaskWorkers struct {
+	// checking holds the worker of an open production check (taskgraph.Slot.Checking).
+	checking map[string]claim.Token
+	// retro holds the agent of an open retro after the close (taskgraph.Slot.RetroWorker).
+	retro map[string]claim.Token
+}
+
+// closedTaskCheckers answers, for an issue Dispatch shows done, each own task of the issue whose current
+// attempt's launch ran the worker of an open production check or the agent of an open retro after the close.
+// The done issue's task reconcile keeps each such task, and the process its launch runs, until the check closes
+// (taskgraph.Slot.Checking) and the retro ends (taskgraph.Slot.RetroWorker): the checking session stays live and
+// reachable between looks after its issue closes ("The production check" in
+// docs/site/src/content/docs/legion/concepts.md), and a retro after the close still uses its agent's session, as
+// workflow's checkClosed spares a check's worker that a retro works (retroHoldsCheck). The claims are those the
+// linger and the grant route keep (record.LingerCheckWorkers, record.LingerRetroAgents). Only a launch of the
+// slot's current attempt counts: an ended launch of an earlier attempt names no process that a release of the
+// slot would end. A stop of the issue keeps none, as the grant route keeps none (api.lingerKeeps). Nor does a
+// done root without its legion label: the label's removal is a stop (R36) that no stop record carries for a
+// closed issue, so the current label decides, as taskGraphInputs stops an open issue Legion no longer manages.
+func (w *workflowRuntime) closedTaskCheckers(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) (closedTaskWorkers, error) {
 	if snapshot.Status != record.DoneStatus || team == "" || !snapshot.Labeled && snapshot.Parent == nil {
-		return nil, nil
+		return closedTaskWorkers{}, nil
 	}
+	type usedClaims struct{ checks, retros []claim.Token }
 	records := record.NewStore()
-	workers, err := store.ReadOnly(ctx, w.pool, "read the workers of a done issue's open production checks",
-		func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+	used, err := store.ReadOnly(ctx, w.pool, "read the claims a done issue's open production checks and retros use",
+		func(ctx context.Context, tx pgx.Tx) (usedClaims, error) {
 			issue, err := records.Issue(ctx, tx, snapshot.Issue)
 			if err != nil || issue == nil || issue.StoppedBy != "" {
-				return nil, err
+				return usedClaims{}, err
 			}
 			held := false
 			if issue.Tree != "" && issue.Tree != issue.Key {
 				root, err := records.Issue(ctx, tx, issue.Tree)
 				if err != nil {
-					return nil, err
+					return usedClaims{}, err
 				}
 				held = root != nil && record.LingerHolds(*root)
 			}
-			return record.LingerCheckWorkers(ctx, records, tx, *issue, held)
+			checks, err := record.LingerCheckWorkers(ctx, records, tx, *issue, held)
+			if err != nil {
+				return usedClaims{}, err
+			}
+			open, err := records.OpenRetrosOfIssue(ctx, tx, issue.Key)
+			if err != nil {
+				return usedClaims{}, err
+			}
+			return usedClaims{checks: checks, retros: record.LingerRetroAgents(open)[issue.Key]}, nil
 		})
-	if err != nil || len(workers) == 0 {
-		return nil, err
+	if err != nil || len(used.checks) == 0 && len(used.retros) == 0 {
+		return closedTaskWorkers{}, err
 	}
-	checking := make(map[string]claim.Token)
+	workers := closedTaskWorkers{checking: make(map[string]claim.Token), retro: make(map[string]claim.Token)}
 	for _, slot := range snapshot.Tasks {
 		if slot.Key == "" || slot.TeamRun != team || slot.Attempt == "" {
 			continue
 		}
 		launches, err := w.bootStore.TaskGrantLaunches(ctx, snapshot.Issue, slot.Key, team)
 		if err != nil {
-			return nil, err
+			return closedTaskWorkers{}, err
 		}
 		for _, launch := range launches {
-			if launch.Attempt == slot.Attempt && slices.Contains(workers, launch.Claim) {
-				checking[slot.Key] = launch.Claim
-				break
+			if launch.Attempt != slot.Attempt {
+				continue
+			}
+			if slices.Contains(used.checks, launch.Claim) {
+				workers.checking[slot.Key] = launch.Claim
+			}
+			if slices.Contains(used.retros, launch.Claim) {
+				workers.retro[slot.Key] = launch.Claim
 			}
 		}
 	}
-	return checking, nil
+	return workers, nil
 }
 
 // closedTaskReleases logs, at info level, the release decision of each done issue: the own tasks the
@@ -107,13 +133,13 @@ const closedTaskReleaseLine = "task release: the reconcile of a done issue relea
 
 // note logs the decision of a closed issue's reconcile unless it logged the same last time. A reconcile
 // of an issue that is not closed, or that keeps and releases no own task, forgets the issue.
-func (r *closedTaskReleases) note(log *slog.Logger, issue string, facts taskgraph.Issue, actions []taskgraph.Action, checking map[string]claim.Token) {
+func (r *closedTaskReleases) note(log *slog.Logger, issue string, facts taskgraph.Issue, actions []taskgraph.Action, workers closedTaskWorkers) {
 	if log == nil {
 		return
 	}
 	var released, kept []string
 	if facts.Closed {
-		released, kept = closedTaskDecision(facts, actions, checking)
+		released, kept = closedTaskDecision(facts, actions, workers)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -133,9 +159,10 @@ func (r *closedTaskReleases) note(log *slog.Logger, issue string, facts taskgrap
 }
 
 // closedTaskDecision names each own task of a closed issue that the decision releases, and each it keeps,
-// with why. A stop releases every task; the close releases each task but a retro's and an open production
-// check worker's, which a cancel or a release under way still releases.
-func closedTaskDecision(facts taskgraph.Issue, actions []taskgraph.Action, checking map[string]claim.Token) (released, kept []string) {
+// with why. A stop releases every task; the close releases each task but a retro's, an open production
+// check worker's and an open retro after the close's worker's, which a cancel or a release under way still
+// releases.
+func closedTaskDecision(facts taskgraph.Issue, actions []taskgraph.Action, workers closedTaskWorkers) (released, kept []string) {
 	releases := make(map[string]bool)
 	for _, action := range actions {
 		if action.Kind == taskgraph.Release {
@@ -147,7 +174,7 @@ func closedTaskDecision(facts taskgraph.Issue, actions []taskgraph.Action, check
 		if slot.Key == "" || slot.TeamRun == "" || slot.TeamRun != facts.TeamRun {
 			continue
 		}
-		exempt := slot.Checking || slot.Role == string(claim.RoleRetro)
+		exempt := slot.Checking || slot.RetroWorker || slot.Role == string(claim.RoleRetro)
 		switch {
 		case releases[slot.Key]:
 			why := "the issue is done"
@@ -161,7 +188,9 @@ func closedTaskDecision(facts taskgraph.Issue, actions []taskgraph.Action, check
 			}
 			released = append(released, fmt.Sprintf("%s (%s)", slot.Key, why))
 		case slot.Checking:
-			kept = append(kept, fmt.Sprintf("%s (its worker %s works an open production check)", slot.Key, checking[slot.Key]))
+			kept = append(kept, fmt.Sprintf("%s (its worker %s works an open production check)", slot.Key, workers.checking[slot.Key]))
+		case slot.RetroWorker:
+			kept = append(kept, fmt.Sprintf("%s (its worker %s works the retro after the close)", slot.Key, workers.retro[slot.Key]))
 		case slot.Role == string(claim.RoleRetro):
 			kept = append(kept, fmt.Sprintf("%s (the retro after the close uses it)", slot.Key))
 		}

@@ -222,7 +222,7 @@ func (w *workflowRuntime) taskLaunchOwed(ctx context.Context, client dispatch.Ta
 		if err != nil {
 			return false, err
 		}
-		_, checking = checkers[sent.Key]
+		_, checking = checkers.checking[sent.Key]
 	}
 	attempt, stands := taskLaunchStands(snapshot, sent, launch, checking)
 	switch {

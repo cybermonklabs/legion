@@ -266,9 +266,13 @@ func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
 // still open came too early, and a relaunch must not hide it. A cancelled close, a fold among them,
 // is excluded as HeldRetro excludes it.
 //
-// Only the issue's own team holds the check after the close (TeamIssue): the done issue's daemon keeps
-// the check's worker and relaunches it (INFRA-10393). A team of another issue holds the check as its
-// outside task, whose daemon does not relaunch it on a closed source issue.
+// Only an attempt whose TeamIssue names the issue holds the check after the close: the done issue's
+// daemon keeps the check's worker and relaunches it (INFRA-10393). A team of another issue holds the
+// check as its outside task, whose daemon does not relaunch it on a closed source issue. An attempt
+// whose TeamIssue is empty, which the rest of this package reads as the issue's own team, is refused
+// here too: an own-team take records TeamIssue whenever the issue has a plan custody attempt
+// (api/legion/task_take_authority.go), and the take of a retro after the close requires it as well
+// (api/legion/workflow_tasks.go, held.TeamIssue == workflow.Issue).
 func (w *TaskWorkflow) HeldProductionCheck(a *TaskAttempt) bool {
 	if w.Open || w.closeDisposition != model.IssueCloseOrdinary || w.closeFoldedInto != "" ||
 		a == nil || a.TeamIssue != w.Issue || !a.Current || w.RevokedByFold(a) || a.Report != nil {

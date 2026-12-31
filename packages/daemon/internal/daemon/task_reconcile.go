@@ -2206,21 +2206,21 @@ type taskIssueFacts struct {
 	generation      int64
 	stoppedBy       string
 	releasedForWait bool
-	// checking holds, for an issue Dispatch shows done, the worker of an open production check that holds
-	// an own task of the issue, by task key (closedTaskCheckers).
-	checking map[string]claim.Token
+	// closed holds, for an issue Dispatch shows done, the own tasks of the issue whose current launch ran the
+	// worker of an open production check or the agent of an open retro after the close (closedTaskCheckers).
+	closed closedTaskWorkers
 }
 
 // readTaskIssueFacts reads the local facts a task pass over snapshot decides on (taskGraphInputs, then
 // taskgraph.Decide): the issue's admission and stop source and, unless a stop holds the issue, the workers of its
-// open production checks (closedTaskCheckers). Each pass that decides an issue's slots reads them here, so that
-// every such pass keeps, and launches, the same checking slots.
+// open production checks and retros after the close (closedTaskCheckers). Each pass that decides an issue's slots
+// reads them here, so that every such pass keeps, and launches, the same slots.
 func (w *workflowRuntime) readTaskIssueFacts(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) (taskIssueFacts, error) {
 	local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
 	if err != nil || local.stoppedBy != "" {
 		return local, err
 	}
-	local.checking, err = w.closedTaskCheckers(ctx, snapshot, team)
+	local.closed, err = w.closedTaskCheckers(ctx, snapshot, team)
 	return local, err
 }
 
@@ -2288,7 +2288,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			failures = append(failures, err)
 		}
 	}
-	w.closedTaskReleases.note(w.log, snapshot.Issue, facts, actions, local.checking)
+	w.closedTaskReleases.note(w.log, snapshot.Issue, facts, actions, local.closed)
 	failures = append(failures, w.reopenAfterRelease(ctx, snapshot, team, closed))
 	return errors.Join(outsideErr, errors.Join(failures...))
 }
@@ -2751,7 +2751,8 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		facts.Slots = append(facts.Slots, taskgraph.Slot{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role),
 			Ready: slot.Ready && !bound, LaunchReady: slot.LaunchReady && !bound && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled,
-			Releasing: slot.ClosedAt != nil || slot.ReleaseRequired, Checking: local.checking[slot.Key] != "",
+			Releasing: slot.ClosedAt != nil || slot.ReleaseRequired, Checking: local.closed.checking[slot.Key] != "",
+			RetroWorker: local.closed.retro[slot.Key] != "",
 		})
 		slots[slot.Key] = slot
 	}

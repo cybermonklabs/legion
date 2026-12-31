@@ -53,6 +53,11 @@ type Slot struct {
 	// slot whose launch Dispatch readies starts again, as a retro after the close does; Dispatch readies it
 	// only for the check's current, unreported attempt.
 	Checking bool
+	// RetroWorker says the slot's claim is the agent of an open retro after the close of the issue. A closed
+	// issue keeps such a slot, and the process its launch runs, until that retro ends: the retro still uses the
+	// claim's session, as workflow's checkClosed spares that claim (retroHoldsCheck). Nothing starts the slot
+	// again for the retro.
+	RetroWorker bool
 }
 
 func Decide(issue Issue) []Action {
@@ -68,7 +73,8 @@ func Decide(issue Issue) []Action {
 		action := Action{Task: slot.Key, Attempt: slot.Attempt}
 		retroAfterClose := issue.Closed && slot.Role == "retro"
 		checkAfterClose := issue.Closed && slot.Checking
-		if slot.Cancelled || slot.Releasing || issue.Stopped || issue.Closed && !retroAfterClose && !checkAfterClose {
+		retroWorkerAfterClose := issue.Closed && slot.RetroWorker
+		if slot.Cancelled || slot.Releasing || issue.Stopped || issue.Closed && !retroAfterClose && !checkAfterClose && !retroWorkerAfterClose {
 			if own {
 				action.Kind = Release
 				actions = append(actions, action)
