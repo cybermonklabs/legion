@@ -5,6 +5,7 @@ import { hasUnsavedInput } from "./composer-model";
 import type { SentDraft } from "./send-request";
 
 interface DraftHost {
+  readonly asking: boolean;
   readonly onDiscard: () => void;
 }
 
@@ -53,7 +54,7 @@ export function useComposerMoves({
   };
   const closeOrAsk = (trigger?: "escape") => {
     if (host !== undefined && sendingNow()) return;
-    if (confirmingDiscard && host !== undefined) {
+    if (host !== undefined && (confirmingDiscard || host.asking)) {
       host.onDiscard();
       return;
     }
