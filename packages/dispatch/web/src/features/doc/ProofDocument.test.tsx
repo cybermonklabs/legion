@@ -755,14 +755,16 @@ test.each([
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-    queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
+    const older = {
       authors: [],
       created_at: "2026-09-09T00:00:00Z",
       markdown: "Use SQLite",
       named: false,
       number: 1,
       summary: null,
-    });
+    };
+    queryClient.setQueryData(["artifact", artifact.id, "version", 1], older);
+    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(older);
     const answer = Promise.withResolvers<ArtifactText>();
     const getArtifactText = spyOn(api, "getArtifactText");
     if (loaded) getArtifactText.mockResolvedValue(current("Use Postgres"));
@@ -809,6 +811,7 @@ test.each([
       view.unmount();
       queryClient.clear();
       getArtifactText.mockRestore();
+      getArtifactVersion.mockRestore();
     }
   }
 );
