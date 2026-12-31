@@ -388,7 +388,7 @@ func (f *filler) suggest(doc document, places []place, summary, called string) e
 	if summary == "" {
 		summary = "Suggests a change in " + called + "."
 	}
-	f.operation, f.path, f.query, f.body, f.more = operation, path, map[string]string{}, nil, nil
+	f.operation, f.path, f.query, f.body, f.more = operation, path, map[string]goingapi.QueryValues{}, nil, nil
 	for _, p := range places {
 		anchor := map[string]any{"artifact": doc.ID, "quote": p.from.words}
 		if n, twice := occurrence(doc.Markdown, p.from); twice {
