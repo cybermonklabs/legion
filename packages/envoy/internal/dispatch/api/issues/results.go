@@ -108,7 +108,9 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if request.input.CarriedFrom == nil {
+	// The read is of the check issue's pull requests, which can be an ancestor's: ask that issue
+	// whether its pull requests come only from events.
+	if request.input.CarriedFrom == nil && !s.RunsTaskWorkflow(r.Context(), request.check.IssueKey) {
 		readThrough := request.repo
 		if written.result.CommitRepo != nil {
 			readThrough = written.result.CommitRepo
@@ -124,6 +126,21 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		RoleNotice:   notice,
 		RoleNotTaken: notTaken,
 	})
+}
+
+// RunsTaskWorkflow says whether issue's work runs as tasks, whose pull requests Dispatch learns
+// only from GitHub's pull_request events: a result for a check of that issue reads no pull request
+// from GitHub. Where the answer cannot be read, it reads none either.
+func (s *Server) RunsTaskWorkflow(ctx context.Context, issue string) bool {
+	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+		return false
+	}
+	runs, err := core.RunsTaskWorkflow(ctx, s.Deps.Store.Pool, issue)
+	if err != nil {
+		slog.Warn("dispatch: read whether a result's issue runs as tasks", "issue", issue, "error", err)
+		return true
+	}
+	return runs
 }
 
 func (s *Server) answerRole(issueKey, named string, stored core.IssueActorRole, session string) (notice, notTaken string) {
@@ -195,7 +212,7 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if request.input.CarriedFrom != nil {
-		if _, err := s.PrepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
+		if _, err := s.PrepareResultCarry(r.Context(), pool, request.issueKey, request.actor, request.check, &request.input); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -520,7 +537,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 	}
 	current := ResolvedCheck{CheckBlockRef: check, checkResolution: resolved}
 	if input.CarriedFrom != nil {
-		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, current, &input)
+		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, issueKey, actor, current, &input)
 	} else {
 		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
 	}

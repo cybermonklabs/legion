@@ -50,7 +50,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The process gives it to its listener client as `envoy.WithCallDeadline`, which a client the test builds itself takes directly: each call's window then ends at the test's give-up, and the transport keeps net/http's default dial and handshake bounds.
   `TestASendsWindowRunsOnTheClientsClock` keeps the window itself, with no deadline.
   A send held past the window can be held past the claim lease too.
-  A test whose premise is that only the held send delivers its attempt also gives the process `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` at the span left to its give-up, or the longest duration under `-timeout 0`, as that test does (`sweepPastGiveUp`): the maintenance loop, whose pass ends with the delivery sweep, then makes no pass before the test gives up.
+  A test whose premise is that only the held send delivers its attempt also gives the process `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` at the span left to its give-up, or the longest duration under `-timeout 0`, as that test does (`sweepPastGiveUp`): the maintenance loop and the delivery sweep's loop, which both take that interval, then make no pass before the test gives up.
 
 - Give a Dispatch process that a test starts `DISPATCH_TEST_OIDC_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the process reads the test's own issuer, as `cookieSignIn` and `TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater` do.
   The process then ends each discovery attempt, key-set read and token request of the OIDC readers it builds (the sign-in flow, the service-account token issuers and Identity-Aware Proxy's key set) at that moment, in place of each one's 10 s bound.
@@ -80,7 +80,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The loop keeps its polling interval and mode-read retry spacing; production keeps its interval-bound pass.
 
 - A test that publishes the events a process consumes, as the listener publishes them, does not measure the bus's publish bound either.
-  `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`publishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.
+  `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`PublishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.
   `cmd/dispatch`'s `connectEventPublisher` and `cmd/listener`'s `eventPublisherBounds`, which its `connectPublisher` takes, give a client these options; the client of the process under test takes them only in a test that measures none of its bounds.
   A raw nats.go JetStream publish takes `natsgo.Context(testwait.Context(t))`, or its JetStream context `testnats.MaxWait(t)`, in place of the 5 s or 10 s wait it would otherwise have.
 

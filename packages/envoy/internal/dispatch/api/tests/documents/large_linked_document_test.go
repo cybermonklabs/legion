@@ -89,7 +89,7 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 		if want := baseForm(t, linkedImages(104, escaped)+prose+"\n"); want != stored {
 			t.Fatalf("the head's base form renders %d bytes, want the base's %d", len(want), len(stored))
 		}
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+edited+"/edits", map[string]any{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+edited+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": prose}},
 		}, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("the edit past the bound with the links: status=%d body=%.400s, want 200", response.Code, response.Body.String())
