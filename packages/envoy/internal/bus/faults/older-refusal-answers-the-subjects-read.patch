@@ -1,10 +1,11 @@
 --- a/packages/envoy/internal/bus/nats.go
 +++ b/packages/envoy/internal/bus/nats.go
-@@ -944,7 +944,6 @@
+@@ -942,7 +942,7 @@
+ 	defer place.stop()
+ 	if err == nil {
  		var subjects []string
- 		denied := func(time.Time) error { return c.deniedSend(streamInfoSubject, place) }
+-		denied := func(time.Time) error { return c.deniedSend(streamInfoSubject, place) }
++		denied := func(sent time.Time) error { return c.deniedPublish(streamInfoSubject, sent) }
  		reads := c.readsOwnRefusals(conn, requestsUnder(ctx, js))
--		reads.owner = nil
+ 		reads.owner = nil
  		read := func() ([]string, error) { return readStreamSubjects(reads) }
- 		if subjects, err = refusedByRecord(c, denied, read, nil, streamInfoSubject); err == nil {
- 			c.keepSubjects(started, subjects)
