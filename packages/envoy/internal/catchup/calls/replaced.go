@@ -25,8 +25,8 @@ const (
 	takenMax    = 1000
 )
 
-func readerOf(at lists.State, scope native.CanonicalScope, known lists.Names, here []string) visible.Reader {
-	reader := visible.ReaderOf(at.Session, scope, visible.LimitedMember)
+func readerOf(at lists.State, scope native.CanonicalScope, member visible.Member, known lists.Names, here []string) visible.Reader {
+	reader := visible.ReaderOf(at.Session, scope, member)
 	reader.Addressed, reader.Replaced = slices.Clone(at.Record.Unfinished), slices.Clone(here)
 	for _, name := range known.Sessions {
 		reader.Addressed = append(reader.Addressed, name.Session)

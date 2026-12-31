@@ -409,6 +409,12 @@ func (r *rig) listsPrivate(projects ...string) {
 	r.advance(topics.PrivateFor + time.Second)
 }
 
+func (r *rig) unfinishesList() {
+	r.t.Helper()
+	synced := "$KV." + bus.PrivateProjectsBucket + "." + bus.PrivateProjectsSyncedKey
+	require.NoError(r.t, kvpublish.Delete(testnats.Context(r.t), r.admin, synced, testnats.LastSequence(r.t, r.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)))
+}
+
 func (r *rig) advance(d time.Duration) {
 	r.moving.Lock()
 	defer r.moving.Unlock()

@@ -210,7 +210,7 @@ func TestTheOrdersOfMailThatTheLibraryKnows(t *testing.T) {
 		o := startOrder(t)
 		first := o.signsIn(others)
 		require.Equal(t, []native.SessionTopicGap{{Topic: others, What: []string{"no_project"}}}, first.LeavesOut)
-		o.namesChannels(map[string][]string{"BETA": nil})
+		o.private("BETA")
 		o.r.clock.Advance(readingCounts)
 		require.Equal(t, map[string][]string{native.SessionTopicReasonPrivateProject: {others}}, o.comesToStand(o.r).TakenOff)
 		last := o.ask(native.SessionListStatusChanged, startOn(nil)).List

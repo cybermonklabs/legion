@@ -1,0 +1,14 @@
+# nats-calls-each-session-is-a-full-member: a session of a member who sees only some projects gets the mail of every public one.
+# package: ./internal/catchup/
+# must fail: TestNoAnswerHoldsWhatTheSessionMayNotSee
+--- a/packages/envoy/internal/catchup/calls/replaced.go
++++ b/packages/envoy/internal/catchup/calls/replaced.go
+@@ -26,7 +26,7 @@
+ )
+ 
+ func readerOf(at lists.State, scope native.CanonicalScope, member visible.Member, known lists.Names, here []string) visible.Reader {
+-	reader := visible.ReaderOf(at.Session, scope, member)
++	reader := visible.ReaderOf(at.Session, scope, visible.FullMember)
+ 	reader.Addressed, reader.Replaced = slices.Clone(at.Record.Unfinished), slices.Clone(here)
+ 	for _, name := range known.Sessions {
+ 		reader.Addressed = append(reader.Addressed, name.Session)

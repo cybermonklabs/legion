@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -155,6 +156,7 @@ func (h *mailHub) compared() {
 type runsAs struct {
 	url       string
 	mayFollow []string
+	member    visible.Member
 	duties    bool
 	prepare   func(*catchup.Service)
 	old       chains.Old
@@ -179,8 +181,8 @@ func (h *mailHub) run(with runsAs) *replica {
 	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token, MarkOwners: marks.Owners{marksOwner: {}}}
 	r.service = catchup.NewFollowing(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits, with.mayFollow)
 	r.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
-	if with.old != nil {
-		r.service.ReadOldBy(with.old, with.mayFollow)
+	if with.old != nil || with.member != visible.LimitedMember {
+		r.service.ReadOldBy(with.old, with.mayFollow, with.member)
 	}
 	if !with.duties {
 		r.service.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, _ string, _ duties.Work) { <-ctx.Done() })

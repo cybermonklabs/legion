@@ -403,9 +403,8 @@ func (m *mailCall) viewer(ctx context.Context, at lists.State, named bool) (copi
 			return copies.Viewer{}, err
 		}
 	}
-	private, channels := m.settings.Private.Look(ctx, m.conn, m.store)
 	return copies.Viewer{
-		Reader: readerOf(at, m.caller.Scope, known, m.here), Private: private, Channels: channels, MayFollow: m.settings.MayFollow,
+		Reader: readerOf(at, m.caller.Scope, m.settings.Member, known, m.here), Private: m.settings.Private.List(ctx, m.conn, m.store), MayFollow: m.settings.MayFollow,
 	}, nil
 }
 

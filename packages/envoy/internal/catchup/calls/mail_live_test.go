@@ -4,6 +4,7 @@ package calls
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -27,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -143,6 +143,18 @@ func (s *stocked) holdsOf(session, subject, project, envelope string, change fun
 	require.NoError(s.t, err)
 	seq := s.appends(session, native.CopyHeader{LogSeq: logSeq, ListSeq: 1, Kind: native.SessionMailCopyKindMessage, LogTime: testwait.Now().UnixNano()}, body, change)
 	return native.SessionPlace{Seq: seq, LogID: logIdentity, LogSeq: logSeq}
+}
+
+func (s *stocked) holdsEvent(session, project string) native.SessionPlace {
+	s.t.Helper()
+	subject := contracts.DispatchIssueSubject(project, project+"-1", "issue.updated")
+	envelope, err := json.Marshal(contracts.Envelope{
+		EventID: "event-1", Source: "dispatch", SourceEventID: "s-1", Topic: subject, DedupeKey: "key-1", IssuedAt: 1, PayloadSummary: "an issue", TraceID: "trace-1",
+		Payload: `{"type":"issue.updated","issue_key":"` + project + `-1","actor":{"kind":"user","id":"alice"},"payload":{}}`,
+		Sender:  &contracts.EnvelopeSender{SessionID: sentFrom},
+	})
+	require.NoError(s.t, err)
+	return s.holdsOf(session, subject, project, string(envelope), nil)
 }
 
 func (s *stocked) holdsGap(session string, since uint64) uint64 {
@@ -743,21 +755,16 @@ func TestAFullRecordGivesItsGapsAlone(t *testing.T) {
 func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
-	const session, replaced, topic = "ses_a", "ses_b", "notifications.slack.T1.C0123456789.message"
-	hasTheChannel := func(project string) {
-		t.Helper()
-		s.put("$KV."+bus.PrivateProjectsBucket+"."+project, privacyentry.Encode(privacyentry.Entry{Revision: 124, State: privacyentry.Committed, SlackChannels: []string{"C0123456789"}}))
-	}
-	hasTheChannel("ALPHA")
+	const session, replaced, slackTopic = "ses_a", "ses_b", "notifications.slack.T1.C0123456789.message"
 	s.listsPrivate()
 	s.signIn(session, ownTopic)
 	s.replaces(session, replaced)
-	secret := func(session string) native.SessionPlace {
-		return s.holdsOf(session, topic, "", envelopeOn(topic, sentFrom), nil)
+	fromSlack := func(session string) native.SessionPlace {
+		return s.holdsOf(session, slackTopic, "", envelopeOn(slackTopic, sentFrom), nil)
 	}
-	s.holds(session, nil)
-	own, others := secret(session), secret(replaced)
-	require.Equal(t, map[string][]uint64{session: s.numbers[session], replaced: {others.Seq}}, seqsOf(s.mail(session, nil)))
+	direct := s.holds(session, nil).Seq
+	own, others := fromSlack(session), fromSlack(replaced)
+	event := s.holdsEvent(session, "ALPHA").Seq
 
 	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], "$JS.API.STREAM.MSG.GET."+native.MailboxStream)
 	slow := s.equips(s.startReplica(relay.URL()))
@@ -778,9 +785,9 @@ func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 		close(release)
 		return testwait.Receive(t, "the page", answers)
 	}
-	read := during(func() { hasTheChannel("SECRET") })
+	read := during(s.unfinishesList)
 	require.NoError(t, read.err)
-	require.Equal(t, map[string][]uint64{session: s.numbers[session][:1]}, seqsOf(read.page), "it goes by the projects of the answer, not of the reads")
+	require.Equal(t, map[string][]uint64{session: {direct}}, seqsOf(read.page), "it goes by the list of the answer, not of the reads")
 	require.Equal(t, map[string]uint64{session: own.Seq, replaced: others.Seq}, reached(read.page))
 	require.Empty(t, read.page.Gaps)
 
@@ -790,6 +797,8 @@ func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 	s.advance(topics.PrivateFor + time.Second)
 	require.Equal(t, seqsOf(read.page), seqsOf(s.mail(session, nil)))
 	require.Equal(t, written, s.last(recordsStream))
+	s.listsPrivate()
+	require.Equal(t, map[string][]uint64{session: {direct, event}}, seqsOf(s.mail(session, nil)), "a copy from Slack holds up nothing behind it")
 
 	s.changeRecord(session, func(record *stores.Session) { record.Withheld = nil })
 	s.givesNone(s.losing(recordsBucket+"session."+session), session, nil)

@@ -6,15 +6,15 @@
 # must fail: TestAnInstructionToAReplacedSessionIsNotGivenUnderAnotherName
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -62,9 +62,9 @@
+@@ -60,9 +60,9 @@
+ 	}
  
- 	projects, known := projectsOf(v, e)
  	subject := e.Body.OriginSubject
 -	first, firstKnown := e.FirstSubject(subject)
 +	_, firstKnown := e.FirstSubject(subject)
  	verdict := visible.Judge(v.Reader, v.Private, visible.Copy{
 -		Subject: subject, Origin: first, OriginUnknown: !firstKnown, Text: frameprojects.Read([]byte(e.Body.Body)),
 +		Subject: subject, Origin: subject, OriginUnknown: !firstKnown, Text: frameprojects.Read([]byte(e.Body.Body)),
- 		Projects: projects, ProjectsKnown: known, TopicClosed: v.closes(subject),
+ 		Projects: projectsOf(e), ProjectsKnown: true, TopicClosed: v.closes(subject),
  	})
  	switch verdict.Answer {
