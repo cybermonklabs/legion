@@ -88,8 +88,9 @@ cluster or a pane under tmux.
 A person reaches it through Dispatch.
 The daemon wakes it when something needs a judgment no tree owns:
 
-- a `triage` issue labelled `legion` by an agent session, to admit, park or leave to you (a
-  person's label is queued by the daemon: the issue moves to `todo` without the controller);
+- a `triage` issue with no parent or a parent of another project, labelled `legion` by an agent
+  session, to admit, park or leave to you (a person's label on such an issue is queued by the
+  daemon: the issue moves to `todo` without the controller);
 - a tree its own architect escalated, or one whose architect ran out of launches.
 
 The daemon also wakes it when an admission slot frees and on a timer, every
@@ -218,7 +219,10 @@ An ordinary dependent of a separately merging task waits for its delivery.
 A check or a join can use the reported revision before it merges.
 Use an explicit `joiner` task to combine multiple unmerged inputs and resolve conflicts at their recorded revisions.
 
-The document writer accepts `role`, `agent`, `model` and same-document `attests`.
+By default, this release of Dispatch refuses a write that brings `role`, `agent`, `model`, `fixes_defect` or `attests` into a document that holds none of that field.
+A document that holds one keeps it, and takes it on its other tasks too.
+Where the Dispatch servers of a deployment run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, an agent can write all five through the API.
+The next release takes them by default.
 The `workspace` schema names `issue` for the issue's shared copy, `worktree` for a separate working copy and `pod` for a separate pod.
 Leave `workspace` and `pull_request` out of authored plans until the deployment supports writing and using them.
 
@@ -391,11 +395,11 @@ An issue gets the label in one of three ways:
 A free slot stays free until an issue gets the label one of these ways: the controller never takes
 one on its own.
 
-A child issue under a parent of its own project needs no label: it runs under its tree once the
-root is admitted. An issue under a parent of another project is the top of a tree of its own, and
-runs only with its own `legion` label, in its own project. Taking the label
-off a waiting root takes it out of line; a person or the controller taking it off a running tree
-stops the tree as a move to `backlog` does.
+A child issue needs its own `legion` label, as a root does: a child in `todo` without the label is
+not admitted, even under an admitted root, because the parent's label does not carry to it. An issue
+under a parent of another project is the top of a tree of its own, and runs in its own project.
+Taking the label off a waiting root takes it out of line; a person or the controller taking it off a
+running tree stops the tree as a move to `backlog` does.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last

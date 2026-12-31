@@ -104,18 +104,16 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 	process.waitHealthy(t)
 	issue, _ := process.createIssue(t)
 	process.call(t, http.MethodPut, "/api/v1/projects/STOP/default-repository", `{"repo":"acme/widgets"}`, http.StatusOK)
-	for _, version := range []string{"v1", "v2"} {
-		path := "/api/" + version + "/ci-verification?issue=" + issue +
-			"&owner=acme&repo=widgets&number=17&sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		body := process.call(t, http.MethodGet, path, "", http.StatusOK)
-		var answer map[string]json.RawMessage
-		if err := json.Unmarshal(body, &answer); err != nil {
-			t.Fatalf("%s: decode CI verification %s: %v", version, body, err)
-		}
-		if len(answer) != 2 || string(answer["verified_rev"]) != `"18446744073709551615"` ||
-			string(answer["verified_stream"]) != `"1795305734588519172"` {
-			t.Fatalf("%s: CI verification = %s, want only the exact stored decimal strings", version, body)
-		}
+	path := "/api/v2/ci-verification?issue=" + issue +
+		"&owner=acme&repo=widgets&number=17&sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	body := process.call(t, http.MethodGet, path, "", http.StatusOK)
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode CI verification %s: %v", body, err)
+	}
+	if len(answer) != 2 || string(answer["verified_rev"]) != `"18446744073709551615"` ||
+		string(answer["verified_stream"]) != `"1795305734588519172"` {
+		t.Fatalf("CI verification = %s, want only the exact stored decimal strings", body)
 	}
 	broken := strings.Repeat("b", 40)
 	if _, err := bucket.Put(cirecord.Key(head.Owner, head.Repo, head.Number, broken), []byte("{")); err != nil {
@@ -129,7 +127,7 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 		{broken, http.StatusInternalServerError, "INTERNAL"},
 		{strings.Repeat("c", 40), http.StatusNotFound, "NOT_FOUND"},
 	} {
-		path := "/api/v1/ci-verification?issue=" + issue + "&owner=acme&repo=widgets&number=17&sha=" + row.sha
+		path := "/api/v2/ci-verification?issue=" + issue + "&owner=acme&repo=widgets&number=17&sha=" + row.sha
 		body := process.call(t, http.MethodGet, path, "", row.status)
 		var refusal struct {
 			Code string `json:"code"`

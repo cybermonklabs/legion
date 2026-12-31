@@ -56,6 +56,7 @@ type Listener struct {
 	scanned     sync.Map
 	retired     map[PullRequest]bool
 	retiredMu   sync.Mutex
+	pushes      atomic.Pointer[pushIndex]
 }
 
 const (
@@ -249,7 +250,12 @@ func (l *Listener) closePushed(token string, now time.Time, p PullRequest, base 
 }
 
 func (l *Listener) basePushed(ctx context.Context, token string, now time.Time, owner, repo, branch string) (bool, error) {
-	recs, err := records(ctx, l.Bucket, RepositoryKeys(owner, repo), l.log())
+	filter := RepositoryKeys(owner, repo)
+	index := l.pushes.Load()
+	if pulls, caughtUp := index.pulls(ctx, filter, branch); caughtUp && l.pushes.Load() == index {
+		return l.oweEach(pulls, token, now)
+	}
+	recs, err := records(ctx, l.Bucket, filter, l.log())
 	if err != nil {
 		return false, err
 	}
