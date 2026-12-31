@@ -303,13 +303,28 @@ func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 			return err
 		}
 	}
-	j.events = append(j.events, e)
+	j.events = append(j.events, keptAsTheStoreKeepsIt(e))
 	after := j.afterAppend
 	j.mu.Unlock()
 	if after != nil {
 		after(e)
 	}
 	return nil
+}
+
+// keptAsTheStoreKeepsIt is e with each NUL of a termination message as U+FFFD, as the store keeps
+// it, since PostgreSQL's jsonb holds no U+0000.
+func keptAsTheStoreKeepsIt(e BuildEvent) BuildEvent {
+	if e.Pod == nil {
+		return e
+	}
+	pod := *e.Pod
+	pod.Ended = slices.Clone(pod.Ended)
+	for i := range pod.Ended {
+		pod.Ended[i].Message = strings.ReplaceAll(pod.Ended[i].Message, "\x00", "\uFFFD")
+	}
+	e.Pod = &pod
+	return e
 }
 
 func (j *memJournal) BuildEvents(_ context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error) {
