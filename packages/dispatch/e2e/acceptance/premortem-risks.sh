@@ -152,7 +152,7 @@ Every date the graph stores is written in one representation.
 
 A paragraph, which is no constraint.
 SPEC
-send POST /api/v1/issues "$(jq -cn --arg p "$project" --rawfile s "$work/spec.md" --argjson a "$(actor)" \
+send POST /api/v2/issues "$(jq -cn --arg p "$project" --rawfile s "$work/spec.md" --argjson a "$(actor)" \
   '{project: $p, title: "Pre-mortem risks check", spec: $s, force: true, actor: $a}')"
 want_status 201 setup "create the issue"
 key="$(jq -er '.key' "$work/body")" || fail setup "create the issue" "no key: $(body)"
