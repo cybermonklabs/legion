@@ -68,6 +68,11 @@ func CommentClause(alias, ownedClause, viewerParam string) string {
 		else `+ownedClause+` end)`)
 }
 
+// PostClause is CommentClause of a comment of any kind, with ItemClause as its owner's rule.
+func PostClause(alias, viewerParam string) string {
+	return CommentClause(alias, ItemClause(alias, viewerParam), viewerParam)
+}
+
 // ItemClause passes a comment or an ask, the row alias names, as ItemOwnerClause passes its owner,
 // with no read of the issue it belongs to. The two can differ only over an issue_key or an
 // artifact_id that no row holds, which the foreign keys on both columns exclude.

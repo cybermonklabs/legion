@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -62,6 +63,34 @@ var (
 	myAgentDismissedRowsQuery    = myAgentDismissedPage + inboxsql.MyAgentRowsSelect
 	myAgentDismissedFromQuery    = myAgentDismissedFrom + inboxsql.MyAgentRowsSelect
 )
+
+func myAgentRootSeen(root, viewerParam string) string {
+	return `exists (select 1 from comments seen_root where seen_root.id = ` + root +
+		` and ` + access.PostClause("seen_root", viewerParam) + ` offset 0)`
+}
+
+func heldMyAgentPageQuery(state string, from *myRepliesCursor, counted, forward bool, viewerParam string) string {
+	if state == myRepliesStateDismissed {
+		head := myAgentDismissedRootsHead + `
+		  and ` + myAgentRootSeen("d.comment_id", viewerParam)
+		if forward {
+			return myAgentDismissedForward(head, from)
+		}
+		if from != nil {
+			head += myAgentDismissedCursor
+		}
+		return head + myAgentDismissedPageCut + inboxsql.MyAgentRowsSelect
+	}
+	roots, rows := inboxsql.MyAgentUnreadRoots, inboxsql.MyAgentRowsSelect
+	if state == myRepliesStateInbox {
+		roots = inboxsql.MyAgentInboxRoots
+	}
+	if counted {
+		rows = myAgentCountedRowsSelect
+	}
+	return roots + rows + `
+	where ` + myAgentRootSeen("r.root_id", viewerParam) + myAgentRowsOrder
+}
 
 func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string {
 	switch state {

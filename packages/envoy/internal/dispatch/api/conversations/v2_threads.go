@@ -167,10 +167,8 @@ type createBroadcastV2Input struct {
 	SessionIDs []string `json:"session_ids" required:"true"`
 }
 
-const CommentHeldSQL = `select exists (select 1 from comments where id = $1)`
-
 func (s *Server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireHeldV2(w, r, id, "comment", CommentHeldSQL, missingCommentV2(id))
+	return s.RequireHeldV2(w, r, id, "comment", core.CommentHeldSQL, missingCommentV2(id))
 }
 
 func missingCommentV2(id string) error {
@@ -706,8 +704,8 @@ func (s *Server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[broadcastsV2Query](r).PageQuery
-	var total int
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select count(*) from broadcasts`).Scan(&total); err != nil {
+	total, err := s.countBroadcasts(r.Context())
+	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("count the broadcasts: %w", err))
 		return
 	}

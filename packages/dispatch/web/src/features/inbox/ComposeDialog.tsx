@@ -272,7 +272,7 @@ function SentOutcomes({
         <QueryError
           error={read.error}
           message={`Could not read where it went since: ${read.error instanceof Error ? read.error.message : "network error"}. These are the outcomes Dispatch answered the send with.`}
-          onRetry={() => void read.refetch()}
+          onRetry={() => read.refetch()}
           retrying={read.isFetching}
         />
       )}

@@ -59,21 +59,11 @@ import { issueCommentsQuery } from "./useIssueTree";
 const KINDS: readonly OutlineKind[] = [
   {
     kind: "comment",
-    label: (
-      <>
-        <span aria-hidden="true">{CONTROL_LABELS.composer_comment_mark}</span>
-        <span {...pageChrome}>{CONTROL_LABELS.composer_comment}</span>
-      </>
-    ),
+    label: { mark: CONTROL_LABELS.composer_comment_mark, words: CONTROL_LABELS.composer_comment },
   },
   {
     kind: "ask",
-    label: (
-      <>
-        <span aria-hidden="true">{CONTROL_LABELS.composer_question_mark}</span>
-        <span {...pageChrome}>{CONTROL_LABELS.composer_question}</span>
-      </>
-    ),
+    label: { mark: CONTROL_LABELS.composer_question_mark, words: CONTROL_LABELS.composer_question },
   },
 ];
 

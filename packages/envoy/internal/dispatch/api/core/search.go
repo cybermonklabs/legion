@@ -166,12 +166,8 @@ var searchFusedSQL = fmt.Sprintf(`fused as (
 
 var (
 	windowOwnerUUID = store.CanonicalUUID(`split_part(e.id, '#', 1)`)
-	windowItemUUID  = windowItemUUIDOf("e")
+	windowItemUUID  = store.CanonicalUUID("split_part(split_part(e.id, '#', 1), '/', 2)")
 )
-
-func windowItemUUIDOf(alias string) string {
-	return store.CanonicalUUID("split_part(split_part(" + alias + ".id, '#', 1), '/', 2)")
-}
 
 var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
@@ -368,6 +364,7 @@ const (
 	searchSeenParamUntil        = searchSeenParam + 1
 	searchMeaningSeenParam      = 16
 	searchMeaningSeenParamUntil = searchMeaningSeenParam + 1
+	searchWordsParam            = searchMeaningSeenParam + 4
 )
 
 func searchQOpener(base int, inline bool) string {
@@ -1480,12 +1477,25 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.Limit, Offset: parameters.Offset}, nil
 		}
 	}
+	response, err = s.runSearchPath(ctx, trace, parameters)
+	var shown *searchProjectShown
+	if errors.As(err, &shown) {
+		parameters.Viewer = shown.viewer
+		return s.runSearchPath(ctx, trace, parameters)
+	}
+	return response, err
+}
+
+func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, parameters SearchParameters) (displaymodel.SearchResponse, error) {
 	run := s.runKeywordOnlyDegraded
 	busy := false
 	switch {
 	case parameters.KeywordsOnly:
 		run = s.runKeywordsOnly
 	case parameters.wordsAloneAtACut():
+		run = s.runKeywordsOnly
+	case parameters.Project != "" && !parameters.Viewer.Reads(parameters.Project):
+		parameters.hiddenProject = true
 		run = s.runKeywordsOnly
 	case s.Deps.Embedder == nil:
 		trace.noteNoEmbedder()
@@ -1519,25 +1529,15 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 		}
 		if held {
 			defer slots.release()
-			var embedding *queryEmbedding
-			if parameters.Versions == nil {
-				embedding = s.startQueryEmbedding(ctx, parameters)
-				defer embedding.finish()
-			} else if vector, err := s.embedQuery(ctx, parameters.Text); err != nil {
-				slog.Warn(searchEmbeddingUnavailableLine, "error", err)
-			} else {
-				trace.noteVectorSet(s.Deps.Embedder.Identity())
-				embedding = readyEmbedding(vector)
-			}
-			if embedding != nil {
-				run = func(ctx context.Context, parameters SearchParameters) (displaymodel.SearchResponse, error) {
-					return s.runMeaningSearchWithFallback(ctx, parameters, embedding)
-				}
+			embedding := s.startQueryEmbedding(ctx, parameters)
+			defer embedding.finish()
+			run = func(ctx context.Context, parameters SearchParameters) (displaymodel.SearchResponse, error) {
+				return s.runMeaningSearchWithFallback(ctx, parameters, embedding)
 			}
 		}
 	}
 	trace.startStatement(searchStepStatement)
-	response, err = run(ctx, parameters)
+	response, err := run(ctx, parameters)
 	if err != nil {
 		err = SearchFailed(ctx, err)
 	}
@@ -1705,6 +1705,12 @@ func (s *Server) runKeywordsOnly(ctx context.Context, parameters SearchParameter
 	return s.RunKeywordSearch(ctx, parameters, s.StatementBound())
 }
 
+type searchProjectShown struct{ viewer model.Viewer }
+
+func (*searchProjectShown) Error() string {
+	return "api: a project the search names became readable while the search ran"
+}
+
 func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(parameters.Viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -1717,6 +1723,9 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if ctx, parameters.Viewer, err = SnapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+	}
+	if parameters.hiddenProject && parameters.Viewer.Reads(parameters.Project) {
+		return displaymodel.SearchResponse{}, &searchProjectShown{viewer: parameters.Viewer}
 	}
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
@@ -1777,7 +1786,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
-	bound, _ := s.SearchBounds(ctx)
+	bound, keywordBound := s.SearchBounds(ctx)
 	boundClock := parameters.boundClock()
 	deadline := boundClock.Now().Add(bound)
 	tx, err := s.BeginMeaningRead(ctx, parameters, deadline.Sub(boundClock.Now()))
@@ -1793,6 +1802,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	identity := s.Deps.Embedder.Identity()
 	var statement, shape string
+	var read searchBM25Read
 	if parameters.Versions != nil {
 		statement, shape = meaningStatementAtACut(parameters)
 	} else {
@@ -1811,7 +1821,12 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		}
 	}
 	parameters.noteShape(ctx, shape)
-	var read searchBM25Read
+	var words json.RawMessage
+	if parameters.Versions != nil && parameters.ranksFirstAtACut() {
+		if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
+			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+		}
+	}
 	if parameters.Versions == nil {
 		step := SearchTraceOf(ctx).startBM25()
 		read, err = readBM25By(ctx, tx, parameters, deadline, searchBM25ReadPlanReset+"; "+searchCustomPlans)
@@ -1832,14 +1847,20 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
 		arguments = searchQueryArguments(ctx, parameters)
 		parameters.noteShape(ctx, shape)
+		if parameters.Versions != nil {
+			bound, deadline = bound+keywordBound, deadline.Add(keywordBound)
+		}
 	} else {
 		SearchTraceOf(ctx).noteVectorSet(identity)
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
+		if words != nil {
+			arguments = append(arguments, words)
+		}
 	}
 	if parameters.Versions == nil {
 		arguments = searchBM25StatementArguments(arguments, read, s.Deps.SearchAddedIssues)
 	}
-	if waited {
+	if waited || parameters.Versions != nil {
 		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
@@ -2080,7 +2101,7 @@ func (s *Server) startQueryEmbedding(ctx context.Context, parameters SearchParam
 		trace: trace, step: trace.reserveEmbedding(), calls: trace.embedCalls(), done: make(chan struct{}), search: ctx,
 		clock: s.Clock(), started: s.Clock().Now(),
 	}
-	if !parameters.WaitForMeaning {
+	if !parameters.WaitForMeaning && parameters.Versions == nil {
 		embedding.budget = s.queryEmbedBudget()
 	}
 	ctx, embedding.cancel = context.WithCancel(embed.WithCallLog(ctx, embedding.calls))
@@ -2096,10 +2117,6 @@ func (s *Server) startQueryEmbedding(ctx context.Context, parameters SearchParam
 
 func (s *Server) queryEmbedBudget() time.Duration {
 	return cmp.Or(s.EmbedBudget, searchEmbedBudget)
-}
-
-func readyEmbedding(vector []float32) *queryEmbedding {
-	return &queryEmbedding{vector: vector, recorded: true}
 }
 
 func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited bool, err error) {

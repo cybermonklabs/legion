@@ -153,10 +153,10 @@ var (
 		refs.VisibleKind("ask", "k.id::text", "$2")
 	goingAnswerCommentQuery = `select c.body, coalesce(c.author->>'kind', ''), coalesce(c.author->>'id', '') from comments c
 		where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
-		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + access.CommentClause("c", access.ItemClause("c", "$3"), "$3")
+		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + access.PostClause("c", "$3")
 	goingAnswerMessageQuery = `select c.body, coalesce(c.author->>'kind', ''), coalesce(c.author->>'id', '') from comments c
 		where c.id = ` + store.CastableUUID("$1::text") + ` and c.artifact_id is null and coalesce(c.issue_key, '') = $2 and ` + refs.VisibleKind("comment", "c.id::text", "$3") +
-		` and ` + access.CommentClause("c", access.ItemClause("c", "$4"), "$4")
+		` and ` + access.PostClause("c", "$4")
 )
 
 type goingAnswerItems struct {

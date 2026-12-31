@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -206,6 +207,67 @@ func TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded(t *testing.
 			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, core.SearchShapeMeaningEveryForTest)
 	}
 	requireEmbeddingBesideRead(t, record, core.SearchOutcomeOKForTest, embeddingHeldPastTheRead)
+}
+
+func TestASearchAtACutRanksItsWordsWhileItsQueryIsEmbedded(t *testing.T) {
+	t.Parallel()
+	embedder, trace := newGatedQueryEmbedder("sextant", nil), &apitest.StatementTrace{}
+	handler, database, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, Tracer: trace, CutStatementBound: apitest.PastTheRun})
+	database.TextVersionsReachMargin = apitest.AsOfReachMargin
+	issue := apitest.CreateInteractionIssue(t, handler, "BESIDE", "Sextant calibration", "The sextant drifts by a degree.")
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "The sextant needs oil."}, "alice")
+	apitest.ProcessAllPending(t, database, embedder)
+	testserver.AwaitBackgroundWrites(t, srv)
+	testserver.SafeHorizon(t, srv)
+	cut := apitest.DatabaseCut(t, database)
+	apitest.FillTextVersionsPast(t, database, cut)
+	target := testserver.WithAsOf(t, "/api/v1/search/results?q=sextant", cut)
+	read := func(response *httptest.ResponseRecorder) displaymodel.SearchResponse {
+		t.Helper()
+		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+		if answer.Degraded != "" {
+			t.Fatalf("the search answered without its query's embedding: %q", answer.Degraded)
+		}
+		answer.TookMS, answer.SearchID = 0, ""
+		for at := range answer.Results {
+			// A post's marks are the present's, read after the page.
+			answer.Results[at].DeletedAt, answer.Results[at].DeletedBy = nil, nil
+		}
+		return answer
+	}
+	close(embedder.gate)
+	before := read(apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", "")))
+	testwait.Receive(t, "the first search's query embedding", embedder.entered)
+	embedder.gate = make(chan struct{})
+	mark := len(trace.Recorded())
+	sent := func(part string, ended bool) int {
+		return slices.IndexFunc(trace.Recorded()[mark:], func(event apitest.StatementTraceEvent) bool {
+			return event.Ended == ended && strings.Contains(event.Sql, part)
+		})
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", "")) }()
+	testwait.Receive(t, "the search's query embedding to start", embedder.entered)
+	testwait.Until(t, "the words to be ranked while the query embedding is held", func() (string, bool) {
+		at := sent("'standing', (select", true)
+		return fmt.Sprintf("their statement ended at %d of the search's", at), at >= 0
+	})
+	if at := sent("meaning_ask_candidates", false); at >= 0 {
+		t.Errorf("the page's statement was sent at %d, before the query was embedded", at)
+	}
+	apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, "alice")
+	close(embedder.gate)
+	held := read(testwait.Receive(t, "the search at the cut", answered))
+	after := read(apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", "")))
+	names := func(answer displaymodel.SearchResponse, id string) bool {
+		return slices.ContainsFunc(answer.Results, func(hit displaymodel.SearchResult) bool { return hit.ID == id })
+	}
+	if !names(before, issue.Key) || !names(before, comment.ID) || names(after, comment.ID) {
+		t.Fatalf("the search answers %+v before the comment's delete and %+v after it, want the comment in the first alone", before.Results, after.Results)
+	}
+	if !reflect.DeepEqual(held, before) {
+		t.Errorf("a comment deleted between the words and the page changed the answer:\ngot  %+v\nwant %+v", held, before)
+	}
 }
 
 func TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead(t *testing.T) {

@@ -128,7 +128,7 @@ export function threadsMenuItem(page: Page): Locator {
 }
 
 export function threadsCount(page: Page): Locator {
-  return presetRow(page).locator(`[data-preset-count="${THREADS_TOKEN}"]`);
+  return presetRow(page).locator(`[data-signal-count="${THREADS_TOKEN}"]`);
 }
 
 export function threadsView(page: Page): Locator {

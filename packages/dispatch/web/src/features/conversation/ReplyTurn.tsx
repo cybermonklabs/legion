@@ -52,10 +52,9 @@ export interface ReplyDelivery {
 }
 
 export function ReplyTurn({
-  actions,
   at,
   author,
-  body,
+  children,
   current = false,
   deleted,
   delivery,
@@ -66,10 +65,9 @@ export function ReplyTurn({
   replyDisabled = false,
   turnID,
 }: {
-  actions?: ReactNode;
   at: string;
   author: Actor;
-  body: ReactNode;
+  children: ReactNode;
   current?: boolean;
   deleted?: PostDeletion | null;
   delivery?: ReplyDelivery;
@@ -126,7 +124,7 @@ export function ReplyTurn({
             to={quote.to}
           />
         )}
-        {body}
+        {children}
         {delivery === undefined ? null : (
           <>
             <DeliveryStatus
@@ -148,7 +146,6 @@ export function ReplyTurn({
         )}
       </div>
       <TurnActions>
-        {actions}
         {onReply === undefined || (deleted ?? null) !== null ? null : (
           <ReplyButton disabled={replyDisabled} onClick={onReply} />
         )}

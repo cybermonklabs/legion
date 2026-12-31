@@ -1202,9 +1202,9 @@ notification topic.
   that keeps no records.
 - **A person's direct post:** a post to one session is a comment that session owns, and its frame
   names it in `delivery.comment_id` and `delivery.attempt`. The session takes it as its own turn
-  at `PUT /comments/{id}/deliveries/{attempt}/state` with `state: accepted`, under the same checks
-  as a direct message's accept, and answers it at `POST /comments/{id}/direct-replies` (both API
-  versions), with `?follow_up=true` for more text under its first reply and `command_outcome` for
+  at `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` with `state: accepted`, under the same
+  checks as a direct message's accept, and answers it at `POST /comments/{id}/direct-replies` (both
+  API versions), with `?follow_up=true` for more text under its first reply and `command_outcome` for
   a command post it took. A Stop withdraws the latest attempt of each direct post and appends
   `comment.withdrawn`. A take of an attempt a Stop withdrew,
   which no other check refuses, is refused `409 ACCEPT_WITHDRAWN`, at the message take routes too,

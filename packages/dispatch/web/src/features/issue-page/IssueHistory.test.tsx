@@ -1426,6 +1426,96 @@ test("Show more pressed by keyboard keeps the focus while its page is read, then
   }
 });
 
+test("Show more is held while the page its press asked for is read, then takes a press again", async () => {
+  const firstPage = pageOf(PAGE_SIZE + 1, 600);
+  const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
+  const older = Promise.withResolvers<DispatchEvent[]>();
+  const { olderReads, restore: restoreReads } = stubHistoryReads(async (_key, options) =>
+    options?.before === undefined ? [...firstPage] : older.promise
+  );
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory(undefined).unmount;
+    const more = await screen.findByRole("button", { name: SHOW_MORE });
+    expect(more.getAttribute("aria-disabled"), "Show more is held with no read out").toBeNull();
+    await userEvent.click(more);
+    await waitFor(() => expect(olderReads()).toBe(1));
+    expect(more.textContent).toBe(ANSWER_LINES.loading_older);
+    expect(more.getAttribute("aria-disabled"), "Show more is not held while its page is read").toBe(
+      "true"
+    );
+
+    await userEvent.click(more);
+    act(() => more.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(olderReads(), "a press on the held Show more sent a second read").toBe(1);
+
+    await act(async () => older.resolve([...secondPage]));
+    await waitFor(() => expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE));
+    expect(more.getAttribute("aria-disabled"), "Show more stayed held once its page landed").toBe(
+      null
+    );
+
+    await userEvent.click(more);
+    await waitFor(() =>
+      expect(drawnEntries(), "Show more took no press once its page had landed").toHaveLength(
+        3 * PAGE_SIZE
+      )
+    );
+  } finally {
+    older.resolve([]);
+    unmount?.();
+    restoreReads();
+  }
+});
+
+test("Show more pressed while the history reads that page for the address's turn draws the entries it held once the page is in", async () => {
+  const firstPage = pageOf(3 * PAGE_SIZE, 600);
+  const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
+  const older = Promise.withResolvers<DispatchEvent[]>();
+  const oldest = Promise.withResolvers<DispatchEvent[]>();
+  const { olderReads, restore: restoreReads } = stubHistoryReads(
+    async (_key, options) => {
+      if (options?.before === undefined) return [...firstPage];
+      return options.before > 400 ? older.promise : oldest.promise;
+    },
+    { messages: [agentMessage("m-old", 5000)] }
+  );
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory("m-old").unmount;
+    const more = await screen.findByRole("button", { name: SHOW_MORE });
+    await waitFor(() => expect(olderReads()).toBe(1));
+    await userEvent.click(more);
+    expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE);
+    expect(more.textContent, "Show more hides its count before it is pressed").toBe(
+      showMoreName(`${PAGE_SIZE}+`)
+    );
+    expect(more.getAttribute("aria-disabled"), "Show more takes no press").toBeNull();
+
+    await userEvent.click(more);
+    expect(more.textContent).toBe(ANSWER_LINES.loading_older);
+    expect(more.getAttribute("aria-disabled")).toBe("true");
+    expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE);
+
+    await act(async () => older.resolve([...secondPage]));
+    await waitFor(() =>
+      expect(drawnEntries(), "the press drew nothing once the page was in").toHaveLength(
+        3 * PAGE_SIZE
+      )
+    );
+    expect(drawnEntries().at(-1)?.getAttribute("data-event-seq")).toBe("541");
+    expect(more.getAttribute("aria-disabled"), "Show more stayed held").toBeNull();
+  } finally {
+    older.resolve([]);
+    oldest.resolve([]);
+    unmount?.();
+    restoreReads();
+  }
+});
+
 test("Show more whose page lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const firstPage = pageOf(PAGE_SIZE + 1, 600);
   const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));

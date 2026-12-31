@@ -425,7 +425,7 @@ function outlineDeafMessage(
 
 export interface OutlineKind {
   readonly kind: Exclude<ComposerKind, "suggestion">;
-  readonly label: ReactNode;
+  readonly label: { readonly mark: string; readonly words: string };
 }
 
 export interface OutlineLook {
@@ -877,7 +877,7 @@ export function MentionComposer({
     lastFocusedFieldRef: lastFocusedField,
     onCancelReply,
     onClose,
-    outline,
+    outline: outline && { aimed: outline.target !== undefined, end: outline.end },
     replacement,
     sendingNow: outgoing.sendingNow,
     setConfirmingDiscard,

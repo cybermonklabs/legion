@@ -51,8 +51,8 @@ func MessageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 const MessageThreadText = "Each thread is one row: its root message's own fields at top level, with the root's delivery " +
 	"attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts."
 
-func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error) bool {
-	held, err := HeldV2(r.Context(), s.Database(), id, what, exists)
+func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
+	held, err := HeldV2(r.Context(), s.Database(), id, what, exists, more...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
@@ -63,21 +63,24 @@ func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
-func HeldV2(ctx context.Context, q Queryer, id, what, exists string) (held bool, err error) {
+func HeldV2(ctx context.Context, q Queryer, id, what, exists string, more ...any) (held bool, err error) {
 	if _, err := uuid.Parse(id); err != nil || access.HidesID(ctx, id) {
 		return false, nil
 	}
-	if err := q.QueryRow(ctx, exists, id).Scan(&held); err != nil {
+	if err := q.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the %s exists: %w", what, err)
 	}
 	return held, nil
 }
+
+const CommentHeldSQL = `select exists (select 1 from comments where id = $1)`
+
 func MissingMessageV2(id string) error {
 	return Errorf(apicode.MessageNotFound, "no message has the id %s", id)
 }
 
 func (s *Server) RequireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireHeldV2(w, r, id, "message", `select exists (select 1 from comments where id = $1)`, MissingMessageV2(id))
+	return s.RequireHeldV2(w, r, id, "message", CommentHeldSQL, MissingMessageV2(id))
 }
 
 func (s *Server) CommentPageV2(ctx context.Context, who, scopeFor model.Actor, owner Owner, artifactFilter string, query PageQuery) (Page[model.Comment], error) {

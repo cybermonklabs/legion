@@ -307,9 +307,9 @@ func (s *server) stepTargetHeld(ctx context.Context, q core.Queryer, of core.Pro
 	case core.ProjectPathAskForAPI:
 		return s.AskReads().In(q).Held(ctx, value)
 	case core.ProjectPathCommentForAPI:
-		return core.HeldV2(ctx, q, value, "comment", conversations.CommentHeldSQL)
+		return core.HeldV2(ctx, q, value, "comment", core.CommentHeldSQL)
 	case core.ProjectPathMessageForAPI:
-		return core.HeldV2(ctx, q, value, "message", conversations.CommentHeldSQL)
+		return core.HeldV2(ctx, q, value, "message", core.CommentHeldSQL)
 	case core.ProjectPathResultForAPI:
 		return core.HeldV2(ctx, q, value, "check result", resultHeldSQL)
 	}

@@ -314,7 +314,7 @@ export function AgentIssuePicker({
       disabled={sending}
       emptyMessage={issues.isPending ? "Loading issues…" : "No issue matches that."}
       error={issues.isError ? "Could not load issues." : null}
-      focusOnOpen={false}
+      focusOnOpen={issues.data !== undefined}
       label="Issue"
       marks={ISSUE_LIST_MARKS}
       mode="single"
