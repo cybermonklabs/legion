@@ -282,6 +282,7 @@ Elsewhere the engine removes only files that other results left.
 When a result of a unit comes back, a file goes that another result of the unit had where this one has nothing, if it is as that result left it and no unit has it.
 Where a link or a mount is on the way to such a file, or an output of a unit can be the same file by another path, nobody can tell whose it is.
 Then it stays, and the engine says `<path>, which a result of <unit> left, stays: <reason>`; delete it if nobody needs it.
+Until then no result is kept of a unit that opened that file, looked for it or listed a directory above it, so that unit runs each time.
 Directories stay, and so does all that a unit left which is kept, as a unit that lists the directory sees.
 An output has to be below the project, and no two units can have the same one, or one inside the other.
 Where an output can not be put back, as in a directory that the engine may not write, its unit fails without a run, `failed    <unit>: its output <name> can not be put back: <path>: <reason>`; a unit that needs it gets `no run`, and all others go on.

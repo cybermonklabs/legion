@@ -19,6 +19,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 thread_local! {
     static TOLD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -88,7 +89,8 @@ fn there(scratch: &Scratch) -> Vec<String> {
 
 /// Units that say themselves what they make: `path` is a file with one text, the same for each, or with the one after ` = `,
 /// `path/: a b` a directory with files of that text, and `path -> to` a link. `path => to` is a link that the unit makes and does
-/// not name as its output. More than one are separated by `, `. `place|path` is in the place of that name.
+/// not name as its output. `turn reads path` says whether that is there, and `turn lists path` what is in it. `waits` waits a bit.
+/// More than one are separated by `, `. `place|path` is in the place of that name.
 struct Says<'s> {
     scratch: &'s Scratch,
     version: &'static str,
@@ -194,6 +196,11 @@ impl<'s> Says<'s> {
         for (number, one) in scratch.read(&format!("says/{name}")).split(", ").enumerate() {
             let (place, one) = one.split_once('|').unwrap_or(("", one));
             let at = |path: &str| self.places.get(place).map_or(path.to_owned(), |place| format!("{place}/{path}"));
+            if one == "waits" {
+                // So that the times of what it writes say that it came after it was decided.
+                std::thread::sleep(Duration::from_millis(30));
+                continue;
+            }
             if let Some((path, to)) = one.split_once(" => ") {
                 let _ = fs::remove_file(scratch.path(path));
                 symlink(to, scratch.path(path)).unwrap();
@@ -216,10 +223,16 @@ impl<'s> Says<'s> {
                 dir
             } else if let Some((turn, read)) = one.split_once(" reads ") {
                 let found = if scratch.path(read).exists() { "there" } else { "nothing" };
-                scratch.write("found", found);
+                let into = if name == "read" { "found" } else { "found.beside" };
+                scratch.write(into, found);
                 self.found.borrow_mut().push(format!("{turn}: {found}"));
                 ran.asked.push(Asked::Alone(file(read)));
-                "found"
+                into
+            } else if let Some((_, dir)) = one.split_once(" lists ") {
+                let into = if name == "read" { "found" } else { "found.beside" };
+                scratch.write(into, &names(&scratch.path(dir)).join(" "));
+                ran.asked.push(Asked::Alone(Question::Dir(dir.to_owned())));
+                into
             } else {
                 let (path, text) = one.split_once(" = ").unwrap_or((one, "the same"));
                 scratch.write(&at(path), text);
@@ -366,7 +379,9 @@ fn what_a_result_has_stays_in_whichever_directory_another_one_had_it() {
             let is_there = |ends| (ends, format!("{}, 2", there.join(" ")), there.clone());
             let runs = [run(), run()];
             let case = format!("{before:?}, then {now:?}, all gone: {is_all_gone}");
-            assert_eq!(runs, [is_there(["restored", "ran"]), is_there(["kept", "kept"])], "{case}");
+            // Where a file stays that only the older result had, whoever lists the directory runs each time.
+            let copy = if is_unsure && there.iter().any(|one| !own(one)) { "ran" } else { "kept" };
+            assert_eq!(runs, [is_there(["restored", "ran"]), is_there(["kept", copy])], "{case}");
             assert_eq!(scratch.path("out/d/mine").exists(), has_mine, "{case}");
         }
     }
@@ -832,8 +847,11 @@ fn a_file_stays_to_which_a_link_of_a_unit_leads() {
         }
         says.found.borrow_mut().clear();
         let ends = [drive(now, 2), drive(now, 2)];
-        assert_eq!(ends, ["one restored, read ran, two kept", "one kept, read kept, two kept"], "{case}");
-        assert_eq!(*says.found.borrow(), ["read 2: there"], "{case}");
+        // What is read there is what `one` left, except where it is `two`'s.
+        let (read, found) = if case == "the link of a host" { ("kept", 1) } else { ("ran", 2) };
+        let right = ["one restored, read ran, two kept".to_owned(), format!("one kept, read {read}, two kept")];
+        assert_eq!(ends, right, "{case}");
+        assert_eq!(*says.found.borrow(), vec!["read 2: there"; found], "{case}");
     }
 }
 
@@ -917,7 +935,7 @@ fn a_name_goes_where_another_unit_has_another_name_of_the_file() {
 #[test]
 fn what_the_plug_in_leaves_for_another_unit_stays() {
     for needs in [vec![("one", "two")], vec![]] {
-        for (left, two, changed) in [("out/b", "out/b = 2", "out/b"), ("out/d/x", "out/d/: x y", "out/d/y")] {
+        for (left, two, changed) in [("out/b", "out/b = 2", "out/b"), ("out/d/x", "waits, out/d/: x y", "out/d/y")] {
             let scratch = Scratch::new();
             let mut says = Says { needs: needs.iter().copied().collect(), ..Says::new(&scratch) };
             says.drive(&[("one", left), ("two", "far/c")], &[]);
@@ -1261,6 +1279,195 @@ fn each_run_names_what_a_unit_left_that_is_gone() {
     }
 }
 
+/// What `one` left stays, as nobody can tell whose it is, and a unit rests on that: it opens the file or looks for it, or lists the
+/// directory, by whichever path. From nothing the file would not be there, so no result of that unit is kept, also not the one
+/// from when the file was there rightly, and not in a later run in which nothing is put back. Whoever looks elsewhere is kept.
+/// Once somebody takes the file away, it runs once more, and then it is kept.
+#[test]
+fn nothing_is_kept_that_rests_on_a_file_that_stays() {
+    for looks in ["reads out/b", "reads way/b", "reads last/b", "lists out", "lists way"] {
+        // `read` is decided after `one`, in the same round, or before it.
+        for needs in [vec![("read", "one")], vec![], vec![("one", "early")]] {
+            let scratch = Scratch::new();
+            scratch.write("src/own", "somebody's");
+            fs::create_dir_all(scratch.path("out")).unwrap();
+            ["way", "last"].iter().for_each(|link| symlink("out", scratch.path(link)).unwrap());
+            let says = Says { needs: needs.iter().copied().collect(), ..Says::new(&scratch) };
+            let read = format!("read 1 {looks}");
+            let of = |one| [("beside", "beside 1 reads src/own"), ("early", "far/e"), ("one", one), ("read", &*read)];
+            says.drive(&of("way/b"), &[]);
+            says.drive(&of("out/a"), &[]);
+            fs::remove_file(scratch.path("out/a")).unwrap();
+            let case = format!("{looks}, {needs:?}");
+            for one in ["restored", "kept", "kept"] {
+                let foreseen = says.status(&of("out/a"));
+                let ends = says.drive(&of("out/a"), &[]);
+                assert_eq!(words(&ends), format!("beside kept, early kept, one {one}, read ran"), "{case}: {ends:?}");
+                let End::Ran(why, _) = &ends["read"] else { panic!("{case}: {ends:?}") };
+                let why = format!("{why:?}");
+                assert!(why.contains("out/b") && why.contains("a result of one left"), "{case}: {why}");
+                assert!(matches!(foreseen["read"], Now::Runs(_)), "{case}: {foreseen:?}");
+                assert!(matches!(foreseen["beside"], Now::Holds(_)), "{case}: {foreseen:?}");
+                assert_eq!(there(&scratch), ["a", "b"], "{case}");
+            }
+            fs::remove_file(scratch.path("out/b")).unwrap();
+            // Where `read` ran before `one` in the first run of all, a result of it is from when nothing was there.
+            let had_nothing = needs.contains(&("one", "early")) && looks.starts_with("reads");
+            for read in [if had_nothing { "restored" } else { "ran" }, "kept"] {
+                let ends = says.drive(&of("out/a"), &[]);
+                assert_eq!(words(&ends), format!("beside kept, early kept, one kept, read {read}"), "{case}: {ends:?}");
+            }
+            assert_eq!(scratch.read("found"), if looks.starts_with("reads") { "nothing" } else { "a" }, "{case}");
+        }
+    }
+}
+
+/// The same for a unit that ran in the run that finds the file, before that or after: the run says that the next one starts it, and
+/// so that one does.
+#[test]
+fn what_ran_in_the_run_that_finds_a_file_that_stays_is_started_by_the_next_one() {
+    // `one` waits for the first of these, which runs, and `read` for nobody.
+    for waits_for in ["early", "then"] {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.path("out")).unwrap();
+        symlink("out", scratch.path("way")).unwrap();
+        let says = Says { needs: [("one", waits_for)].into(), ..Says::new(&scratch) };
+        let of = |one, other, read| [(waits_for, other), ("one", one), ("read", read)];
+        says.drive(&of("way/b", "far/e = 1", "read 1 reads far/e"), &[]);
+        says.drive(&of("out/a", "far/e = 1", "read 1 reads far/e"), &[]);
+        fs::remove_file(scratch.path("out/a")).unwrap();
+        let now = of("out/a", "far/e = 2", "read 2 reads out/b");
+        told();
+        let ends = says.drive(&now, &[]);
+        let lines = told();
+        assert_eq!(["one", waits_for, "read"].map(|unit| word(&ends[unit])), ["restored", "ran", "ran"]);
+        let is_line = |line: &&String| {
+            line.starts_with("read: ") && line.contains("the next run starts it") && line.contains("out/b")
+        };
+        assert_eq!(lines.iter().filter(is_line).count(), 1, "{waits_for}: {lines:?}");
+        for _ in 0..2 {
+            let ends = says.drive(&now, &[]);
+            assert_eq!(
+                ["one", waits_for, "read"].map(|unit| word(&ends[unit])),
+                ["kept", "kept", "ran"],
+                "{waits_for}"
+            );
+        }
+    }
+}
+
+/// The same for a file of a unit that the project does not have any more.
+#[test]
+fn nothing_is_kept_that_rests_on_what_a_unit_left_that_is_gone() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("out")).unwrap();
+    symlink("out", scratch.path("way")).unwrap();
+    scratch.write("src/own", "somebody's");
+    let says = Says::new(&scratch);
+    says.drive(&[("old", "way/a"), ("beside", "beside 1 reads src/own"), ("read", "read 1 reads out/a")], &[]);
+    let run = || {
+        let now = [("beside", "beside 1 reads src/own"), ("read", "read 1 reads out/a")];
+        says.with(&now, |engine| {
+            engine.clear_gone(&["old".to_owned()].into()).unwrap();
+            words(&drive::drive(engine, &[], 1).unwrap())
+        })
+    };
+    assert_eq!([run(), run()], ["beside kept, read ran"; 2]);
+    fs::remove_file(scratch.path("out/a")).unwrap();
+    assert_eq!([run(), run()], ["beside kept, read ran", "beside kept, read kept"]);
+}
+
+/// By another path the file that `one` left is an output that `two` has now. Whoever reads that rests on `two`, and is kept.
+#[test]
+fn what_rests_on_an_output_is_kept_though_another_result_left_it_by_another_path() {
+    for (left, two) in [("out/b", "way/b"), ("out/d/b", "waits, way/d/: b"), ("out/b", "way/b, two 1 lists out")] {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.path("out")).unwrap();
+        symlink("out", scratch.path("way")).unwrap();
+        let says = Says { needs: [("read", "two"), ("one", "two")].into(), ..Says::new(&scratch) };
+        let read = format!("read 1 reads {left}");
+        let read = ("read", &*read);
+        says.drive(&[("one", left), ("two", "far/2"), read], &[]);
+        let now = [("one", "far/1"), ("two", two), read];
+        says.drive(&now, &[]);
+        fs::remove_file(scratch.path("far/1")).unwrap();
+        let ends = says.drive(&now, &[]);
+        assert_eq!(words(&ends), "one restored, read kept, two kept", "{two}: {ends:?}");
+        assert_eq!(words(&says.drive(&now, &[])), "one kept, read kept, two kept", "{two}");
+    }
+}
+
+/// `one` had `a` once and has `b` later. As that is put back, `a` stays: a link is on the way to it, or the run does not come to
+/// `two`, which had it too. So the first result is whole again: once that is wanted, `one` is kept, and nothing takes `b` away,
+/// though it is nobody's. From nothing it would not be there, so whoever looks for it is not kept with what he found.
+#[test]
+fn nothing_is_kept_that_rests_on_an_older_file_of_a_unit_that_is_kept_since_another_one_stayed() {
+    for (first, of_two) in [("way/a", "far/3"), ("out/a", "out/a")] {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.path("out")).unwrap();
+        symlink("out", scratch.path("way")).unwrap();
+        let says = Says { needs: [("read", "one")].into(), ..Says::new(&scratch) };
+        let run = |one: &str, two: &str, turn, asked: &[&str]| {
+            words(&says.drive(&[("one", one), ("two", two), ("read", &format!("read {turn} reads out/b"))], asked))
+        };
+        run("far/0", of_two, 1, &[]);
+        run(first, "far/2", 1, &[]);
+        run("out/b, far/1", "far/2", 1, &[]);
+        fs::remove_file(scratch.path("far/1")).unwrap();
+        assert_eq!(run("out/b, far/1", "far/2", 1, &["one", "read"]), "one restored, read kept", "{first}");
+        assert_eq!(there(&scratch), ["a", "b"], "{first}");
+        let again = || [run(first, "far/2", 2, &[]), run(first, "far/2", 2, &[])];
+        assert_eq!(again(), ["one kept, read ran, two kept"; 2], "{first}");
+        fs::remove_file(scratch.path("out/b")).unwrap();
+        assert_eq!(again(), ["one kept, read ran, two kept", "one kept, read kept, two kept"], "{first}");
+    }
+}
+
+/// `two` gives a whole directory in which a file lies that `one` left and that nobody takes away, and does not empty it. So its
+/// result has that file, which it would not have from nothing: it is not kept, as nothing would show that once the directory was
+/// put back. What `two` wrote itself is its own, though it is the same, and so is what a whole result of it had there.
+#[test]
+fn a_directory_is_not_kept_with_a_file_that_another_unit_left() {
+    let cases = [
+        ("out/d/: x y", None, false),
+        ("waits, out/d/: x y z", None, true),
+        ("out/d/: x y", Some("waits, out/d/: x y z, far/2"), true),
+    ];
+    for (two, first, is_kept) in cases {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.path("out")).unwrap();
+        symlink("out", scratch.path("way")).unwrap();
+        let says = Says { needs: [("two", "one")].into(), ..Says::new(&scratch) };
+        let drive = |one: &str, two: &str| says.drive(&[("one", one), ("two", two)], &[]);
+        if let Some(first) = first {
+            assert_eq!(words(&drive("far/1", first)), "one ran, two ran");
+            fs::remove_dir_all(scratch.path("out/d")).unwrap();
+        }
+        drive("way/d/z", "far/2");
+        drive("far/1", "far/2");
+        fs::remove_file(scratch.path("far/1")).unwrap();
+        assert_eq!(words(&drive("far/1", two)), "one restored, two ran");
+        assert_eq!(tree(&scratch.path("out/d")), ["x", "y", "z"]);
+        let ends = drive("far/1", two);
+        assert_eq!(words(&ends), format!("one kept, two {}", if is_kept { "kept" } else { "ran" }), "{two}: {ends:?}");
+        if !is_kept {
+            let End::Ran(why, _) = &ends["two"] else { panic!("{ends:?}") };
+            let why = format!("{why:?}");
+            assert!(why.contains("out/d/z, which it did not write and a result of one left"), "{why}");
+        }
+        fs::remove_dir_all(scratch.path("out/d")).unwrap();
+        assert_eq!(words(&drive("far/1", two)), format!("one kept, two {}", if is_kept { "restored" } else { "ran" }));
+        assert_eq!(tree(&scratch.path("out/d")), if is_kept { &["x", "y", "z"][..] } else { &["x", "y"] }, "{two}");
+        assert_eq!(words(&drive("far/1", two)), "one kept, two kept", "{two}");
+    }
+    // What a tool leaves for itself in its own directory is no file of another unit.
+    let scratch = Scratch::new();
+    let says = Says::new(&scratch);
+    let ends = ["out/d/z", "out/d/: x y", "out/d/: x y"].map(|two| words(&says.drive(&[("two", two)], &[])));
+    assert_eq!(ends, ["two ran", "two ran", "two kept"]);
+    assert_eq!(tree(&scratch.path("out/d")), ["x", "y", "z"]);
+}
+
 /// The place of the file had a directory with one file once, and then a whole one, which is there now. That goes as a whole where the
 /// file comes back, and not first without the file that the second result left, as then it is not known as the unit's own.
 #[test]
@@ -1420,7 +1627,7 @@ fn a_status_says_what_the_run_does_with_what_was_left() {
         ("out/l -> ../far", "far/a", "out/c", Some("out/l is a symbolic link")),
         ("out/b", "far/a", "out/t -> b", Some("out/t of two may be the same file by another path")),
         ("out/b", "far/a", "way/b", Some("way/b of two may be the same file by another path")),
-        ("out/d/x", "far/a", "way/d/: y", Some("way/d of two may be the same file by another path")),
+        ("out/d/x", "far/a", "waits, way/d/: x y", Some("way/d of two may be the same file by another path")),
         ("out/b", "far/a", "last -> way", Some("last of two may be the same file by another path")),
     ] {
         let scratch = Scratch::new();
@@ -1483,11 +1690,11 @@ fn a_file_that_somebody_has_over_a_mount_stays() {
         return;
     }
     for [out, mnt] in [["out", "mnt"], ["mnt", "out"]] {
-        for of_a in ["d/: x", "d/x"] {
+        for (of_a, waits) in [("d/: x", "waits, "), ("d/x", "")] {
             let scratch = Scratch::new();
             mount(&scratch, "out", "mnt");
             let says = Says { needs: [("read", "a")].into(), ..Says::new(&scratch) };
-            let (was_b, now_a) = (format!("{out}/d/x"), format!("{mnt}/{of_a}"));
+            let (was_b, now_a) = (format!("{out}/d/x"), format!("{waits}{mnt}/{of_a}"));
             let read = |turn: u32| format!("read {turn} reads {mnt}/d/x");
             says.drive(&[("a", "far/c"), ("b", &was_b), ("free", "far/f1"), ("read", &read(1))], &[]);
             says.drive(&[("a", &now_a), ("b", "far/b"), ("free", "far/f1"), ("read", &read(1))], &[]);
@@ -1699,7 +1906,7 @@ fn a_file_that_another_unit_makes_now_stays() {
 fn a_file_goes_that_a_later_unit_had_once() {
     for (wanted, first, next, left) in [
         (&[][..], "one restored, read ran, two kept", "one kept, read kept, two kept", &[][..]),
-        (&["one", "read"], "one restored, read ran", "one kept, read kept", &["b"]),
+        (&["one", "read"], "one restored, read ran", "one kept, read ran", &["b"]),
     ] {
         let scratch = Scratch::new();
         fs::create_dir_all(scratch.path("out")).unwrap();
@@ -1718,8 +1925,8 @@ fn a_file_goes_that_a_later_unit_had_once() {
         assert_eq!(told(), [""; 0]);
         assert_eq!([(); 2].map(|()| drive("far/a", "far/c", 2, wanted)), [first, next], "{wanted:?}");
         assert_eq!(there(&scratch), left, "{wanted:?}");
-        let found = if left.is_empty() { "nothing" } else { "there" };
-        assert_eq!(*says.found.borrow(), [format!("read 2: {found}")], "{wanted:?}");
+        let found: &[&str] = if left.is_empty() { &["read 2: nothing"] } else { &["read 2: there"; 2] };
+        assert_eq!(*says.found.borrow(), found, "{wanted:?}");
     }
 }
 
@@ -1778,6 +1985,47 @@ fn nothing_is_written_through_a_link_that_a_result_left() {
     says.drive(&[("one", "out/l -> ../keep/k")], &[]);
     assert_eq!(words(&says.drive(&[("one", "out/l")], &[])), "one restored", "its own link");
     assert_eq!((scratch.read("out/l"), scratch.read("keep/k")), ("the same".to_owned(), "somebody's".to_owned()));
+}
+
+/// `one` and `two` each had a link once that leads to a file of somebody. The run that puts `one` back does not come to `two`, and
+/// the link goes all the same: else `three`, which has a file there and runs later, would write through it.
+#[test]
+fn a_link_goes_though_a_unit_had_it_to_which_the_run_does_not_come() {
+    let link = "out/l -> ../keep/k";
+    for of_two in [link, "way/l -> ../keep/k"] {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.path("out")).unwrap();
+        symlink("out", scratch.path("way")).unwrap();
+        scratch.write("keep/k", "somebody's");
+        let says = Says::new(&scratch);
+        says.drive(&[("one", link), ("two", "far/2")], &[]);
+        says.drive(&[("one", "far/1"), ("two", of_two)], &[]);
+        fs::remove_file(scratch.path("far/1")).unwrap();
+        told();
+        let now = [("one", "far/1"), ("two", "far/2"), ("three", "out/l")];
+        let restored = words(&says.drive(&now, &["one"]));
+        let ends = words(&says.drive(&now, &[]));
+        assert_eq!(scratch.read("keep/k"), "somebody's", "{of_two}");
+        assert_eq!((&*restored, &*ends), ("one restored", "one kept, three ran, two kept"), "{of_two}");
+        assert_eq!((told(), scratch.read("out/l")), (vec![], "the same".to_owned()), "{of_two}");
+    }
+
+    // What `two` has now it gets back.
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("out")).unwrap();
+    scratch.write("keep/k", "somebody's");
+    let says = Says::new(&scratch);
+    says.drive(&[("one", link), ("two", "far/2")], &[]);
+    let now = [("one", "far/1"), ("two", link)];
+    says.drive(&now, &[]);
+    fs::remove_file(scratch.path("far/1")).unwrap();
+    assert_eq!(words(&says.drive(&now, &["one"])), "one restored");
+    let ends = [(); 2].map(|()| words(&says.drive(&now, &[])));
+    assert_eq!(ends, ["one kept, two restored", "one kept, two kept"]);
+    assert_eq!(scratch.read("out/l"), "somebody's");
+    // But not in each run: the files of a unit that is gone are asked for each time.
+    let went = says.with(&now, |engine| engine.clear_gone(&["one".to_owned()].into()).unwrap());
+    assert_eq!((went, scratch.path("out/l").is_symlink()), (1, true));
 }
 
 /// The link that `one` left leads to a file, and one that `two` has leads to that link. It stays, or that of `two` would lead nowhere.
