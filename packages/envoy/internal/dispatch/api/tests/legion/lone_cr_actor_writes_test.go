@@ -238,39 +238,45 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 			}
 		})
 	}
-	t.Run("v1 comment thread", func(t *testing.T) {
-		key := issue(t)
-		root := testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Which day do we cut the release?"}, "alice"))
-		for _, sent := range identifierForms("session-follower") {
-			trimmed := strings.TrimSpace(sent)
-			legacy := strings.ContainsAny(trimmed, "\r\n")
-			for _, method := range []string{http.MethodPut, http.MethodDelete} {
-				if legacy && method == http.MethodDelete {
-					apitest.SeedExec(t, database, "a legacy thread follower",
-						`insert into comment_thread_follows (comment_id, session_id, follows) values ($1, $2, true)`, root, trimmed)
-				}
-				before := apitest.CountRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed)
-				response := apitest.DispatchRequest(t, handler, method, "/api/v1/comments/"+root+"/followers/"+url.PathEscape(sent), nil, "alice")
-				if legacy && method == http.MethodPut {
-					apitest.WantStatus(t, "the thread choice", response, http.StatusBadRequest)
-					if n := apitest.CountRows(t, database, `select count(*) from comment_thread_follows where comment_id = $1::uuid and session_id = $2`, root, trimmed); n != 0 {
-						t.Errorf("choices under invalid ID %q = %d, want none", trimmed, n)
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		t.Run(prefix+" comment thread", func(t *testing.T) {
+			key := issue(t)
+			root := testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Which day do we cut the release?"}, "alice"))
+			for _, sent := range identifierForms("session-follower") {
+				trimmed := strings.TrimSpace(sent)
+				legacy := strings.ContainsAny(trimmed, "\r\n")
+				for _, method := range []string{http.MethodPut, http.MethodDelete} {
+					if legacy && method == http.MethodDelete {
+						apitest.SeedExec(t, database, "a legacy thread follower",
+							`insert into comment_thread_follows (comment_id, session_id, follows) values ($1, $2, true)`, root, trimmed)
 					}
-					if n := apitest.CountRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed); n != before {
-						t.Errorf("invalid thread choice appended %d events, want none", n-before)
+					before := apitest.CountRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed)
+					response := apitest.DispatchRequest(t, handler, method, prefix+"/comments/"+root+"/followers/"+url.PathEscape(sent), nil, "alice")
+					if legacy && method == http.MethodPut {
+						apitest.WantStatus(t, "the thread choice", response, http.StatusBadRequest)
+						if n := apitest.CountRows(t, database, `select count(*) from comment_thread_follows where comment_id = $1::uuid and session_id = $2`, root, trimmed); n != 0 {
+							t.Errorf("choices under invalid ID %q = %d, want none", trimmed, n)
+						}
+						if n := apitest.CountRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed); n != before {
+							t.Errorf("invalid thread choice appended %d events, want none", n-before)
+						}
+						continue
 					}
-					continue
-				}
-				apitest.WantStatus(t, "the thread choice", response, http.StatusNoContent)
-				if n := apitest.CountRows(t, database, `select count(*) from comment_thread_follows where comment_id = $1::uuid and session_id = $2 and follows = $3`, root, trimmed, method == http.MethodPut); n != 1 {
-					t.Errorf("choices under %q = %d, want 1", trimmed, n)
-				}
-				if n := apitest.CountRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed); n != before+1 {
-					t.Errorf("choice events = %d, want %d", n, before+1)
+					status := http.StatusNoContent
+					if method == http.MethodPut && prefix == "/api/v2" {
+						status = http.StatusOK
+					}
+					apitest.WantStatus(t, "the thread choice", response, status)
+					if n := apitest.CountRows(t, database, `select count(*) from comment_thread_follows where comment_id = $1::uuid and session_id = $2 and follows = $3`, root, trimmed, method == http.MethodPut); n != 1 {
+						t.Errorf("choices under %q = %d, want 1", trimmed, n)
+					}
+					if n := apitest.CountRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed); n != before+1 {
+						t.Errorf("choice events = %d, want %d", n, before+1)
+					}
 				}
 			}
-		}
-	})
+		})
+	}
 }
 
 // Personal tokens keep the existing session trims in both the query and the body. Equal v2
