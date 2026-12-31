@@ -1001,12 +1001,15 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
 
   await page.keyboard.press("f");
   await expect(search, "f put no caret in the search box").toBeFocused();
-  await tabInto("question")(page, THREADS, seeded);
+  await page.keyboard.type("atomic");
+  await expect
+    .poll(() => firstRows(page, THREADS, 3), "the search for atomic left only the question")
+    .toEqual([seeded.rows.question]);
   await page.keyboard.press("Escape");
   await expect(threadsRow(page, seeded.rows.question)).toBeFocused();
-  await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
+  await expectAt(page, `${threadsAt(seeded.key, seeded.ids.clock)}&q=atomic`);
   await page.keyboard.press("o");
-  await expectAt(page, threadsAt(seeded.key, seeded.ids.question));
+  await expectAt(page, `${threadsAt(seeded.key, seeded.ids.question)}&q=atomic`);
   await expect(threadsPane(page).locator("[data-ask-answer]").first()).toBeVisible();
   await nextFrames(page);
   await expect(
