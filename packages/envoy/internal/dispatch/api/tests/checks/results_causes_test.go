@@ -255,11 +255,9 @@ func TestAForkAndItsParentAtOneNumberAreTwoCauses(t *testing.T) {
 	rig.github.Answer(messagesKey(apitest.ParityParentRepo, 62), discoveryRefused)
 	logged := captureProductionLog(t)
 	rig.Read(t, discoveryWriter, "the read whose commit heads neither pull request")
-	refused := attributionCause(apitest.ParityParentRepo, pastHeadCommit)
-	refused["upstream_status"] = "403"
 	loggedReadOf(t, logged, rig.issue, 0).wantCauses(t,
 		wantedCause{attributionCause(parityRepo, pastHeadCommit), reasonServerError},
-		wantedCause{refused, reasonUnseen})
+		wantedCause{attributionCause(apitest.ParityParentRepo, pastHeadCommit), "upstream_status=403"})
 }
 
 func TestAResultsReadNamesTheEarlierFailedReadItAnswersFrom(t *testing.T) {
