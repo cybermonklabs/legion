@@ -18,6 +18,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 
 	"github.com/sjawhar/envoy/githubrate"
 
@@ -76,12 +77,17 @@ type IssueCheckResults struct {
 }
 
 type ResultsView struct {
-	Standing      bool   `json:"-" dispatch:"private"`
-	Check         string `json:"-" dispatch:"private"`
-	NoComparisons bool   `json:"-" dispatch:"private"`
-	QueueWriters  bool   `json:"-" dispatch:"private"`
+	Standing      bool                   `json:"-" dispatch:"private"`
+	Check         string                 `json:"-" dispatch:"private"`
+	NoComparisons bool                   `json:"-" dispatch:"private"`
+	QueueWriters  bool                   `json:"-" dispatch:"private"`
+	PlaceAtACut   func(index int) string `json:"-" dispatch:"private"`
+	EveryResult   bool                   `json:"-" dispatch:"private"`
 }
 
+// ReadIssueChecksView reads the checks of the issue's Verification document that view keeps, with their
+// results. At a past time view.PlaceAtACut gives the JSON pointer in the answer of the check at an index
+// of those, or "" for one that the answer does not give. Without it they are the elements of /checks.
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
 	body, reader, err := s.discoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
@@ -153,6 +159,7 @@ func (s *Server) discoverIssueChecks(
 		checks[index].Results = results
 	}
 	var reader *ComparisonReader
+	compared := make([]comparison, len(checks))
 	if !atCut {
 		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
@@ -186,9 +193,14 @@ func (s *Server) discoverIssueChecks(
 		}
 		reader.headCI = headCI
 		for index := range checks {
-			if err := reader.answer(ctx, &checks[index]); err != nil {
+			if compared[index], err = reader.answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err
 			}
+		}
+	}
+	if !view.EveryResult {
+		for index := range checks {
+			withholdUnseenResults(ctx, &checks[index], compared[index])
 		}
 	}
 	if view.Check != "" {
@@ -199,6 +211,10 @@ func (s *Server) discoverIssueChecks(
 			checks = checks[index : index+1]
 		}
 	}
+	placeAtACut := view.PlaceAtACut
+	if placeAtACut == nil {
+		placeAtACut = asof.ElementsOf("/checks")
+	}
 	for index := range checks {
 		check := &checks[index]
 		if atCut {
@@ -206,7 +222,9 @@ func (s *Server) discoverIssueChecks(
 			if view.Standing {
 				keepResultsThatMayStand(check)
 			}
-			checkAtTheCut(ctx, check, index, ci)
+			if place := placeAtACut(index); place != "" {
+				checkAtTheCut(ctx, check, place, ci)
+			}
 		} else if view.Standing {
 			keepStandingResults(check)
 		}
@@ -497,7 +515,7 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 		quoted[index] = regexp.QuoteMeta(key)
 	}
 	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+		`)-` + keyshape.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
 	return words
 }
 
@@ -594,7 +612,7 @@ func SessionOf(actor model.Actor) string {
 }
 
 func (s *Server) ReadIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader) (IssueCheckResults, *ComparisonReader, error) {
-	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{})
+	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{EveryResult: true})
 }
 
 func (s *Server) RequireIssueExists(ctx context.Context, key string) error {

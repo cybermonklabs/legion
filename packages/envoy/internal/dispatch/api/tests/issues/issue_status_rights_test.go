@@ -50,7 +50,6 @@ var childStatusRoutes = []childStatusRoute{
 	{name: "v2 patch", method: http.MethodPatch, version: "v2"},
 	{name: "v1 cascade", method: http.MethodPost, version: "v1", suffix: "/status-change", cascade: true},
 	{name: "v2 cascade", method: http.MethodPatch, version: "v2", cascade: true},
-	{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes", marked: true},
 	{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes", marked: true},
 	{name: "v2 state", method: http.MethodPut, version: "v2", suffix: "/state", state: true},
 	{name: "v2 state cascade", method: http.MethodPut, version: "v2", suffix: "/state", state: true, cascade: true},

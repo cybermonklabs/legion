@@ -52,6 +52,7 @@ func (s *Server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	page.Person = query.Person
+	generation := s.ListAnswerGeneration()
 	basis, err := s.ReadCommentListBasis(r.Context(), core.IssueOwner(key))
 	if err == nil && !basis.OwnerHeld {
 		err = core.IssueNotFoundV2(key)
@@ -67,11 +68,11 @@ func (s *Server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 	}
 	trees := texttrees.Wanted(r)
 	etag := s.issueCommentsV2ETag(who, key, artifact, basis, commentThreadsPageText(page), trees)
-	s.AnswerCommentListV2(w, r, commentThreadsV2Route, key, etag, basis, func() (any, error) {
+	s.AnswerCommentListV2(w, r, generation, commentThreadsV2Route, key, etag, basis, func() (any, error) {
 		var selected threadpage.Selected
 		var comments []model.Comment
 		err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
-			if _, err := core.SeenIssueV2(r.Context(), tx, r); err != nil {
+			if _, err := core.SeenIssueV2(r.Context(), tx, key); err != nil {
 				return err
 			}
 			var err error
@@ -116,7 +117,7 @@ func (s *Server) listIssueMessageThreadsV2(w http.ResponseWriter, r *http.Reques
 	var selected threadpage.Selected
 	var rows messageThreadRows
 	err = s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
-		ctx, err := core.SeenIssueV2(r.Context(), tx, r)
+		ctx, err := core.SeenIssueV2(r.Context(), tx, key)
 		if err != nil {
 			return err
 		}

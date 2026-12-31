@@ -86,6 +86,8 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 		{"/api/v1/issues/" + issues["open node"] + "/asks?order=activity&state=open", []string{"open node"}},
 		{"/api/v1/issues/" + issues["open row"] + "/asks?state=all&include_issue_open=1&document=" + seeded.OpenRow.Issue.Spec, nil},
 		{"/api/v1/issues/" + issues["open node"] + "/asks?state=all&include_issue_open=1&document=" + seeded.OpenNode.Issue.Spec, []string{"open node"}},
+		{"/api/v2/issues/" + issues["open row"] + "/asks?include_issue_open=true&artifact=" + seeded.OpenRow.Issue.Spec, nil},
+		{"/api/v2/issues/" + issues["open node"] + "/asks?include_issue_open=true&artifact=" + seeded.OpenNode.Issue.Spec, []string{"open node"}},
 		{"/api/v1/artifacts/" + document + "/asks?state=open", []string{"document open node", "document plain"}},
 		{"/api/v2/artifacts/" + document + "/asks?state=open", []string{"document open node", "document plain"}},
 		{"/api/v1/artifacts/" + document + "/asks?state=answered", []string{"document open row"}},
@@ -222,7 +224,7 @@ func TestAPriorityCountsTheAsksOpenInTheirRows(t *testing.T) {
 	for priority, key := range issues {
 		apitest.CreateTestPriority(t, rig.handler, map[string]any{"id": priority, "title": priority, "owner": "alice"}, "alice")
 		apitest.OutsidePerson("alice").Must(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+key,
-			map[string]any{"advances": []string{priority}, "advances_revision": apitest.ReadTestIssue(t, rig.handler, key).AdvancesRevision}, http.StatusOK)
+			map[string]any{"advances": []string{priority}, "advances_revision": apitest.ReadIssue(t, rig.handler, key, "alice").AdvancesRevision}, http.StatusOK)
 	}
 	apitest.CloseOverItsOpenAsk(t, rig.database, closing.Key)
 	want := map[string]int{

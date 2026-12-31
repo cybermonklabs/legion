@@ -200,6 +200,7 @@ type documentQuestionsRead struct {
 	queued        bool
 	blocks        []pmdoc.QuestionBlock
 	cachedByNum   map[int32]cachedVersionBlocks
+	generation    uint64
 	sql           string
 	args          []any
 	row           pgx.Row
@@ -241,7 +242,7 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 	if read.queued {
 		latestSelect = `null::integer, 0::bigint, false, null::text`
 	} else {
-		cachedNumbers, cachedStamps, read.cachedByNum = cache.snapshot(read.cacheKey, pmdoc.ServedSchema())
+		cachedNumbers, cachedStamps, read.cachedByNum, read.generation = cache.snapshot(read.cacheKey, pmdoc.ServedSchema())
 		numParam := args.param(cachedNumbers)
 		stampParam := args.param(cachedStamps)
 		skipped := `not dv.visible`
@@ -361,7 +362,7 @@ func (r documentQuestionsRead) scan(row pgx.Row) (QuestionMapMeta, error) {
 			return meta, nil
 		}
 		var err error
-		if blocks, err = r.cache.versionBlocks(r.cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, r.cachedByNum); err != nil {
+		if blocks, err = r.cache.versionBlocks(r.cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, r.cachedByNum, r.generation); err != nil {
 			return QuestionMapMeta{}, err
 		}
 		if len(blocks) == 0 {
@@ -514,17 +515,21 @@ func copiedFromTupleJoin(alias string) string {
 		) c`
 }
 
+func copiedBlocks(columns, document string) string {
+	return `select ` + columns + ` from document_blocks d
+		` + copiedFromTupleJoin("d") + `
+		where d.artifact_id = ` + document + `::uuid and d.node_address is not null and c.asserted`
+}
+
+// CopiedAsks selects, as text, the ids of the asks whose questions the blocks of the document copied.
+func CopiedAsks(document string) string { return copiedBlocks(`c.to_id`, document) }
+
 type BlockCopiedFrom struct {
 	Node, Ask string
 }
 
 func DocumentCopiedFrom(ctx context.Context, q store.Queryer, doc string) (map[string]BlockCopiedFrom, error) {
-	rows, err := q.Query(ctx, `
-		select d.block_id, d.node_address, c.to_id
-		from document_blocks d
-		`+copiedFromTupleJoin("d")+`
-		where d.artifact_id = $1::uuid and d.node_address is not null and c.asserted
-	`, doc)
+	rows, err := q.Query(ctx, copiedBlocks(`d.block_id, d.node_address, c.to_id`, `$1`), doc)
 	if err != nil {
 		return nil, err
 	}

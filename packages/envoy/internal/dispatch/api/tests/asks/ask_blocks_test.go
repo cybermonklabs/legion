@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,11 +45,9 @@ func TestAnAnsweredBlockAskReadsAnsweredInTheAsksOfItsDocumentsText(t *testing.T
 		t.Fatalf("create indexed ask: status=%d body=%s", created.Code, created.Body.String())
 	}
 	askID := apitest.DecodeBody[model.Ask](t, created).ID
-	if _, err := database.Pool.Exec(context.Background(), `
+	facts.ExecItems(t, database.Pool, `
 		update asks set block_id = 'ask-1', block_artifact_id = $2 where id = $1
-	`, askID, issue.PrimaryArtifactID); err != nil {
-		t.Fatalf("attach indexed ask to block: %v", err)
-	}
+	`, askID, issue.PrimaryArtifactID)
 	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 		"selected": []string{}, "text": "Yes.",
 	}, "alice")
@@ -82,16 +81,21 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 		t.Fatalf("create indexed ask: status=%d body=%s", created.Code, created.Body.String())
 	}
 	askID := apitest.DecodeBody[model.Ask](t, created).ID
-	if _, err := database.Pool.Exec(context.Background(), `
+	facts.ExecItems(t, database.Pool, `
 		update asks set block_id = 'ask-1', block_artifact_id = $2 where id = $1
-	`, askID, issue.PrimaryArtifactID); err != nil {
-		t.Fatalf("attach indexed ask to block: %v", err)
-	}
+	`, askID, issue.PrimaryArtifactID)
 	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 		"selected": []string{"Ship"}, "text": "Ship it now.",
 	}, "alice")
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
+	}
+	references := "/api/v2/reference-reads?read=/api/v2/asks/" + askID
+	for _, readsAsks := range []bool{true, false} {
+		response := apitest.TextRead(t, handler, references, readsAsks)
+		if vary := response.Header().Values("Vary"); response.Code != http.StatusOK || !slices.Contains(vary, contracts.DispatchAsksHeader) {
+			t.Errorf("GET %s (Dispatch-Asks %t): %d with Vary = %v, want 200 with %s named in it", references, readsAsks, response.Code, vary, contracts.DispatchAsksHeader)
+		}
 	}
 	type servedText struct {
 		Markdown string          `json:"markdown"`

@@ -164,24 +164,10 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	reading := core.ReadSearchQuery(searchText)
 	parameters := core.SearchParameters{Text: searchText, Project: project, NumberProject: numberProject,
 		Status: status, Author: author, Since: since, Kinds: kinds, KindsNamed: len(query["kind"]) > 0, Limit: limit, Offset: offset,
-		KeywordsOnly: keywordsOnly, Trees: texttrees.Wanted(r), Reading: &reading, Who: who, Viewer: viewer}
-	parameters, err := s.StartSearch(r.Context(), parameters)
-	if err != nil {
-		s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), s.SearchSpan(r.Context()), err))
+		KeywordsOnly: keywordsOnly, Trees: texttrees.Wanted(r), Reading: &reading, Who: who, Viewer: viewer, HitsPointer: "/results"}
+	parameters, started := s.startSearchAtItsTime(w, r, parameters)
+	if !started {
 		return
-	}
-	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		versions, err := s.Deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time(), parameters.Deadline.Sub(parameters.Clock.Now()))
-		var notReached *store.TextVersionsNotReachedError
-		switch {
-		case errors.As(err, &notReached):
-			writeSearchNotFilled(w, r, cut, notReached)
-			return
-		case err != nil:
-			s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), s.SearchSpan(r.Context()), err))
-			return
-		}
-		parameters.Versions = &versions
 	}
 	parameters.LogKey = s.searchRequestKey(parameters)
 	response, err := s.searchAnswer(r, origin, parameters)
@@ -194,7 +180,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 }
 
 func searchTextProblem(searchText string) *apicode.Refused {
-	if utf8.RuneCountInString(searchText) < 2 && !core.SearchIssueNumberPattern.MatchString(searchText) {
+	if _, isNumber := text.WrittenIssueNumber(searchText); utf8.RuneCountInString(searchText) < 2 && !isNumber {
 		return core.Errorf(apicode.InvalidQuery, "q must be at least 2 characters")
 	}
 	if length := text.Units16(searchText); length > contracts.SearchQueryMax {
@@ -212,7 +198,7 @@ func searchQueryTooComplex(err error) bool {
 }
 
 func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters core.SearchParameters) (displaymodel.SearchResponse, error) {
-	parameters.VectorArms = parameters.Versions == nil && r.Header.Get(core.MeaningVectorArmsHeader) == "on"
+	parameters.VectorArms = r.Header.Get(core.MeaningVectorArmsHeader) == "on"
 	ctx := r.Context()
 	span := s.SearchSpan(ctx)
 	parameters, err := s.StartSearch(ctx, parameters)

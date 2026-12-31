@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type askThreadItem struct {
@@ -113,7 +114,7 @@ func TestAskThreadsPageByTheirNewestActivity(t *testing.T) {
 
 	at := time.Date(2025, 1, 1, 0, 0, 0, 120000000, time.UTC)
 	fifth, sixth := threads.open(t, asker, "The fifth?"), threads.open(t, asker, "The sixth?")
-	apitest.LegionExec(t, database, `update asks set created_at = $2 where id = any($1::uuid[])`, []string{fifth, sixth}, at)
+	facts.ExecItems(t, database.Pool, `update asks set created_at = $2 where id = any($1::uuid[])`, []string{fifth, sixth}, at)
 	tied := []string{max(fifth, sixth), min(fifth, sixth)}
 	read := threads.require(t, "limit=1&offset=4", 6, tied[0])
 	if want := "2025-01-01T00:00:00.120000Z"; read[0].LastActivityAt != want {
@@ -181,26 +182,6 @@ func TestAskThreadsRefuseAPositionOrAFilterThatTheyCannotRead(t *testing.T) {
 	refused("offset=-1", "INVALID_OFFSET")
 }
 
-func TestAnAskThreadPageKeepsItsValidatorUntilAThreadMoves(t *testing.T) {
-	t.Parallel()
-	threads := newAskThreads(t, testserver.NewTestHandler(t))
-	alice := apitest.OutsidePerson("alice")
-	ask := threads.open(t, alice, "Read twice?")
-	for _, query := range []string{"", "include=thread"} {
-		target := threads.target(query)
-		etag := apitest.ListETagOf(t, testserver.ListRead(t, threads.handler, target, apitest.ListReadOptions{}), "the first read")
-		if again := apitest.ListETagOf(t, testserver.ListRead(t, threads.handler, target, apitest.ListReadOptions{}), "the second read"); again != etag {
-			t.Fatalf("?%s: two reads of one page carry the ETags %s and %s", query, etag, again)
-		}
-		apitest.RequireNotModified(t, testserver.ListRead(t, threads.handler, target, apitest.ListReadOptions{Etag: etag}), etag, "a read with the ETag")
-		threads.reply(t, alice, ask, "A new reply.")
-		moved := testserver.ListRead(t, threads.handler, target, apitest.ListReadOptions{Etag: etag})
-		if after := apitest.ListETagOf(t, moved, "the read after a reply"); after == etag {
-			t.Fatalf("?%s: the ETag %s stays after a new reply", query, etag)
-		}
-	}
-}
-
 type snapshotThreads struct {
 	askThreads
 	rig *testserver.PrivateProjectRig
@@ -240,6 +221,41 @@ func TestAskThreadsJudgeTheirReaderInTheSnapshotOfTheirPage(t *testing.T) {
 	}
 	if code, _ := testserver.RefusalOf(t, lost); lost.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" {
 		t.Errorf("a reader who lost the project after the gate reads %d %s, want 404 ISSUE_NOT_FOUND", lost.Code, lost.Body)
+	}
+}
+
+func TestAskThreadsNameTheSourceOfAPriorityByTheSnapshotOfTheirPage(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.AfterTheViewerRead{}
+	threads := newSnapshotThreads(t, hook)
+	apitest.RequireTaken(t, "give the private issue P1", threads.rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+threads.issue, map[string]any{"priority": 1}), http.StatusOK)
+	source := threads.issue
+	threads.issue = threads.rig.Issue(t, apitest.BrokerTestProject, "Under the private issue", map[string]any{"parent": source})
+	threads.rig.OpenAsk(t, threads.issue)
+	require := func(when, from string) {
+		t.Helper()
+		page := apitest.DecodeBody[struct {
+			Items []struct {
+				ResolvedPriority *int    `json:"resolved_priority"`
+				PriorityFrom     *string `json:"priority_from"`
+			} `json:"items"`
+		}](t, apitest.WantStatus(t, when, threads.read(t, ""), http.StatusOK))
+		if len(page.Items) != 1 || page.Items[0].ResolvedPriority == nil || *page.Items[0].ResolvedPriority != 1 {
+			t.Fatalf("%s: the page holds %s, want one ask with resolved_priority 1", when, apitest.AsJSON(t, page))
+		}
+		if named := page.Items[0].PriorityFrom; (named == nil) != (from == "") || named != nil && *named != from {
+			t.Errorf("%s: the page is %s, want priority_from %q", when, apitest.AsJSON(t, page), from)
+		}
+	}
+	require("the read before the loss", source)
+
+	hook.Act = func() {
+		apitest.TakeProjectFromTheReader(t, threads.rig.Database, threads.rig.Deps.Events, apitest.PrivateTestProject)
+	}
+	hook.Armed.Store(true)
+	require("the read whose reader loses the private project after the gate", "")
+	if !hook.Ran.Load() {
+		t.Fatal("the read asked nothing of what its reader sees, so nothing was taken from them")
 	}
 }
 

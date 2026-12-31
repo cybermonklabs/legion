@@ -34,8 +34,7 @@ func ciPassesWithin(ctx context.Context, pool *store.Pool, liveWindow time.Durat
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var newest bool
-			pass, live, err := core.ScanCIPass(rows, &newest)
+			pass, live, newest, err := core.ScanCIPass(rows)
 			if err != nil {
 				return err
 			}

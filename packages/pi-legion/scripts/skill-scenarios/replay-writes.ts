@@ -12,6 +12,8 @@ import {
   type RoundTripAnswer,
 } from "./dispatch-blocks";
 import { artifactSlug, modelString } from "./dispatch-model";
+import { isV2, refusedAtV2 } from "./dispatch-v2";
+import { v1Write, v2WriteAnswer } from "./dispatch-v2-writes";
 import { chosenComponents, chosenDependencies, filedIssue } from "./filed-issue";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
@@ -158,12 +160,6 @@ function refuseClosedUpdate(issue: Json, input: Json, status: string | undefined
     refuseClosed(issue);
 }
 
-function withoutVersions(answer: Answer): Answer {
-  const { artifact, ...body } = answer.body as { readonly artifact: Json };
-  const { versions: _versions, ...document } = artifact;
-  return answer.withBody({ ...body, artifact: document });
-}
-
 export class ReplayWrites {
   readonly memory: RunMemory;
   readonly #parser: DispatchParser;
@@ -183,7 +179,24 @@ export class ReplayWrites {
     return this.#parser.roundTrip(route, body);
   }
 
-  async write(request: WriteRequest): Promise<WriteOutcome> {
+  async write(sent: WriteRequest): Promise<WriteOutcome> {
+    const { pathname } = sent.url;
+    if (!isV2(pathname) || goPathSegments(pathname) === undefined) return this.#write(sent, false);
+    const key = sent.headers.get(IDEMPOTENCY_KEY_HEADER);
+    const headers: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
+    const at = v1Write(sent);
+    if ("refused" in at) return { response: at.refused, answered: true };
+    if ("reason" in at)
+      return {
+        response: await refusedAtV2(pathname, recordedWriteRefusal("dispatch", headers)),
+        answered: false,
+        reason: at.reason,
+      };
+    const outcome = await this.#write(at.request, true);
+    return { ...outcome, response: await v2WriteAnswer(sent.url, outcome.response, this.memory) };
+  }
+
+  async #write(request: WriteRequest, atV2: boolean): Promise<WriteOutcome> {
     const segments = goPathSegments(request.url.pathname);
     if (segments === undefined) return { response: badRequestPath(), answered: true };
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
@@ -193,7 +206,7 @@ export class ReplayWrites {
     const met: MetPaths = new Set();
     const reads: BodyReads = {};
     try {
-      answer = await this.#route(request, segments, met, reads);
+      answer = await this.#route(request, segments, met, reads, atV2);
     } catch (error) {
       if (error instanceof Refused) {
         answer = error.answer;
@@ -230,24 +243,14 @@ export class ReplayWrites {
     request: WriteRequest,
     segments: readonly string[],
     met: MetPaths,
-    reads: BodyReads
+    reads: BodyReads,
+    atV2: boolean
   ): Promise<Answer> {
     const { method, url } = request;
-    const [api, version, kind, id, sub, ...rest] = segments;
+    const [api, v1, kind, id, sub, ...rest] = segments;
     const route = `${method} ${url.pathname}`;
-    const uploads =
-      kind === "issues" && id !== undefined && sub === "artifacts" && method === "POST";
-    const movedToV2 =
-      uploads ||
-      (kind === "artifacts" &&
-        method === "POST" &&
-        (sub === "edits" || sub === "approval-requests"));
-    if (api !== "api" || !(version === "v1" || (version === "v2" && movedToV2)) || rest.length > 0)
+    if (api !== "api" || v1 !== "v1" || rest.length > 0)
       throw new NotAnswered(`${route} is not a write the stand-in answers`);
-    if (uploads) {
-      const answer = await this.#upload(id, request, met);
-      return version === "v1" ? answer : withoutVersions(answer);
-    }
     const json = (pattern: string) =>
       jsonBody(this.#parser, `${method} ${pattern}`, request.bytes, reads);
     if (kind === "issues" && id === undefined && method === "POST")
@@ -261,9 +264,10 @@ export class ReplayWrites {
         return postComment(this.memory, this.#parser, id, json("/api/v1/issues/{key}/comments"));
       if (sub === "messages" && method === "POST")
         return postMessage(this.memory, id, json("/api/v1/issues/{key}/messages"));
+      if (sub === "artifacts" && method === "POST") return this.#upload(id, request, met);
     }
     if (kind === "artifacts" && id !== undefined && method === "POST") {
-      if (sub === "edits") return this.#edit(id, request.bytes, met, reads, version === "v2");
+      if (sub === "edits") return this.#edit(id, request.bytes, met, reads, atV2);
       if (sub === "approval-requests")
         return requestApproval(
           this.memory,
@@ -511,7 +515,13 @@ export class ReplayWrites {
     );
   }
 
-  #edit(id: string, bytes: Uint8Array, met: MetPaths, reads: BodyReads, atV2: boolean): Answer {
+  #edit(
+    id: string,
+    bytes: Uint8Array,
+    met: MetPaths,
+    reads: BodyReads,
+    atV2: boolean
+  ): Answer {
     const body = new TextDecoder().decode(bytes);
     const { ops, untyped } = this.#parser.editOps(body);
     if (untyped) reads.untyped = "POST /api/v1/artifacts/{id}/edits";

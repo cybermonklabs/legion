@@ -30,6 +30,7 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "notes.md", "# Notes\n\nOne.\n").Artifact
 	for _, test := range []struct{ what, method, target, want string }{
 		{"a route of its own", http.MethodGet, "/api/v1/issues/" + key, "/api/v2/issues/" + key},
+		{"a list whose successor asks one state of it", http.MethodGet, "/api/v1/issues/" + key + "/proposed", "/api/v2/issues/" + key + "/nodes?state=proposed"},
 		{"a row that became a filter", http.MethodGet, "/api/v1/issues/" + key + "/artifacts/" + notes.Slug,
 			"/api/v2/issues/" + key + "/artifacts?slug=" + url.QueryEscape(notes.Slug)},
 		{"a row whose successor binds its path", http.MethodGet, "/api/v1/me/documents/" + notes.ID + "/read",
@@ -109,7 +110,7 @@ func TestASlugRowLinksTheValueItsHandlerResolved(t *testing.T) {
 		t.Errorf("GET %sno-such-document/versions/1 answered %d with Link %q, want 404 and %q", owner, missing.Code, missing.Header().Get("Link"), want)
 	}
 	keep := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.ID+"/blocks/b-heading/keep", map[string]string{}, "alice")
-	if want := unfilledLinkOf("PUT /api/v2/issues/{key}/decisions/{block_id}/state"); keep.Code != http.StatusBadRequest || keep.Header().Get("Link") != want {
+	if want := apitest.SuccessorLinkOf("/api/v2/artifacts/" + plan.ID + "/decisions/b-heading/state"); keep.Code != http.StatusBadRequest || keep.Header().Get("Link") != want {
 		t.Errorf("POST /api/v1/artifacts/%s/blocks/b-heading/keep {} answered %d %s with Link %q, want 400 and %q", plan.ID, keep.Code, keep.Body.String(), keep.Header().Get("Link"), want)
 	}
 }

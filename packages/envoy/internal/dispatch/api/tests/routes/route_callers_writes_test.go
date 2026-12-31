@@ -63,9 +63,9 @@ func callerWrites() map[string]callerRequest {
 			map[string]any{"question": "Which way does alice go?"}, "alice")
 		return testserver.IdOf(t, "alice's ask", created)
 	}
-	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+	now := func() string { return apitest.DriveClock(0, time.RFC3339Nano) }
 
-	reported := callerTourWrites()[reportWriteRow]
+	reported := callerTourWrites(testserver.TourSteps())[reportWriteRow]
 	add(reportWriteRow, func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		t.Helper()
 		made := reported.Setup(t, tour)
@@ -143,11 +143,7 @@ func callerWrites() map[string]callerRequest {
 
 	add("POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		made := tour.Issue(t)
-		block, sum := tour.Decision(t, made)
-		var document string
-		if err := tour.Database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and name = 'choices.md'`, made.Key).Scan(&document); err != nil {
-			t.Fatalf("read the decisions document of %s: %v", made.Key, err)
-		}
+		document, block, sum := tour.DocumentDecision(t, made)
 		return callerSend{target: "/api/v1/artifacts/" + document + "/blocks/" + block + "/keep", body: map[string]any{"text_sha256": sum}}
 	})
 	add("POST /api/v1/artifacts/{id}/versions/{number}/reviews", func(t *testing.T, tour *testserver.RouteTour) callerSend {
@@ -255,12 +251,12 @@ func callerWrites() map[string]callerRequest {
 		return callerSend{target: "/api/v1/me/agents/" + apitest.TourSession + "/state", body: map[string]any{"pinned": true}}
 	})
 	add("PUT /api/v1/me/asks/{id}/snooze", byID("/api/v1/me/asks/", "/snooze", ask, map[string]any{
-		"snoozed_until": time.Now().Add(apitest.PastTheRun).UTC().Format(time.RFC3339),
+		"snoozed_until": apitest.DriveClock(apitest.PastTheRun, time.RFC3339),
 	}))
 	add("DELETE /api/v1/me/asks/{id}/snooze", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		asked := ask(t, tour)
 		snoozed := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/me/asks/"+asked+"/snooze",
-			map[string]any{"snoozed_until": time.Now().Add(apitest.PastTheRun).UTC().Format(time.RFC3339)}, "alice")
+			map[string]any{"snoozed_until": apitest.DriveClock(apitest.PastTheRun, time.RFC3339)}, "alice")
 		if snoozed.Code != http.StatusOK {
 			t.Fatalf("snooze ask %s: status=%d body=%s", asked, snoozed.Code, apitest.CutBody(snoozed.Body.String()))
 		}
@@ -478,6 +474,7 @@ func callerWrites() map[string]callerRequest {
 	onDocument("POST /api/v1/artifacts/{id}/_test/stored-version", map[string]any{"markdown": "- [x] one\n"})
 	plain("POST /api/v1/artifacts/_test/quiesce", nil)
 	plain("PUT /api/v1/artifacts/_test/version-pass", nil)
+	plain("POST /api/v1/database/_test/forget", nil)
 	hook("POST /api/v1/github/_test/age", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
 		if _, err := tour.Database.Pool.Exec(t.Context(), `
 			insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)

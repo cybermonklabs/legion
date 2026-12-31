@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -154,6 +155,7 @@ func followersAcrossTheBackfill(t *testing.T) {
 	}
 
 	previousAsker, previousFollower := "019a1c0c-2222-7000-8000-000000000001", "019a1c0c-2222-7000-8000-000000000002"
+	facts.LetRowsDiffer(t, database.Pool)
 	var previous string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into asks (issue_key, author, question) values ($1, $2, 'Who followed before?') returning id::text
@@ -203,6 +205,9 @@ func followersAcrossTheBackfill(t *testing.T) {
 	apiBefore, previousBefore := read(opened.ID), read(previous)
 	if got, want := followedBy(opened.ID), []string{"session:" + asker["id"].(string), "session:" + follower}; !slices.Equal(got, want) {
 		t.Fatalf("the ask opened and followed through the API answers followed_by %v before the backfill, want %v", got, want)
+	}
+	if got := followedBy(previous); len(got) != 0 {
+		t.Fatalf("the previous release's ask answers followed_by %v before the backfill, want none", got)
 	}
 	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("backfill: %v", err)
@@ -868,9 +873,9 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 	owned.priority = apitest.CreateTestPriority(t, handler, map[string]any{"title": "A priority of the deployment"}, "alice").ID
 	owned.deployRepo = "acme/widgets"
 	apitest.PostDeploy(t, handler, map[string]any{"repo": owned.deployRepo, "program": "worker", "commit": apitest.HeadCommit}, http.StatusCreated)
-	attested := apitest.NamedAttestationPath("/api/v1", issue.Key, owned.deployRepo+"/7")
+	attested := apitest.NamedAttestationPath("/api/v2", issue.Key, owned.deployRepo+"/7")
 	apitest.RequireAttestationResponse(t, apitest.SessionRequest(t, handler, http.MethodPut, attested, apitest.AttestationBody(apitest.DaemonSessionOf("TEST"), owned.step, "pass")))
-	owned.attestationKey = strings.TrimPrefix(attested, "/api/v1/issues/"+issue.Key+"/pull-request-attestations/")
+	owned.attestationKey = strings.TrimPrefix(attested, "/api/v2/issues/"+issue.Key+"/pull-request-attestations/")
 	owned.attestations = apitest.AsJSON(t, apitest.ListedAttestations(t, handler, "/api/v1", issue.Key))
 	owned.goingRun = apitest.StartCommandBarRun(t, handler, "alice")
 	if stopped := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.CommandBarRuns+"/"+owned.goingRun+"/state",
@@ -969,32 +974,42 @@ type reasoningProbe struct {
 }
 
 func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
-	under := "/api/v1/issues/" + owned.otherIssue
+	under, underV2 := "/api/v1/issues/"+owned.otherIssue, "/api/v2/issues/"+owned.otherIssue
 	node := func(of lensOrConstraint, route string) string {
 		return under + apitest.NodePath(of.storeAddress(), route)
 	}
+	nodeV2 := func(of lensOrConstraint, route string) string {
+		return underV2 + apitest.NodePath(of.storeAddress(), route)
+	}
+	risk := map[string]any{"lens": owned.premortem.address, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard."}
+	finding := map[string]any{"text": "A finding written under another project's issue."}
+	pointer := map[string]any{"kind": graphstore.TupleHasKind, "action": "retarget", "from": "trade-off", "to": "botec"}
+	constraint := map[string]any{"standard": "A standard of the other project", "reference": "Its notes"}
 	return map[string]reasoningProbe{
 		"POST /api/v1/issues/{key}/lenses": {target: under + "/lenses", refused: "NOT_FOUND",
 			body: map[string]any{"on": "dispatch://" + owned.issue + "/spec", "kind": "trade-off"}},
-		"POST /api/v1/issues/{key}/risks": {target: under + "/risks", refused: "NOT_FOUND", body: map[string]any{
-			"lens": owned.premortem.address, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
-		}},
-		"POST /api/v1/issues/{key}/nodes/{id}/findings": {target: node(owned.tradeoff, "findings"), refused: "NOT_FOUND",
-			body: map[string]any{"text": "A finding written under another project's issue."}},
-		"POST /api/v1/issues/{key}/nodes/{id}/pointers": {target: node(owned.tradeoff, "pointers"), refused: "NOT_FOUND",
-			body: map[string]any{"kind": graphstore.TupleHasKind, "action": "retarget", "from": "trade-off", "to": "botec"}},
+		"POST /api/v1/issues/{key}/risks":               {target: under + "/risks", refused: "NOT_FOUND", body: risk},
+		"POST /api/v2/issues/{key}/risks":               {target: underV2 + "/risks", refused: "NOT_FOUND", body: risk},
+		"POST /api/v1/issues/{key}/nodes/{id}/findings": {target: node(owned.tradeoff, "findings"), refused: "NOT_FOUND", body: finding},
+		"POST /api/v2/issues/{key}/nodes/{id}/findings": {target: nodeV2(owned.tradeoff, "findings"), refused: "NOT_FOUND", body: finding},
+		"POST /api/v1/issues/{key}/nodes/{id}/pointers": {target: node(owned.tradeoff, "pointers"), refused: "NOT_FOUND", body: pointer},
+		"POST /api/v2/issues/{key}/nodes/{id}/pointers": {target: nodeV2(owned.tradeoff, "pointers"), refused: "NOT_FOUND", body: pointer},
 		"POST /api/v1/issues/{key}/nodes/{id}/state": {target: node(owned.premortem, "state"), refused: "NOT_FOUND",
 			body: map[string]any{"state": graphstore.StateOvertaken}},
 		"POST /api/v1/issues/{key}/nodes/{id}/settle": {target: node(owned.tradeoff, "settle"), refused: "NOT_FOUND",
 			body: map[string]any{}},
+		"PUT /api/v2/issues/{key}/nodes/{id}/state": {target: nodeV2(owned.tradeoff, "state"), refused: "NOT_FOUND",
+			body: map[string]any{"state": graphstore.StateSettled}},
 		"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": {
 			target: under + "/artifacts/" + owned.slug + "/premortem-convert", refused: "ARTIFACT_NOT_FOUND",
 			body: map[string]any{"prevented_by": []any{}, "dry_run": true},
 		},
-		"POST /api/v1/issues/{key}/constraints": {target: under + "/constraints",
-			body: map[string]any{"standard": "A standard of the other project", "reference": "Its notes"}},
-		"GET /api/v1/issues/{key}/constraints": {target: under + "/constraints"},
-		"GET /api/v1/issues/{key}/proposed":    {target: under + "/proposed"},
+		"POST /api/v1/issues/{key}/constraints": {target: under + "/constraints", body: constraint},
+		"POST /api/v2/issues/{key}/constraints": {target: underV2 + "/constraints", body: constraint},
+		"GET /api/v1/issues/{key}/constraints":  {target: under + "/constraints"},
+		"GET /api/v2/issues/{key}/constraints":  {target: underV2 + "/constraints"},
+		"GET /api/v1/issues/{key}/proposed":     {target: under + "/proposed"},
+		"GET /api/v2/issues/{key}/nodes":        {target: underV2 + "/nodes?state=proposed"},
 	}
 }
 

@@ -375,6 +375,52 @@ func TestListProjectsIncludesCreatedAt(t *testing.T) {
 	}
 }
 
+func TestProjectListsDropAProjectAfterItsDirectGrantIsRemoved(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	const reader = "reader@example.com"
+	for _, key := range []string{"HID", "OPEN"} {
+		apitest.WantStatus(t, "create "+key, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+			map[string]string{"key": key, "name": key}, "alice"), http.StatusCreated)
+	}
+	apitest.SeedExec(t, database, "give the reader its only access to HID", `
+		update projects set visibility = 'private' where key = 'HID';
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('HID', 'person', 'reader@example.com', '{"kind":"user","id":"alice"}')`)
+	read := func(login string, keys []string) {
+		t.Helper()
+		same := func(listed []projectResponse, want []string) {
+			t.Helper()
+			if len(listed) != len(want) {
+				t.Fatalf("%s sees %+v, want %v", login, listed, want)
+			}
+			for i, key := range want {
+				if listed[i].Key != key {
+					t.Fatalf("%s sees %+v, want %v", login, listed, want)
+				}
+			}
+		}
+		v1 := apitest.WantStatus(t, "read the v1 project list",
+			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects", nil, login), http.StatusOK)
+		same(apitest.DecodeBody[[]projectResponse](t, v1), keys)
+		v2 := apitest.WantStatus(t, "read the v2 first page",
+			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects?limit=1", nil, login), http.StatusOK)
+		page := apitest.DecodeBody[struct {
+			Items []projectResponse `json:"items"`
+			Total int               `json:"total"`
+		}](t, v2)
+		same(page.Items, keys[:1])
+		if page.Total != len(keys) {
+			t.Fatalf("%s sees total %d, want %d", login, page.Total, len(keys))
+		}
+	}
+	read(reader, []string{"HID", "OPEN"})
+	apitest.WantStatus(t, "remove the reader's direct grant", apitest.DispatchRequest(t, handler,
+		http.MethodDelete, "/api/v2/projects/HID/access/persons/reader%40example.com", nil, "alice"), http.StatusOK)
+	read(reader, []string{"OPEN"})
+	read("alice", []string{"HID", "OPEN"})
+}
+
 func TestProjectAndSettingsMutationsAppendLiveEvents(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
