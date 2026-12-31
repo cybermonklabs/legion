@@ -2,9 +2,9 @@ package supervise
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -96,24 +96,33 @@ func (r *cutAtTheStart) Spawn(ctx context.Context, _ runtime.SpawnSpec) (runtime
 	return runtime.Locator{}, ctx.Err()
 }
 
+const (
+	owedAfterTheResumeLine = "supervise: the pause ended while its end cut the claim's start short, so the pause owes that start its launch"
+	writesTheEndAgainLine  = "supervise: the write of the end of the start it cut short failed; the claim's next decision, at the probe interval at the latest, writes the end again"
+)
+
 func TestAPausesEndOfAStartItCutShortEndsTheStartWhenTheResumeLandsMeanwhile(t *testing.T) {
 	t.Parallel()
 	const pause = int64(7)
 	ended := fmt.Errorf("pause %d: %w", pause, ErrPauseEnded)
 	for _, tc := range []struct {
-		name       string
-		answer     error
-		lags       bool
-		controller bool
+		name        string
+		answer      error
+		lags        bool
+		writeFaults int32
+		controller  bool
 	}{
 		{name: "the resume cleared the pause's flag", answer: ended},
 		{name: "the pause's flag lags the resume", answer: ended, lags: true},
-		{name: "the resume cleared the pause's flag and the store cannot answer", answer: errors.New("planted: the store cannot be reached")},
+		{name: "the end's write of the launch the pause owes fails once", answer: ended, writeFaults: 1},
+		{name: "the end's write of the launch the pause owes fails, and so does its repair at the probe", answer: ended, writeFaults: 2},
 		{name: "control: the controller under an operator's pause is owed no launch", answer: ended, controller: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			owed := &owedLaunches{}
+			var writeFaults atomic.Int32
+			writeFaults.Store(tc.writeFaults)
 			var (
 				mu     sync.Mutex
 				stands error
@@ -141,6 +150,12 @@ func TestAPausesEndOfAStartItCutShortEndsTheStartWhenTheResumeLandsMeanwhile(t *
 					}
 					return owed.stands(ctx, p)
 				}
+				d.PauseLaunchOwed = func(ctx context.Context, c Claim, p int64, write func(context.Context) error) error {
+					if writeFaults.Add(-1) >= 0 {
+						return brokenConnection()
+					}
+					return owed.record(ctx, c, p, write)
+				}
 				start.Runtime = d.Runtime.(*fake.Runtime)
 				d.Runtime = start
 			})
@@ -159,14 +174,38 @@ func TestAPausesEndOfAStartItCutShortEndsTheStartWhenTheResumeLandsMeanwhile(t *
 			endErr := testwait.Receive(t, "the end's answer", answered)
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
-			if c := h.claim(); endErr != nil || c.State != StateQueued || c.Locator != nil {
+			if tc.writeFaults > 0 {
+				if c, stored := h.claim(), h.store.load(h.token); endErr == nil || c.State != StateQueued || c.Locator != nil || stored.State != StateLaunching {
+					t.Fatalf("the premise: the end over the failed write (launch answered %v) answered %v and left the claim %s with process %+v, stored %s; want the write failed with the claim queued and the store still launching",
+						launchErr, endErr, c.State, c.Locator, stored.State)
+				}
+				owed.want(t, pause, false)
+				if got := len(h.records.of(writesTheEndAgainLine)); got != 1 {
+					t.Fatalf("lines %q = %d, want one\nlog:\n%s", writesTheEndAgainLine, got, h.logs.String())
+				}
+				for probe := range tc.writeFaults {
+					h.advance(h.deps.Timeouts.Probe)
+					testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+					if tries, want := tc.writeFaults-writeFaults.Load(), probe+2; tries < want {
+						t.Fatalf("after %d probe interval(s) the write of the launch the pause owes was tried %d time(s), want %d: nothing tried again the write the database did not take\nlog:\n%s",
+							probe+1, tries, want, h.logs.String())
+					}
+				}
+			} else if c := h.claim(); endErr != nil || c.State != StateQueued || c.Locator != nil {
 				t.Fatalf("the end of the start it cut short (launch answered %v), with the resume landed meanwhile, answered %v and left the claim %s with process %+v; want it ended and queued",
 					launchErr, endErr, c.State, c.Locator)
 			}
 			if stored := h.store.load(h.token); stored.State != StateQueued {
-				t.Fatalf("the store holds the claim %s, want it queued", stored.State)
+				t.Fatalf("the store holds the claim %s, want it queued\nlog:\n%s", stored.State, h.logs.String())
 			}
 			owed.want(t, pause, !tc.controller)
+			want := 1
+			if tc.controller {
+				want = 0
+			}
+			if got := len(h.records.of(owedAfterTheResumeLine)); got != want {
+				t.Fatalf("lines %q = %d, want %d\nlog:\n%s", owedAfterTheResumeLine, got, want, h.logs.String())
+			}
 		})
 	}
 }

@@ -96,23 +96,11 @@ func TestATaskWorkerWhoseCutShortStartItsOwnRetryEndedAfterTheResumeIsStartedOnc
 			Repository: secondDeathRepo, PullRequest: secondDeathPull}}}
 	slot = dispatch.WorkflowTaskSlot{Key: secondDeathTask, TeamRun: team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 
-	var calls atomic.Int32
-	entered, cut, released := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
-	start := func(ctx context.Context) error {
-		if calls.Add(1) > 1 {
-			return nil
-		}
-		entered <- struct{}{}
-		<-ctx.Done()
-		cut <- struct{}{}
-		<-released
-		return ctx.Err()
-	}
-	r.rt.OnSpawn, r.rt.OnResume = start, start
+	cutOnce := holdTheFirstStart(r.rt)
 	starts := func() int { return len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")) }
 	first := make(chan error, 1)
 	go func() { first <- w.launchSelectedTask(ctx, snapshot, slot) }()
-	testwait.Receive(t, "the roster pass's start reaching the runtime", entered)
+	testwait.Receive(t, "the roster pass's start reaching the runtime", cutOnce.entered)
 	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, secondDeathTask, custodyTestAttempt)
 	if err != nil || !found {
 		t.Fatalf("read the task's launch: found=%t err=%v", found, err)
@@ -141,8 +129,8 @@ func TestATaskWorkerWhoseCutShortStartItsOwnRetryEndedAfterTheResumeIsStartedOnc
 	failStands.Store(true)
 	stopped := make(chan error, 1)
 	go func() { stopped <- runner.execute(ctx, row) }()
-	testwait.Receive(t, "the stop cutting the start short", cut)
-	close(released)
+	testwait.Receive(t, "the stop cutting the start short", cutOnce.cut)
+	close(cutOnce.release)
 	firstErr := testwait.Receive(t, "the cut-short roster pass's answer", first)
 	if err := testwait.Receive(t, "the stop row's first answer", stopped); !errors.Is(err, planted) {
 		t.Fatalf("the premise: the stop's end answered %v (the roster pass answered %v), want the planted failure", err, firstErr)
