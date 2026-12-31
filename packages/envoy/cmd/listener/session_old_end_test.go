@@ -47,6 +47,14 @@ func (c *questionClock) awaitQuestionArmed(t *testing.T) {
 	testwait.Receive(t, "the relay to wait for its next question about the stream's end", c.waits)
 }
 
+func (c *questionClock) askAgain(t *testing.T) {
+	t.Helper()
+	if relaySettleEvery > relayAsksAgainWithin {
+		t.Fatalf("the relay waits %s before it asks again about the stream's end; want at most %s", relaySettleEvery, relayAsksAgainWithin)
+	}
+	c.Advance(relaySettleEvery)
+}
+
 func relayRigOverThreeCopies(t *testing.T) (*relayRig, *testnats.ThreeCopies, *questionClock) {
 	t.Helper()
 	url := testnats.URL(t)
@@ -105,7 +113,7 @@ func TestARelayGoesOnDeliveringOverAnOldEndAndRestartsOnceTheStreamLostMessages(
 
 	for _, answered := range []time.Duration{time.Minute, 150 * time.Second} {
 		copies.NameEnd(seqs[0], answered)
-		clk.Advance(relayAsksAgainWithin)
+		clk.askAgain(t)
 		clk.awaitQuestionArmed(t)
 	}
 	if info, err := rig.consumers.Info(testwait.Context(t), sessionID); err != nil || !info.Created.Equal(made.Created) {
@@ -114,7 +122,7 @@ func TestARelayGoesOnDeliveringOverAnOldEndAndRestartsOnceTheStreamLostMessages(
 
 	copies.StoreLaterFrom(seqs[0])
 	copies.NameEnd(seqs[0], testnats.PastServerClocks)
-	clk.Advance(relayAsksAgainWithin)
+	clk.askAgain(t)
 	again := standIn.receive(t, 4)
 	requireFrames(t, again, append(handled, meanwhile)...)
 	for i, frame := range again {
@@ -164,11 +172,11 @@ func TestARelayAsksAgainByItselfUntilItIsKnownWhetherTheStreamLostMessages(t *te
 					handled = append(handled, item)
 				}
 				copies.NameEnd(seqs[0], answered)
-				clk.Advance(relayAsksAgainWithin)
+				clk.askAgain(t)
 				clk.awaitQuestionArmed(t)
 			}
 			row.settle(copies, seqs)
-			clk.Advance(relayAsksAgainWithin)
+			clk.askAgain(t)
 			if !row.lost {
 				awaitLines(t, rig, "the stream's end covers the session's position again", sessionID, 1)
 				rig.noneThroughMarker(t, standIn, sessionID)
@@ -226,7 +234,7 @@ func TestARunningRelayLooksByItselfOnceARegistrationFoundAnOldEnd(t *testing.T) 
 				copies.StoreLaterFrom(seqs[1])
 			}
 			copies.NameTrueEnd()
-			clk.Advance(relayAsksAgainWithin)
+			clk.askAgain(t)
 			if !row.lost {
 				awaitLines(t, rig, "the stream's end covers the session's position again", sessionID, 1)
 				rig.noneThroughMarker(t, standIn, sessionID)
@@ -254,7 +262,7 @@ func TestARelayGoesOnWithItsConsumerOnceTheTrueEndIsNamed(t *testing.T) {
 	rig.relays.setOwned(true)
 	clk.awaitQuestionArmed(t)
 	copies.NameTrueEnd()
-	clk.Advance(relayAsksAgainWithin)
+	clk.askAgain(t)
 	awaitLines(t, rig, "the stream's end covers the session's position again", sessionID, 1)
 	rig.noneThroughMarker(t, standIn, sessionID)
 	if lines := rig.logLines(t, clampedStartLine, sessionID); len(lines) != 0 {
@@ -380,7 +388,7 @@ func TestARelaysOwnStartAfterALossTellsTheGapOnce(t *testing.T) {
 				clk.awaitQuestionArmed(t)
 				copies.StoreLaterFrom(seqs[0])
 				copies.NameEnd(seqs[0], testnats.PastServerClocks)
-				clk.Advance(relayAsksAgainWithin)
+				clk.askAgain(t)
 			}
 			again := standIn.receive(t, 3)
 			requireFrames(t, again, handled...)
@@ -484,7 +492,7 @@ func TestTheGapOfARelaysOwnStartIsKeptUntilAMessageComes(t *testing.T) {
 	clk.awaitQuestionArmed(t)
 	copies.StoreLaterFrom(first)
 	copies.NameEnd(first, testnats.PastServerClocks)
-	clk.Advance(relayAsksAgainWithin)
+	clk.askAgain(t)
 	testwait.Until(t, "the gap of the relay's own start to be on the session's record", func() (*session.KnownExpiry, bool) {
 		record, _ := rig.deps.known.Get(sessionID)
 		return record.Expiry, record.Expiry != nil && len(record.Expiry.Reports) == 1
