@@ -2,6 +2,7 @@ package natsgrant_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -386,6 +387,60 @@ func TestEarlyFamilyExports(t *testing.T) {
 	} {
 		grant := natsgrant.Permissions{Publish: row.allow, PublishDeny: row.deny}
 		require.Equal(t, row.passes, natsgrant.PassesFamily(grant, row.capture), row.name)
+	}
+}
+
+func TestNoDenyOfAProtectedConsumerMeetsAFamily(t *testing.T) {
+	consumers := natsgrant.LevelExample().Deny(natsgrant.Permissions{}, natsgrant.ConsumerOwner{}).PublishDeny
+	require.NotEmpty(t, consumers)
+	for _, family := range natsgrant.FamilyDenies() {
+		for _, consumer := range consumers {
+			require.False(t, natsgrant.SubjectsOverlap(family, consumer), "the family %s meets the protected consumer's %s, so each sign-in compares every deny of that form with every family", family, consumer)
+		}
+	}
+}
+
+func TestAProtectedConsumerAddsNoComparisonForEachFamily(t *testing.T) {
+	const machine, mostForOneDeny = "example-hub", 4
+	require.Greater(t, len(natsgrant.FamilyDenies()), 10*mostForOneDeny)
+	inventory := func(projects int) *natsgrant.ProtectedConsumers {
+		keys := make([]string, projects)
+		for index := range keys {
+			keys[index] = fmt.Sprintf("P%d", index)
+		}
+		protected, err := natsgrant.NewProtectedConsumers(keys, []string{machine})
+		require.NoError(t, err)
+		return protected
+	}
+	few, many := inventory(1), inventory(24)
+	edge, err := natsgrant.Edge(machine, []string{"P0"})
+	require.NoError(t, err)
+	for _, row := range []struct {
+		name   string
+		grant  natsgrant.Permissions
+		owner  natsgrant.ConsumerOwner
+		family natsgrant.FamilyGrant
+	}{
+		{"listener", natsgrant.Listener(machine, storeWords), natsgrant.SessionListenerOwner(machine), natsgrant.FamilyGrantListener},
+		{"edge", edge, natsgrant.ListenerPairOwner(machine), natsgrant.FamilyGrantEdge},
+	} {
+		small, large := few.Deny(row.grant, row.owner), many.Deny(row.grant, row.owner)
+		added := len(large.PublishDeny) - len(small.PublishDeny)
+		require.Greater(t, added, 100, "%s: the larger inventory adds too few denies to show their cost", row.name)
+		_, before := natsgrant.FamilyDenyCounted(small, row.family)
+		_, after := natsgrant.FamilyDenyCounted(large, row.family)
+		require.LessOrEqual(t, after-before, mostForOneDeny*added, "%s: %d further denies cost %d comparisons", row.name, added, after-before)
+	}
+	reachesNoFamily := natsgrant.Permissions{Publish: []string{"_INBOX.reply"}}
+	require.LessOrEqual(t, testing.AllocsPerRun(20, func() { natsgrant.FamilyDeny(reachesNoFamily, natsgrant.FamilyGrantListener) }), 4.0,
+		"FamilyDeny builds the table of families again for each sign-in")
+}
+
+func TestAnAllowOfAnyFirstTokenIsDeniedEachFamily(t *testing.T) {
+	denies := natsgrant.FamilyDeny(natsgrant.Permissions{}, natsgrant.FamilyGrantListener).PublishDeny
+	require.NotEmpty(t, denies)
+	for _, allow := range []string{">", "*.>"} {
+		require.Equal(t, denies, natsgrant.FamilyDeny(natsgrant.Permissions{Publish: []string{allow}}, natsgrant.FamilyGrantListener).PublishDeny, "allow %s", allow)
 	}
 }
 
