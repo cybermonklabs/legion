@@ -1516,7 +1516,7 @@ export function ProofDocument({
       ) : null}
       <article
         aria-label="Document"
-        className={`dispatch-doc relative${!page || hasBlockReferences ? " pr-12" : ""}`}
+        className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
