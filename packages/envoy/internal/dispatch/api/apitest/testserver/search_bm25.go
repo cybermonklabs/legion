@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -184,7 +185,11 @@ func SearchPathOf(t testing.TB, database *store.Store, parameters core.SearchPar
 	if err != nil {
 		t.Fatalf("read %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
-	path, err := core.SearchBM25PathForForTest(ctx, tx, parameters, engine)
+	matched, err := core.CountAuthorFirstForTest(ctx, tx, parameters, engine, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := core.SearchBM25PathForForTest(ctx, tx, parameters, engine, matched)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +242,7 @@ func ReadBM25ForTest(ctx context.Context, tx pgx.Tx, parameters core.SearchParam
 
 func StartSearchItemsWorker(t *testing.T, database *store.Store) {
 	t.Helper()
-	wake := hubtest.Wakes(t, database, core.EventsChannel)[0]
+	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
 	apitest.RunUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
 		api.RunSearchItemsWorker(ctx, database, wake)
 	})

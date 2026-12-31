@@ -1,8 +1,11 @@
 import {
+  canonicalRole,
+  claimProject,
   type ExpectsReply,
   NO_LIVE_SESSION,
   parseRoleToken,
   ROLE_TOPIC_PREFIX,
+  roleClaimKey,
   topicForms,
 } from "@legion/contracts";
 import { type KV, Kvm } from "@nats-io/kv";
@@ -208,6 +211,12 @@ function liveHolder(role: string): FakeSession | undefined {
   return state.sessions.find(
     (session) => state.liveSessions.has(session.session_id) && session.roles?.includes(role)
   );
+}
+
+function roleOfTopic(topic: string): string | Error {
+  const { project, name, legacy } = canonicalRole(topic.slice(ROLE_TOPIC_PREFIX.length));
+  const claimed = claimProject(name, legacy ? undefined : project);
+  return claimed instanceof Error ? claimed : roleClaimKey(claimed, name);
 }
 
 function isLegionRoleToken(role: string): boolean {
@@ -439,7 +448,10 @@ const server = Bun.serve({
           { status: 400 }
         );
       }
-      const role = published.topic.slice(ROLE_TOPIC_PREFIX.length);
+      const role = roleOfTopic(published.topic);
+      if (role instanceof Error) {
+        return Response.json({ error: role.message, expected: ["topic"] }, { status: 400 });
+      }
       const eventID = `publish-${state.publishes.length}`;
       const holder = liveHolder(role);
       const holderState = holder === undefined ? undefined : stateOf(holder.session_id);

@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 const (
@@ -102,7 +101,7 @@ func rosterFrontReads(r *http.Request) (list, registry bool) {
 	if r.Method != http.MethodGet {
 		return false, false
 	}
-	return r.URL.Path == listenerclient.SessionsRoute, strings.HasPrefix(r.URL.Path, rosterFrontRegistryRoute)
+	return r.URL.Path == listenerSessionsRoute, strings.HasPrefix(r.URL.Path, rosterFrontRegistryRoute)
 }
 
 func (f *rosterFront) toListener(p *httputil.ProxyRequest) {

@@ -79,11 +79,14 @@ The stops themselves run in the outbox, so a pause of several hundred roles does
   The gate holds it with no timer, and the claim's next decision ends the claim's session for the pause (`pauseGate` and `pauseStopDue`, `internal/supervise/pause.go`).
 
 Background work that a session still runs ends with its process.
-A stopped role's claim is `queued` with its session kept, and nothing of the pause is stored on the claim.
-The end retires the phase task the claim held, and the resume gives each phase owner its phase's work again (below).
+A stopped role's claim is `queued` with its session kept.
+A pause stop can retire the phase task the claim held.
 A park, a close or a linger takes the issue out of the workflow, so the resume does not start it.
-Each stop ends its stop record (`store.Store.EndPauseStop`): `stopped` where the role's session ended or the claim stood queued with nothing to stop, `failed` where the claim has failed to start, and `cancelled` where the resume came first.
-A stop writes no `start` row, sets no timer and holds no pod.
+The record shows `stopped` when the role's session ended or the claim stood queued, `failed` when the daemon has no claim for the role or its claim failed to start, and `cancelled` when resume cancelled a stop that still waited.
+When a worker's stop takes a parked launch, it records the launch it owes when it saves the claim's end.
+Whichever transaction commits second, the resume or the stop, saves the start so it survives a daemon restart.
+For an issue the project records, that transaction queues the workflow start in the outbox.
+For an issue the project has no record of, it records the owed launch on the claim so the daemon can resume the same worker after a restart.
 A record of the issue that another project's daemon keeps on the same database is no record of this daemon's, because its project is another: every read of an issue record by its key goes through the daemon's project-scoped records (`projectRecords.Issue`, `internal/daemon/daemon_records.go`), so the pause, its stop, the resume, a launch's ready and each failure after it read no such record.
 The daemon also queues no outbox row keyed by another project's issue, since only that project's daemon runs such a row, against its own claims: every write of an outbox row by its key takes one rule (`claim.KeyOfProject`, `internal/claim/token.go`), so neither the stop of such a spawn nor its agent's ready queues a row of that issue or changes one.
 
@@ -107,15 +110,14 @@ So a role-topic message that is more than an hour old when its role comes back i
 **The resume.**
 A resume is one transaction and then the daemon's own steps (`store.Resume`, and `projectPause.Resumed` in `internal/daemon/pause.go`).
 The transaction ends the pause, marks each outbox row the pause holds with the pause (`outbox.held_by_pause`), deletes its `pause_stop` rows that have not run, and cancels each stop that still waits for a turn to end, so that role runs on.
+The transaction also queues the starts already owed to issues the project records.
 Then the daemon clears its flag and, in this order:
 
 - posts the end of the pause to every machine of the project (`supervise.ResumePause`), which releases the claim's held launch and sends any held task where it may now go;
 
-- applies the resume's fact (`intake.ProjectResumed`).
-  Its workflow handler queues the start of each queued owner of an open step in a running tree, the ones the pause stopped among them, on the work of the entry it stands behind or else the phase's resume task, as a daemon's boot does (`workflow.Engine.projectResumed`).
-  No record of what the pause stopped decides what starts.
-  An issue out of the workflow, `backlog` among them, has no phase owner, so the resume queues no start of its claims.
-  Its admission handler runs one pass;
+- asks the supervisor to launch roles owed a start for issues the project does not record.
+
+- applies the resume's fact (`intake.ProjectResumed`), which runs one admission pass.
 
 - wakes every outbox lane of the project with a row, so the starts just queued and the rows the pause held run now.
 

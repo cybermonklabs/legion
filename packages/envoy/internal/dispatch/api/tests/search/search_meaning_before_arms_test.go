@@ -498,9 +498,13 @@ func requireMainsSearches(t *testing.T, past bool) {
 					})
 					return beforeArmsLines(found.Results, found.Total, found.Reachable, found.TotalCapped)
 				}
-				want := read(main.Settings)
+				walked, exact := read(main.Settings), read(slices.Concat(main.Settings, beforeArmsExactRead))
+				want := walked
+				if past {
+					want = exact
+				}
 				beforeArmsRequireSame(t, form.name, got, want)
-				beforeArmsRequireControl(t, form.name, want, read(slices.Concat(main.Settings, beforeArmsExactRead)), form.approximate)
+				beforeArmsRequireControl(t, form.name, walked, exact, form.approximate)
 				if shape := beforeArmsShape(t, database, body); shape != form.shape {
 					t.Errorf("%s: the search's record names the shape %q, want main's %q", form.name, shape, form.shape)
 				}
@@ -532,9 +536,9 @@ func TestASearchBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	requireMainsSearches(t, false)
 }
 
-// TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows holds what
-// TestASearchBeforeTheVectorArmsRunAnswersMainsRows does, for a search at a past time, whose arms
-// keep the rows their walk found however few.
+// TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows holds a search at a past time to
+// main's statement with its arms read exactly: such a search compares every text, so it finds the
+// nearest windows that main's walk leaves out. The control shows that the walk does leave them out.
 func TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	requireMainsSearches(t, true)
@@ -708,28 +712,18 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 	})
 }
 
-// A search that runs its meaning statement draws a plan's snippet from the text that its reader may
-// read, as a search by keywords alone does (TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding),
-// and so do a search at a past time and a related check whose meaning stage answered: a need of an
-// issue in a project made private is gone from the snippet and its tree for a reader outside that
-// project, and stays for a reader inside. It holds with DISPATCH_MEANING_VECTOR_ARMS off and on;
-// with it on, a search of the present that shares no word with the plan finds it too, through the
-// document arm over meaning_vectors alone.
-// Control: the same answer holds an issue that shares no word with the query, so the meaning
-// statement drew the page, and the search's record names the arms that ran.
-//
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
+func TestASearchByMeaningKeepsANowPrivatePlanBinding(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	for _, row := range []struct {
 		name string
 		arms bool
 	}{{"the switch off", false}, {"the switch on", true}} {
-		t.Run(row.name, func(t *testing.T) { requireNowPrivatePlanBindingConcealed(t, row.arms) })
+		t.Run(row.name, func(t *testing.T) { requireNowPrivatePlanBindingKept(t, row.arms) })
 	}
 }
 
-func requireNowPrivatePlanBindingConcealed(t *testing.T, arms bool) {
+func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 	t.Helper()
 	const query, unshared, meant = "orrery", "planetarium", "Lantern keeping"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
@@ -769,19 +763,15 @@ func requireNowPrivatePlanBindingConcealed(t *testing.T, arms bool) {
 		apitest.RequireTaken(t, "read "+path, response, http.StatusOK)
 		return response
 	}
-	check := func(t *testing.T, token string, seesPrivate bool) {
+	check := func(t *testing.T, token string) {
 		t.Helper()
 		requireSnippet := func(name, snippet, tree string) {
 			t.Helper()
 			for part, text := range map[string]string{"snippet": snippet, "snippet tree": tree} {
-				if !strings.Contains(text, prose) || !strings.Contains(text, publicRef) {
-					t.Errorf("%s: the %s lost the plan's prose or its visible need %q: %s", name, part, publicRef, text)
-				}
-				if seesPrivate && !strings.Contains(text, privateRef) {
-					t.Errorf("%s: the %s lost the need %q that its reader may read: %s", name, part, privateRef, text)
-				}
-				if !seesPrivate && (strings.Contains(text, producer) || strings.Contains(text, "hidden-input")) {
-					t.Errorf("%s: the %s names the need of a now private issue, %q: %s", name, part, privateRef, text)
+				for _, typed := range []string{prose, publicRef, privateRef} {
+					if !strings.Contains(text, typed) {
+						t.Errorf("%s: the %s lost %q, which the plan's author typed: %s", name, part, typed, text)
+					}
 				}
 			}
 		}
@@ -829,9 +819,9 @@ func requireNowPrivatePlanBindingConcealed(t *testing.T, arms bool) {
 		}
 		requireSnippet("the related check", related.Related[at].Snippet, string(related.Related[at].SnippetTree))
 	}
-	t.Run("before-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken, true) })
+	t.Run("before-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken) })
 	rig.MakePrivate(t)
 	testserver.SettleServed(t, rig.Served)
-	t.Run("authorized-after-privacy-change", func(t *testing.T) { check(t, apitest.NamingToken, true) })
-	t.Run("outsider-after-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken, false) })
+	t.Run("authorized-after-privacy-change", func(t *testing.T) { check(t, apitest.NamingToken) })
+	t.Run("outsider-after-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken) })
 }

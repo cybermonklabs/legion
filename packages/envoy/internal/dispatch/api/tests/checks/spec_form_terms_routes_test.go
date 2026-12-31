@@ -228,7 +228,7 @@ func TestEachFindingOfAnotherDocumentCarriesItsIssue(t *testing.T) {
 		"# Verification\n\n## Glossary\n\n- "+apitest.TermLine("valve", "A part that closes a pipe.")+"\n")
 	carried := func(what string, documents []model.AskApprovalDocument, rule specform.Rule, kind specform.Kind, issue string) {
 		t.Helper()
-		form, err := core.SpecFormSpecFormOfForTest(tree.Deps.SpecForm, context.Background(), tree.Database.Pool, documents, specform.ActRequest)
+		form, err := core.SpecFormSpecFormOfForTest(tree.Deps.SpecForm, context.Background(), tree.Database.Pool, core.TermsUnheld(), documents, specform.ActRequest)
 		if err != nil {
 			t.Fatalf("judge %s: %v", what, err)
 		}
@@ -399,7 +399,7 @@ func TestTwoApprovalsAtOneTimeOnTheInboxAndAVersionLeaveOneDefinition(t *testing
 		wg.Go(func() {
 			inbox = apitest.DispatchRequest(t, tree.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", answer, "alice")
 		})
-		wg.Go(func() { version = reviewFormVersion(t, tree.Handler, b.PrimaryArtifactID, 1, "approved") })
+		wg.Go(func() { version = apitest.ReviewFormVersion(t, tree.Handler, b.PrimaryArtifactID, 1, "approved") })
 		wg.Wait()
 		if inbox.Code == http.StatusOK && version.Code == http.StatusCreated {
 			both++

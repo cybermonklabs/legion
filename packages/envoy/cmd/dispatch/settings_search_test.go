@@ -2,27 +2,17 @@ package main
 
 import (
 	"log/slog"
-	"slices"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	"DISPATCH_SEARCH_FILL": func(t *testing.T) {
-		for value, off := range map[string]bool{"": false, "on": false, "off": true} {
-			if boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_FILL": value}); boot.SearchFillOff != off {
-				t.Errorf("DISPATCH_SEARCH_FILL=%q: SearchFillOff = %v, want %v", value, boot.SearchFillOff, off)
-			}
-		}
-		for _, value := range []string{"OFF", "Off", " off", "0", "false", "no", "yes", "1"} {
-			refusedWith(t, map[string]string{"DISPATCH_SEARCH_FILL": value}, `DISPATCH_SEARCH_FILL="`+value+`" (expected on or off)`)
-		}
-	},
 	"DISPATCH_SEARCH_HEDGE_AFTER": func(t *testing.T) {
 		for value, want := range map[string]time.Duration{"": 0, " ": 0, "9s": 9 * time.Second, " 9s ": 9 * time.Second, "14.999s": 14999 * time.Millisecond, "1ms": time.Millisecond} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value})
@@ -66,6 +56,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_MEANING_SLOTS": value}, `DISPATCH_MEANING_SLOTS="`+value+`" (expected a whole number of at least 2`)
 		}
 	},
+	"DISPATCH_FILE_SEARCH": func(t *testing.T) {
+		for value, want := range map[string]store.FileSearch{"": store.FileSearchOff, "off": store.FileSearchOff, "uploads": store.FileSearchUploads, "all": store.FileSearchAll} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_FILE_SEARCH": value}); boot.FileSearch != want {
+				t.Errorf("DISPATCH_FILE_SEARCH=%q: FileSearch = %d, want %d", value, boot.FileSearch, want)
+			}
+		}
+		for _, value := range []string{"ALL", " all", "on", "1", "files"} {
+			refusedWith(t, map[string]string{"DISPATCH_FILE_SEARCH": value}, `DISPATCH_FILE_SEARCH="`+value+`" (expected off, uploads or all)`)
+		}
+	},
 	"DISPATCH_SEARCH_ADDED_ISSUES": func(t *testing.T) {
 		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_ADDED_ISSUES": value})
@@ -104,10 +104,10 @@ func TestTheBootRefusesTheHedgeBesideTheVectorArms(t *testing.T) {
 func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {
 	t.Parallel()
 	const slots, pool, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_ROLES"
-	fits := defaultSharedPoolSize / core.MeaningSlotConnections
+	fits := (defaultSharedPoolSize - store.IndexBuildConnections) / core.MeaningSlotConnections
 	over := strconv.Itoa(fits + 1)
-	enough := (fits + 1) * core.MeaningSlotConnections
-	defaults := core.DefaultMeaningSlots * core.MeaningSlotConnections
+	enough := (fits+1)*core.MeaningSlotConnections + store.IndexBuildConnections
+	defaults := core.DefaultMeaningSlots*core.MeaningSlotConnections + store.IndexBuildConnections
 	for _, row := range []struct {
 		name            string
 		env             map[string]string
@@ -119,6 +119,9 @@ func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {
 		{name: "one slot more in a pool of one connection too few", env: map[string]string{slots: over, pool: strconv.Itoa(enough - 1)}, refused: true},
 		{name: "one slot more in a pool that serves it", env: map[string]string{slots: over, pool: strconv.Itoa(enough)}},
 		{name: "one slot more in a process that searches nothing", env: map[string]string{slots: over, roles: "worker"}},
+		{name: "one slot more in a process that builds no index", env: map[string]string{slots: over, roles: "api,rooms"}},
+		{name: "a pool that serves one slot more only where no index builds", env: map[string]string{
+			slots: over, pool: strconv.Itoa(enough - store.IndexBuildConnections), roles: "api,rooms"}},
 		{name: "the default slots in a pool that serves them", env: map[string]string{pool: strconv.Itoa(defaults)}},
 		{name: "the default slots in a smaller pool", env: map[string]string{pool: strconv.Itoa(defaults - 1)}, warned: true},
 		{name: "the default slots in a smaller pool of a process that searches nothing", env: map[string]string{pool: strconv.Itoa(defaults - 1), roles: "worker"}},
@@ -138,34 +141,32 @@ func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {
 	}
 }
 
-func TestTheBootWarnsOfASmallPoolForADeferredMigrationBesideTheGraphBuilds(t *testing.T) {
+// TestTheDefaultMeaningSlotsFitTheDefaultPoolOfEveryRoleSet: with neither setting given, no role set
+// is refused or warned. The most slots the boot then accepts is a fifth of the shared pool the
+// process opens, 48 connections, or 42 where the roles include worker.
+func TestTheDefaultMeaningSlotsFitTheDefaultPoolOfEveryRoleSet(t *testing.T) {
 	t.Parallel()
-	const pool, cpus, step, roles = "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_MEANING_GRAPH_BUILD_CPUS", "DISPATCH_MIGRATE_STEP", "DISPATCH_ROLES"
-	for _, row := range []struct {
-		name   string
-		env    map[string]string
-		warned bool
-	}{
-		{name: "nothing set"},
-		{name: "a pool of one connection too few", env: map[string]string{roles: "worker", pool: "8"}, warned: true},
-		{name: "every role in such a pool", env: map[string]string{pool: "8"}, warned: true},
-		{name: "a pool that is large enough", env: map[string]string{roles: "worker", pool: "9"}},
-		{name: "a second CPU for the builds", env: map[string]string{roles: "worker", pool: "12", cpus: "2"}, warned: true},
-		{name: "a second CPU and four connections more", env: map[string]string{roles: "worker", pool: "13", cpus: "2"}},
-		{name: "migrations as a step of their own", env: map[string]string{roles: "worker", pool: "8", step: "on"}},
-		{name: "a process that builds nothing", env: map[string]string{roles: "api", pool: "8"}},
+	const slots, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_ROLES"
+	for set, most := range map[string]int{
+		"api": 9, "api,rooms": 9, "api,worker": 8, "all": 8, "rooms": 0, "worker": 0, "rooms,worker": 0,
 	} {
-		t.Run(row.name, func(t *testing.T) {
+		t.Run(set, func(t *testing.T) {
 			t.Parallel()
 			logged := &logtest.Recorder{}
 			problems := settingProblems{logger: slog.New(logged)}
-			collectBootConfig(bootEnvironment(row.env), &problems)
-			if first := problems.first(); first != nil {
-				t.Fatalf("%v: the boot refuses the settings: %v", row.env, first)
+			collectBootConfig(bootEnvironment(map[string]string{roles: set}), &problems)
+			if problems.first() != nil || len(logged.Records()) != 0 {
+				t.Errorf("the boot refuses %v and logged %d lines, want neither", problems.first(), len(logged.Records()))
 			}
-			warned := slices.ContainsFunc(logged.Records(), func(record slog.Record) bool { return record.Message == deferredMigrationSmallPoolLine })
-			if warned != row.warned {
-				t.Errorf("%v: the boot warns of a deferred migration in a small pool: %t, want %t", row.env, warned, row.warned)
+			if most == 0 {
+				return
+			}
+			for count, refuses := range map[int]bool{most: false, most + 1: true} {
+				problems := settingProblems{logger: slog.New(&logtest.Recorder{})}
+				collectBootConfig(bootEnvironment(map[string]string{roles: set, slots: strconv.Itoa(count)}), &problems)
+				if refused := problems.has(slots); refused != refuses {
+					t.Errorf("%d slots: refused %t (%v), want %t", count, refused, problems.first(), refuses)
+				}
 			}
 		})
 	}

@@ -5,6 +5,7 @@ package search_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -21,16 +22,20 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -420,14 +425,6 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	}
 }
 
-// The search route reports a keyword statement the server ended as it reports a meaning one: 503
-// SEARCH_TIMEOUT, naming the bound in force, and no result. It holds on both paths that run the
-// keyword statement: the bar's keystroke request (keywords_only), and a search answered by
-// keywords because no embedder is configured (degraded); and on each for a search naming no kind,
-// which runs searchQuery, and for one naming the issue's kind, which runs the keyword statement of
-// its own set of kinds (searchKinds.statements). Each search is first answered on this server, so
-// the 503 after it is the statement the server ended and not a broken fixture.
-//
 // The bounded search runs while message_blocks is held (holdKeywordStatements), so its keyword
 // statement cannot answer before the shortened bound ends it. A server that held no bound on the
 // statement would wait for that lock until the shared wait (searchBeforeTheBinaryDeadline) fails
@@ -444,6 +441,7 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 		{"keywords only, kind issue", "/api/v1/search/results", "q=quillmotor&keywords_only=true&kind=issue", false},
 		{"degraded because no embedder is configured", "/api/v1/search", "q=quillmotor", true},
 		{"degraded because no embedder is configured, kind issue", "/api/v1/search", "q=quillmotor&kind=issue", true},
+		{"exact issue key", "/api/v1/search/results", "q=" + issue.Key + "&kind=issue", false},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			healthy := apitest.SearchResponseOn(t, handler, path.path, path.query)
@@ -459,6 +457,77 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 			release()
 			apitest.RequireSearchTimedOut(t, ended, bound, issue.Key)
 		})
+	}
+}
+
+// Each small read around a search's own statement reports the server's end of it as that statement
+// does: 503 SEARCH_TIMEOUT, naming the time that the whole search has. Two run before the
+// statement and touch no table, so functions of the test's own stand before Postgres's on the
+// server's search_path and end them as a statement timeout does: ts_debug, which the read of a
+// query with operators calls, and numnode, in the count of a query's words at a past time. The read
+// of the asks' states runs after the statement, and a hook of the server ends it.
+func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
+	t.Parallel()
+	base := storetest.Open(t)
+	apitest.SeedExec(t, base, "end the reads of a search's words", `
+		create schema ended_words;
+		create function ended_words.end_statement() returns void language plpgsql as $$
+		begin
+			raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+		end $$;
+		create function ended_words.ts_debug(config regconfig, document text, out alias text, out description text, out token text,
+			out dictionaries regdictionary[], out dictionary regdictionary, out lexemes text[]) returns setof record language plpgsql as $$
+		begin
+			if current_query() like 'select case when not q.operators%' then
+				perform ended_words.end_statement();
+			end if;
+			return query select * from pg_catalog.ts_debug(config, document);
+		end $$;
+		create function ended_words.numnode(query tsquery) returns integer language plpgsql as $$
+		begin
+			if current_query() like '%unnest($2::text[]) w where numnode%' then
+				perform ended_words.end_statement();
+			end if;
+			return pg_catalog.numnode(query);
+		end $$`)
+	ended := storetest.Reopened(t, base, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "ended_words, pg_catalog, public"
+	})
+	base.TextVersionsReachMargin, ended.TextVersionsReachMargin = apitest.AsOfReachMargin, apitest.AsOfReachMargin
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: ended})
+	issue := apitest.CreateInteractionIssue(t, handler, "WORDS", "Quillmotor gearbox maintenance", "Routine upkeep notes.")
+	testserver.AwaitBackgroundWrites(t, served)
+	testserver.SafeHorizon(t, served)
+	cut := apitest.DatabaseCut(t, base)
+	apitest.FillTextVersionsPast(t, base, cut)
+	requireEnded := func(ctx context.Context, target string) {
+		t.Helper()
+		path, query, _ := strings.Cut(target, "?")
+		apitest.RequireSearchTimedOut(t, apitest.SearchBeforeTheBinaryDeadline(t, handler, apitest.AliceSearch(context.Background(), path, query)), served.SearchSpan(ctx), issue.Key)
+	}
+	plain, phrase := url.Values{"q": {"quillmotor gearbox"}}.Encode(), url.Values{"q": {`"quillmotor gearbox"`}}.Encode()
+	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
+		requireEnded(t.Context(), path+phrase)
+		requireEnded(asof.WithCut(t.Context(), cut), testserver.WithAsOf(t, path+plain, cut))
+		(*api.ServerBeforeSearchAskStatesForTest(served)) = func(context.Context) error { return &pgconn.PgError{Code: pgerrcode.QueryCanceled} }
+		requireEnded(t.Context(), path+plain)
+		(*api.ServerBeforeSearchAskStatesForTest(served)) = nil
+	}
+	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
+	if _, err := api.ServerGoingSearchForTest(served, searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{}, model.BrowserActor("alice"))(t.Context(), `"quillmotor gearbox"`); !errors.Is(err, core.ErrSearchTimedOutForTest) {
+		t.Errorf("the answerer's search whose small read the server ended: %v, want it to say that the search timed out", err)
+	}
+	apitest.SeedExec(t, base, "end the read of how far the keyword table is filled", `
+		create function ended_words.ended_reach(event_id bigint) returns bigint language plpgsql as $$
+		begin
+			perform ended_words.end_statement();
+			return event_id;
+		end $$;
+		alter table public.search_text_versions_fill rename to search_text_versions_fill_held;
+		create view public.search_text_versions_fill as
+			select f.id, f.rules, f.reach, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
+	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
+		requireEnded(asof.WithCut(t.Context(), cut), testserver.WithAsOf(t, path+plain, cut))
 	}
 }
 
@@ -505,6 +574,284 @@ func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 	if answer.Code == http.StatusServiceUnavailable || strings.Contains(answer.Body.String(), "SEARCH_TIMEOUT") {
 		t.Fatalf("a search whose client had left when Postgres's %s came back answered %d %s, want no 503 "+
 			"SEARCH_TIMEOUT: nobody waited on the bound", pgerrcode.QueryCanceled, answer.Code, answer.Body.String())
+	}
+}
+
+func TestASearchWhoseCallerEndsDuringItsKeywordFallbackIsNotATimeout(t *testing.T) {
+	t.Parallel()
+	for _, server := range []struct {
+		name       string
+		hedgeAfter time.Duration
+	}{
+		{name: "on a server with no hedge"},
+		{name: "on a server that hedges", hedgeAfter: 100 * time.Millisecond},
+	} {
+		t.Run(server.name, func(t *testing.T) {
+			requireTheFallbacksCallerReported(t, server.hedgeAfter)
+		})
+	}
+}
+
+func requireTheFallbacksCallerReported(t *testing.T, hedgeAfter time.Duration) {
+	t.Helper()
+	const bound, fallback = time.Hour, 2 * time.Hour
+	fake := clocktest.New(time.Now())
+	w := testserver.NewHedgeWorldOn(t, hedgeAfter, fake)
+	testserver.EndSearchStatementsAt(t, w.Served, bound)
+	(*api.ServerSearchFallbackBudgetForTest(w.Served)) = fallback
+	sources, keyword := core.SearchExactNumberSourcesSQLForTest(), core.SearchStatementsKeywordForTest(core.SearchStatementsExactNumberForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))))
+
+	leaves := func(t *testing.T) (context.Context, func()) {
+		ctx, leave := context.WithCancel(t.Context())
+		testcleanup.Add(t, leave)
+		return ctx, leave
+	}
+	runsOut := func(t *testing.T) (context.Context, func()) {
+		callers := clocktest.New(time.Now())
+		ctx, cancel := callers.WithDeadline(t.Context(), callers.Now().Add(time.Minute))
+		testcleanup.Add(t, cancel)
+		return ctx, func() { callers.Advance(time.Minute) }
+	}
+	stays := func(t *testing.T) (context.Context, func()) {
+		return t.Context(), func() { fake.Advance(fallback) }
+	}
+	endDuringTheFallback := func(t *testing.T, search, end func()) {
+		t.Helper()
+		sourcesHeld := w.Trace.HoldStart(t, sources)
+		meaningEnded := w.Trace.HoldRollbackAfter(t, sources)
+		keywordHeld := w.Trace.HoldStart(t, keyword)
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			search()
+		}()
+		testwait.Receive(t, "the meaning read to reach its exact number's sources", sourcesHeld.Reached())
+		fake.Advance(bound)
+		sourcesHeld.Release()
+		testwait.Receive(t, "the meaning read to end at its bound", meaningEnded.Reached())
+		meaningEnded.Release()
+		testwait.Receive(t, "the keyword fallback to reach its statement", keywordHeld.Reached())
+		end()
+		keywordHeld.Release()
+		testwait.Receive(t, "the search to return", returned)
+		api.ServerDetachedForTest(w.Served).Wait()
+	}
+	requireRecord := func(t *testing.T, words, status string, httpStatus int) {
+		t.Helper()
+		record := oneSearchRecord(t, w.Database, "words = $1", words)
+		written := 0
+		if record.HTTPStatus != nil {
+			written = *record.HTTPStatus
+		}
+		if record.Status != status || written != httpStatus {
+			t.Errorf("the search of %s records %s and the HTTP status %d, want %s and %d", words, record.Status, written, status, httpStatus)
+		}
+		fallbackParts := []string{"bm25_read", core.SearchStepCountForTest, core.SearchStepPageForTest}
+		var last []core.SearchStepForTest
+		for _, step := range slices.Backward(record.Steps) {
+			if len(last) == 1 && slices.Contains(fallbackParts, step.Name) {
+				continue
+			}
+			if last = append(last, core.SearchStepForTest{Name: step.Name, Outcome: step.Outcome}); len(last) == 2 {
+				break
+			}
+		}
+		slices.Reverse(last)
+		want := []core.SearchStepForTest{
+			{Name: core.SearchStepStatementForTest, Outcome: core.SearchOutcomeTimedOutForTest},
+			{Name: core.SearchStepKeywordFallbackForTest, Outcome: status},
+		}
+		if !slices.EqualFunc(last, want, func(a, b core.SearchStepForTest) bool { return a.Name == b.Name && a.Outcome == b.Outcome }) {
+			t.Errorf("the search of %s ends with the steps %+v beside the fallback's parts, want %+v; all steps: %+v", words, last, want, record.Steps)
+		}
+	}
+
+	for _, row := range []struct {
+		name, words string
+		caller      func(t *testing.T) (ctx context.Context, end func())
+		status      string
+		httpStatus  int
+	}{
+		{"a request whose client leaves", "47011001601", leaves, core.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
+		{"a request whose client stays", "47011001602", stays, core.SearchOutcomeTimedOutForTest, http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx, end := row.caller(t)
+			answer := httptest.NewRecorder()
+			endDuringTheFallback(t, func() {
+				w.Handler.ServeHTTP(answer, apitest.AliceSearch(ctx, "/api/v1/search", "q="+row.words))
+			}, end)
+			requireRecord(t, row.words, row.status, row.httpStatus)
+			if row.status == core.SearchOutcomeTimedOutForTest {
+				apitest.RequireSearchTimedOut(t, answer, bound, w.Issue)
+			} else if answer.Code == http.StatusServiceUnavailable || strings.Contains(answer.Body.String(), "SEARCH_TIMEOUT") {
+				t.Errorf("the search whose client left during its keyword fallback answered %d %s, want no 503 SEARCH_TIMEOUT",
+					answer.Code, answer.Body.String())
+			}
+		})
+	}
+
+	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
+	search := api.ServerGoingSearchForTest(w.Served, searchorigin.ForAnswerRun(asking), "", model.Actor{}, model.BrowserActor("alice"))
+	for _, row := range []struct {
+		name, words string
+		caller      func(t *testing.T) (ctx context.Context, end func())
+		status      string
+		want        error
+		bound       time.Duration
+	}{
+		{"an answer run that is cancelled", "47011001603", leaves, core.SearchOutcomeCanceledForTest, context.Canceled, 0},
+		{"an answer run whose deadline passes", "47011001604", runsOut, core.SearchOutcomeCanceledForTest, context.DeadlineExceeded, 0},
+		{"an answer run that goes on", "47011001605", stays, core.SearchOutcomeTimedOutForTest, core.ErrSearchTimedOutForTest, bound},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx, end := row.caller(t)
+			var err error
+			endDuringTheFallback(t, func() { _, err = search(ctx, row.words) }, end)
+			requireRecord(t, row.words, row.status, 0)
+			var ended *core.EndedSearchStatement
+			var named time.Duration
+			if errors.As(err, &ended) {
+				named = ended.Bound
+			}
+			if timedOut := errors.Is(err, core.ErrSearchTimedOutForTest); !errors.Is(err, row.want) || timedOut != (row.bound > 0) || timedOut && named != row.bound {
+				t.Errorf("the search returned %v (a search timeout: %t, naming the bound %s), want %v naming the bound %s",
+					err, timedOut, named, row.want, row.bound)
+			}
+		})
+	}
+}
+
+func TestASearchWhoseCallerEndsBeforeItsKeywordFallbackCanStartIsNotATimeout(t *testing.T) {
+	t.Parallel()
+	for _, hedgeAfter := range []time.Duration{0, 100 * time.Millisecond} {
+		t.Run(hedgeAfter.String(), func(t *testing.T) {
+			const bound = time.Hour
+			fake := clocktest.New(time.Now())
+			w := testserver.NewHedgeWorldOn(t, hedgeAfter, fake)
+			testserver.EndSearchStatementsAt(t, w.Served, bound)
+			(*api.ServerSearchFallbackBudgetForTest(w.Served)) = time.Nanosecond
+			asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
+			search := api.ServerGoingSearchForTest(w.Served, searchorigin.ForAnswerRun(asking), "", model.Actor{}, model.BrowserActor("alice"))
+			for _, row := range []struct {
+				name, words string
+				want        error
+			}{
+				{"the caller cancels", "47011001701", context.Canceled},
+				{"the caller's deadline ends", "47011001702", context.DeadlineExceeded},
+				{"the caller stays", "47011001703", core.ErrSearchTimedOutForTest},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					callers := clocktest.New(time.Now())
+					ctx, cancel := callers.WithDeadline(t.Context(), callers.Now().Add(time.Minute))
+					testcleanup.Add(t, cancel)
+					sources := core.SearchExactNumberSourcesSQLForTest()
+					sourcesHeld := w.Trace.HoldStart(t, sources)
+					meaningEnded := w.Trace.HoldRollbackAfter(t, sources)
+					returned := make(chan error, 1)
+					go func() {
+						_, err := search(ctx, row.words)
+						returned <- err
+					}()
+					testwait.Receive(t, "the meaning read to reach its exact number's sources", sourcesHeld.Reached())
+					fake.Advance(bound)
+					sourcesHeld.Release()
+					testwait.Receive(t, "the meaning read to end at its bound", meaningEnded.Reached())
+					switch row.want {
+					case context.Canceled:
+						cancel()
+					case context.DeadlineExceeded:
+						callers.Advance(time.Minute)
+					}
+					meaningEnded.Release()
+					err := testwait.Receive(t, "the search with no fallback budget to return", returned)
+					api.ServerDetachedForTest(w.Served).Wait()
+					var ended *core.EndedSearchStatement
+					wantBound := time.Duration(0)
+					status := core.SearchOutcomeCanceledForTest
+					if row.want == core.ErrSearchTimedOutForTest {
+						wantBound, status = bound, core.SearchOutcomeTimedOutForTest
+					}
+					named := time.Duration(0)
+					if errors.As(err, &ended) {
+						named = ended.Bound
+					}
+					if timedOut := errors.Is(err, core.ErrSearchTimedOutForTest); !errors.Is(err, row.want) || timedOut != (wantBound > 0) || timedOut && named != wantBound {
+						t.Errorf("the search without a fallback returned %v with bound %s, want %v with bound %s", err, named, row.want, wantBound)
+					}
+					record := oneSearchRecord(t, w.Database, "words = $1", row.words)
+					if record.Status != status {
+						t.Errorf("the search without a fallback records %s, want %s", record.Status, status)
+					}
+					for _, step := range record.Steps {
+						if step.Name == core.SearchStepKeywordFallbackForTest {
+							t.Errorf("the search with no fallback budget ran a fallback: %+v", record.Steps)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestASearchOutOfTimeWhoseClientLeavesDuringItsRollbackIsNotATimeout(t *testing.T) {
+	t.Parallel()
+	const bound = time.Hour
+	fake := clocktest.New(time.Now())
+	w := testserver.NewHedgeWorldOn(t, 0, fake)
+	testserver.EndSearchStatementsAt(t, w.Served, bound)
+	keywordsAlone := func(number string) url.Values { return url.Values{"q": {number}, "keywords_only": {"true"}} }
+	for _, row := range []struct {
+		name, lastRead string
+		query          url.Values
+		leaves         bool
+		status         string
+		httpStatus     int
+	}{
+		{"an exact issue key whose client leaves", core.SearchKeyProjectReadableSQLForTest, issuesAlone(w.Issue), true,
+			core.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
+		{"an exact issue key whose client stays", core.SearchKeyProjectReadableSQLForTest, issuesAlone(strings.ToLower(w.Issue)), false,
+			core.SearchOutcomeTimedOutForTest, http.StatusServiceUnavailable},
+		{"a number by keywords alone whose client leaves", core.SearchExactNumberSourcesSQLForTest(), keywordsAlone("47011001801"), true,
+			core.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
+		{"a number by keywords alone whose client stays", core.SearchExactNumberSourcesSQLForTest(), keywordsAlone("47011001802"), false,
+			core.SearchOutcomeTimedOutForTest, http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx, leave := context.WithCancel(t.Context())
+			testcleanup.Add(t, leave)
+			lastRead := w.Trace.HoldStart(t, row.lastRead)
+			rollback := w.Trace.HoldRollbackAfter(t, row.lastRead)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answer := httptest.NewRecorder()
+				w.Handler.ServeHTTP(answer, apitest.AliceSearch(ctx, "/api/v1/search/results", row.query.Encode()))
+				answered <- answer
+			}()
+			testwait.Receive(t, "the search to reach the read its time runs out in", lastRead.Reached())
+			fake.Advance(bound)
+			lastRead.Release()
+			testwait.Receive(t, "the search out of time to roll back", rollback.Reached())
+			if row.leaves {
+				leave()
+			}
+			rollback.Release()
+			answer := testwait.Receive(t, "the search out of time to answer", answered)
+			api.ServerDetachedForTest(w.Served).Wait()
+			if !row.leaves {
+				apitest.RequireSearchTimedOut(t, answer, bound, w.Issue)
+			} else if answer.Code == http.StatusServiceUnavailable || strings.Contains(answer.Body.String(), "SEARCH_TIMEOUT") {
+				t.Errorf("the search whose client left during its rollback answered %d %s, want no 503 SEARCH_TIMEOUT", answer.Code, answer.Body)
+			}
+			record := oneSearchRecord(t, w.Database, "words = $1", row.query.Get("q"))
+			written := 0
+			if record.HTTPStatus != nil {
+				written = *record.HTTPStatus
+			}
+			if record.Status != row.status || written != row.httpStatus {
+				t.Errorf("the search records %s and the HTTP status %d, want %s and %d", record.Status, written, row.status, row.httpStatus)
+			}
+		})
 	}
 }
 
@@ -717,19 +1064,23 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		t.Fatalf("the %d sets of kinds build %d distinct bm25 reads, want %d: every set's on each path but searchNoKind's, which are set 0's",
 			sets, len(reads), want)
 	}
-	counts, countOf := map[string]string{}, map[string]string{}
+	counts, countOf, countsFirst := map[string]string{}, map[string]string{}, map[string]bool{}
 	for set := range core.SearchKindsForTest(sets) {
 		own := core.SearchKindsStatementsForTest(set)
+		count := core.SearchStatementsBm25CountForTest(own)
+		authors := core.SearchBM25AuthorCountForTest(count)
 		for path := range core.SearchBM25PathsForTest {
-			countOf[core.SearchStatementsBm25ReadForTest(own)[path]] = core.SearchStatementsBm25CountForTest(own)
+			countOf[core.SearchStatementsBm25ReadForTest(own)[path]] = count
 		}
-		if counts[core.SearchStatementsBm25CountForTest(own)] == "" {
-			counts[core.SearchStatementsBm25CountForTest(own)] = searchSetStatementName(set, "bm25Count")
+		authorRead := core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25AuthorForTest]
+		countOf[authorRead], countsFirst[authorRead] = authors, true
+		if counts[count] == "" {
+			counts[count], counts[authors] = searchSetStatementName(set, "bm25Count"), searchSetStatementName(set, "an author's bm25Count")
 		}
 	}
-	if len(counts) != sets-1 || counts[""] != "" {
-		t.Fatalf("the %d sets of kinds build %d distinct counts (%v), want %d: every set's but searchNoKind's, which is set 0's, none empty",
-			sets, len(counts), slices.Collect(maps.Values(counts)), sets-1)
+	if len(counts) != 2*(sets-1) || counts[""] != "" {
+		t.Fatalf("the %d sets of kinds build %d distinct counts (%v), want %d: every set's own and its author's but searchNoKind's, which are set 0's, none empty",
+			sets, len(counts), slices.Collect(maps.Values(counts)), 2*(sets-1))
 	}
 
 	type searchServer struct {
@@ -771,7 +1122,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		degraded  bool
 	}
 	every := core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))
-	wide, narrow := core.SearchStatementsBm25ReadForTest(every)[core.SearchBM25WideForTest], core.SearchStatementsBm25ReadForTest(every)[core.SearchBM25NarrowForTest]
+	wide, narrow, author := core.SearchStatementsBm25ReadForTest(every)[core.SearchBM25WideForTest], core.SearchStatementsBm25ReadForTest(every)[core.SearchBM25NarrowForTest], core.SearchStatementsBm25ReadForTest(every)[core.SearchBM25AuthorForTest]
 	shapes := []searchShape{
 		{"keyword, keywords only", over("/api/v1/search/results",
 			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), core.SearchStatementsKeywordForTest(every), wide, false},
@@ -782,7 +1133,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		{"meaning, one project", over("/api/v1/search",
 			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), core.SearchStatementsMeaningScopedForTest(every), narrow, false},
 		{"meaning, joined for a filtered search", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), core.SearchStatementsMeaningJoinedForTest(every), narrow, false},
+			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), core.SearchStatementsMeaningJoinedForTest(every), author, false},
 		{"keyword, any word", over("/api/v1/search/results",
 			url.Values{"q": {anyWordQuery}, "keywords_only": {"true"}}), core.SearchStatementsKeywordForTest(every), wide, false},
 		{"meaning, any word", over("/api/v1/search",
@@ -790,7 +1141,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 	for set := range core.SearchKindsForTest(sets) {
 		own := core.SearchKindsStatementsForTest(set)
-		wide, narrow := core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25WideForTest], core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25NarrowForTest]
+		wide, narrow, author := core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25WideForTest], core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25NarrowForTest], core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25AuthorForTest]
 		if set == core.SearchNoKindForTest {
 			every := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "lighthouse", Kinds: set, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 			keywords, scoped, joined := every, every, every
@@ -800,7 +1151,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 				searchShape{name + ", keyword, keywords only", direct(keywords), core.SearchStatementsKeywordForTest(own), wide, false},
 				searchShape{name + ", meaning, every project", direct(every), core.SearchStatementsMeaningEveryForTest(own), wide, false},
 				searchShape{name + ", meaning, one project", direct(scoped), core.SearchStatementsMeaningScopedForTest(own), narrow, false},
-				searchShape{name + ", meaning, joined for a filtered search", direct(joined), core.SearchStatementsMeaningJoinedForTest(own), narrow, false},
+				searchShape{name + ", meaning, joined for a filtered search", direct(joined), core.SearchStatementsMeaningJoinedForTest(own), author, false},
 			)
 			continue
 		}
@@ -818,7 +1169,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			searchShape{name + ", meaning, one project",
 				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), core.SearchStatementsMeaningScopedForTest(own), narrow, false},
 			searchShape{name + ", meaning, joined for a filtered search",
-				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), core.SearchStatementsMeaningJoinedForTest(own), narrow, false},
+				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), core.SearchStatementsMeaningJoinedForTest(own), author, false},
 		)
 	}
 
@@ -860,12 +1211,18 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 					covered[name] = true
 					coveredMu.Unlock()
 				}
+				firstAt, first, thenAt, then := readAt, searchReadName, countAt, searchCountName
+				second := counts[seen[at].Sql] != ""
+				if countsFirst[shape.read] {
+					firstAt, first, thenAt, then = countAt, searchCountName, readAt, searchReadName
+					second = reads[seen[at].Sql] != ""
+				}
 				var why string
 				switch {
-				case counts[seen[at].Sql] != "":
-					why = boundLeftBetween(seen, readAt, at, searchReadName)
+				case second:
+					why = boundLeftBetween(seen, firstAt, at, first)
 				case seen[at].Sql == shape.statement:
-					why = boundLeftBetween(seen, countAt, at, searchCountName)
+					why = boundLeftBetween(seen, thenAt, at, then)
 				}
 				if why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
@@ -1719,5 +2076,60 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	if meaningEnded < 0 || keywordStarted < meaningEnded {
 		t.Fatalf("the meaning statement at the cut ended at %d of the search's statements and the keyword statement at the cut "+
 			"started at %d, want the keyword statement started only after the meaning statement ended", meaningEnded, keywordStarted)
+	}
+}
+
+type observedSearchBound struct {
+	statement string
+	bound     time.Duration
+	err       error
+}
+
+type observedSearchBounds struct {
+	*apitest.StatementTrace
+	targets map[string]string
+	mu      sync.Mutex
+	seen    []observedSearchBound
+}
+
+func (b *observedSearchBounds) observe(statement, name string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.targets[statement] = name
+}
+
+func (b *observedSearchBounds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = b.StatementTrace.TraceQueryStart(ctx, conn, data)
+	b.mu.Lock()
+	name, observed := b.targets[data.SQL]
+	b.mu.Unlock()
+	if observed {
+		var seconds float64
+		err := conn.QueryRow(ctx, `select extract(epoch from current_setting('statement_timeout')::interval)::float8`).Scan(&seconds)
+		b.mu.Lock()
+		b.seen = append(b.seen, observedSearchBound{statement: name, bound: time.Duration(seconds * float64(time.Second)), err: err})
+		b.mu.Unlock()
+	}
+	return ctx
+}
+
+func (b *observedSearchBounds) require(t *testing.T, wants map[string]time.Duration) {
+	t.Helper()
+	b.mu.Lock()
+	seen := slices.Clone(b.seen)
+	b.mu.Unlock()
+	counts := map[string]int{}
+	for _, read := range seen {
+		counts[read.statement]++
+		want, expected := wants[read.statement]
+		if !expected || read.err != nil || read.bound != want {
+			t.Errorf("%s ran with PostgreSQL statement_timeout %s (%v), want %s",
+				read.statement, read.bound, read.err, want)
+		}
+	}
+	for statement := range wants {
+		if counts[statement] != 1 {
+			t.Errorf("%s ran %d times, want once", statement, counts[statement])
+		}
 	}
 }

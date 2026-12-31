@@ -236,6 +236,42 @@ func TestAGraphBuildThatFailsHoldsNoGraphBehindIt(t *testing.T) {
 	}
 }
 
+// TestADeferredGraphBuildEndsThePassAndHidesNoFailure: a graph build that finds another session's
+// index build, right before its statement or where it would start, ends the pass with no later start.
+// The pass answers the deferral where no build failed, and the failure alone where one did, since
+// the caller logs a deferral as a wait and a failure as an error.
+func TestADeferredGraphBuildEndsThePassAndHidesNoFailure(t *testing.T) {
+	t.Parallel()
+	failure := errors.New("the build failed")
+	deferral := fmt.Errorf("build the graph: %w", ErrIndexBuildDeferred)
+	budget := GraphBuildBudget{MemoryBytes: 1 << 30, CPUs: 1}
+	for _, row := range []struct {
+		name            string
+		first, second   fakeGraph
+		launched, built []string
+		failed          bool
+	}{
+		{"right before the first statement", fakeGraph{fails: deferral}, fakeGraph{}, []string{"a_300"}, nil, false},
+		{"at the second start", fakeGraph{}, fakeGraph{refused: deferral}, []string{"a_300", "b_200"}, []string{"a_300"}, false},
+		{"at the second start after a failure", fakeGraph{fails: failure}, fakeGraph{refused: deferral}, []string{"a_300", "b_200"}, nil, true},
+		{"right before the second statement after a failure", fakeGraph{fails: failure}, fakeGraph{fails: deferral}, []string{"a_300", "b_200"}, nil, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.first.partition, row.first.name, row.first.needMB, row.first.build = "a", "a_300", 300, time.Minute
+			row.second.partition, row.second.name, row.second.needMB, row.second.build = "b", "b_200", 200, time.Minute
+			f, built, err := playScheduler(t, budget, budget, []fakeGraph{row.first, row.second,
+				{partition: "c", name: "c_100", needMB: 100, build: time.Minute}})
+			if !slices.Equal(f.launched, row.launched) || !slices.Equal(built, row.built) {
+				t.Errorf("the pass started %v and built %v, want %v started and %v built", f.launched, built, row.launched, row.built)
+			}
+			if errors.Is(err, failure) != row.failed || errors.Is(err, ErrIndexBuildDeferred) == row.failed {
+				t.Errorf("the pass answered %v, want the failure alone %t and else the deferral", err, row.failed)
+			}
+		})
+	}
+}
+
 // TestMeaningGraphSchedulerKeepsItsBudgets plays the scheduler against a launcher that checks, at
 // every start, what really runs (fakeLauncher): the memory of the builds that have not returned
 // within the memory budget, the CPUs of those still in their build phase within the CPU budget,

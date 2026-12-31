@@ -22,8 +22,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/natsconn"
 )
 
@@ -321,7 +321,7 @@ func runPRSubscribers(args []string) error {
 		ctx, cancel = context.WithTimeout(ctx, *duration)
 		defer cancel()
 	}
-	listener := &listenerclient.Client{URL: *listenerURL, Token: token, HTTP: &http.Client{Timeout: 10 * time.Second}}
+	listener := newListenerClient(*listenerURL, token, &http.Client{Timeout: 10 * time.Second})
 	subscribers, err := startPRSubscribers(ctx, *natsURL, listener, sessions)
 	if err != nil {
 		return err

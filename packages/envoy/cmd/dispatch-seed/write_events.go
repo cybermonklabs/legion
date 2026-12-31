@@ -312,11 +312,11 @@ func (r *seedRun) fillerEvent(position int, event eventRow, updates map[int]issu
 	payloads map[string]model.IssueEventPayload) (string, string, error) {
 	if opensIssue(event) {
 		payload, err := issueCreatedPayload(payloads[r.plan.issues[event.index].Key], event)
-		return "issue.created", payload, err
+		return model.IssueCreated.Type(), payload, err
 	}
 	if update, planned := updates[position]; planned {
 		payload, err := issueUpdatePayload(payloads[r.plan.issues[event.index].Key], update, event)
-		return "issue.updated", payload, err
+		return model.IssueUpdated.Type(), payload, err
 	}
 	if fillerTurn(position) == personMessageTurn && event.owner != "issue" {
 		return "message.created", fillerMessagePayload(position), nil

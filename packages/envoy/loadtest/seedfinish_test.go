@@ -264,6 +264,50 @@ func TestSeedFinishTimeoutEndsAWaitOnABlockedCount(t *testing.T) {
 	}
 }
 
+func TestSeedFinishEndsOnlyOnceDispatchOwesNoSearchWindows(t *testing.T) {
+	t.Parallel()
+	db := openServedDatabase(t)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := db.Pool.Exec(t.Context(), sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec(`
+		set session_replication_role = replica;
+		insert into document_block_versions (artifact_id, version, windows_owed_at) select gen_random_uuid(), 1, now() from generate_series(1, 4);
+		insert into comment_block_state (comment_id, body_sha256, owed_at, windows_owed_at) select gen_random_uuid(), 'sum', null, now() from generate_series(1, 3);
+		insert into message_block_state (message_id, body_sha256, owed_at, windows_owed_at) select gen_random_uuid(), 'sum', null, now() from generate_series(1, 2);
+		insert into ask_block_state (ask_id, body_sha256, owed_at, windows_owed_at) select gen_random_uuid(), 'sum', null, now();
+		set session_replication_role = origin`)
+	f, clock := fakeFinisher(time.Minute, &logtest.Buffer{})
+	tables, polls := []string{"document_block_versions", "comment_block_state", "message_block_state", "ask_block_state"}, 0
+	f.sleep = func(_ context.Context, d time.Duration) bool {
+		*clock = clock.Add(d)
+		exec("update " + tables[polls%len(tables)] + " set windows_owed_at = null where windows_owed_at is not null")
+		if polls++; polls == len(tables) {
+			exec("update document_block_versions set windows_owed_at = now() where artifact_id = (select min(artifact_id::text)::uuid from document_block_versions)")
+		}
+		return true
+	}
+	if err := f.finish(t.Context(), db.Pool); err != nil {
+		t.Fatalf("seed-finish on a seed whose windows are written while it waits: %v", err)
+	}
+	var owed int
+	if err := db.Pool.QueryRow(t.Context(), `
+		select (select count(windows_owed_at) from document_block_versions) + (select count(windows_owed_at) from comment_block_state)
+		     + (select count(windows_owed_at) from message_block_state) + (select count(windows_owed_at) from ask_block_state)`).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	if want := len(tables) + 1; polls != want || owed != 0 {
+		t.Errorf("seed-finish ended after %d polls with %d windows owed, want %d polls, the last for a document owed its windows again, and none owed", polls, owed, want)
+	}
+	exec("alter table ask_block_state drop column windows_owed_at cascade")
+	if err := f.finish(t.Context(), db.Pool); err != nil {
+		t.Errorf("seed-finish on a build with no windows_owed_at in ask_block_state: %v", err)
+	}
+}
+
 type sessionAnswering map[string][]any
 
 type scannedRow func(dest any) error
@@ -297,6 +341,31 @@ func (s sessionAnswering) QueryRow(ctx context.Context, query string, _ ...any) 
 		s[query] = s[query][1:]
 		return nil
 	})
+}
+
+func TestSeedFinishTimeoutCountsFromTheLastTimeACountFell(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		answers []any
+		want    string
+	}{
+		{"a count that falls for longer than the timeout", []any{int64(5), int64(4), int64(3), int64(2), int64(1), int64(0)}, ""},
+		{"a count that stops falling", []any{int64(5), int64(4), int64(4), int64(4), int64(4), int64(4), int64(0)},
+			"the outbox still holds 4 unpublished events after 1 s"},
+		{"a count that goes up and down", []any{int64(5), int64(3), int64(5), int64(4), int64(5), int64(4), int64(0)},
+			"the outbox still holds 5 unpublished events after 1 s, and 3 at the least"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f, _ := fakeFinisher(time.Second, &logtest.Buffer{})
+			f.poll = 400 * time.Millisecond
+			err := f.waitZero(t.Context(), sessionAnswering{sqlUnpublishedEvents: c.answers}, sqlUnpublishedEvents, "the outbox still holds %d unpublished events")
+			if got := fmt.Sprint(err); c.want == "" && err != nil || c.want != "" && got != c.want {
+				t.Errorf("the wait ended with %v, want %q", err, c.want)
+			}
+		})
+	}
 }
 
 func TestSeedFinishTimeoutEndsACountThatStopsAnswering(t *testing.T) {

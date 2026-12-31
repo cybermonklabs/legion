@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,31 +27,42 @@ const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
 // holds it in shared mode, session-level, from before its statement is sent until the connection
 // closes, also past the stop of the process that sent it (buildOutlivingContext), so a session
 // that finds it held knows some process's graph builds still run. A graph pass finds it held at its
-// start and builds nothing; BuildSearchIndexes starts nothing while it is held, since a concurrent
-// build waits for a running partial graph build before it turns valid. The coordinator key cannot
-// serve for this: its holder's exclusive hold would keep the builds' own sessions from taking it.
+// start and builds nothing; BuildSearchIndexes, BuildOwedIndexes and RetireIndexes start nothing
+// while it is held, since a concurrent build waits for a running partial graph build before it turns
+// valid, and a graph build before it turns valid waits for the snapshot of a queued build or drop.
+// The coordinator key cannot serve for this: its holder's exclusive hold would keep the builds' own
+// sessions from taking it.
 //
-// The reads that wait for each open transaction that may write an event pass over a session that
-// has the key and MaintenanceIndexBuildApplication (textVersionsOpenWritersQuery), so nothing that
+// The reads that wait for the open transactions of all clients, or count them, pass over a session
+// that has the key and MaintenanceIndexBuildApplication (WritingClientBackend), so nothing that
 // writes a row may be sent on such a connection.
 const MeaningGraphBuildsKey int64 = 0x4d47524150484244
 
-func readyMeaningGraphBuildSession(ctx context.Context, conn LockWaiter) error {
-	return ExecLockWait(ctx, conn, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false), pg_advisory_lock_shared($2)`,
-		MaintenanceIndexBuildApplication, MeaningGraphBuildsKey)
+func readyMeaningGraphBuildSession(ctx context.Context, conn *pgx.Conn) error {
+	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`,
+		MaintenanceIndexBuildApplication); err != nil {
+		return err
+	}
+	return ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock_shared($1::pg_catalog.int8)`, MeaningGraphBuildsKey)
 }
 
 // ErrMeaningVectorIndexBuildHeld is what a graph pass answers, having built nothing, where another
 // session holds meaningVectorsIndexLockKey, or another process's graph builds still hold
 // MeaningGraphBuildsKey.
-var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meaning vector index build lock")
+var ErrMeaningVectorIndexBuildHeld = errors.New("another session holds the meaning vector index build lock")
 
 // GraphBuildBudget is what the meaning graph builds of one pass use together. Its zero value is
-// the defaults, which build one graph at a time, serially, at no more than 1 GB.
+// the defaults, which build one graph at a time, serially, at no more than 1 GB. An index that the
+// owed index build owes, or a search index that is missing, goes before the graphs until it has been
+// so for OwedFirst, and at any age once the pass has built a graph, since it can have waited behind
+// that graph for longer than OwedFirst. A graph that failed does not count as built, so a graph that
+// always fails and an index that never builds do not stop the graphs together. At zero no index goes
+// first.
 type GraphBuildBudget struct {
 	MemoryBytes int64
 	CPUs        int
 	Workers     int
+	OwedFirst   time.Duration
 	lockTimeout time.Duration
 	inFlight    int
 }
@@ -172,6 +186,9 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 			launched, err := sc.launcher.launch(ctx, graph, done)
 			if err != nil {
 				launchErr = err
+				if errors.Is(err, ErrIndexBuildDeferred) {
+					slog.Info(meaningGraphPassStopsLine, "reason", err.Error(), "in_flight", len(inFlight), "pending", len(pending))
+				}
 				break
 			}
 			if launched.stop != "" {
@@ -206,10 +223,14 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 			if running.cpu {
 				cpus -= 1 + sc.budget.Workers
 			}
-			if r.err != nil {
-				errs = append(errs, r.err)
-			} else {
+			switch {
+			case r.err == nil:
 				built = append(built, running.graph.Index.Index)
+			case launchErr == nil && errors.Is(r.err, ErrIndexBuildDeferred):
+				launchErr = r.err
+				slog.Info(meaningGraphPassStopsLine, "reason", r.err.Error(), "in_flight", len(inFlight), "pending", len(pending))
+			case !errors.Is(r.err, ErrIndexBuildDeferred):
+				errs = append(errs, r.err)
 			}
 		case <-tick:
 			timer = nil
@@ -234,7 +255,7 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 			stopped = nil
 		}
 	}
-	if launchErr != nil {
+	if launchErr != nil && (len(errs) == 0 || !errors.Is(launchErr, ErrIndexBuildDeferred)) {
 		errs = append(errs, launchErr)
 	}
 	if len(errs) == 0 && ctx.Err() != nil {
@@ -275,19 +296,11 @@ const (
 )
 
 const (
-	graphStopFill        = "the meaning vector fill is not done or is paused"
-	graphStopConnection  = "no connection of the shared pool came within the bound"
-	graphStopSearchBuild = "the search index build holds its advisory lock (store.SearchIndexLockKey)"
+	graphStopFill       = "the meaning vector fill is not done or is paused"
+	graphStopConnection = "no connection of the shared pool came within the bound"
 )
 
-const graphPassReserve = 3
-
-// DeferredMigrationSharedPool is a size from which on every shared pool serves all callers of a
-// process that builds its deferred index migrations itself (MigrateDeferredIndexes) while its meaning
-// graphs build with cpus CPUs: such a migration keeps two connections, its own and its lock watch's,
-// until the graph builds that it waits for end. Some smaller pools serve them too, since the builds
-// leave their lock watches out in a pool that has no room for them.
-func DeferredMigrationSharedPool(cpus int) int { return graphPassReserve + 2*2*cpus + 2 }
+const graphPassReserve = 2
 
 func noGraphBuildWatch(context.Context) (*pgx.Conn, func(), error) {
 	return nil, nil, errors.New("the shared pool is too small for a lock watch beside each meaning graph build")
@@ -295,7 +308,14 @@ func noGraphBuildWatch(context.Context) (*pgx.Conn, func(), error) {
 
 func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudget, prepare func(context.Context, *pgx.Conn) ([]MeaningGraphBuild, error)) (built []string, err error) {
 	budget = budget.resolved()
-	pooled, err := s.acquireIndexBuildSession(ctx, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
+	if err := s.deferGraphsToOwedIndexes(ctx, s.Pool, budget.OwedFirst); err != nil {
+		return nil, err
+	}
+	conns, err := s.backgroundBuildConns()
+	if err != nil {
+		return nil, err
+	}
+	pooled, err := s.acquireIndexBuildSession(ctx, conns, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
@@ -314,14 +334,18 @@ func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudg
 	if err != nil {
 		return nil, err
 	}
-	locking := s.IndexBuildLocking()
+	locking := s.locking
+	locking.WatchConn = s.indexBuildWatchConn(s.Pool)
 	locking.IndexBuildTimeout = budget.lockTimeout
 	spare := int(s.Pool.Stat().MaxConns()) - graphPassReserve
+	if conns == connAcquirer(s.Pool) {
+		spare--
+	}
 	budget.inFlight = min(budget.inFlight, spare)
 	if spare < 2*budget.inFlight {
 		locking.WatchConn = noGraphBuildWatch
 	}
-	pass := &graphPass{s: s, coordinator: conn, locking: locking, workers: budget.Workers}
+	pass := &graphPass{s: s, coordinator: conn, locking: locking, workers: budget.Workers, owedFirst: budget.OwedFirst}
 	return graphScheduler{budget: budget, launcher: pass, clock: s.clk()}.run(ctx, planMeaningGraphs(builds, budget))
 }
 
@@ -330,15 +354,21 @@ type graphPass struct {
 	coordinator *pgx.Conn
 	locking     pgmigrate.Locking
 	workers     int
+	owedFirst   time.Duration
+	built       atomic.Bool
 }
 
 func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- graphReturn) (graphLaunch, error) {
-	var fillDone, paused bool
-	if err := p.coordinator.QueryRow(ctx, `select done, paused from public.meaning_vectors_fill where singleton`).Scan(&fillDone, &paused); err != nil {
+	var fillDone, paused, skip bool
+	if err := p.coordinator.QueryRow(ctx, `select done, paused, `+meaningVectorPartitionTakesNoGraph+` from public.meaning_vectors_fill where singleton`,
+		graph.Partition).Scan(&fillDone, &paused, &skip); err != nil {
 		return graphLaunch{}, fmt.Errorf("read meaning vector fill: %w", err)
 	}
 	if !fillDone || paused {
 		return graphLaunch{stop: graphStopFill}, nil
+	}
+	if skip {
+		return graphLaunch{}, nil
 	}
 	build := graph.Index
 	table := pgx.Identifier{cmp.Or(build.Schema, "public"), build.Table}.Sanitize()
@@ -348,6 +378,13 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	}
 	if state == searchIndexValid {
 		return graphLaunch{}, nil
+	}
+	owedFirst := p.owedFirst
+	if owedFirst != 0 && p.built.Load() {
+		owedFirst = math.MaxInt64
+	}
+	if err := p.s.deferGraphsToOwedIndexes(ctx, p.coordinator, owedFirst); err != nil {
+		return graphLaunch{}, err
 	}
 	worker := poolguard.ForConcurrentWorker(ctx)
 	waiting, cancel := p.s.clk().WithTimeout(worker, p.s.lockTimeout())
@@ -366,15 +403,11 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	if err := readyMeaningGraphBuildSession(ctx, conn); err != nil {
 		return graphLaunch{}, errors.Join(fmt.Errorf("ready meaning graph %s's session: %w", build.Index, err), p.s.endGraphBuildSession(ctx, pooled, nil))
 	}
-	held, err := advisoryKeyHeld(ctx, p.coordinator, SearchIndexLockKey)
-	if err != nil {
-		return graphLaunch{}, errors.Join(fmt.Errorf("read whether a search index build runs: %w", err), p.s.endGraphBuildSession(ctx, pooled, nil))
-	}
-	if held {
-		return graphLaunch{stop: graphStopSearchBuild}, p.s.endGraphBuildSession(ctx, pooled, nil)
+	if err := deferGraphBuild(ctx, conn); err != nil {
+		return graphLaunch{}, p.s.endGraphBuildSession(ctx, pooled, err)
 	}
 	settings := graph.settings(p.workers)
-	build.Settings = &settings
+	build.Settings, build.Before = &settings, deferGraphBuild
 	if graph.overCap() {
 		slog.Warn(meaningGraphOverBudgetLine, "index", build.Index, "need", graph.need, "budget", graph.memory)
 	}
@@ -383,7 +416,7 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		started := time.Now()
 		slog.Info(meaningGraphBuildingLine, "index", build.Index, "maintenance_work_mem", build.Settings.MaintenanceWorkMem,
 			"workers", build.Settings.ParallelWorkers, "leftover", state == searchIndexLeftover)
-		outlived, err := p.s.buildOutlivingContext(worker, pooled, build.Index, table, func(sent func()) error {
+		outlived, err := p.s.buildOutlivingContext(worker, pooled, build.Index, table, nil, nil, func(sent func()) error {
 			return p.locking.ExecIndexBuildOutlivingCancel(worker, conn, build, nil, sent)
 		})
 		if !outlived {
@@ -392,11 +425,48 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		if err != nil {
 			err = fmt.Errorf("build meaning graph %s: %w", build.Index, err)
 		} else {
+			p.built.Store(true)
 			slog.Info(meaningGraphBuiltLine, "index", build.Index, "took", time.Since(started).String())
 		}
 		done <- graphReturn{backend: backend, err: err}
 	}()
 	return graphLaunch{started: true, backend: backend}, nil
+}
+
+func (s *Store) deferGraphsToOwedIndexes(ctx context.Context, q Queryer, within time.Duration) error {
+	if within == 0 {
+		return nil
+	}
+	owed, err := s.owedIndexesOn(ctx, q)
+	if err != nil {
+		return err
+	}
+	missing, err := s.searchIndexesMissingFor(ctx, q)
+	if err != nil {
+		return err
+	}
+	var first []string
+	for _, index := range owed {
+		if index.Age < within {
+			first = append(first, index.Name().String())
+		}
+	}
+	for _, index := range missing {
+		if index.age < within {
+			first = append(first, index.name)
+		}
+	}
+	if len(first) == 0 {
+		return nil
+	}
+	return deferredIndexBuild{reasons: []error{fmt.Errorf("%s waits to be built, and a meaning graph would hold its build back for hours", strings.Join(first, ", "))}}
+}
+
+func deferGraphBuild(ctx context.Context, conn *pgx.Conn) error {
+	if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, searchIndexBuildKey, indexRetirementKey); err != nil {
+		return err
+	}
+	return deferToPartialBuildsOf(ctx, conn, partialIndexBuildsBesideGraphsSQL)
 }
 
 func (p *graphPass) pastBuild(ctx context.Context, backends []uint32) ([]uint32, error) {
@@ -432,13 +502,8 @@ func (s *Store) endGraphBuildSession(ctx context.Context, pooled *pgxpool.Conn, 
 	return errors.Join(err, keyErr)
 }
 
-const advisoryKeyHeldSQL = `select exists (select from pg_catalog.pg_locks
-	where locktype = 'advisory' and granted and objsubid = 1
-	  and database = (select oid from pg_catalog.pg_database where datname = pg_catalog.current_database())
-	  and classid = (($1::bigint >> 32) & 4294967295)::oid and objid = ($1::bigint & 4294967295)::oid)`
-
 func advisoryKeyHeld(ctx context.Context, q Queryer, key int64) (bool, error) {
 	var held bool
-	err := q.QueryRow(ctx, advisoryKeyHeldSQL, key).Scan(&held)
+	err := q.QueryRow(ctx, `select `+advisoryKeyHeldSQL("$1"), key).Scan(&held)
 	return held, err
 }

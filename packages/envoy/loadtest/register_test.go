@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 func TestARegistrationThatTheListenerAsksForAgainIsSentAgain(t *testing.T) {

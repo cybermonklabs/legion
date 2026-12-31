@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -58,11 +58,11 @@ func listenerCensus(sessions []listenerwire.SessionInfo, interests []listenerwir
 }
 
 func readListenerCensus(ctx context.Context, client *listenerclient.Client) (listenerCensusSample, error) {
-	sessions, err := client.SessionList(ctx)
+	sessions, err := client.Sessions(ctx, listenerclient.SessionsQuery{Unresponsive: true})
 	if err != nil {
 		return listenerCensusSample{}, err
 	}
-	interests, err := client.InterestList(ctx)
+	interests, err := client.Interests(ctx, "")
 	if err != nil {
 		return listenerCensusSample{}, err
 	}
@@ -167,11 +167,9 @@ func runListenerCensus(args []string) (err error) {
 		return err
 	}
 	defer func() { err = redactToken(err, token) }()
-	client := &listenerclient.Client{
-		URL: strings.TrimRight(*listener, "/"), Token: token,
-		HTTP: noRedirectClient(10 * time.Second),
-	}
-	defer client.HTTP.CloseIdleConnections()
+	sender := noRedirectClient(10 * time.Second)
+	defer sender.CloseIdleConnections()
+	client := newListenerClient(strings.TrimRight(*listener, "/"), token, sender)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var series listenerCensusSeries

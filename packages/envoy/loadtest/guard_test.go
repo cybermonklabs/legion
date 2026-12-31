@@ -196,6 +196,43 @@ func TestGuardPrintsNoURLPassword(t *testing.T) {
 	}
 }
 
+func TestGuardTakesAListenerThatHoldsTheStacksTokenAlone(t *testing.T) {
+	t.Parallel()
+	const token, password = "stack-listener-token", "url-password-77aa"
+	for _, row := range []struct {
+		name  string
+		takes func(bearer string) bool
+		want  string
+	}{
+		{"it takes the stack's token alone", func(bearer string) bool { return bearer == "Bearer "+token }, ""},
+		{"it refuses the stack's token", func(string) bool { return false }, "/v1/sessions with the stack's listener token answered 401 not this one"},
+		{"it takes any token", func(string) bool { return true }, "/v1/sessions answers 200 to a token that is not the stack's"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/sessions" && !row.takes(r.Header.Get("Authorization")) {
+					http.Error(w, "not this one", http.StatusUnauthorized)
+					return
+				}
+				_, _ = w.Write([]byte(`[]`))
+			}))
+			t.Cleanup(srv.Close)
+			err := checkStack(t.Context(), endpoints{dispatch: srv.URL, listenerToken: token,
+				listener: strings.Replace(srv.URL, "://", "://loadgen:"+password+"@", 1)})
+			if row.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), row.want) || strings.Contains(err.Error(), password) {
+				t.Errorf("guard check: error %v, want one saying %q without the URL's password", err, row.want)
+			}
+		})
+	}
+}
+
 func TestACredentialOnTheCommandLineIsRefused(t *testing.T) {
 	isolatePG(t)
 	t.Setenv("LOADTEST_ROOT", t.TempDir())

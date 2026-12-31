@@ -320,6 +320,17 @@ jobs:
       actions: read
       packages: write
     steps:
+      - name: Require the build run's daemon rollback check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ github.event.workflow_run.id }}
+          BUILD_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          [[ $BUILD_RUN =~ ^[1-9][0-9]*$ && $BUILD_ATTEMPT =~ ^[1-9][0-9]*$ ]]
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/attempts/$BUILD_ATTEMPT/jobs" |
+            jq -e '[.[].jobs[] | select(.name == "daemon_rollback")] |
+                   length == 1 and .[0].conclusion == "success"' >/dev/null
       - name: Read the source commit selected by the main workflow
         id: source
         shell: bash
@@ -335,6 +346,10 @@ jobs:
           fi
           printf 'commit=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           printf "[Image build](%s) selected \`%s\`.\n\n" "$BUILD_URL" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
+          target_pattern=' · checked against (legion-v[0-9]+\.[0-9]+\.[0-9]+)$'
+          if [[ $BUILD_TITLE =~ $target_pattern ]]; then
+            printf "The daemon rollback check ran against \`%s\`, the release that the build's \`rollback_target\` names.\n\n" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Determine which optional images the selected commit defines
         id: recipes
         shell: bash

@@ -31,6 +31,7 @@ const wordIndexCappedCount = `select count(*) from (select 1 from search_items s
 
 var productionSearchIndexes = []string{
 	`CREATE INDEX search_items_kind_written_at ON public.search_items USING btree (kind, written_at DESC, id)`,
+	`CREATE INDEX search_items_author ON public.search_items USING btree (((author ->> 'id'::text)))`,
 	`CREATE INDEX search_items_name_bm25_issue ON public.search_items USING bm25 (name) WITH (text_config=english) WHERE ((kind = 'issue'::text) AND (name <> ''::text))`,
 	`CREATE INDEX search_items_name_bm25_document ON public.search_items USING bm25 (name) WITH (text_config=english) WHERE ((kind = 'document'::text) AND (name <> ''::text))`,
 	`CREATE INDEX search_items_name_bm25 ON public.search_items USING bm25 (((name || ''::text))) WITH (text_config=english) WHERE (name <> ''::text)`,
@@ -234,4 +235,120 @@ func TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName(t *testing.T) {
 		requireWordIndexOutcome(t, built, SearchIndexBuilt, "the build that finds the temporary index not valid")
 		requireWordIndexReady(t, store, reader, "after rebuilding the invalid temporary index")
 	})
+}
+
+func freeTheJobsKey(t *testing.T, conn *pgx.Conn) {
+	t.Helper()
+	var freed bool
+	if err := conn.QueryRow(context.Background(), "select pg_advisory_unlock($1)", OwedIndexLockKey).Scan(&freed); err != nil || !freed {
+		t.Fatalf("free the owed index build's key: %t, %v; want it freed", freed, err)
+	}
+}
+
+// While another session holds the owed index build's key, a pass over an index of an earlier
+// definition drops and builds nothing: the earlier index serves under its name, and the leftover
+// that an earlier swap's drop left stands. The control is a pass that drops the leftover before it
+// reads the key, which leaves no search_items_search_old.
+func TestAChangedDefinitionWaitsForTheOwedBuildBeforeItsFirstDropOrBuild(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	withTheEarlierWordIndex(t, store)
+	if _, err := store.Pool.Exec(ctx, "create index "+searchIndexOld(wordIndex)+" on search_items (written_at)"); err != nil {
+		t.Fatalf("leave an index under the swap's old name: %v", err)
+	}
+	reader := readWordIndex(t, store)
+	earlier, _, _ := indexValidity(t, store, wordIndex)
+	leftover, _, _ := indexValidity(t, store, searchIndexOld(wordIndex))
+	job := connectWithTheJobsKey(t, store, "swap-test-job")
+	built, err := store.BuildSearchIndexes(ctx)
+	if !errors.Is(err, ErrIndexBuildDeferred) || len(built) != 0 {
+		t.Fatalf("the build beside the owed build's key returned %+v, %v; want nothing built and ErrIndexBuildDeferred", built, err)
+	}
+	if serving, _, _ := indexValidity(t, store, wordIndex); serving != earlier {
+		t.Fatalf("after the deferred build %s is index %d; want the earlier one, %d", wordIndex, serving, earlier)
+	}
+	if left, valid, _ := indexValidity(t, store, searchIndexOld(wordIndex)); left != leftover || !valid {
+		t.Fatalf("after the deferred build %s is index %d, valid %t; want the leftover untouched, %d", searchIndexOld(wordIndex), left, valid, leftover)
+	}
+	if _, _, found := indexValidity(t, store, searchIndexNext(wordIndex)); found {
+		t.Fatalf("%s stands after the deferred build; want no build started", searchIndexNext(wordIndex))
+	}
+	if err := reader.read(ctx); err != nil {
+		t.Fatalf("after the deferred build: %v", err)
+	}
+	freeTheJobsKey(t, job)
+	built, err = store.BuildSearchIndexes(ctx)
+	if err != nil {
+		t.Fatalf("the build once the key was free: %v", err)
+	}
+	requireWordIndexOutcome(t, built, SearchIndexBuilt, "the build once the key was free")
+	requireWordIndexReady(t, store, reader, "after the build once the key was free")
+}
+
+// A pass that finds the new index built and not swapped swaps the names before it reads another
+// build's key, so two indexes of one column stand beside each other no longer than they must; it
+// then leaves the drop of the replaced index to a later pass. The control is a pass that reads the
+// key first, which swaps nothing.
+func TestABuiltReplacementIsSwappedInBeforeTheDropDefers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	withTheEarlierWordIndex(t, store)
+	if _, err := store.Pool.Exec(ctx, searchIndexStatement(searchIndexNext(wordIndex), searchIndexNamed(t, wordIndex).Definition)); err != nil {
+		t.Fatalf("build the replacement and leave it unswapped: %v", err)
+	}
+	earlier, _, _ := indexValidity(t, store, wordIndex)
+	replacement, _, _ := indexValidity(t, store, searchIndexNext(wordIndex))
+	reader := readWordIndex(t, store)
+	store.searchIndexHooks.afterStatement = reader.pause
+	job := connectWithTheJobsKey(t, store, "swap-test-job")
+	built, err := store.BuildSearchIndexes(ctx)
+	if !errors.Is(err, ErrIndexBuildDeferred) {
+		t.Fatalf("the pass beside the owed build's key returned %+v, %v; want ErrIndexBuildDeferred for the drop", built, err)
+	}
+	requireWordIndexOutcome(t, built, SearchIndexSwapFinished, "the pass beside the owed build's key")
+	if serving, valid, _ := indexValidity(t, store, wordIndex); serving != replacement || !valid {
+		t.Fatalf("%s is index %d, valid %t; want the replacement, %d", wordIndex, serving, valid, replacement)
+	}
+	if left, _, _ := indexValidity(t, store, searchIndexOld(wordIndex)); left != earlier {
+		t.Fatalf("%s is index %d; want the replaced index, %d, left for a later pass", searchIndexOld(wordIndex), left, earlier)
+	}
+	requireSearchIndexesReady(t, store, false, "with the replaced index not dropped")
+	freeTheJobsKey(t, job)
+	if built, err := store.BuildSearchIndexes(ctx); err != nil || len(built) != 0 {
+		t.Fatalf("the pass once the key was free returned %+v, %v; want the drop alone and no result", built, err)
+	}
+	requireWordIndexReady(t, store, reader, "after the pass that dropped the replaced index")
+}
+
+// Once the new index is built, another session that takes the owed index build's key stops neither
+// the swap nor the drop of the replaced index: the pass that built it finishes both. The control is
+// a pass that reads the key again before the swap, which leaves both indexes of the column.
+func TestAKeyTakenAfterTheReplacementIsBuiltStopsNeitherTheSwapNorTheDrop(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	withTheEarlierWordIndex(t, store)
+	reader := readWordIndex(t, store)
+	replacement := searchIndexStatement(searchIndexNext(wordIndex), searchIndexNamed(t, wordIndex).Definition)
+	var taken int
+	store.searchIndexHooks.afterStatement = func(ctx context.Context, statement string) error {
+		if statement == replacement {
+			connectWithTheJobsKey(t, store, "swap-test-job")
+			taken++
+		}
+		return reader.read(ctx)
+	}
+	built, err := store.BuildSearchIndexes(ctx)
+	if err != nil || taken != 1 {
+		t.Fatalf("the build returned %+v, %v with the owed build's key taken %d times after %s; want it to finish and the key taken once", built, err, taken, replacement)
+	}
+	requireWordIndexOutcome(t, built, SearchIndexBuilt, "the build whose key was taken after its statement")
+	requireWordIndexReady(t, store, reader, "after the build whose key was taken after its statement")
+	for _, name := range []string{searchIndexNext(wordIndex), searchIndexOld(wordIndex)} {
+		if _, _, found := indexValidity(t, store, name); found {
+			t.Errorf("%s stands after the build; want the swap and the drop finished in one pass", name)
+		}
+	}
 }

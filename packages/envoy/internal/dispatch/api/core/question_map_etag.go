@@ -78,9 +78,3 @@ func (s QuestionMapETagSeal) OpenOpaque(aad []byte, opaque string) (QuestionMapT
 	}
 	return QuestionMapTagState{}, errors.New("question-map ETag does not open under any key for this request")
 }
-
-type QuestionMapReadHooks struct {
-	AfterScope         func() `json:"-" dispatch:"private"`
-	BeforeCopy         func() `json:"-" dispatch:"private"`
-	BeforeCopySnapshot func() `json:"-" dispatch:"private"`
-}

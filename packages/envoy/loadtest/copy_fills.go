@@ -386,7 +386,7 @@ func fillCopySearchBatch(ctx context.Context, tx pgx.Tx, form versions.Form, sou
 			source.kind, keys); err != nil {
 			return step, fmt.Errorf("queue the next %s items: %w", source.kind, err)
 		}
-		if _, err := store.DrainSearchItemsQueueIn(ctx, tx, form, len(keys)); err != nil {
+		if _, err := store.DrainSearchItemsQueueIn(ctx, tx, form, false, store.SearchItemsAsk{Rows: len(keys)}); err != nil {
 			return step, err
 		}
 		step.rows, step.id = len(keys), keys[len(keys)-1]

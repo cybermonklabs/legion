@@ -619,8 +619,8 @@ func TestAMeaningSearchOfEveryProjectFindsNoDirectPost(t *testing.T) {
 	w := newVectorArmWorld(t, project)
 	graphs(t, w.database)
 	w.prewarm(t, project)
-	apitest.SeedExec(t, w.database, "drop comments_one_owner, as the release that writes direct posts does",
-		`alter table comments drop constraint comments_one_owner`)
+	apitest.SeedExec(t, w.database, "the drop of comments_one_owner_or_session",
+		`alter table comments drop constraint comments_one_owner_or_session`)
 	const post = "00000000-0000-4000-8000-000000000931"
 	apitest.SeedExec(t, w.database, "a direct post: a comment of no issue and no document",
 		`insert into comments (id, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Zebraquill wording here.')`, post)

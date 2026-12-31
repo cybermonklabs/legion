@@ -8,7 +8,7 @@ import (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 103,
+	Order: 109,
 	Settings: []setting{
 		{Name: "DISPATCH_MEANING_PREWARM_SCOPE", Default: "`graphs`", Required: "no",
 			Description: "What the meaning vector prewarm reads into shared buffers before it records a graph warm, which each process that has an embedder and whose roles include `worker` starts once the `meaning_vectors` fill is done, whatever `DISPATCH_MEANING_VECTOR_ARMS` says. `graphs` reads each project's meaning graphs, its partition's heap and btrees, the partition's primary key among them, and the keys of the owner tables a walk probes; the owner rows and the vectors' TOAST are read on demand. `rerank` also reads the partitions' TOAST relations and their indexes, which the rerank and the exact reads read, and for each document or comment graph the owner rows a walk of its kind probes, for a database whose cache holds them. It reads the graphs last, keeps its place across passes, and logs `dispatch: meaning vector prewarm session read` once per session at the end of each pass. Changing the scope reads nothing more for a graph already recorded warm until the database restarts or the graph's index file changes. Read at boot; any other value refuses the boot."},

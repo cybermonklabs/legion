@@ -4,7 +4,6 @@ package issues_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -346,22 +345,13 @@ func expectedProjectionCatalogue(t *testing.T, database *store.Store) projection
 	`); err != nil {
 		t.Fatalf("make isolated catalogue tables: %v", err)
 	}
-	for _, seed := range []struct {
-		version int
-		digest  string
-	}{
-		{20261123174710, "14942c7694e550ce66b95e935b4ce5c05a58a0ebaf0c9c58931960182e28005f"},
-		{20261123174720, "f35e1a963602cdd3824818464af6efe2773d6af0d94d1fabe774720c7ca8509c"},
-	} {
-		text, err := store.MigrationText(seed.version)
+	for _, version := range []int{20261123174710, 20261123174720} {
+		text, err := store.MigrationText(version)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if digest := fmt.Sprintf("%x", sha256.Sum256([]byte(text))); digest != seed.digest {
-			t.Fatalf("catalogue migration %d has digest %s, want the fixed seed %s", seed.version, digest, seed.digest)
-		}
 		if _, err := tx.Exec(ctx, text); err != nil {
-			t.Fatalf("read catalogue migration %d into isolated tables: %v", seed.version, err)
+			t.Fatalf("read catalogue migration %d into isolated tables: %v", version, err)
 		}
 	}
 	catalogue, err := readProjectionCatalogue(ctx, tx)

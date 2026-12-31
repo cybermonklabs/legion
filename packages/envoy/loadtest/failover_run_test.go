@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -302,7 +301,7 @@ func startListenerStandIn(t *testing.T) string {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == listenerclient.SessionsRoute {
+		if r.URL.Path == listenerSessionsRoute {
 			_, _ = io.WriteString(w, `{"sessions":[]}`)
 			return
 		}

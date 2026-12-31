@@ -581,7 +581,6 @@ type JobsListing struct {
 	attempt  *int
 }
 
-func ListedWhileRunning() JobsListing { return JobsListing{} }
 func ListedAfterEnd(attempt *int) JobsListing {
 	return listedAfterEnd(attempt, true)
 }
@@ -678,7 +677,7 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		return nil
 	}
 	if !final {
-		return appliedOnce(ctx, pool, effectRunJobs, write)
+		return duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error { return write(tx) })
 	}
 	return appliedInTx(ctx, pool, effectRunJobs, func(q dbWriter) error {
 		if err := write(q); err != nil || !proved {
@@ -713,12 +712,6 @@ func jobsComplete(jobs []DeliveryRunJob) bool {
 
 func jobUnfinished(job DeliveryRunJob) bool {
 	return job.CompletedAt == nil && job.Conclusion == nil
-}
-
-func RunTracked(ctx context.Context, q store.Queryer, repo string, runID int64) (bool, error) {
-	var tracked bool
-	err := q.QueryRow(ctx, `select exists(select 1 from delivery_runs where repo = $1 and run_id = $2)`, repo, runID).Scan(&tracked)
-	return tracked, err
 }
 
 func StoredRunAttempt(ctx context.Context, q store.Queryer, repo string, runID int64) (*int, error) {

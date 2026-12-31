@@ -17,6 +17,10 @@ import (
 // production's reads of the server's latency read.
 const RequestDurationMetric = "envoy_dispatch_http_request_duration_seconds"
 
+// OverloadRefusalsMetric counts the answers that refused work to stay within a limit, by the method,
+// route and status class of RequestDurationMetric and by the refusal's code.
+const OverloadRefusalsMetric = "envoy_dispatch_overload_refusals_total"
+
 // PrioritiesRequestDurationMetric records request duration by priorities form.
 const PrioritiesRequestDurationMetric = "envoy_dispatch_priorities_request_duration_seconds"
 
@@ -97,6 +101,7 @@ const OtherMethod = "other"
 // makes its series under mu and stores a new snapshot that holds it.
 type Observer struct {
 	histogram           *metrics.Histogram
+	refusals            *metrics.Counter
 	prioritiesHistogram *metrics.Histogram
 	priorities          atomic.Pointer[map[prioritiesSeriesKey]*metrics.HistogramSeries]
 	methods             atomic.Pointer[map[string]bool]
@@ -113,6 +118,8 @@ func NewObserver(registry *metrics.Registry, methods []string) *Observer {
 		histogram: registry.NewHistogram(RequestDurationMetric,
 			"The server's time for each answered request, from the route taking it to the end of its last write, or to its first byte for a response that streams (an upgrade's 101, an event stream, an attachment), by method, route pattern and status class.",
 			metrics.LimitBuckets),
+		refusals: registry.NewCounter(OverloadRefusalsMetric,
+			"Answers in which the server refused work to stay within a limit, once for each answer, by method, route pattern and status class as in "+RequestDurationMetric+", and by the refusal's error code."),
 	}
 	observer.prioritiesHistogram = registry.NewHistogram(PrioritiesRequestDurationMetric,
 		"The server's time for each priorities read whose form the handler chose, from the route taking it to the end of its last write, by API version, read form and status class.",
@@ -138,7 +145,7 @@ func (o *Observer) Mount(methods []string) {
 
 type observerKey struct{}
 
-// WithObserver is ctx carrying observer, so each route's line (Handler, Refused) of a request
+// WithObserver is ctx carrying observer, so each route's line (HandlerOn, Refused) of a request
 // whose context is built on it also times that request. A server sets it once, as the base
 // context every request's context is built on (cmd/dispatch's newHTTPServer), so a request costs
 // nothing to carry it. A request whose context carries none is timed by nothing, which is how
@@ -153,15 +160,24 @@ func observerOf(ctx context.Context) *Observer {
 }
 
 func (o *Observer) observe(method, route string, status int, took time.Duration) {
-	if !(*o.methods.Load())[method] {
-		method = OtherMethod
-	}
-	key := seriesKey{method: method, route: route, code: statusClass(status)}
+	key := seriesKey{method: o.methodLabel(method), route: route, code: statusClass(status)}
 	series := (*o.series.Load())[key]
 	if series == nil {
 		series = o.made(key)
 	}
 	series.Observe(took.Seconds())
+}
+
+func (o *Observer) refused(method, route string, status int, code string) {
+	o.refusals.Inc([2]string{"method", o.methodLabel(method)}, [2]string{"route", route},
+		[2]string{"code", statusClass(status)}, [2]string{"error", code})
+}
+
+func (o *Observer) methodLabel(method string) string {
+	if !(*o.methods.Load())[method] {
+		return OtherMethod
+	}
+	return method
 }
 
 func (o *Observer) observePriorities(status int, took time.Duration, labels prioritiesLabels) {

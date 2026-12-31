@@ -66,15 +66,15 @@ func (write UnreadableRowWrite) MissingAnswer(caller apitest.UnreadableRowCaller
 	switch {
 	case caller.Delegated && !write.delegation:
 		refusal := core.DelegationRefusalForTest("this route is not a session read or a permitted text answer operation")
-		return http.StatusForbidden, write.CodeName(core.ApiErrorCodeForTest(refusal)), core.ApiErrorMessageForTest(refusal)
+		return http.StatusForbidden, write.CodeName(refusal.Code), refusal.Message
 	case caller.Delegated:
 		refusal := core.DelegationRefusalForTest("this write does not resolve within the delegated project")
-		return http.StatusForbidden, write.CodeName(core.ApiErrorCodeForTest(refusal)), core.ApiErrorMessageForTest(refusal)
+		return http.StatusForbidden, write.CodeName(refusal.Code), refusal.Message
 	case caller.Names != "" && write.PersonScope:
 		return http.StatusForbidden, write.CodeName(apicode.OAuthScopeRequired), ""
 	case caller.Names != "":
 		refusal := core.OutsideProjectScopeErrorForTest(caller.Names)
-		return http.StatusForbidden, write.CodeName(core.ApiErrorCodeForTest(refusal)), core.ApiErrorMessageForTest(refusal)
+		return http.StatusForbidden, write.CodeName(refusal.Code), refusal.Message
 	case caller.ApproveOnly && !write.approveOnly:
 		return http.StatusForbidden, write.CodeName(apicode.ApproveOnlyToken), ""
 	case caller.PersonPod && write.PodDecision:

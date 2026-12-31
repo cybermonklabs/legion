@@ -7,15 +7,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const meaningSlotsSetting = "DISPATCH_MEANING_SLOTS"
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 91,
+	Order: 95,
 	Settings: []setting{
-		{Name: "DISPATCH_SEARCH_FILL", Default: "`on`", Required: "no",
-			Description: "`on` starts the keyword fill, which writes `search_text_versions`, the keyword table of each past version of the searchable text, from the event log while the server serves, and after each fill pass the spec vector pass, which narrows each issue version that a later version of the same issue replaced and marks it in `search_text_versions_spec`; `off` defers both: the process starts no fill, takes no hold, narrows nothing and writes no row of that table, its cursor or its marks, and logs `dispatch: the keyword fill is deferred; this process fills no keyword table` once at boot, with whether that table and its cursor each hold a row (`none`, `some`, or `unknown` with the read's error, which never stops the boot). A search at a past time reads the table only at a cut the fill has reached, so with the fill off it answers each cut up to the reach the fill stored and refuses a later one, and the present search answers alike either way. Read once at boot; any other value refuses startup."},
 		{Name: "DISPATCH_SEARCH_HEDGE_AFTER", Default: "no hedge: a meaning statement that runs out its `15s` bound is followed by one keyword read of `1s`", Required: "no",
 			Description: "How long a search of the present lets its meaning statement run alone before it starts its keyword statement beside it, a Go duration below `15s`, such as `9s`: the keyword statement runs on a second database connection, under what is left of the `15s` bound on a search statement. The search answers with the meaning answer whenever it comes within the bound, and cancels the keyword read if it still runs; otherwise it answers with the keyword hits, marked `degraded: \"meaning_timeout\"`, or `503 SEARCH_TIMEOUT` where the keyword read failed or found nothing. A search whose meaning statement answers sooner runs no second statement, and a search at a past time (`as_of`) keeps its own split of the bound. Read once at boot; a value that is not a positive Go duration below `15s` refuses startup, and so does any value beside `DISPATCH_MEANING_VECTOR_ARMS=on`, whose searches already run their keyword read beside their meaning queue's helper connections." +
 				" The keyword statement uses its own read transaction. Its `statement_timeout` is the time left of " +
@@ -36,10 +35,12 @@ var _ = declareSettingGroup(settingGroup{
 			Description: fmt.Sprintf("How many meaning slots a process has, a whole number of at least %d. A search by meaning holds one slot from its embedding until its page is read, and a related-item check holds one for each of its embedding and its meaning reads. "+
 				"A search that finds every slot held waits up to 2 s for one and then answers by its words alone, marked `degraded: \"embedder_unavailable\"`. "+
 				"Related-item checks use at most all but one of the slots, so with a single slot none of them could search by meaning. "+
-				"The holder of a slot can have %d connections of the shared pool at once, so a process whose roles include `api` refuses to start where this setting times %[2]d is above `DISPATCH_POOL_SIZE_SHARED`. "+
-				"With this setting unset, such a process starts and logs a warning. Any other value refuses startup. Read once at boot.", core.MinMeaningSlots, core.MeaningSlotConnections)},
+				"The holder of a slot can have %d connections of the shared pool at once, so a process whose roles include `api` refuses to start where this setting times %[2]d is above `DISPATCH_POOL_SIZE_SHARED`, less the %[3]d connections of the background index builds where they also include `worker`. "+
+				"With this setting unset, such a process starts and logs a warning. Any other value refuses startup. Read once at boot.", core.MinMeaningSlots, core.MeaningSlotConnections, store.IndexBuildConnections)},
 		{Name: "DISPATCH_SEARCH_ADDED_ISSUES", Default: "`off`", Required: "no",
 			Description: "`on` makes a search of the present add, directly above its highest-ranked matching document, an issue that is not itself a hit, as a row of kind `issue` that shows that document's passage, where the search includes issues, the issue meets the status, author and date filters, the query writes no phrase, exclusion or `OR`, and the search did not broaden the query; `off` adds no such row. Either way an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher. Read once at boot; any value but `on` or `off` stops the boot."},
+		{Name: "DISPATCH_FILE_SEARCH", Default: "`off`", Required: "no",
+			Description: "Which uploaded text files a search finds by the words in them. `off` writes no file to the search table; `uploads` writes each file whose text Dispatch reads from now on: a new file, a new version, and an older file whose text it has not read yet. That holds from the moment every live process runs with it, and a file uploaded before that moment can stay out until `all`. `all` also writes, one at a time in the background, every text file that the search table lacks, once every live process serves the same build. Dispatch reads and stores the text of files at every value, so `all` later brings in the files that `off` and `uploads` left out. A lower value stops the writes that it leaves out, and files already in the search table can stay there. Read once at boot; any value but `off`, `uploads` or `all` stops the boot."},
 	},
 })
 
@@ -52,6 +53,11 @@ func checkMeaningSlotConnections(boot bootConfig, problems *settingProblems) {
 	if size := boot.PoolSizes.Shared; size != nil {
 		pool, names = *size, append(names, poolSetting)
 	}
+	setting := "of " + poolSetting
+	if boot.Roles.Has(roles.Worker) {
+		pool -= store.IndexBuildConnections
+		setting = fmt.Sprintf("that %s leaves the shared pool beside the %d of the background index builds", poolSetting, store.IndexBuildConnections)
+	}
 	slots := cmp.Or(boot.MeaningSlots, core.DefaultMeaningSlots)
 	switch {
 	case slots <= pool/core.MeaningSlotConnections:
@@ -59,7 +65,7 @@ func checkMeaningSlotConnections(boot bootConfig, problems *settingProblems) {
 		problems.logger.Warn("dispatch: the default meaning slots can hold more connections than the shared pool has",
 			"slots", slots, "connections_per_slot", core.MeaningSlotConnections, "shared_pool", pool)
 	default:
-		problems.group("invalid", fmt.Errorf("%s=%d: the holder of a slot can have %d connections at once, so %[2]d slots can hold more than the %[4]d of %[5]s: lower the slots, or give the pool at least %[3]d connections for each",
-			meaningSlotsSetting, slots, core.MeaningSlotConnections, pool, poolSetting), names...)
+		problems.group("invalid", fmt.Errorf("%s=%d: the holder of a slot can have %d connections at once, so %[2]d slots can hold more than the %[4]d %[5]s: lower the slots, or give the pool at least %[3]d connections for each",
+			meaningSlotsSetting, slots, core.MeaningSlotConnections, pool, setting), names...)
 	}
 }
