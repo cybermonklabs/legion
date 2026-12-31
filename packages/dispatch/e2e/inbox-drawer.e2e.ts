@@ -13,7 +13,7 @@ import { control, controlRow, listOf, listTrigger, pickFromList, shutMore } from
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
-import { holdReadMarks, seedCommentThread } from "./inbox-threads";
+import { holdReadMarks, seedCommentThread, unreadThreadRows } from "./inbox-threads";
 import { answerTo } from "./keyed-writes";
 import {
   detailRead,
@@ -94,6 +94,7 @@ test("with a filter on and a reply unread, every control of the Inbox drawer's b
     const bar = controlRow(drawer(page));
     await pickInboxField(page, "project", /^CORE,/, drawer(page));
     await readMark;
+    expect(await unreadThreadRows()).toBe(1);
     await expect(control(bar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
     await expect(bar.getByRole("button", { name: /^Blocked on you: 12 items/ })).toBeVisible();
     await control(bar, CONTROL.moreMenu).click();

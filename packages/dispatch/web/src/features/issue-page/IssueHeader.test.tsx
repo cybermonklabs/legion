@@ -53,7 +53,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
 import { HeaderLabels, LABELS_MEASURE } from "./IssuePropertiesRow";
-import { CONTROL_LABELS } from "./page-words";
+import { CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
 import { HeaderSlot } from "./slots/header";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
@@ -284,7 +284,7 @@ test("the header follows issue and user-state cache updates after a preset-only 
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.getByText(CONTROL_LABELS.not_requested)).toBeInTheDocument();
     await openIssueActions();
-    expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: CONTROL_LABELS.pin_issue })).toBeInTheDocument();
 
     view.follow("/issues/CORE-1/spec");
     act(() => {
@@ -296,13 +296,13 @@ test("the header follows issue and user-state cache updates after a preset-only 
     });
     await screen.findByRole("heading", { level: 1, name: "Review the updated spec" });
     await openIssueActions();
-    expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: CONTROL_LABELS.pin_issue })).toBeInTheDocument();
     act(() => {
       queryClient.setQueryData(userStateQuery().queryKey, {
         [issue.key]: { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 },
       });
     });
-    await screen.findByRole("button", { name: CONTROL_LABELS.unpin_issue });
+    await screen.findByRole("menuitem", { name: CONTROL_LABELS.unpin_issue });
     expect(screen.queryByText(CONTROL_LABELS.not_requested)).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -569,8 +569,8 @@ test("the header keeps state actions available while approval awaits", async () 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     await openIssueActions();
-    const pin = screen.getByRole("button", { name: "Pin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("menuitem", { name: "Pin issue" })).not.toHaveAttribute("aria-pressed");
+    expect(screen.getByRole("menuitem", { name: "Close issue" })).not.toBeNull();
 
     const stateActions = screen.getByTestId("issue-state-actions");
     expect(within(stateActions).getByRole("combobox", { name: "Status" })).not.toBeNull();
@@ -579,8 +579,6 @@ test("the header keeps state actions available while approval awaits", async () 
     ).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
-    await openIssueActions();
-    expect(screen.getByRole("button", { name: "Close issue" })).not.toBeNull();
   } finally {
     view.unmount();
     restore();
@@ -698,7 +696,7 @@ test("the header keeps the primary document's chip when no gated step reviews it
   }
 });
 
-test("the header marks the issue pin when it is pinned", async () => {
+test("the header's pin says what its press does once the issue is pinned", async () => {
   const restore = stubHeader(issue, {
     dismissed: [],
     last_read_seq: 0,
@@ -710,8 +708,8 @@ test("the header marks the issue pin when it is pinned", async () => {
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     await openIssueActions();
-    const pin = await screen.findByRole("button", { name: "Unpin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "true");
+    const pin = await screen.findByRole("menuitem", { name: "Unpin issue" });
+    expect(pin).not.toHaveAttribute("aria-pressed");
   } finally {
     view.unmount();
     restore();
@@ -759,7 +757,7 @@ test("a pin the reader stopped says it may have been saved, not that it failed",
   try {
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
     await openIssueActions();
-    const pin = within(view.container).getByRole("button", { name: "Pin issue" });
+    const pin = within(view.container).getByRole("menuitem", { name: "Pin issue" });
     jest.useFakeTimers();
     await userOnFakeClock().click(pin);
     await stopTheLateWrite(queryClient);
@@ -793,7 +791,7 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
   try {
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
     await openIssueActions();
-    const pin = within(view.container).getByRole("button", { name: "Pin issue" });
+    const pin = within(view.container).getByRole("menuitem", { name: "Pin issue" });
     jest.useFakeTimers();
     await userOnFakeClock().click(pin);
     await stopTheLateWrite(queryClient);
@@ -866,8 +864,8 @@ test("a keyboard Retry of the refused pin leaves the focus on Issue actions once
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
     act(() => within(view.container).getByRole("button", { name: "Issue actions" }).focus());
     await user.keyboard("{Enter}");
-    const pin = await within(view.container).findByRole("button", { name: "Pin issue" });
-    act(() => pin.focus());
+    const pin = await within(view.container).findByRole("menuitem", { name: "Pin issue" });
+    await waitFor(() => expect(pin).toHaveFocus());
     await user.keyboard("{Enter}");
     await retryLandsOnIssueActions(
       user,
@@ -924,7 +922,7 @@ test("the header's pin refreshes the sidebar's pinned list once the pin is saved
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
     expect(queryClient.getQueryState(["issues", "pinned"])?.isInvalidated).toBe(false);
     await openIssueActions();
-    await user.click(within(view.container).getByRole("button", { name: "Pin issue" }));
+    await user.click(within(view.container).getByRole("menuitem", { name: "Pin issue" }));
     await waitFor(() =>
       expect(queryClient.getQueryState(["issues", "pinned"])?.isInvalidated).toBe(true)
     );
@@ -984,13 +982,14 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     await user.keyboard("{Escape}");
 
     await openIssueActions();
-    await user.click(screen.getByRole("button", { name: "Close issue" }));
+    await user.click(screen.getByRole("menuitem", { name: "Close issue" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
     );
     await openIssueActions();
-    expect((screen.getByRole("button", { name: "Closing…" }) as HTMLButtonElement).disabled).toBe(
-      true
+    expect(screen.getByRole("menuitem", { name: "Closing…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
     );
     await act(async () => {
       closeSave.resolve({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
@@ -1005,13 +1004,14 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     expect(closedStatus).toHaveAttribute("aria-expanded", "false");
 
     await openIssueActions();
-    await user.click(screen.getByRole("button", { name: "Reopen into Backlog" }));
+    await user.click(screen.getByRole("menuitem", { name: "Reopen into Backlog" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
     await openIssueActions();
-    expect((screen.getByRole("button", { name: "Reopening…" }) as HTMLButtonElement).disabled).toBe(
-      true
+    expect(screen.getByRole("menuitem", { name: "Reopening…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
     );
     await act(async () => {
       reopenSave.resolve({ ...issue, status: "backlog" });
@@ -1197,16 +1197,21 @@ test("Shift+P is off while the pin's write is out", async () => {
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     await openIssueActions();
-    const pin = screen.getByRole("button", { name: CONTROL_LABELS.pin_issue });
-    await user.click(pin);
-    await waitFor(() =>
-      expect(pin, "the pin is not disabled while its write is out").toBeDisabled()
-    );
+    await user.click(screen.getByRole("menuitem", { name: CONTROL_LABELS.pin_issue }));
+    await waitFor(() => expect(putIssueState).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("button", { name: CONTROL_LABELS.issue_actions })).toHaveAttribute(
       "aria-expanded",
       "false"
     );
-    expect(keyApplies("pin"), "Shift+P is offered while the pin is disabled").toBe(false);
+    expect(keyApplies("pin"), "Shift+P is offered while the pin's write is out").toBe(false);
+    await openIssueActions();
+    const pin = screen.getByRole("menuitem", { name: CONTROL_LABELS.unpin_issue });
+    expect(pin, "the pin can be pressed while its write is out").toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await user.click(pin);
+    expect(putIssueState).toHaveBeenCalledTimes(1);
   } finally {
     saved.resolve({ dismissed: [], last_read_seq: 0, pinned: true, seq: 1 });
     view.unmount();
@@ -1507,7 +1512,7 @@ test.each(["waits on the reader", "is answered"])(
   }
 );
 
-test("Tab goes past the Status of a closed issue, from Reopen to Priority", async () => {
+test("Tab goes past the Status of a closed issue, from Issue actions to Priority", async () => {
   const user = userEvent.setup();
   const restore = stubHeader({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
   const view = renderHeader();
@@ -1516,8 +1521,7 @@ test("Tab goes past the Status of a closed issue, from Reopen to Priority", asyn
     const stateActions = await screen.findByTestId("issue-state-actions");
     const status = within(stateActions).getByRole("combobox", { name: "Status" });
     expect(status).toHaveAttribute("aria-disabled", "true");
-    await user.click(screen.getByRole("button", { name: "Issue actions" }));
-    act(() => screen.getByRole("button", { name: "Reopen into Backlog" }).focus());
+    act(() => screen.getByRole("button", { name: "Issue actions" }).focus());
     await user.tab();
     expect(
       within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
@@ -2876,105 +2880,92 @@ test.each([
   }
 );
 
-test("the actions group closes once Tab takes the focus out of it", async () => {
+async function openIssueActionsByKey(user: UserEvent): Promise<{
+  control: HTMLElement;
+  first: HTMLElement;
+  menu: HTMLElement;
+}> {
+  const control = await screen.findByRole("button", { name: "Issue actions" });
+  act(() => control.focus());
+  await user.keyboard("{Enter}");
+  const menu = await screen.findByRole("menu", { name: "Issue actions" });
+  const [first] = within(menu).getAllByRole("menuitem");
+  if (first === undefined) throw new Error("the actions menu holds no action");
+  await waitFor(() => expect(first).toHaveFocus());
+  expect(control).toHaveAttribute("aria-expanded", "true");
+  return { control, first, menu };
+}
+
+test("Issue actions is the shared menu: arrows, End, Home and a name move in it, and Escape gives the focus back", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const view = renderHeader();
 
   try {
-    const control = await screen.findByRole("button", { name: "Issue actions" });
-    act(() => control.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "true"));
-    const group = document.getElementById(control.getAttribute("aria-controls") ?? "");
-    if (group === null) throw new Error("the actions control names no group");
-    const actions = within(group).getAllByRole("button");
-    expect(actions.length).toBeGreaterThan(0);
-    for (const action of actions) {
-      await user.tab();
-      expect(action).toHaveFocus();
-      expect(control).toHaveAttribute("aria-expanded", "true");
+    const { control, first, menu } = await openIssueActionsByKey(user);
+    expect(control).toHaveAttribute("aria-haspopup", "menu");
+    const [, close, parent] = within(menu).getAllByRole("menuitem");
+    for (const [keys, reached] of [
+      ["{ArrowDown}", close],
+      ["{End}", parent],
+      ["{ArrowDown}", first],
+      ["{ArrowUp}", parent],
+      ["{Home}", first],
+      ["clo", close],
+    ] as const) {
+      await user.keyboard(keys);
+      await waitFor(() => expect(document.activeElement, keys).toBe(reached ?? null));
     }
-    await user.tab();
-    expect(group.contains(document.activeElement)).toBe(false);
-    await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(control).toHaveFocus());
+    expect(control).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     restore();
   }
 });
 
-async function openIssueActionsByKey(user: UserEvent): Promise<{
-  control: HTMLElement;
-  first: HTMLElement;
-  group: HTMLElement;
-}> {
-  const control = await screen.findByRole("button", { name: "Issue actions" });
-  act(() => control.focus());
-  await user.keyboard("{Enter}");
-  await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "true"));
-  const group = document.getElementById(control.getAttribute("aria-controls") ?? "");
-  if (group === null) throw new Error("the actions control names no group");
-  const [first] = within(group).getAllByRole("button");
-  if (first === undefined) throw new Error("the actions group holds no action");
-  await user.tab();
-  expect(first).toHaveFocus();
-  return { control, first, group };
-}
-
-test("the actions group stays open as Shift+Tab takes the focus from its first action back to its control", async () => {
+test.each([
+  ["Tab", false],
+  ["Shift+Tab", true],
+])("%s shuts the actions menu", async (_key, shift) => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const view = renderHeader();
 
   try {
     const { control } = await openIssueActionsByKey(user);
-    await user.tab({ shift: true });
-    expect(control).toHaveFocus();
-    expect(control).toHaveAttribute("aria-expanded", "true");
+    await user.tab({ shift });
+    await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     restore();
   }
 });
 
-test("the actions group stays open as the window loses the focus from one of its actions", async () => {
+test("the actions menu shuts once a focus moved by code goes to a control outside it", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const view = renderHeader();
 
   try {
-    const { control, first: action } = await openIssueActionsByKey(user);
-    blurWindow(action);
-    expect(action).toHaveFocus();
-    expect(control).toHaveAttribute("aria-expanded", "true");
-  } finally {
-    view.unmount();
-    restore();
-  }
-});
-
-test("the actions group closes once a focus moved by code goes to a control outside it", async () => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const view = renderHeader();
-
-  try {
-    const { control, group } = await openIssueActionsByKey(user);
+    const { control } = await openIssueActionsByKey(user);
     const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
       name: "Status",
     });
     act(() => status.focus());
-    expect(status).toHaveFocus();
-    expect(group.contains(document.activeElement)).toBe(false);
     await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
+    await afterFrameAndTasks();
+    expect(status).toHaveFocus();
   } finally {
     view.unmount();
     restore();
   }
 });
 
-test("an input method's Escape in the title's editor leaves the actions group open, and a plain Escape closes it", async () => {
+test("an input method's Escape in the title's editor leaves the actions menu open, and a plain Escape closes it", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const view = renderHeader();
@@ -2986,12 +2977,12 @@ test("an input method's Escape in the title's editor leaves the actions group op
     await user.keyboard("e");
     const editor = await screen.findByRole("textbox", { name: "Issue title" });
     await waitFor(() => expect(editor).toHaveFocus());
-    expect(control, "the title's editor closed the group").toHaveAttribute("aria-expanded", "true");
+    expect(control, "the title's editor closed the menu").toHaveAttribute("aria-expanded", "true");
 
     expect(
       pressAsInputMethod(editor, "Escape", {
         beforePlain: () => {
-          expect(control, "an input method's Escape closed the group").toHaveAttribute(
+          expect(control, "an input method's Escape closed the menu").toHaveAttribute(
             "aria-expanded",
             "true"
           );
@@ -3000,6 +2991,134 @@ test("an input method's Escape in the title's editor leaves the actions group op
       })
     ).toEqual({ composing: true, plain: false, safari: true });
     await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test.each([
+  ["Enter", "{Enter>6/}"],
+  ["Space", "[Space>6/]"],
+])(
+  "%s held down on the pin pins the issue once and leaves the focus on Issue actions",
+  async (_key, held) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
+    const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
+    const view = renderHeader();
+
+    try {
+      const { control } = await openIssueActionsByKey(user);
+      await user.keyboard(held);
+      await waitFor(() => expect(control).toHaveFocus());
+      await afterFrameAndTasks();
+      expect(putIssueState).toHaveBeenCalledTimes(1);
+      expect(control, "the held key opened the menu again").toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
+    } finally {
+      view.unmount();
+      putIssueState.mockRestore();
+      restore();
+    }
+  }
+);
+
+test.each([CONTROL_LABELS.pin_issue, CONTROL_LABELS.close_issue, CONTROL_LABELS.set_parent])(
+  "typing %s in Issue actions goes to that action and presses nothing",
+  async (name) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    const putIssueState = spyOn(api, "putIssueState");
+    const patchIssue = answerIssuePatches();
+    const view = renderHeader();
+
+    try {
+      const { control, menu } = await openIssueActionsByKey(user);
+      await user.keyboard(name);
+      await afterFrameAndTasks();
+      expect(within(menu).getByRole("menuitem", { name })).toHaveFocus();
+      expect(control).toHaveAttribute("aria-expanded", "true");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(putIssueState).not.toHaveBeenCalled();
+      expect(patchIssue).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      putIssueState.mockRestore();
+      patchIssue.mockRestore();
+      restore();
+    }
+  }
+);
+
+test("an action whose words change while Issue actions is open is found by its new name, and the typed space presses nothing", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const putIssueState = spyOn(api, "putIssueState");
+  const patchIssue = answerIssuePatches();
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+
+  try {
+    const { control, menu } = await openIssueActionsByKey(user);
+    const close = within(menu).getByRole("menuitem", { name: CONTROL_LABELS.close_issue });
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(close).toHaveFocus());
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], { ...issue, parent: "CORE-2" });
+    });
+    const edit = await within(menu).findByRole("menuitem", { name: CONTROL_LABELS.edit_parent });
+    await user.keyboard(CONTROL_LABELS.edit_parent);
+    await afterFrameAndTasks();
+    expect(patchIssue, "the typed space closed the issue").not.toHaveBeenCalled();
+    expect(putIssueState).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(control).toHaveAttribute("aria-expanded", "true");
+    expect(edit).toHaveFocus();
+  } finally {
+    view.unmount();
+    putIssueState.mockRestore();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("on a closed issue the parent's action is refused and says why", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
+  const view = renderHeader();
+
+  try {
+    await openIssueActions();
+    const parent = screen.getByRole("menuitem", { name: CONTROL_LABELS.set_parent });
+    expect(parent).toHaveAttribute("aria-disabled", "true");
+    expect(parent).toHaveAccessibleDescription(STATE_LINES.closed);
+    await user.click(parent);
+    act(() => parent.focus());
+    await user.keyboard("{Enter}[Space]");
+    expect(screen.getByRole("menu", { name: "Issue actions" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Reopen into Backlog" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("the actions menu stays open as the window loses the focus from one of its actions", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+
+  try {
+    const { control, first: action } = await openIssueActionsByKey(user);
+    blurWindow(action);
+    expect(action).toHaveFocus();
+    expect(control).toHaveAttribute("aria-expanded", "true");
   } finally {
     view.unmount();
     restore();
@@ -3041,7 +3160,7 @@ test("a close the rule would refuse asks the question, Keep as it is writes noth
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
     await openIssueActions();
-    await user.click(screen.getByRole("button", { name: "Close issue" }));
+    await user.click(screen.getByRole("menuitem", { name: "Close issue" }));
     const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
     expect(patchIssue).not.toHaveBeenCalled();
 
@@ -3182,7 +3301,7 @@ test("a close whose dry run is refused for another reason says why, and the stat
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
     await openIssueActions();
-    await user.click(screen.getByRole("button", { name: "Close issue" }));
+    await user.click(screen.getByRole("menuitem", { name: "Close issue" }));
     expect(
       await screen.findByText(`Couldn't change the status of CORE-1 — ${refusal.message}`)
     ).toHaveAttribute("role", "alert");
@@ -3209,7 +3328,7 @@ test("a status pick while a close's dry run is out shows at once, and both are w
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
     await openIssueActions();
-    await user.click(screen.getByRole("button", { name: "Close issue" }));
+    await user.click(screen.getByRole("menuitem", { name: "Close issue" }));
     await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
     await pickIn(user, () => status, "Needs review");
     expect(status).toHaveTextContent(/^Needs review$/);

@@ -121,6 +121,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Release Packages checks daemon archives, worker images, and distribution images before publication, including commit-tagged test images from manual runs.
   The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.
+  A manual run whose source lacks that release names the newest published release that the source contains in `rollback_target`; the check then compares with that one alone.
   Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
   It reports the migration and affected object, earlier query, or unsupported statement.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.

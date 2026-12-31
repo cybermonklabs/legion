@@ -295,6 +295,27 @@ func liveMarkdownOf(t *testing.T, service *Service, artifactID string) string {
 }
 
 // If this test fails because it is brittle, delete it.
+func TestACatchUpWhoseTimeEndsAfterItsReadStillReachesTheOpenEditor(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	editor := pair.openReader(t, pair.serverA, "alice")
+	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
+	ctx, end := context.WithCancel(context.Background())
+	pair.taskA.catchUps.afterRead = func(string) { end() }
+
+	outcome, err := pair.taskA.catchUpRoom(ctx, pair.database.Pool, pair.artifactID, pair.taskA.srv.GetDoc(pair.artifactID))
+	if err != nil || outcome != catchUpApplied {
+		t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
+	}
+	if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
+		t.Fatalf("task A's room failed because the time of its catch-up ended: %v", err)
+	}
+	if err := editor.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
+		t.Fatalf("the open editor of task A never received task B's edit: %v", err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestACatchUpSkipsTheRowsItsInstanceHolds(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
