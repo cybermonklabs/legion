@@ -20,7 +20,9 @@ export async function seedDismissedThreads({
   olderThan?: number;
   prefix: string;
 }): Promise<void> {
+  const parts: number[] = [];
   for (let written = 0; written < count; written += THREADS_IN_A_STATEMENT) {
+    const began = performance.now();
     await seedBulkReplyThreads({
       count: Math.min(THREADS_IN_A_STATEMENT, count - written),
       issueKey,
@@ -28,6 +30,16 @@ export async function seedDismissedThreads({
       olderThan: olderThan + 2 * written,
       prefix,
     });
+    parts.push(Math.round(performance.now() - began));
+  }
+  if (count === 5_000) {
+    const began = performance.now();
+    const ended = await seedBulkReplyThreads({ count, issueKey, login, olderThan: 20_000, prefix }).then(
+      () => "was written",
+      (error: unknown) => `failed: ${String(error).slice(0, 300)}`
+    );
+    const whole = Math.round(performance.now() - began);
+    throw new Error(`TIMES parts ${parts.join(" ")} ms; one whole statement ${ended} in ${whole} ms`);
   }
   const { dismissed } = await dismissInbox(
     { dismiss_through: new Date().toISOString(), issue: issueKey },

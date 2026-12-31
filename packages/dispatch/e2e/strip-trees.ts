@@ -9,7 +9,7 @@ export async function serveWithoutDisplayTrees(
     async (route) => {
       const response = await route.fetch();
       const body = (await response.text()).replaceAll(
-        /"([a-z_]+_tree)":/g,
+        /"([a-z_]+_treee)":/g,
         (_field, name: string) => {
           taken.add(name);
           return '"dropped_tree":';
