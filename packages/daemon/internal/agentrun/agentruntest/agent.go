@@ -716,7 +716,7 @@ func (t *Turn) end(outcome Outcome) {
 			"type": "user", "uuid": uuid.NewString(), "interruptedByCancel": true,
 			"message": map[string]any{"role": "user", "content": written([]acp.ContentBlock{acp.TextBlock("[Request interrupted by user]")})},
 		})
-	case outcome.Error != nil:
+	case outcome.Error != nil, outcome.Stop == acp.StopReasonRefusal:
 		l.store.write(map[string]any{
 			"type": "assistant", "uuid": uuid.NewString(), "isApiErrorMessage": true,
 			"message": map[string]any{"role": "assistant", "model": "<synthetic>", "content": []any{}},
