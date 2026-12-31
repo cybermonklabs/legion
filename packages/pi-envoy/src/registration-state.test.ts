@@ -6,6 +6,8 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import {
   EnvoyApiError,
   type EnvoyClient,
+  EnvoyUnansweredError,
+  EnvoyUnreachedError,
   type Interest,
   type RoleInfo,
   type SetRoleInput,
@@ -15,6 +17,7 @@ import {
   type UnsubscribeInput,
 } from "@legion/envoy-client/transport";
 import { claimAgainReason } from "@legion/pi-shared/legion-claim-core";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import {
   createRegistrationState,
   type DialLimit,
@@ -208,7 +211,8 @@ function createHarness(
       });
     },
     setRole: async (input) => {
-      claims.push(input);
+      const { signal: _signal, ...claim } = input;
+      claims.push(claim);
       return control.setRole(input);
     },
     getRole: async (role) => control.getRole(role),
@@ -1311,6 +1315,72 @@ describe("markRoleBoundSubjects and unmarkRoleBoundSubjects", () => {
   });
 });
 
+describe("a claim that the queue gives up at its deadline", () => {
+  const givenUpClaim = async () => {
+    const harness = createHarness();
+    const { state, control } = harness;
+    control.open = "ses_a";
+    control.deadlineMs = 5_000;
+    const events: string[] = [];
+    const sent = Promise.withResolvers<AbortSignal | undefined>();
+    const end = Promise.withResolvers<void>();
+    control.setRole = async ({ signal }) => {
+      events.push("sent");
+      if (events.length > 1) return grantFor("ses_a");
+      sent.resolve(signal);
+      await end.promise;
+      events.push("ended");
+      throw new EnvoyUnansweredError("POST /v1/roles/set was cut off");
+    };
+    const claim = () =>
+      state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.claimRole("alpha");
+      });
+    jest.useFakeTimers();
+    const abandoned = expectAbandoned(claim());
+    const signal = await sent.promise;
+    jest.advanceTimersByTime(5_000);
+    await abandoned;
+    return { harness, claim, end: end.resolve, events, signal };
+  };
+
+  test("is cancelled there, and the next claim is sent only once it has ended", async () => {
+    const { claim, end, events, signal } = await givenUpClaim();
+    expect(signal?.aborted).toBe(true);
+    const next = claim();
+    await turn();
+    expect(events).toEqual(["sent"]);
+    end();
+    expect(await next).toEqual({ claimed: true, warnings: [] });
+    expect(events).toEqual(["sent", "ended", "sent"]);
+  });
+
+  test("holds back no other step of the queue", async () => {
+    const { harness, end, events } = await givenUpClaim();
+    let moved = false;
+    const move = harness.state.roleMoves.run(async () => {
+      moved = true;
+    });
+    await turn();
+    expect(moved).toBe(true);
+    expect(events).toEqual(["sent"]);
+    end();
+    await move;
+  });
+
+  test("may have landed, so a later pass that does not want its role hands it back", async () => {
+    const { harness, end } = await givenUpClaim();
+    end();
+    await turn();
+    await harness.state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      return handle.settleEndedHolds(undefined);
+    });
+    expect(harness.handBacks).toEqual([`${ALPHA}@ses_a`]);
+  });
+});
+
 describe("recordClaimAfterDeadline", () => {
   test("a claim the listener granted after the deadline is recorded, not adopted", async () => {
     const { state, control, handBacks, roleEntries } = createHarness();
@@ -2218,6 +2288,136 @@ describe("handBackHeldRole", () => {
       return handle.settleEndedHolds(undefined);
     });
     expect(handBacks).toHaveLength(2);
+  });
+});
+
+describe("a claim that the listener refuses naming another holder", () => {
+  const refusedConnection = (path: string) =>
+    new EnvoyUnreachedError(`POST ${path} got no answer: ECONNREFUSED`);
+
+  const leftWithItsRole = async (role = "alpha") => {
+    const harness = createHarness();
+    const { state, control } = harness;
+    const listener: {
+      holder:
+        | { readonly sessionID: string; readonly clientInstanceID: string | undefined }
+        | undefined;
+      takesHandBacks: boolean;
+      answersClaims: boolean;
+    } = { holder: undefined, takesHandBacks: true, answersClaims: true };
+    control.setRole = async ({ sessionID, clientInstanceID, retryState }) => {
+      const { holder } = listener;
+      if (retryState?.conditioned === true && holder && holder.sessionID !== sessionID) {
+        return { claimed: false, holder: holder.sessionID, conditioned: true };
+      }
+      listener.holder = { sessionID, clientInstanceID };
+      if (!listener.answersClaims) throw new EnvoyUnansweredError("POST /v1/roles/set timed out");
+      return grantFor(sessionID);
+    };
+    control.unsubscribe = async ({ sessionID, clientInstanceID }) => {
+      if (!listener.takesHandBacks) throw refusedConnection("/v1/interests/unsubscribe");
+      const { holder } = listener;
+      if (holder?.sessionID === sessionID && holder.clientInstanceID === clientInstanceID) {
+        listener.holder = undefined;
+      }
+    };
+    await harness.hold(role, "ses_a");
+    listener.takesHandBacks = false;
+    await state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      return handle.handBackHeldRole(false);
+    });
+    listener.takesHandBacks = true;
+    harness.handBacks.length = 0;
+    harness.claims.length = 0;
+    control.open = "ses_b";
+    const claimAgain = () =>
+      state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_b");
+        return handle.claimRole("alpha", {
+          retryUnansweredConditionally: true,
+          retryState: { conditioned: true, legacy: false },
+        });
+      });
+    return { harness, listener, claimAgain };
+  };
+
+  const failureOf = (claiming: Promise<unknown>): Promise<unknown> =>
+    claiming.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+  test("hands the role of an earlier session of this process back again, asks once more and lands", async () => {
+    const { harness, listener, claimAgain } = await leftWithItsRole();
+    expect(await claimAgain()).toEqual({ claimed: true, warnings: [] });
+    expect(listener.holder?.sessionID).toBe("ses_b");
+    expect(harness.handBacks).toEqual([`${ALPHA}@ses_a`]);
+    expect(harness.claims).toHaveLength(2);
+    expect(harness.state.heldRole()).toBe("alpha");
+    expect(harness.state.holdSessionID()).toBe("ses_b");
+  });
+
+  test("does so for an earlier session whose own claim landed without an answer", async () => {
+    const { harness, listener, claimAgain } = await leftWithItsRole("beta");
+    listener.answersClaims = false;
+    expect(await failureOf(harness.hold("alpha", "ses_a"))).toBeInstanceOf(EnvoyUnansweredError);
+    listener.answersClaims = true;
+    harness.control.open = "ses_b";
+    expect(await claimAgain()).toEqual({ claimed: true, warnings: [] });
+    expect(listener.holder?.sessionID).toBe("ses_b");
+  });
+
+  test("ends where another process has resumed that earlier session, whose role stays with it", async () => {
+    const { harness, listener, claimAgain } = await leftWithItsRole();
+    listener.holder = { sessionID: "ses_a", clientInstanceID: "another-process" };
+    const refused = await failureOf(claimAgain());
+    expect(refused).toBeInstanceOf(Error);
+    expect(claimAgainReason(refused)).toBeUndefined();
+    expect(listener.holder).toEqual({
+      sessionID: "ses_a",
+      clientInstanceID: "another-process",
+    });
+    expect(harness.claims).toHaveLength(2);
+  });
+
+  test("ends at once, handing nothing back, where this process never asked for the role as that holder", async () => {
+    const { harness, listener, claimAgain } = await leftWithItsRole();
+    listener.holder = { sessionID: "ses_other", clientInstanceID: "another-process" };
+    const refused = await failureOf(claimAgain());
+    expect(refused).toBeInstanceOf(Error);
+    expect(claimAgainReason(refused)).toBeUndefined();
+    expect(listener.holder.sessionID).toBe("ses_other");
+    expect(harness.handBacks).toEqual([]);
+    expect(harness.claims).toHaveLength(1);
+  });
+
+  test("is one to make again while the role cannot be handed back, says who holds it, and lands once it can", async () => {
+    const { harness, listener, claimAgain } = await leftWithItsRole();
+    listener.takesHandBacks = false;
+    const failed = await failureOf(claimAgain());
+    expect(claimAgainReason(failed)).toBeDefined();
+    expect(messageFor(failed)).toContain("ses_a");
+    expect(messageFor(failed)).toContain("ECONNREFUSED");
+    expect(harness.claims).toHaveLength(1);
+
+    listener.takesHandBacks = true;
+    expect(await claimAgain()).toEqual({ claimed: true, warnings: [] });
+    expect(listener.holder?.sessionID).toBe("ses_b");
+  });
+
+  test("changes nothing for a session that is left while its earlier role is handed back", async () => {
+    const { harness, listener, claimAgain } = await leftWithItsRole();
+    const { control } = harness;
+    const release = control.unsubscribe;
+    control.unsubscribe = async (input) => {
+      await release(input);
+      control.open = "ses_c";
+    };
+    expect(await claimAgain()).toBeUndefined();
+    expect(harness.claims).toHaveLength(1);
+    expect(listener.holder).toBeUndefined();
+    expect(harness.state.heldRole()).toBeUndefined();
   });
 });
 
