@@ -178,32 +178,41 @@ tool_harness_test(
     tools = ["pyyaml"],
 )
 
+_MAIN_CACHE_PHASES = [
+    ("main_cache_build_records_test", "main_cache_parts_test.MainCacheWorkflowTest.test_the_build_after_small_tests_keeps_both_records"),
+    ("main_cache_stop_records_test", "main_cache_parts_test.MainCacheWorkflowTest.test_stopped_tests_and_other_build_orders_keep_their_records"),
+]
+
 # keep
-tool_harness_test(
-    name = "main_cache_parts_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
-        "main_cache_parts_test",
-    ],
-    data = [
-        ".github/scripts/build-service.sh",
-        ".github/scripts/ci-build-and-test.sh",
-        ".github/scripts/ci-disk-floor.py",
-        ".github/scripts/ci-failed-targets.py",
-        ".github/scripts/ci-larger-parts.py",
-        ".github/scripts/ci-oom-kills.sh",
-        ".github/scripts/main-cache-parts.py",
-        ".github/scripts/main_cache_parts_test.py",
-        ".github/workflows/main-cache.yaml",
-    ],
-    tags = ["block-network"],
-    tools = [
-        "git",
-        "pyyaml",
-    ],
-)
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            suite,
+        ],
+        data = [
+            ".github/scripts/build-service.sh",
+            ".github/scripts/ci-build-and-test.sh",
+            ".github/scripts/ci-disk-floor.py",
+            ".github/scripts/ci-failed-targets.py",
+            ".github/scripts/ci-larger-parts.py",
+            ".github/scripts/ci-oom-kills.sh",
+            ".github/scripts/main-cache-parts.py",
+            ".github/scripts/main_cache_parts_test.py",
+            ".github/workflows/main-cache.yaml",
+        ],
+        env = {"MAIN_CACHE_SEPARATE": " ".join([case for _, case in _MAIN_CACHE_PHASES])} if name == "main_cache_parts_test" else {},
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "pyyaml",
+        ],
+    )
+    for name, suite in [("main_cache_parts_test", "main_cache_parts_test")] + _MAIN_CACHE_PHASES
+]
 
 # keep
 tool_harness_test(
@@ -292,6 +301,8 @@ tool_harness_test(
     )
     for name, case in [
         ("ci_build_and_test_test", "RecorderTest"),
+        # It runs ci.yaml's own step 17 times.
+        ("ci_build_and_test_exit_test", "ExitTest"),
         ("ci_build_and_test_cancel_test", "CancelledStepTest"),
         ("ci_package_results_test", "PackageResultsTest"),
         ("ci_package_steps_test", "PackagePartsStepTest"),
@@ -812,6 +823,7 @@ tool_harness_test(
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-current-source.sh",
         ".github/scripts/release-plan.sh",
+        ".github/scripts/release-rollback-target.sh",
     ],
     tools = [
         "changie",

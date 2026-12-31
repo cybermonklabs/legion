@@ -69,8 +69,12 @@ func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
 	if !ok || human {
 		return false
 	}
-	_, err := s.BearerSessionActor(r, caller, supplied)
-	return err == nil
+	_, noted, err := s.ResolveBearerSession(r, caller, supplied)
+	if err != nil {
+		return false
+	}
+	core.NoteActorSession(r, noted, supplied)
+	return true
 }
 
 func (s *server) answerMessageIDAsMissing(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -111,7 +115,7 @@ func answerAsUnheldID(w http.ResponseWriter, r *http.Request, requested string, 
 	unheld := unheldIDLike(requested)
 	missing := r.Clone(r.Context())
 	missing.SetPathValue("id", unheld)
-	answer := &heldAnswer{header: w.Header().Clone()}
+	answer := &heldAnswer{outer: w, header: w.Header().Clone()}
 	handler(answer, missing)
 	header := w.Header()
 	clear(header)
@@ -155,6 +159,7 @@ func unheldIDLike(requested string) string {
 }
 
 type heldAnswer struct {
+	outer   http.ResponseWriter
 	header  http.Header
 	status  int
 	body    bytes.Buffer
@@ -166,6 +171,8 @@ type heldAnswer struct {
 func (a *heldAnswer) HoldRefusal(name string) { a.refusal = name }
 
 func (a *heldAnswer) Header() http.Header { return a.header }
+
+func (a *heldAnswer) Unwrap() http.ResponseWriter { return a.outer }
 
 func (a *heldAnswer) WriteHeader(status int) {
 	if a.status == 0 {
