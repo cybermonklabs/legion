@@ -107,21 +107,6 @@ export interface NodeActs {
 
 type NodePatch = (node: ConversationNode) => ConversationNode;
 
-function without<T>(before: ReadonlyMap<string, T>, key: string): ReadonlyMap<string, T> {
-  const after = new Map(before);
-  after.delete(key);
-  return after;
-}
-
-export function nodeNow(
-  client: QueryClient,
-  issueKey: string,
-  address: string
-): ConversationNode | undefined {
-  const read = client.getQueryData<InfiniteData<ConversationPage>>(conversationTreeKey(issueKey));
-  return read?.pages.flatMap((page) => page.nodes).find((node) => nodeAddress(node) === address);
-}
-
 function patchRead(
   client: QueryClient,
   issueKey: string,
@@ -169,6 +154,21 @@ function applyAnswer(
       })
     )
   );
+}
+
+function without<T>(before: ReadonlyMap<string, T>, key: string): ReadonlyMap<string, T> {
+  const after = new Map(before);
+  after.delete(key);
+  return after;
+}
+
+export function nodeNow(
+  client: QueryClient,
+  issueKey: string,
+  address: string
+): ConversationNode | undefined {
+  const read = client.getQueryData<InfiniteData<ConversationPage>>(conversationTreeKey(issueKey));
+  return read?.pages.flatMap((page) => page.nodes).find((node) => nodeAddress(node) === address);
 }
 
 function textsOf(ops: readonly NodeOperation[]): ReadonlyMap<string, string> {
@@ -270,6 +270,7 @@ export function useNodeActs({
       const treeKey = conversationTreeKey(issueKey);
       await readAgain();
       await untilAnswered(client, hashKey(treeKey));
+      if (client.getQueryState(treeKey)?.status !== "success") return;
       const node = nodeNow(client, issueKey, stored === undefined ? address : nodeAddress(stored));
       if (node?.text.trim() !== held.text.trim()) return;
       setUnsaved((before) => (before.get(row) === held ? without(before, row) : before));

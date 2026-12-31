@@ -126,7 +126,7 @@ async function withTree(
   { isClosed = false }: { readonly isClosed?: boolean } = {}
 ): Promise<void> {
   const client = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false, retryDelay: 1 } },
   });
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
@@ -559,16 +559,25 @@ test("words typed on after a refusal stay in the row with the note also when som
   });
 });
 
-const SECOND_ENDS = {
-  "changed meanwhile": () => {
-    const again = { current_revision: "63", node: R1_ADDRESS };
-    return new ApiError(409, { code: "NODE_CHANGED", error: "It changed.", ...(again as object) });
+const SECOND_SAVES = [
+  {
+    ends: "changed meanwhile",
+    errorOf: () => {
+      const again = { current_revision: "63", node: R1_ADDRESS };
+      return new ApiError(409, {
+        code: "NODE_CHANGED",
+        error: "It changed.",
+        ...(again as object),
+      });
+    },
+    reread: "answered",
   },
-  "without an answer": () => new SendStoppedError(),
-};
+  { ends: "without an answer", errorOf: () => new SendStoppedError(), reread: "answered" },
+  { ends: "without an answer", errorOf: () => new SendStoppedError(), reread: "refused" },
+] as const;
 
-for (const [end, errorOf] of Object.entries(SECOND_ENDS)) {
-  test(`words refused once and then put back to an older copy of the row stay with their note when that second save ends ${end} and the older copy is drawn before the next read`, async () => {
+for (const { ends, errorOf, reread } of SECOND_SAVES) {
+  test(`words refused once and then put back to an older copy of the row stay with their note when that second save ends ${ends}, the older copy is drawn, and the read after it is ${reread}`, async () => {
     const given = server();
     const old = given.page;
     const original = old.nodes.find((node) => node.id === IDS.r1)?.text ?? "";
@@ -594,8 +603,18 @@ for (const [end, errorOf] of Object.entries(SECOND_ENDS)) {
           now === undefined ? now : { ...now, pages: [old] }
         );
         await Bun.sleep(20);
-        read.resolve();
+        if (reread === "answered") read.resolve();
+        else read.reject(new ApiError(403, { code: "FORBIDDEN", error: "Not yours." }));
+      });
+      const ended = reread === "answered" ? "success" : "error";
+      await waitFor(() => {
+        const state = client.getQueryState(conversationTreeKey(KEY));
+        expect([state?.fetchStatus, state?.status]).toEqual(["idle", ended]);
+      });
+      await act(async () => {
         await Bun.sleep(50);
+        given.readAfter = undefined;
+        await client.invalidateQueries({ queryKey: conversationTreeKey(KEY) });
       });
       expect(wordsOf(row(R1)).textContent).toBe(original);
       expect(noteOf(row(R1))).toContain("yours stay here, not saved");
