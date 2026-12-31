@@ -297,9 +297,9 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 // LifecycleNextHead. After the checkout mismatch, launch 2 at the present head takes a new place
 // there, for the merger as for the checker: the converted merger's rule
 // (ConvertedMergerHeadApproved) is only for a merger that the import converted. That holds also
-// for a merger that the plan itself names converted-merge: the import names a converted task
-// converted- and a UUID. After a handoff, launch 2 keeps launch 1's place, so launch 2 at the
-// moved head is refused.
+// for a merger that the plan itself names converted-merge, or converted- and a UUID as the import
+// names a converted task: Dispatch knows a converted merger by the stored import, not by its id.
+// After a handoff, launch 2 keeps launch 1's place, so launch 2 at the moved head is refused.
 func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatchAsOnMain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -310,6 +310,7 @@ func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatchAsOnMain(t *testing.T) 
 		{role: "merger", end: "mismatch", workspace: "worktree", want: http.StatusOK},
 		{role: "merger", end: "handoff", workspace: "issue", want: http.StatusConflict},
 		{id: "converted-merge", role: "merger", end: "mismatch", workspace: "issue", want: http.StatusOK},
+		{id: "converted-6f1d2c3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f", role: "merger", end: "mismatch", workspace: "issue", want: http.StatusOK},
 		{role: "checker", end: "mismatch", workspace: "issue", want: http.StatusOK},
 		{role: "checker", end: "handoff", workspace: "issue", want: http.StatusConflict},
 	} {
