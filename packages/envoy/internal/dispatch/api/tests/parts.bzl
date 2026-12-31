@@ -634,7 +634,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
-    seeds_no_scale = name == "norace_test" and "issue_list_scale" not in groups
+    seeds_no_scale = "issue_list_scale" in part.groups and "issue_list_scale" not in groups
     data = part.data
     if own_build and data:
         # A part with its own build replaces the go_test's data.
