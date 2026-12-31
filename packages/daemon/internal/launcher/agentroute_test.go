@@ -30,9 +30,12 @@ func (a *agentLive) routeOrder(t *testing.T, generation uint64, keyCommand strin
 	}
 	order = a.order("a", generation)
 	order.Argv = append([]string{wrapper}, order.Argv...)
-	order.Files[runtime.ClaudeModelKeyCommandSecret] = keyCommand
-	order.Env = append(order.Env, "PATH=/usr/bin:/bin", "SEEN="+seen, runtime.ClaudeModelKeyCommandFileVariable+"="+
-		filepath.Join(generationDir(a.roleView, generation), runtime.ClaudeModelKeyCommandSecret))
+	order.Env = append(order.Env, "PATH=/usr/bin:/bin", "SEEN="+seen)
+	if keyCommand != "" {
+		order.Files[runtime.ClaudeModelKeyCommandSecret] = keyCommand
+		order.Env = append(order.Env, runtime.ClaudeModelKeyCommandFileVariable+"="+
+			filepath.Join(generationDir(a.roleView, generation), runtime.ClaudeModelKeyCommandSecret))
+	}
 	order.Env = append(order.Env, env...)
 	return order, seen
 }
@@ -139,29 +142,37 @@ func TestAnAgentProgramTakesItsModelKeyFromTheCommand(t *testing.T) {
 
 func TestAModelKeyInTheEnvironmentGoesBeforeTheCommand(t *testing.T) {
 	t.Parallel()
-	const generation = 7
-	a := newAgentLive(t)
-	order, seen := a.routeOrder(t, generation, "touch \"$SEEN/runs\"\nprintf '%s\\n' "+modelKeyFixture, "ANTHROPIC_API_KEY=from-the-environment")
-	if result := a.conn.start(order); !result.OK {
-		t.Fatalf("the start with both keys: %s; the launcher's log:\n%s", result.Error, a.log.String())
+	for name, command := range map[string]string{
+		"beside a command":  "touch \"$SEEN/runs\"\nprintf '%s\\n' " + modelKeyFixture,
+		"without a command": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const generation = 7
+			a := newAgentLive(t)
+			order, seen := a.routeOrder(t, generation, command, "ANTHROPIC_API_KEY=from-the-environment")
+			if result := a.conn.start(order); !result.OK {
+				t.Fatalf("the start with a key in the environment: %s; the launcher's log:\n%s", result.Error, a.log.String())
+			}
+			a.conversation(t)
+			if settings := settingsOfTheConversation(t, seen); !json.Valid(settings) || strings.Contains(string(settings), "apiKeyHelper") || settings[0] != '{' {
+				t.Errorf("the program got the settings %s, want an object without a helper", settings)
+			}
+			env, err := os.ReadFile(filepath.Join(seen, "env"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"ANTHROPIC_API_KEY=from-the-environment", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1"} {
+				if !slices.Contains(strings.Split(string(env), "\n"), want) {
+					t.Errorf("the program's environment lacks %s", want)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(seen, "runs")); !os.IsNotExist(err) {
+				t.Errorf("the command ran beside a key in the environment (%v)", err)
+			}
+			a.conn.stop(generation)
+		})
 	}
-	a.conversation(t)
-	if settings := settingsOfTheConversation(t, seen); !json.Valid(settings) || strings.Contains(string(settings), "apiKeyHelper") || settings[0] != '{' {
-		t.Errorf("the program got the settings %s, want an object without a helper", settings)
-	}
-	env, err := os.ReadFile(filepath.Join(seen, "env"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"ANTHROPIC_API_KEY=from-the-environment", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1"} {
-		if !slices.Contains(strings.Split(string(env), "\n"), want) {
-			t.Errorf("the program's environment lacks %s", want)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(seen, "runs")); !os.IsNotExist(err) {
-		t.Errorf("the command ran beside a key in the environment (%v)", err)
-	}
-	a.conn.stop(generation)
 }
 
 func TestAModelKeyCommandThatGivesNoKeyRefusesTheStart(t *testing.T) {
