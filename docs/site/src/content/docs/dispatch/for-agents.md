@@ -141,8 +141,8 @@ chose, and `dispatch whoami` names the person the token acts for.
 
 To select an ask's recipient at creation, send `asked_of` with the person's email to `POST /api/v2/issues/{key}/asks` or `POST /api/v2/artifacts/{id}/asks`.
 To find email addresses, use `GET /api/v2/users`.
-It lists everyone who has signed in, 50 to a page by default.
-A row's `login` is the person's lowercase email, and no row gives a name.
+Each item holds `login`, the person's email, and `name`, which is null until a sign-in supplies it.
+A page holds 50 items by default and 200 at most (`limit`), and `offset` reads the next one.
 A time-cut token cannot read this present-only list.
 
 ## The commands
@@ -397,7 +397,8 @@ A choice you made yourself is a `decision` block in the spec's `## Decisions` pa
 first, then its reason and the options you weighed. Its attributes are `shaped`, the spec blocks
 the choice shaped; `from_ask`, the answered ask it carries out; `uncertainty` (`low`, `medium` or
 `high`) with `uncertainty_reason`; and `replaced`, set on a decision that is no longer the design.
-It asks nothing, and the person reviews it on the issue's Decisions tab.
+It asks nothing, and the person reviews it in the Decisions view of the issue's Conversation tab
+(`/issues/<key>/decisions`).
 A person's answered ask is their decision: it stays in the spec, and your reading of it goes inside
 it as a `:::reading` block. An edit of what the ask asks does not last: Dispatch writes the decided
 words back, and the answer to your `dispatch doc-edit` names the ask.
@@ -681,7 +682,7 @@ at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 
 Named `dispatch` commands send `POST` and `PATCH` calls under a key, except the requests below.
-`dispatch artifact-delete`, and `dispatch follow` and `dispatch unfollow` with `--ask`, send their `PUT` or `DELETE` under one too.
+`dispatch artifact-delete`, `dispatch delete-message`, and `dispatch follow` and `dispatch unfollow` with `--ask`, send their `PUT` or `DELETE` under one too.
 The `dispatch delivery-rank` and `dispatch next-issue` POSTs are unkeyed reads, not writes that can remain unsettled.
 `dispatch api` and `dispatch config` send a new key with each `PUT` or `DELETE` to `/api/v2` whose route reads one, but do not repeat the request under it after a lost answer.
 Their other requests carry no key.
@@ -767,7 +768,7 @@ A refusal Dispatch decided that settles the write, such as a 4xx with its code w
 prints that refusal and none of those words: the write did not take effect.
 Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow --comment`, the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, the `DELETE` of
 `dispatch unfollow --comment` and `dispatch claim --release`, and the `DELETE` of
-`dispatch delete-comment` and `dispatch delete-message`, are not repeated under a key.
+`dispatch delete-comment`, are not repeated under a key.
 Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline.
