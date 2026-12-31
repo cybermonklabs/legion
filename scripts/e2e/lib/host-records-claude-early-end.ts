@@ -5155,6 +5155,7 @@ export async function claudeTwoTerminalsAfterALostServer(scenarios: Scenarios, d
 const SLOW_SECONDS = Number(process.env.HOST_RECORDS_HOOK_SECONDS ?? "8");
 const HOOK_BESIDE = process.env.HOST_RECORDS_HOOK_BESIDE ?? "0";
 const HOOK_RESTART = process.env.HOST_RECORDS_HOOK_RESTART ?? "0";
+const HOOK_AGAIN = process.env.HOST_RECORDS_HOOK_AGAIN ?? "0";
 
 /**
  * A hook of the person runs for eight seconds at each start of a session, and the person changes the session in one terminal three times: by `/clear`,
@@ -5162,8 +5163,8 @@ const HOOK_RESTART = process.env.HOST_RECORDS_HOOK_RESTART ?? "0";
  * once and one that comes well after the hook show once, each in the session that the terminal has then.
  */
 async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Promise<void> {
-  if (!Number.isFinite(SLOW_SECONDS) || ![HOOK_BESIDE, HOOK_RESTART].every((each) => ["0", "1"].includes(each)))
-    throw new Refusal(`The row does not know this setting: ${process.env.HOST_RECORDS_HOOK_SECONDS} ${HOOK_BESIDE} ${HOOK_RESTART}`);
+  if (!Number.isFinite(SLOW_SECONDS) || ![HOOK_BESIDE, HOOK_RESTART, HOOK_AGAIN].every((each) => ["0", "1"].includes(each)))
+    throw new Refusal(`The row does not know this setting: ${process.env.HOST_RECORDS_HOOK_SECONDS} ${HOOK_BESIDE} ${HOOK_RESTART} ${HOOK_AGAIN}`);
   const { model, relay } = scenarios;
   const shows = SLOW_SECONDS * 1_000 + COMES_AGAIN_MS;
   const own = join(dir, "the-session");
@@ -5198,11 +5199,22 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     const socketsBefore = socketsOf(host);
     const typedAt = Date.now();
     await host.prompt(command);
-    const start = (): Json | undefined =>
+    const starts = (): Json[] =>
       switches()
         .slice(before)
-        .find(({ hook_event_name }) => hook_event_name === "SessionStart");
+        .filter(({ hook_event_name }) => hook_event_name === "SessionStart");
+    const start = (): Json | undefined => starts().at(-1);
     await orRefuse(`Claude Code named no session after ${command}`, () => start() !== undefined);
+    const firstNamedAt = Date.now();
+    if (HOOK_AGAIN === "1" && name === "a-resume") {
+      // The hook still runs and the person sees nothing, so they type the same command once more.
+      await Bun.sleep(1_000);
+      await host.prompt(command);
+      if (!(await soon(() => starts().length > 1, SLOW_SECONDS * 2_000 + 30_000))) {
+        await host.capture("typed-again");
+        throw new Refusal(`Claude Code did not open the session a second time: ${JSON.stringify(starts())}`);
+      }
+    }
     const namedAt = Date.now();
     const session = start()!.session_id as string;
     const sockets: { afterMs: number; listens: string[] }[] = [];
@@ -5300,6 +5312,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       session,
       source: start()!.source,
       namedAfterMs: namedAt - typedAt,
+      againAfterMs: starts().length > 1 ? namedAt - firstNamedAt : null,
       hookEndedAfterMs: hookEnds()
         .slice(endsBefore)
         .map((at) => at - namedAt),
