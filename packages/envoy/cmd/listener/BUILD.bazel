@@ -1667,7 +1667,7 @@ go_tagged_test(
         anchored(_NATSLIVE_PROJECT_LOSS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
-    data = [":listener_test_" + name for name in _NATSLIVE_DEFS] + ["//packages/contracts:fixtures/envoy-session-no-interests.json"],
+    data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
     deadline = 120,
     env = {"ENVOY_TEST_BINARIES": _NATSLIVE_BINARIES},
     services = ["postgres"],
