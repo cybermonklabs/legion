@@ -429,11 +429,12 @@ func (r *approvalCommitRig) sourceCarries(t *testing.T, head string) (int64, int
 // Main then moves to M and the merger merges M into H: the pull request's head moves to G, and F
 // becomes a head that a push replaced. proof holds no result at G either. With
 // DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, the gate fails proof at G and the bot does not waive
-// it, because proof's newest result at the pull request's heads is the fail at F. Controls: with
-// no fail at F, proof's newest result is the pass at H, so the bot waives proof at G (the
-// INFRA-7964 interim); with the setting off, the gate reuses the pass at H for G by itself. Where
-// the merger merges M into F instead, with the setting off, the gate's reuse walks G's chain back
-// to F and takes F's fail: proof fails at G, and the bot does not waive it.
+// it: the setting ends the waiver of a check that CI does not run. Also with no fail at F, where
+// proof's newest result is the pass at H, the bot does not waive proof at G, so no head of a merge
+// of main merges before proof's decider records a result or a carry there. Controls: with the
+// setting off, the gate reuses the pass at H for G by itself. Where the merger merges M into F
+// instead, with the setting off, the gate's reuse walks G's chain back to F and takes F's fail:
+// proof fails at G, and the bot does not waive it.
 func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -442,7 +443,7 @@ func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 		failing, waived, botReady     bool
 	}{
 		{name: "a fail at F with the setting on", manualResults: true, failAtF: true, failing: true},
-		{name: "no result at F with the setting on", manualResults: true, failing: true, waived: true, botReady: true},
+		{name: "no result at F with the setting on", manualResults: true, failing: true},
 		{name: "a fail at F with the setting off", failAtF: true, botReady: true},
 		{name: "a fail at F with the setting off, and G merges main into F", failAtF: true, ontoF: true, failing: true},
 	} {
