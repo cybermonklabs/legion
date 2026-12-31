@@ -1178,6 +1178,30 @@ func TestAFreshSessionRetryOfAFailedTaskWorkerStartsItsNextLaunchInANewSession(t
 	}
 }
 
+func TestAFreshSessionRetryOfATaskWorkerQueuedForItsNextLaunchStartsThatLaunchInANewSession(t *testing.T) {
+	t.Parallel()
+	r := newTaskRetryRig(t)
+	stopped := r.stop("the operator's stop ends its session and keeps its task")
+	heldRead, releaseRead := r.front.hold(taskRetryWorkflowRead(r.issue))
+	r.retry("the plain retry")
+	testwait.Receive(t, "the read the plain retry queued of the workflow of "+r.issue, heldRead)
+	waiting := r.claim(r.token)
+	if waiting.State != supervise.StateQueued || waiting.StopHolds() || waiting.Locator != nil || waiting.Pending == nil ||
+		waiting.Pending.TaskLaunch == nil || waiting.Session == "" || waiting.Session != stopped.Session || r.launches() != r.spawned {
+		releaseRead()
+		t.Fatalf("the premise does not stand: after the plain retry, while its reconcile waits on the workflow read, %s. %s; "+
+			"want it queued for its next launch with no process, its stop lifted, its task held and its session %s kept",
+			r.token, r.say("after the plain retry"), stopped.Session)
+	}
+	r.retryInANewSession("the retry in a new session")
+	releaseRead()
+	_, successor := r.awaitNext("the retry in a new session")
+	if successor.Session == stopped.Session {
+		t.Fatalf("the retry in a new session of the worker queued for launch %d started it in the session %s it held. %s; want a new session",
+			r.took.Launch+1, stopped.Session, r.say("after the retry"))
+	}
+}
+
 func TestAPlainRetryOfAFailedTaskWorkerStartsIt(t *testing.T) {
 	t.Parallel()
 	r := newTaskRetryRig(t)
