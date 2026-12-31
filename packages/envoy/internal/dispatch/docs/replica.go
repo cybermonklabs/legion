@@ -116,10 +116,6 @@ func (l *layoutRendering) madeUnder(schema pmdoc.Schema) bool {
 	return l != nil && l.schema == schema
 }
 
-func (l *layoutRendering) of(tree *pmdoc.Node) *pmdoc.RenderedDocument {
-	return &pmdoc.RenderedDocument{Tree: tree, Markdown: l.markdown, Offsets: l.offsets, Layout: l.layout, Schema: l.schema}
-}
-
 type renderPathCounts struct {
 	noteReused         atomic.Uint64
 	noteRendered       atomic.Uint64

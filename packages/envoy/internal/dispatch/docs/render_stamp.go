@@ -47,7 +47,7 @@ func renderedStampOf(logger *slog.Logger, artifactID string, rendered renderedTr
 		return renderStampOf(logger, artifactID, rendered.tree, rendered.schema)
 	}
 	token, renderer := rendered.token, pmdoc.RendererVersion
-	return RenderStamp{Token: &token, Renderer: &renderer, SchemaDigest: rendered.schema.Digest()}
+	return RenderStamp{Token: &token, Renderer: &renderer, schema: rendered.schema.Digest()}
 }
 
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
