@@ -2114,10 +2114,24 @@
     {
       "file": "check_in.changed-writer.json",
       "event_type": "check_in.changed",
-      "construction": "manually_constructed_from_struct",
-      "source_path": "packages/envoy/internal/dispatch/model/check_ins_model.go",
-      "source_symbol": "CheckInChangedPayload",
-      "notes": "The struct came after base_commit, with this fixture. No production writer exists yet. Values are manually constructed serialization states, not observed writer output."
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/check_ins.go",
+      "source_symbol": "server.appendCheckInChanges",
+      "notes": "The writers and their struct came after base_commit, with this fixture. Dispatch writes the event where a person turns a check-in on, changes, pauses, resumes or removes it or changes the issue's settings (server.appendCheckInChanges), where a takeover moves the check-ins of the claim's former session (server.moveCheckInsOnTakeover), and where a reopen restarts them (Server.PrepareIssueWrite). Values are manually constructed from the writers, not observed writer output.",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/api/issue_claim.go",
+          "symbol": "server.moveCheckInsOnTakeover"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/api/core/issue_patch.go",
+          "symbol": "Server.PrepareIssueWrite"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/model/check_ins_model.go",
+          "symbol": "CheckInChangedPayload"
+        }
+      ]
     },
     {
       "file": "check_in.reminded-writer.json",
@@ -6144,8 +6158,8 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 167,
+    "manually_constructed_from_writer": 168,
     "retired_shape": 5,
-    "manually_constructed_from_struct": 11
+    "manually_constructed_from_struct": 10
   }
 }
