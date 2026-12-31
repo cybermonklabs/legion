@@ -459,6 +459,28 @@ func TestTheIssueSettingsMoveEveryCheckInOfTheIssue(t *testing.T) {
 	}
 }
 
+func TestTheIssuesCheckInsReadTheSettingsAndTheRowsAtOneTime(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	f.turnOn(t, f.thread(t, "Report here on the hour."), apitest.AnswersSession, "bob")
+	held := apitest.HoldGateRow(t, f.Database, "the check-ins", `lock table check_ins in access exclusive mode`)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v2/issues/"+f.Issue+"/check-ins", nil, "alice")
+	}()
+	apitest.WaitForLockWait(t, f.Database, "%from public.check_ins ci%", answered)
+	if _, err := held.Tx.Exec(t.Context(), `update issue_check_in_settings set prompt = 'Say what merged.', interval_hours = 4 where issue_key = $1`, f.Issue); err != nil {
+		t.Fatalf("change the settings while the read waits: %v", err)
+	}
+	held.Commit(t)
+	response := <-answered
+	requireStatus(t, "the issue's check-ins", response, http.StatusOK, "")
+	got := apitest.DecodeBody[checkInsOfIssue](t, response)
+	if got.Settings == nil || len(got.CheckIns) != 1 || got.CheckIns[0].Prompt != got.Settings.Prompt || got.CheckIns[0].IntervalHours != got.Settings.IntervalHours {
+		t.Fatalf("one answer reads the settings and the check-ins of two times: %s", response.Body.String())
+	}
+}
+
 const checkInOutsider = "check-in-outsider@example.com"
 
 // noGateHandler serves one route with the framework's sight check off, so a test sees whether the

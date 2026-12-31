@@ -583,21 +583,24 @@ func (s *server) listIssueCheckIns(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx, pool := r.Context(), s.Deps.Store.Pool
 	sight := access.VisibilityArgument(viewer)
-	var seen bool
-	err := pool.QueryRow(ctx, `select `+inboxsql.ThreadVisible("i.project_key", "$2")+` from issues i where i.key = $1`, key, sight).Scan(&seen)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !seen {
-		err = core.IssueNotFoundV2(key)
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	answer := issueCheckInsView{}
-	if answer.Settings, err = checkInSettingsOf(ctx, pool, key); err == nil {
-		answer.CheckIns, err = s.checkInViews(ctx, pool, `ci.issue_key = $1 and ci.state <> 'removed' and `+inboxsql.ThreadVisible("i.project_key", "$2"), key, sight)
-	}
+	err := pgx.BeginTxFunc(r.Context(), s.Deps.Store.Pool, core.ReadOneSnapshot, func(tx pgx.Tx) error {
+		ctx := r.Context()
+		var seen bool
+		err := tx.QueryRow(ctx, `select `+inboxsql.ThreadVisible("i.project_key", "$2")+` from issues i where i.key = $1`, key, sight).Scan(&seen)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !seen {
+			return core.IssueNotFoundV2(key)
+		}
+		if err != nil {
+			return err
+		}
+		if answer.Settings, err = checkInSettingsOf(ctx, tx, key); err != nil {
+			return err
+		}
+		answer.CheckIns, err = s.checkInViews(ctx, tx, `ci.issue_key = $1 and ci.state <> 'removed' and `+inboxsql.ThreadVisible("i.project_key", "$2"), key, sight)
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
