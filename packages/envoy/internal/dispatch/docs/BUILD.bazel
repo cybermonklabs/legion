@@ -347,6 +347,7 @@ go_test(
     srcs = [
         "accept_block_ids_test.go",
         "adapter_verdict_test.go",
+        "anchor_blocks_hooks_test.go",
         "anchor_blocks_test.go",
         "anchor_mark_flush_test.go",
         "anchor_reads_test.go",
