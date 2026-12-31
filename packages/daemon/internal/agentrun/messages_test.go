@@ -273,9 +273,14 @@ func TestARepeatedPromptGetsTheEndOfTheTurnThatTookIt(t *testing.T) {
 		v := r.viewAs(ana, "write")
 		asked := v.prompt("m-81", "Use main.")
 		pass(time.Second)
+		v.wantStates("m-81", "saved")
+		again := v.prompt("m-81", "Use main.")
+		pass(time.Second)
+		v.ended(again, "")
 		v.stop(r.daemon.last().Turn)
 		pass(time.Second)
 		v.ended(asked, `{"stopReason":"cancelled"}`)
+		v.ended(again, `{"stopReason":"cancelled"}`)
 		v.ended(v.prompt("m-81", "Use main."), `{"stopReason":"cancelled"}`)
 		r.dies()
 		v = r.viewAs(ana, "write")
@@ -694,7 +699,7 @@ func TestEachMessageThatATurnDidNotReadGetsItsTurnAtTheEndOfTheOneBefore(t *test
 				<-turn.Steers()
 				<-turn.Steers()
 			}
-			time.Sleep(10 * time.Minute)
+			time.Sleep(10*time.Minute + 3*time.Second)
 			ended = time.Now()
 			return agentruntest.Outcome{}
 		}
@@ -705,8 +710,8 @@ func TestEachMessageThatATurnDidNotReadGetsItsTurnAtTheEndOfTheOneBefore(t *test
 			v.steer(id, "Use "+id+".", legionacp.OutcomeInjected)
 		}
 		pass(time.Hour)
-		if len(idle) != 4 || slices.Max(idle) > 10*time.Second {
-			t.Errorf("the agent waited %v before its turns, want 4 turns and never more than 10 seconds", idle)
+		if len(idle) != 4 || slices.Max(idle) > 2*time.Second {
+			t.Errorf("the agent waited %v before its turns, want 4 turns and never more than 2 seconds", idle)
 		}
 	})
 }
@@ -956,7 +961,13 @@ func TestAMessageGoesInOnceOverARestart(t *testing.T) {
 
 func commanded(t *testing.T) *rig {
 	t.Helper()
+	return commandedBy(t, nil)
+}
+
+func commandedBy(t *testing.T, wrap func(agentrun.Program) agentrun.Program) *rig {
+	t.Helper()
 	r := newRig(t)
+	r.wrap = wrap
 	r.agent.Steering, r.agent.Unshown = true, true
 	r.agent.Commands = []string{"compact"}
 	r.launch()
@@ -967,9 +978,12 @@ func TestACommandOfTheProgramIsSavedAtTheEndOfItsTurn(t *testing.T) {
 	for name, tc := range map[string]struct {
 		text string
 		play func(*agentruntest.Turn) agentruntest.Outcome
+		wrap func(agentrun.Program) agentrun.Program
 		stop bool
 		want string
 	}{
+		"also when the program names neither it nor its prompt": {text: "/plan the work", play: func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }, want: "end_turn",
+			wrap: func(program agentrun.Program) agentrun.Program { return namesNoPrompt{program} }},
 		"also when the program does not name it": {text: "/plan the work", play: func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }, want: "end_turn"},
 		"when it completed":                      {play: func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }, want: "end_turn"},
 		"when it failed":                         {play: func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() }, want: "_failed"},
@@ -978,7 +992,7 @@ func TestACommandOfTheProgramIsSavedAtTheEndOfItsTurn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r, text := commanded(t), cmp.Or(tc.text, "/compact keep the plan")
+				r, text := commandedBy(t, tc.wrap), cmp.Or(tc.text, "/compact keep the plan")
 				r.agent.Play = tc.play
 				v := r.viewAs(ana, "write")
 				v.steer("m-81", text, free)
