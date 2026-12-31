@@ -87,6 +87,7 @@ func TestRenderInvokesBuilderForEveryKind(t *testing.T) {
 	}{
 		{jobspec.Update, "update"},
 		{jobspec.Full, "full"},
+		{jobspec.InitializeIndex, "initialize-index"},
 		{jobspec.List, "list"},
 		{jobspec.Withdraw, "withdraw"},
 		{jobspec.BucketGC, "bucket-gc"},
@@ -133,7 +134,7 @@ func TestRenderInvokesBuilderForEveryKind(t *testing.T) {
 func TestRenderRequiresADiskProfileForEveryKind(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []jobspec.Kind{
-		jobspec.Update, jobspec.Full, jobspec.List, jobspec.Withdraw,
+		jobspec.Update, jobspec.Full, jobspec.InitializeIndex, jobspec.List, jobspec.Withdraw,
 		jobspec.BucketGC, jobspec.Retire, jobspec.FetchProbe,
 	} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -370,6 +371,7 @@ func TestRenderSelectsPlacementAndDeadline(t *testing.T) {
 		{jobspec.Update, "example-native-spot", 2700},
 		{jobspec.Full, "example-native-ondemand", 14400},
 		{jobspec.Withdraw, "example-native-spot", 2700},
+		{jobspec.InitializeIndex, "example-native-spot", 2700},
 		{jobspec.FetchProbe, "example-native-spot", 2700},
 	} {
 		t.Run(string(tc.kind), func(t *testing.T) {
