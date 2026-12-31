@@ -169,10 +169,17 @@ func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
 	if err != nil {
 		return err
 	}
+	var failed []error
+	var retros []claim.Token
+	if slices.ContainsFunc(claims, func(c supervise.Claim) bool { return supervise.ClaimOver(&c) }) {
+		if retros, err = r.store.OpenRetroClaims(reading, l.spec.Issue); err != nil {
+			failed = append(failed, err)
+		}
+	}
 	byRole := map[claim.Role]map[claim.Agent]claim.Role{}
 	for _, c := range claims {
 		slot, ok := c.Token.Slot()
-		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || supervise.ClaimOver(&c) {
+		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || supervise.ClaimOver(&c) && !slices.Contains(retros, c.Token) {
 			continue
 		}
 		if byRole[c.Role] == nil {
@@ -180,7 +187,6 @@ func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
 		}
 		byRole[c.Role][slot] = c.Role
 	}
-	var failed []error
 	for _, role := range slices.Sorted(maps.Keys(byRole)) {
 		if err := r.takeAgentSlots(reading, l, byRole[role]); err != nil {
 			failed = append(failed, err)

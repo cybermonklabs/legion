@@ -294,6 +294,8 @@ type fakeStore struct {
 	live            map[claim.Token]bool
 	claims          []supervise.Claim
 	over            map[claim.Token]bool
+	openRetros      []claim.Token
+	retrosErr       error
 	claimsRead      func(context.Context) error
 	shownTrees      map[string]bool
 	agents          map[string]map[claim.Agent]claim.Role
@@ -423,6 +425,15 @@ func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Ag
 
 func (*fakeStore) RunningTaskBranches(context.Context, string, string) ([]string, error) {
 	return nil, nil
+}
+
+func (s *fakeStore) OpenRetroClaims(context.Context, string) ([]claim.Token, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.retrosErr != nil {
+		return nil, s.retrosErr
+	}
+	return slices.Clone(s.openRetros), nil
 }
 
 func (s *fakeStore) planReadCount() int {

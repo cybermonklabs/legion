@@ -202,7 +202,7 @@ func (q *taskIssueQueue) reconcileEventReader() taskIssueEventRead {
 func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) (err error) {
 	defer func() {
 		if err == nil {
-			q.work.letWaitingRetroGo(hint.Issue)
+			q.work.letWaitingRetrosGo(hint.Issue)
 		}
 	}()
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
@@ -2624,7 +2624,7 @@ func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {
 		if slot.Cancelled {
 			continue
 		}
-		if backlog && slot.ID == slot.Key && strings.HasPrefix(slot.Key, record.RetroTaskPrefix) &&
+		if backlog && slot.ID == slot.Key && strings.HasPrefix(slot.Key, claim.RetroTaskPrefix) &&
 			slot.Serves != nil && *slot.Serves != "" && slot.MergeOccurrence != nil && *slot.MergeOccurrence != "" {
 			continue
 		}

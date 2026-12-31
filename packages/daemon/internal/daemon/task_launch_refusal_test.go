@@ -214,7 +214,11 @@ func newPacedLaunchRig(t *testing.T, task dispatch.WorkflowTask, change func(*di
 		change(snapshot)
 	}
 	return runPacedLaunchRig(t, st, snapshot, task.ID, func(ctx context.Context, p *pacedLaunchRig, read dispatch.WorkflowSnapshot) error {
-		return p.w.launchSelectedTask(ctx, read, read.Tasks[0])
+		var failures []error
+		for _, slot := range read.Tasks {
+			failures = append(failures, p.w.launchSelectedTask(ctx, read, slot))
+		}
+		return errors.Join(failures...)
 	})
 }
 

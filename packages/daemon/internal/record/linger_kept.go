@@ -54,9 +54,6 @@ func LingerCheckWorkers(ctx context.Context, store Store, tx pgx.Tx, issue Issue
 	return workers, nil
 }
 
-// RetroTaskPrefix starts the key of each retro that is a task in Dispatch.
-const RetroTaskPrefix = "generated/retro/"
-
 // ServesRetroTask answers whether worker's process runs an open launch of issue's own retro task.
 func (s *Postgres) ServesRetroTask(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token) (bool, error) {
 	var serves bool
@@ -64,7 +61,7 @@ func (s *Postgres) ServesRetroTask(ctx context.Context, tx pgx.Tx, issue string,
 		join task_issue_custody team on team.issue = l.issue and team.team_run = l.team_run
 		join claims c on c.token = l.claim_token and c.generation = l.process_generation
 		where l.claim_token = $1 and l.issue = $2 and starts_with(l.task_key, $3) and l.ended_at is null)`,
-		worker, issue, RetroTaskPrefix).Scan(&serves); err != nil {
+		worker, issue, claim.RetroTaskPrefix).Scan(&serves); err != nil {
 		return false, fmt.Errorf("read whether %s serves the retro task of %s: %w", worker, issue, err)
 	}
 	return serves, nil

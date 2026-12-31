@@ -50,6 +50,7 @@ func (liveTrees) PlanAgents(context.Context, string, string) (map[claim.Agent]cl
 func (liveTrees) RunningTaskBranches(context.Context, string, string) ([]string, error) {
 	return nil, nil
 }
+func (liveTrees) OpenRetroClaims(context.Context, string) ([]claim.Token, error) { return nil, nil }
 func (liveTrees) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {
 	return runtime.GatewayClass{}, nil
 }

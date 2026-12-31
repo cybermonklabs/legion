@@ -181,16 +181,27 @@ func (w *workflowRuntime) retroLostToCleanup(ctx context.Context, issue, attempt
 	return true, nil
 }
 
-func (w *workflowRuntime) keepWaitingRetro(issue string, unpin func()) {
-	if earlier, kept := w.waitingRetros.Swap(issue, unpin); kept {
+type waitingRetro struct {
+	issue  string
+	worker claim.Token
+}
+
+func (w *workflowRuntime) keepWaitingRetro(retro waitingRetro, unpin func()) {
+	if earlier, kept := w.waitingRetros.Swap(retro, unpin); kept {
 		earlier.(func())()
 	}
 }
 
-func (w *workflowRuntime) letWaitingRetroGo(issue string) {
-	if unpin, kept := w.waitingRetros.LoadAndDelete(issue); kept {
-		unpin.(func())()
-	}
+func (w *workflowRuntime) letWaitingRetrosGo(issue string) {
+	w.waitingRetros.Range(func(retro, _ any) bool {
+		if retro.(waitingRetro).issue != issue {
+			return true
+		}
+		if unpin, kept := w.waitingRetros.LoadAndDelete(retro); kept {
+			unpin.(func())()
+		}
+		return true
+	})
 }
 
 func taskCustodyRefusal(err error) bool {
@@ -231,7 +242,7 @@ func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.Workflow
 }
 
 func ownRetro(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
-	return slot.Role == string(claim.RoleRetro) && strings.HasPrefix(slot.Key, record.RetroTaskPrefix) &&
+	return slot.Role == string(claim.RoleRetro) && strings.HasPrefix(slot.Key, claim.RetroTaskPrefix) &&
 		(attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue)
 }
 
@@ -437,7 +448,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		switch {
 		case unpin == nil:
 		case start != supervise.EndsWithIssue && errors.Is(err, runtime.ErrAwaitingPodRound):
-			w.keepWaitingRetro(snapshot.Issue, unpin)
+			w.keepWaitingRetro(waitingRetro{issue: snapshot.Issue, worker: worker}, unpin)
 		default:
 			unpin()
 		}

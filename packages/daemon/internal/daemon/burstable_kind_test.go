@@ -274,6 +274,9 @@ func (firstLaunchStore) PlanAgents(context.Context, string, string) (map[claim.A
 func (firstLaunchStore) RunningTaskBranches(context.Context, string, string) ([]string, error) {
 	return nil, nil
 }
+func (firstLaunchStore) OpenRetroClaims(context.Context, string) ([]claim.Token, error) {
+	return nil, nil
+}
 func (firstLaunchStore) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {
 	return runtime.GatewayClass{}, nil
 }

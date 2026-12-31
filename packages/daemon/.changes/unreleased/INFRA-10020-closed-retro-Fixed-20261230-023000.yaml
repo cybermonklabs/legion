@@ -11,6 +11,7 @@ body: |-
 
   A retro whose issue's pod was built without a place for its role waits until the daemon has replaced
   that pod, and then starts. Before, the close ended that wait, so the pod was never replaced for it.
+  The new pod has a place for each retro of the issue that waits at that moment.
 
   Once such a retro has reported, the daemon frees the pod of its issue. That now also holds for a
   root, and for a child whose root has closed.
