@@ -117,7 +117,7 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 	require.Greater(t, flow, 1, "a batch of %d has a flow acknowledgement after its first message's", events)
 
 	forward := contracts.Envelope{EventID: "forward", DedupeKey: "forward", Source: "dispatch", SourceEventID: "forward",
-		Topic: contracts.RoleTopicPrefix + "reviewer", Payload: `{}`}
+		Topic: contracts.RoleTopicPrefix + "reviewer", Payload: `{}`, ControllerDelivery: contracts.ControllerDeliveryDeliberate}
 	require.NoError(t, testwait.Receive(t, "the role forward's answer", window.Request(agent, forward,
 		bus.RequestOptions{MsgID: bus.ForwardMsgID(forward.DedupeKey, agent), Timeout: testwait.UntilGiveUp(t)})))
 	arrives("the role forward's acknowledgement", func(msg *natsgo.Msg) bool {

@@ -158,10 +158,12 @@ func todayServices(t *testing.T, step string) []todayClient {
 
 func todayCaptures() map[string][]string {
 	return map[string][]string{
-		bus.Stream:                bus.StreamCarriedSubjects(),
-		topology.CIEventsStream:   {topology.CIEventsSubjects},
-		topology.CICopiesStream:   {topology.CICopiesSubjects},
-		topology.CIReceiptsStream: {topology.CIReceiptsSubjects},
+		bus.Stream:                            bus.StreamCarriedSubjects(),
+		topology.CIEventsStream:               {topology.CIEventsSubjects},
+		topology.CICopiesStream:               {topology.CICopiesSubjects},
+		topology.CIReceiptsStream:             {topology.CIReceiptsSubjects},
+		topology.MarkedExpiryStream:           {topology.MarkedExpirySubject},
+		topology.ControllerFeedReceiptsStream: {topology.ControllerFeedReceiptSubjects},
 	}
 }
 
