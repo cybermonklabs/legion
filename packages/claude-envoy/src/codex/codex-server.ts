@@ -452,6 +452,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   steps: SESSION_COMMAND,
   suggest: SESSION_COMMAND,
   unfollow: SESSION_COMMAND,
+  verification: SESSION_COMMAND,
   whoami: SESSION_COMMAND,
 }
 

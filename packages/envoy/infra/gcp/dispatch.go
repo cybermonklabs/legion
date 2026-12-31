@@ -123,6 +123,7 @@ type DispatchArgs struct {
 	MergeWindowRepos                   []string          `pulumi:"mergeWindowRepos,optional"`
 	VerificationRepos                  []string          `pulumi:"verificationRepos,optional"`
 	VerificationAppIds                 []string          `pulumi:"verificationAppIds,optional"`
+	Verification                       bool              `pulumi:"verification,optional"`
 	MergeWindowQueueCaps               map[string]int    `pulumi:"mergeWindowQueueCaps,optional"`
 	MergeWindowRunningHolderLimits     map[string]string `pulumi:"mergeWindowRunningHolderLimits,optional"`
 	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
@@ -776,6 +777,7 @@ type dispatchSettings struct {
 	migrateDeadlineSeconds                      int
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
+	verification                                bool
 	requireOutsideTaskArchitectSession          bool
 	issueCreateOutageProjects                   []string
 	legionStateTokens                           []string
@@ -1121,6 +1123,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
 		{"verificationRepos", len(args.VerificationRepos) > 0},
 		{"verificationAppIds", len(args.VerificationAppIds) > 0},
+		{"verification", args.Verification},
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeWindowRunningHolderLimits", len(args.MergeWindowRunningHolderLimits) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
@@ -2139,6 +2142,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
+	s.verification = args.Verification
 	s.requireOutsideTaskArchitectSession = args.RequireOutsideTaskArchitectSession
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err

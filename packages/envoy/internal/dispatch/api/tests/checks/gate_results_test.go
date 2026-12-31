@@ -82,6 +82,11 @@ func newGateRig(t *testing.T, verification string, more ...string) gateRig {
 
 func newGateRigServing(t *testing.T, verification string, routes []apitest.GitHubRoute, more ...string) gateRig {
 	t.Helper()
+	return newGateRigWith(t, verification, routes, nil, more...)
+}
+
+func newGateRigWith(t *testing.T, verification string, routes []apitest.GitHubRoute, tune func(*testserver.TestServerOptions), more ...string) gateRig {
+	t.Helper()
 	github := newCIEachHeadGitHub()
 	repos := map[string]bool{"acme/widgets": true}
 	for _, repo := range more {
@@ -92,6 +97,9 @@ func newGateRigServing(t *testing.T, verification string, routes []apitest.GitHu
 	github.record, github.counter = apitest.NewCIRecordRig(t), counter
 	options.CiRecord = github.record
 	options.BrowserPeers = true
+	if tune != nil {
+		tune(&options)
+	}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
 	testserver.ProbeGitHubOf(t, served, "acme/widgets")
 	issue := testserver.IssueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
@@ -1312,5 +1320,17 @@ func TestTheGateTakesACIOKAbsentOnlyWhereEachAbsentAnswerIsOne(t *testing.T) {
 		if got, noted := core.CiGateCiOKAbsentForTest(&gate)["c1"]; !noted || got != row.want {
 			t.Errorf("after absent answers whose ci-ok cause is %v the gate notes c1 %t (noted %t); want %t", row.answers, got, noted, row.want)
 		}
+	}
+}
+
+// A reader of the CI record that leaves Reader out logs under no reader's name, so its lines are not
+// taken for the merge gate's.
+func TestACIGateWithoutAReaderDoesNotLogAsTheMergeGate(t *testing.T) {
+	t.Parallel()
+	if got := (&core.CiGateForTest{}).LogName(); got == core.MergeGateReader || got == "" {
+		t.Fatalf("a gate without a Reader logs as %q; want a name that is neither empty nor the merge gate's", got)
+	}
+	if got := (&core.CiGateForTest{Reader: core.MergeGateReader}).LogName(); got != "merge gate" {
+		t.Fatalf("the merge gate logs as %q; want %q", got, "merge gate")
 	}
 }

@@ -27,6 +27,7 @@ type DeliveryDeps struct {
 	MergeBot MergeBotRecords
 	// ConflictWorker is shared with the merge window; repository reads use its same protocol and bound.
 	ConflictWorker *ForwardMergeWorker
+	Verification   bool
 }
 
 func (deps *DeliveryDeps) SetMergeBot(database *store.Store) {

@@ -169,7 +169,7 @@ func (s *Server) discoverIssueChecks(
 			return IssueCheckResults{}, reader, err
 		}
 		if gate != nil {
-			reader.gateHeads = gate.Heads
+			reader.gateHeads, reader.ciAtHead = gate.Heads, gate.AtHead
 		}
 		reader.learn(ctx, checks)
 		if finishLearning != nil {

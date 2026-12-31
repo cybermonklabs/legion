@@ -163,6 +163,7 @@ const validCalls = {
   dispatch_deploys: { repo: "acme/widgets", program: "renderer" },
   dispatch_merge_bot_shadow: specFor("dispatch_merge_bot_shadow").example,
   dispatch_merge_bot_staging: specFor("dispatch_merge_bot_staging").example,
+  dispatch_verification: specFor("dispatch_verification").example,
   dispatch_results: { issue: "DSP-1" },
   dispatch_artifact: { issue: "DSP-1", name: "design.pdf", path: "design.pdf" },
   dispatch_artifact_delete: { project: "CORE", artifact: "runbook-md" },
@@ -467,6 +468,22 @@ describe("dispatchToolSpecs", () => {
     expect(dispatchToolSpecs.map((spec): string => spec.name)).not.toContain(
       "dispatch_project_update"
     );
+  });
+
+  test("dispatch_verification takes repo and a positive whole pr, and no other argument", () => {
+    const schema = schemaFor("dispatch_verification");
+
+    expect(specFor("dispatch_verification").example).toEqual({ repo: "acme/widgets", pr: 12 });
+    for (const call of [
+      { repo: "acme/widgets" },
+      { pr: 12 },
+      { repo: "acme/widgets", pr: 0 },
+      { repo: "acme/widgets", pr: 1.5 },
+      { repo: "acme/widgets", pr: "12" },
+      { repo: "acme/widgets", pr: 12, number: 12 },
+    ]) {
+      expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(false);
+    }
   });
 
   test("dispatch_search accepts a query at the limit and refuses one character over by name", () => {

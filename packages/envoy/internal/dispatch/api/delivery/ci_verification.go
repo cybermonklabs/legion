@@ -28,7 +28,7 @@ type ciVerificationResponse struct {
 	VerifiedStream string `json:"verified_stream"`
 }
 
-var ciVerificationIssueVisible = `select ` + access.IssueProjectClause("$1::text", "$2")
+var IssueVisibleToViewer = `select ` + access.IssueProjectClause("$1::text", "$2")
 
 func (s *Server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 	pool, err := s.ReadyPool()
@@ -50,7 +50,7 @@ func (s *Server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 	notFound := func() { s.WriteHandlerError(w, r, core.Errorf(apicode.NotFound, "not found")) }
 	var visible bool
 	stop := core.AuthTimeOf(r.Context()).Span()
-	err = pool.QueryRow(r.Context(), ciVerificationIssueVisible, query.Issue, access.VisibilityArgument(viewer)).Scan(&visible)
+	err = pool.QueryRow(r.Context(), IssueVisibleToViewer, query.Issue, access.VisibilityArgument(viewer)).Scan(&visible)
 	stop()
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the visibility of a CI verification issue: %w", err))

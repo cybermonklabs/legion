@@ -220,5 +220,11 @@ func (b *Bot) designGateReady(ctx context.Context, issue, repo string, number in
 	if err != nil {
 		return false, fmt.Errorf("read the design gate of %s: %w", issue, err)
 	}
-	return published && openPresent && open != nil && *open, nil
+	return DesignGateOpen(open, published, openPresent), nil
+}
+
+// DesignGateOpen reports whether an issue's design gate stands open as the daemon publishes it:
+// published, with its open value present and true.
+func DesignGateOpen(open *bool, published, openPresent bool) bool {
+	return published && openPresent && open != nil && *open
 }

@@ -179,6 +179,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
+	built.Verification = boot.Verification
 	if boot.MergeWindowWorkerURL != "" {
 		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
 	}

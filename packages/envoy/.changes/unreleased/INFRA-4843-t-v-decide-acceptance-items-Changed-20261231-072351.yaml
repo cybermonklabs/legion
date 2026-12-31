@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `GET /api/v2/verification`, still off by default: each acceptance report that the merge gate counts
+  and the decision refuses is listed missing with its reason, also where no acceptance counts, and an
+  acceptance report that counts is counted also where the merge gate's acceptance fails. Where the
+  merge gate decided the work and its acceptance fails, an acceptance task the merge gate needs is
+  missing, whether or not an acceptance counts.
+time: 2026-12-31T07:23:51Z
+custom:
+  Issue: INFRA-4843

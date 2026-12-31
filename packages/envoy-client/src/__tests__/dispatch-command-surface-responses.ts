@@ -656,6 +656,29 @@ export function deployBody() {
   };
 }
 
+export function verificationBody() {
+  return {
+    repo: "acme/widgets",
+    number: 12,
+    head: COMMIT,
+    issue: ISSUE,
+    revision: 0,
+    pass: false,
+    legion_pr: true,
+    counted: [
+      {
+        kind: "check",
+        id: "k1",
+        commit: COMMIT,
+        source: "ci/test",
+        detail: "pass",
+        carried: { from: "2".repeat(40) },
+      },
+    ],
+    missing: [{ kind: "acceptance", detail: "no acceptance step record" }],
+  };
+}
+
 export function specSourceBody(project: string, repo: string, branch: string) {
   return {
     project,

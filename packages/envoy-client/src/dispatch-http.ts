@@ -261,6 +261,34 @@ export interface DirectReplyRead {
   readonly duplicate?: boolean;
 }
 
+type VerificationKind = "design_gate" | "check" | "attestation" | "acceptance";
+
+interface VerificationCounted {
+  readonly kind: VerificationKind;
+  readonly id: string;
+  readonly commit: string;
+  readonly source: string;
+  readonly detail: string;
+  readonly carried: { readonly from: string } | null;
+}
+
+interface VerificationMissing {
+  readonly kind: VerificationKind;
+  readonly detail: string;
+}
+
+export interface VerificationAnswer {
+  readonly repo: string;
+  readonly number: number;
+  readonly head: string;
+  readonly issue: string | null;
+  readonly revision: number;
+  readonly pass: boolean;
+  readonly legion_pr: boolean;
+  readonly counted: readonly VerificationCounted[];
+  readonly missing: readonly VerificationMissing[];
+}
+
 export type RouteAnswer =
   | { readonly status: number; readonly payload: unknown }
   | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
@@ -2293,6 +2321,10 @@ export class DispatchClient {
 
   async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "staging"], undefined, { repo, day });
+  }
+
+  async verification(repo: string, number: number): Promise<VerificationAnswer> {
+    return this.#json("GET", ["api", "v2", "verification"], undefined, { repo, number });
   }
 
   async retractResult(

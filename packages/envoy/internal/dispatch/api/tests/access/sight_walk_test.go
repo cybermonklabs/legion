@@ -53,6 +53,8 @@ var sightBlindExempt = map[string]string{
 		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
 	"GET /api/v2/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
 		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
+	"GET /api/v2/verification": "the walk's server leaves DISPATCH_VERIFICATION off, so the route answers every caller 404 FEATURE_OFF " +
+		"before it reads anything; TestTheVerificationRouteShowsAPrivateProjectAsTheCheckRunDoes holds what it shows a caller who cannot see the project",
 	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +

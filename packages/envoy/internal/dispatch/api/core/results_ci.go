@@ -94,6 +94,20 @@ type CiGate struct {
 	CiOKAbsent    map[string]bool `json:"-" dispatch:"private"`
 	Records       []string        `json:"-" dispatch:"private"`
 	ListenerHeads int             `json:"-" dispatch:"private"`
+	AtHead        bool            `json:"-" dispatch:"private"`
+	Reader        string          `json:"-" dispatch:"private"`
+}
+
+// MergeGateReader is the merge gate's Reader.
+const MergeGateReader = "merge gate"
+
+// LogName is the reader a log line of the read names. Each reader sets Reader. A gate without one logs as
+// an unnamed reader, so a new reader that leaves the field out is not taken for the merge gate.
+func (g *CiGate) LogName() string {
+	if g.Reader == "" {
+		return "unnamed reader"
+	}
+	return g.Reader
 }
 
 func (g *CiGate) noteAbsent(check string, ciOK bool) {
@@ -246,7 +260,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 			gap = "suite facts missing"
 		}
 		if fact, ok := ciRecordCannotDecide(selected, gap); ok {
-			s.Log().Info("dispatch: merge gate: the listener's CI record cannot decide a check", "issue", issueKey,
+			s.Log().Info("dispatch: "+gate.LogName()+": the listener's CI record cannot decide a check", "issue", issueKey,
 				"repo", head.Repo, "pull_requests", pulls, "head", head.HeadSHA, "check_run", name, "fact", fact,
 				"missing_suites", selected.Missing, "detail", selected.Detail)
 			if diagnostics == nil {
@@ -458,7 +472,7 @@ func (s *Server) readCIRecordAt(ctx context.Context, reader *ComparisonReader, i
 		at.answers, at.read.byID = CiSelect(recorded, s.Deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)
 		if gate != nil {
 			at.undecided = ciCaseRecordUndecided
-			s.logEventRecordCannotDecide(issueKey, head, at.answers)
+			s.logEventRecordCannotDecide(gate.LogName(), issueKey, head, at.answers)
 		}
 	}
 	return atHeads, nil
@@ -474,10 +488,10 @@ func ciRecordCannotDecide(answer cichecks.Answer, gap string) (string, bool) {
 	return "", false
 }
 
-func (s *Server) logEventRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {
+func (s *Server) logEventRecordCannotDecide(reader, issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {
 	for _, name := range slices.Sorted(maps.Keys(answers)) {
 		if fact, ok := ciRecordCannotDecide(answers[name], "a gap of the record"); ok {
-			s.Log().Info("dispatch: merge gate: Dispatch's CI record cannot decide a check", "issue", issueKey,
+			s.Log().Info("dispatch: "+reader+": Dispatch's CI record cannot decide a check", "issue", issueKey,
 				"repo", head.Repo, "head", head.HeadSHA, "check_run", name, "fact", fact, "detail", answers[name].Detail)
 		}
 	}
@@ -801,6 +815,9 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 		}
 		if scope != "" {
 			attributed = repositoryHeads(attributed, scope)
+		}
+		if reader.ciAtHead {
+			return withNamedCommitHeads(nil, attributed, reader.at), true, nil
 		}
 		var heads []delivery.NewestHead
 		for _, head := range attributed {

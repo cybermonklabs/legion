@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "carried": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/VerificationCarryV2"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "commit": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "design_gate",
+        "check",
+        "attestation",
+        "acceptance"
+      ],
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "id",
+    "commit",
+    "source",
+    "detail",
+    "carried"
+  ],
+  "type": "object"
+}

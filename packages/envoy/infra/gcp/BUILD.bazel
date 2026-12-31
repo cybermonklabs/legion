@@ -178,6 +178,7 @@ go_test(
         "dispatch_signin_workspace_domains_test.go",
         "dispatch_test.go",
         "dispatch_trusted_proxy_ranges_test.go",
+        "dispatch_verification_test.go",
         "dispatch_web_search_test.go",
         "early_family_test.go",
         "eventstore_backup_test.go",

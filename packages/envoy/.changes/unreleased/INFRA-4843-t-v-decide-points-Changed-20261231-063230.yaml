@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  `GET /api/v2/verification`, still off by default: an acceptance task's report counts where it or its
+  launch names the pull request, or, where neither names one, where its attempt took an attempt of
+  the task whose attempt binds the pull request as an input, so a later plan edit gives it no new
+  work and a CI fix of that task keeps it; each other acceptance report the merge gate counts is
+  missing; only a testing or review task's report counts as an attestation, any other passing
+  checking report counts as a check, and every checking report is still refused where it names
+  another pull request; `carried` gives `from` alone, as nothing fills `answer`.
+  `DISPATCH_VERIFICATION` set to an empty value is off, as unset is. The verification read logs its
+  CI record lines as `dispatch: verification:`, not `dispatch: merge gate:`.
+time: 2026-12-31T06:32:30Z
+custom:
+  Issue: INFRA-4843

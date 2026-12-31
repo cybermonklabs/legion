@@ -723,6 +723,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.VerificationAppIds) > 0 {
 		appEnv = append(appEnv, valueEnv(contracts.VerificationAppIDsSetting, strings.Join(args.VerificationAppIds, ",")))
 	}
+	if s.verification {
+		appEnv = append(appEnv, valueEnv("DISPATCH_VERIFICATION", "on"))
+	}
 	if len(args.MergeWindowQueueCaps) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", dispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps)))
 	}

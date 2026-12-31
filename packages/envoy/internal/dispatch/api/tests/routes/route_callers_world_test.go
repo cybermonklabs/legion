@@ -243,6 +243,7 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 		EnvoyURL:                 testserver.DriveListener(t, apitest.DriveSessionsJSON, map[string][]string{apitest.DriveSession: {"notifications.dispatch.issue." + apitest.DriveProject + "-1.>", "notifications.dispatch.document." + apitest.DriveProject + ".>"}}),
 		MergeWindowRepos:         []string{apitest.DriveWindowRepo},
 		MergeWindowQueueCaps:     mergewindow.QueueCaps{apitest.DriveWindowRepo: apitest.DriveWindowCap},
+		Verification:             true,
 		DashboardAssets:          testserver.HoldingSourceMap(apitest.DriveSourceMap),
 		CiStamps:                 testserver.StampedCIStamps{},
 		Oidc:                     service.Verifier(t),

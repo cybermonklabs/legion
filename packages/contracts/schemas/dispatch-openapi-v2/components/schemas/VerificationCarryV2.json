@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "from": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "from"
+  ],
+  "type": "object"
+}

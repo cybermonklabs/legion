@@ -4319,6 +4319,32 @@
       ]
     },
     {
+      "tool": "dispatch_verification",
+      "call": "valid",
+      "args": {
+        "pr": 12,
+        "repo": "acme/widgets"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/verification?number=12&repo=acme/widgets",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "acme/widgets#12 at 1111111111: fail (DSP-1, Legion)",
+        "counted check k1 at 1111111111 by ci/test: pass (carried from 2222222222)",
+        "missing acceptance: no acceptance step record"
+      ]
+    },
+    {
       "tool": "dispatch_whoami",
       "call": "valid",
       "args": {},

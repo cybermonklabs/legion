@@ -70,6 +70,15 @@ An empty list is the default: the component omits the variable, and the reconcil
 Preview refuses each item Dispatch's startup would refuse, with the same parser, naming the item: a blank item, an item holding a comma, and an id that is not a whole number above 0 with no leading zero.
 A non-empty list is refused with `clusterOnly`.
 
+`verification`, `false` by default, renders `DISPATCH_VERIFICATION=on` only when true.
+It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch.
+With it on, Dispatch serves `GET /api/v2/verification`, Dispatch verification's decision for a pull request at its stored head,
+which reads Dispatch's records and writes nothing.
+While it is off, that route answers `404 FEATURE_OFF`.
+The input is independent of `verificationRepos`.
+False leaves the variable unset and existing pods unchanged; `clusterOnly` refuses it because that mode runs no Dispatch.
+An image that predates the setting ignores it.
+
 `mergeWindowQueueCaps` is an optional map of a repository's `owner/name` to its configured merge queue cap, a whole number of at least 1.
 The cap applies only while the recorded required checks of the base branch include `merge-window` or `Legion merge order`, either name of the window's check run.
 While it applies, the merge window frees a pull request for entry into that repository's queue only while the queue holds fewer entries than its cap, ready ones first, the highest delivery rank first.

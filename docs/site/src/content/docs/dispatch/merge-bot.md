@@ -197,8 +197,12 @@ newest run of each `acceptance:owner` step in the plan must also pass. Off Legio
 assignee must accept the pull request. Each acceptance must be at the current head or satisfy
 the Git proof below.
 
-A pull request is Legion if its head branch is its issue's Legion branch, `legion/<KEY>` or
-`legion/<KEY>.<suffix>`, or if a step record from a proven daemon session for the issue names it.
+For the acceptance rule above, a pull request is Legion if its head branch is its issue's Legion
+branch, `legion/<KEY>` or `legion/<KEY>.<suffix>`, or if a step record from a proven daemon session
+for the issue names it. For the design gate below, a task run of the issue that names the pull
+request also makes it Legion: a launch placed on it, or a report in any state whose result names
+it. This is the test of Dispatch verification's decision. So a pull request that only a task run
+names is held as `design_gate_not_open` while its issue's design gate is closed or not published.
 
 For an earlier accepted commit, the conflict worker's `base_merges_only` answer, or its
 `forward_merge_only` answer from a worker built before `base_merges_only`, must prove that it is
@@ -302,7 +306,9 @@ serving, each read at a head where a check CI proves selected a head logs
 `listings` and `gets`, counted at each listing of a head's keys and each get of a key that the
 record's reader sends: one listing of the keys of each of the issue's pull requests at the head and
 one get of each key the listings find. What the reader asks again where such a get finds no message
-is not counted.
+is not counted. A read of `GET /api/v2/verification` logs the same lines of its own check read with
+`dispatch: verification:` in place of `dispatch: merge gate:`, so a count of the gate's lines counts
+no verification read.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
 branch from the issue's stored pull request heads, with no read of GitHub: a check that names

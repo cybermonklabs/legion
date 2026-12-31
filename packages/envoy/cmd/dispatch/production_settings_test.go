@@ -30,6 +30,7 @@ var notGitHubLoopSettings = map[string]string{
 	gitHubReadProfileSetting:             "the broker reader's profile, which the server refuses beside an App; production's loops run with one",
 	gitHubReadRepositorySetting:          "the broker reader's repository, which the server refuses beside an App; production's loops run with one",
 	gitHubReadServiceSetting:             "the broker reader's service identity, which the server refuses beside an App; production's loops run with one",
+	"DISPATCH_VERIFICATION":              "GET /api/v2/verification alone reads it; it reads Dispatch's records, no GitHub loop",
 }
 
 var testSuppliedSettings = map[string]string{
