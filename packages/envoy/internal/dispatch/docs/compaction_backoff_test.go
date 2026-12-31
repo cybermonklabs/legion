@@ -26,7 +26,7 @@ func TestTheCompactionRetryKeepsItsSchedule(t *testing.T) {
 func TestTheRoomAndTaskProgressRetriesKeepTheirSchedules(t *testing.T) {
 	t.Parallel()
 	const ms = time.Millisecond
-	owed := (*taskProgressTest)(nil).retryBackoffInForce()
+	owed := (&taskProgressTest{}).retryBackoffInForce()
 	for _, row := range []struct {
 		name  string
 		waits func(attempt int) time.Duration
