@@ -807,11 +807,12 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 		}
 		r.s, r.push = s, s.Pushes[len(s.Pushes)-1]
 		r.now = time.Now().UTC()
+		parts := r.plan().Parts
 		for i, name := range r.toParts(jobRun{}) {
 			results := map[string]string{}
 			if failed != nil {
 				for _, target := range failed.Targets {
-					if slices.Contains(r.plan().Parts[i].Targets, target.Label) {
+					if slices.Contains(parts[i].Targets, target.Label) {
 						results[target.Label] = "failed"
 					}
 				}
@@ -823,12 +824,24 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 			objects := r.partObjects(i+1, exit, results)
 			delete(objects, missingOutput)
 			if exit == 3 {
-				objects[BuildFailedObject] = mustJSON(failed)
+				objects[BuildFailedObject] = mustJSON(partFailedFile(failed, parts, i))
 			}
 			r.run(name, jobRun{objects: objects})
 		}
 	}
 	return r.tester, finish
+}
+
+// partFailedFile is failed less each target that another part of parts holds: a part's writer
+// reports only the targets of its own part. A target that no part holds stays.
+func partFailedFile(failed *FailedTargetsFile, parts []buildPlanPart, i int) *FailedTargetsFile {
+	file := *failed
+	file.Targets = slices.DeleteFunc(slices.Clone(failed.Targets), func(target FailedTarget) bool {
+		return !slices.Contains(parts[i].Targets, target.Label) && slices.ContainsFunc(parts, func(p buildPlanPart) bool {
+			return slices.Contains(p.Targets, target.Label)
+		})
+	})
+	return &file
 }
 
 var landingRigs sync.Map

@@ -201,7 +201,8 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 			prefix := "automation/merge-bot-build/" + r.s.ID.String() + "/"
 			r.push = StagingPush{N: 1, Run: 750, Ref: prefix + "1"}
 			members := slices.Clone(r.s.Members)
-			tries := 1
+			// A red run runs its failed test once more (R5), and the bot judges the second run.
+			tries := 2
 			if tc.phase != "" {
 				tries = 3
 			}
@@ -217,7 +218,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 					return data
 				}
 				r.run(job, jobRun{upload: func(pod BuildPod, workerUID string) []byte {
-					req := buildJobRequest{Name: job, Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: r.s.SHA, Base: r.s.BaseSHA}
+					req := buildJobRequest{Name: job, Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: r.s.SHA, Base: r.s.BaseSHA, Named: r.push.Named}
 					cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
 					cmd.Dir = checkout
 					cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp,
@@ -266,10 +267,19 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 				}) {
 					t.Fatalf("push %d lacks the published manifest and writer object: %+v", n, r.jr.kinds(BuildEvidence))
 				}
+				if tc.phase == "" && n == 1 {
+					if result.Result != "failed" || result.TargetReportsDigest == "" || len(stagings.ended) != 0 || len(stagings.cancels) != 0 ||
+						len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun || !slices.Equal(stagings.pushes[0].Named, []string{label}) ||
+						stagings.pushes[0].NamedOf != n || stagings.pushes[0].Ref != fmt.Sprintf("%s%d", prefix, n+1) {
+						t.Fatalf("result %+v, pushes %v, ends %v; want one second run of %s at the same staging", result, stagings.pushes, stagings.ended, label)
+					}
+					r.push = stagings.pushes[0]
+					continue
+				}
 				if tc.phase == "" {
-					if result.Result != "failed" || result.TargetReportsDigest == "" || len(stagings.pushes) != 0 ||
+					if result.Result != "failed" || result.TargetReportsDigest == "" || len(stagings.pushes) != 1 ||
 						len(stagings.cancels) != 0 || !slices.Equal(stagings.ended, []StagingVerdict{tc.verdict}) {
-						t.Fatalf("result %+v, pushes %v, ends %v; want %s without retry", result, stagings.pushes, stagings.ended, tc.verdict)
+						t.Fatalf("result %+v, pushes %v, ends %v; want %s after the second run, without retry", result, stagings.pushes, stagings.ended, tc.verdict)
 					}
 					left := stagings.left[0]
 					if tc.verdict == StagingLeaves {

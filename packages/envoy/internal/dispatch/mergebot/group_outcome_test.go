@@ -249,7 +249,8 @@ func TestMergeBotEndsAStalledOrThriceCancelledOrNotReadyRunOnlyAsDecideGroupOutc
 // R5: a failed run of a tester that can run named tests (the build service) runs its failed
 // tests once more at the same commit before the bot judges a cause, less each failure that the
 // group's base already has (Cause.Omitted). The second run's failures are judged, and a failure
-// of the build service itself runs the whole group again as before.
+// of the build service itself runs the whole group again as before. A member not ready at the
+// run's end leaves as before, and the run takes no second run.
 func TestMergeBotDecidesASecondRunOfTheFailedTestsFirst(t *testing.T) {
 	t.Parallel()
 	group := outcomeStaging(Member{Number: 1, Head: "h1"}, Member{Number: 2, Head: "h2", Lower: 1}, Member{Number: 3, Head: "h3"})
@@ -270,6 +271,8 @@ func TestMergeBotDecidesASecondRunOfTheFailedTestsFirst(t *testing.T) {
 			[]string{"//c:test"}, ""},
 		{"base_failure_alone_is_judged", GroupResult{Push: push, Cause: Cause{Complete: true, Omitted: []OmittedTarget{{Job: "part-1", Label: "//b:test"}}}, Failed: []string{"//b:test"}},
 			nil, StagingLands},
+		{"not_ready_member_skips_second_run", GroupResult{Push: push, Cause: proven, Failed: []string{"//a:test"},
+			NotReady: []StagingLeft{{Number: 3, Head: "h3", Reason: LeftNotReady}}}, nil, StagingLeaves},
 		{"github_result_has_no_second_run", GroupResult{Push: push, Cause: proven},
 			nil, StagingLeaves},
 	} {

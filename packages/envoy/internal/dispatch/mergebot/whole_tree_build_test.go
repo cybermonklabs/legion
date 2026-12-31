@@ -184,9 +184,15 @@ func testWholeTreeBuildBase(t *testing.T) {
 				tester.MainRunsAt = r.s.MainBuildRunsAt
 			}
 			appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: staging.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
-				TargetReportsDigest: "c4f4cf9ca930cc49fa45fc6b5f3f0c0a65f12ba4d91ece0eaa762287b80126a2",
+				TargetReportsDigest: wholeTreeReportsDigest,
 				FailedParts:         []mergebot.BuildFailedPart{{Job: currentJob, File: group}}})
 			r.step(t)
+			pushes := 1
+			if !tc.lands && !tc.incomplete {
+				// A failure the base does not have runs once more at the same commit, and fails again.
+				finishWholeTreeSecondRun(t, r, staging, currentJob, group)
+				pushes = 2
+			}
 			switch {
 			case tc.lands:
 				requireDepartures(t, r, mergebot.StagingLands)
@@ -199,9 +205,9 @@ func testWholeTreeBuildBase(t *testing.T) {
 			}
 			ended := r.first(t)
 			push := ended.Pushes
-			if len(push) != 1 || push[0].Run != 0 || push[0].SentAt.IsZero() ||
-				len(r.builder.sent) != 1 || r.builder.sent[0].Ref != push[0].Ref || r.builder.sent[0].Base != staging.BaseSHA {
-				t.Fatalf("pushes %+v, worker pushes %+v; want only the tested staging push", push, r.builder.sent)
+			if len(push) != pushes || push[0].Run != 0 || push[0].SentAt.IsZero() ||
+				len(r.builder.sent) != pushes || r.builder.sent[0].Ref != push[0].Ref || r.builder.sent[0].Base != staging.BaseSHA {
+				t.Fatalf("pushes %+v, worker pushes %+v; want the tested staging push and only a second run of a new failure", push, r.builder.sent)
 			}
 			if len(push[0].BaseRuns) != 0 {
 				t.Fatalf("the push named the GitHub base runs %+v", push[0].BaseRuns)
@@ -216,6 +222,19 @@ func testWholeTreeBuildBase(t *testing.T) {
 			}
 		})
 	}
+}
+
+const wholeTreeReportsDigest = "c4f4cf9ca930cc49fa45fc6b5f3f0c0a65f12ba4d91ece0eaa762287b80126a2"
+
+// finishWholeTreeSecondRun moves the bot to the second run of staging's failed test, records that
+// the run failed again as group says, and steps the bot to judge it.
+func finishWholeTreeSecondRun(t *testing.T, r *stagingRig, staging mergebot.Staging, job string, group *mergebot.FailedTargetsFile) {
+	t.Helper()
+	finishSecondRun(t, r, func(s mergebot.Staging, failed *mergebot.FailedTargetsFile) {
+		appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: s.ID, Push: s.Pushes[1].N, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
+			TargetReportsDigest: wholeTreeReportsDigest, FailedParts: []mergebot.BuildFailedPart{{Job: job, File: failed}}})
+	}, staging, group)
+	r.step(t)
 }
 
 func recordedBaseBuilds(t *testing.T, r *stagingRig, staging uuid.UUID) []mergebot.BuildRunRef {
