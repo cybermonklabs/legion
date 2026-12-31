@@ -122,6 +122,10 @@ func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, re
 			break
 		}
 		repair, err := s.RepairIssueAsksOf(ctx, issueKey, nil)
+		if errors.Is(err, docs.ErrSchemaChangedDuringWrite) {
+			unrepaired = append(unrepaired, issueKey)
+			continue
+		}
 		if err != nil {
 			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", docs.LoggedError(err))
 			failures = append(failures, fmt.Errorf("%s: %w", issueKey, err))
@@ -133,5 +137,5 @@ func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, re
 	if len(failures) > 0 {
 		return total, began, unrepaired, fmt.Errorf("repair the asks of %d of %d issues: %w", len(failures), len(issues), errors.Join(failures...))
 	}
-	return total, began, nil, nil
+	return total, began, unrepaired, nil
 }
