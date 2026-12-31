@@ -10,10 +10,16 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -199,5 +205,100 @@ func TestALateRevokeBelowTheAppliedGenerationChangesNothing(t *testing.T) {
 	if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from person_signins where person = $1 and subject = $2 and revoked_at is null`,
 		person, a.Subject).Scan(&live); err != nil || live != 2 {
 		t.Errorf("after the late revoke, A holds %d live sign-in(s), %v; want its 2, none ended", live, err)
+	}
+}
+
+// TestTheEndOfAnAccountAndAnotherEndNeverBlockEachOther holds the last token in the order of the
+// signatures until the end of the account and the other end have both locked what they can. The first
+// token belongs to the person's second sign-in, or to a machine login that they approved.
+func TestTheEndOfAnAccountAndAnotherEndNeverBlockEachOther(t *testing.T) {
+	const person = "ada@example.com"
+	replaced := store.IssuerSubject{Issuer: raceIssuer, Subject: "109" + person}
+	loss := func(ctx context.Context, svc *Service, _ string) error {
+		return oauthstore.New(svc.Store.Pool).EndLost(ctx, []wire.AccessLoss{{ID: uuid.NewString(), Person: person, Project: "ACME", RecordedAt: time.Now()}})
+	}
+	for name, c := range map[string]struct {
+		login bool
+		other func(ctx context.Context, svc *Service, owner string) error
+	}{
+		"a loss beside two sign-ins":    {other: loss},
+		"a loss beside a machine login": {login: true, other: loss},
+		"the retiring of the machine login": {login: true, other: func(ctx context.Context, svc *Service, login string) error {
+			return svc.RetireCredential(ctx, login, "broker")
+		}},
+		"the end of the second sign-in": {other: func(ctx context.Context, svc *Service, signIn string) error {
+			_, err := svc.RevokePersonSignIn(ctx, signIn, person, person)
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			svc := newService(t)
+			pool := svc.Store.Pool
+			for range 2 {
+				if _, err := tradeSignIn(ctx, svc, person, replaced); err != nil {
+					t.Fatalf("sign %s in: %v", person, err)
+				}
+			}
+			type signIn struct{ ID, Thumbprint string }
+			rows, err := pool.Query(ctx, `select id::text, thumbprint from person_signins where person = $1 order by id`, person)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signIns, err := pgx.CollectRows(rows, pgx.RowToStructByPos[signIn])
+			if err != nil || len(signIns) != 2 {
+				t.Fatalf("%s has the sign-ins %v (%v), want 2", person, signIns, err)
+			}
+			token := func(signature, thumbprint string, login any) {
+				t.Helper()
+				if _, err := pool.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, credential_id, expires_at)
+					values ($1, $1, jsonb_build_object('session', jsonb_build_object('jwk_thumbprint', $2::text, 'extra', jsonb_build_object('person', $3::text, 'projects', 'ACME'))), $4, now() + interval '10 minutes')`,
+					signature, thumbprint, person, login); err != nil {
+					t.Fatalf("store the token %s: %v", signature, err)
+				}
+			}
+			token("last", signIns[0].Thumbprint, nil)
+			owner := signIns[1].ID
+			if c.login {
+				owner = mintApprovedCredential(t, svc, person, nil, "devbox").ID.String()
+				token("first", "thumbprint-of-a-session", owner)
+			} else {
+				token("first", signIns[1].Thumbprint, nil)
+			}
+
+			held, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Rollback(ctx)
+			if _, err := held.Exec(ctx, `select 1 from oauth_access_tokens where signature = 'last' for no key update`); err != nil {
+				t.Fatalf("hold the last token: %v", err)
+			}
+			revoked, ended := make(chan error, 1), make(chan error, 1)
+			go func() {
+				_, err := svc.RevokePersonSubject(ctx, person, raceIssuer, replaced.Subject, "209"+person, 1)
+				revoked <- err
+			}()
+			storetest.AwaitLockWaiters(t, pool, held, 1)
+			go func() { ended <- c.other(ctx, svc, owner) }()
+			testwait.Until(t, name+" to wait too, or to end", func() (int, bool) {
+				waiting := len(storetest.LockWaitersBehind(t, pool, held.Conn().PgConn().PID()))
+				return waiting, waiting > 1 || len(ended) > 0
+			})
+			if err := held.Rollback(ctx); err != nil {
+				t.Fatalf("let the last token go: %v", err)
+			}
+			if err := testwait.Receive(t, "the end of the account", revoked); err != nil {
+				t.Errorf("the end of the account: %v", err)
+			}
+			if err := testwait.Receive(t, name, ended); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			var live int
+			if err := pool.QueryRow(ctx, `select count(*) from oauth_access_tokens where active`).Scan(&live); err != nil || live != 0 {
+				t.Errorf("%d tokens are live after both (%v), want none", live, err)
+			}
+		})
 	}
 }
