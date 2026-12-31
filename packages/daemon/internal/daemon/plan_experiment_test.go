@@ -311,9 +311,14 @@ func (r *personHandoverRig) waitForExperimentRecord(key string) {
 		}
 		return issue.Status != "" && issue.Status != string(api.Unrecorded)
 	}
-	recorded := readRecord()
-	for !recorded && time.Now().Before(deadline) {
+	var recorded bool
+	for time.Now().Before(deadline) {
+		if recorded = readRecord(); recorded {
+			break
+		}
 		time.Sleep(min(200*time.Millisecond, time.Until(deadline)))
+	}
+	if !recorded {
 		recorded = readRecord()
 	}
 	elapsed := time.Since(started)
