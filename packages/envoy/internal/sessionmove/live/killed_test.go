@@ -153,7 +153,7 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 			if code != sessionmove.ExitOpen || !strings.HasPrefix(result, "still open: stopped while move ID waited for the old logins to end, since TIME.\n") || !strings.Contains(result, "Nobody serves "+m.ID+" now.") {
 				t.Errorf("the stopped run ended with %d and\n%s", code, result)
 			}
-			m.awaitRefused(t, "the listener to refuse the session while its move is open")
+			m.hasTheListenerAsk(t)
 			m.service.Lock()
 			m.service.OldLogins = 0
 			m.service.Unlock()
