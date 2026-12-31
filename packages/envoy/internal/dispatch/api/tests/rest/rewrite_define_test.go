@@ -2414,7 +2414,7 @@ func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
 		set  time.Duration
 		want time.Duration
 	}{
-		{name: "its own bound", want: core.DefineBound},
+		{name: "its own bound", want: 150 * time.Second},
 		{name: "a test process's shorter bound", set: 10 * time.Second, want: 10 * time.Second},
 	} {
 		t.Run(limit.name, func(t *testing.T) {
