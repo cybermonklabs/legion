@@ -340,6 +340,9 @@ func TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry(t *test
 					r.forward, before, err)
 			}
 			r.Settle(t)
+			if carries, kept := r.sourceCarries(t, r.forward); carries != 1 || kept != 1 {
+				t.Fatalf("at the merge of main %s the gate recorded %d carries of the delivery's receipt %s, %d of them kept; want one, kept while proof waits", r.forward, carries, r.receipt, kept)
+			}
 			if !launchReady() {
 				t.Fatalf("the merger cannot launch again at the merge of main %s to record proof's decision", r.forward)
 			}
@@ -385,9 +388,10 @@ func TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry(t *test
 // TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry: the merger launches at H
 // and merges main, so the pull request's head moves to F. The gate reuses proof's pass at H for F
 // by itself (carryManualChecks), so it passes at F before any carry, and Dispatch stores no result
-// at F. The gate then records the delivery's carry at F, and the merger can launch there. That is
-// the one difference from main with the setting off: main's merger hold also needs a joined
-// approval, which a delivery of one task never has, so main's merger waits at F.
+// at F. The gate then records the delivery's carry at F and keeps no carry (carry_kept), and the
+// merger still cannot launch at F while proof holds no published result there: the merger's hold
+// lets it launch at a merge of the base only on a joined approval, which a delivery of one task
+// never has, or on a kept carry, which the gate writes only with the setting on.
 func TestAMergeOfMainReusesTheEarlierPassWhileTheSettingIsOff(t *testing.T) {
 	t.Parallel()
 	r := newApprovalCommitRig(t)
@@ -401,9 +405,21 @@ func TestAMergeOfMainReusesTheEarlierPassWhileTheSettingIsOff(t *testing.T) {
 		t.Fatalf("Dispatch stored %d check results at %s; want the pass at %s reused, not copied", stored, r.forward, r.reported)
 	}
 	r.Settle(t)
-	if !launchReady() {
-		t.Fatalf("the merger cannot launch at the merge of main %s after the gate passed there", r.forward)
+	if carries, kept := r.sourceCarries(t, r.forward); carries != 1 || kept != 0 {
+		t.Fatalf("at the merge of main %s the gate recorded %d carries of the delivery's receipt %s, %d of them kept; want one, not kept", r.forward, carries, r.receipt, kept)
 	}
+	if launchReady() {
+		t.Fatalf("the merger can launch at the merge of main %s with the setting off; want it held, as proof holds no published result there and no joined approval or kept carry stands", r.forward)
+	}
+}
+
+func (r *approvalCommitRig) sourceCarries(t *testing.T, head string) (int64, int64) {
+	t.Helper()
+	carries := apitest.CountRows(t, r.f.Database, `select count(*) from workflow_task_carried_heads
+		where issue_key = $1 and head_sha = $2 and receipt_id = $3::uuid and not joined_withdrawn`, r.f.Issue.Key, head, r.receipt)
+	kept := apitest.CountRows(t, r.f.Database, `select count(*) from workflow_task_carried_heads
+		where issue_key = $1 and head_sha = $2 and receipt_id = $3::uuid and carry_kept`, r.f.Issue.Key, head, r.receipt)
+	return carries, kept
 }
 
 // TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain is a pair of a merge of main (R41)
