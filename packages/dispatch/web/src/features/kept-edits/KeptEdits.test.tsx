@@ -1288,28 +1288,38 @@ test.each([
 );
 
 test.each([
-  ["the list of documents", undefined, "listKeptForInbox"],
-  ["a document's list", "a-document", "listKeptRows"],
+  ["the list of documents", "listKeptForInbox", () => screen.findByRole("link", { name: "Notes" })],
+  ["a document's list", "listKeptRows", () => screen.findByTestId("kept-edit")],
 ] as const)(
   "%s that fails for another reason than the storage says so, and its Retry loads it",
-  async (_which, artifactId, read) => {
+  async (_which, read, loaded) => {
     const user = userEvent.setup();
+    const artifactId = documentId();
+    await save(artifactId, alice, [" gone"]);
+    const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(404, { code: "ARTIFACT_TEXT_NOT_FOUND", error: "removed" })
+    );
     const listing = spyOn(pendingStore, read).mockRejectedValueOnce(
       new Error("this test refuses the list")
     );
     try {
-      renderSignedIn("alice", <KeptEditsView artifactId={artifactId} waitingReadOnly={false} />);
+      renderSignedIn(
+        "alice",
+        <KeptEditsView
+          artifactId={read === "listKeptRows" ? artifactId : undefined}
+          waitingReadOnly={false}
+        />
+      );
 
       await screen.findByText("Could not load the unsent edits.");
       expect(screen.queryByText(STORAGE_FAILED)).toBeNull();
       expect(screen.queryByText("No unsent edits are kept in this browser.")).toBeNull();
       await user.click(screen.getByRole("button", { name: "Retry" }));
-      await waitFor(() => {
-        expect(listing).toHaveBeenCalledTimes(2);
-        expect(screen.queryByText("Could not load the unsent edits.")).toBeNull();
-      });
+      expect(await loaded()).toBeVisible();
+      expect(screen.queryByText("Could not load the unsent edits.")).toBeNull();
     } finally {
       listing.mockRestore();
+      getArtifactText.mockRestore();
     }
   }
 );

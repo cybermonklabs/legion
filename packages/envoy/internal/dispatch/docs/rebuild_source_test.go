@@ -213,7 +213,7 @@ func (s *unloadableStore) LoadForEdit(ctx context.Context, room string, client c
 
 func (s *unloadableStore) RebuildSource(ctx context.Context, room string) (RebuildSource, error) {
 	source, err := s.VersionedStore.RebuildSource(ctx, room)
-	if s.afterSourceRead != nil {
+	if err == nil && s.afterSourceRead != nil {
 		s.afterSourceRead(source)
 	}
 	return source, err

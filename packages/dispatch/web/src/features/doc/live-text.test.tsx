@@ -191,6 +191,7 @@ test.each(
 test("a page that the server closed after a rebuild shows the rebuilt text with no focus where a read from before the rebuild is still out", async () => {
   const old = Promise.withResolvers<ArtifactText>();
   const opened = openPlace(false);
+  const opening = spyOn(opened.fake.runtime, "loadTransport");
   const page = opened.render();
   try {
     await page.sync();
@@ -203,9 +204,9 @@ test("a page that the server closed after a rebuild shows the rebuilt text with 
     opened.seed.text = NEW_TEXT;
     opened.server.read = async () => textRead(NEW_TEXT);
 
+    const opens = opening.mock.calls.length;
     await act(async () => page.refuse());
-    await waitFor(() => expect(page.connections[0]?.destroyed).toBe(true));
-    await afterFrameAndTasks();
+    await waitFor(() => expect(opening.mock.calls.length).toBeGreaterThan(opens));
     await act(async () => old.reject(unloadable()));
 
     await waitFor(() => expect(page.connections).toHaveLength(2));
@@ -251,6 +252,7 @@ test.each([
   async (_where, readBefore, readOut, rebuilt, shown) => {
     const out = Promise.withResolvers<ArtifactText>();
     const opened = openPlace(false);
+    const opening = spyOn(opened.fake.runtime, "loadTransport");
     const page = opened.render();
     try {
       await page.sync();
@@ -278,9 +280,10 @@ test.each([
       opened.seed.text = rebuilt;
       opened.server.read = async () => textRead(rebuilt);
 
+      const opens = opening.mock.calls.length;
       await act(async () => page.refuse());
       if (readOut !== undefined) {
-        await waitFor(() => expect(page.connections[0]?.destroyed).toBe(true));
+        await waitFor(() => expect(opening.mock.calls.length).toBeGreaterThan(opens));
         await act(async () => out.resolve(textRead(readOut)));
       }
 
