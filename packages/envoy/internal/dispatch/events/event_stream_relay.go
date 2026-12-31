@@ -30,8 +30,6 @@ const (
 
 const RelayLagMeasurement = "dispatch: event stream relay lag behind the head"
 
-const EventsChannel = "dispatch_events"
-
 type eventGapReread struct {
 	first time.Duration
 	clock clock.Clock
@@ -284,6 +282,15 @@ func (r *EventStreamRelay) endLocked(g *relayGeneration) {
 	g.stream.CloseAll()
 }
 
+// Wake has the relay read the log now, where a subscriber is open.
+func (r *EventStreamRelay) Wake() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.generation != nil {
+		signal(r.generation.wake)
+	}
+}
+
 func (g *relayGeneration) onNotify(_, _ string) { signal(g.wake) }
 
 func (g *relayGeneration) onConnected() { signal(g.wake) }
@@ -422,7 +429,7 @@ func (r *EventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) 
 	if !EventLogWasReset(cursor, at, maxID, cursorAt) {
 		return false, true
 	}
-	r.resetEventHorizon()
+	r.deps.Marks.LogWasReset(r.deps.Horizon())
 	r.mu.Lock()
 	r.endLocked(g)
 	r.mu.Unlock()
@@ -473,7 +480,7 @@ func (r *EventStreamRelay) window() time.Duration {
 
 func (r *EventStreamRelay) firstRelayCursor(ctx context.Context, read func()) (int64, time.Time, error) {
 	pool := r.deps.Pool
-	floor, err := r.firstRelayFloor(ctx)
+	floor, err := r.deps.Marks.LiveReadFloor(ctx, r.deps.Horizon(), r.deps.BootMark)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
@@ -495,25 +502,7 @@ func (r *EventStreamRelay) firstRelayCursor(ctx context.Context, read func()) (i
 			through = late - 1
 		}
 	}
-	return lastEventThrough(ctx, pool, through)
-}
-
-func (r *EventStreamRelay) firstRelayFloor(ctx context.Context) (int64, error) {
-	if r.deps.BootMark != nil {
-		select {
-		case <-r.deps.BootMark:
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		}
-	}
-	floor, ok, _, err := r.deps.Marks.WriterFloor(ctx, r.deps.Horizon())
-	if err != nil {
-		return 0, err
-	}
-	if !ok && floor == 0 {
-		slog.Warn("dispatch: the event stream relay's start reads the whole event log: an event insert of this database has been open since before every mark it keeps, and no horizon is proven or persisted")
-	}
-	return floor, nil
+	return LastEventThrough(ctx, pool, through)
 }
 
 type eventLogGaps struct {
@@ -548,12 +537,8 @@ func firstEventInGaps(ctx context.Context, q store.Queryer, gaps eventLogGaps) (
 	return id, err
 }
 
-func (r *EventStreamRelay) resetEventHorizon() {
-	r.deps.Horizon().Reset()
-	r.deps.Marks.forget()
-}
-
-func lastEventThrough(ctx context.Context, q store.Queryer, through int64) (int64, time.Time, error) {
+// LastEventThrough answers the newest event at or below through, and 0 where there is none.
+func LastEventThrough(ctx context.Context, q store.Queryer, through int64) (int64, time.Time, error) {
 	var id int64
 	var at time.Time
 	err := q.QueryRow(ctx, `select id, created_at from events where id <= $1 order by id desc limit 1`, through).Scan(&id, &at)

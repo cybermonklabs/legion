@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -276,6 +277,8 @@ func GoingRunGoneStatedForTest(v *goingRunGone) bool { return v.stated }
 type GoingRunInputForTest = goingRunInput
 
 var GoingStepsForTest = goingSteps
+
+const GoingStoppedByPersonForTest = goingStoppedByPerson
 
 var GoneNodeUnderIssueQueryForTest = goneNodeUnderIssueQuery
 
@@ -606,6 +609,8 @@ type ReferenceReadForTest = referenceRead
 
 const ReferencesClosureBoundForTest = referencesClosureBound
 
+var RegisterAuthSecondsForTest = registerAuthSeconds
+
 var RegisterForTest = register
 
 var RegisterWithForTest = registerWith
@@ -711,6 +716,8 @@ var ServerAskReadsForTest = (*server).AskReads
 
 var ServerAskRoutesForTest = (*server).askRoutes
 
+func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSeconds }
+
 var ServerBackgroundForTest = (*server).background
 
 func ServerBeforeDeliveryCommitForTest(v *server) *func(ctx context.Context, tx pgx.Tx, write core.DeliveryWrite) error {
@@ -760,6 +767,8 @@ func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossPr
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
 
 func ServerDecodedWriteSteppedForTest(v *server) *func() { return &v.DecodedWriteStepped }
+
+func ServerDeliveryChangesForTest(v *server) **delivery.ChangeMover { return &v.DeliveryChanges }
 
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
 
