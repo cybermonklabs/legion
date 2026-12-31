@@ -37,6 +37,7 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		{"relay", relayPoolSize},
 		{"compaction", compactionPoolSize},
 		{"horizon", horizonPoolSize},
+		{"event-wakes", eventWakesPoolSize},
 		{"text-trees", textTreePoolSize},
 		{"index-builds", IndexBuildConnections},
 		{"github-graphql-bulk", githubGraphQLLanePoolSize},

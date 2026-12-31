@@ -27,6 +27,7 @@ var poolLabels = map[string]string{
 	listenerPoolName:                          "listen",
 	poolTable[leasesPool].Name:                "leases",
 	poolTable[horizonPool].Name:               "horizon",
+	poolTable[eventWakesPool].Name:            "event-wakes",
 	poolTable[relayPool].Name:                 "relay",
 	poolTable[textTreesPool].Name:             "text-trees",
 	poolTable[indexBuildsPool].Name:           "index-builds",
