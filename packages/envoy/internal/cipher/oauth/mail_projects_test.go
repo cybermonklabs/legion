@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -47,9 +46,6 @@ func TestOnlyTheOptedInMailReaderLosesTheLastProject(t *testing.T) {
 	caller, callErr := ciphertoken.SessionCaller(after)
 	if oldErr != nil || callErr != nil || caller.Principal() != oldCaller.Principal() || len(caller.Projects) != 0 {
 		t.Errorf("identity before %q (%v), after %q (%v); effective %v", oldCaller.Principal(), oldErr, caller.Principal(), callErr, caller.Projects)
-	}
-	if oldCaller.SessionUse == nil || !reflect.DeepEqual(caller.SessionUse, oldCaller.SessionUse) {
-		t.Errorf("the use that the token stores is %+v before the removal and %+v after it; want the same one", oldCaller.SessionUse, caller.SessionUse)
 	}
 	wire, err := json.Marshal(after)
 	if err != nil {

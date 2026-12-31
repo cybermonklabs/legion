@@ -493,6 +493,9 @@ func (e *Engine) openPendingBasis(ctx context.Context, tx pgx.Tx, root record.Is
 	}
 	if current.AwaitingPerson() {
 		e.logOnCommit(ctx, "workflow: a root waiting on a person is told its step's opening on the ancestor's approval by its resume", "issue", root.Key)
+		if err := e.store.KeepIssue(ctx, tx, *current); err != nil {
+			return opened, err
+		}
 		_, err := e.answerOpenGates(ctx, tx, []record.Issue{*current}, nil)
 		return opened, err
 	}

@@ -79,37 +79,32 @@ func TestDispatchRoomsReportsTheRoomsHeld(t *testing.T) {
 
 func TestPprofListeningAddressRequiresLoopback(t *testing.T) {
 	t.Parallel()
-	for _, valid := range []struct {
+	for _, row := range []struct {
 		name, line, want string
 	}{
-		{"text", `time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: pprof listening" addr=127.0.0.1:6060` + "\n", "127.0.0.1:6060"},
-		{"slog_json", `{"time":"2026-12-18T17:50:20.860Z","level":"INFO","msg":"dispatch: pprof listening","addr":"127.0.0.1:6061"}` + "\n", "127.0.0.1:6061"},
-		{"cloud_json", `{"time":"2026-12-18T17:50:20.860Z","severity":"INFO","message":"dispatch: pprof listening","addr":"127.0.0.1:6062"}` + "\n", "127.0.0.1:6062"},
-		{"skips_non_loopback_then_reads_loopback",
-			`time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: pprof listening" addr=0.0.0.0:6060` + "\n" +
-				`time=2026-12-18T17:50:20.861Z level=INFO msg="dispatch: pprof listening" addr=127.0.0.1:6063` + "\n",
+		{"rejects_text", `time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: pprof listening" addr=127.0.0.1:6060` + "\n", ""},
+		{"rejects_slog_json", `{"time":"2026-12-18T17:50:20.860Z","level":"INFO","msg":"dispatch: pprof listening","addr":"127.0.0.1:6061"}` + "\n", ""},
+		{"accepts_cloud_json", `{"time":"2026-12-18T17:50:20.860Z","severity":"INFO","message":"dispatch: pprof listening","addr":"127.0.0.1:6062"}` + "\n", "127.0.0.1:6062"},
+		{"accepts_skips_non_loopback_then_reads_loopback",
+			`{"time":"2026-12-18T17:50:20.860Z","severity":"INFO","message":"dispatch: pprof listening","addr":"0.0.0.0:6060"}` + "\n" +
+				`{"time":"2026-12-18T17:50:20.861Z","severity":"INFO","message":"dispatch: pprof listening","addr":"127.0.0.1:6063"}` + "\n",
 			"127.0.0.1:6063"},
 	} {
-		t.Run("accepts_"+valid.name, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			got, ok := pprofListeningAddress(valid.line)
-			if !ok || got != valid.want {
-				t.Fatalf("pprofListeningAddress(%q) = %q, %t; want %q, true", valid.line, got, ok, valid.want)
+			got, ok := pprofListeningAddress(row.line)
+			if got != row.want || ok != (row.want != "") {
+				t.Fatalf("pprofListeningAddress(%q) = %q, %t; want %q", row.line, got, ok, row.want)
 			}
 		})
 	}
 	for _, addr := range []string{"0.0.0.0:6060", "10.0.0.1:6060", "127.0.0.2:6060", "[::1]:6060", "example.com:6060", "127.0.0.1:http", "127.0.0.1:6060x", "127.0.0.1:", "127.0.0.1:70000"} {
-		for _, form := range []struct{ name, line string }{
-			{"text", `time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: pprof listening" addr=` + addr + "\n"},
-			{"slog_json", `{"time":"2026-12-18T17:50:20.860Z","level":"INFO","msg":"dispatch: pprof listening","addr":"` + addr + `"}` + "\n"},
-			{"cloud_json", `{"time":"2026-12-18T17:50:20.860Z","severity":"INFO","message":"dispatch: pprof listening","addr":"` + addr + `"}` + "\n"},
-		} {
-			t.Run("rejects_"+form.name+"_"+addr, func(t *testing.T) {
-				t.Parallel()
-				if got, ok := pprofListeningAddress(form.line); ok {
-					t.Fatalf("pprofListeningAddress(%q) = %q, true; want rejected", form.line, got)
-				}
-			})
-		}
+		line := `{"time":"2026-12-18T17:50:20.860Z","severity":"INFO","message":"dispatch: pprof listening","addr":"` + addr + `"}` + "\n"
+		t.Run("rejects_"+addr, func(t *testing.T) {
+			t.Parallel()
+			if got, ok := pprofListeningAddress(line); ok {
+				t.Fatalf("pprofListeningAddress(%q) = %q, true; want rejected", line, got)
+			}
+		})
 	}
 }
