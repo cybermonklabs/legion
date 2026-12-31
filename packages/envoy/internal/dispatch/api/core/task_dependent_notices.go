@@ -140,7 +140,7 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	}
 	slices.Sort(ids)
 	actor := model.Actor{Kind: "system", ID: "dispatch-task-workflow"}
-	writer := &(*&Server{Deps: Deps{Events: broker}})
+	writer := &Server{Deps: Deps{Events: broker}}
 	queue := writequeue.New(tx, writequeue.Hooks{})
 	defer queue.Discard()
 	planned := make([]struct {
@@ -207,8 +207,11 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		}
 		emitted = append(emitted, event)
 		if notice.sourceID == 0 {
-			var intents []string
-			if err := QueueMentionIntents(queue, comment, comment.Mentions, attemptOf, &intents); err != nil {
+			if err := queue.Queue(func(batch *store.WriteBatch) error {
+				var intents []string
+				queueLatestEventDeliveryIntent(batch, taskNoticeIntent(comment, notice), &intents)
+				return nil
+			}); err != nil {
 				return nil, err
 			}
 		}

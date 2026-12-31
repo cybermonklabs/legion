@@ -603,14 +603,14 @@ func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {
 		map[string]any{"text": "That way."}, apitest.BrokerTestPerson), http.StatusOK)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
-	reply := map[string]any{"body": "Words.", "reply_to": open.Comment}
+	answer := map[string]any{"body": "Words.", "ask_id": open.Ask}
 	for _, write := range []struct {
 		name, path string
 		body       map[string]any
 	}{
 		{"a rewrite of a closed question", "/api/v2/asks/" + hidden.Ask + "/instructed-rewrites", map[string]any{"instructions": "Shorter."}},
-		{"a reply to a comment of another issue on v1", "/api/v1/issues/" + hidden.Issue + "/comments", reply},
-		{"a reply to a comment of another issue on v2", "/api/v2/issues/" + hidden.Issue + "/comments", reply},
+		{"an answer to a question of another issue on v1", "/api/v1/issues/" + hidden.Issue + "/comments", answer},
+		{"an answer to a question of another issue on v2", "/api/v2/issues/" + hidden.Issue + "/comments", answer},
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			key := uuid.NewString()

@@ -121,12 +121,12 @@ function renameOlderBoxes(storage: Storage): void {
       const renamed = `${to}${entry.slice(from.length)}`;
       const kept = storage.getItem(entry);
       if (kept === null || storage.getItem(renamed) !== null) continue;
+      removeEntry(storage, entry);
       try {
         storage.setItem(renamed, kept);
       } catch {
-        continue;
+        storage.setItem(entry, kept);
       }
-      removeEntry(storage, entry);
     }
   }
 }

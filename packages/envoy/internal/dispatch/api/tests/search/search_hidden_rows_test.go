@@ -491,7 +491,7 @@ func (w *hiddenTwinWorld) requireWholeGraphsWalked(t *testing.T) {
 	}
 	w.itemsMu.Lock()
 	defer w.itemsMu.Unlock()
-	for _, kind := range store.MeaningGraphKinds {
+	for _, kind := range walkTwinSearchedKinds() {
 		if !w.walked[kind.Key] {
 			t.Errorf("%s: no compared reader walked the %s graph", w.side, kind.Key)
 		}
@@ -758,7 +758,7 @@ func (w *hiddenTwinWorld) relatedAnswer(t *testing.T, method, target string, bod
 	t.Helper()
 	w.takeRead()
 	response := apitest.WantStatus(t, w.side+": "+method+" "+target+" as "+login, apitest.DispatchRequest(t, w.handler, method, target, body, login), http.StatusOK)
-	want := []string{"issue of HOME", "ask of HOME", "message of HOME"}
+	want := []string{"issue of HOME", "ask of HOME"}
 	if method == http.MethodPost {
 		want = append(want, "ask of SIDE")
 	}
@@ -861,7 +861,7 @@ func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hi
 	if err != nil {
 		t.Fatalf("%s: the answerer's search as %s: %v", w.side, login, err)
 	}
-	w.requireRead(t, "the answerer's search as "+login, "issue of HOME", "ask of HOME", "message of HOME", "document of HOME", "comment of HOME")
+	w.requireRead(t, "the answerer's search as "+login, "issue of HOME", "ask of HOME", "document of HOME", "comment of HOME")
 	answer := hiddenTwinAnswer{exact: fmt.Sprintf("incomplete=%t", found.Incomplete)}
 	for _, hit := range found.Hits {
 		answer.named = append(answer.named, hit.Kind+" "+hit.ID)

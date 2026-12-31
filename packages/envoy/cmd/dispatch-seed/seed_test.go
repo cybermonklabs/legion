@@ -544,7 +544,7 @@ func rollBackToTheBase(t *testing.T, database *store.Store) {
 
 func runsOutsideATransaction(statement string) bool {
 	text := strings.ToLower(strings.TrimSpace(pgmigrate.WithoutComments(statement)))
-	return text == "begin" || strings.Contains(text, "concurrently")
+	return text == "begin" || strings.Contains(text, "concurrently") || strings.Contains(text, "commit and chain")
 }
 
 // TestSeedOnTheSchemaBeforeDependencyKinds seeds a database whose component_depends has no kind
