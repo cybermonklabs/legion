@@ -1032,7 +1032,7 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType, principa
 		return oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
-	err := projectaccess.Visible(read, access, person, projects)
+	err := projectaccess.Visible(projectaccess.OrKept(read), access, person, projects)
 	cancel()
 	var unseen *projectaccess.NotVisibleError
 	switch {
