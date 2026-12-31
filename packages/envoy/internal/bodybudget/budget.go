@@ -2,6 +2,7 @@ package bodybudget
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const DefaultBodyBudget = 64 << 20
@@ -164,7 +166,10 @@ func (b *BodyBudget) refuseBody(w http.ResponseWriter, r *http.Request, err erro
 		log.Printf("webhook body refused path=%s content_length=%d: %v; answered 503", r.URL.Path, r.ContentLength, err)
 		b.refused.Inc([2]string{"path", r.URL.Path})
 		w.Header().Set("Retry-After", bodyRetryAfter)
-		http.Error(w, "webhook body budget full", http.StatusServiceUnavailable)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: listenerwire.CodeBodyBudgetFull, Error: "webhook body budget full"})
 	default:
 		http.Error(w, "invalid body", http.StatusBadRequest)
 	}

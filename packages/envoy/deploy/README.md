@@ -217,6 +217,18 @@ Before you deploy a listener that uses the store, take these steps in this order
 | `ENVOY_GITHUB_WEBHOOK_SECRET` | conditional | Required when GitHub webhooks are enabled. |
 | `ENVOY_SLACK_SIGNING_SECRET` | conditional | Required when Slack webhooks are enabled. |
 
+### Rolling out the exact-copy absence proof
+
+Before a session-serving listener uses the exact-copy absence proof, install `$JS.API.STREAM.INFO.ENVOY_CI_COPIES` beside its existing copy GET.
+For static users, apply a hub render from the updated infrastructure plugin; add the same exact allow to an explicit `permissions` user whose configuration copies an edge grant.
+For callout users, deploy the updated auth service to every answering replica and reconnect the listeners afterward so their issued grants include it.
+A reload does not rewrite issued claims; a reconnecting client receives the grant its answering auth replica issues.
+At `first-hold`, `CLIENTS` reaches the copy stream through the whole JetStream API import from `JETSTREAM`; at `containment`, the exact INFO and GET are already imported from `STORE`.
+No new bridge, advisory, body-read or write permission is required.
+Check the INFO response through the listener's real credential and account, including its copy-stream name, epoch and detailed deletion metadata.
+Then observe one retained copy delivered, one genuinely expired reference settled, and an unknown or denied proof left pending with its stored copy intact.
+Grant arrays and local rendered fixtures do not establish that these rights reached a deployed connection.
+
 ### Recreating `ENVOY_CI_COPIES`
 
 A CI receipt names its copy by sequence and by the epoch of `ENVOY_CI_COPIES`, the stream's creation time. After the stream is deleted and created again, a server that still holds the deleted stream and counts itself its leader can answer the webhook listener's epoch read with the old epoch, and a receipt can then name the old epoch with the new stream's sequence ([envoy.md](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/envoy.md) describes the check and its limit). Dispatch still applies the copy when it reads it from the new stream. If the copy is lost first, the receipt's debt stays open, since Dispatch repairs a receipt only of the epoch its copy reader holds. While a head has an open debt, its window evidence is not current, so the merge window reads that head's checks as unread and does not merge it; it does not fall back to GitHub reads. The head stays unmerged until a new push or until you clear the debt.
@@ -612,7 +624,8 @@ A user name or password in any `NATS_URLS` entry overrides the file credential, 
 - The directory sits on a file system that keeps it across reboots and logouts, not a tmpfs such as `/run`, and not `/run/user/<uid>`, which goes at the user's last logout unless lingering is on; or the writer makes it before Docker starts at boot, since Docker's restart policy (`restart: unless-stopped`) also starts Dispatch at boot.
   `DISPATCH_NATS_TOKEN_DIR` names the directory itself, not a symlink that is repointed later: Docker resolves a symlink once, at start.
 
-- Dispatch reads the file at each connect and reconnects with a later token 10 minutes before the one it holds expires, so the writer replaces the token more than 10 minutes before it expires.
+- Dispatch reads the file at each connect and at each login that it renews.
+  It uses a token for another login only while that has more than 10 minutes left, so the writer replaces the token more than 10 minutes before it expires.
 
 - The image's user `envoy` has no fixed uid, and its uid can change with the image's base, so the token's directory and the file are readable by every user: the file at mode 0644, as Kubernetes projects a token, and the directory, with every directory under it, at mode 0755, since the bind's target takes its permissions.
   A directory above the token's directory is closed to other users of the host, since that directory is what keeps them from the token; the container sees only the directory it binds.
