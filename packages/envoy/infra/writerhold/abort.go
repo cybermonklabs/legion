@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,12 +22,15 @@ import (
 // (holdrecord.Admit): in every workflow once a command has stopped and no intent is pending, the way
 // out of a command that cannot succeed, and refused while a command's intent is pending or before
 // any command has stopped ("no command has stopped"). Its intent carries each stop's record of what
-// its command left, which it prints, so the operator ends the hold knowing the state. In hub-restore
-// it also needs every claim on its expected disk (abortDisks: the newest done prove's, else step
-// 1's), and names a proven disk that is gone. Last before its row move it removes the barrier key
-// from every bucket (see purgeBarriers). Then the row moves to released, in hub-restore the disks
-// are read once more (a restore between the last check and the move is outside any hold, which it
-// names), and its done entry follows. On a row already released under this hold id it sends no move:
+// its command left, which it prints, so the operator ends the hold knowing the state. It prints each
+// store of the table that the hub lacks too (abortStores), and ends the hold without them, since
+// refusing there would leave a hub that lost a store held for good. On a complete record, which
+// release ends, it is admitted only after release's stop, and only while o names exactly the stores
+// that the hub lacks. In hub-restore it also needs every claim on its expected disk (abortDisks: the
+// newest done prove's, else step 1's), and names a proven disk that is gone. Last before its row
+// move it removes the barrier key from every bucket (see purgeBarriers). Then the row moves to
+// released, in hub-restore the disks are read once more (a restore between the last check and the
+// move is outside any hold, which it names), and its done entry follows. On a row already released under this hold id it sends no move:
 // while the journal shows prepare (a row lost in prepare and restored released) it is admitted,
 // deletes the cohort record
 // and writes its done entry, which ends the hold (abortReleasedPrepare); with no journal at all (a
@@ -54,7 +58,8 @@ func abort(ctx context.Context, records *holdrecord.Client, op *Operator, o opti
 	if err != nil {
 		return err
 	}
-	if _, err := records.Admit(ctx, o.holdID, holdrecord.Request{Command: holdrecord.CommandAbort}, nil); err != nil {
+	named := slices.Compact(slices.Sorted(slices.Values(o.missingStores)))
+	if _, err := records.Admit(ctx, o.holdID, holdrecord.Request{Command: holdrecord.CommandAbort}, holdrecord.MissingStoreInputs(named)); err != nil {
 		return err
 	}
 	// Every exit after the intent writes abort's stop but the two after the row move: there the
@@ -67,6 +72,9 @@ func abort(ctx context.Context, records *holdrecord.Client, op *Operator, o opti
 		return stop(err)
 	}
 	printStopRecords(stdout, after)
+	if err := abortStores(ctx, op, d, named, stdout); err != nil {
+		return stop(err)
+	}
 	hub := d.Workflow == holdrecord.WorkflowHubRestore
 	if hub {
 		if err := abortDisks(ctx, op, d); err != nil {

@@ -255,6 +255,18 @@ PARTS = [
     [
         "TestHoldReportStopsOnAConnectionCutLogin",
     ],
+    [
+        "TestHoldReleaseRefusesUntilEveryStoreIsBack",
+    ],
+    [
+        "TestHoldAbortEndsAHoldWithoutTheStoreItNames",
+    ],
+    [
+        "TestHoldStoresThatCannotBeReadEndNoHold",
+    ],
+    [
+        "TestHoldAStoreThatTheSetsRerunFoundIsMissingWhenItIsGone",
+    ],
 ]
 
 SUBTESTS = [

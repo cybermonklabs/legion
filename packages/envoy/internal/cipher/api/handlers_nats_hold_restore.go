@@ -62,13 +62,23 @@ func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operato
 		return
 	}
 	signedAt, ok := holdSignedAt(body.SignedAt)
+	asked := natshold.Row{Phase: body.Phase, HoldID: body.HoldID, Reason: body.Reason, UpdatedBy: operator, SignedAt: signedAt, Sig: body.Sig}
+	from := holdRowUnread
+	refused := func(code string) { logHoldRefused("restore", code, from, asked) }
 	if body.Gen < 1 || !ok {
+		refused("bad_request")
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "gen is a gen, at least 1, and signed_at an RFC 3339 time at a whole microsecond", nil)
 		return
 	}
-	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, signedrecord.HoldRow(uint64(body.Gen), body.Phase, body.HoldID, signedAt)); err != nil {
+	asked.Gen = uint64(body.Gen)
+	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, signedrecord.HoldRow(asked.Gen, body.Phase, body.HoldID, signedAt)); err != nil {
+		refused("bad_signature")
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_signature", "no key of BROKER_NATS_HOLD_SIGNING_KEYS signed the row at its gen: "+err.Error(), nil)
 		return
+	}
+	trust := func(latest *natshold.LogEntry) error {
+		from = holdRowNone
+		return s.restoreTrusted(latest)
 	}
 	admit := func(log []natshold.LogEntry, journals []natshold.Record, next natshold.Row) error {
 		if err := s.rowSignedAtAdmitted(next.Gen, next.SignedAt, log); err != nil {
@@ -76,38 +86,45 @@ func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operato
 		}
 		return s.restoreAdmitted(log, journals, next)
 	}
-	row, err := s.holdStore().Restore(r.Context(), natshold.Row{
-		Gen: uint64(body.Gen), Phase: body.Phase, HoldID: body.HoldID, Reason: body.Reason, UpdatedBy: operator, SignedAt: signedAt, Sig: body.Sig,
-	}, natshold.RestoreJudge{Trust: s.restoreTrusted, Admit: admit})
+	row, err := s.holdStore().Restore(r.Context(), asked, natshold.RestoreJudge{Trust: trust, Admit: admit})
 	var conflict *natshold.Conflict
 	switch {
 	case err == nil:
 	case errors.Is(err, errRowSkewed):
+		refused("clock_skew")
 		writeHoldRefusal(w, http.StatusConflict, "clock_skew", "the restore stores nothing: "+err.Error(), nil)
 		return
 	case errors.Is(err, errHoldLogUnknown), errors.Is(err, signedrecord.ErrReplay), errors.Is(err, signedrecord.ErrFork), errors.Is(err, signedrecord.ErrBackdated), errors.Is(err, natshold.ErrGenLogged):
+		refused("below_floor")
 		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the restore stores nothing: "+err.Error(), nil)
 		return
 	case !errors.As(err, &conflict):
+		refused("DATABASE_UNAVAILABLE")
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "restore the hold row", err)
 		return
 	case errors.Is(err, natshold.ErrBadTransition):
-		s.writeHoldConflict(w, http.StatusBadRequest, "bad_transition", err.Error(), conflict)
+		refused(s.writeHoldConflict(w, http.StatusBadRequest, "bad_transition", err.Error(), conflict))
 		return
 	case errors.Is(err, natshold.ErrHoldMismatch):
-		s.writeHoldConflict(w, http.StatusConflict, "hold_mismatch", err.Error(), conflict)
+		refused(s.writeHoldConflict(w, http.StatusConflict, "hold_mismatch", err.Error(), conflict))
 		return
 	case errors.Is(err, natshold.ErrRowExists):
-		s.writeHoldConflict(w, http.StatusConflict, "row_exists", err.Error(), conflict)
+		if conflict.Current != nil {
+			from = conflict.Current.Phase
+		}
+		refused(s.writeHoldConflict(w, http.StatusConflict, "row_exists", err.Error(), conflict))
 		return
 	case errors.Is(err, natshold.ErrGenMismatch):
-		s.writeHoldConflict(w, http.StatusConflict, "gen_mismatch", err.Error(), conflict)
+		refused(s.writeHoldConflict(w, http.StatusConflict, "gen_mismatch", err.Error(), conflict))
 		return
 	default:
+		refused("INTERNAL")
 		writeInternal(w, "restore the hold row", err)
 		return
 	}
+	logHoldStored("restore", from, row)
 	if err := s.acceptWritten(row); err != nil {
+		refused("below_floor")
 		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the restored row reads as unknown: "+err.Error(), nil)
 		return
 	}

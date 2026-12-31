@@ -9,7 +9,7 @@ import (
 func pendingAtCompletion(s modelState) modelCmds {
 	var out modelCmds
 	for c := range s.Intent.all() {
-		if c == cmdRelease || (c == cmdAbort && s.Proved && s.Row == 'H') || (c == cmdSet && s.PrepLost == 'E') {
+		if c == cmdRelease || (c == cmdAbort && (s.StopLatest.has(cmdRelease) || s.Proved && s.Row == 'H')) || (c == cmdSet && s.PrepLost == 'E') {
 			continue
 		}
 		out = out.with(c)

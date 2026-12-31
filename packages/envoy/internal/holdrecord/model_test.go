@@ -506,6 +506,12 @@ func TestTheHoldJournalModelWithoutRestoreBack(t *testing.T) {
 	walkModel(t, currentModelBut("RestoreBack", func(r *modelRules) { r.RestoreBack = false }), modelWalk{want: classWayOut, wantIn: []string{"hub-restore"}, fail: true})
 }
 
+func TestTheHoldJournalModelWithoutAbortAfterReleaseStop(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("AbortAfterReleaseStop", func(r *modelRules) { r.AbortAfterReleaseStop = false }), modelWalk{want: classWayOut, fail: true, wantIn: []string{"cutover", "rollback",
+		"buckets-recreate", "buckets-restore", "streams-update", "streams-census", "hub-restore"}})
+}
+
 func TestTheHoldJournalModelWithoutProveEpochs(t *testing.T) {
 	t.Parallel()
 	walkModel(t, currentModelBut("ProveEpochs", func(r *modelRules) { r.ProveEpochs = false }), modelWalk{want: classR27E})

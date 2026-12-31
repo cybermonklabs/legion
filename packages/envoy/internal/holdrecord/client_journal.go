@@ -62,7 +62,7 @@ func (c *Client) Admit(ctx context.Context, holdID string, req Request, inputs m
 			inputs = withStopRecords(inputs, d)
 		}
 		d.Ops = append(d.Ops, Operation{Command: req.Command, State: StateIntent, Inputs: inputs, Row: rowRef(row)})
-		if req.Command != CommandRelease {
+		if req.Command != CommandRelease && req.Command != CommandAbort {
 			d.Complete = false
 		}
 		err = c.writeJournal(ctx, holdID, gen, d)

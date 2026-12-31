@@ -2,6 +2,7 @@ package holdrecord
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -201,5 +202,57 @@ func TestHubRestoreAbortReturnsAfterItsOwnStop(t *testing.T) {
 	}
 	if err := Decide(d, Request{Command: CommandAbort}); err != nil {
 		t.Errorf("abort after its own stop and the new prove answered %v, want admitted", err)
+	}
+}
+
+// A complete record is release's to end, in every workflow, until the hub refuses that release.
+func TestAbortOfACompleteRecordFollowsReleasesStop(t *testing.T) {
+	op := func(c, s string) Operation { return Operation{Command: c, State: s} }
+	for _, w := range workflows() {
+		var final string
+		for _, c := range Commands(w) {
+			if Final(w, c) && c != CommandAbort {
+				final = c
+			}
+		}
+		complete := append(admittedOps(w, final), op(final, StateIntent), op(final, StateDone))
+		abort := func(more ...Operation) error {
+			return Decide(Done{Workflow: w, Complete: true, Ops: append(append([]Operation{}, complete...), more...)}, Request{Command: CommandAbort})
+		}
+		intent, stop := op(CommandRelease, StateIntent), op(CommandRelease, StateStop)
+		if err := abort(); !errors.Is(err, ErrAlreadyDone) || !strings.Contains(err.Error(), "the record is complete") {
+			t.Errorf("%s: abort of a complete record answered %v, want ErrAlreadyDone", w, err)
+		}
+		if err := abort(intent); !errors.Is(err, ErrBusy) {
+			t.Errorf("%s: abort with release's intent pending answered %v, want ErrBusy", w, err)
+		}
+		if err := abort(intent, stop); err != nil {
+			t.Errorf("%s: abort after release's stop answered %v, want admitted", w, err)
+		}
+		if err := abort(intent, stop, op(CommandAbort, StateIntent), op(CommandAbort, StateStop)); err != nil {
+			t.Errorf("%s: abort after release's stop and its own answered %v, want admitted", w, err)
+		}
+		if err := abort(intent, stop, op(final, StateIntent), op(final, StateDone)); !errors.Is(err, ErrAlreadyDone) {
+			t.Errorf("%s: abort of a record completed again after release's stop answered %v, want ErrAlreadyDone", w, err)
+		}
+	}
+}
+
+func TestExpectedAbsentIsTheFirstHoldSetsRecordLessWhatTheHoldMade(t *testing.T) {
+	d := Done{Workflow: WorkflowStreamsUpdate, Ops: []Operation{
+		{Command: CommandSet, State: StateIntent, Inputs: ExpectedAbsentInputs([]string{"KV_b", "KV_a"})},
+		{Command: CommandSet, State: StateStop},
+		{Command: CommandSet, State: StateIntent, Inputs: ExpectedAbsentInputs([]string{"KV_a", "KV_b", "KV_lost_since"})},
+		{Command: CommandSet, State: StateDone},
+	}}
+	if got := ExpectedAbsent(d); !slices.Equal(got, []string{"KV_a", "KV_b"}) {
+		t.Errorf("ExpectedAbsent answered %q, want the first hold set's KV_a and KV_b", got)
+	}
+	d.Ops = append(d.Ops, Operation{Command: "streams update", State: StateDone, Outputs: MadeOutputs([]string{"KV_a"})})
+	if got := ExpectedAbsent(d); !slices.Equal(got, []string{"KV_b"}) {
+		t.Errorf("ExpectedAbsent answered %q after the update made KV_a, want KV_b alone", got)
+	}
+	if got := ExpectedAbsent(Done{Workflow: WorkflowStreamsUpdate}); got != nil {
+		t.Errorf("ExpectedAbsent of a hold with no hold set answered %q, want none", got)
 	}
 }

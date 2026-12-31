@@ -48,7 +48,7 @@ func TestHoldSetNamesHowToRemoveAProtectedStreamsRepublish(t *testing.T) {
 		require.True(t, ok)
 		config := measure.Config
 		config.RePublish = &nats.RePublish{Source: "envoy-measure.k", Destination: "plant.measure"}
-		require.NoError(t, streams.Request(ctx, nc, "$JS.API.STREAM.CREATE."+streamset.MeasureStream, config, nil), "make %s republishing", streamset.MeasureStream)
+		require.NoError(t, streams.Request(ctx, nc, "$JS.API.STREAM.UPDATE."+streamset.MeasureStream, config, nil), "make %s republishing", streamset.MeasureStream)
 	})
 
 	listener, err := h.s.Connect(h.s.Cluster.URL(), h.s.ListenerCredential(holdtest.ListenerMachines[0]))

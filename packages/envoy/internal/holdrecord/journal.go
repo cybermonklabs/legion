@@ -130,6 +130,47 @@ const (
 	leftNothing        = "nothing recorded, so counted as changed"
 )
 
+const (
+	expectedAbsentPrefix = "expected_absent."
+	missingStorePrefix   = "missing_store."
+	madePrefix           = "made."
+)
+
+func ExpectedAbsentInputs(stores []string) map[string]string {
+	return keyed(expectedAbsentPrefix, stores)
+}
+
+func MissingStoreInputs(stores []string) map[string]string { return keyed(missingStorePrefix, stores) }
+
+func MadeOutputs(stores []string) map[string]string { return keyed(madePrefix, stores) }
+
+func keyed(prefix string, stores []string) map[string]string {
+	out := make(map[string]string, len(stores))
+	for _, store := range stores {
+		out[prefix+store] = "true"
+	}
+	return out
+}
+
+// ExpectedAbsent are the stores that the hold's first hold set recorded as absent, less each one
+// that a done entry of the hold records as there since: that one is missing only if the hub lost it.
+func ExpectedAbsent(d Done) []string {
+	set := slices.IndexFunc(d.Ops, func(o Operation) bool { return o.Command == CommandSet && o.State == StateIntent })
+	if set < 0 {
+		return nil
+	}
+	var absent []string
+	for key := range d.Ops[set].Inputs {
+		store, recorded := strings.CutPrefix(key, expectedAbsentPrefix)
+		made := slices.ContainsFunc(d.Ops, func(o Operation) bool { return o.Outputs[madePrefix+store] != "" })
+		if recorded && !made {
+			absent = append(absent, store)
+		}
+	}
+	slices.Sort(absent)
+	return absent
+}
+
 func latest(ops []Operation, command string, states ...string) (Entry, bool) {
 	for i := len(ops) - 1; i >= 0; i-- {
 		if ops[i].Command == command && (len(states) == 0 || slices.Contains(states, ops[i].State)) {
@@ -266,6 +307,12 @@ func cutRun(ops []Operation, command string) bool {
 func latestIsStop(ops []Operation, command string) bool {
 	e, ok := latest(ops, command)
 	return ok && e.State == StateStop
+}
+
+func releaseStopped(ops []Operation) bool {
+	release, ok := latest(ops, CommandRelease)
+	return ok && release.State == StateStop &&
+		!slices.ContainsFunc(ops[release.Index:], func(o Operation) bool { return o.State == StateDone })
 }
 
 func stoppedSinceProve(d Done) bool {

@@ -3,12 +3,15 @@ package writerhold
 import (
 	"context"
 	"errors"
+	"maps"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/streams"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 )
 
@@ -28,19 +31,37 @@ func TestHoldPreparePrintsTheHoldIdAloneOnStdout(t *testing.T) {
 // A held command given --hold of a hold `hold prepare` made sets that hold itself (RunHeld) before
 // it runs, so its set writes the done entry `hold set` writes: every way a hold is set ends in that
 // entry. The control is a RunHeld that runs no set for a prepared hold, and so writes no done entry
-// of hold set.
+// of hold set. The set's intent records the one store that it found absent. The update's first run
+// makes it and stops, and its rerun's done entry records it as made all the same, so hold release no
+// longer takes it as expected absent.
 func TestHoldAHeldCommandSettingAPreparedHoldWritesTheSetsDoneEntry(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
+	h.awaitStreamLeaders()
+	absent := kvStreamPrefix + bus.MergeStateBucket
+	h.loseStores(absent)
 	code, _, stderr := h.run(actionPrepare, "--workflow", string(holdrecord.WorkflowStreamsUpdate), "--reason", "prepared for streams update")
 	require.Zero(t, code, "hold prepare: %s", stderr)
 	id := h.row().HoldID
-	h.awaitStreamLeaders()
 
-	code, _, stderr = h.streamsRun(nil, "update", "--hold", id, "--reason", "set by the held command")
+	h.brokerFails(journalWrite(CommandStreamsUpdate, holdrecord.StateDone))
+	code, _, _ = h.streamsRun(nil, "update", "--hold", id, "--reason", "set by the held command")
+	require.NotZero(t, code, "an update whose done entry the broker did not store")
+	require.True(t, latestIs(h.journal(id), CommandStreamsUpdate, holdrecord.StateStop))
+	code, _, stderr = h.streamsRun(nil, "update", "--hold", id, "--reason", "the update again")
 	require.Zero(t, code, "streams update --hold of the prepared hold: %s", stderr)
-	_, ok := h.journal(id).Latest(holdrecord.CommandSet, holdrecord.StateDone)
+	journal := h.journal(id)
+	_, ok := journal.Latest(holdrecord.CommandSet, holdrecord.StateDone)
 	require.True(t, ok, "the held command's set wrote no done entry")
+	set, ok := journal.Latest(holdrecord.CommandSet, holdrecord.StateIntent)
+	require.True(t, ok)
+	recorded := maps.Clone(set.Inputs)
+	maps.DeleteFunc(recorded, func(key, _ string) bool { return !strings.HasPrefix(key, "expected_absent.") })
+	require.Equal(t, map[string]string{"expected_absent." + absent: "true"}, recorded)
+	update, ok := journal.Latest(CommandStreamsUpdate, holdrecord.StateDone)
+	require.True(t, ok)
+	require.Equal(t, "true", update.Outputs["made."+absent])
+	require.Empty(t, holdrecord.ExpectedAbsent(journal), "the hold made %s, so its loss after that is no expected absence", absent)
 }
 
 // A held command given --hold of a prepared hold that would refuse it once set leaves that hold as

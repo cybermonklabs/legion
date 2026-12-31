@@ -129,7 +129,7 @@ func TestHoldEveryExitAfterAnIntentWritesItsStop(t *testing.T) {
 		}, abortEnds},
 		{"hold release, its journal read after its intent", holdrecord.CommandRelease, func(h *heldStack) (string, int, string) {
 			id := h.s.Prepare(h.t, holdrecord.WorkflowBucketsRestore)
-			h.s.HoldWithoutTheSteps(h.t, id)
+			h.s.HoldWithoutTheSteps(h.t, id, tableStores()...)
 			h.brokerFails(journalReadAfterIntent(holdrecord.CommandRelease))
 			code, _, stderr := h.run(actionRelease, "--hold", id, "--reason", "a release whose read fails")
 			return id, code, stderr
@@ -207,7 +207,7 @@ func TestHoldAbortAndReleaseCutAfterTheirMoveLeaveTheirIntentForTheirRerun(t *te
 		}},
 		{"hold release", holdrecord.CommandRelease, actionRelease, func(h *heldStack) string {
 			id := h.s.Prepare(h.t, holdrecord.WorkflowBucketsRestore)
-			h.s.HoldWithoutTheSteps(h.t, id)
+			h.s.HoldWithoutTheSteps(h.t, id, tableStores()...)
 			return id
 		}},
 	} {

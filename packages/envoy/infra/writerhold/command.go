@@ -41,7 +41,7 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
   prepare  --workflow W --reason R   (and the writer's options below)
   set      (--hold ID | --workflow W) --reason R (and the serving broker below)
            [--restored T=D]... [--snapshot T=S]...
-  abort    --hold ID --reason R --nats URL...
+  abort    --hold ID --reason R --nats URL... [--missing-store S]...
   release  --hold ID --reason R --nats URL...
   restore  [--bootstrap | --hold ID] --reason R
   prove    --hold ID --restored T=D...
@@ -62,6 +62,9 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
   --kube-namespace (envoy), --statefulset (envoy-nats) and --configmap (envoy-nats-config), with
   the in-cluster or KUBECONFIG configuration.
   prepare's stdout is the hold id alone.
+  release first compares the hub's stores with the table, and refuses while one is missing that was
+  there when the hold was set. After that refusal, abort ends the hold without the missing stores
+  when --missing-store names exactly those, one flag for each.
   set and broker-check: the serving broker, --broker-cluster C --broker-namespace N
   --broker-deployment D, and --broker-digest sha256:H, the digest its build was checked at: a
   release whose auth service admits CONNECT user hold-probe with the operator's token. Every
@@ -81,6 +84,7 @@ type options struct {
 	holdID, workflow, reason string
 	bootstrap                bool
 	restored, snapshots      flagerr.StringList
+	missingStores            flagerr.StringList
 	broker                   BrokerSelection
 }
 
@@ -128,6 +132,7 @@ func parse(args []string, stderr io.Writer) (options, int) {
 	flags.BoolVar(&o.bootstrap, "bootstrap", false, "write the first row, released at gen 1")
 	flags.Var(&o.restored, "restored", "a restored target and its disk or volume, <target>=<disk>")
 	flags.Var(&o.snapshots, "snapshot", "a restored target and its snapshot, <target>=<snapshot>")
+	flags.Var(&o.missingStores, missingStoreFlag, "for abort: a store of the table that the hub lacks and the hold ends without; repeat")
 	o.broker.register(flags)
 	if code := flagerr.Parse(flags, args[1:], "hold", usage, stderr); code >= 0 {
 		return o, code
@@ -171,6 +176,9 @@ func (o options) usageProblem() string {
 	if writes {
 		add(need("signing-key-secret", o.KeySecret))
 		add(need("reason", reasonFor(o)))
+	}
+	if o.action != actionAbort && len(o.missingStores) > 0 {
+		add("--" + missingStoreFlag + " is not taken: only abort ends a hold without a store")
 	}
 	switch o.action {
 	case actionPrepare:

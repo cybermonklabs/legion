@@ -495,6 +495,24 @@ func TestHoldJournalStoppedCommandRecovery(t *testing.T) {
 		}
 	})
 
+	t.Run("a complete record: hold abort is refused until hold release stops, and its own stop leaves the release admitted", func(t *testing.T) {
+		r := newRig(t)
+		c := r.client(t)
+		hold(t, c, "h-complete", holdrecord.WorkflowStreamsUpdate, nil)
+		run(t, c, "h-complete", cmd("streams update"), nil, nil)
+		_, err := c.Admit(ctx, "h-complete", cmd(holdrecord.CommandAbort), nil)
+		refused(t, "hold abort of a complete record", err, holdrecord.ErrAlreadyDone, "the record is complete")
+		for _, stopped := range []string{holdrecord.CommandRelease, holdrecord.CommandAbort} {
+			if _, err := c.Admit(ctx, "h-complete", cmd(stopped), nil); err != nil {
+				t.Fatalf("%s: %v", stopped, err)
+			}
+			if err := c.AppendStop(ctx, "h-complete", stopped, "a store is missing"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		release(t, c, "h-complete")
+	})
+
 	t.Run("hold abort is refused while a command's intent is pending, and admitted in any workflow once it stops", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)

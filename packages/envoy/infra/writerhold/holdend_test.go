@@ -162,7 +162,7 @@ func TestHoldAnOlderJournalPutBackIsUnknown(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
 	id := h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
-	h.s.HoldWithoutTheSteps(t, id)
+	h.s.HoldWithoutTheSteps(t, id, tableStores()...)
 	read := func() (string, uint64, string) {
 		var value, sig string
 		var gen uint64

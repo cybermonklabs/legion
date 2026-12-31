@@ -18,14 +18,15 @@ type rules struct {
 	BackupCommand          bool
 	HubAbortAfterStop      bool
 	AbortAfterOwnStop      bool
+	AbortAfterReleaseStop  bool
 	ReleasedPrepareAbort   bool
 	ReleasedNoJournalAbort bool
 }
 
 var currentRules = rules{ProveEpochs: true, AfterCompleteStrict: true, SelRecFinalRepeatable: true, RestoreKeyInTable: true,
 	Serialize: true, StopEntries: true, SetCommand: true, ConvertStoppable: true, WayOut: true, EveryCommandStoppable: true,
-	EndIsFinal: true, BackupCommand: true, HubAbortAfterStop: true, AbortAfterOwnStop: true, ReleasedPrepareAbort: true,
-	ReleasedNoJournalAbort: true}
+	EndIsFinal: true, BackupCommand: true, HubAbortAfterStop: true, AbortAfterOwnStop: true, AbortAfterReleaseStop: true,
+	ReleasedPrepareAbort: true, ReleasedNoJournalAbort: true}
 
 var current = tableFor(currentRules)
 
@@ -318,6 +319,8 @@ func (t table) afterComplete(d Done, req modelRequest) bool {
 	case d.Workflow == WorkflowSelectionRecovery && (req.Command == "replay" || req.Command == "replay --final"):
 		return true
 	case d.Workflow == WorkflowHubRestore && req.Command == CommandProve && !req.Plain && req.DisksMoved && t.Rules.ProveEpochs:
+		return true
+	case req.Command == CommandAbort && t.Rules.AbortAfterReleaseStop && releaseStopped(d.Ops):
 		return true
 	}
 	return false

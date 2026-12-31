@@ -3,7 +3,6 @@ package writerhold
 import (
 	"context"
 	"errors"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -37,13 +36,7 @@ func (h *heldStack) seedProtectedStreams() {
 // list of its streams leaves out one with no leader, which the census answers UNKNOWN.
 func (h *heldStack) awaitStreamLeaders() {
 	h.t.Helper()
-	names := streamset.HoldStreams()
-	for _, stream := range streamset.Declared(streamset.Settings{Replicas: 3}) {
-		if stream.Protected && !stream.Transient && !slices.Contains(names, stream.Name) {
-			names = append(names, stream.Name)
-		}
-	}
-	h.s.AwaitStreamLeaders(h.t, names)
+	h.s.AwaitStreamLeaders(h.t, tableStores())
 }
 
 // listener connects a listener entry of machine, reconnecting as a listener does, and returns it

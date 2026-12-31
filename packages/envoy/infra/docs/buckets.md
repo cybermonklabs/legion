@@ -128,6 +128,7 @@ No reading of pods, processes or connections proves that no writer runs: a write
 Before its first delete it takes what that backup covered from the backup's signed done entry, never from the manifest file alone: the manifest must hash to the sha256 the entry records, the entry must record each bucket's archive sha256, and each archive must be there, readable, and hash to it; anything less refuses, naming the bucket, and deletes nothing.
 Each held command changes the buckets on the operator's one connection under the held grant, checks each protected stream against what it did (the postcheck) and writes its done entry.
 A command that fails after its intent writes a stop entry recording what its runs left: `unchanged`, or every change they made and did not undo (a recreate that deleted a bucket, a restore that left its stream deleted, a census's barrier key in the selection bucket), and after an UNKNOWN `unknown: read …; unread …; <what changed>`, never `unchanged`; `hold release` then ends the hold when every stop left nothing changed, and `hold abort` when one changed something; each removes the barrier key from every bucket before the row leaves `held`.
+`hold release` refuses while the hub lacks a store of the table that the hold did not find absent when it was set, and `hold abort` names such a store (infra/writerhold/README.md, "The stores at a hold's end").
 Once `hold release` or `hold abort` is done, no command is admitted in that hold.
 The hold stays set until then: `envoy-infra hold release --hold ID --reason R --nats URL...` ends it.
 

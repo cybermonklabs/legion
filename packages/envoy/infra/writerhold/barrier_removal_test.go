@@ -67,12 +67,12 @@ func (h *heldStack) requireNoBarrierKeyAfterTheMove(buckets ...string) {
 }
 
 // barrierEndHold is a held cutover hold that action can end: release after hold set alone, and
-// abort after create-bucket stopped.
-func (h *heldStack) barrierEndHold(action string) string {
+// abort after create-bucket stopped. Its hold set recorded absent as the stores it found absent.
+func (h *heldStack) barrierEndHold(action string, absent ...string) string {
 	h.t.Helper()
 	ctx := context.Background()
 	id := h.prepared(holdrecord.WorkflowCutover)
-	h.heldWithoutTheSteps(id)
+	h.heldWithoutTheSteps(id, absent...)
 	if action == actionAbort {
 		_, err := h.s.Records.Admit(ctx, id, holdrecord.Request{Command: "create-bucket"}, nil)
 		require.NoError(h.t, err)
@@ -102,8 +102,10 @@ func TestHoldReleaseAndAbortRemoveTheBarrierKeyFromEveryBucket(t *testing.T) {
 // A bucket whose stream is absent holds no key, so release and abort complete and leave no key in
 // any bucket that exists: in a cutover hold whose session consumers' bucket is absent, as the
 // cutover workflow declares it, and in a hold whose copied bucket is absent, as a recreate that
-// stopped after its delete leaves it. The absent bucket stays absent. It fails when the removal
-// refuses an absent bucket, which would leave the hold with no way out, or misses one that exists.
+// stopped after its delete leaves it. The absent bucket stays absent. Release passes over it only
+// because hold set recorded it absent; abort needs no record, and names it. It fails when the
+// removal refuses an absent bucket, which would leave the hold with no way out, or misses one that
+// exists, when release refuses a store recorded absent, or when abort does not name a missing one.
 func TestHoldReleaseAndAbortWithAnAbsentBucket(t *testing.T) {
 	for _, absent := range []string{bus.SessionConsumersBucket, bus.RoleClaimBucket} {
 		for _, action := range []string{actionRelease, actionAbort} {
@@ -111,13 +113,18 @@ func TestHoldReleaseAndAbortWithAnAbsentBucket(t *testing.T) {
 				h := newHeldStack(t)
 				h.seedProtectedStreams()
 				present := slices.DeleteFunc(BarrierBuckets(), func(bucket string) bool { return bucket == absent })
-				id := h.barrierEndHold(action)
+				recorded, says := []string{kvStreamPrefix + absent}, "the hub does not hold "+kvStreamPrefix+absent+", which was absent when the hold was set"
+				if action == actionAbort {
+					recorded, says = nil, "the hub lacks "+kvStreamPrefix+absent+"; the abort ends the hold without them"
+				}
+				id := h.barrierEndHold(action, recorded...)
 				js, err := jetstream.New(h.heldOperatorConn())
 				require.NoError(t, err)
 				require.NoError(t, js.DeleteStream(context.Background(), kvStreamPrefix+absent), "delete %s under the hold", absent)
 				h.putBarriers(present...)
-				code, _, stderr := h.run(action, "--hold", id, "--reason", absent+" is absent")
+				code, stdout, stderr := h.run(action, "--hold", id, "--reason", absent+" is absent")
 				require.Zero(t, code, "%s with %s absent: %s", action, absent, stderr)
+				require.Contains(t, stdout, says)
 				h.requireNoBarrierKeyAfterTheMove(present...)
 				h.requireStreamAbsent(kvStreamPrefix + absent)
 			})
@@ -140,7 +147,7 @@ func TestHoldReleaseAndAbortStayHeldWhenTheBarrierRemovalFails(t *testing.T) {
 				name string
 				hub  *barrierHub
 			}{
-				{"a bucket that exists answers not found from one member", &barrierHub{infos: map[string][]string{roles: {streamNotFound}}, unpurged: []string{roles}}},
+				{"a bucket that exists answers not found from one member", &barrierHub{infos: map[string][]string{roles: {ledInfo(t, roles, "n1"), streamNotFound}}, unpurged: []string{roles}}},
 				{"the STREAM.INFO of an unlisted bucket answers an error", &barrierHub{unlisted: []string{roles}, infos: map[string][]string{roles: {unavailableBody}}}},
 				{"a purge refused", &barrierHub{purges: map[string]string{roles: unavailableBody}}},
 			}
@@ -148,7 +155,7 @@ func TestHoldReleaseAndAbortStayHeldWhenTheBarrierRemovalFails(t *testing.T) {
 				t.Run(fault.name, func(t *testing.T) {
 					h := newHeldStack(t)
 					h.seedProtectedStreams()
-					id := h.barrierEndHold(action)
+					id := h.barrierEndHold(action, fault.hub.unlisted...)
 					h.putBarriers(BarrierBuckets()...)
 					connect := h.op.Connect
 					url := fault.hub.start(t).url
@@ -157,6 +164,7 @@ func TestHoldReleaseAndAbortStayHeldWhenTheBarrierRemovalFails(t *testing.T) {
 					}
 					code, _, stderr := h.run(action, "--hold", id, "--reason", fault.name)
 					require.Equal(t, 2, code, "%s over %s: %s", action, fault.name, stderr)
+					require.Contains(t, stderr, "UNKNOWN "+StepBarrier, fault.name)
 					require.Contains(t, stderr, roles, fault.name)
 					require.Equal(t, natsgrant.OperatorPhaseHeld, h.row().Phase, "%s moved the row over %s", action, fault.name)
 					command := holdrecord.CommandRelease

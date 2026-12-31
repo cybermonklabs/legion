@@ -44,7 +44,7 @@ func TestHoldACensusStopNamesEveryChangeItLeft(t *testing.T) {
 	h.asOperatorWithoutTheSteps(func(ctx context.Context, nc *nats.Conn) {
 		config := measure.Config
 		config.RePublish = &nats.RePublish{Source: "envoy-measure.k", Destination: "plant.measure"}
-		require.NoError(t, streams.Request(ctx, nc, "$JS.API.STREAM.CREATE."+streamset.MeasureStream, config, nil), "setup: %s republishing", streamset.MeasureStream)
+		require.NoError(t, streams.Request(ctx, nc, "$JS.API.STREAM.UPDATE."+streamset.MeasureStream, config, nil), "setup: %s republishing", streamset.MeasureStream)
 	})
 
 	id := h.s.Prepare(t, holdrecord.WorkflowStreamsCensus)

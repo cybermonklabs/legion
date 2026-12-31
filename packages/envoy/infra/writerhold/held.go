@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -53,7 +54,8 @@ type HeldCommand struct {
 // the operator's connection under the held grant: its admission (holdrecord.Admit:
 // the row held under the hold id, c's command admitted in the workflow, its intent written), the
 // protected streams read, c's change, the postcheck (Postcheck) against what the change says it
-// did, and its done entry. A step after the intent that fails writes a stop entry naming why when
+// did, and its done entry, which records each stream that the hold found absent and that is there
+// now, whichever run made it (holdrecord.ExpectedAbsent). A step after the intent that fails writes a stop entry naming why when
 // the command is Stoppable, and else leaves its intent pending; either way the command's rerun is
 // admitted. The hold stays set: `envoy-infra hold release` ends it.
 func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c HeldCommand, stdout io.Writer) (string, error) {
@@ -139,14 +141,21 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		}
 		return id, stop(err, left)
 	}
-	if _, err := Postcheck(ctx, nc, before, changes); err != nil {
+	after, err := Postcheck(ctx, nc, before, changes)
+	if err != nil {
 		return id, stop(err, describeChanges(changes))
 	}
-	if err := records.AppendDone(ctx, id, c.Command, outputs); err != nil {
+	recorded := holdrecord.MadeOutputs(madeStreams(after, append(readAbsent(before), holdrecord.ExpectedAbsent(d)...)))
+	maps.Copy(recorded, outputs)
+	if err := records.AppendDone(ctx, id, c.Command, recorded); err != nil {
 		return id, stop(err, describeChanges(changes))
 	}
 	fmt.Fprintf(stdout, "%s done in hold %s: release it with envoy-infra hold release --hold %s --reason R --nats URL...\n", c.Command, id, id)
 	return id, nil
+}
+
+func madeStreams(after []StreamReading, absentBefore []string) []string {
+	return slices.DeleteFunc(presentStreams(after), func(stream string) bool { return !slices.Contains(absentBefore, stream) })
 }
 
 // Left is a held command's failure that names what the command changed before it failed, outside

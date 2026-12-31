@@ -16,6 +16,24 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// makeAfterStep1 makes bucket's stream on hold set's own second connection, its first one under the
+// held grant, so step 1 reads it absent and the hub lists it once the row is held.
+func (h *heldStack) makeAfterStep1(bucket string) {
+	connect, calls := h.op.Connect, 0
+	h.op.Connect = func(ctx context.Context) (*nats.Conn, error) {
+		nc, err := connect(ctx)
+		if calls++; err != nil || calls != 2 {
+			return nc, err
+		}
+		js, err := jetstream.New(nc)
+		if err != nil {
+			return nc, err
+		}
+		_, err = js.CreateStream(ctx, jetstream.StreamConfig{Name: kvStreamPrefix + bucket, Subjects: []string{"$KV." + bucket + ".>"}, Replicas: 3})
+		return nc, err
+	}
+}
+
 // Step 1 of `hold set` reads the selection bucket's stream as `stream not found`, and the hub lists
 // that stream once the row is held: the set ends UNKNOWN before it evicts a server, and the row
 // stays held. The stream is made between the two readings, on the set's own connection under the
@@ -36,19 +54,7 @@ func TestHoldSetEndsBeforeTheFirstRestartWhenTheHubListsAStreamStep1ReadAbsent(t
 	h.s.Release(t, setup)
 
 	id := h.prepared(holdrecord.WorkflowCutover)
-	connect, calls := h.op.Connect, 0
-	h.op.Connect = func(ctx context.Context) (*nats.Conn, error) {
-		nc, err := connect(ctx)
-		if calls++; err != nil || calls != 2 {
-			return nc, err
-		}
-		js, err := jetstream.New(nc)
-		if err != nil {
-			return nc, err
-		}
-		_, err = js.CreateStream(ctx, jetstream.StreamConfig{Name: selection, Subjects: []string{"$KV." + bus.SessionConsumersBucket + ".>"}, Replicas: 3})
-		return nc, err
-	}
+	h.makeAfterStep1(bus.SessionConsumersBucket)
 	evicted := len(h.s.Kube.Evicted())
 
 	code, _, stderr := h.run(actionSet, "--hold", id, "--reason", "the hub lists what step 1 read absent")

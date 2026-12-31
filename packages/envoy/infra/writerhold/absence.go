@@ -79,12 +79,7 @@ func awaitStreamNames(ctx context.Context, nc *nats.Conn) ([]string, error) {
 }
 
 func confirmAbsent(ctx context.Context, nc *nats.Conn, step string, window time.Duration, step1 []StreamReading, dead []string) error {
-	var read []string
-	for _, reading := range step1 {
-		if reading.Absent {
-			read = append(read, reading.Name)
-		}
-	}
+	read := readAbsent(step1)
 	if len(read) == 0 {
 		return nil
 	}

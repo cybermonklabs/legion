@@ -226,10 +226,11 @@ func (h *heldStack) prepared(w holdrecord.Workflow) string {
 }
 
 // heldWithoutTheSteps moves a prepared hold to held the way `hold set` writes its journal, without
-// the steps it runs against the hub (holdtest's HoldWithoutTheSteps).
-func (h *heldStack) heldWithoutTheSteps(id string) {
+// the steps it runs against the hub (holdtest's HoldWithoutTheSteps), its intent recording absent as
+// the stores it found absent.
+func (h *heldStack) heldWithoutTheSteps(id string, absent ...string) {
 	h.t.Helper()
-	h.s.HoldWithoutTheSteps(h.t, id)
+	h.s.HoldWithoutTheSteps(h.t, id, absent...)
 }
 
 // listenerAdmitted reports whether a listener entry's connection is admitted to the hub now.
@@ -302,7 +303,7 @@ func TestHoldReleaseRefusedUntilComplete(t *testing.T) {
 	ctx := context.Background()
 
 	nothingChanged := h.prepared(holdrecord.WorkflowBucketsRestore)
-	h.heldWithoutTheSteps(nothingChanged)
+	h.heldWithoutTheSteps(nothingChanged, tableStores()...)
 	code, _, _ := h.run(actionRelease, "--hold", nothingChanged, "--reason", "nothing changed")
 	require.Zero(t, code, "a hold with nothing changed is released")
 	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
@@ -322,7 +323,7 @@ func TestHoldReleaseRefusedUntilComplete(t *testing.T) {
 	require.NoError(t, abortHeldForTest(ctx, h, pendingHold))
 
 	complete := h.prepared(holdrecord.WorkflowBucketsRestore)
-	h.heldWithoutTheSteps(complete)
+	h.heldWithoutTheSteps(complete, tableStores()...)
 	_, err = h.s.Records.Admit(ctx, complete, holdrecord.Request{Command: "buckets restore"}, nil)
 	require.NoError(t, err)
 	code, _, stderr = h.run(actionRelease, "--hold", complete, "--reason", "before the final done")
@@ -350,7 +351,7 @@ func abortHeldForTest(ctx context.Context, h *heldStack, id string) error {
 func TestHoldReleasesWrite(t *testing.T) {
 	h := newHeldStack(t)
 	id := h.prepared(holdrecord.WorkflowBucketsRestore)
-	h.heldWithoutTheSteps(id)
+	h.heldWithoutTheSteps(id, tableStores()...)
 	require.False(t, h.listenerAdmitted(), "a listener was admitted under a held row")
 	before := h.row()
 

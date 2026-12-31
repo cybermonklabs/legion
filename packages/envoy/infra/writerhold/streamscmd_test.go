@@ -198,11 +198,10 @@ func TestHoldTheStreamsCommands(t *testing.T) {
 	h.seedProtectedStreams()
 	ctx := context.Background()
 	settings := streamset.Settings{Replicas: 3}
-	// The seed makes the protected streams alone (streamset.EnsureStreams), so ENVOY_MEASURE is
-	// absent, and the update is its one maker.
-	h.requireStreamAbsent(streamset.MeasureStream)
 	bucket := kvStreamPrefix + bus.RoleClaimBucket
 	h.setReplicas(bucket, 2)
+	h.loseStores(streamset.MeasureStream)
+	h.requireStreamAbsent(streamset.MeasureStream)
 
 	// The controls: the released grant makes and changes no stream. The test's own operator
 	// connection ends before any hold: a second operator connection, reconnecting through the

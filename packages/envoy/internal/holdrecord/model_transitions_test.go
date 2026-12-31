@@ -217,7 +217,7 @@ func admit(r modelRules, sc modelScenario, s modelState, k int, o modelOp) model
 func writeIntent(s modelState, c modelCmd) modelState {
 	s.Intent = s.Intent.with(c)
 	s.StopLatest, s.StopBefore = s.StopLatest.without(c), s.StopBefore.without(c)
-	if c != cmdRelease {
+	if c != cmdRelease && c != cmdAbort {
 		s.Complete = false
 	}
 	return s
@@ -463,6 +463,16 @@ func steps(r modelRules, t modelTable, sc modelScenario, s modelState, k int) []
 		if sl.Step == 1 && !r.CompletionSurvivesRowRestore && s.Complete && s.HoldGen != s.RowGen {
 			return []modelEdge{refuse(r, t, sc, s, k, "refused, hold_gen is not the row's gen", false)}
 		}
+		const missing = "refused, a store is missing for good"
+		if sc.Fail && sl.Step == 1 && s.Doomed == cmdRelease {
+			return []modelEdge{refuse(r, t, sc, s, k, missing, false)}
+		}
+		var out []modelEdge
+		if sc.Fail && sl.Step == 1 && s.Doomed == noCmd && s.Complete {
+			ds := s
+			ds.Doomed = cmdRelease
+			out = append(out, refuse(r, t, sc, ds, k, missing, false))
+		}
 		if !sc.Hub || sl.Step == 2 {
 			if sc.Hub && s.RowGen != sl.Gen {
 				return []modelEdge{refuse(r, t, sc, s, k, "409 gen_mismatch, the row was restored since its read", true)}
@@ -472,7 +482,7 @@ func steps(r modelRules, t modelTable, sc modelScenario, s modelState, k int) []
 			if u == "" && !m.Complete && m.Wrote != 0 {
 				u = releasedOverAChange
 			}
-			return []modelEdge{{to: m, label: name + ": PUT", op: true, unsafe: u}}
+			return append(out, modelEdge{to: m, label: name + ": PUT", op: true, unsafe: u})
 		}
 		if r.Step1Whole && (s.Step1[0].ID == 0 || s.Step1[1].ID == 0) {
 			return []modelEdge{refuse(r, t, sc, s, k, "UNKNOWN, a target the step-1 map lacks", false)}
@@ -485,7 +495,7 @@ func steps(r modelRules, t modelTable, sc modelScenario, s modelState, k int) []
 			return []modelEdge{refuse(r, t, sc, s, k, "refused, a disk is not the expected one", false)}
 		}
 		ns.Slots[k].Gen = s.RowGen
-		return []modelEdge{adv(ns, name+": disks checked")}
+		return append(out, adv(ns, name+": disks checked"))
 	case !sc.Hub && c != cmdAbort:
 		doomable := sc.Fail && s.Doomed == noCmd
 		if sl.Step == 1 {
@@ -604,6 +614,9 @@ func steps(r modelRules, t modelTable, sc modelScenario, s modelState, k int) []
 		}
 		switch sl.Step {
 		case 1:
+			if s.Complete && s.Doomed != cmdRelease {
+				return []modelEdge{refuse(r, t, sc, s, k, "refused, no store is missing", false)}
+			}
 			if !sc.Hub {
 				return []modelEdge{adv(ns, name+": nothing to check outside hub-restore")}
 			}

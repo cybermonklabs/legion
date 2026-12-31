@@ -293,7 +293,9 @@ func sameDisks(step, what string, want, read map[string]string) error {
 // nothing changed, else ErrOutOfOrder. In hub-restore, before its PUT, every claim must be on the
 // disk the latest done prove records for it, and every other target on its step-1 disk
 // (holdrecord.Expected); a refusal of that check writes a stop entry, which keeps the completion.
-// Last before its PUT it removes the barrier key from every bucket (see purgeBarriers).
+// Then the hub must hold every store of the table, but for those absent since the hold was set
+// (releaseStores), and last before its PUT it removes the barrier key from every bucket (see
+// purgeBarriers).
 // Its PUT moves the row to released, and its done entry after it ends the hold: from then the
 // table admits no command in it (holdrecord's EndIsFinal). In hub-restore it reads the disks once
 // more after the move, as abort does: a restore that lands
@@ -358,6 +360,9 @@ func release(ctx context.Context, records *holdrecord.Client, op *Operator, o op
 		if err := onExpectedDisks(ctx, op, d); err != nil {
 			return stop(err)
 		}
+	}
+	if err := releaseStores(ctx, op, d, o.holdID, stdout); err != nil {
+		return stop(err)
 	}
 	if err := removeBarriers(ctx, op); err != nil {
 		return stop(err)
@@ -510,7 +515,10 @@ func settable(ctx context.Context, records *holdrecord.Client, holdID string) er
 // that crashed), it is admitted through holdrecord.Admit before anything changes, whatever the
 // row's phase: the first run with the row prepare, and the rerun after its own stop with the row
 // held, so the rerun takes the one-command lock and writes a new intent before it restarts any
-// server, and its done entry follows that intent. A set already done is refused there.
+// server, and its done entry follows that intent. A set already done is refused there. The done entry
+// records each stream that the hold's first run read absent and this run read present, since one
+// server's `stream not found` can be wrong: only a store that is absent now may be absent at the
+// hold's end (holdrecord.ExpectedAbsent).
 func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, reason string, absent []string, inputs map[string]string, broker func(context.Context) error) (*ReportReading, error) {
 	row, err := records.Row(ctx)
 	if err != nil {
@@ -591,6 +599,7 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 			admitted = map[string]string{}
 		}
 		maps.Copy(admitted, probeRecord)
+		maps.Copy(admitted, holdrecord.ExpectedAbsentInputs(readAbsent(streams)))
 		if _, err := records.Admit(ctx, holdID, holdrecord.Request{Command: holdrecord.CommandSet}, admitted); err != nil {
 			return nil, err
 		}
@@ -649,7 +658,7 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 	if err := checkReportReloads(restarted, reading); err != nil {
 		return nil, stop(err)
 	}
-	outputs := map[string]string{}
+	outputs := holdrecord.MadeOutputs(madeStreams(streams, holdrecord.ExpectedAbsent(d)))
 	for _, r := range restarted {
 		outputs["server_id."+r.Pod] = r.Varz.ServerID
 		outputs["exit."+r.Pod] = r.Exit.String()
@@ -717,6 +726,16 @@ func presentStreams(readings []StreamReading) []string {
 	var out []string
 	for _, r := range readings {
 		if !r.Absent {
+			out = append(out, r.Name)
+		}
+	}
+	return out
+}
+
+func readAbsent(readings []StreamReading) []string {
+	var out []string
+	for _, r := range readings {
+		if r.Absent {
 			out = append(out, r.Name)
 		}
 	}

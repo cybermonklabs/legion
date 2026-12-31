@@ -1326,7 +1326,7 @@ func (s *stack) checkBarrierKeys(ctx context.Context, report *caseReport, o *bar
 }
 
 func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
-	s, err := startStack(ctx, cfg, stackOptions{})
+	s, err := startStack(ctx, cfg, stackOptions{seedMeasure: true})
 	if err != nil {
 		markUnknown(report, "setup", "start stack: %v", err)
 		return

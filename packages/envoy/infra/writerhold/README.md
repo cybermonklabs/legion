@@ -65,8 +65,8 @@ Writing a row is a separate operation: `hold restore` writes a lost row back, an
 |---|---|
 | `hold prepare --workflow W --reason R` | Refuses a row that is not `released` (a second hold is refused), and otherwise moves the row to `prepare` under a new hold id and starts the hold's journal. It prints the hold id alone on stdout, so `id=$(envoy-infra hold prepare …)` takes it. |
 | `hold set (--hold ID \| --workflow W) --reason R --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | Runs the steps listed below and moves the row to `held`. Last before its intent it reads the serving broker (see "The serving broker's read" below) and prints what it read on stdout. |
-| `hold abort --hold ID --reason R --nats URL...` | The way out of a hold: see "Abort" below. It takes `--nats`, since from `held` it removes the barrier key from every bucket before its row move (see "The barrier key at a hold's end" below). |
-| `hold release --hold ID --reason R --nats URL...` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. Last before its row move it removes the barrier key from every bucket, which takes `--nats` (see "The barrier key at a hold's end" below). On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
+| `hold abort --hold ID --reason R --nats URL... [--missing-store S]...` | The way out of a hold: see "Abort" below. It takes `--nats`, since from `held` it compares the hub's stores with the table (see "The stores at a hold's end" below) and removes the barrier key from every bucket before its row move (see "The barrier key at a hold's end" below). |
+| `hold release --hold ID --reason R --nats URL...` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. Before it changes anything it compares the hub's stores with the table, and refuses while one is missing (see "The stores at a hold's end" below). In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. Last before its row move it removes the barrier key from every bucket, which takes `--nats` (see "The barrier key at a hold's end" below). On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
 | `hold restore [--bootstrap \| --hold ID] --reason R` | Writes a lost row back. See "Restore" below. |
 | `hold prove --hold ID --restored T=D...` | hub-restore's proof of the disks a restore landed on: a restart of the hub by eviction, with step 4's proof of each restored server. |
 | `hold keygen --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing` | Makes the operator's hold signing key, records its public half on the secret and prints it. See "The signing key" below. |
@@ -235,6 +235,9 @@ again, verify-only, and run the restore again.
 
 ### `hold set`'s steps
 
+Before a hold, run `envoy-infra topology check`, and set the hold only when it is clean.
+A store that the table declares and that nobody has made yet is missing at the hold's end too, and `hold release` then refuses (see "The stores at a hold's end").
+
 1. The preflight: the render from ConfigMap `envoy-nats-config` and StatefulSet `envoy-nats`, each
    server's `/varz`, `/routez`, `/leafz` and `/gatewayz`, and each protected stream. The prepare
    grant holds no `STREAM.NAMES`, so a stream that answers `stream not found` here, where the
@@ -255,7 +258,10 @@ again, verify-only, and run the restore again.
    service verifies it, against the published keys of the issuer it names, and the intent records
    the identity it proved (the admitted-probe record): the token's issuer, the subject the verifier
    answers, its audiences, and the sha256 of the whole token as read from the operator's token file
-   (never the token) with its expiry. Last, before the intent, the serving broker's read (above):
+   (never the token) with its expiry. The intent also records each protected stream that the
+   preflight found absent and that the hold's workflow allows to be absent (`expected_absent.<stream>`):
+   the end of the hold takes no other store as absent. If a rerun of `hold set` finds such a stream,
+   its `done` entry records that (`made.<stream>`), and the exception ends. Last, before the intent, the serving broker's read (above):
    every running pod of the selected Deployment at `--broker-digest`.
 2. The row moves to `held`; the probe is refused.
 3. Each stream that step 1 took as absent is confirmed ("When a stream is absent"); one that is not
@@ -402,6 +408,10 @@ Every command writes an `intent` entry before its first change, and then `done`,
 what it left. Once `hold release` or `hold abort` is `done`, the hold has ended and no command is
 admitted in it: "the hold has ended: hold release is done".
 
+Once a workflow is complete, its record is `hold release`'s to end.
+Every workflow then admits `hold abort` only after a stop of `hold release`, while no later command is `done`.
+The intents and stops of `hold release` and `hold abort` leave the record complete, so the release that stopped is admitted again.
+
 A held command's stop records every change its runs in the hold made and did not undo: each stream
 it made or changed, and this hold's barrier key in each bucket
 the census put it in, which stays until `hold release` or `hold abort` removes it. It records
@@ -488,6 +498,7 @@ The census's two readers (the recorded session consumers and the recorded fresh 
 - In a set hold, it is admitted once a command has stopped and no intent is pending.
   It prints what each stop left.
   Last before its row move it removes the barrier key from every bucket (see "The barrier key at a hold's end").
+- On a complete record, after `hold release` stopped, it ends the hold only without the stores that the hub lacks, each named with `--missing-store` (see "The stores at a hold's end").
 - In hub-restore, after a done `hold prove`, it is admitted only after a stop. It then checks each
   claim against the newest done prove's disk, and names a proven disk that is gone (a 404, or
   another id under the name).
@@ -498,6 +509,47 @@ The census's two readers (the recorded session consumers and the recorded fresh 
   written), it deletes the cohort record alone and writes no entry, since there is no journal.
 - A crashed abort's rerun runs the whole abort again. An abort killed after its row move writes its
   `done` entry when rerun.
+
+## The stores at a hold's end
+
+Ordinary clients write again once the row leaves `held`, so a store that the hold lost must be back by then, or its loss must be on record.
+`hold release` and `hold abort` each compare the hub with the table before they change anything.
+The table here is every store that the build declares (`streamset.Declared`) and every protected stream of the preflight (`streamset.HoldStreams`).
+
+- A store of the table that is absent by the rule of "When a stream is absent" is missing.
+  The hub's names are read again until they are whole, for 60 s in all, and then they are UNKNOWN (exit 2).
+
+- A store that the names list must also answer its `STREAM.INFO`.
+  One that does not within 60 s is UNKNOWN too, since the hub may have lost its copies.
+
+- A store that the hold's first `hold set` recorded as absent (`expected_absent.<stream>`) is not missing, until a `done` entry of the hold records that it is there (`made.<stream>`).
+  That is the entry of the command that made it, whichever of its runs did, or of the `hold set` whose rerun found it.
+  A hold with no such record, such as one that an older build set, excepts nothing.
+
+- The operator's login reads the stores of its own account only.
+  So before a store is called missing, the command reads the hub's configuration, and one that declares accounts, or that cannot be read, is UNKNOWN.
+
+`hold release` refuses (exit 1) while a store is missing, and names each one.
+No flag skips this.
+The row, the barrier keys and the record stay as they were, and the same command ends the hold once each store is back.
+
+For a store that cannot come back, the refusal prints the `hold abort` command that ends the hold without it:
+
+```sh
+envoy-infra hold abort --hold ID --reason R --nats URL... --missing-store ENVOY_MEASURE --missing-store KV_envoy_roles
+```
+
+- The names must be exactly the stores that are missing when the abort runs.
+  With no names, or with others, the abort refuses and prints the list: a store that came back after the release's refusal makes the earlier list wrong.
+
+- When no store is missing, the abort refuses, and `hold release` ends the hold.
+
+- The abort's intent records each name as `missing_store.<stream>`.
+
+On a record that is not complete, `hold abort` without `--missing-store` prints the missing stores and ends the hold.
+It then also goes on when the stores cannot be read, and says that it compared nothing.
+With `--missing-store` it compares there too, by the same rules.
+A row that is in `prepare`, or already `released`, is not compared, and `--missing-store` has no effect on it.
 
 ## The barrier key at a hold's end
 
@@ -675,7 +727,7 @@ change reaches none of these targets runs none of them.
 
 - 0: done.
 - 1: refused, naming what. Examples: "no command has stopped"; a claim not on its expected disk;
-  "the hold has ended".
+  "the hub lacks KV_envoy_roles"; "the hold has ended".
 - 2: a usage error, or UNKNOWN, a reading that is not whole, which is never a pass. Examples: a
   record the broker answers below its floor; no hold row for `hold status` to verify; a cutover row
   of a family that the build does not know; a monitoring page missing.

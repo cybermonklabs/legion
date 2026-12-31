@@ -375,7 +375,8 @@ func TestTheBarrierRemovalSkipsAnAbsentBucket(t *testing.T) {
 }
 
 // barrierHub is a server with no JetStream on which a responder answers the JetStream calls of the
-// barrier key's removal as a test sets them, each per stream: STREAM.NAMES, every reply to a
+// barrier key's removal, and of the reading of the stores before it, as a test sets them, each per
+// stream: STREAM.NAMES, every reply to a
 // STREAM.INFO (one body per member that answers), the STREAM.PURGE (no responder when unset, as a
 // leaderless group answers none) and the read back. Unset, a stream is listed, its purge succeeds
 // and its read back answers `message not found`.
@@ -411,8 +412,7 @@ func (h *barrierHub) start(t *testing.T) *barrierHub {
 		require.NoError(t, err)
 	}
 	var listed []string
-	for _, bucket := range BarrierBuckets() {
-		stream := kvStreamPrefix + bucket
+	for _, stream := range tableStores() {
 		if !slices.Contains(h.unlisted, stream) {
 			listed = append(listed, stream)
 		}
@@ -428,8 +428,7 @@ func (h *barrierHub) start(t *testing.T) *barrierHub {
 		}
 		_ = msg.Respond([]byte(body))
 	})
-	for _, bucket := range BarrierBuckets() {
-		stream := kvStreamPrefix + bucket
+	for _, stream := range tableStores() {
 		replies, set := h.infos[stream]
 		if !set {
 			info, err := json.Marshal(jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: stream}})

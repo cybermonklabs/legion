@@ -123,11 +123,12 @@ func (s *Stack[B, I]) Prepare(t testing.TB, w holdrecord.Workflow) string {
 
 // HoldWithoutTheSteps moves the prepared hold id to held the way `hold set` writes its journal (its
 // intent with the row prepare, the move, its done entry), without the steps it runs against the
-// hub, for a test of what comes after a set hold rather than the steps themselves.
-func (s *Stack[B, I]) HoldWithoutTheSteps(t testing.TB, id string) {
+// hub, for a test of what comes after a set hold rather than the steps themselves. The intent
+// records absent as the stores that hold set found absent.
+func (s *Stack[B, I]) HoldWithoutTheSteps(t testing.TB, id string, absent ...string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := s.Records.Admit(ctx, id, holdrecord.Request{Command: holdrecord.CommandSet}, nil); err != nil {
+	if _, err := s.Records.Admit(ctx, id, holdrecord.Request{Command: holdrecord.CommandSet}, holdrecord.ExpectedAbsentInputs(absent)); err != nil {
 		t.Fatalf("holdtest: hold set's intent: %v", err)
 	}
 	row, err := s.Records.Row(ctx)
@@ -143,7 +144,8 @@ func (s *Stack[B, I]) HoldWithoutTheSteps(t testing.TB, id string) {
 }
 
 // Release admits the held hold id, moves its row to released, then writes its done entry,
-// which ends the hold. Unlike `hold release`, this helper does not remove barrier keys.
+// which ends the hold. Unlike `hold release`, this helper does not compare the hub's stores with the
+// table, and does not remove barrier keys.
 func (s *Stack[B, I]) Release(t testing.TB, id string) {
 	t.Helper()
 	ctx := context.Background()
@@ -164,7 +166,8 @@ func (s *Stack[B, I]) Release(t testing.TB, id string) {
 
 // SeedProtectedStreams makes every stream the build declares protected, with the build's own
 // configuration at three copies (streamset.EnsureStreams, as `envoy-infra streams update` makes
-// them), and each other protected bucket the declared set does not name, as the hub holds them:
+// them), ENVOY_MEASURE, the declared stream that is not protected, and each other protected bucket
+// the declared set does not name, as the hub holds them:
 // the operator makes them under a hold of its own (the held grant is the one that creates a
 // protected stream), which is then released with nothing else changed.
 func (s *Stack[B, I]) SeedProtectedStreams(t testing.TB) {
@@ -198,6 +201,10 @@ func (s *Stack[B, I]) SeedProtectedStreams(t testing.TB) {
 	}
 	if err := streamset.EnsureStreams(seedCtx, nc, streamset.Settings{Replicas: 3}); err != nil {
 		t.Fatalf("holdtest: make the declared streams: %v", err)
+	}
+	measure, _ := streamset.Find(streamset.Declared(streamset.Settings{Replicas: 3}), streamset.MeasureStream)
+	if err := streamset.Ensure(seedCtx, nc, legacy, measure); err != nil {
+		t.Fatalf("holdtest: make %s: %v", streamset.MeasureStream, err)
 	}
 	for _, bucket := range ProtectedBuckets() {
 		if _, err := js.Stream(seedCtx, "KV_"+bucket); err == nil {

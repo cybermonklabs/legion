@@ -391,7 +391,7 @@ func TestHoldJournalCompletion(t *testing.T) {
 		refused(t, "a second AppendStop", c.AppendStop(ctx, "h-entries", "convert", "again"), holdrecord.ErrNoIntent, "convert")
 	})
 
-	t.Run("every entry clears the completion but hold release's intent and a stop entry", func(t *testing.T) {
+	t.Run("every entry clears the completion but the intent of hold release or hold abort, and a stop entry", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-complete", holdrecord.WorkflowSelectionRecovery, nil)
@@ -411,6 +411,17 @@ func TestHoldJournalCompletion(t *testing.T) {
 			t.Fatal(err)
 		}
 		complete("hold release's stop entry", true)
+		if _, err := c.Admit(ctx, "h-complete", cmd(holdrecord.CommandAbort), holdrecord.MissingStoreInputs([]string{"KV_a"})); err != nil {
+			t.Fatal(err)
+		}
+		complete("hold abort's intent", true)
+		if d, _ := journal(t, c, "h-complete"); last(t, d).Inputs["missing_store.KV_a"] != "true" {
+			t.Fatalf("hold abort's intent holds %v, want the missing store KV_a", last(t, d).Inputs)
+		}
+		if err := c.AppendStop(ctx, "h-complete", holdrecord.CommandAbort, "KV_a is back"); err != nil {
+			t.Fatal(err)
+		}
+		complete("hold abort's stop entry", true)
 		if _, err := c.Admit(ctx, "h-complete", cmd("replay"), nil); err != nil {
 			t.Fatal(err)
 		}
