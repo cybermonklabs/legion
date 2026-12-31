@@ -11,4 +11,4 @@ for p,t in d.items(): print(p+'\t^('+'|'.join(dict.fromkeys(t))+')$')
 P
 for l in $(cut -f1 $t/part); do cp $G/ctl/$l.patch $t/; done; D=$(tar -C $t -cz . | base64 -w0); rm -rf $t
 cd /legion/workspaces/cybermonklabs/legion/infra-9586
-"$LEGION_REMOTE_TEST" --ref $H --class build-nosandbox --cpus 8 --mem 24Gi --work-disk 60Gi --artifacts /work/tester-proof --small-artifacts --title "INFRA-9586 controls $k$x" --out $G/logs/ctl-$k$x.log --tail 40 --sh "mkdir -p /work/tmp/ctl; printf %s $D | base64 -d | tar xz -C /work/tmp/ctl; bash /work/tmp/ctl/ctljob.sh" > $G/logs/ctl-$k$x.launch 2>&1; echo "ctl-$k$x exit $?"
+"$LEGION_REMOTE_TEST" --ref $H --class build-nosandbox --cpus 8 --mem 24Gi --work-disk 60Gi --shm 2Gi --artifacts /work/tester-proof --small-artifacts --title "INFRA-9586 controls $k$x" --out $G/logs/ctl-$k$x.log --tail 40 --sh "mkdir -p /work/tmp/ctl; printf %s $D | base64 -d | tar xz -C /work/tmp/ctl; COUNT=${COUNT:-1} bash /work/tmp/ctl/ctljob.sh" > $G/logs/ctl-$k$x.launch 2>&1; echo "ctl-$k$x exit $?"

@@ -1,5 +1,5 @@
 diff --git a/packages/envoy/internal/bus/window_batch.go b/packages/envoy/internal/bus/window_batch.go
-index f14087e6207..0ee96ff8259 100644
+index f14087e6207..28793144abd 100644
 --- a/packages/envoy/internal/bus/window_batch.go
 +++ b/packages/envoy/internal/bus/window_batch.go
 @@ -333,9 +333,7 @@ func (w *window) batchGate(ctx context.Context) (uint64, error) {
@@ -9,7 +9,7 @@ index f14087e6207..0ee96ff8259 100644
 -	if !takesFastBatch(version) {
 -		return versionRead, ErrServerTakesNoBatch
 -	}
-+	_ = versionRead
++	_, _ = version, versionRead
  	w.batchGateMu.Lock()
  	defer w.batchGateMu.Unlock()
  	if !w.batchGateSet {

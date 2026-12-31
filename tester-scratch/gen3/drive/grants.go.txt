@@ -1,0 +1,22 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+
+	"github.com/sjawhar/envoy/natsgrant"
+	NATSLAYOUT
+)
+
+func main() {
+	out := map[string]natsgrant.Permissions{}
+	d := natsgrant.Dispatch("dispatch"WORDS)
+	d.Publish = append(d.Publish, natsgrant.PrivateProjectsWrite()...)
+	out["dispatch"] = natsgrant.FamilyDeny(d, natsgrant.FamilyGrantListener)
+	l := natsgrant.Listener("dispatch"WORDS)
+	l.Publish = append(l.Publish, natsgrant.PrivateProjectsRead()...)
+	out["listener"] = natsgrant.FamilyDeny(l, natsgrant.FamilyGrantListener)
+	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+		panic(err)
+	}
+}

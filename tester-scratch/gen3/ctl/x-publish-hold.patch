@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/batch_send.go b/packages/envoy/internal/bus/batch_send.go
+index ec4bc3aa70e..1254746736b 100644
+--- a/packages/envoy/internal/bus/batch_send.go
++++ b/packages/envoy/internal/bus/batch_send.go
+@@ -44,7 +44,6 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
+ 	ctx, cancel := context.WithCancelCause(parent)
+ 	defer cancel(nil)
+ 	b := &batchSend{w: w, ctx: ctx, cancel: cancel, life: w.lifeEnded(), messages: messages, answers: answers}
+-	defer w.keepOldServersOut()()
+ 	if followedLife(w.conn) != b.life {
+ 		b.outcome.Err = b.lost()
+ 		return b.outcome

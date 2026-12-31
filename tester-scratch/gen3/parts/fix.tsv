@@ -1,0 +1,2 @@
+c08	8	internal/dispatch/outbox	^(TestAnOldServerGetsNoFastBatch)$	
+c09	9	internal/dispatch/outbox	^(TestAnOldServerGetsNoFastBatch|TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch)$	

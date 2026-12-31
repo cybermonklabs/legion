@@ -1,14 +1,35 @@
 diff --git a/packages/envoy/internal/bus/reply_path.go b/packages/envoy/internal/bus/reply_path.go
-index 4a2ec10d06f..50c121cb337 100644
+index 4a2ec10d06f..a3d13abb0c8 100644
 --- a/packages/envoy/internal/bus/reply_path.go
 +++ b/packages/envoy/internal/bus/reply_path.go
-@@ -324,6 +324,9 @@ func (rp *ReplyPath) refused(nc *nats.Conn, subject, reason string) {
+@@ -324,6 +324,11 @@ func (rp *ReplyPath) refused(nc *nats.Conn, subject, reason string) {
  		return
  	}
  	rp.mu.Lock()
 +	if rp.rec.pin != nil && !lifeCurrent(rp.rec.pin.Life()) {
-+		rp.rec = rp.rec.ended().began()
++		rp.rec.zzLate = reason
++		rp.mu.Unlock()
++		return
 +	}
  	ev := replyEvent{kind: refusalCalled, conn: nc, life: rp.rec.life, subject: subject, reason: reason}
  	if rp.holding {
  		rp.held = append(rp.held, ev)
+@@ -523,6 +528,7 @@ type replyRecord struct {
+ 	probeDue     bool
+ 	reconnectDue bool
+ 	refusedTicks int
++	zzLate       string
+ }
+ 
+ func (r replyRecord) apply(ev replyEvent) (replyRecord, replyWork) {
+@@ -592,6 +598,10 @@ func (r replyRecord) began() replyRecord {
+ 	r.up, r.state, r.pin = true, ReplyNotSubscribed, nil
+ 	r.pinDue, r.probeDue, r.reconnectDue, r.refusedTicks = true, false, false, 0
+ 	r.barrier = r.seq
++	if r.zzLate != "" {
++		r = r.refused(r.zzLate)
++		r.zzLate = ""
++	}
+ 	return r
+ }
+ 

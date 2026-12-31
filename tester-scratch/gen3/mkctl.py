@@ -6,7 +6,8 @@ B=P+'internal/bus/'; O=P+'internal/dispatch/outbox/'
 def git(*a,**k): return subprocess.run(['git','-C',S,*a],capture_output=True,text=True,**k)
 BASE=git('status','--porcelain','--',P+'internal/bus',P+'internal/dispatch/outbox',P+'internal/dispatch/duty',P+'cmd/dispatch').stdout
 if BASE: git('checkout','-q','HEAD','--',P+'internal/bus',P+'internal/dispatch/outbox',P+'internal/dispatch/duty',P+'cmd/dispatch')
-shutil.rmtree(C,ignore_errors=True); os.makedirs(C); plan=[]; bad=[]
+keep={f:open(C+'/'+f).read() for f in ('row-close.patch','row-close-fault.patch') if os.path.exists(C+'/'+f)}
+shutil.rmtree(C,ignore_errors=True); os.makedirs(C); [open(C+'/'+f,'w').write(t) for f,t in keep.items()]; plan=[]; bad=[]
 def edit(rows):
     for f,old,new in rows:
         s=open(S+'/'+f).read(); n=s.count(old)
@@ -31,7 +32,7 @@ def ctl(label,number,pkg,tests,rows=None,old=None,race=''):
     plan.append('\t'.join([label,number,pkg,'^('+'|'.join(tests)+')$',race]))
 ob,bu,cd='internal/dispatch/outbox','internal/bus','cmd/dispatch'
 gate='	if !takesFastBatch(version) {\n		return versionRead, ErrServerTakesNoBatch\n	}\n'
-nogate=[(B+'window_batch.go',gate,'	_ = versionRead\n')]
+nogate=[(B+'window_batch.go',gate,'	_, _ = version, versionRead\n')]
 softlost=[(O+'lane_window_fixture_test.go','		t.Fatalf("the 5th event has %+v, want it backed off once its send was lost", row)','		t.Errorf("the 5th event has %+v, want it backed off once its send was lost", row)')]
 give='		give(w.publishBatch(batchCtx, messages, answers))\n'
 plain='''
@@ -87,7 +88,7 @@ ctl('c15','15',bu,['TestTheReplyPathStateTable'],[(B+'reply_path.go','	return r.
 ctl('c16','16',cd,['TestALostOutboxConnectionLeavesDispatchReady'],old='command-2/patches/c16.patch')
 ctl('c17','17',ob,['TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff'],old='lanes-3/patches/c17.patch')
 ctl('c18','18',cd,[GW],old='command-2/patches/c18.patch')
-ctl('c19','19',bu,['TestARefusalQueuedBeforeAReconnectCountsInItsOwnLife'],[(B+'reply_path.go','	ev := replyEvent{kind: refusalCalled, conn: nc, life: rp.rec.life, subject: subject, reason: reason}\n','	if rp.rec.pin != nil && !lifeCurrent(rp.rec.pin.Life()) {\n		rp.rec = rp.rec.ended().began()\n	}\n	ev := replyEvent{kind: refusalCalled, conn: nc, life: rp.rec.life, subject: subject, reason: reason}\n')])
+ctl('c19','19',bu,['TestARefusalQueuedBeforeAReconnectCountsInItsOwnLife'],[(B+'reply_path.go','	ev := replyEvent{kind: refusalCalled, conn: nc, life: rp.rec.life, subject: subject, reason: reason}\n','	if rp.rec.pin != nil && !lifeCurrent(rp.rec.pin.Life()) {\n		rp.rec.zzLate = reason\n		rp.mu.Unlock()\n		return\n	}\n	ev := replyEvent{kind: refusalCalled, conn: nc, life: rp.rec.life, subject: subject, reason: reason}\n'),(B+'reply_path.go','	refusedTicks int\n}\n','	refusedTicks int\n	zzLate       string\n}\n'),(B+'reply_path.go','	r.barrier = r.seq\n	return r\n}\n\nfunc (r replyRecord) ended()','	r.barrier = r.seq\n	if r.zzLate != "" {\n		r = r.refused(r.zzLate)\n		r.zzLate = ""\n	}\n	return r\n}\n\nfunc (r replyRecord) ended()')])
 ctl('c20','20',ob,['TestEveryEventCommittedBeforeATakeGoesAlone','TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore'],old='lease/patches/c20.patch')
 ctl('c20b','20',ob,['TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore'],old='lease/patches/c20b.patch')
 ctl('c21','21',ob,['TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile'],old='lease/patches/c21.patch')
@@ -119,5 +120,7 @@ ctl('s1','c-stream 1',bu,['TestAnUpdateOfTheStreamKeepsAllowBatched','TestTheKee
 ctl('s2','c-stream 2',bu,['TestTheListenerSetsNoAllowBatchedOfItsOwn'],old='bus-live/patches/s2.patch')
 ctl('s3','c-stream 3',bu,['TestAnUpdateKeepsAllowBatchedSetAfterTheCallersRead'],[(B+'reconnecting.go','	return namedCall(j, ctx, func() (servedStream, error) { return readStreamServed(ctx, j.conn, stream) })\n}\n','	served, err := namedCall(j, ctx, func() (servedStream, error) { return readStreamServed(ctx, j.conn, stream) })\n	if err == nil {\n		first, _ := zzFirstRead.LoadOrStore(zzReadOf{j.conn, stream}, served.settings)\n		served.settings = first.(servedSettings)\n	}\n	return served, err\n}\n\ntype zzReadOf struct {\n	conn   *nats.Conn\n	stream string\n}\n\nvar zzFirstRead sync.Map\n'),(B+'reconnecting.go','	"slices"\n	"sync/atomic"\n','	"slices"\n	"sync"\n	"sync/atomic"\n')])
 ctl('s4','c-stream 4',bu,['TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt'],old='bus-live/patches/s3.patch')
+ctl('x-close-hold','reviewer: closeBatch holds nothing',bu,['TestABatchMeetsNoServerBefore214WhenItsConnectionReturns'],[(B+'batch_send.go','	defer w.keepOldServersOut()()\n	if followedLife(w.conn) != life {\n','	if followedLife(w.conn) != life {\n')])
+ctl('x-publish-hold','publishBatch holds nothing',bu,['TestABatchMeetsNoServerBefore214WhenItsConnectionReturns'],[(B+'batch_send.go','	defer w.keepOldServersOut()()\n	if followedLife(w.conn) != b.life {\n','	if followedLife(w.conn) != b.life {\n')])
 open(G+'/plan.tsv','w').write('\n'.join(plan)+'\n')
 print(len(plan),'patches'); [print('BAD',b) for b in bad]

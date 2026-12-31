@@ -1,0 +1,74 @@
+diff --git a/packages/envoy/internal/bus/window_batch_close_internal_test.go b/packages/envoy/internal/bus/window_batch_close_internal_test.go
+index 48912db0ba8..1d3454c701b 100644
+--- a/packages/envoy/internal/bus/window_batch_close_internal_test.go
++++ b/packages/envoy/internal/bus/window_batch_close_internal_test.go
+@@ -310,6 +310,7 @@ type interruptedMessage struct {
+ 	jetstreamext.FastPublisher
+ 	at        int
+ 	atClose   bool
++	stop      func()
+ 	interrupt func()
+ 	added     int
+ }
+@@ -326,6 +327,10 @@ func (p *interruptedMessage) CommitMsg(ctx context.Context, msg *nats.Msg, opts
+ 	p.added++
+ 	switch {
+ 	case p.added != p.at:
++	case p.stop != nil:
++		go p.stop()
++		<-ctx.Done()
++		return nil, ctx.Err()
+ 	case p.atClose:
+ 		return nil, errors.New("ack timeout")
+ 	default:
+@@ -347,14 +352,16 @@ func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
+ 		name      string
+ 		at        int
+ 		atClose   bool
++		stopped   bool
+ 		webSocket bool
+ 		want      error
+ 	}{
+-		{"before its first message", 1, false, false, ErrUnavailable},
+-		{"before its second message", 2, false, false, ErrUnavailable},
+-		{"before its second message, on servers reached by WebSocket", 2, false, true, ErrUnavailable},
+-		{"before its commit", 3, false, false, ErrUnavailable},
+-		{"before its close", 3, true, false, ErrNotAcknowledged},
++		{"before its first message", 1, false, false, false, ErrUnavailable},
++		{"before its second message", 2, false, false, false, ErrUnavailable},
++		{"before its second message, on servers reached by WebSocket", 2, false, false, true, ErrUnavailable},
++		{"before its commit", 3, false, false, false, ErrUnavailable},
++		{"before its close", 3, true, false, false, ErrNotAcknowledged},
++		{"before its close, once its window has stopped", 3, true, true, false, ErrWindowStopped},
+ 	} {
+ 		t.Run(row.name, func(t *testing.T) {
+ 			t.Parallel()
+@@ -398,7 +405,11 @@ func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
+ 				t.Fatal(err)
+ 			}
+ 			conn, life := w.conn, w.lifeEnded()
++			ended := make(chan struct{})
+ 			publisher := &interruptedMessage{at: row.at, atClose: row.atClose, interrupt: func() {
++				if row.stopped {
++					<-ended
++				}
+ 				proxy.Cut()
+ 				<-life
+ 				failed.Store(0)
+@@ -407,12 +418,16 @@ func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
+ 					return attempts, attempts >= 2 || conn.IsConnected()
+ 				})
+ 			}}
++			if row.stopped {
++				publisher.stop = w.Stop
++			}
+ 			w.newFastPublisher = func(js jetstream.JetStream, opts ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
+ 				fast, err := jetstreamext.NewFastPublisher(js, opts...)
+ 				publisher.FastPublisher = fast
+ 				return publisher, err
+ 			}
+ 			outcome := testwait.Receive(t, "the batch whose connection was lost", w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
++			close(ended)
+ 			if !errors.Is(outcome.Err, row.want) {
+ 				t.Fatalf("the batch cut %s = %+v, want %v", row.name, outcome, row.want)
+ 			}

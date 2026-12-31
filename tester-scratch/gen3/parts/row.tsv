@@ -1,0 +1,2 @@
+row-close	the new row, code unchanged	internal/bus	^(TestABatchMeetsNoServerBefore214WhenItsConnectionReturns)$	race
+row-close-fault	the new row, closeBatch holds nothing	internal/bus	^(TestABatchMeetsNoServerBefore214WhenItsConnectionReturns)$	

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# godrive.sh <new commit> <old commit> <suffix> <plan label> <mode> <seconds alone> <batched 0|1> <form ''|on> <listener-old|listener-new>
+G=$(cd "$(dirname "$0")" && pwd); D=$(tar -C $G/drive -cz mix.py wrapper.sh job.sh rights.py grants.go.txt | base64 -w0); x=$3
+cd /legion/workspaces/cybermonklabs/legion/infra-9586; "$LEGION_REMOTE_TEST" --ref $1 --class build-nosandbox --cpus 8 --mem 24Gi --work-disk 60Gi --artifacts /work/tester-proof --small-artifacts --title "INFRA-9586 drive $x" --out $G/logs/drive$x.log --tail 60 --sh "mkdir -p /work/tmp/mix; printf %s $D | base64 -d | tar xz -C /work/tmp/mix; OLD_BUILD=$2 PLAN=$4 MODE=$5 TESTER_LONG=$6 TESTER_BATCHED=$7 TESTER_FORM=$8 LISTENER_BIN=$9 bash /work/tmp/mix/job.sh" > $G/logs/drive$x.launch 2>&1; echo "drive$x exit $?"
