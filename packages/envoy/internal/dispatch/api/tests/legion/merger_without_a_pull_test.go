@@ -35,29 +35,18 @@ func TestAMergerWithoutAPullKeepsItsFirstPlace(t *testing.T) {
 			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
 			f.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": true},
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
-			confirm := func(attempt string, worker testserver.TourCaller) string {
-				t.Helper()
-				binding := uuid.NewString()
-				apitest.WantStatus(t, "confirm launch 1 with no pull request", f.Call(t, http.MethodPut,
-					"/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
-						"team_run": f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
-						"repository": apitest.SettlementRepo, "revision": apitest.TaskWorkflowHead,
-						"readiness_revision": f.LaunchRevision(t, attempt),
-					}), http.StatusOK)
-				return binding
-			}
 			work, implementer := f.Take(t, "work", f.Team), f.Worker(t, "session-pull-free-implementer")
-			f.ReportFor(t, work, confirm(work, implementer), implementer,
+			f.ReportFor(t, work, f.ConfirmRevision(t, work, implementer, apitest.TaskWorkflowHead), implementer,
 				report.Facts{Summary: "Done with no pull request", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 			review, reviewer := f.Take(t, "review", f.Team), f.Worker(t, "session-pull-free-reviewer")
-			f.ReportReview(t, review, confirm(review, reviewer), reviewer, "pass")
+			f.ReportReview(t, review, f.ConfirmRevision(t, review, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
 			slots := generatedRoleSlots(f.Workflow(t), "work", "review")
 			at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" && slot.Ready })
 			if at < 0 {
 				t.Fatalf("the reviewed work has no ready merger: %+v", slots)
 			}
 			merger := testserver.TakeGeneratedRolesTask(t, f, slots[at])
-			confirm(merger, f.Worker(t, "session-pull-free-merger"))
+			f.ConfirmRevision(t, merger, f.Worker(t, "session-pull-free-merger"), apitest.TaskWorkflowHead)
 			first := *apitest.TaskAttemptIn(t, f.Workflow(t), merger).Launches[0].Placement
 			apitest.WantStatus(t, "retire the merger's launch 1", f.Call(t, http.MethodDelete,
 				"/runs/"+merger+"/launches/1", f.Daemon, nil), http.StatusOK)

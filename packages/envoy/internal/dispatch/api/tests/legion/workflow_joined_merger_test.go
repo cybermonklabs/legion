@@ -1380,7 +1380,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							t.Fatalf("the merger cannot launch at the forward merge %s after its launch 1 retired", next)
 						}
 						launchMerger(2, joinPull, joinHead, http.StatusConflict)
-						launchMerger(2, apiPull, apiHead, http.StatusConflict)
+						launchMerger(2, apiPull, next, http.StatusConflict)
 						launchMerger(2, joinPull, next, http.StatusOK)
 						return
 					}
