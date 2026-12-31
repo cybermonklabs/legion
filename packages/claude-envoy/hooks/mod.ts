@@ -900,18 +900,18 @@ function createLink(): SessionLink {
       const submitted = wasSubmitted(arrived)
       const answer = await attribute({ token, uuid: e.uuid, door, submitted, phase: "before-next" })
       if (!answer.saved || (claim.armed !== undefined && Date.now() >= claim.armed.deadline)) {
-        writer.rowRefused(claim)
+        writer.rowRefused(claim, "unsaved")
         return { deny: "the record of this Dispatch message could not be saved" }
       }
     }
     const stored = await next(e).catch((error: unknown) => {
-      if (claim !== undefined) writer.rowRefused(claim)
+      if (claim !== undefined) writer.rowRefused(claim, "refused")
       throw error
     })
     const kept = keptClaim(claim, stored)
     if (stored.deny === undefined) {
       row({ ...arrived, uuid: stored.uuid, message: stored.message }, kept)
-    } else if (claim !== undefined) writer.rowRefused(claim)
+    } else if (claim !== undefined) writer.rowRefused(claim, "refused")
     return stored
   }
 
