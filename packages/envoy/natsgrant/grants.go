@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-func Grants(sessionID string, machineIDs, projects []string, daemonAccount, generation string) (map[string]Permissions, error) {
+func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonAccount, generation string) (map[string]Permissions, error) {
 	session, err := Session(sessionID)
 	if err != nil {
 		return nil, err
@@ -79,11 +79,11 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		if err != nil {
 			return nil, err
 		}
-		grants["Listener("+id+")"] = Listener(id)
-		grants["ListenerHost("+id+")"] = ListenerHost(id)
-		grants["WebhookListener("+id+")"] = WebhookListener(id)
-		grants["WebhookListenerHost("+id+")"] = WebhookListenerHost(id)
-		grants["Dispatch("+id+")"] = Dispatch(id)
+		grants["Listener("+id+")"] = Listener(id, storeWords)
+		grants["ListenerHost("+id+")"] = ListenerHost(id, storeWords)
+		grants["WebhookListener("+id+")"] = WebhookListener(id, storeWords)
+		grants["WebhookListenerHost("+id+")"] = WebhookListenerHost(id, storeWords)
+		grants["Dispatch("+id+")"] = Dispatch(id, storeWords)
 		grants["Host("+id+")"] = Host(id)
 		grants["Edge("+id+", "+list+")"] = edge
 	}

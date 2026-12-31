@@ -94,7 +94,7 @@ func TestARepeatOfAKeptMessageThatCannotBeReadBackIsNotAnsweredAsNoHolder(t *tes
 			reads.Fail(bustest.LastRead, bus.KeptRoleCursorSubject(role), -1)
 		}},
 		{name: "the kept copy", fail: func(reads *bustest.UnreadableReads, _ string) {
-			reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
+			reads.Fail(bustest.SequenceRead, "", -1)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
