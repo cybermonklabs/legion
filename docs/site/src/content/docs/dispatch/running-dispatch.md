@@ -752,8 +752,6 @@ at `delivery_reconcile`, which checks the same App's access and does the work of
 [the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
 A server without an App key does that work too, but its `delivery_reconcile` stays `off`: there, a
 failed read is only in the ERROR line `dispatch delivery: replay owed deliveries`.
-The intake keeps no GitHub authority event: one that never applies goes back to NATS without a
-limit.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
