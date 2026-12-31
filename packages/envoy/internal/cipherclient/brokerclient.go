@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -903,13 +902,26 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 }
 
 func brokerIOError(err error) error {
-	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.EPIPE, io.EOF, io.ErrUnexpectedEOF} {
-		if errors.Is(err, cause) {
-			return cause
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	default:
+		return &brokerIOFailure{
+			text:    redact.Class(err).Error(),
+			matches: func(target error) bool { return errors.Is(err, target) },
 		}
 	}
-	return errors.New(redact.Class(err).Error())
 }
+
+type brokerIOFailure struct {
+	text    string
+	matches func(error) bool
+}
+
+func (e *brokerIOFailure) Error() string        { return e.text }
+func (e *brokerIOFailure) Is(target error) bool { return e.matches(target) }
 
 type holderProofTransport struct {
 	key   *ecdsa.PrivateKey
@@ -1111,7 +1123,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	case !strings.EqualFold(answer.TokenType, "DPoP"):
 		return nil, fmt.Errorf("the broker at %s answered a token_type that is not DPoP, and this grant mints DPoP-bound tokens alone", shown)
 	case answer.RefreshToken != "":
-		return nil, fmt.Errorf("the broker at %s answered a refresh_token, which this grant never issues; a renewal trades a fresh identity token instead", shown)
+		return nil, fmt.Errorf("the broker at %s answered a refresh token (refresh_token), which this grant never issues; a renewal trades a fresh identity token instead", shown)
 	}
 	var expiry json.Number
 	decodeErr := json.Unmarshal(answer.ExpiresIn, &expiry)
