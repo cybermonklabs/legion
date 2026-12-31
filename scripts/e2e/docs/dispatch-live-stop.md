@@ -137,6 +137,7 @@ The script builds and serves that commit separately.
 `old-page-ignores-turn-frame` uses the dashboard at `73ef500901ef80b19ee88ad03fed922b9a44f586`, the commit before Stop: it checks that this older page receives the running turn frame and the withdrawal event, shows its normal update banner, keeps the composer and each turn of the current page, once and in order, and has neither Stop nor withdrawal marks.
 It also shows the instruction rows that the current page hides; the check allows rows that the current page does not have.
 The check reloads the current page before it compares the turns after the withdrawal: the tab that sent a message draws it below later turns until Dispatch's accept window has passed, and a reload draws it at its stored place at once.
+After the reload it waits for the withdrawn message and for the later turn, since the page reads its stored messages and the session's rows apart.
 
 Every build function supplies defaults of `NODE_OPTIONS=--max-old-space-size=2048`, `GOGC=40` and `GOMEMLIMIT=1GiB`.
 The allowlist preserves caller values, including an explicitly empty value, instead of replacing them.

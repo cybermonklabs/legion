@@ -1495,9 +1495,12 @@ async function oldPage(proof: Proof): Promise<void> {
       : undefined
   );
   await banner.waitFor();
-  await first.say("This turn appears after the update banner.");
-  await older.getByText("This turn appears after the update banner.", { exact: true }).waitFor();
+  const last = "This turn appears after the update banner.";
+  await first.say(last);
+  await older.getByText(last, { exact: true }).waitFor();
   await head.reload({ waitUntil: "domcontentloaded" });
+  await marks(head, [body]);
+  await head.getByText(last, { exact: true }).waitFor();
   await sameTurns(head, older);
   await older.getByTestId("agent-composer").getByRole("textbox").waitFor();
   await sawNoStop(older);
