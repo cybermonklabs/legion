@@ -484,7 +484,11 @@ type filteredWorld struct {
 
 func newFilteredWorld(t *testing.T) *filteredWorld {
 	t.Helper()
-	database := storetest.OpenFilled(t, filteredBaseFilled(t))
+	return newFilteredWorldOn(t, storetest.OpenFilled(t, filteredBaseFilled(t)))
+}
+
+func newFilteredWorldOn(t *testing.T, database *store.Store) *filteredWorld {
+	t.Helper()
 	markMeaningVectorGraphsResident(t, database)
 	w := &filteredWorld{database: database, registry: metrics.New(), clock: clocktest.New(time.Now()), depth: filteredDepth}
 	options := filteredServerOptions(t, database)

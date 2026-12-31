@@ -169,6 +169,7 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 
 func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
+	t.Run("result_page_plan_modes", readFilteredVisibilityModes)
 	var untouchedOnce sync.Once
 	var untouchedMarks []filteredMarks
 	untouched := func(t *testing.T) []filteredMarks {
