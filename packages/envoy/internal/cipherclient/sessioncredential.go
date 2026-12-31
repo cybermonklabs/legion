@@ -167,6 +167,9 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 		return c.held, nil
 	}
 	lookup := sessionCacheLookup{dir: getenv("XDG_RUNTIME_DIR"), key: key, log: c.cfg.Log}
+	if lookup.dir == "" {
+		lookup.dir = getenv("XDG_STATE_HOME")
+	}
 	cache, err := lockSessionCache(ctx, lookup, true)
 	if err != nil {
 		return nil, err
@@ -282,9 +285,6 @@ func (t *sessionCredentialTransport) send(r *http.Request) (*http.Response, bool
 	t.mu.Unlock()
 	resp, err := signer.RoundTrip(authorizedCredentialRequest(r, access.token.AccessToken))
 	inactive := err == nil && refusedAsNotActive(resp)
-	if inactive && !access.tokenFile {
-		t.credential.drop(r.Context(), access)
-	}
 	return resp, inactive, err
 }
 

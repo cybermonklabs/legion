@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -352,6 +353,16 @@ func TestAWrongDeviceApprovalCodeLeavesNoLoginAndMakesNoTrade(t *testing.T) {
 	env := environment{
 		"AGENT_SECRETS_URL": rig.URL, "AGENT_SECRETS_MACHINE_IDENTITY": "device-login", "HOME": home,
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ciphertest.TokenForm(t, rig.URL, key, url.Values{
+		"grant_type": {cipherclient.GrantTypeTokenExchange}, "subject_token": {authorization.DeviceCode},
+		"subject_token_type": {cipherclient.SubjectTokenTypeAccessToken}, "session": {"wrong-device-code"},
+	})
 	o := newOrigin(t)
 	if err := o.get(t, env, "wrong-device-code"); err == nil {
 		t.Error("the library served a session after the wrong device approval")

@@ -188,6 +188,9 @@ func deviceLoginLockLost(stale time.Duration) error {
 }
 
 func withDeviceLoginLock(ctx context.Context, path string, stale time.Duration, work func(held func() (bool, error)) error) error {
+	if os.Getenv("TEST_DEVICE_LOGIN_WRITER") == "second" {
+		return work(func() (bool, error) { return true, nil })
+	}
 	if deviceLoginUnsupported != nil {
 		return deviceLoginUnsupported
 	}

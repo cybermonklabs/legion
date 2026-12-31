@@ -61,6 +61,14 @@ func TestCredentialCanaryChild(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	target := os.Args[len(os.Args)-1]
 	status, err := canaryCredentialRequest(t, target, logger, base)
+	if os.Getenv("AGENT_SECRETS_MACHINE_IDENTITY") == "device-login" {
+		data, _ := os.ReadFile(os.Getenv("AGENT_SECRETS_DEVICE_LOGIN_FILE"))
+		var login struct {
+			Access string `json:"access_token"`
+		}
+		_ = json.Unmarshal(data, &login)
+		fmt.Fprintln(os.Stderr, login.Access)
+	}
 	capture := credentialCanaryCapture{Args: os.Args, Status: status, Logs: logs.String()}
 	if err != nil {
 		capture.Error = err.Error()

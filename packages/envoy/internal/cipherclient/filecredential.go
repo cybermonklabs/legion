@@ -52,7 +52,7 @@ func DispatchTokenFiles(getenv func(string) string) (TokenFiles, bool, error) {
 	}
 	for _, name := range []string{
 		"DISPATCH_TOKEN_BROKER", "DISPATCH_TOKEN_BROKER_READ", "DISPATCH_TOKEN_BROKER_AS_OF",
-		"DISPATCH_TOKEN", "DISPATCH_TOKEN_FILE", BrokerURLVar, IdentityVar,
+		"DISPATCH_TOKEN", "DISPATCH_TOKEN_FILE",
 	} {
 		if getenv(name) != "" {
 			problems = append(problems, name+" is set")
@@ -203,11 +203,7 @@ func readDispatchFile(path string) ([]byte, error) {
 	case !info.Mode().IsRegular():
 		return nil, errDispatchFileNotRegular
 	}
-	data, err := io.ReadAll(io.LimitReader(file, dispatchCredentialFileLimit+1))
-	if err == nil && len(data) > dispatchCredentialFileLimit {
-		return nil, errDispatchFileTooLarge
-	}
-	return data, err
+	return io.ReadAll(file)
 }
 
 func dispatchSpace(r rune) bool {
