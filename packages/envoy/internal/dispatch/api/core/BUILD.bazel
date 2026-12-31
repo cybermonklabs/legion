@@ -291,6 +291,7 @@ go_library(
         "project_proven_sessions.go",
         "project_repositories.go",
         "project_scope.go",
+        "pull_request_sight.go",
         "question_map_etag.go",
         "rank_order.go",
         "read_classes.go",
@@ -451,6 +452,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/attributiontext",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",

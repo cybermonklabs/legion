@@ -124,6 +124,10 @@ func SeenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 		return keys, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
+	return seenIssueKeysOf(ctx, q, viewer, keys)
+}
+
+func seenIssueKeysOf(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) ([]string, error) {
 	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
 		where not `+access.IssueKeyHiddenClause("k.key", "$2")+`
 		order by k.ordinality`, keys, access.VisibilityArgument(viewer))
