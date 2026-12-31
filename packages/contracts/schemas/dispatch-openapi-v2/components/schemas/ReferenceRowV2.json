@@ -42,11 +42,22 @@
     "node": {
       "$ref": "#/components/schemas/GraphNode"
     },
+    "relation": {
+      "enum": [
+        "members",
+        "links",
+        "linked_from",
+        "mentions_out",
+        "mentions_in"
+      ],
+      "type": "string"
+    },
     "via": {
       "$ref": "#/components/schemas/ReferenceVia"
     }
   },
   "required": [
+    "relation",
     "node",
     "name",
     "kinds",

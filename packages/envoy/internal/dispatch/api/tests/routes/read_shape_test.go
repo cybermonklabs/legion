@@ -177,6 +177,8 @@ func TestTheIssueReferencesReadsNoteTheirShape(t *testing.T) {
 			status: http.StatusOK, shape: "limit=5;offset=2;relation=linked_from"},
 		{name: "a v2 page of links", route: v2, key: issue.Key, query: "relation=links&limit=3",
 			status: http.StatusOK, shape: "limit=3;offset=0;relation=links"},
+		{name: "a v2 page of two lists", route: v2, key: issue.Key, query: "relation=linked_from,members&limit=3",
+			status: http.StatusOK, shape: "limit=3;offset=0;relation=members,linked_from"},
 		{name: "a v2 page of the newest mentions in", route: v2, key: issue.Key, query: "relation=mentions_in&limit=200&offset=50",
 			status: http.StatusOK, shape: "limit=200;offset=50;relation=mentions_in"},
 		{name: "a v2 page of the newest mentions out", route: v2, key: issue.Key, query: "relation=mentions_out",
