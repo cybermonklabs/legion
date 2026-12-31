@@ -20,11 +20,13 @@ export const DELIVERY_LEDGER_TTL_MS = DELIVERY_DUPLICATE_WINDOW_MS;
 
 export const DELIVERY_LEDGER_LIMIT = 20_000;
 
-export const LedgerEntrySchema = z.object({
-  event_id: z.string().min(1).optional(),
-  dedupe_key: z.string().min(1).optional(),
-  at: z.number(),
-});
+export const LedgerEntrySchema = /* @__PURE__ */ lazySchema("LedgerEntrySchema", () =>
+  z.object({
+    event_id: z.string().min(1).optional(),
+    dedupe_key: z.string().min(1).optional(),
+    at: z.number(),
+  })
+);
 
 export type LedgerEntry = z.infer<typeof LedgerEntrySchema>;
 
@@ -143,6 +145,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   let unreleasedShortKeys = new Set<string>();
   let unwritten: LedgerEntry[] = [];
   let writtenState: string | undefined;
+  let openWrites = 0;
   let writes: Promise<void> = Promise.resolve();
   let left: Promise<boolean> | undefined;
   let epoch = 0;
@@ -197,9 +200,11 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   const save = async (): Promise<boolean> => {
     const json = stateJSON();
     const delivered = unwritten;
-    if (json === writtenState && delivered.length === 0) return true;
+    const isWritten = json === writtenState && openWrites === 0;
+    if (isWritten && delivered.length === 0) return true;
     unwritten = [];
-    const state = json === writtenState ? undefined : (JSON.parse(json) as LedgerState);
+    const state = isWritten ? undefined : (JSON.parse(json) as LedgerState);
+    openWrites += 1;
     try {
       const saved = await host.write({
         delivered,
@@ -213,6 +218,8 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       unwritten = [...delivered, ...unwritten];
       log("delivery ledger: could not persist the state; the next write carries it", error);
       return false;
+    } finally {
+      openWrites -= 1;
     }
   };
 
@@ -322,7 +329,10 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     },
     async leave() {
       const isUntouched =
-        writtenState === undefined && unwritten.length === 0 && stateJSON() === emptyJSON;
+        writtenState === undefined &&
+        openWrites === 0 &&
+        unwritten.length === 0 &&
+        stateJSON() === emptyJSON;
       if (isUntouched || writeSession() === undefined) return true;
       left = save();
       return await left;

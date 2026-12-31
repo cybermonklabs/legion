@@ -17860,6 +17860,36 @@ describe("envoy OMP extension", () => {
       expect(parts.at(-1)?.startedAt).toBeGreaterThanOrEqual(before);
     });
 
+    test("sends a failed reply with Oh My Pi's words in its own row", async () => {
+      const { context, fixture } = await bootDirectSession("failed-reply-stream");
+      natsState.controls
+        .get("agentstream.ses_delivery.control")
+        ?.push(JSON.stringify({ type: "watch", v: 1 }));
+      await settle();
+      const message = {
+        content: [],
+        errorMessage: "429 Too Many Requests",
+        role: "assistant",
+        stopReason: "error",
+        timestamp: 10,
+      };
+      await fixture.handlers.get("message_start")?.({ message }, context);
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      const rows = () =>
+        natsState.published
+          .filter((published) => published.subject === "agentstream.ses_delivery.frames")
+          .map((published) => JSON.parse(new TextDecoder().decode(published.data)))
+          .filter((frame) => frame.kind === "message")
+          .map((frame) => frame.message);
+      await until("the reply sent", () => rows().some((row) => row.id === "a10"));
+      expect(rows().at(-1)).toMatchObject({
+        failure: { title: "Oh My Pi reply failed", words: "429 Too Many Requests" },
+        id: "a10",
+        parts: [],
+        role: "assistant",
+      });
+    });
+
     const cardFrames = () =>
       natsState.published
         .filter((published) => published.subject === "agentstream.ses_delivery.frames")

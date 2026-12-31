@@ -268,7 +268,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let attributing: Promise<unknown> = Promise.resolve()
   let personAppending: Promise<void> | undefined
   const storedPrompts = new Map<string, StoredPrompt>()
-  const enteredKeys = new Set<string>()
+  const enteredNames = new Map<string, WriteName>()
   const appendedRows = new Set<{ readonly text: string }>()
 
   const arrived = (): Arrival => ({ at: Date.now(), order: ++arrivals })
@@ -451,7 +451,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     delete row.quote
   }
 
-  const giveBack = (messages: readonly { message: ModUnreadMessage; id?: string }[]): void => {
+  const giveBack = (
+    messages: readonly { message: ModUnreadMessage; id?: string; name?: WriteName }[],
+  ): void => {
     if (messages.length === 0) return
     send({
       kind: "rows-given-back",
@@ -459,6 +461,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       messageIds: messages.flatMap(({ message }) =>
         message.kind === "person" ? message.messageId : [],
       ),
+      tokens: messages.flatMap(({ name }) => name?.token ?? []),
     })
   }
 
@@ -912,7 +915,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       .then((entered) => {
         if (entered && row.refusal() === undefined) {
           turnPrompts.delete(prompt)
-          if (name !== undefined && row.isAwaited()) enteredKeys.add(name.key)
+          if (name !== undefined && row.isAwaited()) enteredNames.set(name.key, name)
           void sleep(PROMPT_ROW_MS).then(row.drop)
           return
         }
@@ -923,7 +926,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     void row.settled.then((end) => {
       if (session !== sessionsEnded || turnPrompts.has(prompt)) return
       if (end === "refused" || end === "unsaved") holdRow(message, [], name, arrival)
-      if (end !== "unseen" || name === undefined || !enteredKeys.delete(name.key)) return
+      if (end !== "unseen" || name === undefined || !enteredNames.delete(name.key)) return
       void remember(engine, name, { as: "prompt" })
     })
   }
@@ -1051,7 +1054,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     for (const [uuid, { name }] of storedPrompts) {
       if (isSame(name)) return { as: "row", uuid, waits: true }
     }
-    return enteredKeys.has(key) ? { as: "prompt", waits: true } : undefined
+    return isSame(enteredNames.get(key)) ? { as: "prompt", waits: true } : undefined
   }
 
   const earlierWrite = async (
@@ -1410,7 +1413,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       counted.clear()
       turnPrompts.clear()
       storedPrompts.clear()
-      enteredKeys.clear()
+      enteredNames.clear()
       written.clear()
       for (const waiting of awaitedRows) {
         waiting.isForeign = true
@@ -1419,17 +1422,17 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     },
     claimRow(content) {
       const claimed = claimAwaited(content, false)
-      if (claimed?.name !== undefined) enteredKeys.add(claimed.name.key)
+      if (claimed?.name !== undefined) enteredNames.set(claimed.name.key, claimed.name)
       return claimed
     },
     rowStored({ name, prompt, quoted = [], settle }, uuid) {
-      if (name !== undefined) enteredKeys.delete(name.key)
+      if (name !== undefined) enteredNames.delete(name.key)
       for (const row of rowsOf(quoted)) row.quote = "stands"
       if (prompt?.session === sessionsEnded) storePrompt(uuid, prompt, name)
       settle?.({ uuid })
     },
     rowRefused({ name, settle }, refusal) {
-      if (name !== undefined) enteredKeys.delete(name.key)
+      if (name !== undefined) enteredNames.delete(name.key)
       settle?.(refusal)
     },
     isNeeded: ({ quoted }) =>

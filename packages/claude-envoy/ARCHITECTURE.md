@@ -11,6 +11,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - The mod (`hooks/mod.ts`): a Claude Code mod the server reaches over a socket of the session's own, the only way a message reaches a terminal session's model.
   In a Legion pane, `legion claude-bridge` takes the deliveries instead.
+  On the socket of its present session the mod takes any server, and on the socket of each older session only a server that names the present one.
 
 - The build makes each role's Claude Code plugin from the sources an Oh My Pi role uses: pi-shared's role skill table, pi-legion's `agents/` and the pinned community skill releases.
   `LEGION_HOOKS` and `writeLegionHooks` in `scripts/build.ts` write the Legion hooks to `legion/roles/<role>/legion/hooks/hooks.json`.
@@ -91,7 +92,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Where a turn ends by itself and a message still waits, one prompt quotes it and starts a turn (`pointAtUnread`).
   A row that Claude Code answers while a turn ends waits for that prompt with the others (`ending`).
   No second prompt quotes it where that turn fails too: its row stands in the conversation, so whatever request comes next reads it.
-  A prompt that starts no turn is sent again, four times for one message over all turns (`WAKES_MAX`), and one that comes after its messages were read goes in without their words (`isNeeded`).
+  A prompt that starts no turn is sent again, but at most four prompts in all quote one message (`WAKES_MAX`), and one that comes after its messages were read goes in without their words (`isNeeded`).
   A message whose row Claude Code still refuses then goes back to Envoy, which sends it again (`rows-given-back`), so an idle session keeps no message that nothing shows.
   A card that Envoy no longer keeps does not go back: the mod writes it for the next prompt (`isOpen`).
   A message that came during a turn, before the model's answer, counts only at a step after that answer (`awaitsAnswer` in `hooks/mod-writer.ts`), since an Escape before it can take the row out.
@@ -307,6 +308,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   What Codex's own queue is given is on record first, in every kind of session, so a server that starts later looks for it there before it gives the message again.
   A Retry waits for its first attempt in the same way, also in the server that gave it:
   the first attempt's line answers for both, and the Retry goes to Codex only once Codex has the first no more and wrote no line of it.
+  In a pod, a `/new` can stop the older thread's delivery between the record of a hand-over and its `codex queue` run.
+  The process keeps what it knows of its own runs over the change of threads, so the new thread gets such a message at once, and waits for a run that has started (`codexAdds` in `src/codex/codex-takes.ts`).
+  It does not hand on that a run has ended well, since Codex can have such a message out of its queue before it writes a line of it.
   A message that finds the turn over, by its own look at the transcript or while it is prepared, first hands Codex what waited in that turn, so no message goes before an earlier one.
   After a move to another session, a sweep that finds the role not known puts a message that it took back in its inbox, and a later sweep decides again.
 

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  In a Codex pod, a message that arrives just as a person runs `/new` shows in the new thread at once.
+  Before, it could wait there for more than 40 seconds.
+time: 2026-12-31T10:20:00Z
+custom:
+  Issue: INFRA-8612
