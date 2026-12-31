@@ -54,6 +54,10 @@ func TestRankAcrossProjects(t *testing.T) {
 	run("a write beside a create of an earlier release", testCrossRankBesideAnEarlierCreate)
 	run("creates and moves of two projects at once all finish", testCrossRankWritesFinishUnderContention)
 	run("a create beside a board move and a read mark", testCrossRankCreateBesideMoveAndReadMark)
+	run("lock back-off refuses a create and a move past its limit", testLockBackOffRefusal)
+	run("lock back-off counts once across a close's writes", testLockBackOffOneCount)
+	run("lock back-off opens a new close window after its wait", testLockBackOffRenewsCloseWindow)
+	run("lock back-off waits for one owner lock alone", testLockBackOffWaitsForOneOwner)
 }
 
 func testCrossRankConcurrentGap(t *testing.T) {
