@@ -1,6 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
+
+REQUIRED_MEMBERS = ["TestTheServerEnforcesTheDocumentsRequiredMembers"]
 
 go_library(
     name = "app",
@@ -8,8 +10,11 @@ go_library(
         "all_routes.go",
         "bridge_testhooks.go",
         "compose.go",
+        "huma.go",
         "modules.go",
         "modules_testhooks.go",
+        "openapi.go",
+        "sets.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -17,7 +22,11 @@ go_library(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/app/docbuild",
+        "//packages/envoy/internal/dispatch/app/humaconfig",
+        "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/roles",
     ],
 )
 
@@ -26,15 +35,97 @@ go_test(
     size = "small",
     srcs = [
         "absent_fields_test.go",
+        "document_members_test.go",
+        "huma_test.go",
+        "main_test.go",
         "modules_hooks_test.go",
         "modules_test.go",
+        "openapi_served_test.go",
+        "openapi_test.go",
+        "refusal_headers_test.go",
+        "required_members_scratch_test.go",
+        "required_members_test.go",
+        "scratch_forms_test.go",
+        "scratch_past_test.go",
+        "scratch_rig_test.go",
+        "scratch_write_test.go",
+        "sets_test.go",
+        "update_hooks_test.go",
+        "update_plain_test.go",
     ],
+    args = ["-test.skip=" + anchored(REQUIRED_MEMBERS)],  # keep
     data = [
         "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep
     ],
+    deadline = 60,  # keep
+    services = ["postgres"],  # keep
+    shared_inner = True,  # keep
     deps = [
         ":app",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/app/humadoc",
+        "//packages/envoy/internal/dispatch/app/humadoc/humadoctest",
+        "//packages/envoy/internal/dispatch/app/scratch/scratchhandlers",
+        "//packages/envoy/internal/dispatch/app/scratch/scratchops",
         "//packages/envoy/internal/dispatch/apptest",
+        "//packages/envoy/internal/dispatch/apptest/callerfixture",
+        "//packages/envoy/internal/dispatch/apptest/requiredmembers",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
+        "//packages/envoy/internal/dispatch/platform/refusalform",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/sidebyside/comparison",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/testlimits",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = "required_members_%d_test" % part,
+        size = "small",
+        timeout = "short",
+        of = "app_test",
+        args = [
+            "-test.short",
+            "-test.run=" + anchored(REQUIRED_MEMBERS),
+            "-share=%d/4" % part,
+        ],
+        data = [
+            "testdata/required-members-mismatches.txt",
+            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        ],
+        deadline = 60,
+        env = {"ENVOY_TEST_BINARIES": json.encode([{
+            "binaries": [{
+                "flags": [
+                    "-tags",
+                    "testhooks",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+            }],
+            "command": "envoy-dispatch",
+        }])},
+        shared = True,
+        # The world's database is dumped once and restored for each server.
+        tools = ["postgresql"],
+    )
+    for part in range(1, 5)
+]

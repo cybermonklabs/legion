@@ -67,7 +67,8 @@ type JudgeAdmission struct {
 // limited credential may do there, how its body is bounded and keyed, its shape columns, its
 // refusals and its command bindings. A route file's declaration and a row state these as flat
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
-// (WithDefaults).
+// (WithDefaults). TestHook is a route that only a server with the test-hooks flag serves, at its
+// /api/v1 path and at a twin under /api/v2/_test.
 type Policy struct {
 	Caller                  Caller
 	Authorities             []AuthorityRule
@@ -96,6 +97,7 @@ type Policy struct {
 	TargetsPathIssue        bool
 	SendsOnLaterPost        bool
 	OutsideTeam             OutsideTeam
+	ProjectScopedCallers    bool
 	CallerIntrospection     bool
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -129,6 +131,7 @@ type Policy struct {
 	RefusesCut              bool
 	RefusesClosedOwner      bool
 	AbsentFields            []absent.Field
+	TestHook                bool
 }
 
 // WithDefaults is p with each field it leaves at its zero value taken from defaults.
@@ -261,8 +264,7 @@ const (
 	ScopeDeployment WriteScope = "deployment"
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
 	ScopeProjectInBody WriteScope = "project-in-body"
-	// answer belongs to, so the project check passes it through (withinProjectScope) and this
-	ScopeNoWrite WriteScope = "no-write"
+	ScopeNoWrite       WriteScope = "no-write"
 )
 
 func (rule ScopeRule) String() string {
@@ -309,17 +311,20 @@ type PositionField struct {
 
 type PositionType string
 
-// resolver the project check calls (withinProjectScope, projectResolver): the project of the
+// ProjectPath is the object of a route's path whose project the project check resolves.
 type ProjectPath int
 
+// RequestBody is what a route reads of its request's body. WritesContent is an upload whose bytes
+// the server writes to a document.
 type RequestBody struct {
-	Kind        BodyKind
-	Type        any
-	Arms        map[string]reflect.Type
-	Optional    bool
-	Opaque      string
-	TextChecked bool
-	Sensitive   bool
+	Kind          BodyKind
+	Type          any
+	Arms          map[string]reflect.Type
+	Optional      bool
+	Opaque        string
+	TextChecked   bool
+	Sensitive     bool
+	WritesContent bool
 }
 
 type RequestPart string
