@@ -228,7 +228,8 @@ function flagsFor(out: string, ...matched: string[]) {
 
 // Each search starts the bundle in a new Bun process, and that process evaluates every module the
 // bundle holds before it reads the run. The zod contracts were most of that work: about 0.08 s of
-// CPU and 2,600 page faults in each of the file's 70 or so starts (INFRA-9347).
+// CPU and 2,600 page faults in each of the file's 70 or so starts (INFRA-9347). This row reads one
+// small file after a bundle of about 0.2 s, so it keeps Bun's own 5 s row limit, not the file's.
 test("visible-world.ts's bundle holds neither zod nor the scenario contracts", () => {
   bundle();
   const meta: unknown = JSON.parse(readFileSync(BUNDLE_INPUTS, "utf8"));
@@ -238,7 +239,7 @@ test("visible-world.ts's bundle holds neither zod nor the scenario contracts", (
     expect.arrayContaining(["visible-world.ts", "run-fields.ts"])
   );
   expect(inputs.filter((input) => /(^|\/)zod\/|-contracts\.ts$/.test(input))).toEqual([]);
-});
+}, 5_000);
 
 test("a native module is inspected completely and finds another run after 64 MiB", () => {
   const run = runIn(works.large, {});
