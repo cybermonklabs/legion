@@ -578,6 +578,9 @@ func TestARepositoryCorrectionBreaksItsPodButAnExplicitRequestDoesNot(t *testing
 			} else {
 				newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
 			}
+			for _, role := range roles {
+				rig.reportsBackgroundWork(role, "subagent")
+			}
 			rig.tick()
 			for _, role := range roles {
 				if c := rig.awaitInRound(role, podUpdateRound); runtime.Breaks(c.UpdateReasons) != tc.corrected {

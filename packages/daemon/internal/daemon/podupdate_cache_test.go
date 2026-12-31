@@ -78,8 +78,8 @@ func TestPodUpdateWaitsForTheReplacementRepositoryCache(t *testing.T) {
 	if records, refused := rig.replacementRecords(), len(rig.notDue()); records != 0 || refused != 0 {
 		t.Fatalf("with a cold cache, replacement records = %d and final cache checks = %d; want neither", records, refused)
 	}
-	if notices := rig.notices(); len(notices) != 1 || !strings.Contains(notices[0].Reason, newRepo.String()) {
-		t.Fatalf("late-round notices = %+v; want one naming the unready replacement cache", notices)
+	if notices := rig.notices(); len(notices) != 0 {
+		t.Fatalf("notices = %+v; want none: a round that waits tells nobody, whatever its age", notices)
 	}
 
 	ready[newRepo] = true
@@ -135,39 +135,6 @@ func TestALaunchChecksTheCacheOfItsPreparedRepository(t *testing.T) {
 	}
 	if got := rig.rt.CallsOf("ReplaceRoundPodAtLaunch"); len(got) != 1 || got[0].PodUID != podUpdatePod {
 		t.Fatalf("Resume replaced %+v, want the round's pod %s once", got, podUpdatePod)
-	}
-}
-
-func TestAnUnreadRepositoryDoesNotSpendTheRoundsLateCacheNotice(t *testing.T) {
-	t.Parallel()
-	role := claim.RoleImplementer
-	rig := newPodUpdateRig(t, readyWorker(role))
-	rig.driftsBy(driftOf(runtime.DriftFloor))
-	ready := map[ghrepo.Repository]bool{roundTestRepository: true}
-	rig.s.runtime = &podUpdateCacheRuntime{Runtime: rig.rt, ready: ready}
-	rig.tick()
-	rig.awaitInRound(role, podUpdateRound)
-	rig.signal(role, "")
-	rig.settleAll()
-
-	readRepository := rig.s.plan.recordedRepository
-	rig.s.plan.recordedRepository = func(context.Context, string) (string, error) {
-		return "", errors.New("the issue record read failed")
-	}
-	rig.clock.advance(podUpdateGrace + time.Minute)
-	rig.sweepsSettled(1)
-	if got := rig.claimOf(role).UpdateRound; got != podUpdateRound || len(rig.replacements()) != 0 {
-		t.Fatalf("while the repository was unreadable, round = %q and replacements = %d; want the same round and no replacement", got, len(rig.replacements()))
-	}
-	if got := rig.notices(); len(got) != 0 {
-		t.Fatalf("an unread issue record consumed the round's late notice: %+v", got)
-	}
-
-	rig.s.plan.recordedRepository = readRepository
-	ready[roundTestRepository] = false
-	rig.sweepsSettled(1)
-	if got := rig.notices(); len(got) != 1 || !strings.Contains(got[0].Reason, podUpdateRepo) {
-		t.Fatalf("late notices after reading the record and finding a cold cache = %+v; want one naming that cache", got)
 	}
 }
 

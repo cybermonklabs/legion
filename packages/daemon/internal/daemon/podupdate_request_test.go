@@ -128,6 +128,9 @@ func TestPodUpdateTheControllerAsksForIsCarriedToThePodsReplacementWithNoDrift(t
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	for _, role := range roles {
+		rig.reportsBackgroundWork(role, "subagent")
+	}
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 
 	route.answered(podUpdateIssue, requestedRound)
@@ -135,16 +138,16 @@ func TestPodUpdateTheControllerAsksForIsCarriedToThePodsReplacementWithNoDrift(t
 		rig.awaitInRound(role, podUpdateRound)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %d times before any role answered", len(calls))
+		t.Fatalf("ReplacePod called %d times while both roles' subagents ran", len(calls))
 	}
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.tick()
 	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %d times while the tester had not answered", len(calls))
+		t.Fatalf("ReplacePod called %d times while the tester's subagent ran", len(calls))
 	}
 	rig.signal(claim.RoleTester, "")
 
-	calls := rig.awaitReplacement(1, "once every role answered the round the controller asked for over a pod that never drifted")
+	calls := rig.awaitReplacement(1, "once nothing held the round the controller asked for over a pod that never drifted")
 	if calls[0].Pod.Locator == nil || calls[0].Pod.Locator.Sandbox.PodUID != podUpdatePod {
 		t.Fatalf("ReplacePod called with %+v, want a process of pod %s", calls[0].Pod, podUpdatePod)
 	}

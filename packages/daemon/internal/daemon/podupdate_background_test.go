@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	backgroundWaitLine    = "supervise: every worker of this update round has answered and no turn runs; the replacement waits for the background work its roles report, or for the round's bound"
+	backgroundWaitLine    = "supervise: the pod of this update round is held; the replacement waits until nothing holds it"
 	backgroundTwoPodsLine = "supervise: the claims of this issue run in two pods now; this round's replacement waits for the one in flight"
 	backgroundNotDueLine  = "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open"
 )
@@ -60,10 +60,8 @@ func heldLines(t *testing.T, rig *podUpdateRig) []map[string]any {
 		if line["issue"] != podUpdateIssue || line["round"] != podUpdateRound {
 			t.Errorf("the hold's line is %+v, want it of issue %s and round %s", line, podUpdateIssue, podUpdateRound)
 		}
-		for _, field := range []string{"working", "unanswered"} {
-			if _, present := line[field]; present {
-				t.Errorf("the hold's line carries %s, want no list but the hold's own: %+v", field, line)
-			}
+		if _, present := line["unanswered"]; present {
+			t.Errorf("the hold's line carries unanswered, want no answer read: %+v", line)
 		}
 	}
 	return lines

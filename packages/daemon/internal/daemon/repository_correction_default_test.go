@@ -208,19 +208,6 @@ func TestRepositoryCorrectionOpensAnOrdinaryRoundForEachIssueADefaultChangeMoved
 			if first.UpdateRound == other.UpdateRound {
 				t.Fatalf("both issues are in the round %q, want a round of each issue's own pod", first.UpdateRound)
 			}
-			rounds := map[string]string{podUpdateIssue: podUpdateRound, defaultChangeSecondIssue: defaultChangeSecondRound}
-			pods := map[string]string{podUpdateIssue: podUpdatePod, defaultChangeSecondIssue: defaultChangeSecondPod}
-			for issue := range rounds {
-				asks := rig.asksOn(issue)
-				if len(asks) != 1 {
-					t.Errorf("%s was asked %d times, want once, by its own round", issue, len(asks))
-				}
-				for _, ask := range asks {
-					if ask.Round != rounds[issue] || ask.Pod != pods[issue] {
-						t.Errorf("the ask on %s is of round %s of pod %s, want round %s of pod %s", issue, ask.Round, ask.Pod, rounds[issue], pods[issue])
-					}
-				}
-			}
 		})
 	}
 }

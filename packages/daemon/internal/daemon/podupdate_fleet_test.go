@@ -299,6 +299,18 @@ func (r *fleetRig) signal(issue string, role claim.Role, head string) {
 	}
 }
 
+// holdsWithSubagent reports a running subagent of the role's current process, which holds its pod.
+func (r *fleetRig) holdsWithSubagent(issue string, role claim.Role) {
+	r.t.Helper()
+	c := r.machineOf(issue, role).Claim()
+	known, err := r.sup.store.PutClaimActivity(r.ctx, c.Token, c.Generation, claim.SessionActivity{
+		At: r.clock.Now().UTC(), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"subagent"}},
+	})
+	if err != nil || !known {
+		r.t.Fatalf("report the running subagent of %s's %s: known %v, %v", issue, role, known, err)
+	}
+}
+
 func (r *fleetRig) handle(issue string, role claim.Role, ev supervise.Event) {
 	r.t.Helper()
 	if err := r.machineOf(issue, role).Handle(r.ctx, ev); err != nil {
