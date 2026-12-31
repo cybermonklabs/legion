@@ -207,6 +207,54 @@ const orders = [
     order:
       "the host refuses the oldest → refuse is answered by another copy of the service → the program stops → mail is answered from behind",
   },
+  {
+    name: "a page that comes further than its read has named is progress, also up to a number from an earlier connection",
+    start: "a refusal beside a mailbox that came and went",
+    order:
+      "a new connection takes the place of the old one → a message gets a second number → mail is answered with more → mail is answered with a wait → time passes → the rights shrink → time passes",
+  },
+  {
+    name: "a wait that the page of an older try names for another mailbox holds the reads",
+    start: "a read that waits since it named a mailbox",
+    order:
+      "the mailboxes are restored → a copy of another project is stored → heartbeat is answered by another copy of the service → time passes → the host follows its topic once more → the session moves on its path → list is answered, and its topics have to wait → another program has stored a list → mail is answered from behind → mail is answered with a wait",
+  },
+  {
+    name: "a copy that the host has put off may hold the place although a page from the start leaves it out",
+    start: "a put-off message behind a mailbox that came and went",
+    order:
+      "a message for a mode comes live → time passes → a copy is stored, and its live copy is lost → mail is answered from behind → another program has handled a copy → receipt is answered by another copy of the service → the host puts off the oldest",
+  },
+  {
+    name: "a saved gap of a full record waits for the first page where another mailbox is the present one",
+    start: "a refused read whose mail has all come",
+    order:
+      "a handled message gets a second number → the log and the records are restored → mail is answered from a full record → receipt is answered by another copy of the service → mail is answered from a full record",
+  },
+  {
+    name: "an end may wait for the first page that can bring back a mailbox with a handled message",
+    start: "a second word on a mailbox that stands again behind an older page",
+    order:
+      "the host handles the newest → the host ends the session → a new connection takes the place of the old one → mail is answered → receipt is answered → the connection breaks → the host puts off the oldest",
+  },
+  {
+    name: "a stop may wait for the next page that can show a refused message",
+    start: "a handled copy beside two open ones",
+    order:
+      "receipt is answered by another copy of the service → mail is answered with more → time passes → the program stops → receipt is answered by another copy of the service → the host refuses the oldest",
+  },
+  {
+    name: "a newer list after a move is judged by the topics that the host has named and not yet saved",
+    start: "a whole list beside an unsaved removal",
+    order:
+      "the session moves on its path → another program has stored a list → list is answered, and its topics have to wait → the service takes a topic off → list is answered, and its topics have to wait",
+  },
+  {
+    name: "the tries of two refusals from before the present mailbox leave no more ways open than the refusals",
+    start: "a refusal that has to wait",
+    order:
+      "the host refuses the oldest → refuse has to wait for a minute → time passes → time passes → time passes → time passes → time passes → heartbeat is answered by another copy of the service → a copy comes live",
+  },
 ];
 
 for (const { name, start, order } of orders) {
