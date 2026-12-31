@@ -30,8 +30,10 @@ import (
 // a second sign-in of that person waits behind it. An enrollment holds its link's row from its
 // settlement (store.LockPasskeyLink) through the person's sessions' lock, which waits past the
 // default, and a removal that withdraws the person's unused links (withdrawUnlistedLinks) waits
-// behind it. The session owners' lock that accessrule.RecordReachedProjects takes is held to the
-// same in its own package.
+// behind it. An invited person's passkey sign-in holds their row for update from its settlement
+// through its link's and sessions' lock waits, and an owner write that names them (OwnerAllowed)
+// waits behind it. The session owners' lock that accessrule.RecordReachedProjects takes is held to
+// the same in its own package.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -80,6 +82,7 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a new invited person's row behind another first sign-in of theirs (PrepareInvitedMember)", Hold: newInvitedMember, Wait: newInvitedMember},
 		{Name: "a session's person and proof (TieSession)", Hold: sessionTie, Wait: sessionTie},
 		{Name: "an unlisted person's unused link behind its enrollment (withdrawUnlistedLinks)", Hold: enrollingLink, Wait: withdrawal},
+		{Name: "a person's row behind their passkey sign-in (OwnerAllowed)", Hold: invitedMember, Wait: ownerWrite},
 	})
 }
 
