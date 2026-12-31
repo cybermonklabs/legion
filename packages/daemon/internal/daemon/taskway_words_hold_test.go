@@ -53,6 +53,8 @@ type heldWords struct {
 	token     claim.Token
 	ahead     time.Duration
 	failCheck atomic.Bool
+	planText  func(task string) string
+	workspace func(task string) string
 }
 
 func newHeldWords(t *testing.T, issues []record.Issue, role claim.Role) *heldWords {
@@ -66,6 +68,18 @@ func newHeldWords(t *testing.T, issues []record.Issue, role claim.Role) *heldWor
 			return false, errors.New(checkFailure)
 		}
 		return retroHolds(ctx, c, d)
+	}
+	r.sup.deps.TaskText = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (string, []byte, error) {
+		if w.planText == nil {
+			return d.Task, d.News, nil
+		}
+		return w.planText(d.Task), d.News, nil
+	}
+	r.sup.deps.WorkingCopy = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (string, []byte, error) {
+		if w.workspace == nil {
+			return d.Task, d.News, nil
+		}
+		return w.workspace(d.Task), d.News, nil
 	}
 	r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }
 	r.sup.deps.LiftStop = r.st.LiftClaimStop
@@ -361,6 +375,22 @@ func TestAPersonsStopKeepsTheWordsOfARetroForItsNextRun(t *testing.T) {
 	readyUp(w.ctx, t, w.machine, w.token)
 	w.run(id)
 	w.said("Phase: retro.")
+	wantRowDone(t, w.pool, id)
+}
+
+func TestTheWordsOfARetroNameThePlansTextAndTheWorkingCopyOfTheirSend(t *testing.T) {
+	t.Parallel()
+	closed := retroClosedChild()
+	w := newHeldWords(t, []record.Issue{retroRunningTree(), closed}, claim.RoleImplementer)
+	id := w.start(record.SuperviseRequest{RetroRun: w.openRetroAfterClose(closed, w.token),
+		Task: retroTaskLine(closed) + " The plan's text: first."})
+	w.refusedOnce(id)
+	w.planText = func(task string) string { return strings.Replace(task, "text: first.", "text: second.", 1) }
+	w.workspace = func(task string) string {
+		return strings.Replace(task, "Working copy: branch ", "Working copy: directory /moved, branch ", 1)
+	}
+	w.run(id)
+	w.said("The plan's text: second.", "Working copy: directory /moved, branch ")
 	wantRowDone(t, w.pool, id)
 }
 

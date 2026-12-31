@@ -845,6 +845,9 @@ func (m *Machine) DeliveryHolds(ctx context.Context, d Delivery) (Delivery, stri
 	case drop != keepsTask:
 		return Delivery{}, dropWhy[drop], nil
 	}
+	if d.Task, d.News, err = m.taskTextNow(ctx, d); err != nil {
+		return Delivery{}, "", err
+	}
 	task, news, read, err := m.newsNow(ctx, d)
 	switch {
 	case err != nil:
@@ -853,6 +856,9 @@ func (m *Machine) DeliveryHolds(ctx context.Context, d Delivery) (Delivery, stri
 		return Delivery{}, newsGone, nil
 	case read:
 		d.Task, d.News = task, news
+	}
+	if d.Task, d.News, err = m.workingCopyNow(ctx, d); err != nil {
+		return Delivery{}, "", err
 	}
 	return d, "", nil
 }
@@ -956,12 +962,9 @@ func (m *Machine) rewritePending(ctx context.Context, task string, kept, news []
 
 func (m *Machine) currentTaskText(ctx context.Context) (Delivery, error) {
 	p := m.claim.Pending
-	if m.deps.TaskText == nil || (p.RetroRun == 0 && (p.Phase == "" || p.Generation == 0)) {
-		return *p, nil
-	}
-	task, news, err := m.deps.TaskText(ctx, m.claim, *p)
+	task, news, err := m.taskTextNow(ctx, *p)
 	if err != nil {
-		return Delivery{}, fmt.Errorf("read the text of the task of %s's held task now: %w", m.claim.Token, err)
+		return Delivery{}, err
 	}
 	if task == p.Task && bytes.Equal(news, p.News) {
 		return *p, nil
@@ -998,6 +1001,28 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 	m.log.Info("supervise: the news this task carries was read again from the record; the task is sent as it reads now",
 		"delivery", p.ID, "issue", m.claim.Issue)
 	return true, nil
+}
+
+func (m *Machine) taskTextNow(ctx context.Context, d Delivery) (string, []byte, error) {
+	if m.deps.TaskText == nil || (d.RetroRun == 0 && (d.Phase == "" || d.Generation == 0)) {
+		return d.Task, d.News, nil
+	}
+	task, news, err := m.deps.TaskText(ctx, m.claim, d)
+	if err != nil {
+		return "", nil, fmt.Errorf("read the text of the task of %s's held task now: %w", m.claim.Token, err)
+	}
+	return task, news, nil
+}
+
+func (m *Machine) workingCopyNow(ctx context.Context, d Delivery) (string, []byte, error) {
+	if m.deps.WorkingCopy == nil || (d.Phase == "" && d.RetroRun == 0) || d.NewsOnly {
+		return d.Task, d.News, nil
+	}
+	task, news, err := m.deps.WorkingCopy(ctx, m.claim, d)
+	if err != nil {
+		return "", nil, fmt.Errorf("write again the working copy line of the task held for %s: %w", m.claim.Token, err)
+	}
+	return task, news, nil
 }
 
 func (m *Machine) newsNow(ctx context.Context, d Delivery) (string, []byte, bool, error) {
@@ -1496,12 +1521,9 @@ func (m *Machine) answeredBeforePrompt(send *sending) bool {
 
 func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 	p := m.claim.Pending
-	if m.deps.WorkingCopy == nil || (p.Phase == "" && p.RetroRun == 0) || p.NewsOnly {
-		return nil
-	}
-	task, news, err := m.deps.WorkingCopy(ctx, m.claim, *p)
+	task, news, err := m.workingCopyNow(ctx, *p)
 	if err != nil {
-		return fmt.Errorf("write again the working copy line of the task held for %s: %w", m.claim.Token, err)
+		return err
 	}
 	if task == p.Task && bytes.Equal(news, p.News) {
 		return nil
