@@ -7,13 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -42,8 +40,6 @@ func countWritten(t *testing.T, database *store.Store) (written string) {
 	return written
 }
 
-// settleWrites ends what the writes before it still store: an edited document stores its version and its question blocks
-// only after a pause, which can fall between two counts.
 func settleWrites(t *testing.T, served *api.ServerForTest) {
 	t.Helper()
 	testserver.AwaitBackgroundWrites(t, served)
@@ -64,8 +60,6 @@ func namesOfStoredRows(t *testing.T, database *store.Store) (names []string) {
 	return names
 }
 
-// requireWritten holds a first send to a write that took place. Two refusals of one key compare as equal, so a test of a
-// repeat that doesn't ask this proves nothing.
 func requireWritten(t *testing.T, what string, answer *httptest.ResponseRecorder, status int) {
 	t.Helper()
 	if answer.Code != status || apitest.Replayed(answer) {
@@ -119,118 +113,156 @@ var stepsStillTaken = []string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
 
-func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
-	t.Parallel()
-	const halves = 2
-	var found sync.Mutex
-	refused := map[string]int{}
-	var sentByAToken, stillTaken []string
-	note := func(add func()) {
-		found.Lock()
-		defer found.Unlock()
-		add()
-	}
-	t.Run("steps", func(t *testing.T) {
-		for half := range halves {
-			t.Run(fmt.Sprintf("half %d of %d", half+1, halves), func(t *testing.T) {
-				t.Parallel()
-				tour := witnessedTour(t)
-				for at, step := range testserver.TourSteps() {
-					if at%halves != half {
-						continue
-					}
-					route := tour.StepRoute(t, step)
-					if !core.KeyedMethodForTest(route) {
-						continue
-					}
-					t.Run(step.NameMethod(), func(t *testing.T) {
-						tour, request := step.SetupMethod(t, tour)
-						if request.As.Login == "" {
-							note(func() { sentByAToken = append(sentByAToken, step.NameMethod()) })
-							return
-						}
-						key := uuid.NewString()
-						first := tour.Send(t, route, request, key)
-						requireWritten(t, "the first send", first, step.Status)
-						settleWrites(t, tour.Served)
-						var before []byte
-						if err := tour.Database.Pool.QueryRow(t.Context(),
-							`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
-							t.Fatal(err)
-						}
-						restore := func() {
-							apitest.SeedExec(t, tour.Database, "every project as it was", `update projects p
-								set owner = held.value->>0, visibility = held.value->>1 from jsonb_each($1::jsonb) held where held.key = p.key`, string(before))
-						}
-						hidden, written := namesOfStoredRows(t, tour.Database), countWritten(t, tour.Database)
-						apitest.SeedExec(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
-						defer restore()
-						again := tour.Send(t, route, request, key)
-						if after := countWritten(t, tour.Database); after != written {
-							t.Errorf("the repeat wrote: %s, before it %s", after, written)
-						}
+var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites",
+	"/api/v2/issues/{key}/tasks/{task}/release/open"}
 
-						takesAProject := route.Pattern == "/api/v2/projects"
-						if takesAProject {
-							if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name() {
-								t.Errorf("the repeat answers %d %s, want 404 %s", again.Code, again.Body.String(), apicode.ProjectNotFound.Name())
-							}
-						}
-						fresh := again
-						if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest || route.Pattern == "/api/v2/issues" {
-							if fresh = tour.Send(t, route, request, uuid.NewString()); fresh.Code < http.StatusBadRequest {
-								note(func() { stillTaken = append(stillTaken, step.NameMethod()) })
-								return
-							}
-						}
-						if fresh != again || takesAProject {
-							note(func() { refused[route.Pattern]++ })
-							if !takesAProject && (again.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String()) {
-								t.Errorf("the repeat answers %d %s\nwant what a fresh write answers its caller now: %d %s",
-									again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
-							}
-							restore()
-							back := tour.Send(t, route, request, key)
-							if !isKeptAnswer(back, step.Status) || first.Body.Len() != 0 && !apitest.JsonEqual(t,
-								apitest.WithoutMembers(t, back.Body.Bytes(), step.ReplayMoves), string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves))) {
-								t.Errorf("once its caller sees the project again, the repeat answers %d %s\nwant the first answer: %d %s",
-									back.Code, back.Body.String(), first.Code, first.Body.String())
-							}
-							return
-						}
-						sending := tour.Request(t, route, request, key)
-						sent := sending.URL.String()
-						if sending.Body != nil {
-							var body bytes.Buffer
-							if _, err := body.ReadFrom(sending.Body); err != nil {
-								t.Fatal(err)
-							}
-							sent += body.String()
-						}
-						for _, name := range hidden {
-							if strings.Contains(again.Body.String(), name) && !strings.Contains(sent, name) {
-								t.Errorf("the repeat names %q of a project that its caller no longer sees: %d %s", name, again.Code, again.Body.String())
-							}
-						}
-					})
-				}
-			})
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t, 0)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden2(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t, 1)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden3(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t, 2)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t, 3)
+}
+
+func repeatHiddenPart(t *testing.T, part int) {
+	t.Helper()
+	tour, names, patterns := witnessedTour(t), map[string]bool{}, map[string]bool{}
+	var walked []testserver.TourStep
+	ownNames, ownPatterns := map[string]bool{}, map[string]bool{}
+	for index, step := range testserver.TourSteps() {
+		route := tour.StepRoute(t, step)
+		if !core.KeyedMethodForTest(route) {
+			continue
 		}
-	})
-	slices.Sort(sentByAToken)
-	slices.Sort(stillTaken)
-	if !slices.Equal(sentByAToken, stepsSentByAToken) {
-		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", sentByAToken, stepsSentByAToken)
+		names[step.NameMethod()] = true
+		if !slices.Contains(stepsSentByAToken, step.NameMethod()) {
+			patterns[route.Pattern] = true
+			ownPatterns[route.Pattern] = ownPatterns[route.Pattern] || index%4 == part
+		}
+		if index%4 == part {
+			ownNames[step.NameMethod()] = true
+			walked = append(walked, step)
+		}
 	}
-	if !slices.Equal(stillTaken, stepsStillTaken) {
-		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", stillTaken, stepsStillTaken)
+	found := repeatHidden(t, tour, walked)
+	ofPart := func(listed []string) (held []string) {
+		for _, name := range listed {
+			if !names[name] {
+				t.Errorf("the tour holds no step %q, which this test lists", name)
+			}
+			if ownNames[name] {
+				held = append(held, name)
+			}
+		}
+		return held
 	}
-	for _, pattern := range []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites",
-		"/api/v2/issues/{key}/tasks/{task}/release/open"} {
-		if refused[pattern] == 0 {
+	slices.Sort(found.sentByAToken)
+	slices.Sort(found.stillTaken)
+	if want := ofPart(stepsSentByAToken); !slices.Equal(found.sentByAToken, want) {
+		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", found.sentByAToken, want)
+	}
+	if want := ofPart(stepsStillTaken); !slices.Equal(found.stillTaken, want) {
+		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", found.stillTaken, want)
+	}
+	for _, pattern := range patternsThatRefuseARepeat {
+		if !patterns[pattern] || ownPatterns[pattern] && !slices.Contains(found.refused, pattern) {
 			t.Errorf("no repeat of %s was refused: the tour doesn't hold it", pattern)
 		}
 	}
+}
+
+type hiddenRepeats struct {
+	sentByAToken, stillTaken, refused []string
+}
+
+func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.TourStep) (found hiddenRepeats) {
+	t.Helper()
+	for _, step := range steps {
+		route := tour.StepRoute(t, step)
+		t.Run(step.NameMethod(), func(t *testing.T) {
+			tour, request := step.SetupMethod(t, tour)
+			if request.As.Login == "" {
+				found.sentByAToken = append(found.sentByAToken, step.NameMethod())
+				return
+			}
+			key := uuid.NewString()
+			first := tour.Send(t, route, request, key)
+			requireWritten(t, "the first send", first, step.Status)
+			settleWrites(t, tour.Served)
+			var before []byte
+			if err := tour.Database.Pool.QueryRow(t.Context(),
+				`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			restore := func() {
+				apitest.SeedExec(t, tour.Database, "every project as it was", `update projects p
+					set owner = held.value->>0, visibility = held.value->>1 from jsonb_each($1::jsonb) held where held.key = p.key`, string(before))
+			}
+			hidden, written := namesOfStoredRows(t, tour.Database), countWritten(t, tour.Database)
+			apitest.SeedExec(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
+			defer restore()
+			again := tour.Send(t, route, request, key)
+			if after := countWritten(t, tour.Database); after != written {
+				t.Errorf("the repeat wrote: %s, before it %s", after, written)
+			}
+
+			takesAProject := route.Pattern == "/api/v2/projects"
+			if takesAProject {
+				if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name() {
+					t.Errorf("the repeat answers %d %s, want 404 %s", again.Code, again.Body.String(), apicode.ProjectNotFound.Name())
+				}
+			}
+			fresh := again
+			if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest || route.Pattern == "/api/v2/issues" {
+				if fresh = tour.Send(t, route, request, uuid.NewString()); fresh.Code < http.StatusBadRequest {
+					found.stillTaken = append(found.stillTaken, step.NameMethod())
+					return
+				}
+			}
+			if fresh != again || takesAProject {
+				found.refused = append(found.refused, route.Pattern)
+				if !takesAProject && (again.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String()) {
+					t.Errorf("the repeat answers %d %s\nwant what a fresh write answers its caller now: %d %s",
+						again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
+				}
+				restore()
+				back := tour.Send(t, route, request, key)
+				if !isKeptAnswer(back, step.Status) || first.Body.Len() != 0 && !apitest.JsonEqual(t,
+					apitest.WithoutMembers(t, back.Body.Bytes(), step.ReplayMoves), string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves))) {
+					t.Errorf("once its caller sees the project again, the repeat answers %d %s\nwant the first answer: %d %s",
+						back.Code, back.Body.String(), first.Code, first.Body.String())
+				}
+				return
+			}
+			sending := tour.Request(t, route, request, key)
+			sent := sending.URL.String()
+			if sending.Body != nil {
+				var body bytes.Buffer
+				if _, err := body.ReadFrom(sending.Body); err != nil {
+					t.Fatal(err)
+				}
+				sent += body.String()
+			}
+			for _, name := range hidden {
+				if strings.Contains(again.Body.String(), name) && !strings.Contains(sent, name) {
+					t.Errorf("the repeat names %q of a project that its caller no longer sees: %d %s", name, again.Code, again.Body.String())
+				}
+			}
+		})
+	}
+	return found
 }
 
 type repeatedWrite struct {
