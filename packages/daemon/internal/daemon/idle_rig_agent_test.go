@@ -673,8 +673,10 @@ func (p *idleRigRoleProcess) run() error {
 	close(serving)
 	select {
 	case err := <-served:
+		fmt.Fprintf(os.Stderr, "DIAG idle rig role process %s: ends: serve returned %v\n", p.session, err)
 		return err
 	case <-stopped:
+		fmt.Fprintf(os.Stderr, "DIAG idle rig role process %s: ends: a stop signal\n", p.session)
 	}
 	if held, err := p.plan(); err == nil && held.HoldsStop {
 		p.holdStop()
@@ -1189,9 +1191,11 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 		for {
 			frame, err := p.next()
 			if err != nil {
+				fmt.Fprintf(os.Stderr, "DIAG idle rig role process %s: the shim read ended: %v\n", p.session, err)
 				if p.redial(ctx) {
 					continue
 				}
+				fmt.Fprintf(os.Stderr, "DIAG idle rig role process %s: no redial\n", p.session)
 				return
 			}
 			if prompt, ok := frame.(shimwire.Prompt); ok {
@@ -1264,6 +1268,7 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 				}
 			}()
 		case shimwire.Shutdown:
+			fmt.Fprintf(os.Stderr, "DIAG idle rig role process %s: a Shutdown frame\n", p.session)
 			return nil
 		}
 	}

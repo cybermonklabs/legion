@@ -708,6 +708,7 @@ func (r *idleWakeRig) logFile() io.Writer {
 			default:
 				r.t.Logf("the daemon's log, whole, %d bytes:\n%s", len(tail), tail)
 			}
+			r.t.Logf("DIAG the launchers' log, whole:\n%s", r.pods.log())
 		})
 		r.t.Logf("the daemon's log: %s, a file the run removes when the test ends; a test that fails prints its last %d bytes instead",
 			file.Name(), idleRigLogTailBytes)
@@ -716,7 +717,7 @@ func (r *idleWakeRig) logFile() io.Writer {
 	return r.daemonLog
 }
 
-const idleRigLogTailBytes = 32 << 10
+const idleRigLogTailBytes = 8 << 20
 
 func idleRigLogTail(name string) (tail string, omitted int64, err error) {
 	file, err := os.Open(name)
