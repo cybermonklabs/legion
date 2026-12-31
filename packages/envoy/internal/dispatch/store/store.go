@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -140,6 +141,7 @@ type openOptions struct {
 	hasIndexBuildBudget bool
 	retired             []string
 	decorators          []Decorator
+	identity            uuid.UUID
 	hooks               openHooks
 }
 
@@ -164,6 +166,13 @@ func WithIdleSessionEnded(ended func(EndedSession)) OpenOption {
 // WithDecorator opens the pool under decorators, as NewPool does.
 func WithDecorator(decorators ...Decorator) OpenOption {
 	return func(o *openOptions) { o.decorators = decorators }
+}
+
+// WithIdentity ends the application_name of each session of the store's pools with identity
+// (SessionName). A server process passes one of its own, so that the process that takes a lapsed
+// hold from it can find its sessions.
+func WithIdentity(identity uuid.UUID) OpenOption {
+	return func(o *openOptions) { o.identity = identity }
 }
 
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
@@ -248,6 +257,10 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
+	baseAppName := config.ConnConfig.RuntimeParams["application_name"]
+	if options.identity != uuid.Nil {
+		config.ConnConfig.RuntimeParams["application_name"] = SessionName(baseAppName, options.identity)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -260,7 +273,8 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		pool:             pool,
 		roles:            options.roles,
 		poolSizes:        sizes,
-		baseAppName:      config.ConnConfig.RuntimeParams["application_name"],
+		baseAppName:      baseAppName,
+		identity:         options.identity,
 		onPgError:        onPgError,
 		idleSessionEnded: options.idleSessionEnded,
 		cancels:          cancels,
@@ -414,7 +428,9 @@ func loadMigrationsWithTexts(fsys fs.FS, dir string, texts func([]pgmigrate.Migr
 	return set, nil
 }
 
-func loadDirectoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
+// LoadMigrations is the set of the directory fsys, as MigrateVersions applies it: each file whose
+// earlier text this build lists names that text as applied.
+func LoadMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
 	return loadMigrationsWithTexts(fsys, ".", func(set []pgmigrate.Migration) pgmigrate.EarlierTexts {
 		texts := earlierTexts
 		texts.Versions = map[int]string{}
@@ -435,7 +451,7 @@ func loadDirectoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
 func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) ([]int, error) {
 	load := embeddedMigrations
 	if fsys != nil {
-		load = func() ([]pgmigrate.Migration, error) { return loadDirectoryMigrations(fsys) }
+		load = func() ([]pgmigrate.Migration, error) { return LoadMigrations(fsys) }
 	}
 	migrations, err := s.loadSet(load)
 	if err != nil {
