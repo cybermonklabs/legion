@@ -566,6 +566,9 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 	r.client.answer = m.answer
 	r.client.before = func(_ string, version int) (int, error) { return version - 1, nil }
 	r.runner.githubAPI = newBranchGitHub(t, r.rt, branchExists).url
+	for _, a := range []*newsModelAgent{m.reviewer, m.tester} {
+		r.rt.ScriptPodRepository(a.token, "example/widgets")
+	}
 	m.reviewer.machine, m.reviewer.conn, _ = r.reviewerBetweenTurns(pathChild)
 	m.reviewer.seen = len(m.reviewer.conn.Prompts())
 	m.claims.drain()
