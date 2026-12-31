@@ -637,19 +637,26 @@ func (a *liveTaskAttempt) latest() *liveTaskLaunch {
 }
 
 // reportTask holds the report the worker of the role's task of key sends from its current launch, as Dispatch
-// accepts a task report: bound to the current attempt's latest launch, which holds a session and a placement and is
-// not retired (envoy dispatch/api/workflow_tasks.go:1326-1338), with its summary (:1356-1358), and kept as a receipt
-// of status accepted that names the issue, the attempt as its run, the launch and its session
-// (api/workflow_reports.go:1115). The snapshot answers the receipt as the attempt's report, so the attempt may confirm
-// no launch (workflowstore/task_custody.go:318), and the board appends the workflow.report.accepted event that names
-// the run and the receipt (workflow_reports.go:1156). Dispatch keeps a report's handoff body as a handoff of its own
-// (workflow_reports.go:1123-1129); the board keeps none, so the receipt names no handoff.
-func (b *liveDispatch) reportTask(key, role string) report.Receipt {
+// accepts a task report on an open issue: bound to the current attempt's latest launch, which holds a session and a
+// placement and is not retired (envoy dispatch/api/workflow_tasks.go:1326-1338), with its summary (:1356-1358), and
+// kept as a receipt of status accepted that names the issue, the attempt as its run, the launch and its session
+// (api/workflow_reports.go:1115). Dispatch keeps a report on a closed issue as historical (workflow_tasks.go:1334),
+// which this board does not model, so it takes none. The snapshot answers the receipt as the attempt's report, so the
+// attempt may confirm no launch (workflowstore/task_custody.go:318). The board stores the workflow.report.accepted
+// event that names the run and the receipt (workflow_reports.go:1156) at the issue's next revision and returns it with
+// its event id, for the caller to publish as Dispatch's broker does.
+func (b *liveDispatch) reportTask(key, role string) (report.Receipt, json.RawMessage, string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	work := b.taskWork[key]
 	if work == nil {
 		b.t.Fatalf("report the %s task of %s, an issue whose plan the board holds no task of", role, key)
+	}
+	if b.issues[key].status == record.DoneStatus {
+		b.t.Fatalf("report the %s task of %s, a closed issue, whose report Dispatch keeps as historical", role, key)
+	}
+	if _, fed := b.fed[key]; !fed {
+		b.t.Fatalf("report the %s task of %s, whose log the board does not feed", role, key)
 	}
 	i := slices.IndexFunc(work.slots, func(slot *liveTaskSlot) bool { return slot.task.Role == role && slot.task.ChildIssue == "" })
 	if i < 0 {
@@ -669,10 +676,24 @@ func (b *liveDispatch) reportTask(key, role string) report.Receipt {
 	attempt.report = &receipt
 	b.reportReceipts[receipt.ID] = receipt
 	b.latestReports["/api/v2/issues/"+key+"/runs/"+attempt.id] = receipt.ID
-	b.appendEvent(key, report.Event, map[string]string{"kind": "session", "id": launch.session}, func() map[string]any {
-		return map[string]any{"run": attempt.id, "receipt": receipt.ID}
+	issue := b.issues[key]
+	issue.listedSeq = b.lastSeq(key) + 1
+	b.issues[key] = issue
+	actor := map[string]string{"kind": "session", "id": launch.session}
+	payload := map[string]any{"run": attempt.id, "receipt": receipt.ID}
+	if len(b.retained[key]) > 0 || b.retainedWrites[key] {
+		b.keepEvent(key, issue.listedSeq, report.Event, actor, payload)
+	}
+	id := b.nextEventIDLocked()
+	raw, err := json.Marshal(map[string]any{
+		"id": id, "issue_key": key, "project": b.project, "seq": issue.listedSeq, "type": report.Event,
+		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": payload,
 	})
-	return receipt
+	if err != nil {
+		b.t.Fatalf("encode the report event of %s: %v", key, err)
+	}
+	b.putEvent(key, id, raw)
+	return receipt, raw, fmt.Sprintf("dispatch-%d", id)
 }
 
 // confirmTaskLaunchLocked answers PUT /api/v2/issues/{key}/runs/{attempt}/launches/{number} with a team_run as
