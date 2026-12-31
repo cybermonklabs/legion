@@ -142,6 +142,7 @@ go_test(
         "issue_repo_test.go",
         "issue_resolved_events_test.go",
         "issue_resolved_priority_test.go",
+        "issue_role_failures_test.go",
         "issue_role_holder_revision_test.go",
         "issue_role_holder_set_test.go",
         "issue_role_holders_overlap_test.go",
