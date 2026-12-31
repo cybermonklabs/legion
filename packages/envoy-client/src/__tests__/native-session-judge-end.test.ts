@@ -7,6 +7,10 @@ const early = "end: the end goes out before a receipt or a refusal that can stil
 const idle = "end: the end of the list waits for something else than a sign-in that is out";
 const item: SessionItem = { kind: "unreadable", messageId: ID(1), reason: { kind: "unreadable" } };
 const handled = { session: copy(1).session, seq: 1n, log_id: "log-1", log_seq: 2n };
+const refuses: SessionRequest = {
+  verb: "refuse",
+  request: { mailbox_id: "mailbox-1", session: SESSION, seq: 1n, reason: { kind: "unreadable" } },
+};
 const end: SessionRequest = { verb: "list", request: { end: true, list_id: "list-1" } };
 
 function handlesOne(): Bench {
@@ -157,6 +161,41 @@ test("the end waits for a receipt called malformed whatever the pause of a try w
       b.now += 2_000;
     }
     b.judge.ends(b.now, b.now + 1_000);
+    b.judge.rests(b.seen);
+    expect(b.judge.faults.includes(idle)).toBe(isIdle);
+  }
+});
+
+test("the end waits for a refusal of a copy that the host was never given, where its named wait ends before the bound", () => {
+  for (const [wait, isEarly] of [
+    [1_000, true],
+    [20_000, false],
+  ] as const) {
+    const b = new Bench();
+    b.signed();
+    b.read([]);
+    b.copies = [copy(1)];
+    b.judge.live("mailbox-1", 1n, ID(1));
+    b.host = { ...b.host, refused: new Set([ID(1)]) };
+    b.refuse(b.send(refuses), "unavailable", wait);
+    ends(b);
+    b.send(end);
+    expect(b.judge.faults.includes(early)).toBe(isEarly);
+  }
+});
+
+test("the end waits for a new place only where the named wait of the receipt ends before the bound", () => {
+  for (const [wait, isIdle] of [
+    [2_000, false],
+    [60_000, true],
+  ] as const) {
+    const b = handlesOne();
+    b.refuse(b.send(receipt(1, { ...handled, message_id: ID(1) })), "unavailable", wait);
+    b.read([copy(1), copy(2)]);
+    b.judge.given({ ...item, messageId: ID(2) }, b.seen);
+    b.judge.said(ID(2), "done", false, b.now);
+    b.host = { ...b.host, handled: new Set([ID(1), ID(2)]) };
+    ends(b);
     b.judge.rests(b.seen);
     expect(b.judge.faults.includes(idle)).toBe(isIdle);
   }

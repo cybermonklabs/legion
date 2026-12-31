@@ -701,7 +701,7 @@ for (const isBehindPath of [false, true])
     const signed = await signIn();
     const other = brokerCredential(env, SESSION);
     const headers = await other.headers("GET", "http://dispatch.test/");
-    other.stale(undefined, headers);
+    other.stale?.(undefined, headers);
     const others = other.headers("GET", "http://dispatch.test/");
     await arrived.promise;
     const isSame = signed.refresh?.(new AbortController().signal);

@@ -81,8 +81,9 @@ export class LibraryProgram {
 
   async beats(): Promise<this> {
     const fence = heartbeatFence(this.rig.state, this.rig.now);
+    this.rig.event({ kind: "beat" }).run();
     const { mail } = await this.program.beat();
-    this.rig.event({ kind: "heartbeat", fence, regular: true, mail }).run();
+    this.rig.event({ kind: "heartbeat", fence, mail }).run();
     return this.settles();
   }
 

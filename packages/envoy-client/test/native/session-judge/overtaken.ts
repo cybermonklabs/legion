@@ -149,7 +149,7 @@ const next = (row: Row, since?: number): Row => ({
  * sign-in that is stored though no list was lost since the last one begins the pause of the change anew, or not. Nor need one
  * after a list that another call has lost. */
 export function rowsAfter(
-  { noList, overtaken, refusals, storedList }: Facts,
+  { noList, overtaken, refusals, rights, storedList }: Facts,
   request: Answered,
   answer: SessionListResult,
   { host, now }: Pick<Seen, "host" | "now">
@@ -166,7 +166,10 @@ export function rowsAfter(
     const row = next(changed, now);
     return {
       ...rows,
-      changed: isQuestion(request) ? { ...row, least: changed.least, isOnce: true } : row,
+      changed:
+        isQuestion(request) && storedList?.rights === rights
+          ? { ...row, least: changed.least, isOnce: true }
+          : row,
     };
   }
   if (status === "no_list") {

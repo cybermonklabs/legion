@@ -235,7 +235,6 @@ function regularBeat(turn: Turn): void {
 
 function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" }>): void {
   if (event.fence.connection !== turn.state.version || turn.state.end?.sent) return;
-  if (event.regular) regularBeat(turn);
   if (event.mail === undefined || event.mail.state === "unknown") {
     update(turn, { unknownSince: turn.state.unknownSince ?? turn.now });
     if (event.mail !== undefined)

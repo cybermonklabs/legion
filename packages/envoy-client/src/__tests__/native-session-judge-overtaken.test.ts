@@ -120,6 +120,24 @@ test("a question that hears changed counts in no row, and the list after it goes
   expect(b.judge.faults).toEqual([early]);
 });
 
+test("a list for rights that no list has stored counts in the row like a change, though it names no topic", () => {
+  for (const isStored of [false, true]) {
+    const b = overtaken(0);
+    b.host = { ...b.host, changes: [] };
+    if (!isStored) {
+      b.judge.newRights();
+      b.judge.connects(b.now);
+    }
+    const states = () =>
+      b.send({ verb: "list", request: { ...follow(b.host.at?.listSeq ?? 0n), add: [] } });
+    hearsChanged(b, states());
+    hearsChanged(b, states());
+    expect(b.judge.faults).not.toContain(early);
+    states();
+    expect(b.judge.faults.includes(early)).toBe(!isStored);
+  }
+});
+
 test("a new connection lets one list go before the pause of an overtaken one, and the count goes on", () => {
   const b = overtaken(3);
   b.judge.connects(b.now);

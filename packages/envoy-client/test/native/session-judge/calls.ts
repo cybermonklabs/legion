@@ -22,6 +22,9 @@ import { begins } from "./standstill";
 import { callKey, type SessionRequest } from "./types";
 import { surelyWaits, waitsOfCall, waitUntil } from "./waits";
 
+/** @internal The library slows a kind of call down after 64 whose answers settle nothing, so a round has to show before that. */
+const MOST_AT_ONCE = 40;
+
 const goesFreed = (facts: Facts, key: string): Facts => ({
   ...facts,
   bad: new Map([...facts.bad].filter(([other]) => other !== key)),
@@ -211,7 +214,7 @@ export function sentFacts(
   )
     faults.push(`6: the same ${verb} goes again without a pause, a step forward or a cause`);
   const burst = { at: now, calls: facts.burst.at === now ? facts.burst.calls + 1 : 1 };
-  if (burst.calls > 100) faults.push("6: calls go round without a pause");
+  if (burst.calls > MOST_AT_ONCE) faults.push("6: calls go round without a pause");
   const isOlder = ([id, one]: readonly [number, Asked]): readonly [number, Asked] => {
     const isSame =
       callKey(one.request) === key ||

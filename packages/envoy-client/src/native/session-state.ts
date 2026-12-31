@@ -107,7 +107,6 @@ export type SessionEvent =
       readonly kind: "heartbeat";
       readonly fence: HeartbeatFence;
       readonly mail?: HeartbeatMail;
-      readonly regular?: boolean;
     }
   | { readonly kind: "close" | "end"; readonly withinMs: number };
 

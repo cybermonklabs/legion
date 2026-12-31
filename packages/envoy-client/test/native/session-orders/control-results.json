@@ -1477,7 +1477,7 @@
       "start": "a refused read whose mail has all come",
       "status": "found",
       "statement": "silence: the host hears of a standstill, and nothing has stood still for two minutes",
-      "order": "mail has to wait for a minute → heartbeat is answered by another copy of the service → all is healed"
+      "order": "mail has to wait for a minute → the rights shrink → all is healed"
     },
     {
       "id": "197",
@@ -2214,6 +2214,54 @@
       "status": "found",
       "statement": "calls: a read that has found no list twice goes again before its pause",
       "order": "the host has saved → list is answered, and its topics have to wait → receipt is answered by another copy of the service → mail is answered from a full record → mail finds no list → list is answered → time passes → time passes → mail finds no list"
+    },
+    {
+      "id": "292",
+      "depth": 2,
+      "start": "just connected",
+      "status": "found",
+      "statement": "1: mail that the library heard of is not read before a heartbeat helps",
+      "order": "mail is refused as malformed → heartbeat is answered late"
+    },
+    {
+      "id": "293",
+      "depth": 3,
+      "start": "a list that lacks a project beside new rights",
+      "status": "found",
+      "statement": "calls: a list that another program has overtaken again goes before its pause",
+      "order": "list is answered → another program has stored a list → list is answered"
+    },
+    {
+      "id": "294",
+      "depth": 1,
+      "start": "a refusal by the library itself that has to wait for a second",
+      "status": "found",
+      "statement": "end: the end goes out before a receipt or a refusal that can still go",
+      "order": "the host ends the session"
+    },
+    {
+      "id": "295",
+      "depth": 5,
+      "start": "a receipt that has to wait for a minute",
+      "status": "found",
+      "statement": "end: the end of the list waits for something else than a sign-in that is out",
+      "order": "a copy is stored, and its live copy is lost → heartbeat is answered → mail is answered → the host handles the oldest → the host ends the session"
+    },
+    {
+      "id": "296",
+      "depth": 3,
+      "start": "a gap that came with the whole list",
+      "status": "found",
+      "statement": "follows: a gap that a page of the recovery has brought does not say that they slept",
+      "order": "the log are restored → heartbeat is answered → mail is answered from a full record"
+    },
+    {
+      "id": "297",
+      "depth": 5,
+      "start": "a message that was hidden from the page that went over it",
+      "status": "found",
+      "statement": "receipts: a gap that a receipt has named goes again before its pause",
+      "order": "the records are restored → a new connection takes the place of the old one → mail is answered → the host handles the oldest → receipt is answered"
     }
   ]
 }
