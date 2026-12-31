@@ -77,6 +77,9 @@ func (s *splicer) keepRun(from, to int) bool {
 	s.separate()
 	shift := s.r.b.Len() - s.l.start(from)
 	s.r.b.WriteString(s.markdown[s.l.start(from):s.l.ends[to-1]])
+	if from == 0 && shift > 0 && s.l.flags[0]&blockHorizontalRule != 0 {
+		copy(s.r.b.Bytes()[shift:], "---")
+	}
 	if uint64(s.r.b.Len()) > math.MaxUint32 {
 		return false
 	}
@@ -126,7 +129,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	index := len(s.next.ends)
 	s.separate()
 	node, written, r := block.node, block.written, s.r
-	if !isBlockNodeType(node.Type) || validateNode(node, 1) != nil || index == 0 && node.Type == "hr" {
+	if !isBlockNodeType(node.Type) || validateNode(node, 1) != nil {
 		return false
 	}
 	if old >= 0 {
