@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -78,22 +77,12 @@ func TestAReplayedRowIsFinishedInlineOrLeftParked(t *testing.T) {
 	}
 }
 
-func countingRederive(runs *atomic.Int64) func(context.Context, *store.Pool) error {
-	return func(context.Context, *store.Pool) error {
-		runs.Add(1)
-		return nil
-	}
-}
-
 func TestAProjectionReplayRunsInOneReplica(t *testing.T) {
 	t.Parallel()
 	calls := [2]*recordingCI{{}, {}}
-	var rederived [2]atomic.Int64
 	registries := [2]*cievents.Registry{}
 	for i := range registries {
-		handler := ciHandler(ciTestKind, "ci_rig_replayed", calls[i], nil)
-		handler.Rederive = countingRederive(&rederived[i])
-		registries[i] = cievents.NewRegistry(handler)
+		registries[i] = cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_replayed", calls[i], nil))
 	}
 	r := newCIRig(t, registries[0], ciRigOptions{})
 	epoch := r.streamEpoch()
@@ -107,9 +96,8 @@ func TestAProjectionReplayRunsInOneReplica(t *testing.T) {
 	})
 	r.awaitFetches(4)
 	first, second := calls[0].count(), calls[1].count()
-	if first+second != 500 || (first != 0 && second != 0) || rederived[0].Load()+rederived[1].Load() != 1 {
-		t.Errorf("the replicas made %d and %d handler calls and %d and %d rederives, want 500 from one replica alone and one rederive",
-			first, second, rederived[0].Load(), rederived[1].Load())
+	if first+second != 500 || (first != 0 && second != 0) {
+		t.Errorf("the replicas made %d and %d handler calls, want 500 from one replica alone", first, second)
 	}
 	var version int
 	if err := r.pool.QueryRow(context.Background(), `select version from ci_event_projections where kind = $1`, ciTestKind).Scan(&version); err != nil || version != 1 {
@@ -120,10 +108,7 @@ func TestAProjectionReplayRunsInOneReplica(t *testing.T) {
 func TestARowParkedAfterTheVersionWasRecordedIsAppliedAtTheNextBind(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
-	var rederived atomic.Int64
-	handler := ciHandler(ciTestKind, "ci_rig_versioned", calls, nil)
-	handler.Rederive = countingRederive(&rederived)
-	r := newCIRig(t, cievents.NewRegistry(handler), ciRigOptions{})
+	r := newCIRig(t, cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_versioned", calls, nil)), ciRigOptions{})
 	if _, err := r.pool.Exec(context.Background(), `insert into ci_event_projections (kind, version) values ($1, 1)`, ciTestKind); err != nil {
 		t.Fatal(err)
 	}
@@ -134,9 +119,6 @@ func TestARowParkedAfterTheVersionWasRecordedIsAppliedAtTheNextBind(t *testing.T
 		_, held := r.parked(epoch, 4)
 		return calls.count(), !held && calls.count() == 1
 	})
-	if rederived.Load() != 0 {
-		t.Errorf("Rederive ran %d times for a version already recorded, want 0", rederived.Load())
-	}
 }
 
 func TestARowParkedAfterTheBindIsReplayedAfterTheNextFetchNotOnATimer(t *testing.T) {
@@ -284,11 +266,14 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := cievents.ReplayEnvelope(ciCopySubject(ciTestKind), original, epoch, 7, parkedPublished(7))
+	parked, err := cievents.Decode(cievents.Raw{
+		Stream: testnatsstream.NotificationsStream, Subject: ciCopySubject(ciTestKind), Data: original,
+		StreamEpoch: epoch, StreamSeq: 7, PublishedAt: parkedPublished(7),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	last := r.republish(again)
+	last := r.republish(cievents.ReplayEnvelope(parked))
 	r.awaitAckFloor(last)
 	var replays []rigRow
 	for _, row := range r.rows() {
