@@ -7,14 +7,7 @@ import type { Locator } from "@playwright/test";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { listedSession, setLiveSessions } from "./agents";
-import {
-  answerAsk,
-  createAsk,
-  createComment,
-  createIssue,
-  createMessage,
-  createProject,
-} from "./api";
+import { answerAsk, createAsk, createComment, createIssue, createProject } from "./api";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
 import { contentsPane, gotoIssue, issuePage, outlineControl, outlineSheet } from "./issue-page";
@@ -139,11 +132,12 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
     options: [{ label: "Newest first" }, { label: "Oldest first" }],
     question: "Which way does the list go?",
   });
-  const long = await createMessage(
+  const long = await createAsk(
     key,
-    { body: longWords("long", 300) },
+    { question: longWords("long", 300) },
     { actor: plannerActor, as: "agent" }
   );
+  await answerAsk(long.id, { expected_edited_at: null, selected: [], text: "As it is." });
   const alice = await asUser(browser, "alice", {
     hasTouch: true,
     viewport: { height: 900, width: 1280 },
@@ -163,7 +157,7 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
       );
       const cut = nodeRow(page, long.id).first();
       await cut.scrollIntoViewIfNeeded();
-      await expectSharedSquare(rowMore(cut), `a cut message's more ${at}`, outline);
+      await expectSharedSquare(rowMore(cut), `a cut question's more ${at}`, outline);
       const options = (await focusRow(page, open.id)).locator("[data-pick-option]");
       await expect(options, `the open question ${at} draws other options`).toHaveCount(2);
       for (const index of [0, 1]) {
