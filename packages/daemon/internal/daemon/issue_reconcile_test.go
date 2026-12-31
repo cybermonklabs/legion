@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -1105,4 +1106,65 @@ func TestAPassStartsAfterTheKeyTheLastPassStoppedOn(t *testing.T) {
 	if !rig.w.owesIssueReconcile() {
 		t.Fatalf("the reconcile owes nothing after two passes, want %s still owed: its read never answers", reconcileRunning)
 	}
+}
+
+// TestARowsSummaryKeepsEachFieldTheListingCarries: the issue reconcile puts the summary of a row it
+// read (summaryOf) in place of the listing's summary of the issue, so that summary keeps each field
+// the listing carries. A cancelled close lost here closes a cancelled child as done (dispatchIssue's
+// cancelled test) instead of leaving it to its parent.
+func TestARowsSummaryKeepsEachFieldTheListingCarries(t *testing.T) {
+	t.Parallel()
+	var row dispatch.Issue
+	rowValue := reflect.ValueOf(&row).Elem()
+	summaryType := reflect.TypeFor[dispatch.IssueSummary]()
+	var shared []string
+	for i := range summaryType.NumField() {
+		field := summaryType.Field(i)
+		rowField := rowValue.FieldByName(field.Name)
+		if !rowField.IsValid() || rowField.Type() != field.Type {
+			continue
+		}
+		shared = append(shared, field.Name)
+		rowField.Set(nonZeroOf(t, field.Type, i))
+	}
+	if !slices.Contains(shared, "CancelledCloseSeq") || len(shared) < 10 {
+		t.Fatalf("premise: the fields IssueSummary shares with Issue are %v, want CancelledCloseSeq among at least 10 of them", shared)
+	}
+	summary := reflect.ValueOf(summaryOf(row))
+	for _, name := range shared {
+		if got, want := summary.FieldByName(name).Interface(), rowValue.FieldByName(name).Interface(); !reflect.DeepEqual(got, want) {
+			t.Errorf("summaryOf(row).%s = %#v, want the row's %#v", name, got, want)
+		}
+	}
+}
+
+// nonZeroOf is a value of typ that differs from its zero value, made from n.
+func nonZeroOf(t *testing.T, typ reflect.Type, n int) reflect.Value {
+	t.Helper()
+	value := reflect.New(typ).Elem()
+	switch typ.Kind() {
+	case reflect.String:
+		value.SetString("value-" + strconv.Itoa(n))
+	case reflect.Int, reflect.Int64:
+		value.SetInt(int64(100 + n))
+	case reflect.Bool:
+		value.SetBool(true)
+	case reflect.Pointer:
+		pointed := reflect.New(typ.Elem())
+		if typ.Elem().Kind() != reflect.Struct {
+			pointed.Elem().Set(nonZeroOf(t, typ.Elem(), n))
+		}
+		value.Set(pointed)
+	case reflect.Slice:
+		value.Set(reflect.MakeSlice(typ, 1, 1))
+		value.Index(0).Set(nonZeroOf(t, typ.Elem(), n))
+	case reflect.Struct:
+		if typ != reflect.TypeFor[time.Time]() {
+			t.Fatalf("the test makes no non-zero value of %s", typ)
+		}
+		value.Set(reflect.ValueOf(time.Unix(int64(1_000_000+n), 0).UTC()))
+	default:
+		t.Fatalf("the test makes no non-zero value of %s", typ)
+	}
+	return value
 }
