@@ -21,15 +21,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// reportable says whether the current attempt of the role's task of issue holds a launch that a live report can bind
-// to: its latest launch holds a session and a placement (envoy dispatch/api/issues/workflow_tasks.go:776-799) and a
-// binding (workflow_reports.go:904), and is not retired, since Dispatch keeps a retired launch's report only as history
+// reportRefusal names why Dispatch would refuse a live report from the current attempt of the role's task of issue,
+// or is empty when it would take one: the attempt's latest launch holds a session and a placement (envoy
+// dispatch/api/issues/workflow_tasks.go:776-799), a binding (workflow_reports.go:904) and durable reports
+// (workflow_reports.go:901-903), and is not retired, since Dispatch keeps a retired launch's report only as history
 // (workflow_tasks.go:783); and the attempt holds no report yet.
-func (w *idleRigTaskWork) reportable(issue string, role claim.Role) bool {
+func (w *idleRigTaskWork) reportRefusal(issue string, role claim.Role) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	_, _, refused := w.reportLaunchLocked(issue, role)
-	return refused == ""
+	return refused
 }
 
 func (w *idleRigTaskWork) reportLaunchLocked(issue string, role claim.Role) (int, dispatch.WorkflowLaunch, string) {
@@ -49,13 +50,17 @@ func (w *idleRigTaskWork) reportLaunchLocked(issue string, role claim.Role) (int
 	if launch.Retired || launch.Session == "" || launch.BindingID == "" || launch.Placement == nil {
 		return 0, dispatch.WorkflowLaunch{}, fmt.Sprintf("the latest launch of its attempt %s holds no bound, placed launch with a session (%+v)", attempt, launch)
 	}
+	if launch.ReportWriteRoute != report.DurableWriteRoute {
+		return 0, dispatch.WorkflowLaunch{}, fmt.Sprintf("the latest launch %d of its attempt %s names report write route %q, not %q: it holds no durable reports",
+			launch.Number, attempt, launch.ReportWriteRoute, report.DurableWriteRoute)
+	}
 	return at, launch, ""
 }
 
 // report holds the report that the worker of the role's task of issue sends from its current launch, as Dispatch
 // accepts a task report on an open issue (envoy dispatch/api/issues/workflow_tasks.go taskReportFor and
 // workflow_reports.go):
-//   - It binds to the current attempt's latest launch (reportable).
+//   - It binds to the current attempt's latest launch (reportRefusal).
 //   - Its facts hold a summary (workflow_tasks.go:817-819), the handoff body an implementer's report must carry
 //     (:820-829), and the exact commit of a task that produces work (TaskReportDecision, api/core/workflow_tasks.go:204-206):
 //     the launch's placed revision, else head.
@@ -142,8 +147,9 @@ func (w *idleRigTaskWork) keepReportLocked(issue string, role claim.Role, phase,
 //
 // The caller's own pieces do the reads and the waits, so a failure counts against the caller, under its own name and
 // bound: client reads the claim and fails t, the caller's test, when a read fails or the daemon holds no such claim;
-// wait(what, done) returns once done holds, and fails the caller's test when its bound runs out first.
-func (r *idleWakeRig) reportTask(t *testing.T, client *daemon, issue idleRigIssue, wait func(what string, done func() bool)) {
+// wait(what, done) returns once done holds, and fails the caller's test, with the text what() gives then, when its
+// bound runs out first. The first wait's text ends with what its last read found unmet.
+func (r *idleWakeRig) reportTask(t *testing.T, client *daemon, issue idleRigIssue, wait func(what func() string, done func() bool)) {
 	t.Helper()
 	token := r.token(issue)
 	holdsLaunchDelivery := func() bool {
@@ -154,13 +160,30 @@ func (r *idleWakeRig) reportTask(t *testing.T, client *daemon, issue idleRigIssu
 		}
 		return held
 	}
-	wait(fmt.Sprintf("the %s of %s idle with the delivery of the task launch it took, to report the task", issue.role, issue.key), func() bool {
+	unmet := "no read yet"
+	wait(func() string {
+		return fmt.Sprintf("the %s of %s idle with the delivery of the task launch it took, to report the task (last read: %s)", issue.role, issue.key, unmet)
+	}, func() bool {
 		c := client.claim(token)
-		return c.Pending != nil && holdsLaunchDelivery() && claimHeldIn(c, supervise.StateIdle, client.stored(token)) &&
-			r.tasks.reportable(issue.key, issue.role)
+		switch {
+		case c.Pending == nil:
+			unmet = "the claim holds no delivery"
+		case !holdsLaunchDelivery():
+			unmet = "the claim's delivery " + c.Pending.ID + " is not a task launch's"
+		case !claimHeldIn(c, supervise.StateIdle, client.stored(token)):
+			unmet = fmt.Sprintf("the claim is %s, in turn %t, and stored %s", c.State, c.InTurn, client.stored(token)())
+		default:
+			if unmet = r.tasks.reportRefusal(issue.key, issue.role); unmet == "" {
+				return true
+			}
+			unmet = "Dispatch would refuse the report: " + unmet
+		}
+		return false
 	})
 	receipt := r.tasks.report(t, issue.key, issue.role, idleRigHead(issue.key))
-	wait(fmt.Sprintf("the daemon dropping the delivery of the %s task of %s, whose report %s Dispatch holds", issue.role, issue.key, receipt.ID), func() bool {
+	wait(func() string {
+		return fmt.Sprintf("the daemon dropping the delivery of the %s task of %s, whose report %s Dispatch holds", issue.role, issue.key, receipt.ID)
+	}, func() bool {
 		return client.claim(token).Pending == nil
 	})
 }

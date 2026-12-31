@@ -490,7 +490,11 @@ func (r *silentProofRow) begin() {
 	// The implementer's task ends with its report before the row, as in a real run: until that report the claim keeps
 	// its task launch's delivery and refuses every other delivery (reportTask), so it never holds no task. The report's
 	// waits are the row's own, each bounded by silentProofWithin.
-	r.rig.reportTask(r.t, r.api, r.issue, func(what string, done func() bool) { r.within("the report", what, done) })
+	r.rig.reportTask(r.t, r.api, r.issue, func(what func() string, done func() bool) {
+		if !testwait.Holds(silentProofWithin, idleRigPoll, done) {
+			r.fatal("the report", "timed out after %s waiting for %s", silentProofWithin, what())
+		}
+	})
 	held := r.settle("before the row")
 	r.arrivals = r.control.script(r.issue.key, r.role, true)
 	processes := r.control.processesOf(r.issue.key, r.role)
