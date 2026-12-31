@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"maps"
 	"testing"
 )
 
@@ -21,16 +22,17 @@ func TestControllerFeedTriggersOnlyReadPriorityRelationsForFanout(t *testing.T) 
 
 	for _, test := range []struct {
 		name, key, kind, changed string
-		feeds                    int
+		feeds                    map[string]int
 		unpublish, wantPriority  bool
 	}{
-		{"published create", "ON-1", "issue.created", `[]`, 1, false, false},
-		{"published close", "ON-1", "issue.closed", `["status"]`, 1, false, false},
-		{"published child", "OFF-1", "issue.updated", `["priority","resolved_priority"]`, 1, false, true},
-		{"unpublished create", "OFF-1", "issue.created", `[]`, 0, false, false},
-		{"unpublished close", "OFF-1", "issue.closed", `["status"]`, 0, false, false},
-		{"unpublished own priority", "OFF-1", "issue.updated", `["priority"]`, 0, false, false},
-		{"no published controllers", "OFF-1", "issue.updated", `["priority","resolved_priority"]`, 0, true, false},
+		{"published create", "ON-1", "issue.created", `[]`, map[string]int{"ON": 1}, false, false},
+		{"published close", "ON-1", "issue.closed", `["status"]`, map[string]int{"ON": 1}, false, false},
+		{"published child", "OFF-1", "issue.updated", `["priority","resolved_priority"]`, map[string]int{"OFF": 1, "ON": 1}, false, true},
+		{"unpublished create", "OFF-1", "issue.created", `[]`, map[string]int{"OFF": 1}, false, false},
+		{"unpublished close", "OFF-1", "issue.closed", `["status"]`, map[string]int{"OFF": 1}, false, false},
+		{"unpublished own priority", "OFF-1", "issue.updated", `["priority"]`, map[string]int{"OFF": 1}, false, false},
+		{"unpublished close of an own priority", "OFF-1", "issue.closed", `["status","priority"]`, map[string]int{"OFF": 1}, false, false},
+		{"no published controllers", "OFF-1", "issue.updated", `["priority","resolved_priority"]`, map[string]int{"OFF": 1, "ON": 1}, true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
@@ -60,12 +62,24 @@ func TestControllerFeedTriggersOnlyReadPriorityRelationsForFanout(t *testing.T) 
 			if _, err := tx.Exec(ctx, `set constraints events_controller_feed immediate`); err != nil {
 				t.Fatal(err)
 			}
-			var feeds int
-			if err := tx.QueryRow(ctx, `select count(*) from events where type = 'controller.feed' and project_key = 'ON'`).Scan(&feeds); err != nil {
+			feeds := map[string]int{}
+			rows, err := tx.Query(ctx, `select project_key, count(*) from events where type = 'controller.feed' group by project_key`)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if feeds != test.feeds {
-				t.Errorf("published controller got %d feeds, want %d", feeds, test.feeds)
+			for rows.Next() {
+				var project string
+				var count int
+				if err := rows.Scan(&project, &count); err != nil {
+					t.Fatal(err)
+				}
+				feeds[project] = count
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(feeds, test.feeds) {
+				t.Errorf("feeds by project = %v, want %v", feeds, test.feeds)
 			}
 			var plannedFeeds bool
 			if err := tx.QueryRow(ctx, `
