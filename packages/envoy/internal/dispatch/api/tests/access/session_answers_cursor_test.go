@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func requireAnswersRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
@@ -202,6 +203,7 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 		t.Fatalf("give the comments distinct creation times: %v", err)
 	}
 	f.PublishOutbox(t)
+	f.CatchUpAnswers(t)
 	cursor := f.List(t, apitest.AnswersSession, "").Cursor
 
 	ctx := t.Context()
@@ -266,12 +268,74 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 	if got := changed(f.ChangesAfter(t, apitest.AnswersSession, next.Cursor)); len(got) != 0 {
 		t.Fatalf("the after read from the next cursor answered %+v again, want nothing", got)
 	}
-	fromFull := f.ChangesAfter(t, apitest.AnswersSession, full.Cursor)
-	if got, want := changed(fromFull), []model.SessionAnswerRef{early, late}; !slices.Equal(got, want) {
-		t.Fatalf("the after read from a full-read cursor taken while event %d was open answered %+v, want %+v in newest-first list order", low, got, want)
+	if full.Cursor != "" || full.Total != 2 {
+		t.Fatalf("the full read while event %d was open lists %d items with cursor %q, want both comments and no cursor", low, full.Total, full.Cursor)
 	}
-	if got := changed(f.ChangesAfter(t, apitest.AnswersSession, fromFull.Cursor)); len(got) != 0 {
-		t.Fatalf("the after read from the full read's next cursor answered %+v again, want nothing", got)
+	settled := f.List(t, apitest.AnswersSession, "")
+	if settled.Cursor == "" || settled.Total != 2 {
+		t.Fatalf("the full read once event %d has committed lists %d items with cursor %q, want both comments and a cursor", low, settled.Total, settled.Cursor)
+	}
+	if got := changed(f.ChangesAfter(t, apitest.AnswersSession, settled.Cursor)); len(got) != 0 {
+		t.Fatalf("the after read from the full read's cursor answered %+v again, want nothing", got)
+	}
+}
+
+func TestAProjectGainedWhileAnAnswersReadWaitsForItsHorizonIsNotMissed(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"full", "after"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			f := newAnswersFixtureOn(t, fake)
+			comment := commentOfAPrivateProject(t, f)
+			before := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answersReadBy(t, f, "bob", ""))
+			if before.Cursor == "" || before.Total != 0 {
+				t.Fatalf("bob's read before he is named lists %d items with cursor %q, want none and a cursor", before.Total, before.Cursor)
+			}
+			target := "/api/v1/agents/" + apitest.AnswersSession + "/answers"
+			if kind == "after" {
+				target += "?after=" + url.QueryEscape(before.Cursor)
+			}
+
+			release := apitest.HoldEventWrite(t, f.Database)
+			testserver.SeedMember(t, f.Database, f.Deps, "carol", "full", "ANS")
+			fake.Advance(time.Millisecond)
+			due := fake.Now().Add(core.ReferencesSinceWaitForTest)
+			answered := apitest.StartReadAs(t, f.Handler, target, "bob")
+			fake.AwaitArmedAt(t, "bob's read to wait for the event log's horizon", due)
+			testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "ANS")
+			release()
+
+			var response *httptest.ResponseRecorder
+			testwait.Until(t, "bob's read to answer once the held event write ended", func() (time.Time, bool) {
+				select {
+				case response = <-answered:
+					return fake.Now(), true
+				default:
+				}
+				fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+					next := due
+					for _, at := range armed {
+						if at.After(now) && at.Before(next) {
+							next = at
+						}
+					}
+					return next, next.Before(due)
+				})
+				return fake.Now(), false
+			})
+			if kind == "after" {
+				requireAnswersRefusal(t, "the after read that bob was named during", response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
+				return
+			}
+			if response.Code != http.StatusOK {
+				t.Fatalf("the full read that bob was named during: status=%d body=%s", response.Code, response.Body.String())
+			}
+			full := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, response)
+			if full.Cursor == "" || len(full.Items) != 1 || full.Items[0].ID != comment {
+				t.Fatalf("the full read that bob was named during lists %+v with cursor %q, want comment %s and a cursor", full.Items, full.Cursor, comment)
+			}
+		})
 	}
 }
 

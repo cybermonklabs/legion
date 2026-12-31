@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -116,57 +117,100 @@ func TestAnEditReachesASessionWhoseMentionFailed(t *testing.T) {
 	}
 }
 
-// The edit is written with no recorded rows and read while the relay of the mention still answers
-// that nothing was sent, after the session left the thread, so nothing but that mention can give the
-// session the edit.
-func TestAnEditReadWhileItsMentionIsPendingReachesTheSessionOnceWhenTheMentionFails(t *testing.T) {
+// The edit is read while the relay of the mention's last attempt still answers that nothing was sent,
+// after the session left the thread, so nothing but the mention's attempts can give the session the
+// edit. The edit's write records its recipients in one half of the rows, and the batch reads them in
+// the other.
+func TestAnEditReadWhileAMentionIsPendingGoesToItsSessionOnlyWhereTheMentionFails(t *testing.T) {
 	t.Parallel()
 	const left = "s-edit-left"
-	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "notifications.agent.>", "_INBOX.>", "$JS.API.>")
-	copies := subscribe(t, subscriber, contracts.LegacyAgentSubject(left))
-	edits := subscribe(t, subscriber, contracts.LegacyDispatchIssueSubject(relayIssue, "comment.edited"))
-	rig := newRelayRig(t, newStandInListener(t, map[string]string{left: answersModeRefused}, nil))
-	root := seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "user", ID: "alice"}, nil)
-	seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "session", ID: left}, &root)
-	comment := rig.mention(t, "Which order holds?", map[string]any{"reply_to": root}, "session:"+left)
-	mention := requireCommittedIntents(t, rig.database, comment, 1)[0]
-	chooseThread(t, rig.database, root, left, false)
-	if edit := dispatchAs(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "Which order holds now?"}); edit.Code != http.StatusOK {
-		t.Fatalf("edit the comment: status=%d body=%s", edit.Code, edit.Body.String())
-	}
-	edited := eventOfPost(t, rig.database, "comment.edited", comment)
+	target := "session:" + left
+	for _, row := range []struct {
+		name     string
+		retried  bool
+		answered string
+		settled  string
+		edits    int
+	}{
+		{name: "its one attempt fails", answered: answersModeRefused, settled: model.IntentFailed, edits: 1},
+		{name: "its Retry reaches the session", retried: true, answered: answersStored, settled: model.IntentSent},
+		{name: "its Retry fails too", retried: true, answered: answersModeRefused, settled: model.IntentFailed, edits: 1},
+	} {
+		for _, recorded := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, recipients recorded at commit %t", row.name, recorded), func(t *testing.T) {
+				t.Parallel()
+				client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "notifications.agent.>", "_INBOX.>", "$JS.API.>")
+				copies := subscribe(t, subscriber, contracts.LegacyAgentSubject(left))
+				edits := subscribe(t, subscriber, contracts.LegacyDispatchIssueSubject(relayIssue, "comment.edited"))
+				listener := newStandInListener(t, map[string]string{left: answersModeRefused}, nil)
+				rig := newRelayRig(t, listener)
+				if recorded {
+					rig.broker.RecordRecipients()
+				}
+				root := seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "user", ID: "alice"}, nil)
+				seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "session", ID: left}, &root)
+				comment := rig.mention(t, "Which order holds?", map[string]any{"reply_to": root}, target)
+				last := requireCommittedIntents(t, rig.database, comment, 1)[0]
+				if row.retried {
+					stop := runOn(t, New(rig.deps(t)))
+					if ended := awaitIntentSettled(t, rig.database, last.ID); ended.State != model.IntentFailed {
+						t.Fatalf("the first attempt of the mention settled %s, want %s", ended.State, model.IntentFailed)
+					}
+					stop()
+					if attempt := createdAttempt(t, "the mention's Retry", dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
+						map[string]any{"delivery": "steer", "target": target})); attempt != 2 {
+						t.Fatalf("the Retry opened attempt %d, want 2", attempt)
+					}
+					last = intentsOfPost(t, rig.database, comment)[1]
+				}
+				chooseThread(t, rig.database, root, left, false)
+				if edit := dispatchAs(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "Which order holds now?"}); edit.Code != http.StatusOK {
+					t.Fatalf("edit the comment: status=%d body=%s", edit.Code, edit.Body.String())
+				}
+				edited := eventOfPost(t, rig.database, "comment.edited", comment)
 
-	var relays atomic.Bool
-	deps := rig.deps(t)
-	deps.Publisher = client
-	deps.Intents = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
-		if !relays.Load() {
-			return model.IntentOutcome{Retry: true, Unsent: true, Error: "the test holds the mention"}, nil
-		}
-		return rig.relay(ctx, intent, turn, fence)
-	}
-	t.Cleanup(runOn(t, New(deps)))
-	testwait.Receive(t, "the edit on its issue's subject while the mention is pending", edits)
-	relays.Store(true)
-	if ended := awaitIntentSettled(t, rig.database, mention.ID); ended.State != model.IntentFailed {
-		t.Fatalf("the mention of %s settled %s, want %s", left, ended.State, model.IntentFailed)
-	}
-	waitFor(t, "the comment's edit published", func() bool { return publishedAt(t, rig.database, edited) != nil })
+				var relays atomic.Bool
+				deps := rig.deps(t)
+				deps.Publisher = client
+				deps.Intents = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
+					if !relays.Load() {
+						return model.IntentOutcome{Retry: true, Unsent: true, Error: "the test holds the mention"}, nil
+					}
+					return rig.relay(ctx, intent, turn, fence)
+				}
+				t.Cleanup(runOn(t, New(deps)))
+				testwait.Receive(t, "the edit on its issue's subject while the mention is pending", edits)
+				if held := intentByID(t, rig.database, last.ID); held.State != model.IntentPending {
+					t.Fatalf("setup: the mention's last attempt reads %s as the edit is read, want %s", held.State, model.IntentPending)
+				}
+				listener.answer(left, row.answered)
+				relays.Store(true)
+				if ended := awaitIntentSettled(t, rig.database, last.ID); ended.State != row.settled {
+					t.Fatalf("the last attempt of the mention settled %s, want %s", ended.State, row.settled)
+				}
+				waitFor(t, "the comment's edit published", func() bool { return publishedAt(t, rig.database, edited) != nil })
 
-	flushSubscriber(t, subscriber)
-	received := 0
-	for range len(copies) {
-		message := <-copies
-		var item contracts.Envelope
-		if err := json.Unmarshal(message.Data, &item); err != nil {
-			t.Fatalf("decode the copy %q: %v", message.Data, err)
+				if taken := sendsAnsweredOtherThan(listener.sendsUnder(last.DedupeID), sendModeRefused); (len(taken) == 1) != (row.settled == model.IntentSent) {
+					t.Fatalf("the listener took %+v of the mention's last attempt, which settled %s", taken, row.settled)
+				}
+				flushSubscriber(t, subscriber)
+				received := 0
+				for range len(copies) {
+					message := <-copies
+					var item contracts.Envelope
+					if err := json.Unmarshal(message.Data, &item); err != nil {
+						t.Fatalf("decode the copy %q: %v", message.Data, err)
+					}
+					if item.SourceEventID == strconv.FormatInt(edited, 10) {
+						received++
+					}
+				}
+				if received != row.edits {
+					t.Fatalf("%s received the edit %d times, want %d: it was read while the mention's last attempt, which then settled %s, was pending",
+						left, received, row.edits, row.settled)
+				}
+			})
 		}
-		if item.SourceEventID == strconv.FormatInt(edited, 10) {
-			received++
-		}
-	}
-	if received != 1 {
-		t.Fatalf("%s received the edit %d times, want once: it was read while the mention that then failed was pending", left, received)
 	}
 }
 

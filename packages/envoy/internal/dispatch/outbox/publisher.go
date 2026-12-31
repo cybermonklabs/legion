@@ -1767,7 +1767,7 @@ type destinations struct {
 	followers map[string]bool
 	// eventID is the event's id, which tells a mention of the comment that was out when an edit was
 	// written from one that a later edit made. undecided holds, for each session that is kept only
-	// for a mention still being sent (keepsForMention), the comment whose attempts decide its copy
+	// for a mention of an earlier event (keepsForMention), the comment whose attempts decide its copy
 	// (destination.undecided).
 	eventID   int64
 	undecided map[string]string
@@ -1829,15 +1829,16 @@ func (d *destinations) mentionDecidesCopy(sessionID string) bool {
 // keepsForMention reports whether a mention of the comment keeps a copy for sessionID, which the two
 // rules that would otherwise leave a session out ask before they drop it
 // (addAuthorRoutes.considerCredit, threadLeave.keeps): the credits of a document on an issue a
-// session claims, and a session that left the thread. A mention that failed keeps it, and so does
-// one this event carries an intent of (mentionDecidesCopy). One still being sent, of this event or an
-// earlier one, keeps it undecided: the copy waits for that mention's end (decideUndecidedCopy).
+// session claims, and a session that left the thread. One this event carries an intent of keeps it
+// (mentionDecidesCopy). One of an earlier event with an attempt that failed or is still being sent
+// keeps it undecided: every attempt of that mention, as the copy's turn reads them, decides the copy
+// (decideUndecidedCopy).
 func (d *destinations) keepsForMention(mentions mentionOutcomes, sessionID string) bool {
-	if mentions.failed[sessionID] || d.mentionDecidesCopy(sessionID) {
+	if d.mentionDecidesCopy(sessionID) {
 		return true
 	}
-	first, pending := mentions.pending[sessionID]
-	if !pending || first > d.eventID {
+	first, missed := mentions.missed[sessionID]
+	if !missed || first > d.eventID {
 		return false
 	}
 	if d.undecided == nil {
@@ -2124,11 +2125,11 @@ func addPrimaryDocumentAuthors(event model.Event, routing routing, look lookup, 
 	return nil
 }
 
-// mentionOutcomesOf reads the sessions the comment of an edit names and a mention of it did not
-// reach, or can still reach (lookup.mentionOutcomes). An edit whose payload names no mention can
-// exempt nobody that way, so it asks nothing. Neither does a new comment, whose own intents say which sessions
-// its mentions are for (destinations.mentionDecidesCopy), and no other event names a mention. A
-// read that failed ends the event's destinations, as every other lookup does.
+// mentionOutcomesOf reads the sessions the comment of an edit names and an attempt of a mention of it
+// did not reach, or can still reach (lookup.mentionOutcomes). An edit whose payload names no mention
+// can exempt nobody that way, so it asks nothing. Neither does a new comment, whose own intents say
+// which sessions its mentions are for (destinations.mentionDecidesCopy), and no other event names a
+// mention. A read that failed ends the event's destinations, as every other lookup does.
 //
 // It is asked once per route that asks it and never per session: the pass that only records the
 // ids an event asks for answers no row at all (wanted), so an ask made per session would register
@@ -2224,8 +2225,8 @@ func readThreadLeave(event model.Event, look lookup, d *destinations, outcomes f
 // names (changedNodeAuthors), which its payload carries. Ask threads are not walked here: their asker and repliers are the
 // ask's followers (addFollowerRoutes). The event's own actor is skipped (recipientFilter), and a
 // session whose own mention of the comment delivers it is left to that mention
-// (decidePostIntentCopy); an author whose mention failed is added instead, and one whose mention
-// is still being sent is added for that mention to decide (decideUndecidedCopy).
+// (decidePostIntentCopy); an author whose earlier mention failed or is still being sent is added for
+// that mention's attempts to decide (decideUndecidedCopy).
 //
 // A session the read names as a credit of a document alone is left out where a person's comment,
 // its edit or its delete is on an issue a session claims: the credits of a document are

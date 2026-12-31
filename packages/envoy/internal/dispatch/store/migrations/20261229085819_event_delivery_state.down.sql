@@ -22,6 +22,7 @@ $$;
 drop view event_delivery_published;
 drop view event_delivery_outstanding;
 drop view event_delivery;
+drop trigger event_delivery_emptied on events;
 drop trigger event_delivery_truncated on events;
 drop function event_delivery_truncated();
 drop trigger event_delivery_removed on events;

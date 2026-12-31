@@ -431,7 +431,7 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 		t.Fatal(err)
 	}
 	before := committedEvent(t, database, id)
-	for _, file := range []string{"20261230085001_delivery_trigger_owners.down.sql", "20261230085000_delivery_trigger_functions_closed.down.sql", "20261229085820_event_delivery_record.down.sql", "20261229085819_event_delivery_state.down.sql"} {
+	for _, file := range []string{"20261230085001_delivery_trigger_owners.down.sql", "20261230085000_delivery_trigger_functions_closed.down.sql", "20261230035500_dispatch_reader_event_row_version.down.sql", "20261229085820_event_delivery_record.down.sql", "20261229085819_event_delivery_state.down.sql"} {
 		body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
 		if err != nil {
 			t.Fatal(err)
@@ -445,10 +445,22 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 	}
 	var versions int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from schema_migrations
-		where version in (20261229085819, 20261229085820, 20261229191607, 20261230085000, 20261230085001)`).Scan(&versions); err != nil || versions != 0 {
-		t.Fatalf("rollback kept %d migration records, which would skip the insert-schedule repair or the functions' rights on upgrade: %v", versions, err)
+		where version in (20261229085819, 20261229085820, 20261229191607, 20261230035500, 20261230085000, 20261230085001)`).Scan(&versions); err != nil || versions != 0 {
+		t.Fatalf("rollback kept %d migration records, which would skip the insert-schedule repair, the reader's grant or the functions' rights on upgrade: %v", versions, err)
 	}
-	for _, file := range []string{"20261229085819_event_delivery_state.up.sql", "20261229085820_event_delivery_record.up.sql", deliveryInsertScheduleMigration, "20261230085000_delivery_trigger_functions_closed.up.sql", "20261230085001_delivery_trigger_owners.up.sql"} {
+	readerReads := func() (columns int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_attribute a
+			where a.attrelid = 'public.events'::regclass and a.attname in ('xmin', 'ctid')
+			  and has_column_privilege('dispatch_reader', a.attrelid, a.attnum, 'SELECT')`).Scan(&columns); err != nil {
+			t.Fatal(err)
+		}
+		return columns
+	}
+	if columns := readerReads(); columns != 0 {
+		t.Fatalf("rollback left dispatch_reader the read of %d of an event's xmin and ctid", columns)
+	}
+	for _, file := range []string{"20261229085819_event_delivery_state.up.sql", "20261229085820_event_delivery_record.up.sql", deliveryInsertScheduleMigration, "20261230035500_dispatch_reader_event_row_version.up.sql", "20261230085000_delivery_trigger_functions_closed.up.sql", "20261230085001_delivery_trigger_owners.up.sql"} {
 		body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
 		if err != nil {
 			t.Fatal(err)
@@ -456,6 +468,9 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 		if _, err := database.Pool.Exec(t.Context(), string(body)); err != nil {
 			t.Fatalf("reapply %s: %v", file, err)
 		}
+	}
+	if columns := readerReads(); columns != 2 {
+		t.Fatalf("the reapplied schema gives dispatch_reader %d of an event's xmin and ctid, want both", columns)
 	}
 	if _, err := events.SeedDeliveryState(t.Context(), database, events.NewHorizon(database.Pool), 32); err != nil {
 		t.Fatal(err)

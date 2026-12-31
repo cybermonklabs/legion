@@ -21,9 +21,9 @@ import (
 // claimant's names it. Only the statement of an event with such an arm asks.
 //
 // A session that no arm names but one that answers it undecided is recorded at the negative of its place, which says
-// that a pending mention alone brings it the edit. The outbox decides that copy at its turn: it skips the copy where the
-// mention reached the session, and sends it where the mention did not. A build that does not read the sign sends the
-// copy either way.
+// that a mention that has not reached it alone brings it the edit. The outbox decides that copy at its turn, by every
+// attempt of the mention: it skips the copy where one reached the session, holds it while one can still reach it, and
+// sends it where none did. A build that does not read the sign sends the copy either way.
 //
 // Each arm's session rows are held to native.NativeSessionIDMaxBytes, Envoy's bound on a session
 // id, and so is every other writer's row of a session, the outbox's lookup path's and the catch-up

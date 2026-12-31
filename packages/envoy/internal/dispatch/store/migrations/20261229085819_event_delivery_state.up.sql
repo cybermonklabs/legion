@@ -149,13 +149,19 @@ create trigger event_delivery_removed after delete on events for each row execut
 
 create function event_delivery_truncated() returns trigger language plpgsql as $$
 begin
-    delete from public.event_delivery_queue;
-    delete from public.event_delivery_publications;
-    delete from public.event_delivery_state;
+    if tg_op = 'TRUNCATE' then
+        delete from public.event_delivery_queue;
+        delete from public.event_delivery_publications;
+        delete from public.event_delivery_state;
+    elsif (select max(id) from public.events) is not null then
+        return null;
+    end if;
+    update public.event_delivery_rollout set cursor_id = 0, through_id = 0 where one and not seeded;
     return null;
 end
 $$;
 create trigger event_delivery_truncated after truncate on events for each statement execute function event_delivery_truncated();
+create trigger event_delivery_emptied after delete on events for each statement execute function event_delivery_truncated();
 
 insert into event_delivery_rollout (one, through_id, seeded)
 select true, coalesce(max(id), 0), max(id) is null from events;

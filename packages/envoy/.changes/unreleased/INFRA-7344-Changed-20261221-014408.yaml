@@ -68,12 +68,13 @@ body: |-
   the present that names no `max_chars` waits up to a second for the event log's horizon and, where
   the wait proves it, takes its list and its cursor from one snapshot; otherwise it answers its
   present list with no cursor. An after read names what changed in the session's 7-day list and
-  removes only what the list held at the earlier cursor. Its opaque cursors identify these
-  membership rules. This build refuses a valid older cursor with `409 ANSWERS_CURSOR_STALE`; an
-  older server refuses this build's cursor with `400 INVALID_QUERY`. After either
-  incompatible-cursor refusal, a consumer reads the full list and replaces its cached items and
-  cursor. Alternating builds can require repeated full reads. The agent host already requests full
-  lists with `maxChars`.
+  removes only what the list held at the earlier cursor. A cursor after which the caller gained a
+  project is refused with `409 ANSWERS_CURSOR_STALE`, and the full read that follows lists what the
+  project held already. The read's opaque cursors identify these membership rules. This build
+  refuses a valid older cursor with `409 ANSWERS_CURSOR_STALE`; an older server refuses this build's
+  cursor with `400 INVALID_QUERY`. After either incompatible-cursor refusal, a consumer reads the
+  full list and replaces its cached items and cursor. Alternating builds can require repeated full
+  reads. The agent host already requests full lists with `maxChars`.
 
   A catch-up pass, at boot and every 5 seconds in each process whose roles include `api`, writes
   the rows of what a server before this release published, from a cursor kept in

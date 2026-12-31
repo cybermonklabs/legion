@@ -182,7 +182,7 @@ func TestTheWritesStatementStaysWithinItsBudgetOverALargeDocumentAndAWideThread(
 	noSetup := func(pgx.Tx) {}
 
 	for _, name := range []string{replyWrite, documentWrite} {
-		before, statement := writeOfEvent(t, writes[name])
+		before, statement := writeOfEvent(t, database, writes[name])
 		for _, mode := range explaintest.PlanCacheModes {
 			plan := explainAfterTheEvent(t, database, noSetup, before, statement, mode)
 			buffers, budget := statementBuffers(t, plan), writeBufferBudgets[name][mode]

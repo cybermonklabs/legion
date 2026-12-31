@@ -30,7 +30,9 @@ import (
 // the oldest time from which the session's rows of event_recipients, of events the reader may
 // read, can still change below ID after the read took the position, zero where none can
 // (positionQuery): the outbox's lookup path and the catch-up pass write such a row after its
-// event, with no event that an after read walks. A post's own delivery intent adds or removes its
+// event, with no event that an after read walks. A time of an event the reader may not read would
+// tell the reader of it, so the position holds none, and a project that the reader gains after the
+// position ends its cursor (Changes). A post's own delivery intent adds or removes its
 // item only at events that name the post, its own and an attempt's receipt (pendingIntents), so no
 // intent keeps a position unsettled. A Retry in another mode of an attempt that names no session
 // yet changes that attempt in place, with no event: a full read shows the command outcome of the
@@ -51,9 +53,10 @@ type Change struct {
 	Next    Position
 }
 
-// ErrCursorStale is a cursor with incompatible membership semantics or one the event log no longer
-// holds: its event is gone, the id names an event of another created_at, the following events reach
-// before the read's window, or more events follow it than an after read walks (maxAfterEvents).
+// ErrCursorStale is a cursor with incompatible membership semantics, one of a reader who has gained a
+// project since, or one the event log no longer holds: its event is gone, the id names an event of
+// another created_at, the following events reach before the read's window, or more events follow it
+// than an after read walks (maxAfterEvents).
 var ErrCursorStale = errors.New("the answers cursor names a place the event log no longer holds")
 
 // ErrCursorMalformed is a text no answers read wrote as a cursor.
@@ -448,6 +451,8 @@ var (
 // It refuses a cursor the log no longer holds (ErrCursorStale): one whose event is gone or has
 // another created_at, one whose log after it reaches back before floor, which is no window the
 // read renders, and one that more than maxAfterEvents events follow up to upTo (checkCursor). It
+// refuses as well a cursor after which an event up to upTo gave the viewer a project
+// (access.GainedBetween), whose items no later event names; upTo is to be read before the viewer. It
 // reads in one repeatable-read snapshot, which every event at or below upTo is in, so the next
 // position's Unsettled covers each row this read did not see settled.
 func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, floor time.Time, commandOutcomes bool) (Change, error) {
@@ -457,6 +462,11 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		var err error
 		if err = checkCursor(ctx, tx, after, upTo, floor); err != nil {
 			return err
+		}
+		if gained, err := access.GainedBetween(ctx, tx, viewer, after.ID, upTo); err != nil {
+			return err
+		} else if gained {
+			return fmt.Errorf("%w: the reader gained a project after event %d", ErrCursorStale, after.ID)
 		}
 		if change.Next, err = PositionAt(ctx, tx, viewer, upTo, floor); err != nil {
 			return err

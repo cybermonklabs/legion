@@ -145,7 +145,7 @@ SMALL_PARTS = {
         "TestAMarkedFeedGoesByItsRowAndAnUnmarkedOneByTheLookupEachToTheControllerOnce",
         "TestAMentionAnsweredBeforeItsReceiptIsPublishedIsDeliveredOnce",
         "TestASecondReceiptOfAMentionAttemptStatesNoSecondDelivery",
-        "TestAnEditReadWhileItsMentionIsPendingReachesTheSessionOnceWhenTheMentionFails",
+        "TestAnEditReadWhileAMentionIsPendingGoesToItsSessionOnlyWhereTheMentionFails",
         "TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName",
         "TestAnEventSettledAroundAPartialTrySendsOnlyToWhomNothingReached",
         "TestEveryEventThatHadARecipientLookupWritesItsRecipientsAtCommit",

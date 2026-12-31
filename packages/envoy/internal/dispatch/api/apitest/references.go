@@ -91,7 +91,12 @@ type ReadOfTheTest struct{}
 
 func StartRead(t *testing.T, handler http.Handler, target string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	request := NewDispatchRequest(t, http.MethodGet, target, nil, "alice").WithContext(context.WithValue(testwait.Context(t), ReadOfTheTest{}, true))
+	return StartReadAs(t, handler, target, "alice")
+}
+
+func StartReadAs(t *testing.T, handler http.Handler, target, login string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	request := NewDispatchRequest(t, http.MethodGet, target, nil, login).WithContext(context.WithValue(testwait.Context(t), ReadOfTheTest{}, true))
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()

@@ -60,19 +60,28 @@ func settleStatistics(t *testing.T, database *store.Store) {
 	}
 }
 
-func writeOfEvent(t *testing.T, event model.Event) (before []explaintest.Statement, statement explaintest.Statement) {
+func writeOfEvent(
+	t *testing.T, database *store.Store, event model.Event,
+) (before []explaintest.Statement, statement explaintest.Statement) {
 	t.Helper()
+	ctx := context.Background()
 	broker := NewBroker().RecordRecipients()
-	sent := explaintest.BatchedBy(t, func(tx pgx.Tx) error {
-		return store.RunWrite(context.Background(), tx, func(batch *store.WriteBatch) error {
-			return broker.QueueAppend(batch, event, func(model.Event) {})
-		})
-	})
-	last := len(sent) - 1
-	if last < 0 || !strings.Contains(sent[last].SQL, "insert into event_recipients") {
-		t.Fatalf("the append of %s sent %d statements, the last no write of its static recipients", event.Type, len(sent))
+	tx, err := database.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error { return broker.LockOwners(ctx, tx, event) })
+	if err != nil {
+		t.Fatalf("begin the append of %s in its owner's turn: %v", event.Type, err)
 	}
-	return sent[:last], sent[last]
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	write := &explaintest.RecordedTx{Tx: tx}
+	if err := store.RunWrite(ctx, write, func(batch *store.WriteBatch) error {
+		return broker.QueueAppend(batch, event, func(model.Event) {})
+	}); err != nil {
+		t.Fatalf("append %s: %v", event.Type, err)
+	}
+	last := len(write.Sent) - 1
+	if last < 0 || !strings.Contains(write.Sent[last].SQL, "insert into event_recipients") {
+		t.Fatalf("the append of %s sent %d statements, the last no write of its static recipients", event.Type, len(write.Sent))
+	}
+	return write.Sent[:last], write.Sent[last]
 }
 
 func explainAfterTheEvent(
@@ -116,7 +125,7 @@ func TestTheWritesStatementReadsNoSpecCreditForARoutedOrClaimedIssue(t *testing.
 	seedLargeSpec(t, database, "PP-1")
 	seedLargeSpec(t, database, "PP-2")
 	settleStatistics(t, database)
-	before, statement := writeOfEvent(t, model.Event{
+	before, statement := writeOfEvent(t, database, model.Event{
 		IssueKey: new("PP-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-0000000073e1", Body: "Who reads this?"}},
 	})

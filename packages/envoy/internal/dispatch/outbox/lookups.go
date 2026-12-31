@@ -32,10 +32,10 @@ type lookup interface {
 	documentAuthors(artifactID string) ([]string, error)
 	commentRecipients(commentID string) ([]threadRecipient, error)
 	primaryDocumentAuthors(issueKey string) ([]string, error)
-	// mentionOutcomes answers the sessions a mention of the comment did not reach, and those that a
-	// mention still being sent can reach (loadMentionOutcomes), which is all a comment's edit asks
-	// of its mentions: whether a session a rule would leave out was named by the comment and not
-	// reached by that mention so far (mentionOutcomesOf).
+	// mentionOutcomes answers the sessions that an attempt of a mention of the comment failed to reach
+	// or has not reached yet (loadMentionOutcomes), which is all a comment's edit asks of its mentions:
+	// whether a session a rule would leave out was named by the comment and not reached by that
+	// attempt (mentionOutcomesOf).
 	mentionOutcomes(commentID string) (mentionOutcomes, error)
 	// threadLeaves answers the sessions whose leave of the thread commentID is in stands
 	// (loadThreadLeaves), which every route a reply reaches a session by asks (threadLeave).
@@ -476,19 +476,16 @@ func loadDocumentSessionAuthors(ctx context.Context, db store.Queryer, ids []str
 }
 
 // mentionOutcomes is what the mentions of a comment did for the sessions they name, as a batch read
-// them: failed holds each session that an attempt failed to reach, or that one still pending will not
-// reach since no send is coming for it (model.MentionAbandonedSQL), and pending each other session
-// that a pending attempt can still reach, with the first event that such an attempt is of, 0 where one
-// records no event.
+// them: missed holds each session that an attempt failed to reach or has not reached yet, with the first
+// event that such an attempt is of, 0 where one records no event. Another attempt can have reached it,
+// which the copy's own decision reads (decideUndecidedCopy).
 type mentionOutcomes struct {
 	comment string
-	failed  map[string]bool
-	pending map[string]int64
+	missed  map[string]int64
 }
 
 var mentionOutcomesQuery = `
-	select d.comment_id::text, ` + model.MentionSessionSQL("d") + `,
-	       coalesce(bool_or(d.state = 'failed' or ` + model.MentionAbandonedSQL("d") + `), false), min(coalesce(i.event_id, 0))
+	select d.comment_id::text, ` + model.MentionSessionSQL("d") + `, min(coalesce(i.event_id, 0))
 	from comment_deliveries d
 	left join ` + attemptIntentSQL + `
 	where d.comment_id = any($1::text[]::uuid[])
@@ -507,19 +504,14 @@ func loadMentionOutcomes(ctx context.Context, db store.Queryer, ids []string) (m
 		return nil, fmt.Errorf("load the outcomes of the batch's mentions: %w", err)
 	}
 	var comment, session string
-	var failed bool
 	var event int64
-	_, err = pgx.ForEachRow(rows, []any{&comment, &session, &failed, &event}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&comment, &session, &event}, func() error {
 		outcomes, ok := found[comment]
 		if !ok {
-			outcomes = mentionOutcomes{comment: comment, failed: map[string]bool{}, pending: map[string]int64{}}
+			outcomes = mentionOutcomes{comment: comment, missed: map[string]int64{}}
 			found[comment] = outcomes
 		}
-		if failed {
-			outcomes.failed[session] = true
-		} else {
-			outcomes.pending[session] = event
-		}
+		outcomes.missed[session] = event
 		return nil
 	})
 	if err != nil {

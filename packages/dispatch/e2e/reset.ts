@@ -351,7 +351,7 @@ const kept: Readonly<Record<string, string>> = {
   dashboard_assets: keptBuildAssets,
   dashboard_build_assets: keptBuildAssets,
   event_delivery_rollout:
-    "the live fleet's delivery-state seed cursor and rollout phase, which survive deletion of a scenario's events",
+    "the live fleet's delivery-state seed cursor and rollout phase: deletion of a scenario's events restarts an unfinished seed's cursor by a trigger (migration 20261229085819) and keeps the phase",
   server_processes:
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
   server_process_excerpts_owed_by_document:

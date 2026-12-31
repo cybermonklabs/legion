@@ -63,7 +63,7 @@ func TestArmsAndStatementRefuseRulesThatLeaveARuleOut(t *testing.T) {
 		leave func(*recipients.Rules)
 	}{
 		{"MentionSession", func(r *recipients.Rules) { r.MentionSession = nil }},
-		{"MentionAbandoned", func(r *recipients.Rules) { r.MentionAbandoned = nil }},
+		{"MentionTaken", func(r *recipients.Rules) { r.MentionTaken = nil }},
 		{"RoleRoutePattern", func(r *recipients.Rules) { r.RoleRoutePattern = "" }},
 		{"SessionRoutePattern", func(r *recipients.Rules) { r.SessionRoutePattern = "" }},
 		{"PersonWords", func(r *recipients.Rules) { r.PersonWords = nil }},

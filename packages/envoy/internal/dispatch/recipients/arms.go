@@ -13,16 +13,17 @@ import (
 )
 
 // Rules are the rules of model that the arms and Statement read, since this package imports no
-// package of the server: as SQL text, model.MentionSessionSQL and model.MentionAbandonedSQL,
-// model.RoleRoutePattern and model.SessionRoutePattern, model.PersonWordsSQL, which Statement
-// writes as person_words, and the rows of asks' followers, which asks/followrows selects.
+// package of the server: as SQL text, model.MentionSessionSQL, whether a delivery reads one of
+// model.DeliveryTakenStatesSQL, model.RoleRoutePattern and model.SessionRoutePattern,
+// model.PersonWordsSQL, which Statement writes as person_words, and the rows of asks' followers,
+// which asks/followrows selects.
 // events.StaticRecipientsRules is the one value every caller passes. Arms and Statement refuse
 // Rules that leave any of them out, since a statement built from them would record no row, or the
 // wrong rows, and say nothing.
 type Rules struct {
-	MentionSession, MentionAbandoned, PersonWords func(row string) string
-	RoleRoutePattern, SessionRoutePattern         string
-	AskFollowers                                  string
+	MentionSession, MentionTaken, PersonWords func(row string) string
+	RoleRoutePattern, SessionRoutePattern     string
+	AskFollowers                              string
 }
 
 func (r Rules) complete() error {
@@ -32,7 +33,7 @@ func (r Rules) complete() error {
 		set  bool
 	}{
 		{"MentionSession", r.MentionSession != nil},
-		{"MentionAbandoned", r.MentionAbandoned != nil},
+		{"MentionTaken", r.MentionTaken != nil},
 		{"RoleRoutePattern", r.RoleRoutePattern != ""},
 		{"SessionRoutePattern", r.SessionRoutePattern != ""},
 		{"PersonWords", r.PersonWords != nil},
@@ -161,8 +162,9 @@ func listOf(raw json.RawMessage) []json.RawMessage {
 // arms, Route its number in the table ("1", "2", "3", "4a" … "4g", "5", "6", "7", "8", "9"), and Select a
 // select of (reason, kind, addressee, rank) that may name the statement's CTEs e and owner. Where
 // Follows is set, Select also answers follows: whether the addressee is of the comment's thread
-// and has not left it. Where Undecided is set, Select answers undecided last: whether nothing but a
-// mention of the edited comment that is still being sent to the addressee makes the edit go there.
+// and has not left it. Where Undecided is set, Select answers undecided last: whether nothing but an
+// earlier mention of the edited comment, which no attempt has brought to the addressee yet, makes the
+// edit go there.
 type Arm struct {
 	Order              int
 	Route              string
@@ -641,7 +643,8 @@ func (a *armBuilder) orMentioned(column string) string {
 	case a.event.Type == "comment.created":
 		return " or " + named(comment, column, "")
 	}
-	return " or " + a.editOwed(comment, column) + " or " + a.attempted(comment, column, "d.state = 'pending'")
+	return " or " + editAdds(comment, column) + " or (" + a.attempted(comment, column, "d.state in ('failed', 'pending')") +
+		" and not " + a.attempted(comment, column, a.rules.MentionTaken("d")) + ")"
 }
 
 func (a *armBuilder) undecided(column string, leftOut ...string) string {
@@ -658,12 +661,11 @@ func (a *armBuilder) undecided(column string, leftOut ...string) string {
 	if !ok {
 		return ""
 	}
-	return "((" + strings.Join(leftOut, " or ") + ") and not (" + a.editOwed(comment, column) + "))"
+	return "((" + strings.Join(leftOut, " or ") + ") and not " + editAdds(comment, column) + ")"
 }
 
-func (a *armBuilder) editOwed(comment, column string) string {
-	return named(comment, column, " and m.added_at = now()") + " or " +
-		a.attempted(comment, column, "(d.state = 'failed' or (d.state = 'pending' and "+a.rules.MentionAbandoned("d")+"))")
+func editAdds(comment, column string) string {
+	return named(comment, column, " and m.added_at = now()")
 }
 
 func named(comment, column, condition string) string {

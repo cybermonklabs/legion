@@ -348,3 +348,119 @@ func TestDeliveryStateMigrationWaitsBeforeChoosingItsWatermark(t *testing.T) {
 		t.Fatalf("migration seeded %d of %d events: %v", seeded, total, err)
 	}
 }
+
+func TestAResetOfTheEventLogDuringTheSeedLetsTheSeedFinish(t *testing.T) {
+	t.Parallel()
+	const appendEvents = `insert into events (seq, type, actor, payload, notify, publish_error)
+		select n, 'test.delivery_seed', '{"kind":"system","id":"test"}', '{}', false, $2 from generate_series(1, $1::int) n`
+	for _, reset := range []struct {
+		name       string
+		statements []string
+	}{
+		{"truncate restart identity", []string{`truncate events restart identity cascade`}},
+		{"delete and restart the sequence", []string{`delete from events`, `alter sequence events_id_seq restart`}},
+	} {
+		t.Run(reset.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx := t.Context()
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+					t.Fatalf("%s: %v", sql, err)
+				}
+			}
+			newest := func() int64 {
+				t.Helper()
+				var id int64
+				if err := database.Pool.QueryRow(ctx, `select max(id) from events`).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			exec(appendEvents, 5, "before the reset")
+			exec(`delete from event_delivery_queue`)
+			exec(`delete from event_delivery_state`)
+			exec(`update event_delivery_rollout set cursor_id = 0, through_id = (select max(id) from events), seeded = false, legacy_writes = false`)
+			before := newest()
+			if done, err := database.SeedDeliveryState(ctx, before, 2); err != nil || done {
+				t.Fatalf("the first page answered done %t: %v", done, err)
+			}
+			for _, statement := range reset.statements {
+				exec(statement)
+			}
+			exec(appendEvents, 3, "after the reset")
+			if after := newest(); after >= before {
+				t.Fatalf("setup: the log ends at %d after the reset, want an id before its old end %d", after, before)
+			}
+
+			horizon, finished := NewHorizon(database.Pool), false
+			for range 4 {
+				done, err := SeedDeliveryState(ctx, database, horizon, 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				finished = finished || done
+			}
+			var seeded, legacy, same bool
+			var states int
+			if err := database.Pool.QueryRow(ctx, `select r.seeded, r.legacy_writes, count(s.id), bool_and(e.publish_error is not distinct from s.publish_error)
+				from event_delivery_rollout r cross join events e full join event_delivery_state s on s.id = e.id
+				group by r.seeded, r.legacy_writes`).Scan(&seeded, &legacy, &states, &same); err != nil {
+				t.Fatal(err)
+			}
+			if !finished || !seeded || legacy || states != 3 || !same {
+				t.Fatalf("four pages after the reset: finished %t, recorded %t, legacy writes %t, %d states that match their events %t; want the seed finished, legacy writes still off and one state for each of the 3 new events",
+					finished, seeded, legacy, states, same)
+			}
+		})
+	}
+}
+
+func TestAPageOfTheSeedHoldsNothingThatATruncateOfTheEventLogWaitsFor(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into events (seq, type, actor, payload, notify)
+		select n, 'test.delivery_seed', '{"kind":"system","id":"test"}', '{}', false from generate_series(1, 2) n;
+		delete from event_delivery_queue;
+		delete from event_delivery_state;
+		update event_delivery_rollout set cursor_id = 0, through_id = (select max(id) from events), seeded = false`); err != nil {
+		t.Fatal(err)
+	}
+	var newest int64
+	if err := database.Pool.QueryRow(ctx, `select max(id) from events`).Scan(&newest); err != nil {
+		t.Fatal(err)
+	}
+	seeder := storetest.SingleConnection(t, database)
+	var pid uint32
+	if err := seeder.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	truncating, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer truncating.Rollback(context.Background())
+	if _, err := truncating.Exec(ctx, `lock table events in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan error, 1)
+	go func() {
+		_, err := seeder.SeedDeliveryState(poolguard.ForConcurrentWorker(ctx), newest, 2)
+		finished <- err
+	}()
+	if err, early := storetest.WaitForQueuedBehind(t, truncating, pid, finished); early {
+		t.Fatalf("the page did not wait for the transaction that holds the table events: %v", err)
+	}
+	if _, err := truncating.Exec(ctx, `truncate events cascade`); err != nil {
+		t.Fatalf("truncate the event log while a page of the seed waits: %v", err)
+	}
+	if err := truncating.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the page to finish after the truncate", finished); err != nil {
+		t.Fatalf("the page that waited for the truncate: %v", err)
+	}
+}

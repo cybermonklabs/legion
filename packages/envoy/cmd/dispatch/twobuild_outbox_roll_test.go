@@ -135,7 +135,7 @@ func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t
 	stop(t, previous)
 }
 
-func requireOneStoredWake(t *testing.T, js natsgo.JetStreamContext, subject string, source int64) {
+func requireOneStoredWake(t *testing.T, js natsgo.JetStreamContext, subject, waiting string, source int64) {
 	t.Helper()
 	info, err := js.StreamInfo(bus.Stream)
 	if err != nil {
@@ -159,7 +159,7 @@ func requireOneStoredWake(t *testing.T, js natsgo.JetStreamContext, subject stri
 		}
 		stored = append(stored, item.SourceEventID+" under "+message.Header.Get(natsgo.MsgIdHdr))
 	}
-	want := fmt.Sprintf("%d under %s", source, bus.StoredMsgID(contracts.Envelope{EventID: events.EnvelopeEventID(source), Topic: subject}))
+	want := fmt.Sprintf("%d under %s", source, bus.ForwardMsgID(events.EnvelopeEventID(source)+":dependency:"+waiting, subject))
 	if len(stored) != 1 || stored[0] != want {
 		t.Fatalf("the stream holds the wakes %q on %s, want %q alone", stored, subject, want)
 	}
@@ -206,7 +206,7 @@ func TestThePreviousBuildFinishesThisBuildsTaskWakeUnderItsMessageID(t *testing.
 	if finished, completed := recorded(); finished || completed {
 		t.Fatalf("setup: the killed publisher recorded its source event: published %t, wake %t", finished, completed)
 	}
-	requireOneStoredWake(t, js, wake, source.ID)
+	requireOneStoredWake(t, js, wake, waiting, source.ID)
 	if err := held.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -220,6 +220,6 @@ func TestThePreviousBuildFinishesThisBuildsTaskWakeUnderItsMessageID(t *testing.
 	if finished, completed := recorded(); !finished || !completed {
 		t.Fatalf("the previous build left the source event with published %t, wake %t, want both", finished, completed)
 	}
-	requireOneStoredWake(t, js, wake, source.ID)
+	requireOneStoredWake(t, js, wake, waiting, source.ID)
 	stop(t, previous)
 }

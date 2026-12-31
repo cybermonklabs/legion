@@ -43,6 +43,18 @@ func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	return s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
 }
 
+// answersCursorViewer reads caller's projects afresh for an answers read that takes or answers a
+// cursor, and answers r carrying them. It is called after the read's horizon: the request's own read
+// of them came first, at its admission, and a project that the caller gained between the two would be
+// neither in the list at the horizon nor in an event that a later after read walks.
+func (s *server) answersCursorViewer(r *http.Request, caller model.Actor) (*http.Request, model.Viewer, error) {
+	ctx, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(r.Context(), caller), s.Deps.Store.Pool)
+	if err != nil {
+		return r, model.Viewer{}, err
+	}
+	return r.WithContext(ctx), viewer, nil
+}
+
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
@@ -83,13 +95,6 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	needsCursor, listed := !atCut && !limited, !since.After(now)
-	var viewer model.Viewer
-	if needsCursor || listed {
-		if viewer, err = s.ViewerAt(r.Context(), caller); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	var cursor string
 	items := []model.SessionAnswer{}
 	var horizon int64
@@ -99,6 +104,17 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+	}
+	var viewer model.Viewer
+	switch {
+	case needsCursor:
+		r, viewer, err = s.answersCursorViewer(r, caller)
+	case listed:
+		viewer, err = s.ViewerAt(r.Context(), caller)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	switch {
 	case proven:
@@ -189,7 +205,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		return
 	}
 	since := s.Clock().Now().UTC().Add(-sessionAnswersOldest)
-	viewer, err := s.ViewerAt(r.Context(), caller)
+	r, viewer, err := s.answersCursorViewer(r, caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

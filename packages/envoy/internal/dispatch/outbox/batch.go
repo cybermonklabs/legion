@@ -43,12 +43,12 @@ type destination struct {
 	// mentions this event carries intents of - ended sent or queued for the session, keys it
 	// under the failed mention's key where the newest ended failed, and holds it where one is
 	// still pending. A copy that decision skips settles in sendState skipped, which sends nothing
-	// and records nothing. An undecided copy, one kept only for a mention of an edited comment
-	// that was still pending as the edit's write recorded it (recipients.Statement) or as the batch
-	// read it (destinations.keepsForMention), names the comment too, and the
+	// and records nothing. An undecided copy, one kept only for an earlier mention of an edited
+	// comment that had not reached the session as the edit's write recorded it (recipients.Statement)
+	// or as the batch read it (destinations.keepsForMention), names the comment too, and the
 	// attempts to reach the session up to the edit's own decide it (decideUndecidedCopy): the copy is
-	// skipped where one was taken, held while one is still pending, and sent under the edit's own
-	// key where none reached the session.
+	// skipped where one was taken, held while one can still reach the session, and sent under the
+	// edit's own key where none did.
 	postIntentComment string
 	postIntentTargets []string
 	undecided         bool
