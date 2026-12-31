@@ -1,12 +1,15 @@
 package pmdoc
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/pprof"
+	"runtime/trace"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +19,71 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 )
+
+const fixturePhaseCase = "TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures"
+const largePhaseCase = "TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument"
+
+type pmdocPhaseTag struct {
+	ctx    context.Context
+	region string
+}
+
+var pmdocPhaseTags = func() map[string]map[string]pmdocPhaseTag {
+	cases := make(map[string]map[string]pmdocPhaseTag)
+	for _, name := range []string{fixturePhaseCase, largePhaseCase} {
+		cases[name] = make(map[string]pmdocPhaseTag)
+		for _, phase := range []string{"fixture-load", "fixture-decode", "corpus-read-parse", "large-build", "initial-render", "snapshot", "splice", "compare-input", "whole-render", "compare-output"} {
+			tags := pprof.Labels("pmdoc-case", name, "pmdoc-phase", phase)
+			cases[name][phase] = pmdocPhaseTag{pprof.WithLabels(context.Background(), tags), name + "/" + phase}
+		}
+	}
+	return cases
+}()
+
+func beginPmdocPhase(t *testing.T, phase string) func() {
+	name, _, _ := strings.Cut(t.Name(), "/")
+	tag, ok := pmdocPhaseTags[name][phase]
+	if !ok {
+		return func() {}
+	}
+	pprof.SetGoroutineLabels(tag.ctx)
+	region := trace.StartRegion(tag.ctx, tag.region)
+	return func() {
+		region.End()
+		pprof.SetGoroutineLabels(context.Background())
+	}
+}
+
+func recordPmdocPhases() func() {
+	output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if output == "" {
+		panic("profile needs TEST_UNDECLARED_OUTPUTS_DIR")
+	}
+	cpu, err := os.Create(filepath.Join(output, "pmdoc-cpu.pprof"))
+	if err != nil {
+		panic(err)
+	}
+	events, err := os.Create(filepath.Join(output, "pmdoc-runtime.trace"))
+	if err != nil {
+		panic(err)
+	}
+	if err := pprof.StartCPUProfile(cpu); err != nil {
+		panic(err)
+	}
+	if err := trace.Start(events); err != nil {
+		panic(err)
+	}
+	return func() {
+		trace.Stop()
+		pprof.StopCPUProfile()
+		if err := events.Close(); err != nil {
+			panic(err)
+		}
+		if err := cpu.Close(); err != nil {
+			panic(err)
+		}
+	}
+}
 
 type spliceTally struct {
 	mu                         sync.Mutex
@@ -117,22 +185,32 @@ func sameMap[K, V comparable](a, b map[K]V) bool {
 
 func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOffset, layout *Layout, next *Node, runs []BlockRun) bool {
 	t.Helper()
+	endSnapshot := beginPmdocPhase(t, "snapshot")
 	before, offsetsBefore := cloneLayout(layout), slices.Clone(offsets)
+	endSnapshot()
+	endSplice := beginPmdocPhase(t, "splice")
 	got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, func(index int) (*Node, error) { return next.Children[index], nil })
+	endSplice()
+	endInput := beginPmdocPhase(t, "compare-input")
 	if !layoutsEqual(layout, before) {
 		t.Fatalf("%s: Splice modified the layout it was called on", name)
 	}
 	if !offsetsEqual(offsets, offsetsBefore) {
 		t.Fatalf("%s: Splice modified the offsets it was called with", name)
 	}
+	endInput()
 	if !ok {
 		return false
 	}
+	endRender := beginPmdocPhase(t, "whole-render")
 	want, wantOffsets, wantLayout, err := RenderWithLayout(next)
+	endRender()
 	if err != nil {
 		t.Errorf("%s: Splice of %v answered, but the whole render fails: %v", name, runs, err)
 		return true
 	}
+	endCompare := beginPmdocPhase(t, "compare-output")
+	defer endCompare()
 	if got != want {
 		at := 0
 		for at < len(got) && at < len(want) && got[at] == want[at] {
@@ -432,7 +510,9 @@ func isTextEdit(kind string, block *Node) bool {
 
 func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds int, seed uint64, tally *spliceTally) {
 	t.Helper()
+	endInitialRender := beginPmdocPhase(t, "initial-render")
 	markdown, offsets, layout, err := RenderWithLayout(doc)
+	endInitialRender()
 	if err != nil {
 		return
 	}
@@ -471,11 +551,16 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 		perBlock, rounds = 7, 10
 	}
 	t.Run("documents", func(t *testing.T) {
-		for index, fx := range loadFixtures(t) {
+		endLoad := beginPmdocPhase(t, "fixture-load")
+		fixtures := loadFixtures(t)
+		endLoad()
+		for index, fx := range fixtures {
 			name := "fixture " + fx.Name
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
+				endDecode := beginPmdocPhase(t, "fixture-decode")
 				doc, err := FromJSON(fx.PMJSON)
+				endDecode()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -487,11 +572,14 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 			t.Fatalf("corpus: %d files, %v", len(paths), err)
 		}
 		for index, path := range paths {
+			endRead := beginPmdocPhase(t, "corpus-read-parse")
 			source, err := os.ReadFile(path)
 			if err != nil {
+				endRead()
 				t.Fatal(err)
 			}
 			doc, err := Parse(string(source))
+			endRead()
 			if err != nil {
 				continue
 			}
@@ -579,8 +667,12 @@ func generatedDocument(t *testing.T, minBytes int) *Node {
 
 func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	t.Parallel()
+	endBuild := beginPmdocPhase(t, "large-build")
 	doc := generatedDocument(t, 400<<10)
+	endBuild()
+	endInitialRender := beginPmdocPhase(t, "initial-render")
 	markdown, offsets, layout, err := RenderWithLayout(doc)
+	endInitialRender()
 	if err != nil {
 		t.Fatal(err)
 	}

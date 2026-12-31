@@ -160,7 +160,9 @@ var countedBuild struct {
 }
 
 func TestMain(m *testing.M) {
+	stopRecording := recordPmdocPhases()
 	code := testwait.Run(m)
+	stopRecording()
 	if countedBuild.dir != "" {
 		if err := os.RemoveAll(countedBuild.dir); err != nil {
 			fmt.Fprintf(os.Stderr, "remove the counted build: %v\n", err)
