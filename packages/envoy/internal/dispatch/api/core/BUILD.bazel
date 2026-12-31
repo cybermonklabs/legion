@@ -299,6 +299,7 @@ go_library(
         "project_proven_sessions.go",
         "project_repositories.go",
         "project_scope.go",
+        "pull_request_sight.go",
         "qualified_need_fleet.go",
         "question_map_etag.go",
         "rank_order.go",
@@ -430,6 +431,7 @@ go_library(
         "text_trees.go",
         "thread_followers.go",
         "thread_logins.go",
+        "thread_logs.go",
         "thread_pages.go",
         "transaction_deadline.go",
         "undelivered_event.go",
@@ -465,6 +467,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/attributiontext",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
@@ -601,6 +604,7 @@ go_test(
     srcs = [
         "dependency_locks_test.go",
         "event_trees_test.go",
+        "issue_answer_replay_test.go",
         "json_fault_test.go",
         "kept_refusal_replay_test.go",
         "legion_wait_copies_test.go",
