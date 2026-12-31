@@ -203,8 +203,8 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		// mark, so the release's evidence no longer speaks for its process.
 		{name: "deleted_sandbox_after_the_claim_lost_its_release_mark", unproved: "unmarked"},
 		// The issue left the workflow, so the claim is over: the import ends no process of an over claim.
-		{name: "deleted_sandbox_of_an_over_claim", over: "claim"},
-		{name: "deleted_sandbox_of_a_claim_the_store_marks_over", over: "stored"},
+		{name: "deleted_sandbox_of_an_over_claim", delivery: true, over: "claim"},
+		{name: "deleted_sandbox_of_a_claim_the_store_marks_over", delivery: true, over: "stored"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -495,7 +495,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				if err := st.Pool().QueryRow(ctx, `select over from claims where token = $1`, owner.Token).Scan(&over); err != nil || !over {
 					t.Fatalf("the premise: the stored claim %s is over: %t, %v", owner.Token, over, err)
 				}
-				want, writes := store.ErrTaskWorkflowImportSourceChanged, int32(1)
 				if tc.over == "claim" {
 					if err := machine.Handle(ctx, supervise.OverMoved{Claim: owner.Token}); err != nil {
 						t.Fatal(err)
@@ -503,15 +502,27 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					if c := machine.Claim(); !supervise.ClaimOver(&c) {
 						t.Fatalf("the premise: the machine of %s reads its claim over: state %s, over %t", owner.Token, c.State, c.Over)
 					}
-					// The import reads the over claim and waits before it writes to Dispatch.
-					want, writes = errReleasedImportWaits, 0
 				}
-				err := w.prepareTaskWorkflow(ctx, owner.Issue)
-				if !errors.Is(err, want) || imports.Load() != writes {
-					t.Fatalf("the import of an over claim's captured launch = %v with %d writes, want %v with %d", err, imports.Load(), want, writes)
+				for range 2 {
+					if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
+						t.Fatalf("the import of an over claim's captured launch must settle: %v", err)
+					}
+				}
+				if got := imports.Load(); got != 1 {
+					t.Fatalf("writes of the over claim's import = %d, want one", got)
 				}
 				if old, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt); err != nil || found {
 					t.Fatalf("the import ended the captured launch of an over claim: %+v, found %t, %v", old, found, err)
+				}
+				stored, found, err := st.ReadClaim(ctx, owner.Token)
+				if err != nil || !found || stored.Pending != nil && stored.Pending.TaskLaunch != nil {
+					t.Fatalf("the import bound the over claim's delivery to a launch it wrote no row of: %+v, found %t, %v", stored.Pending, found, err)
+				}
+				if held := machine.Claim().Pending; held != nil && held.TaskLaunch != nil {
+					t.Fatalf("the loaded claim holds a delivery binding the import did not write: %+v", held)
+				}
+				if pending, err := pendingArchitectTaskImport(ctx, st, machine.Claim()); err != nil || pending {
+					t.Fatalf("the settled import of an over claim still holds its start: pending %t, %v", pending, err)
 				}
 				return
 			}
