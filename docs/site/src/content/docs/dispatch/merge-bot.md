@@ -194,8 +194,12 @@ newest run of each `acceptance:owner` step in the plan must also pass. Off Legio
 assignee must accept the pull request. Each acceptance must be at the current head or satisfy
 the Git proof below.
 
-A pull request is Legion if its head branch is its issue's Legion branch, `legion/<KEY>` or
-`legion/<KEY>.<suffix>`, or if a step record from a proven daemon session for the issue names it.
+For the acceptance rule above, a pull request is Legion if its head branch is its issue's Legion
+branch, `legion/<KEY>` or `legion/<KEY>.<suffix>`, or if a step record from a proven daemon session
+for the issue names it. For the design gate below, a task run of the issue that names the pull
+request also makes it Legion: a launch placed on it, or a report in any state whose result names
+it. This is the test of Dispatch verification's decision. So a pull request that only a task run
+names is held as `design_gate_not_open` while its issue's design gate is closed or not published.
 
 For an earlier accepted commit, the conflict worker's `base_merges_only` answer, or its
 `forward_merge_only` answer from a worker built before `base_merges_only`, must prove that it is

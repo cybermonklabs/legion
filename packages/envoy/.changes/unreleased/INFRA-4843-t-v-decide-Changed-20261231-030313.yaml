@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The merge bot takes a pull request as Legion for the design gate by the verification decision's
+  test, whatever `DISPATCH_VERIFICATION` says: its issue's Legion branch, a step record of a proven
+  daemon session, or now also a task run of the issue (a launch placed on it, or a report in any
+  state whose result names it). A pull request that only a task run names is now held as
+  `design_gate_not_open` while its issue's design gate is closed or not published. The acceptance
+  rule keeps the branch and step record test.
+time: 2026-12-31T03:03:13Z
+custom:
+  Issue: INFRA-4843

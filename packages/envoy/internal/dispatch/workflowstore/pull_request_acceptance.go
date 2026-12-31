@@ -19,8 +19,8 @@ func (s Step) madeByDaemonSession() bool {
 	return s.MadeBy.Kind == "session" && contracts.IsLegionDaemonSession(s.MadeBy.ID)
 }
 
-// IsLegionPR is LegionPRAmong over one read of the issue's step records: the merge bot and the
-// verification decision take a pull request as Legion by the same test.
+// IsLegionPR is LegionPRAmong over one read of the issue's step records: the merge bot's design
+// gate and the verification decision take a pull request as Legion by the same test.
 func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, number int, headBranch string) (bool, error) {
 	if IsLegionBranch(issueKey, headBranch) {
 		return true, nil
