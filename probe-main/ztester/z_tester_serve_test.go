@@ -726,6 +726,9 @@ func TestTesterServe(t *testing.T) {
 		queries, options.Embedder = zShapeQueries(t, database)
 	}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
+	if zOwnBeside != nil && os.Getenv("Z_ONE_CONNECTION") == "" {
+		zOwnBeside(served)
+	}
 	if whole, _ := strconv.Atoi(os.Getenv("Z_WHOLE")); whole > 0 {
 		if zSetWhole == nil {
 			t.Fatal("this build has no limit to set")
@@ -977,7 +980,12 @@ type zReplayed struct {
 
 func zOpen(t *testing.T) *store.Store {
 	t.Helper()
-	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.ConnConfig.Database = os.Getenv("Z_DB") })
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ConnConfig.Database = os.Getenv("Z_DB")
+		if size, _ := strconv.Atoi(os.Getenv("Z_POOL")); size > 0 {
+			config.MaxConns = int32(size)
+		}
+	})
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	return database
 }
@@ -985,3 +993,6 @@ func zOpen(t *testing.T) *store.Store {
 // TestTesterSearchRead sends every read of a kept history to this build at its past time, and writes
 // each answer.
 var zSetWhole func(*api.ServerForTest, int)
+
+// zOwnBeside lets a search wait for its second connection as long as the program does. The test server takes none. It is nil in a build whose searches take no second connection.
+var zOwnBeside func(*api.ServerForTest)

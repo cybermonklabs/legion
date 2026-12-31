@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -22,6 +23,9 @@ func ZWriteEnds(ctx context.Context, db *store.Store, bound int, logger *slog.Lo
 		longest = max(longest, took)
 		if took > 5*time.Second {
 			over5++
+		}
+		if os.Getenv("Z_NO_REST") != "" {
+			return nil
 		}
 		return sleep(ctx, took)
 	}

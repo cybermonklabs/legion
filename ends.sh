@@ -1,7 +1,7 @@
 # tryends <name>: #17925 on fresh copies of the loaded database. The file <name>.ends names the commit.
 # Copy 1: the lane of 5 before the first write of the ends, during it with no pause for busy clients, after it and after a vacuum; then the inserts and the edits.
 # Copy 2: the write with its own pause while the lane of 5 runs, then to its end. Limits: longest batch 5 s, trigger 50 ms, wrong ends 0.
-endslane() { lane 5 $1 2 ${f}=$(ports 18205); CUT=time python3 $L/replay.py oracle $O/$1.jsonl $O/$N-f$F-exact-filled.jsonl 2>&1 | say "TRY $f | ANSWERS $1:"; python3 $L/rt.py told $RP $O/$1.jsonl 2>&1 | say "TRY $f | $1:"; }
+endslane() { NO_COPY=1 lane 5 $1 2 ${f}=$(ports 18205); CUT=time python3 $L/replay.py oracle $O/$1.jsonl $O/$N-f$F-exact-filled.jsonl 2>&1 | say "TRY $f | ANSWERS $1:"; python3 $L/rt.py told $RP $O/$1.jsonl 2>&1 | say "TRY $f | $1:"; }
 endsmark() { psql "$(dsn)" -Xq -v ON_ERROR_STOP=1 -f $L/ends/first-write.sql > $O/try-$f-$1.txt 2>&1 || echo "NAMED TRY $f | PROVES NOTHING: the state $1 could not be read"; echo "NAMED TRY $f | STATE $1: $(tr -s ' \n' ' ' < $O/try-$f-$1.txt | cut -c1-1100)"; }
 endswrite() { DSN_MADE="$(dsn)" Z_PAUSE_AT=$1 timeout 14000 /work/tmp/bins/ends-try > $O/try-$f-write$1.log 2>&1 & pid=$!; }
 endsdone() { local c; wait $pid; c=$?; echo "NAMED TRY $f | WRITE with pause at $1 ends $c $(date -u +%T): $(grep -a '^ENDS batches' $O/try-$f-write$1.log | cut -c1-300)"; [ $c = 0 ] || tail -5 $O/try-$f-write$1.log | cut -c1-300 | say "TRY $f |"; grep -aqE '^ENDS batches .* longest batch [0-4]\.[0-9]+ s, 0 over 5 s, error <nil>' $O/try-$f-write$1.log && echo "NAMED TRY $f | HOLDS longest batch 5 s, pause at $1" || echo "NAMED TRY $f | MISSES longest batch 5 s, or the write failed, pause at $1"; return $c; }
