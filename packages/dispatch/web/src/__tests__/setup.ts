@@ -13,6 +13,7 @@ import { endPressOnLeaving, endSavesOfPage } from "../components/focus-place";
 import { resetTimestampTick } from "../components/list/age";
 import { loadPanelParts } from "../components/panel-parts-store";
 import { resetSendTakes } from "../features/agent-view/send-takes";
+import { resetTreeLineStores } from "../features/conversation-tree/tree-line-store";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
@@ -146,6 +147,7 @@ afterEach(resetAnswerDrafts);
 afterEach(resetDraftStorage);
 afterEach(resetSendTakes);
 afterEach(resetFormRefusals);
+afterEach(resetTreeLineStores);
 
 const madeStores = new Set<Writes>();
 watchWriteStores((store) => madeStores.add(store));

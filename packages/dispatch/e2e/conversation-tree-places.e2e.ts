@@ -144,9 +144,10 @@ async function openRowAfter(page: Page, id: string): Promise<void> {
 }
 
 const ALICES = "Alice's words that got no answer.";
+const DRAFT = "Alice's draft that was never sent.";
 
 // SLOW(>=2s): two tabs of one browser, two people signed in one after the other.
-test("tree-line-person: a row whose save got no answer is neither shown to nor sent for another person who signs in, and its own person finds it and it is saved as hers", async ({
+test("tree-line-person: a row whose save got no answer and a draft never sent are neither shown to nor sent for another person who signs in; their own person finds both, and the first is saved as hers", async ({
   browser,
 }) => {
   await createProject({ key: "PLACE", name: "A log in order" });
@@ -167,19 +168,26 @@ test("tree-line-person: a row whose save got no answer is neither shown to nor s
     await page.keyboard.type(ALICES);
     await page.keyboard.press("Escape");
     await expect.poll(() => logins.length).toBeGreaterThan(0);
+    await openRowAfter(page, top);
+    await page.keyboard.type(DRAFT);
 
+    const field = treeOf(page).getByRole("textbox", { name: "Row words" });
     const other = await context.newPage();
     await other.goto(devSignInPath("bob"));
     await expect(page.getByText(ALICES)).toHaveCount(0);
     await expect(rowOf(page, top)).toBeVisible();
+    await expect(field, "bob's tree opens no field with alice's draft").toHaveCount(0);
     network.end();
     await page.reload();
     await expect(rowOf(page, top)).toBeVisible();
     await expect(treeOf(page)).not.toContainText(ALICES);
-    expect((await readNodes(key)).filter((node) => node.text === ALICES)).toEqual([]);
+    await expect(field, "nor does it after a reload").toHaveCount(0);
+    const held = [ALICES, DRAFT];
+    expect((await readNodes(key)).filter((node) => held.includes(node.text ?? ""))).toEqual([]);
 
     await other.goto(devSignInPath("alice"));
     await page.reload();
+    await expect(field, "alice finds her draft in the open field").toHaveValue(DRAFT);
     await expect(treeOf(page)).toContainText(ALICES);
     await expect
       .poll(async () =>
@@ -188,7 +196,75 @@ test("tree-line-person: a row whose save got no answer is neither shown to nor s
           .map((node) => node.author?.map(({ id, kind }) => `${kind} ${id}`))
       )
       .toEqual([["user alice"]]);
+    expect((await readNodes(key)).filter((node) => node.text === DRAFT)).toEqual([]);
     expect(new Set(logins)).toEqual(new Set(["alice"]));
+  } finally {
+    await context.close();
+  }
+});
+
+const SENT = "Stored, and its answer never came.";
+
+// SLOW(>=2s): a write whose answer is held, and a page load.
+test("tree-line-reload: a page loaded again before the answer of a stored row came draws the stored row once, with no field open", async ({
+  page,
+}) => {
+  await createProject({ key: "PLACE", name: "A log in order" });
+  const key = (await createIssue({ project: "PLACE", title: "Loaded again" })).key;
+  const top = `comment/${await comment(key, `dispatch://${key}`, "I want a log that keeps its order.")}`;
+  const written = async () => (await readNodes(key)).filter((node) => node.text === SENT);
+  let posts = 0;
+  await page.route(`**/api/v2/issues/${key}/comments`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    posts += 1;
+    if (posts > 1) return route.fallback();
+    await route.fetch();
+  });
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await openRowAfter(page, top);
+  await page.keyboard.type(SENT);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await written()).length).toBe(1);
+  const id = `comment/${(await written())[0]?.id}`;
+
+  await page.reload();
+  await expect(rowOf(page, id)).toContainText(SENT);
+  await expect(treeOf(page).getByText(SENT)).toHaveCount(1);
+  await expect(treeOf(page).getByRole("textbox", { name: "Row words" })).toHaveCount(0);
+  expect(await written(), "the second send wrote no second row").toHaveLength(1);
+});
+
+const HALF = "Ship it only";
+const WHOLE = `${HALF} if the gate holds.`;
+
+// SLOW(>=2s): two tabs of one browser on one issue, each a page load.
+test("tree-line-two-tabs: a row finished in the tab it was begun in is saved once, also when a second tab that shows it is left after that", async ({
+  browser,
+}) => {
+  await createProject({ key: "PLACE", name: "A log in order" });
+  const key = (await createIssue({ project: "PLACE", title: "Two tabs" })).key;
+  const top = `comment/${await comment(key, `dispatch://${key}`, "I want a log that keeps its order.")}`;
+  const written = async () =>
+    (await readNodes(key)).map((node) => node.text).filter((text) => text?.startsWith(HALF));
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    await openRowAfter(page, top);
+    await page.keyboard.type(HALF);
+    const other = await context.newPage();
+    await other.goto(`/issues/${key}/conversation?conversation=tree`);
+    const field = treeOf(other).getByRole("textbox", { name: "Row words" });
+    await expect(field, "the second tab shows the row that was begun").toHaveValue(HALF);
+    await expect(field).toBeFocused();
+
+    await page.keyboard.type(WHOLE.slice(HALF.length));
+    await page.keyboard.press("Escape");
+    await expect.poll(written).toEqual([WHOLE]);
+    await rowOf(other, top).click();
+    await expect(treeOf(other)).toContainText(WHOLE);
+    await other.waitForTimeout(1_000);
+    expect(await written(), "the second tab sent the half it showed").toEqual([WHOLE]);
   } finally {
     await context.close();
   }

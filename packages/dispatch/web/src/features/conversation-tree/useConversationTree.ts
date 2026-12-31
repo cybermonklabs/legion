@@ -18,6 +18,7 @@ export interface ConversationTreeRead {
   readonly nodes: readonly ConversationNode[];
   readonly first: ConversationPage | undefined;
   readonly page: PageRead;
+  readonly readAt: number;
 }
 
 export class CursorsRefusedError extends Error {
@@ -92,5 +93,6 @@ export function useConversationTree(issueKey: string, visible: boolean): Convers
     first: read.data?.pages[0],
     nodes: nodesOf(read.data),
     page: usePageRead(conversationTreeKey(issueKey), read),
+    readAt: read.dataUpdatedAt,
   };
 }
