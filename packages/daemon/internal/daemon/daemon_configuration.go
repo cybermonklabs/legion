@@ -154,6 +154,7 @@ type plan struct {
 	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	agentProgramRole        func(claim.Role) bool
+	heldGoesByEnvoy         func(claim.Role) bool
 	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
 	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)

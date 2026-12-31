@@ -87,6 +87,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.reportSender = publisher.Send
+	supervision.supervisor.deps.TellHeld = w.outbox.tellHeld
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.outbox.passedStartStop, w.outbox.beforeStartRecord = supervision.plan.passedStartStop, supervision.plan.beforeStartRecord
 	w.completeReport = api.NewReportCompleter(api.Options{

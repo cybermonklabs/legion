@@ -115,7 +115,7 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 
 // prepareAgentRuns takes the boot's one read of the live claims, which openSupervision takes too.
 func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, claims []supervise.Claim, log *slog.Logger) error {
-	p.agentRegistry, p.agentRuns, p.agentProgramRole = nil, nil, nil
+	p.agentRegistry, p.agentRuns, p.agentProgramRole, p.heldGoesByEnvoy = nil, nil, nil, nil
 	registry := taskway.NewRegistry()
 	if err := restoreAgentRuns(ctx, st, claims, registry); err != nil {
 		return err
@@ -125,6 +125,7 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 		p.agentProgramRole = func(role claim.Role) bool {
 			return role != claim.RoleController && cfg.ACPRole(role) && runtime.Backends[cfg.BackendFor(role)].AgentProgram != ""
 		}
+		p.heldGoesByEnvoy = func(role claim.Role) bool { return heldGoesByEnvoy(cfg.BackendFor(role)) }
 		if len(cfg.ACPRoles) > 0 {
 			log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
 		}
@@ -249,7 +250,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		},
 		TaskByCommand: func(c supervise.Claim) bool {
 			configured := p.agentProgramRole != nil && p.agentProgramRole(c.Role)
-			return supervise.TaskByCommand(c, configured, p.agentRuns.ordered(c.Token, c.Generation))
+			return taskByCommand(c, p.heldGoesByEnvoy != nil && p.heldGoesByEnvoy(c.Role), configured, p.agentRuns.ordered(c.Token, c.Generation))
 		},
 		WorkerEvent:          p.workerEvent,
 		WorkerEventsWith:     p.workerEventsWith,
