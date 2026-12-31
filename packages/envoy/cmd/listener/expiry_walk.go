@@ -624,7 +624,7 @@ func (m *sessionRelays) passExpiryMessages(ctx, calls context.Context, c *expiry
 	if c.behind() {
 		m.expiry.stopped = session.ExpiryKey{StreamID: c.walk.StreamID, Sequence: c.walk.Through}
 	}
-	if c.walk == saved {
+	if c.spent(m) || walkErr != nil || c.walk == saved {
 		return walkErr
 	}
 	_, err = m.saveExpiryWalk(ctx, c, m.expiry.revision)
