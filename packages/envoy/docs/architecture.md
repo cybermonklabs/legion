@@ -195,6 +195,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A header that names a project or a repository that the copy's own role and topic do not name is never left out, since a reader could then show a private project's message to a session without that project (`bus.OriginNamesMore`).
   Neither is one on the merge-state form, whatever repository it names: the edge rule reads that copy's repository from the payload, and only for the form.
   Neither is a private one, whatever the copy names: it holds the copy to the rule of a private record.
+  Neither is one of a GitHub event, or of a Slack channel's, a team's or a meeting's, where the topic is not of that kind, nor one of the daemon's input to a session: a limited member or a successor could otherwise receive a copy that is not for it.
   With `ENVOY_LISTENER_SOURCE_CHECK=true`, a publisher-source copy also keeps its origin header, since that rule needs the first-published subject to confirm the source.
   The role and the topic name only what each reader reads in them: a role names the project of its claim, so a mark with a dot too many, such as `PRIV.x.y`, names none, and an agent topic names none, since the private-project rule reads none there.
   Where the stored copy is past the limit only with such a header, no copy is made (`bus.OriginTooLargeError`), the end is counted on `envoy_origin_copies_too_large_total{path}`, and no message behind it is held back.
@@ -242,10 +243,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - The subject a frame names: a frame and its notice name in `Envoy-Subject` the subject the message was stored on, or the session's agent subject for a copy on one of the session's own per-session forms, the one subject every deployed client takes as its own (`bus.RelayFrameSubjects`).
   The relay judges every frame by the copy's scope (`checkedCopyScope`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
   What the text alone names, and the cut of a Dispatch event for its reader, are in the package `internal/frameprojects`, which knows neither the subject nor the reader, so that another program can judge a stored message by the same rule.
-  A record on a private subject is the exception: `privateRecordVerdict` (`cmd/listener/private_frames.go`) judges it, since that rule compares the subject with the text and the reader.
-  A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader, or, for a copy on the reader's own three-token agent subject, the session that the copy's trusted origin names (`copyScope.ownDirectMessage`).
+  A private name is read in `internal/visible` (`visible.Copy.PrivateName`), since that reading compares the name with the text: the copy belongs to the project of the name, and where the text is not the event that the name tells, no session gets it.
+  A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader, or, for a copy on the reader's own three-token agent subject, the session that the copy's trusted origin names (`visible.Copy.DirectTo`, `internal/visible/direct.go`).
   A hand-over leaves the payload as the replaced session's, so without the second case the successor would lose the message wherever the private-project rule or the edge rule applies.
-  A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`directPostSession`).
+  A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`visible.Copy.DirectTo` too).
   It withholds a copy on another session's form, or under a form's prefix naming no session, before any frame or notice: it is acknowledged undelivered, logged at INFO and counted under `reason="another_session_form"`.
   It withholds each session's list (`native.SessionListPrefix`), the session's own too, in the same way under `reason="session_list"`: no filter written today takes a list in, but a consumer can hold one that an older filter took in, and a restart has the server send an unconfirmed message again whatever the filter is by then.
   The relay names the subject the copy's projects are read from in `Envoy-Scope-Subject` where it is not `Envoy-Subject`: the per-session form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project; it names none for any other frame (`sessionRelays.sendFrame`).
@@ -254,7 +255,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A frame that names the header more than once or in another case, empty, or as a subject no relay names beside its `Envoy-Subject` (`bus.RelayFrameCopy`: the form of the session whose agent subject is shown, or another subject of that list beside a shown subject `bus.KeepOf` trusts an origin on), is answered `done` and counted under `reason="scope_subject"`, and a gap the frame marked is owed to the session's next frame; the socket strips every case of the header before a frame reaches the host.
   Where only this header takes a frame past the max payload, the relay sends the frame whole without it, by the frame's real size (`sessionRelays.sendFrame`).
   A Dispatch direct message of no project that was handed over from another session is then withheld at the edge, since only this header shows the socket that the message was that session's.
-  The relay keeps the header where the frame could otherwise reach a session it may not, or be refused as no subject of its own (`scopeDecides`): for an origin that names a project or a repository that the message's own role and topic do not, and for a copy stored on a per-session form; such a message reaches the session as its notice.
+  The relay keeps the header where the frame could otherwise reach a session it may not, or be refused as no subject of its own (`scopeDecides`): where `bus.OriginNamesMore` says the origin is needed, and for a copy stored on a per-session form; such a message reaches the session as its notice.
 
 - A notice at the edge: an edge listener's relay socket (`cmd/listener/relay_socket_notice.go`) judges a frame that claims to be a notice (its exact `source` is `envoy` and its `dedupe_key` begins `envoy.too_large.` or is named in a way readers disagree on: `relayNoticeClaimed`) by the message the stream holds, not by the notice's own fields, which a bare notice does not keep and which anyone the edge's grant lets publish on the relay subject can write (`relaySocket.noticeVerdict`).
   A frame whose `Envoy-Subject` is under a per-session form's prefix, a claimed notice among them, is no frame the relay sends, since the relay shows every copy on a form and its notice under the session's agent subject: the socket withholds it first, answered `done` and counted under `reason="shown_form_subject"`, and a gap the frame marked is owed to the session's next frame.
@@ -1580,7 +1581,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 
 - **What the record keeps:** the oldest owed message of each distinct set of access facts, by stream identity and sequence, and never its content.
   The facts are what the frame rules read of the message itself: its projects, its repository, its role or recipient and the subject it was first published on (`expiryCheckedAccessFacts`).
-  Delivery and the record read them from the same scope with the same rules (`checkedCopyScope`, `privateFrameProjects`, `edgeFrameRules`).
+  Delivery and the record read them from the same scope with the same rules (`checkedCopyScope`, `visible.Copy.ProjectFacts`, `edgeFrameRules`).
   The walk judges no session's access, so one unreadable access holds one session's notice and no other's.
   A set whose owed message was read, withheld or lost is open: old mail of it can wait that the record does not name.
   Of an open set the record holds the facts, its place and a time (`session.ExpiryOpenSet`).
@@ -3787,8 +3788,8 @@ that names `topic` or `role` under more than one key or under a key that differs
 only in case (`ambiguous_key`), so a later `"TOPIC"` or `"ROLE"` key withholds the frame there
 rather than leaving its role as it is, a frame with a top-level `__proto__` key, and a Dispatch
 frame whose payload is no event of a project the token lists, unless it is a person's message to
-the session in its own conversation (`directMessageSession`) or a post to the session that a later
-Dispatch build writes as a comment with no issue and no document (`directPostSession`), on its own
+the session in its own conversation or a post to the session that a later Dispatch build writes as a
+comment with no issue and no document (`visible.Copy.DirectTo` tells both), on its own
 agent subject or its own Dispatch form. It then
 judges a role message by its role only when its topic is a role lane, an agent subject in the old
 form or in the new form under one of the token's projects (`edgeRules.role`), or the agent subject
