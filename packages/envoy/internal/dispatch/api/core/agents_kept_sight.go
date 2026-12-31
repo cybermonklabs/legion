@@ -96,7 +96,7 @@ func (s *Server) keptSight(ctx context.Context, ids []string, viewer model.Viewe
 	}
 	kept, asking := sight.kept, sight.asking
 	sights.mu.Unlock()
-	if now.Sub(kept.begun) < 2*renewed {
+	if !kept.begun.IsZero() {
 		return kept.seen, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
