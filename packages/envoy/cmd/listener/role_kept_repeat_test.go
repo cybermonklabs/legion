@@ -849,6 +849,7 @@ type copyThatReachesNobody struct {
 	options []bus.ConnectOption
 	subject string
 	source  string
+	mark    bool
 }
 
 func copiesThatReachNobody(t *testing.T) []copyThatReachesNobody {
@@ -856,10 +857,10 @@ func copiesThatReachNobody(t *testing.T) []copyThatReachesNobody {
 	unkeyed := bus.WithEnvironment(func(string) (string, bool) { return "", false })
 	lane := bus.KeptRoleSubject(passRole)
 	return []copyThatReachesNobody{
-		{"a copy without coordinates", []bus.ConnectOption{bus.WithEnvironment(keyedProofEnvironment(t))}, lane, "agent"},
-		{"a copy whose source the check refuses", []bus.ConnectOption{unkeyed, bus.WithSourceCheck(true)}, lane, "dispatch"},
-		{"a copy on another subject", []bus.ConnectOption{unkeyed}, contracts.LegacyAgentSubject("ses_elsewhere"), "agent"},
-		{"a copy on another role's lane", []bus.ConnectOption{unkeyed}, bus.KeptRoleSubject(passRole + "-other"), "agent"},
+		{"a copy without coordinates", []bus.ConnectOption{bus.WithEnvironment(keyedProofEnvironment(t))}, lane, "agent", false},
+		{"a copy whose source the check refuses", []bus.ConnectOption{unkeyed, bus.WithSourceCheck(true)}, lane, "dispatch", false},
+		{"a copy on another subject", []bus.ConnectOption{unkeyed}, contracts.LegacyAgentSubject("ses_elsewhere"), "agent", false},
+		{"a copy on another role's lane", []bus.ConnectOption{unkeyed}, bus.KeptRoleSubject(passRole + "-other"), "agent", false},
 	}
 }
 
@@ -909,7 +910,9 @@ func TestATakeoverWriterStoresPastACopyThatReachesNobody(t *testing.T) {
 			}
 		}},
 	} {
-		for _, held := range copiesThatReachNobody(t) {
+		refusedMark := copiesThatReachNobody(t)[1]
+		refusedMark.name, refusedMark.mark = "a withdrawal mark whose source the check refuses", true
+		for _, held := range append(copiesThatReachNobody(t), refusedMark) {
 			t.Run(row.name+"/"+held.name, func(t *testing.T) {
 				t.Parallel()
 				rig := newPassRig(t, held.options...)
@@ -920,7 +923,11 @@ func TestATakeoverWriterStoresPastACopyThatReachesNobody(t *testing.T) {
 				keep := bus.ForwardKeep(frame.Topic, bus.Keep{})
 				frame, late := plantLateFrame(t, client, passHolder, frame, bus.KeyedMsgID(frame, contracts.LegacyAgentSubject(passHolder)), keep)
 				taken := buildTakenRoleCopy(passRole, frame, late, keep)
-				planted := held.planted(t, rig, taken.item, *taken.keep.WriterCopy)
+				first := taken.item
+				if held.mark {
+					first = withdrawnFrame(frame, strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix), late)
+				}
+				planted := held.planted(t, rig, first, *taken.keep.WriterCopy)
 				for range 2 {
 					row.write(t, delivery, frame, late, keep)
 					kept := rig.requireOneCopyAfter(t, planted, late)

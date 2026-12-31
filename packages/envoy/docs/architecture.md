@@ -4412,7 +4412,8 @@ One builder makes the logical id from those coordinates; writers never recover t
 A keyed kept publication with missing or invalid coordinates is refused before storage.
 A keyless compatible reader validates that metadata against the trusted lane and envelope for keyed copies and uses the existing parser for clear copies, whose headers remain unchanged except that a withdrawal mark carries no receipt headers.
 Caller-supplied headers on ordinary lanes confer no authority, and malformed or contradictory keyed metadata never turns a withdrawal mark into mail or a wake.
-The stream compares message ids over all its subjects, so the message that a duplicate names can be one that the drain of the role's kept lanes hands to nobody, and no writer takes such a message for its own copy.
+The stream compares message ids over all its subjects, so the message that a duplicate names can be one that the drain of the role's kept lanes hands to nobody, and no writer takes such a message for its own copy, except a withdrawal mark.
+A takeover copy or a withdrawal that meets the mark of its own frame lets that mark stand, because the message was withdrawn on purpose; a mark whose source the listener's check refuses does not stand.
 The listener's keep, its takeover copies and withdrawal marks, and a publish window each store the message again under the identity that follows that one.
 `bus.ReadKeptCopy` judges the copy's frame, its place on one of the role's kept lanes and its coordinates, for the drain and for each of these writers; the listener alone also judges the copy's source, in its drain and in its writers, where its source check is on.
 A compatible direct-send reader accepts the exact legacy id or a canonical keyed id without recalculating it with a key.
