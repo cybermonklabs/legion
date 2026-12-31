@@ -48,3 +48,29 @@ func TestTheEventRoutesHideTheIssuesOfOtherProjectsAlone(t *testing.T) {
 		}
 	}
 }
+
+func TestAnEventMemberThatDoesNotDecodeIsWithheldFromALimitedReader(t *testing.T) {
+	t.Parallel()
+	for name, event := range map[string]struct{ kind, stored, shown string }{
+		"a reference": {"issue.updated",
+			`{"title":"Work","references_changed":["PRIV-1",{"kind":"issue","id":"PRIV-1","ref":7},{"kind":7,"id":"a","issue_key":"PRIV-1"},{"kind":"issue","id":"PUB-2"}]}`,
+			`{"title":"Work","references_changed":[{"kind":"issue","id":"PUB-2"}]}`},
+		"references that are no list": {"issue.updated", `{"title":"Work","references_changed":{"id":"PRIV-1"}}`, `{"title":"Work"}`},
+		"an issue of a list":          {"issue.updated", `{"title":"Work","blocked_by":[{"key":"PRIV-1"},"PUB-2"]}`, `{"title":"Work","blocked_by":["PUB-2"]}`},
+		"issues that are no list":     {"issue.updated", `{"title":"Work","blocked_by":"PRIV-1"}`, `{"title":"Work","blocked_by":[]}`},
+		"the parent":                  {"issue.updated", `{"title":"Work","parent":{"key":"PRIV-1"}}`, `{"title":"Work","parent":null}`},
+		"the cause":                   {"issue.updated", `{"title":"Work","cause":"PRIV-1","reason":"PRIV-1 closed"}`, `{"title":"Work"}`},
+		"the forced close":            {"issue.closed", `{"title":"Work","forced":"past PRIV-1"}`, `{"title":"Work"}`},
+		"what a forced close passed":  {"issue.closed", `{"title":"Work","forced":{"by":"alice","past":"PRIV-1"}}`, `{"title":"Work","forced":{"by":"alice","past":[]}}`},
+		"the issue of a check result": {"result.recorded", `{"result":"passed","issue":["PRIV-1"]}`, `{"result":"passed"}`},
+	} {
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(event.stored), &payload); err != nil {
+			t.Fatal(err)
+		}
+		shown, err := ProjectableDispatchRelationships(event.kind).Apply(json.RawMessage(event.stored), payload, "PUB", func(project string) bool { return project == "PUB" }, nil)
+		if err != nil || string(shown) != event.shown {
+			t.Errorf("%s of %s is shown as %s, %v, want %s", name, event.stored, shown, err, event.shown)
+		}
+	}
+}

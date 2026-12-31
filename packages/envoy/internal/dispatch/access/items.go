@@ -73,8 +73,8 @@ func ResultClause(resultExpr, viewerParam string) string {
 // StoreNodeClause passes a node the graph store holds alone, by its graph_nodes row's project and
 // parties: by the project where the row names one, else by its conversation's party rule where it
 // names parties, else to every reader. Null and empty parties alike name none (a scope write can
-// store either), so a node of neither, such as a command-bar run asked of every project, is every
-// reader's.
+// store either), so a node of neither, such as a command-bar run asked of every project, passes for
+// every reader.
 func StoreNodeClause(projectExpr, partiesExpr, viewerParam string) string {
 	return clause("StoreNodeClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
 		when coalesce(cardinality(`+partiesExpr+`), 0) > 0 then `+PartyClause(partiesExpr, viewerParam)+`

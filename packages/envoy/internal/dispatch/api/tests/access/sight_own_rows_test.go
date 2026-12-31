@@ -13,10 +13,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -135,14 +135,12 @@ func seedOwnRows(t *testing.T, f *testserver.SightFixture, login string) ownRows
 	return rows
 }
 
-// sightReader is one reader of the sight fixture: a person at their own sign-in, or an agent of theirs.
 type sightReader struct {
 	name, login string
 	hidden, own bool
 	send        func(method, path string, body any) *httptest.ResponseRecorder
 }
 
-// sightReaders are the person who does not read HIDDEN, the person who does, and the agents of the second.
 func sightReaders(t *testing.T, f *testserver.SightFixture) []sightReader {
 	t.Helper()
 	var readers []sightReader
@@ -154,8 +152,6 @@ func sightReaders(t *testing.T, f *testserver.SightFixture) []sightReader {
 	return append(readers, sightAgents(t, f, apitest.SightControl)...)
 }
 
-// sightAgents are what acts for a person who is not at the keyboard: an agent whose token names SEEN
-// alone, an agent whose token names no project, and a personal token. None reads HIDDEN, whoever made it.
 func sightAgents(t *testing.T, f *testserver.SightFixture, login string) []sightReader {
 	t.Helper()
 	var readers []sightReader
@@ -257,13 +253,13 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 	}
 	for _, path := range []string{"/api/v1/me/answers", "/api/v1/me/reviews"} {
 		for _, reader := range readers {
-			var above any
+			var above, root any = nil, written[reader.login].child
 			if reader.hidden {
-				above = f.Hidden.Issue
+				above, root = f.Hidden.Issue, f.Hidden.Issue
 			}
 			row := listed(reader, path+"?project="+apitest.SightSeen).all()[0]
-			if row["root"] != above {
-				t.Errorf("GET %s as %s: SEEN's row names the root %v, want %v", path, reader.name, row["root"], above)
+			if row["root"] != root {
+				t.Errorf("GET %s as %s: SEEN's row names the root %v, want %v", path, reader.name, row["root"], root)
 			}
 			if path == "/api/v1/me/reviews" && row["parent_issue_key"] != above {
 				t.Errorf("GET %s as %s: SEEN's row names the parent %v, want %v", path, reader.name, row["parent_issue_key"], above)
@@ -324,7 +320,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 					Ask    map[string]any `json:"ask"`
 					Thread map[string]any `json:"thread"`
 				} `json:"items"`
-				Counts api.MeInboxCountsForTest `json:"counts"`
+				Counts apiinbox.MeInboxCountsForTest `json:"counts"`
 			}
 			body := read(reader, "/api/v2/me/inbox?state="+state, &inbox)
 			threads, conversations, inherited := 0, 0, 0
@@ -355,7 +351,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 				t.Errorf("%s's Inbox counts %d unread threads and lists %d", reader.name, inbox.Counts.ThreadsUnread, threads)
 			}
 			var counted struct {
-				Counts api.MeInboxCountsForTest `json:"counts"`
+				Counts apiinbox.MeInboxCountsForTest `json:"counts"`
 			}
 			read(reader, "/api/v2/me/inbox?shape=counts", &counted)
 			if fmt.Sprint(counted.Counts) != fmt.Sprint(inbox.Counts) {
