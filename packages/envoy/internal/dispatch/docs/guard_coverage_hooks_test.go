@@ -222,6 +222,9 @@ func TestOneRunCoversAGuardAsTwoRunsDo(t *testing.T) {
 	for seed := range uint64(edits) {
 		edit, start := generateGuardedEdit(t, seed)
 		combinedStart := edit.start(t)
+		if seed == edits-1 {
+			combinedStart.node.Children[0].Attrs.BlockID = pmdoc.Some("changed-fixture-id")
+		}
 		if !start.node.EqualWithBlockIDs(combinedStart.node) {
 			t.Fatalf("seed %d: the tree used to choose edits differs from the freshly parsed tree", seed)
 		}
