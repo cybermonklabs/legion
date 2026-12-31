@@ -207,7 +207,7 @@ import { resetTextareaHistory } from "./textarea-history";
 import { useUnsentDrafts } from "./unsent-drafts";
 import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
-import { createDiscard, useComposerMoves } from "./useComposerMoves";
+import { createDiscard, type DraftHost, useComposerMoves } from "./useComposerMoves";
 import { useComposerSend } from "./useComposerSend";
 import { askOptionRows, useAppendToField, useDraftFields } from "./useDraftFields";
 import { type DraftHomes, useDraftHomes } from "./useDraftHomes";
@@ -516,17 +516,14 @@ function OutlineRefusal({
   );
 }
 
-export interface HostDraft {
-  readonly asking: boolean;
+export interface HostDraft extends DraftHost {
   readonly starting: string;
   readonly onChange: (body: string) => void;
-  readonly onDiscard: () => void;
   readonly prepareComment?: (body: string) => {
     body: string;
     parties: DraftParties;
     refusal: string | null;
   };
-  readonly onSend?: () => void;
 }
 
 interface MentionComposerProps {
@@ -738,8 +735,8 @@ export function MentionComposer({
     field,
     focusAddedOptionRef: focusAddedOption,
     followedBlocksRef: followedBlocks,
+    host: hostDraft,
     hostSeedsRef: hostSeeds,
-    hosted,
     owner,
     previousBodyRef: previousBody,
     replaceDraft,
@@ -1085,7 +1082,6 @@ export function MentionComposer({
     const sentPlainMode = resolvePlainDelivery(owner, replyTo, sentParties, options).plainMode;
     outgoing.send(
       (refused) => {
-        hostDraft?.onSend?.();
         dismissDiscardPrompt();
         closePicker();
         if (!waitsForStates) forgetUnsent();
