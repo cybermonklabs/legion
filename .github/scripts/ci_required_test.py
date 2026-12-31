@@ -18,6 +18,8 @@ import yaml
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 REPO = SCRIPT.parents[2]
+# The selection step runs this script of the tested checkout.
+SELECT_STEP_SCRIPT = '.github/scripts/ci-steps/select-affected-targets.sh'
 
 
 def assigned(text, name, value):
@@ -2035,6 +2037,7 @@ sh_test rule //pkg/new:moved
         select, = [step for step in steps if step.get('id') == 'affected']
         runner = self.root / 'runner'
         runner.mkdir()
+        self.write(SELECT_STEP_SCRIPT, (REPO / SELECT_STEP_SCRIPT).read_text())
         build_service = github_value(select['env']['LEGION_BUILD_SERVICE'], {'secrets': {'BUILD_SERVICE': secret}})
         self.assertIsInstance(build_service, bool, select['env']['LEGION_BUILD_SERVICE'])
         env = {name: value for name, value in self.env.items()
@@ -2066,6 +2069,7 @@ sh_test rule //pkg/new:moved
         self.results(rows)
         runner = self.root / 'runner'
         runner.mkdir()
+        self.write(SELECT_STEP_SCRIPT, (REPO / SELECT_STEP_SCRIPT).read_text())
         for status, mode, plan, parts in [('7', 'required', 'success', 'skipped'),
                                           ('0', 'required', 'success', 'skipped'),
                                           ('0', 'required', 'skipped', 'skipped'),
