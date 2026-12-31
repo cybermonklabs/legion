@@ -26,6 +26,10 @@ case $set in
     part prose-bare prose-no-statistics two,list-beside ''
     part blocks-bare blocks-no-statistics change,two,list-beside ''
     ;;
+  spec)
+    part spec blocks-spec change,list-beside ''
+    part spec-bare blocks-spec-no-statistics list-beside ''
+    ;;
   *) echo "it knows no set '$set'"; exit 2 ;;
 esac
 exit "$status"
