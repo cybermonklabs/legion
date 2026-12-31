@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1088,24 +1089,17 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 		}
 		engine = read
 	}
-	matched, err := countAuthorFirst(ctx, tx, parameters, engine, deadline)
-	if err != nil {
-		return searchBM25Read{}, err
-	}
-	read, ran, err := readBM25As(ctx, tx, parameters, engine, matched, deadline)
+	read, ran, err := readBM25As(ctx, tx, parameters, engine, deadline)
 	if err != nil {
 		return read, err
 	}
 	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
+		if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
 			return searchBM25Read{path: read.path}, err
 		}
-		if matched, err = countAuthorFirst(ctx, tx, parameters, broadened, deadline); err != nil {
-			return searchBM25Read{path: read.path}, err
-		}
-		wider, _, err := readBM25As(ctx, tx, parameters, broadened, matched, deadline)
+		wider, _, err := readBM25As(ctx, tx, parameters, broadened, deadline)
 		if err != nil {
-			return wider, err
+			return searchBM25Read{path: cmp.Or(wider.path, read.path)}, err
 		}
 		if len(wider.ids) > 0 {
 			read = wider
@@ -1119,8 +1113,12 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 	return read, nil
 }
 
-func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, matched *int64, until time.Time) (read searchBM25Read, ran bool, err error) {
-	ranked, statement, names, err := parameters.candidateRead(ctx, tx, engine, matched)
+func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time) (read searchBM25Read, ran bool, err error) {
+	matched, err := countAuthorFirst(ctx, tx, parameters, engine, deadline)
+	if err != nil {
+		return searchBM25Read{}, false, err
+	}
+	ranked, statement, names, err := parameters.candidateRead(ctx, tx, engine, matched, deadline)
 	if err != nil {
 		return searchBM25Read{}, false, err
 	}
@@ -1129,7 +1127,7 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, eng
 		return read, false, nil
 	}
 	if parameters.lists == searchOneKeywordList {
-		read, err = readKeywordList(ctx, tx, parameters, read, ranked, statement, names, until)
+		read, err = readKeywordList(ctx, tx, parameters, read, ranked, statement, names, deadline)
 		return read, true, err
 	}
 	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, names)...)
@@ -1144,12 +1142,12 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, eng
 	return answered, true, nil
 }
 
-func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine searchEngine, matched *int64) (path searchBM25Path, read string, names bool, err error) {
+func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine searchEngine, matched *int64, deadline time.Time) (path searchBM25Path, read string, names bool, err error) {
 	if p.builtin {
 		read, names = p.builtinRead()
 		return 0, read, names, nil
 	}
-	path, err = searchBM25PathFor(ctx, tx, p, engine, matched)
+	path, err = searchBM25PathFor(ctx, tx, p, engine, matched, deadline)
 	if err != nil {
 		return 0, "", false, err
 	}
@@ -1191,7 +1189,7 @@ func (p SearchParameters) bm25Count() string {
 	return count
 }
 
-func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, matched *int64) (searchBM25Path, error) {
+func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, matched *int64, deadline time.Time) (searchBM25Path, error) {
 	switch {
 	case parameters.readsAuthorItems(matched):
 		return searchBM25Author, nil
@@ -1207,11 +1205,14 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 		return searchBM25Narrow, nil
 	}
 	if parameters.lists != searchKindLists {
-		return parameters.keywordListPath(ctx, tx, projects)
+		return parameters.keywordListPath(ctx, tx, projects, deadline)
 	}
 	var share float64
 	if err := tx.QueryRow(ctx, searchBM25ProjectShares, projects).Scan(&share); err != nil {
 		return 0, fmt.Errorf("read the share of search_items the search's projects hold: %w", err)
+	}
+	if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
+		return 0, err
 	}
 	if share >= searchBM25WideShare {
 		return searchBM25Wide, nil

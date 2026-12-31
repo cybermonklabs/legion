@@ -547,15 +547,21 @@ const searchKeywordListRowsKept = `select coalesce(sum(items), 0) >= $2, coalesc
 const searchKeywordListRowsReached = `select count(*) >= $2
   from (select from search_items s where s.project_key = any($1::text[]) limit $2) counted`
 
-func (p SearchParameters) keywordListPath(ctx context.Context, tx pgx.Tx, projects []string) (searchBM25Path, error) {
+func (p SearchParameters) keywordListPath(ctx context.Context, tx pgx.Tx, projects []string, deadline time.Time) (searchBM25Path, error) {
 	limit := cmp.Or(p.wideRows, SearchKeywordListWideRows)
 	var wide, recounted bool
 	if err := tx.QueryRow(ctx, searchKeywordListRowsKept, projects, limit).Scan(&wide, &recounted); err != nil {
 		return 0, fmt.Errorf("read the number of search_items rows of the search's projects: %w", err)
 	}
+	if err := setSearchRemainingBound(ctx, tx, p, deadline, 0); err != nil {
+		return 0, err
+	}
 	if recounted {
 		if err := tx.QueryRow(ctx, searchKeywordListRowsReached, projects, limit).Scan(&wide); err != nil {
 			return 0, fmt.Errorf("count the search_items rows of the search's projects: %w", err)
+		}
+		if err := setSearchRemainingBound(ctx, tx, p, deadline, 0); err != nil {
+			return 0, err
 		}
 	}
 	if wide {
