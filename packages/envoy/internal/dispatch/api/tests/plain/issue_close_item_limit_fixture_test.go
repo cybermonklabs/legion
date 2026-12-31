@@ -82,6 +82,14 @@ func openFullCloseFixture(t *testing.T) *fullCloseFixture {
 func (fixture *fullCloseFixture) requireExactDump(t *testing.T) {
 	t.Helper()
 	name := closeTemplateNames[t.Name()]
+	changed, err := fixture.database.Pool.Exec(t.Context(), `
+		update doc_updates set update = set_byte(update, 0, get_byte(update, 0) # 1)
+		where artifact_id = $1::uuid and version = (
+			select max(version) from doc_updates where artifact_id = $1::uuid
+		)`, fixture.document)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("comparison control changed %d document update rows, want one: %v", changed.RowsAffected(), err)
+	}
 	began := time.Now()
 	if !bytes.Equal(fixture.before, fullCloseDump(t, fixture.database)) {
 		t.Fatalf("the clone of %s differs from the live fill's database dump", name)
