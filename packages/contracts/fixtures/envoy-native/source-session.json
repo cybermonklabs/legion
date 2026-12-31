@@ -10,6 +10,7 @@
     { "source_session": "dispatch", "names_publisher": true },
     { "source_session": "dispatch-repair", "names_publisher": true },
     { "source_session": "legion-daemon", "names_publisher": true },
+    { "source_session": "program", "names_publisher": true },
     { "source_session": "Slack", "names_publisher": true },
     { "source_session": "GITHUB", "names_publisher": true },
     { "source_session": "Dispatch-Repair", "names_publisher": true },
