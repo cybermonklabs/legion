@@ -216,10 +216,15 @@ export interface Session {
    */
   readonly lost: { readonly tries: number; readonly pace?: Pace };
   /**
-   * @internal The answered lists in a row that named removals in `saved`, and the newest notice of the last of them. Their
-   * pause holds back a list that goes for newer notices alone.
+   * @internal The answered lists in a row that named removals in `saved`, the newest notice of them, and the topics whose
+   * removal a `stored` has left standing. Their pause holds back a list that goes for newer notices or for such a topic alone.
    */
-  readonly confirming: { readonly tries: number; readonly newest: number; readonly pace?: Pace };
+  readonly confirming: {
+    readonly tries: number;
+    readonly newest: number;
+    readonly again?: ReadonlySet<string>;
+    readonly pace?: Pace;
+  };
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;

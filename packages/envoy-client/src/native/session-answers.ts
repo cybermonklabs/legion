@@ -371,22 +371,25 @@ function listAnswered(
 }
 
 function countNotices(turn: Turn, { notices }: ListCall, result: SessionListResult): void {
-  const { tries, newest: before } = turn.state.confirming;
-  const { saved } = turn.state.follows;
-  const isAgain = (topic: string, notice: number) =>
-    result.status === "stored" && saved.get(topic) === notice;
-  const settled = [...notices].filter(([topic, notice]) => !isAgain(topic, notice));
-  const newest = Math.max(before, ...settled.map(([, notice]) => notice));
+  const { tries, newest: before, again: known } = turn.state.confirming;
+  const isAgain = ([topic, notice]: readonly [string, number]) =>
+    notices.has(topic)
+      ? result.status === "stored" && notices.get(topic) === notice
+      : known?.has(topic) === true;
+  const again = new Set([...turn.state.follows.saved].filter(isAgain).map(([topic]) => topic));
+  const newest = Math.max(before, ...notices.values());
   if (result.status === "stored" && result.list.taken_off.size + result.added.length === 0)
     update(turn, { confirming: { tries: 0, newest } });
-  else if (newest > before || settled.length < notices.size)
+  else if (newest > before || [...notices.keys()].some((topic) => again.has(topic)))
     update(turn, {
       confirming: {
         tries: tries + 1,
         newest,
+        again,
         pace: overtaken({}, tries + 2, turn.now, turn.random),
       },
     });
+  else update(turn, { confirming: { ...turn.state.confirming, again } });
 }
 
 function owesRead(turn: Turn): void {

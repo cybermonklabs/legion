@@ -63,9 +63,10 @@ export function callList(turn: Turn): void {
   if (!isMailHeld(turn.state.follows) && !can(turn, turn.state.lost.pace ?? {})) return;
   const follows = retryList(turn.state.follows);
   const next = startList(follows, turn.now);
-  const { newest, pace = {} } = turn.state.confirming;
+  const { newest, again, pace = {} } = turn.state.confirming;
   const notice = next === undefined ? undefined : noticeAlone(follows, next.call);
-  const isEarly = notice !== undefined && notice > newest && !can(turn, pace);
+  const isAgain = [...(next?.call.notices.keys() ?? [])].some((topic) => again?.has(topic));
+  const isEarly = notice !== undefined && (notice > newest || isAgain) && !can(turn, pace);
   if (next === undefined || isEarly) {
     for (const word of follows.changes.values()) later(turn, word.until);
     later(turn, passiveListAt(follows, turn.now));
