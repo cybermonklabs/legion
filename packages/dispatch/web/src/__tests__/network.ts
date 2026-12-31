@@ -112,8 +112,8 @@ interface SingleRead {
 }
 
 function singleReadOf(read: string): SingleRead | undefined {
-  const prefix = "/api/v1/";
-  if (!read.startsWith(prefix) || read.includes("#")) return undefined;
+  const prefix = /^\/api\/v[12]\//.exec(read)?.[0];
+  if (prefix === undefined || read.includes("#")) return undefined;
   const url = new URL(read, TEST_ORIGIN);
   if (url.pathname !== read.split("?", 1)[0]) return undefined;
   const path = url.pathname.slice(prefix.length).split("/");
