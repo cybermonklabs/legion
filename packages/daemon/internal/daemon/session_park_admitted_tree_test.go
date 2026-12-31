@@ -702,6 +702,7 @@ func (p *admittedParkRig) registerPlanAt(t *testing.T, r *idleWakeRig, key strin
 
 func (p *admittedParkRig) unseen(t *testing.T, do func()) {
 	t.Helper()
+	p.quiet(t)
 	since := p.holdDispatch(t)
 	do()
 	p.transform(t, nil)
