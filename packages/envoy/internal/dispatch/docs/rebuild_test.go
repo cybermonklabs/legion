@@ -72,14 +72,20 @@ func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown
 //
 //nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: its history and cold read are those of TestAnUndecodableHistoryLoadsAsDocumentUnloadable, which peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
 func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
+	phase := startDocsPhaseClock(t)
+	defer phase("rebuilt room and stored-state assertions")
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	persistence := NewPgVersioned(database)
-	for _, update := range oversizedHistory(t) {
+	phase("create the database and document")
+	history := oversizedHistory(t)
+	phase("generate oversized history")
+	for _, update := range history {
 		if _, err := persistence.AppendUpdate(context.Background(), artifactID, update); err != nil {
 			t.Fatalf("append accepted history update: %v", err)
 		}
 	}
+	phase("append oversized history")
 
 	service := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
@@ -92,6 +98,7 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("read over-cap history: %v, want ErrDocumentUnloadable", err)
 	}
+	phase("refuse the over-cap text")
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -104,6 +111,7 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rebuild document: %v", err)
 	}
+	phase("stage the rebuild")
 	if report.SourceVersion != 1 || report.RemovedUpdates != 11 || report.Head != 12 || written.Wrote {
 		t.Fatalf("rebuild report = %#v (%#v), want source version 1, 11 updates removed, head 12, no version", report, written)
 	}
@@ -116,6 +124,7 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit rebuild: %v", err)
 	}
+	phase("reject competing access and commit")
 	if text, err := service.Text(context.Background(), artifactID); err != nil || text != "before\n" {
 		t.Fatalf("read rebuilt document: %q (%v), want latest version markdown", text, err)
 	}

@@ -229,7 +229,7 @@ func TestRenderReuseANilOriginCommitCreditsNoOne(t *testing.T) {
 }
 
 func testADeleteThatDanglesABoldRun(t *testing.T) {
-	phase := startRenderTestClock(t)
+	phase := startDocsPhaseClock(t)
 	defer phase("browser and assertions")
 	service, artifactID, sh := newRenderReuseService(t)
 	phase("cold fixture")
@@ -329,7 +329,7 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 }
 
 func testANilOriginCommitThatChangesTheText(t *testing.T) {
-	phase := startRenderTestClock(t)
+	phase := startDocsPhaseClock(t)
 	defer phase("browser and assertions")
 	service, artifactID, sh := newRenderReuseService(t)
 	phase("cold fixture")
@@ -407,7 +407,7 @@ func testANilOriginCommitThatChangesTheText(t *testing.T) {
 }
 
 func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
-	phase := startRenderTestClock(t)
+	phase := startDocsPhaseClock(t)
 	defer phase("browser and assertions")
 	service, artifactID, sh := newRenderReuseService(t)
 	phase("cold fixture")

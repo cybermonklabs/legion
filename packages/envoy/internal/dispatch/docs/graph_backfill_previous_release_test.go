@@ -16,7 +16,10 @@ import (
 
 func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *testing.T) {
 	t.Parallel()
+	phase := startDocsPhaseClock(t)
+	defer phase("census assertions")
 	database, service := blockIndexService(t)
+	phase("open the block index fixture")
 	ctx := context.Background()
 
 	const documents = 3
@@ -34,11 +37,13 @@ func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *t
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
 	drainBlockIndex(t, service, "seed")
+	phase("write three documents, settle and drain the index")
 	before := blockStates(t, database)
 	if len(before) == 0 {
 		t.Fatal("the seed indexed no block, so this test would prove nothing")
 	}
 	takeTheStoreOff(t, database)
+	phase("read every standing block and take the store off")
 
 	report, err := graphcensus.Backfill(ctx, database, io.Discard)
 	if err != nil {
@@ -48,6 +53,7 @@ func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *t
 	if blocks.Owed != documents || !blocks.Complete {
 		t.Fatalf("the backfill wrote %#v, want %d documents marked owed and the cutover complete", blocks, documents)
 	}
+	phase("backfill the store")
 
 	if _, err := database.Pool.Exec(ctx, `
 		update document_block_versions set version = null
@@ -74,8 +80,10 @@ func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *t
 		t.Errorf("%d backfilled document(s) still hold the backfill's own mark after the previous release drained the null version, want all %d",
 			marked, documents)
 	}
+	phase("drain the previous release's mark")
 
 	drainBlockIndex(t, service, "after the previous release drained the mark")
+	phase("drain the current index")
 
 	after := blockStates(t, database)
 	for address := range after {
@@ -97,7 +105,9 @@ func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *t
 	if nested == 0 {
 		t.Errorf("the seed gave no block a parent, so no parent this build's reconciliation writes was compared")
 	}
+	phase("read current parents and check original nesting")
 	census := takeStoreCensus(t, database)
+	phase("run the store census")
 	for _, kind := range census.Kinds {
 		for _, difference := range kind.ReportedRows {
 			t.Errorf("the census reads a difference of kind %s at %s: %s", kind.Kind, difference.At, difference.Cause)

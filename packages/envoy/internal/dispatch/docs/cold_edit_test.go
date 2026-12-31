@@ -225,9 +225,12 @@ func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 
 //nolint:paralleltest // it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc) around the fork, which every goroutine's allocations move.
 func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
+	phase := startDocsPhaseClock(t)
+	defer phase("read the fork tree")
 	const versions, added = 8, 512
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
+	phase("create the database and document")
 	writer := crdt.New()
 	fragment := writer.GetXmlFragment(fragmentName)
 	var tree *pmdoc.Node
@@ -244,7 +247,9 @@ func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
 		tree = next
 		history = append(history, crdt.EncodeStateAsUpdateV1(writer, held))
 	}
+	phase("build all eight history updates")
 	appendUpdates(t, NewPgVersioned(database), artifactID, history...)
+	phase("append all eight history updates")
 
 	allocated := func(work func()) uint64 {
 		var before, after runtime.MemStats
@@ -262,11 +267,13 @@ func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
 			}
 		}
 	})
+	phase("decode the reference once")
 	service := &Service{srv: newRoomServer(websocket.NewServer()), persistence: NewPgVersioned(database)}
 	write := &liveWrite{artifactID: artifactID, clientID: client, state: newRoomState()}
 	var fork *crdt.Doc
 	var err error
 	forked := allocated(func() { fork, err = service.coldFork(context.Background(), write, historyHead{head: versions}, 0) })
+	phase("make the cold fork")
 	if err != nil || fork == nil || !write.cold {
 		t.Fatalf("fork the stored document: %v (cold %t)", err, write.cold)
 	}

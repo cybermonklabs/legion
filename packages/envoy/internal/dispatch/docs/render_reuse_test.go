@@ -612,12 +612,12 @@ func sortedIDs(ids map[string]struct{}) []string {
 	return slices.Sorted(maps.Keys(ids))
 }
 
-func startRenderTestClock(t *testing.T) func(string) {
+func startDocsPhaseClock(t *testing.T) func(string) {
 	t.Helper()
 	last := time.Now()
 	phase := func(name string) {
 		now := time.Now()
-		t.Logf("render phase %s: %s", name, now.Sub(last))
+		t.Logf("docs phase %s: %s", name, now.Sub(last))
 		last = now
 	}
 	t.Cleanup(func() { phase("cleanup") })
@@ -759,7 +759,7 @@ func TestRenderReuseABrowserEditAfterTheForkReadIsRendered(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			phase := startRenderTestClock(t)
+			phase := startDocsPhaseClock(t)
 			defer phase("assertions")
 			service, artifactID, sh := newWarmRenderReuseRoom(t)
 			phase("warm fixture")
@@ -884,7 +884,7 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 			name = "after the commit"
 		}
 		t.Run(name, func(t *testing.T) {
-			phase := startRenderTestClock(t)
+			phase := startDocsPhaseClock(t)
 			defer phase("publish and assertions")
 			service, artifactID, sh := newWarmRenderReuseRoom(t)
 			phase("warm fixture")
@@ -1009,7 +1009,7 @@ func TestRenderReuseAColdWriteIsAlreadyInTheRoom(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			phase := startRenderTestClock(t)
+			phase := startDocsPhaseClock(t)
 			defer phase("assertions")
 			service, artifactID, sh := newRenderReuseService(t)
 			phase("cold fixture")
@@ -1398,7 +1398,7 @@ func insertBlocksAfter(t *testing.T, prefix, markdown string) func(*pmdoc.Node) 
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseABrowserTypingScript(t *testing.T) {
 	t.Parallel()
-	phase := startRenderTestClock(t)
+	phase := startDocsPhaseClock(t)
 	defer phase("assertions")
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour

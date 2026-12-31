@@ -58,7 +58,10 @@ func TestTheDecisionsStepKeepsItsZeroWhileOnlyARetiredDocumentHoldsDebtMarks(t *
 
 func TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks(t *testing.T) {
 	t.Parallel()
+	phase := startDocsPhaseClock(t)
+	defer phase("census assertions")
 	database, _ := blockIndexService(t)
+	phase("open the block index fixture")
 	const comment = "11111111-1111-4111-8111-111111111111"
 	retired := markableDocument(t, database, "census-retired")
 	live := markableDocument(t, database, "census-live")
@@ -68,8 +71,10 @@ func TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks(t *tes
 	}
 	retireCommitted(t, database, retired)
 	retiredAt, liveAt := refKeyOf(t, database, retired), refKeyOf(t, database, live)
+	phase("write and retire the twin document fixtures")
 
 	report := takeStoreCensus(t, database)
+	phase("run the store census")
 
 	blocks := censusOfBlocks(t, report)
 	for _, owed := range []struct {

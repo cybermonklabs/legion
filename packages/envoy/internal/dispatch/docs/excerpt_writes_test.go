@@ -308,6 +308,8 @@ type largeVersionSide struct {
 }
 
 func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store, sides []*largeVersionSide) {
+	phase := startDocsPhaseClock(t)
+	defer phase("final assertions")
 	ctx := context.Background()
 	const mentions = 50
 	targets := make([]string, mentions)
@@ -381,19 +383,23 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 		if got, err := fleetOwesExcerptsByRow(ctx, s.database.Pool); err != nil || got != s.byRow {
 			t.Fatalf("%s: fleetOwesExcerptsByRow = %t (%v), want %t", s.name, got, err, s.byRow)
 		}
+		phase(s.name + " open and stage fixture")
 		s.doc = writeIndexedDocument(t, s.database, s.service, "large-fifty", v1)
 		settle(t, s.database, s.doc)
 		if version := blockIndexAt(t, s.database, s.doc); version != nil {
 			t.Fatalf("%s: version 1's block index = %d, want nil (deferred past %d blocks)", s.name, *version, smallBlockIndexBound)
 		}
+		phase(s.name + " write and settle version 1")
 		drain(s, false)
 		assertStoredExcerptsEqualCut(t, s.database, s.service, s.doc, 1, 1)
+		phase(s.name + " drain and check version 1")
 	}
 	for target, answer := range answersAlike("version 1's drains") {
 		if answer == "" {
 			t.Fatalf("after version 1's drains %s is answered with the document's name, want its paragraph", target)
 		}
 	}
+	phase("compare answers after version 1")
 
 	for _, step := range []struct {
 		name       string
@@ -408,6 +414,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 		for _, s := range sides {
 			s.seq = latestRefsUpdateSeq(t, s.database)
 			uploadDocumentVersion(t, s.database, s.service, s.doc, step.markdown)
+			phase(s.name + " upload " + step.name)
 			if version := blockIndexAt(t, s.database, s.doc); version != nil {
 				t.Fatalf("%s: %s's block index = %d, want nil (deferred past %d blocks)", s.name, step.name, *version, smallBlockIndexBound)
 			}
@@ -436,9 +443,11 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 				t.Errorf("after %s, before its drains, %s is answered with %q, want the document's name", step.name, target, answer)
 			}
 		}
+		phase("compare answers before drains of " + step.name)
 
 		for _, s := range sides {
 			drain(s, step.blockFirst)
+			phase(s.name + " drain " + step.name)
 			updates, next := refsUpdatesSince(t, s.database, s.seq)
 			s.seq = next
 			want := len(step.changed)
@@ -465,11 +474,13 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 				t.Errorf("%s: after the drains of %s the owed row holds %d, want none", s.name, step.name, owed)
 			}
 		}
+		phase("check drained rows of " + step.name)
 		for target, answer := range answersAlike("the drains of " + step.name) {
 			if answer == "" {
 				t.Errorf("after the drains of %s %s is answered with the document's name, want its paragraph", step.name, target)
 			}
 		}
+		phase("compare answers after drains of " + step.name)
 	}
 }
 

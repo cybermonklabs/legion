@@ -419,15 +419,20 @@ func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) 
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
+			phase := startDocsPhaseClock(t)
+			defer phase("compare the before and after block IDs")
 			service, artifactID := newTestService(t)
+			phase("create database and service")
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.live)
 			live := liveTree(t, service, artifactID)
+			phase("seed and read the live document")
 			started := time.Now()
 			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 				t.Fatalf("the reupload = %v, want it taken", err)
 			}
 			t.Logf("the reupload of %d top-level blocks took %s", len(live.Children), time.Since(started))
+			phase("reupload the document")
 			after := liveTree(t, service, artifactID)
 			if len(after.Children) != len(live.Children)+test.inserted {
 				t.Fatalf("the document holds %d top-level blocks after the reupload, want %d", len(after.Children), len(live.Children)+test.inserted)

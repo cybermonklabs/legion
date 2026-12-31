@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -218,17 +219,30 @@ func TestOneRunCoversAGuardAsTwoRunsDo(t *testing.T) {
 	const edits = 4000
 	const before = "sha256:before"
 	stored, unguarded, refusedByTheGuard, refusedByBoth := 0, 0, 0, 0
+	var fixture, separate, combined, compare time.Duration
 	for seed := range uint64(edits) {
+		at := time.Now()
+		phase := func(total *time.Duration) {
+			now := time.Now()
+			*total += now.Sub(at)
+			at = now
+		}
 		edit := generateGuardedEdit(t, seed)
 		start := edit.start(t)
+		phase(&fixture)
 		batch, ran := applyBatch(start, edit.ops, nil, before, notInTransaction)
 		left, covered := requirePreconditionCoverage(start, edit.ops, edit.guard, before, notInTransaction)
 		want := answerWithNumberedBlocks(batch, left, cmp.Or(ran, covered))
-		got := answerWithNumberedBlocks(applyGuardedBatch(edit.start(t), edit.ops, edit.guard, before, notInTransaction))
+		phase(&separate)
+		second := edit.start(t)
+		phase(&fixture)
+		got := answerWithNumberedBlocks(applyGuardedBatch(second, edit.ops, edit.guard, before, notInTransaction))
+		phase(&combined)
 		if !got.equal(want) {
 			t.Fatalf("seed %d: %+v under the guard %+v on %q without the id of block %d answers\n%v\nwant, as two runs answer,\n%v",
 				seed, edit.ops, edit.guard.Blocks, edit.document, edit.bare, got, want)
 		}
+		phase(&compare)
 		switch {
 		case ran == nil && covered == nil:
 			stored++
@@ -241,6 +255,7 @@ func TestOneRunCoversAGuardAsTwoRunsDo(t *testing.T) {
 			refusedByBoth++
 		}
 	}
+	t.Logf("docs phase %d guarded edits: fixtures %s separate paths %s combined path %s comparisons %s", edits, fixture, separate, combined, compare)
 	t.Logf("%d edits: %d stored, %d of them with an unguarded block; %d refused by the guard alone, %d by the guard and otherwise by an operation",
 		edits, stored, unguarded, refusedByTheGuard, refusedByBoth)
 	if stored < edits/20 || unguarded == 0 || refusedByTheGuard < edits/20 || refusedByBoth < edits/20 {
