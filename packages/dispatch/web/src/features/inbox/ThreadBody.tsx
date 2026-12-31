@@ -561,7 +561,12 @@ function ThreadTurns({
     const newest = replies.at(-1);
     const awaitsReplyBox = columnThread && opening?.failed === false && root.deleted === null;
     return (
-      <div className={framed ? "space-y-4" : "mt-2 space-y-2"} data-inbox-thread={threadId}>
+      <div
+        className={framed ? "space-y-4" : "mt-2 space-y-2"}
+        data-inbox-thread={threadId}
+        ref={turns}
+      >
+        {staleNote}
         <QuotableText onQuote={onQuote}>{turnView(root)}</QuotableText>
         {openingNote}
         {newest === undefined && composer === null && !awaitsReplyBox ? null : (
