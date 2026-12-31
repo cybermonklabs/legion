@@ -231,8 +231,7 @@ if (import.meta.main) {
           const { startStacks, stopStacks } = await import("./harness-pool");
           stopPool = stopStacks;
           const [stack] = await startStacks(1, {
-            databaseTemplate:
-              mode === "binary" ? archive : process.env.DISPATCH_E2E_PG_TEMPLATE || undefined,
+            databaseTemplate: mode === "binary" ? archive : undefined,
             signal,
           });
           if (stack === undefined)

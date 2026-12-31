@@ -2,20 +2,10 @@
 set -euo pipefail
 export TZ=UTC
 
-usage() {
-  echo 'usage: build-layout-postgres.sh layout POSTGRES OUTPUT DISPATCH WEB_DIST | two-builds POSTGRES OUTPUT DISPATCH' >&2
-  exit 2
-}
-
-case "${1:-}" in
-  layout) [[ $# == 5 ]] || usage ;;
-  two-builds) [[ $# == 4 ]] || usage ;;
-  *) usage ;;
-esac
-
-mode=$1
-pgbin=${2%/*}
-output=$3
+pgbin=${1%/*}
+dispatch=$(realpath "$2")
+web_dist=$(realpath "$3")
+output=$4
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/layout-pg.XXXXXX")
 data="$scratch/pgdata"
 cleanup() {
@@ -38,21 +28,11 @@ fi
 psql=("$pgbin/psql" -X -h "$scratch" -U postgres -v ON_ERROR_STOP=1)
 "${psql[@]}" -d postgres -c 'create database dispatch_e2e'
 "${psql[@]}" -d dispatch_e2e -c 'create extension vector'
-dispatch=$(realpath "$4")
-if [[ $mode == layout ]]; then
-  web_dist=$(realpath "$5")
-else
-  # Each live server must publish the web build it serves during the roll.
-  web_dist="$scratch/empty-web-dist"
-  mkdir "$web_dist"
-fi
 env -i DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=disable" \
   DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User \
   DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 DISPATCH_WEB_DIST="$web_dist" \
   HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent "$dispatch" migrate
-if [[ $mode == layout ]]; then
-  "${psql[@]}" -d postgres -c 'create database dispatch_e2e_migrated template dispatch_e2e allow_connections false'
-fi
+"${psql[@]}" -d postgres -c 'create database dispatch_e2e_migrated template dispatch_e2e allow_connections false'
 "$pgbin/pg_ctl" -D "$data" -m fast -w stop
 printf '%s\n%s\n' "$built_from" "$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)" \
   >"$data/dispatch-e2e-archive-clock"

@@ -1708,16 +1708,13 @@ _MULTIPROCESS_PHASES = [
         command = _BUILT + ["e2e/multiprocess-run.sh"] + args,
         data = (_BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
             ":e2e_group_inputs",
-            ":two_builds_postgres_template",
             "//packages/contracts:dist",
         ] if phase.startswith("two_builds_") else _MULTIPROCESS_DATA + [
             ":cross-build-chromium-netlink.so",
             ":layout_postgres_template",
         ]) + ["e2e/multiprocess-run.sh"] + inputs,
         directory = "packages/dispatch",
-        env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV | {
-            "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :two_builds_postgres_template)",
-        } | ({"DISPATCH_E2E_TERMINAL_WEB_ROLL": "1"} if phase.startswith("two_builds_3_roll_") else {}) if phase.startswith("two_builds_") else _PG_TEMPLATE_RUNFILE | {
+        env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else _PG_TEMPLATE_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
         }) | ({
             "BUN_RUNNER_RUNFILE_ONLY_PG_STALL_LIBRARY": "$(rlocationpath :fsync-stall.so)",
@@ -1727,7 +1724,7 @@ _MULTIPROCESS_PHASES = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["tar"],
+        tools = _HOST_BROWSER_TOOLS + ([] if phase.startswith("two_builds_") else ["tar"]),
     )
     for phase, args, inputs in _MULTIPROCESS_PHASES
 ]
@@ -2116,28 +2113,11 @@ genrule(
     ],
     outs = ["layout-postgres.tar"],
     cmd = " ".join([
-        "bash $(location e2e/build-layout-postgres.sh) layout",
+        "bash $(location e2e/build-layout-postgres.sh)",
         '"$(location //bazel/postgres:bin_postgres)"',
-        '"$@"',
         '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
         '"$(location :web_dist)"',
-    ]),
-    tools = [
-        "e2e/build-layout-postgres.sh",
-        "//bazel/postgres",
-        "//bazel/postgres:bin_postgres",
-    ],
-)
-
-genrule(
-    name = "two_builds_postgres_template",
-    srcs = ["//packages/envoy:dispatch_e2e_binaries"],
-    outs = ["two-builds-postgres.tar"],
-    cmd = " ".join([
-        "bash $(location e2e/build-layout-postgres.sh) two-builds",
-        '"$(location //bazel/postgres:bin_postgres)"',
         '"$@"',
-        '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
     ]),
     tools = [
         "e2e/build-layout-postgres.sh",
