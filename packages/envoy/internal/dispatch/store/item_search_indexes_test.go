@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -62,6 +63,49 @@ func TestAPullRequestIsFoundThroughTheSearchKeyIndexesByEachKeyThatItsRowNames(t
 				}
 			}
 		})
+	}
+}
+
+func TestTheSearchKeyMigrationsPassOverTheirFunctionAndIndexWhereBothStand(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openEmptyTestStore(t)
+	if _, err := database.Pool.Exec(ctx, `create table public.pull_request_heads (item_claim_issue_keys text[], commit_keys text[], commit_trailer_keys text[])`); err != nil {
+		t.Fatalf("create the table of the index: %v", err)
+	}
+	set := fstest.MapFS{}
+	for _, name := range []string{"migrations/20261229080131_item_search_hashes.up.sql", "migrations/20261229080707_pull_request_heads_search_keys.up.sql"} {
+		sql, err := migrationFiles.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(ctx, string(sql)); err != nil {
+			t.Fatalf("run %s before the release: %v", name, err)
+		}
+		set[name] = &fstest.MapFile{Data: sql}
+	}
+	standing := func() string {
+		var found string
+		if err := database.Pool.QueryRow(ctx, `select format('function %s: %s; index %s, valid %s', p.oid, p.prosrc, i.indexrelid::oid, i.indisvalid)
+			from pg_proc p, pg_index i where p.oid = 'public.item_search_hashes(text[])'::regprocedure
+				and i.indexrelid = 'public.pull_request_heads_search_keys'::regclass`).Scan(&found); err != nil {
+			t.Fatalf("read the function and the index: %v", err)
+		}
+		return found
+	}
+	before := standing()
+	if err := database.MigrateSet(ctx, set); err != nil {
+		t.Fatalf("run the release's migrations: %v", err)
+	}
+	if after := standing(); after != before || !strings.HasSuffix(after, "valid t") {
+		t.Errorf("the release leaves %s, want what stood before it, valid: %s", after, before)
+	}
+	var recorded int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from schema_migrations where version in (20261229080131, 20261229080707)`).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if recorded != 2 {
+		t.Errorf("the release records %d of its 2 migrations", recorded)
 	}
 }
 

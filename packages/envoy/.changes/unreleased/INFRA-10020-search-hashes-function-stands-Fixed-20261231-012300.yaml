@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The migration `20261229080131_item_search_hashes` also runs on a database that already has its function. So the index `pull_request_heads_search_keys` can be built before the release that brings it.
+time: 2026-12-31T01:23:00Z
+custom:
+  Issue: INFRA-10020
