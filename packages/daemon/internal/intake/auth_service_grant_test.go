@@ -134,7 +134,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream as the hub's admin: %v", err)
 	}
-	stream, err := admin.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
+	stream, err := admin.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
 	if err != nil {
 		t.Fatalf("create the notification stream as the hub's admin: %v", err)
 	}
@@ -179,8 +179,11 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	dispatchSent := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	notice := expiredKeptNotice()
 	keptSent := publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
-	wakeSent := publish(t, admin, legionWakeSubject, envelopeJSON(t, "listener-wake-grant", "envoy",
-		fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
+	wake := func(subject string) *jetstream.PubAck {
+		return publish(t, admin, subject, envelopeJSON(t, "wake-on-"+subject, "envoy",
+			fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
+	}
+	wakeSent, privateSent, ownSent := wake(legionWakeSubject), wake("private.CAPTURE.notifications.legion.wake"), wake("notifications.legion.capture.wake")
 	for _, name := range names {
 		awaitWaiting(t, stream, name, 1)
 	}
@@ -213,12 +216,12 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		return Result{}, nil
 	}))
 	defer stop()
-	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 4 })
-	assertAcknowledgedThrough(t, stream, names[0], dispatchSent)
-	assertAcknowledgedThrough(t, stream, names[1], wakeSent)
-	assertAcknowledgedThrough(t, stream, names[2], keptSent)
+	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 6 })
+	for i, sent := range []*jetstream.PubAck{dispatchSent, wakeSent, keptSent, privateSent, ownSent} {
+		assertAcknowledgedThrough(t, stream, names[i], sent)
+	}
 
-	quietTarget := BarrierAt(target.source, int64(wakeSent.Sequence))
+	quietTarget := BarrierAt(target.source, int64(ownSent.Sequence))
 	caught, err := consumers.DispatchPosition(ctx, quietTarget)
 	if err != nil || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(quietTarget) || caught.Reached(after(quietTarget, 1)) {
 		t.Errorf("DispatchPosition after acknowledgement = %+v, %v; want coverage through %s with ack floor %d\n%s",

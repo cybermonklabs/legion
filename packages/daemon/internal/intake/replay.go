@@ -107,7 +107,7 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 	}
 	answer := ReplayAnswer{Replayed: make([]ReplayedGiveUp, 0, len(claim.Records)), Remaining: claim.Unclaimed}
 	for _, given := range claim.Records {
-		replayed := g.replayOne(ctx, given, caller)
+		replayed := g.replayOne(ctx, given, caller, selector.ID > 0)
 		if replayed.Outcome == ReplayFailed && given.ClosedAt.IsZero() {
 			answer.Remaining++
 		}
@@ -116,7 +116,7 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 	return answer, nil
 }
 
-func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, caller string) ReplayedGiveUp {
+func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, caller string, byID bool) ReplayedGiveUp {
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
 	if given.Consumer == g.handoffs {
 		return g.replayHandoff(ctx, replayed, given, caller)
@@ -138,6 +138,9 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Clock.Now}),
 		g.spec.HandlerLimit)
 	defer cancel()
+	if !byID {
+		work = withWakeCopies(work, g.spec)
+	}
 	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers)
 	switch outcome.kind {
 	case outcomeNak:
@@ -147,6 +150,8 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	case outcomeDuplicate:
 		logDuplicate(log, decoded, given.Consumer, uint64(given.Deliveries))
 		replayed.Outcome = ReplayAlreadyApplied
+	case outcomeDiscarded:
+		replayed.Outcome = ReplayNoFact
 	case outcomeAcked:
 		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
 	}
@@ -255,11 +260,17 @@ func withReplayClose(ctx context.Context, replay replayClose) context.Context {
 }
 
 func closeReplayed(ctx context.Context, tx pgx.Tx, how record.IntakeClosedHow) error {
+	return endReplay(ctx, func(replay replayClose) (bool, error) {
+		return record.NewStore().CloseIntakeGiveUp(ctx, tx, replay.project, replay.id, how, replay.by, replay.now())
+	})
+}
+
+func endReplay(ctx context.Context, end func(replayClose) (bool, error)) error {
 	replay, ok := ctx.Value(replayCloseKey{}).(replayClose)
 	if !ok {
 		return nil
 	}
-	closed, err := record.NewStore().CloseIntakeGiveUp(ctx, tx, replay.project, replay.id, how, replay.by, replay.now())
+	closed, err := end(replay)
 	if err != nil {
 		return err
 	}

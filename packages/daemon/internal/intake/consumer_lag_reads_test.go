@@ -42,8 +42,8 @@ func TestTheLagReadsNoMessageOfTheStream(t *testing.T) {
 	}
 	awaitWaiting(t, stream, dispatch, 1)
 	lags := consumers.Lag(ctx)
-	if names := lagNames(lags); !slices.Equal(names, []string{dispatch, wakeConsumerName(spec.Project), keptConsumerName(spec.Project)}) {
-		t.Fatalf("Lag names %q, want the Dispatch, listener wake and stored notice consumers", names)
+	if names := lagNames(lags); !slices.Equal(names, fixedNames(spec.Project)) {
+		t.Fatalf("Lag names %q, want every consumer the daemon opens, %q", names, fixedNames(spec.Project))
 	}
 	wantOldestUnknown(t, lagNamed(t, lags, dispatch), 1, "with a message no consumer delivered, behind another project's private one")
 	if sent := reads.taken(t); len(sent) != 0 {

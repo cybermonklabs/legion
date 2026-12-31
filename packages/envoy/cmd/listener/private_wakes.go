@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -24,14 +25,15 @@ func newPrivateWakesUnsentCounter(met *metrics.Registry) *metrics.FixedCounter {
 		metrics.Label{Name: "reason", Values: []string{privateWakeStopped, privateWakeGone}})
 }
 
-func endPrivateEvent(cfg listenerDeliveryHandlerConfig, message deliveryMessage, subject string) {
+func endPrivateEvent(cfg listenerDeliveryHandlerConfig, message deliveryMessage) {
 	if cfg.edge == nil {
-		countPrivateWakes(cfg, message, subject)
+		countPrivateWakes(cfg, message.frame)
 	}
 	message.finalize(false)
 }
 
-func countPrivateWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, subject string) {
+func countPrivateWakes(cfg listenerDeliveryHandlerConfig, frame copyrules.StoredFrame) {
+	subject := frame.Subject()
 	project, public, private := contracts.SplitPrivate(subject)
 	if !private || bus.IsLegionWakeSubject(public) {
 		return
@@ -51,7 +53,7 @@ func countPrivateWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 		return
 	}
 	var item contracts.Envelope
-	if err := decodeStoredEnvelope(message.data, &item); err == nil {
+	if err := decodeStoredEnvelope(frame.Data(), &item); err == nil {
 		delete(unsent, item.SourceSession)
 	}
 	interval := cfg.now().Truncate(followedWakeInterval)
