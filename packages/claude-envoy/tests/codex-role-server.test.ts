@@ -1055,6 +1055,40 @@ test.each([
   },
 )
 
+test("a phase reminder that Codex took without an answer still says that it has no record", async () => {
+  const home = scratch()
+  let caused: Promise<void> | undefined
+  const daemon = owingDaemon(() => {
+    caused ??= rename(join(home, ".legion-phase-news"), join(home, "aside"))
+    return caused
+  })
+  try {
+    const role = await startPhaseFixture({
+      home,
+      daemon: daemon.url.origin,
+      generation: registration.generation,
+      queueLeaves: true,
+      env: { LEGION_STALL_REMINDER_MS: "25" },
+    })
+    try {
+      await role.send(
+        { event: "turn-started", text: "Implement the change." },
+        { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
+      )
+      await until("the failed send to be reported", () =>
+        role.stderr().includes("did not reach this worker"),
+      )
+      expect(role.queued[0]?.text).toContain("the implementation still owed")
+      expect(role.stderr()).toContain("legion: a Codex phase reminder is sent with no record: ")
+      expect(role.stderr()).toContain("legion: The private Codex queue closed before replying")
+    } finally {
+      await role.kill()
+    }
+  } finally {
+    await daemon.stop(true)
+  }
+})
+
 test("a phase reminder that a stop finds on its way to Codex still arrives", async () => {
   const home = scratch()
   const ended = "the lifecycle input ended"
@@ -1114,47 +1148,54 @@ async function childOf(parent: number) {
   return undefined
 }
 
-test("a phase reminder on its way to Codex outlives a killed lifecycle while the queue lives, and arrives once under its own id", async () => {
-  const home = scratch()
-  const daemon = owingDaemon()
-  try {
-    const role = await startPhaseFixture({
-      home,
-      daemon: daemon.url.origin,
-      generation: registration.generation,
-      holdQueue: "greeting",
-      env: { LEGION_STALL_REMINDER_MS: "25" },
-    })
+test.each([
+  { records: "arrives once under its own id", recorded: true },
+  { records: "arrives once also when it cannot be recorded", recorded: false },
+])(
+  "a phase reminder on its way to Codex outlives a killed lifecycle while the queue lives, and $records",
+  async ({ recorded }) => {
+    const home = scratch()
+    const daemon = owingDaemon()
     try {
-      await role.send(
-        { event: "turn-started", text: "Implement the change." },
-        { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
-      )
-      await role.handled()
-      await until("the reminder to dial the native queue", () =>
-        role.queueMethods.includes("initialize"),
-      )
-      const sender = await childOf(role.pid)
-      expect(sender?.command.slice(1, 3)).toEqual(["--no-env-file", "--config=/dev/null"])
-      expect(sender?.variables).toContain("LEGION_CODEX_QUEUE_REMOTE")
-      expect(sender?.variables).not.toContain("LEGION_BOOT_TOKEN_FILE")
-      expect(sender?.variables).not.toContain("LEGION_CODEX_CLAIM_FILE")
-      await role.killAlone()
-      role.releaseQueue()
-      const reminder = await until(
-        "the reminder to reach the native queue without its lifecycle",
-        () => role.queued[0],
-      )
-      expect(reminder.text).toContain("the implementation still owed")
-      expect(isCodexReminder(home, threadId, reminder.clientId)).toBe(true)
-      expect(role.queued).toHaveLength(1)
+      const role = await startPhaseFixture({
+        home,
+        daemon: daemon.url.origin,
+        generation: registration.generation,
+        holdQueue: "greeting",
+        env: { LEGION_STALL_REMINDER_MS: "25" },
+      })
+      try {
+        await role.send(
+          { event: "turn-started", text: "Implement the change." },
+          { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
+        )
+        await role.handled()
+        await until("the reminder to dial the native queue", () =>
+          role.queueMethods.includes("initialize"),
+        )
+        const sender = await childOf(role.pid)
+        expect(sender?.command.slice(1, 3)).toEqual(["--no-env-file", "--config=/dev/null"])
+        expect(sender?.variables).toContain("LEGION_CODEX_QUEUE_REMOTE")
+        expect(sender?.variables).not.toContain("LEGION_BOOT_TOKEN_FILE")
+        expect(sender?.variables).not.toContain("LEGION_CODEX_CLAIM_FILE")
+        await role.killAlone()
+        if (!recorded) await rename(join(home, ".legion-phase-news"), join(home, "aside"))
+        role.releaseQueue()
+        const reminder = await until(
+          "the reminder to reach the native queue without its lifecycle",
+          () => role.queued[0],
+        )
+        expect(reminder.text).toContain("the implementation still owed")
+        expect(isCodexReminder(home, threadId, reminder.clientId)).toBe(recorded)
+        expect(role.queued).toHaveLength(1)
+      } finally {
+        await role.kill()
+      }
     } finally {
-      await role.kill()
+      await daemon.stop(true)
     }
-  } finally {
-    await daemon.stop(true)
-  }
-})
+  },
+)
 
 test("a phase reminder that a killed lifecycle had not sent reaches Codex after the next start", async () => {
   const home = scratch()

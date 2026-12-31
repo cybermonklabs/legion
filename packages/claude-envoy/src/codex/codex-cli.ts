@@ -79,7 +79,7 @@ export function queueMessage(
   command: CodexCommand,
   threadId: string,
   message: string,
-): Promise<string> {
+): Promise<void> {
   const remote = command.env["LEGION_CODEX_QUEUE_REMOTE"]
   if (remote && !isCodexQueueRemote(remote)) {
     return Promise.reject(new Error("LEGION_CODEX_QUEUE_REMOTE must name an absolute Unix socket"))
@@ -98,7 +98,8 @@ export function runQueue(
   executable: string,
   args: readonly string[],
   env: Record<string, string>,
-): Promise<string> {
+  onStderr?: (text: string) => void,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, { env, stdio: ["ignore", "pipe", "pipe"] })
     let stdout = ""
@@ -107,7 +108,9 @@ export function runQueue(
       stdout += chunk.toString()
     })
     child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString()
+      const text = chunk.toString()
+      stderr += text
+      onStderr?.(text)
     })
     const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_RUN_MAX_MS)
     child.on("error", (error) => {
@@ -116,7 +119,7 @@ export function runQueue(
     })
     child.on("close", (code, signal) => {
       clearTimeout(timer)
-      if (code === 0) resolve(stderr)
+      if (code === 0) resolve()
       else {
         const refused =
           code === 1 && signal === null && stdout === "" && stderr === QUEUE_FULL_STDERR

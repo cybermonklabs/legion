@@ -100,7 +100,11 @@ export function codexRoleFixture() {
 export function nativeQueueStandIn(
   socket: string,
   thread: string,
-  holds: { readonly greeting?: Promise<void>; readonly answer?: Promise<void> } = {},
+  holds: {
+    readonly greeting?: Promise<void>
+    readonly answer?: Promise<void>
+    readonly leaves?: boolean
+  } = {},
 ) {
   const methods: string[] = []
   const queued: { readonly text: string; readonly clientId: string }[] = []
@@ -139,6 +143,10 @@ export function nativeQueueStandIn(
           }
           queued.push({ text: input.text, clientId })
           waiting.add(clientId)
+          if (holds.leaves === true) {
+            socket.close()
+            return
+          }
           await holds.answer
           socket.send(
             JSON.stringify({
@@ -166,6 +174,7 @@ export async function startPhaseFixture(options: {
   readonly thread?: string
   readonly env?: Readonly<Record<string, string>>
   readonly holdQueue?: "greeting" | "answer"
+  readonly queueLeaves?: boolean
   readonly initialWait?: { readonly waitingOn: string; readonly id: string }
   readonly lifecyclePreload?: string
 }) {
@@ -183,11 +192,10 @@ export async function startPhaseFixture(options: {
   await writeFile(token, `${bootToken}\n`, { mode: 0o600 })
   await writeFile(marker, JSON.stringify({ threadId: thread, transcriptPath }), { mode: 0o600 })
   const queueHold = Promise.withResolvers<void>()
-  const queue = nativeQueueStandIn(
-    queueSocket,
-    thread,
-    options.holdQueue === undefined ? {} : { [options.holdQueue]: queueHold.promise },
-  )
+  const queue = nativeQueueStandIn(queueSocket, thread, {
+    ...(options.holdQueue !== undefined && { [options.holdQueue]: queueHold.promise }),
+    leaves: options.queueLeaves === true,
+  })
   const child = {
     cwd: home,
     env: {

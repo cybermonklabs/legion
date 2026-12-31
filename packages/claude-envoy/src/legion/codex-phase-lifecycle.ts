@@ -265,7 +265,7 @@ export async function runCodexPhaseLifecycle(deps: {
       if (stopping.signal.aborted) throw new Error("The native Codex worker is stopping")
       const input = fitArgument(text, join(deps.home, "legion-messages"))
       lastReminder = { input, message: text }
-      const said = await runQueue(
+      await runQueue(
         "the Codex reminder sender",
         process.execPath,
         [
@@ -278,8 +278,8 @@ export async function runCodexPhaseLifecycle(deps: {
           input,
         ],
         queueEnv,
+        (said) => process.stderr.write(said),
       )
-      if (said !== "") warn(said.trimEnd())
     },
     retainsCards: true,
     armTimer(callback, delay) {
