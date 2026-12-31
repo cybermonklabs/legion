@@ -235,6 +235,15 @@ function ReadersTree({
       ),
     [lines.lines]
   );
+  const unsavedRows = useMemo(
+    () =>
+      new Set(
+        [...rowEdits].flatMap(([row, line]) =>
+          line.failed !== undefined && unsaved(line) ? [row] : []
+        )
+      ),
+    [rowEdits]
+  );
   const entries = useMemo(() => treeMap(tree, maySettle, reader), [maySettle, reader, tree]);
   const liveItem = lines.live === null ? undefined : itemOf.get(lines.live);
   const here =
@@ -1114,6 +1123,7 @@ function ReadersTree({
     enter,
     folded,
     show: showRow,
+    unsaved: unsavedRows,
     leave: () => {
       if (editingRow === undefined) return;
       leaveRow(editingRow);
@@ -1407,6 +1417,7 @@ function ReadersTree({
                           serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
                           siblings={siblings.length}
                           tabStop={tabStop === item.id}
+                          unsaved={unsavedRows.has(row.id)}
                         />
                       );
                     })}

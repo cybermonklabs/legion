@@ -56,6 +56,7 @@ interface Store {
   nodes: ConversationNode[];
   readonly sent: Sent[];
   held: Promise<void> | undefined;
+  heldRead?: Promise<void>;
   deleted?: string[];
   asked?: string[];
   reworded?: { readonly id: string; readonly words: string }[];
@@ -65,6 +66,7 @@ interface Store {
   refuseDelete?: ApiError;
   refuseWrite?: ApiError;
   refuseReword?: Error;
+  rewordTries?: number;
   asks?: IssueAskRow[];
   comments?: Record<string, Comment>;
 }
@@ -144,6 +146,7 @@ async function withTree(
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER.id });
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
+    await store.heldRead;
     return conversationPage(store.nodes);
   }) as never);
   const send = spyOn(api, "send").mockImplementation((async (request: {
@@ -166,7 +169,9 @@ async function withTree(
     }
     const rewording = /^\/api\/v2\/asks\/([^/]+)$/u.exec(request.path);
     if (request.method === "PATCH" && rewording !== null) {
+      store.rewordTries = (store.rewordTries ?? 0) + 1;
       if (store.refuseReword !== undefined) throw store.refuseReword;
+      await store.held;
       const id = decodeURIComponent(rewording[1] ?? "");
       const words = (request.body as { readonly question: string }).question;
       store.reworded = [...(store.reworded ?? []), { id, words }];
@@ -175,7 +180,9 @@ async function withTree(
     }
     const editing = /^\/api\/v1\/comments\/([^/]+)$/u.exec(request.path);
     if (request.method === "PATCH" && editing !== null) {
+      store.rewordTries = (store.rewordTries ?? 0) + 1;
       if (store.refuseReword !== undefined) throw store.refuseReword;
+      await store.held;
       const id = decodeURIComponent(editing[1] ?? "");
       const words = (request.body as { readonly body: string }).body;
       store.reworded = [...(store.reworded ?? []), { id, words }];
@@ -498,7 +505,59 @@ test("the reader edits her own saved post in place, and her own open question, e
   });
 });
 
-test("a refused edit of the reader's own post, or one whose send failed, keeps the words she typed in the row, says why, and opens them again for her", async () => {
+test("of two edits of a post the second goes out only after the first is answered, so the older words never come last", async () => {
+  const id = `comment/${IDS.post}`;
+  const answer = Promise.withResolvers<void>();
+  const store: Store = { held: answer.promise, nodes: nodesWithMyQuestion(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const edit = async (words: string) => {
+      act(() => row(id).focus());
+      await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+      await user.keyboard("e");
+      const field = await waitFor(() =>
+        within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
+      );
+      await user.type(field, words);
+      const typed = field.value;
+      await user.keyboard("{Escape}");
+      return typed;
+    };
+    const first = await edit(" First.");
+    await waitFor(() => expect(store.rewordTries).toBe(1));
+    const second = await edit(" Second.");
+    expect(second).toBe(`${first} Second.`);
+    await act(() => Bun.sleep(50));
+    expect(store.rewordTries, "the second edit did not wait for the first").toBe(1);
+    act(() => answer.resolve());
+    await waitFor(() => expect(store.reworded?.map(({ words }) => words)).toEqual([first, second]));
+    await waitFor(() => expect(row(id).textContent).toContain("First. Second."));
+  });
+});
+
+test("a stored edit of a post stands in its row before the next read of the tree, and the row opened again holds it", async () => {
+  const id = `comment/${IDS.post}`;
+  const store: Store = { held: undefined, nodes: nodesWithMyQuestion(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const field = () =>
+      within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
+    const read = Promise.withResolvers<void>();
+    store.heldRead = read.promise;
+    act(() => row(id).focus());
+    await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("e");
+    await user.type(await waitFor(field), " First.");
+    const first = field().value;
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(store.reworded).toHaveLength(1));
+    await act(() => Bun.sleep(20));
+    expect(row(id).querySelector("[data-tree-words]")?.textContent).toContain("First.");
+    await user.keyboard("e");
+    expect((await waitFor(field)).value).toBe(first);
+    act(() => read.resolve());
+  });
+});
+
+test("a refused edit of the reader's own post, or one whose send failed, closes the row, says why and draws the words they typed; opened again the field holds them, and left unchanged it sends nothing", async () => {
   const store: Store = {
     held: undefined,
     nodes: nodesWithMyQuestion(),
@@ -509,54 +568,62 @@ test("a refused edit of the reader's own post, or one whose send failed, keeps t
     sent: [],
   };
   await withTree(store, async ({ row, user }) => {
-    const post = row(`comment/${IDS.post}`);
-    act(() => post.focus());
-    await waitFor(() => expect(post.getAttribute("aria-selected")).toBe("true"));
+    const field = (id: string) =>
+      within(row(id)).queryByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
+    const post = `comment/${IDS.post}`;
+    act(() => row(post).focus());
+    await waitFor(() => expect(row(post).getAttribute("aria-selected")).toBe("true"));
     await user.keyboard("e");
-    const field = await waitFor(() =>
-      within(post).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
-    );
-    await user.type(field, " Keep it quiet.");
+    const opened = await waitFor(() => {
+      const found = field(post);
+      if (found === null) throw new Error("e opened no field");
+      return found;
+    });
+    await user.type(opened, " Keep it quiet.");
+    const typed = opened.value;
     await user.keyboard("{Escape}");
     await waitFor(() =>
-      expect(row(`comment/${IDS.post}`).querySelector("[data-tree-note]")?.textContent).toContain(
-        "the post is held by a review"
+      expect(row(post).querySelector("[data-tree-note]")?.textContent).toBe(
+        "the post is held by a review; yours stay here, not saved."
       )
     );
-    expect(row(`comment/${IDS.post}`).textContent).toContain("Keep it quiet.");
+    expect(field(post), "the refusal opened the field again").toBeNull();
+    expect(row(post).querySelector("[data-tree-words]")?.textContent).toBe(typed);
     await user.keyboard("e");
-    const again = await waitFor(() =>
-      within(row(`comment/${IDS.post}`)).getByRole<HTMLTextAreaElement>("textbox", {
-        name: TREE_WORDS.editLabel,
-      })
-    );
-    expect(again.value).toContain("Keep it quiet.");
+    expect(field(post)?.value).toBe(typed);
     await user.keyboard("{Escape}");
+    expect(field(post)).toBeNull();
+    await act(() => Bun.sleep(50));
+    expect(store.rewordTries, "unchanged words were sent again").toBe(1);
+    expect(row(post).querySelector("[data-tree-words]")?.textContent).toBe(typed);
 
     store.refuseReword = new SendStoppedError();
-    const question = row(`ask/${MY_QUESTION}`);
-    act(() => question.focus());
-    await waitFor(() => expect(question.getAttribute("aria-selected")).toBe("true"));
+    const question = `ask/${MY_QUESTION}`;
+    act(() => row(question).focus());
+    await waitFor(() => expect(row(question).getAttribute("aria-selected")).toBe("true"));
     await user.keyboard("e");
-    const words = await waitFor(() =>
-      within(question).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
-    );
+    const words = await waitFor(() => {
+      const found = field(question);
+      if (found === null) throw new Error("e opened no field");
+      return found;
+    });
     await user.clear(words);
     await user.type(words, "How wide is the map on a phone?");
     await user.keyboard("{Escape}");
     await waitFor(() =>
-      expect(row(`ask/${MY_QUESTION}`).querySelector("[data-tree-note]")?.textContent).toBe(
-        TREE_WORDS.notes.unsaved
+      expect(row(question).querySelector("[data-tree-note]")?.textContent).toBe(
+        "Dispatch did not answer; yours stay here, not saved."
       )
     );
-    expect(row(`ask/${MY_QUESTION}`).textContent).toContain("How wide is the map on a phone?");
-    await user.keyboard("e");
-    const kept = await waitFor(() =>
-      within(row(`ask/${MY_QUESTION}`)).getByRole<HTMLTextAreaElement>("textbox", {
-        name: TREE_WORDS.editLabel,
-      })
+    expect(field(question)).toBeNull();
+    expect(row(question).querySelector("[data-tree-words]")?.textContent).toBe(
+      "How wide is the map on a phone?"
     );
-    expect(kept.value).toBe("How wide is the map on a phone?");
+    await user.keyboard("e");
+    expect(field(question)?.value).toBe("How wide is the map on a phone?");
+    await user.keyboard("{Escape}");
+    await act(() => Bun.sleep(50));
+    expect(store.rewordTries, "unchanged words were sent again").toBe(2);
   });
 });
 
