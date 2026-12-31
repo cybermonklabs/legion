@@ -10263,6 +10263,11 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoConcurrentRowDeletionsMatchTheEarlierBuild"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_twobuild_rank_load_test	go	["TestCreatesGoOnBesideTheBoardMovesOfTheirProject"]	600	-
+//packages/envoy/cmd/dispatch:dispatch_twobuild_rank_load_test	go	["TestCreatesGoOnBesideTheBoardMovesOfTheirProject","both_in_the_previous_build"]	150	-
+//packages/envoy/cmd/dispatch:dispatch_twobuild_rank_load_test	go	["TestCreatesGoOnBesideTheBoardMovesOfTheirProject","both_in_this_build"]	150	-
+//packages/envoy/cmd/dispatch:dispatch_twobuild_rank_load_test	go	["TestCreatesGoOnBesideTheBoardMovesOfTheirProject","creates_in_the_previous_build_and_moves_in_this_one"]	150	-
+//packages/envoy/cmd/dispatch:dispatch_twobuild_rank_load_test	go	["TestCreatesGoOnBesideTheBoardMovesOfTheirProject","creates_in_this_build_and_moves_in_the_previous_one"]	150	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick"]	120	-
