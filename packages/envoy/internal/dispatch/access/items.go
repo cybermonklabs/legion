@@ -1,6 +1,9 @@
 package access
 
-import "github.com/sjawhar/envoy/internal/dispatch/store"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
@@ -129,6 +132,35 @@ func partiesClause(parties, viewerParam string) string {
 // comment, by the rule of MessagePartiesSQL for both. It is null for a post that has no node.
 func DirectPostPartiesSQL(idExpr string) string {
 	return `coalesce(` + MessagePartiesSQL(idExpr) + `, ` + postPartiesSQL("comment", "comments", "reply_to", `nullif(post.direct_session_id, '')`, idExpr) + `)`
+}
+
+// AttemptPartiesSQL names those whom a reader of what became of an attempt to deliver the direct message idExpr has to be allowed
+// to see. That belongs to the agent that the conversation is addressed to, as its answer does, so it has the parties of the
+// conversation (ConversationPartiesSQL), also for an agent that wrote the message and reads it. A message of which only the node is
+// stored is its own conversation.
+func AttemptPartiesSQL(idExpr string) string {
+	return ConversationPartiesSQL(`coalesce((with recursive earlier_post as (
+			select sent_post.id, sent_post.in_reply_to from messages sent_post where sent_post.id = ` + store.CastableUUID(idExpr) + `
+			union all
+			select answered_post.id, answered_post.in_reply_to from earlier_post join messages answered_post on answered_post.id = earlier_post.in_reply_to
+		) select earlier_post.id::text from earlier_post where earlier_post.in_reply_to is null), ` + idExpr + `)`)
+}
+
+// DirectEventClause passes an event of a direct conversation as the post that it is of (DirectPostPartiesSQL). One that says what
+// became of a message has to pass by AttemptPartiesSQL too: an agent may read what it wrote to an agent that it may not see, and a
+// post by an agent that the viewer may not see can stand in a conversation of agents that they may. typeExpr is the event's type
+// and postExpr the id of its post.
+func DirectEventClause(typeExpr, postExpr, viewerParam string) string {
+	return `(` + partiesClause(DirectPostPartiesSQL(postExpr), viewerParam) + `
+		and case when ` + typeExpr + ` in ('` + model.MessageDeliveryEvent.Type() + `', '` + model.MessageAccepted.Type() + `', '` + model.MessageWithdrawn.Type() + `')
+			then ` + partiesClause(AttemptPartiesSQL(postExpr), viewerParam) + ` else true end)`
+}
+
+// AttemptClause passes what became of the attempts to deliver the message at alias (AttemptPartiesSQL). For the message of an issue
+// it is MessageClause.
+func AttemptClause(alias, viewerParam string) string {
+	return clause("AttemptClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
+		else `+partiesClause(AttemptPartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
 }
 
 func MessageClause(alias, viewerParam string) string {

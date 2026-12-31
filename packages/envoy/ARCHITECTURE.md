@@ -1708,7 +1708,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - An events view sends an event only to a reader who sees the event's project and that of its second issue (`contracts.DispatchSecondIssueField`), which needs no statement.
   A `step.recorded` and a `plan.recorded` need one, also while everything is public, because they go by the record that they name.
-  An event of a direct conversation goes by all parties of its post, a message or a comment, as the stored post does (`access.PartyClause`), so a post whose parties are not stored reaches nobody while a project is private.
+  An event of a direct conversation goes by all parties of its post, a message or a comment, as the stored post does (`access.DirectEventClause`), so a post whose parties are not stored reaches nobody while a project is private.
+  One that says what became of a message goes by the parties of the conversation too, so an agent learns nothing of what a hidden agent did with its message.
   A person's mark on an agent goes by whether the reader sees the agent (`access.SessionClause`).
   The person who made a mark always gets it at their own sign-in, also for an agent that is hidden from them or does not exist, so that their own pages agree and the two cases look the same.
   An agent of that person gets the mark as every other reader does, whatever scope its credential holds.

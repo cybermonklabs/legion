@@ -322,8 +322,7 @@ var liveEventVisibleSQL = `(case when ` + store.UnjudgedEventTypeSQL("e.type") +
 	when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
 	when e.type = '` + model.UserAgentStateUpdatedEventType + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `
 	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then
-		(select ` + access.PartyClause("stated.parties", liveEventReaderSQL) + `
-			from (select ` + access.DirectPostPartiesSQL(core.ConversationPostSQL) + ` as parties offset 0) stated)
+		` + access.DirectEventClause("e.type", core.ConversationPostSQL, liveEventReaderSQL) + `
 	else ` + liveEventOfEveryProjectSQL + ` end)`
 
 func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64, error) {
