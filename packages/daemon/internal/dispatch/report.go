@@ -67,6 +67,9 @@ func (c *HTTPClient) requireDurableReportRoute(ctx context.Context) error {
 		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
 	}
 	if catalogue.Paths[durableReportRoute].Put == nil {
+		if prior != nil {
+			return nil
+		}
 		c.durableReportTag.Store(nil)
 		return errors.New("Dispatch does not advertise durable run reports")
 	}
