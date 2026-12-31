@@ -33,8 +33,8 @@ import (
 // after its event, with no event that an after read walks. The late write is of a process that
 // could not record a session's copy in time: it names the session and writes its row once the event
 // is published (outbox's late_copies.go), and a position taken after the catch-up pass went by the
-// event does not show it. A post's own delivery intent adds or removes its item only at events that
-// name the post, its own and an attempt's receipt (pendingIntents), so no intent keeps a position
+// event can miss it. A post's own delivery intent adds or removes its item only at events that name
+// the post, its own and an attempt's receipt (pendingIntents), so no intent keeps a position
 // unsettled. A Retry in another mode of an attempt that names no session yet changes that attempt
 // in place, with no event: a full read shows the command outcome of the new mode at once, and an
 // after read once an event names the post, as the attempt's receipt does.
