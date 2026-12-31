@@ -55,7 +55,8 @@ whatever that file's `envoy.enabled` says, so set one of them explicitly.
 With NATS on, set `ENVOY_MACHINE_ID` to the machine id Dispatch's NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry, which is its listener's machine id, and envoy-infra's `gcp:Dispatch` and `aws:Dispatch` set it only with `ownReplyInbox`.
 `gcp:Dispatch` sets it to its `hostname`, and `aws:Dispatch` to its component name.
 Unset, Dispatch starts and sends each event by a single publish, with no fast batch, and takes the answers under `_INBOX.`; it logs one WARNING line, and `/healthz` reports `outbox_one_at_a_time` `true`.
-Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit; Dispatch refuses any other id at startup, and `envoy-dispatch config check` and `migrate` refuse it too.
+Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit and is not `listener-ci-repairs`, which Envoy keeps for its reader of CI repairs.
+Dispatch refuses any other id at startup, `ci-repairs` among them, and `envoy-dispatch config check` and `migrate` refuse it too.
 A grant made by hand must admit `_INBOX_envoy.dispatch.<machine id>.>` as one subscribe entry and hold no subscribe deny that overlaps it: nats-server 2.15.4 refuses a subscription only for a deny that covers all of it, so a deny of a part passes both probes and can still drop the stream's answers.
 In that entry, write each `.`, `/` or `\` of the machine id as `%2E`, `%2F` or `%5C`: the id `host.example` needs `_INBOX_envoy.dispatch.host%2Eexample.>`.
 With `ENVOY_MACHINE_ID` unset, give a grant made by hand `_INBOX.>` as one subscribe entry.
@@ -629,12 +630,11 @@ writes one line at `ERROR` the first time the NATS server refuses the inbox afte
 
 Alert on the `message` of that line.
 
-A NATS that is down, unreachable or reconnecting, or a connection that NATS closed, leaves
-readiness as it was once the subscription was confirmed or refused, so an outage takes no confirmed
-server out of service.
+By the rule for `/readyz` above, a NATS that is down, unreachable or reconnecting, or a connection
+that NATS closed, takes no confirmed server out of service.
 During an outage the deploy order is the only guard against a release whose grant lacks the
-outbox's inbox: a server that cannot reach NATS has sent no subscription and serves. A server
-started during the outage is not ready until its first confirmation after NATS returns.
+outbox's inbox: a server that cannot reach NATS has sent no subscription, so it serves until NATS
+returns and it sends one, and from then on that rule decides.
 For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task `aws:Dispatch` on a tailnet, the old process stops before the new one starts, so no check can keep the earlier release serving: the NATS server must grant the outbox's inbox before a release that uses it rolls out.
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
@@ -667,14 +667,12 @@ the outbox's reply path is ready, as `/readyz` reads it:
 - `outbox_inbox` is the state of the subscription under the outbox connection's inbox since that
   connection last connected: `not_subscribed` (no connection, or a subscription not yet sent),
   `pending` (sent and not yet confirmed), `confirmed` or `refused`, or `null` when NATS is turned
-  off. It decides `ok` and readiness only while no outcome has settled, when `pending` is not
-  ready.
+  off. The rule for `/readyz` above says when this state makes a server not ready.
 - `outbox_inbox_refused` is the server's refusal of that subscription while a refusal is the last
   settled outcome, or `null` otherwise and when NATS is turned off. While it is set, the outbox
-  sends nothing, and a server whose subscription was never confirmed answers `503` on `/healthz`,
-  with `ok: false`, and on `/readyz`; one confirmed before keeps answering `200` on both. A
-  connection that is lost, reconnecting or closed neither sets nor clears it: only a confirmation
-  after the connection has connected again clears it.
+  sends nothing, and the rule for `/readyz` above says when `/readyz`, and `/healthz` with
+  `ok: false`, answer `503` for it. A connection that is lost, reconnecting or closed neither sets
+  nor clears it: only a confirmation after the connection has connected again clears it.
 - `outbox_one_at_a_time` is `true` while the outbox sends one publish at a time, with no fast batch, by
   its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1` or `2`. It is `null`
   when NATS is turned off.
