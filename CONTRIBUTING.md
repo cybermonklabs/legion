@@ -60,7 +60,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
   `.github/scripts/main-cache-parts.py` divides the selection by directory.
-  Dispatch telemetry, the listener and `event-jobs` each run in a job of their own, apart from the server and the other command tests.
+  Dispatch telemetry, the listener, the listener's controls (`control_*`) and `event-jobs` each run in a job of their own, apart from the server and the other command tests.
   Envoy load tests run with the scenarios that build the listener and Dispatch binaries.
   The Dispatch API and store packages share a job apart from the other Dispatch packages.
   The selector expands `//packages/dispatch:e2e_all` before dividing its tests so the web job does not repeat the layout tests.
@@ -121,6 +121,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Release Packages checks daemon archives, worker images, and distribution images before publication, including commit-tagged test images from manual runs.
   The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.
+  A manual run whose source lacks that release names the newest published release that the source contains in `rollback_target`; the check then compares with that one alone.
   Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
   It reports the migration and affected object, earlier query, or unsupported statement.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.

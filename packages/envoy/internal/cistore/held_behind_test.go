@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -273,6 +275,15 @@ func TestAHeldEventIsRefusedWhenNeitherTheCopyNorTheStoreAnswers(t *testing.T) {
 			}
 			if st := getState(t, r.other, h.owner, h.repo, h.number, h.sha); st.Generation != before.Generation || len(st.Checks) != len(before.Checks) {
 				t.Errorf("the record changed to generation %d with %d checks, want it as it was", st.Generation, len(st.Checks))
+			}
+			for _, event := range heldEvents() {
+				end, answered := r.fake.Now().Add(RecordWait), make(chan error, 1)
+				go func() { answered <- event.record(t.Context(), r.s, h.sha) }()
+				r.fake.AwaitArmedAt(t, event.name+" waiting for the store", end)
+				r.fake.Set(end)
+				if err := testwait.Receive(t, "the answer to "+event.name+" once its wait for the store ended", answered); err == nil {
+					t.Errorf("%s answered no error without an answer of the store", event.name)
+				}
 			}
 		})
 	}
