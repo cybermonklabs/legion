@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 exports_files(
     ["history-fixture.sh"],
@@ -135,4 +136,17 @@ go_test_part(
         "git",
         "postgresql",
     ],
+)
+
+tool_harness_test(
+    name = "history_fixture_test",
+    size = "small",
+    src = "history-fixture.test.sh",
+    data = [
+        "history-fixture.sh",
+        "//bazel/go:module-proxy.sh",
+        "//bazel/tools:go-module-pinned.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
 )
