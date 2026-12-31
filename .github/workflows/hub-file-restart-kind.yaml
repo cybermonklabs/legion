@@ -8,10 +8,15 @@ on:
       - bazel/archives.MODULE.bazel
       - bazel/images/images.MODULE.bazel
       - bazel/images/nats-hub/**
+      - packages/envoy/infra/gcp/bucket_provisioning.go
       - packages/envoy/infra/gcp/clusteredhub*.go
       - '!packages/envoy/infra/gcp/clusteredhub*_test.go'
+      - packages/envoy/infra/gcp/clusteredhub_config_automation_test.go
       - packages/envoy/infra/gcp/clusteredhub_file_automation_test.go
       - packages/envoy/infra/gcp/clusteredhub_file_kind_test.go
+      - packages/envoy/infra/gcp/natshub.go
+      - packages/envoy/infra/gcp/natshub_protected.go
+      - packages/envoy/infra/gcp/networkpolicy.go
       - packages/envoy/infra/go.mod
       - packages/envoy/infra/hubfile/*.go
       - packages/envoy/infra/internal/natschart/**

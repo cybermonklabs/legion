@@ -17,8 +17,9 @@ The servers run NATS's own image.
 It gives the image a name in the import itself: with containerd 2.3, a node does not start an unnamed image that `kind load image-archive` loaded.
 
 The workflow `.github/workflows/hub-file-restart-kind.yaml` runs it with the image `//bazel/images/nats-hub` of the same commit, the one that a release publishes for a hub.
-It runs for a pull request that changes the hub component, the finder of its file, the NATS chart, that image or the pins it is built from, the Go module that sets the versions of nats-server, Pulumi and its Kubernetes provider, or the script, and by hand with `gh workflow run hub-file-restart-kind.yaml --ref <branch>`.
-A change of another package that the hub's file comes from, such as `packages/envoy/infra/core`, does not start it.
+Its `paths` decide which pull requests start it, and `gh workflow run hub-file-restart-kind.yaml --ref <branch>` starts it by hand.
+A change of another file that the hub is built from, such as one of `packages/envoy/infra/core` or the shared helpers in `packages/envoy/infra/gcp/dispatch_kube.go`, does not start it.
+Nor does a change of the Pulumi rows in `.github/ci-tools.yaml` alone: the list has `packages/envoy/infra/go.mod`, whose Pulumi versions those rows match.
 It is not a required check, since GitHub starts no run where no path matches.
 
 The driver is `TestHubFileOnKubernetes` in `packages/envoy/infra/gcp/clusteredhub_file_kind_test.go`.
