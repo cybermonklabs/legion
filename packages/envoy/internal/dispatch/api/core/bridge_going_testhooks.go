@@ -77,15 +77,51 @@ const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
 const GoingGrantSourceLostForTest = goingGrantSourceLost
 
+const GoingHeldBesideForTest = goingHeldBeside
+
+const GoingHeldByKeyForTest = goingHeldByKey
+
+const GoingHeldBySubjectForTest = goingHeldBySubject
+
+func GoingNodeRuleHolderForTest(v *goingNodeRule) string { return v.holder }
+
+func GoingNodeRuleOpenForTest(v *goingNodeRule) string { return v.open }
+
+func GoingNodeRuleSourceForTest(v *goingNodeRule) string { return v.source }
+
+func GoingNodeRuleUnknownForTest(v *goingNodeRule) string { return v.unknown }
+
+var GoingNodeRulesForTest = goingNodeRules
+
 var GoingOneOfArgumentsForTest = goingOneOfArguments
 
 const GoingPlanSummaryWordsForTest = GoingPlanSummaryWords
 
-func GoingReadRowsNothingForTest(v *goingReadRows) bool { return v.nothing }
+var GoingPublicAddressForTest = goingPublicAddress
 
-func GoingReadRowsUnheldForTest(v *goingReadRows) bool { return v.unheld }
+type GoingReadRowsFieldsForTest struct {
+	Events     bool
+	Id         string
+	IssueQuery string
+	Item       string
+	Kind       string
+	Nothing    bool
+	Open       bool
+	Own        bool
+	Projects   bool
+	Replies    string
+	Unheld     bool
+}
 
-var GoingReadSourcesForTest = goingReadSources
+func GoingReadRowsNothingForTest(v *GoingReadRows) bool { return v.nothing }
+
+var GoingReadRowsOfForTest = goingReadRowsOf
+
+func GoingReadRowsOpenForTest(v *GoingReadRows) bool { return v.open }
+
+func GoingReadRowsUnheldForTest(v *GoingReadRows) bool { return v.unheld }
+
+var GoingReadSourcesByHandForTest = goingReadSourcesByHand
 
 const GoingRenewWaitForTest = goingRenewWait
 
@@ -120,6 +156,12 @@ type GoingSourcesForTest = goingSources
 
 var GoingSourcesReadFromForTest = goingSources.readFrom
 
+const GoingWebReadTimeForTest = goingWebReadTime
+
+func GoingWebReaderAdmitForTest(v *GoingWebReader) *goingWebAdmit { return &v.admit }
+
+var GoingWebReaderReadForTest = GoingWebReader.read
+
 func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}
 }
@@ -128,13 +170,36 @@ var ServerConfirmGoingApprovalForTest = (*Server).confirmGoingApproval
 
 const GoingWordsHiddenForTest = GoingWordsHidden
 
+func NewGoingReadRowsForTest(f GoingReadRowsFieldsForTest) *GoingReadRows {
+	return &GoingReadRows{events: f.Events, id: f.Id, issueQuery: f.IssueQuery, item: f.Item, kind: f.Kind, nothing: f.Nothing,
+		open: f.Open, own: f.Own, projects: f.Projects, replies: f.Replies, unheld: f.Unheld}
+}
+
 func NewGoingSourceForTest(f GoingSourceFieldsForTest) *goingSource {
 	return &goingSource{id: f.Id, kind: f.Kind}
 }
 
 const QuestionReadToolForTest = questionReadTool
 
+const SourceAskForTest = sourceAsk
+
+const SourceCommentForTest = sourceComment
+
+const SourceDocumentForTest = sourceDocument
+
+const SourceMessageForTest = sourceMessage
+
+const SourceOpenForTest = sourceOpen
+
+const SourceOwnForTest = sourceOwn
+
+const SourcePersonForTest = sourcePerson
+
 const SourceProjectForTest = sourceProject
+
+const SourceSessionForTest = sourceSession
+
+var RunsMadeFromForTest = runsMadeFrom
 
 var WithoutWordsForTest = WithoutWords
 

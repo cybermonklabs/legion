@@ -229,6 +229,28 @@ func TestAnAnswerThatNamesAProjectOfTheListIsWithheldOnceItsReaderLosesTheProjec
 	}
 }
 
+func TestAShownTableNamedAfterAListedProjectIsWithheldThoughNoReplyFollows(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Vault work")
+	run := w.Claimed(t, w.Bob, "what does the vault hold")
+	run.Reads(t, "/api/v2/projects?limit=200", "VAULT")
+	if err := run.Show(t.Context(), question.FrameBlock, going.BlockData{Kind: "table", Title: "Issues in VAULT"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, refusal := core.AgentListenerEndForTest(run.Listener, t.Context(), agentwire.EndRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken, State: agentwire.StateFailed}); refusal != nil {
+		t.Fatal(refusal)
+	}
+	if says := barRunSays(t, w.Bob, run.RunField.ID); !strings.Contains(says, "Issues in VAULT") {
+		t.Fatalf("while bob sees VAULT the run's events do not show its table:\n%s", says)
+	}
+	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+	if says := barRunSays(t, w.Bob, run.RunField.ID); strings.Contains(says, "Issues in VAULT") || !strings.Contains(says, core.GoingWordsHiddenForTest) {
+		t.Errorf("after bob lost VAULT the events of a run that showed a table named after it and ended with no reply are:\n%s", says)
+	}
+}
+
 func TestAListedProjectThatItsReaderNeverSawStopsNoRunOfTheirs(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
@@ -300,7 +322,7 @@ func requireNoModelIsGivenWhatIsLost(t *testing.T, path, held, given string) {
 		_, _ = out.Write([]byte(`{"model":"jev-test","answers":{"asks":{"type":"noul","noul":1}},"usage":{"input_tokens":1,"output_tokens":1}}`))
 	}))
 	testcleanup.Add(t, provider.Close)
-	api.ServerDepsForTest(w.Server).ChangeWriter = writer
+	run.Agent.Writer, run.Agent.Proser = writer, nil
 	api.ServerDepsForTest(w.Server).Decider = core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: time.Second, Model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
@@ -378,8 +400,8 @@ func TestAModelIsTriedAgainOnlyWhileThePersonSeesTheSources(t *testing.T) {
 					t.Fatal(err)
 				}
 				api.ServerDepsForTest(w.Server).Decider = core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: 5 * time.Second, Model: served(agentloop.SystemOne)})
-				api.ServerDepsForTest(w.Server).ChangeWriter = &changeplan.Writer{Model: served(agentloop.OpenAIChat)}
-				api.ServerDepsForTest(w.Server).Answerer = answerer
+				run.Agent.Writer = &changeplan.Writer{Model: served(agentloop.OpenAIChat)}
+				run.Agent.Proser = answerer
 				ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 				defer stop()
 				err = send(ctx, run)

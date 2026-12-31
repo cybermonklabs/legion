@@ -41,6 +41,10 @@ type fakeRun struct {
 	asked    map[string]agentloop.Question
 	faults   []error
 	steps    map[int]string
+	outside  map[string]string
+	unread   map[string]error
+	went     []OutsideRead
+	systems  []string
 	records  []string
 	states   []string
 }
@@ -128,7 +132,8 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 	return answers, nil
 }
 
-func (r *fakeRun) Write(_ context.Context, _, input string, onText func(string) error) (string, error) {
+func (r *fakeRun) Write(_ context.Context, system, input string, onText func(string) error) (string, error) {
+	r.systems = append(r.systems, system)
 	r.inputs = append(r.inputs, input)
 	written := r.written[min(len(r.inputs), len(r.written))-1]
 	size := max(1, r.pieces)

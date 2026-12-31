@@ -21,8 +21,9 @@ import (
 type ClaimedQuestion struct {
 	question.Run
 	RunField agentwire.ClaimedRun
-	Work     *goingagent.Work
 	Listener *core.AgentListener
+	Agent    *goingagent.Agent
+	Work     *goingagent.Work
 }
 
 func (w CommandWitness) Claimed(t *testing.T, as http.Handler, words string) ClaimedQuestion {
@@ -34,7 +35,7 @@ func (w CommandWitness) Claimed(t *testing.T, as http.Handler, words string) Cla
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
 	work := goingagent.NewWork(agent, *claim.Run)
-	return ClaimedQuestion{Run: work.Question(), RunField: *claim.Run, Work: work, Listener: listener}
+	return ClaimedQuestion{Run: work.Question(), RunField: *claim.Run, Listener: listener, Agent: agent, Work: work}
 }
 
 func (w CommandWitness) Follow(t *testing.T, as http.Handler, run string) <-chan *httptest.ResponseRecorder {

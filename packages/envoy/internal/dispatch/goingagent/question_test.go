@@ -102,3 +102,62 @@ func TestAReplyIsAModelStepAndOtherWordsAFrame(t *testing.T) {
 		t.Errorf("the text frame = %+v", text)
 	}
 }
+
+func TestAnOutsideReadIsSavedAsAToolStepThatShowsOnlyItsLabel(t *testing.T) {
+	t.Parallel()
+	const label = "Searched the web for “ferry timetables”"
+	results := `{"results":[{"title":"Timetables","url":"https://ferry.example/times","text":"The 7:15 boat runs daily."}]}`
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		switch {
+		case request.Kind == agentwire.KindWebSearch && request.Query == "ferry timetables":
+			return agentwire.CallAnswer{Status: 200, Body: []byte(results)}, nil
+		case request.Kind == agentwire.KindGitHub && request.Path == "/repos/acme/ferry/pulls/7" && request.Query == "per_page=30":
+			return agentwire.CallAnswer{Status: 200, Cut: true}, nil
+		case request.Kind == agentwire.KindWeb && request.URL == "http://10.0.0.1/":
+			return agentwire.CallAnswer{}, &agentwire.Error{Code: agentwire.CodeAddressRefused, Message: "the address is not public"}
+		case request.Kind == agentwire.KindWeb:
+			return agentwire.CallAnswer{}, &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: "the person signed out"}
+		}
+		t.Errorf("an unexpected call %+v", request)
+		return agentwire.CallAnswer{Status: 500}, nil
+	}
+	run := agentwire.ClaimedRun{ID: "run-outside", LeaseToken: "lease-outside", History: []agentwire.SavedStep{{Step: 2, Kind: agentwire.StepModel}}}
+	asked := NewWork(&Agent{Wire: wire}, run).Question()
+	read, err := asked.Outside(t.Context(), label, question.OutsideRead{Kind: question.OutsideWebSearch, Query: "ferry timetables"})
+	if err != nil || read.Step != 4 || read.Status != 200 || string(read.Body) != results {
+		t.Fatalf("the search answered step %d, status %d, %v, want step 4 with the results", read.Step, read.Status, err)
+	}
+	if got, want := strings.Join(wire.said(), "\n"), strings.Join([]string{"call " + agentwire.KindWebSearch, "step model: " + savedNote, "step tool: " + label}, "\n"); got != want {
+		t.Fatalf("the search did\n%s\nwant\n%s", got, want)
+	}
+	tool := wire.seen()[2].step
+	if tool.Kind != agentwire.StepTool || tool.Step != 4 || len(tool.Frames) != 1 || string(tool.Frames[0].Data) != `{"label":"`+label+`"}` {
+		t.Fatalf("the search's step = %+v, want a tool step that shows its label alone", tool)
+	}
+	saved, err := agentwire.ReadSavedResult(tool.Body)
+	if err != nil || saved.Tool != agentwire.KindWebSearch || string(saved.Arguments) != `{"query":"ferry timetables"}` || string(saved.Body) != results {
+		t.Errorf("the saved search = %+v, %v", saved, err)
+	}
+	for name, outside := range map[string]question.OutsideRead{
+		"a GitHub answer cut to nothing": {Kind: question.OutsideGitHub, Path: "/repos/acme/ferry/pulls/7", Query: "per_page=30"},
+		"a refused address":              {Kind: question.OutsideWeb, URL: "http://10.0.0.1/"},
+	} {
+		before := len(wire.seen())
+		var unread question.OutsideUnread
+		if _, err := asked.Outside(t.Context(), "Read it", outside); !errors.As(err, &unread) || unread.Reason == "" {
+			t.Errorf("%s answered %v, want the reason it was not read", name, err)
+		}
+		if after := wire.seen(); len(after) != before+1 {
+			t.Errorf("%s saved a step: %v", name, after[before:])
+		}
+	}
+	var refusal *agentwire.Error
+	if _, err := asked.Outside(t.Context(), "Read it", question.OutsideRead{Kind: question.OutsideWeb, URL: "https://ferry.example/"}); !errors.As(err, &refusal) || refusal.Code != agentwire.CodeGrantEnded {
+		t.Errorf("a refusal of the run answered %v, want %s", err, agentwire.CodeGrantEnded)
+	}
+	before := len(wire.seen())
+	if _, err := asked.Outside(t.Context(), "Read it", question.OutsideRead{Kind: "ftp"}); !errors.As(err, &refusal) || refusal.Code != agentwire.CodeBadRequest || len(wire.seen()) != before {
+		t.Errorf("a kind of read the server has not answered %v after %d calls", err, len(wire.seen())-before)
+	}
+}

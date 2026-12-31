@@ -22,8 +22,9 @@ type Item struct {
 
 type citation struct {
 	Item
-	ref  string
-	text string
+	ref     string
+	text    string
+	outside bool
 }
 
 type issueRead struct {

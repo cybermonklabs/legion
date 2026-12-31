@@ -138,7 +138,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	}
 	for _, turn := range turns {
 		claimed.Earlier = append(claimed.Earlier, agentwire.EarlierTurn{Words: turn.Words, Reply: turn.Reply,
-			Done: turn.Changed, Dropped: turn.Dropped, Withheld: turn.Withheld})
+			Done: turn.Changed, Dropped: turn.Dropped, Withheld: turn.Withheld, Outside: turn.Outside})
 	}
 	return lease, nil
 }

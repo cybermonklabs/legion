@@ -231,7 +231,7 @@ func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
 		asked.Issue, asked.Project = w.run.Page.Issue, w.run.Page.Project
 	}
 	for _, turn := range w.run.Earlier {
-		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped})
+		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped, Outside: turn.Outside})
 	}
 	outcome, err := changeplan.Plan(ctx, w, asked)
 	if err != nil {

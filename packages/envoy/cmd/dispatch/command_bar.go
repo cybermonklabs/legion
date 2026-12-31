@@ -4,13 +4,12 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
-func newAnswerer(group modelGroup, pacer *modelpace.Pacer, wrap func(agentloop.Model) agentloop.Model) (*going.Answerer, *changeplan.Writer, error) {
+func newAnswerer(group modelGroup, pacer *modelpace.Pacer) (*going.Answerer, *changeplan.Writer, error) {
 	if group.Kind == "" {
 		slog.Warn("dispatch: no text model configured, so this server cannot answer questions", "setting", commandBarModelSpec.prefix+"KIND")
 		return nil, nil, nil
@@ -18,9 +17,6 @@ func newAnswerer(group modelGroup, pacer *modelpace.Pacer, wrap func(agentloop.M
 	model, err := group.agentloopModel()
 	if err != nil {
 		return nil, nil, fmt.Errorf("the command bar's model: %w", err)
-	}
-	if wrap != nil {
-		model = wrap(model)
 	}
 	pace, err := group.pace(pacer)
 	if err != nil {

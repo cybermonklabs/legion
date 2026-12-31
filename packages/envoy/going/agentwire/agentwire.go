@@ -28,14 +28,22 @@ const (
 )
 
 const (
-	KindRoute    = "route"
-	KindGitHub   = "github"
-	KindWeb      = "web"
-	KindPlan     = "plan"
-	KindReview   = "review"
-	KindBlock    = "block"
-	KindLine     = "line"
-	KindDecision = "decision"
+	KindRoute = "route"
+	// KindReadType describes an installed kind of record, not its records. CallRequest.Arguments
+	// names one type as {"type":"…"}; a type the server does not hold answers the names it holds.
+	KindReadType = "read_type"
+	// KindGitHub is one GET of the GitHub API: CallRequest.Path is the whole API path, under
+	// /repos/{owner}/{repo} of a repository a project names, and CallRequest.Query its query.
+	KindGitHub = "github"
+	KindWeb    = "web"
+	// KindWebSearch searches the web for CallRequest.Query, through the provider the server is
+	// configured with; a server configured with none says it has no web search.
+	KindWebSearch = "web_search"
+	KindPlan      = "plan"
+	KindReview    = "review"
+	KindBlock     = "block"
+	KindLine      = "line"
+	KindDecision  = "decision"
 	// KindGrant asks the server whether the person's grant still holds, and does nothing else.
 	KindGrant = "grant"
 )
@@ -213,9 +221,10 @@ const (
 	CodeSignInUnavailable  = "SIGN_IN_UNAVAILABLE"
 	CodeRepositoryUnmapped = "GITHUB_REPOSITORY_UNMAPPED"
 	CodeGitHubUnavailable  = "GITHUB_UNAVAILABLE"
-	CodeAddressUnseen      = "WEB_ADDRESS_UNSEEN"
 	CodeAddressRefused     = "WEB_ADDRESS_REFUSED"
 	CodeWebFailed          = "WEB_READ_FAILED"
+	CodeSearchUnavailable  = "WEB_SEARCH_UNAVAILABLE"
+	CodeSearchFailed       = "WEB_SEARCH_FAILED"
 	CodeInternal           = "INTERNAL"
 )
 
@@ -294,14 +303,16 @@ type RunPage struct {
 }
 
 // EarlierTurn is one run this run continues: the words asked, what the bar replied, whether the
-// person approved its plan and did not undo it all, whether the person dropped it, and whether its
-// reply is withheld because the person can no longer see what it was made from.
+// person approved its plan and did not undo it all, whether the person dropped it, whether its
+// reply is withheld because the person can no longer see what it was made from, and whether it
+// read GitHub or the web, so that its reply holds words from outside Dispatch.
 type EarlierTurn struct {
 	Words    string `json:"words"`
 	Reply    string `json:"reply,omitempty"`
 	Done     bool   `json:"done,omitempty"`
 	Dropped  bool   `json:"dropped,omitempty"`
 	Withheld bool   `json:"withheld,omitempty"`
+	Outside  bool   `json:"outside,omitempty"`
 }
 
 // PlanWaiting and PlanMade are the states a claim reports for a run that already has a plan:
@@ -429,8 +440,8 @@ type CallRequest struct {
 	Row        *PlanRow         `json:"row,omitempty"`
 	Proposal   *PlanProposal    `json:"proposal,omitempty"`
 	Asked      []int            `json:"asked,omitempty"`
-	Repository string           `json:"repository,omitempty"`
 	Path       string           `json:"path,omitempty"`
+	Query      string           `json:"query,omitempty"`
 	URL        string           `json:"url,omitempty"`
 	Block      json.RawMessage  `json:"block,omitempty"`
 	Decision   *DecisionRequest `json:"decision,omitempty"`
