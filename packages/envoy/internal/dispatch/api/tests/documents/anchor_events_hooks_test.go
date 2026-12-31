@@ -288,7 +288,7 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 				rig.Edit(t, "write an ask block the close withdraws and the reopen restores",
 					map[string]any{"op": "insert", "after": "end", "markdown": closingDecisionBlock})
 				peer := rig.Peer(t)
-				rig.PostPatch(t, "close the issue", "/api/v1/issues/"+rig.Key, map[string]any{"status": "done"})
+				apitest.CloseIssueThroughPatch(t, rig.Handler, rig.Database, rig.Key)
 				peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.DropPeerBlock(tree, "Alpha ") })
 				peer.Barrier(t)
 				after := apitest.LastEventID(t, rig.Database)
