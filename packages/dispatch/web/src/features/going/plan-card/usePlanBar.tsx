@@ -600,6 +600,7 @@ export function restingModel(
         ? ""
         : statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
     status: statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
+    running: local.running,
     steps: local.steps,
     ticks: live.ticks,
     toBox,
@@ -1456,6 +1457,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       undo: live.undo,
       waits: kept,
     }),
+    running: local.running,
     steps: local.steps,
     ticks: live.ticks,
     toBox,
