@@ -5,9 +5,11 @@ package catchup_test
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -202,6 +204,11 @@ func (h *mailHub) run(with runsAs) *replica {
 		h.store.AwaitInterest(t, subject)
 	}
 	return r
+}
+
+func (r *replica) keepsItsLogins(t *testing.T) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(r.token, []byte(tokenThatEnds(r.clock.Now())), 0o600))
 }
 
 type mailSession struct {
@@ -437,8 +444,12 @@ func (s *mailSession) beatsWith(id string, body []byte) native.HeartbeatAnswer {
 
 func (s *mailSession) stands() native.HeartbeatMail {
 	s.h.t.Helper()
+	asked := time.Now()
 	mail := s.beats(native.HeartbeatMailRequest{})
-	require.Equal(s.h.t, native.HeartbeatMailStateKnown, mail.State)
+	took := time.Since(asked)
+	answer, err := json.Marshal(mail)
+	require.NoError(s.h.t, err)
+	require.Equal(s.h.t, native.HeartbeatMailStateKnown, mail.State, "the answer after %s: %s", took, answer)
 	return mail
 }
 
