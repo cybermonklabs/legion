@@ -133,6 +133,8 @@ func TestStepBackwardRefusals(t *testing.T) {
 	notBefore.ReturnTo, notBefore.To = 3, Testing
 	staleGeneration := testerBack()
 	staleGeneration.Role, staleGeneration.Generation = Architect, 2
+	endedRun := testerBack()
+	endedRun.Generation = 2
 	for _, c := range []struct {
 		name string
 		s    State
@@ -151,6 +153,8 @@ func TestStepBackwardRefusals(t *testing.T) {
 			backwardReturnNotBeforeWords(3, Tester, "a", "L-7", "step 3 (tester)")},
 		{"the architect's move of another generation", s6At(3), staleGeneration, "BACKWARD_STALE_GENERATION",
 			backwardStaleGenerationWords("L-7", 2, 3)},
+		{"a worker's move of a run that is over", s6At(3), endedRun, "BACKWARD_STALE_GENERATION",
+			backwardEndedRunWords(Tester, "L-7", 2, 3)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			next, effects := backAt(c.s, c.b)
