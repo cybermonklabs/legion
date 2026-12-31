@@ -23,6 +23,7 @@ type running struct {
 	settled testwait.Stream[string]
 	ended   chan error
 	stop    context.CancelFunc
+	probes  int
 }
 
 func join(t *testing.T, h *hub) *running {
@@ -181,17 +182,18 @@ func TestALineOfASubagentSaysNothingOfTheAgent(t *testing.T) {
 func TestAStopWithoutAStateForTheMessage(t *testing.T) {
 	for _, row := range []struct {
 		name, fate string
+		asks       int // before the next turn: once more only after a new join
 		stop       func(*hub)
 	}{
-		{"while the program is there", "", func(h *hub) { h.end(acp.StopReasonCancelled) }},
-		{"while the program is away", "", (*hub).endUnseen},
-		{"before the answer that it took the message", "slow", func(h *hub) {
+		{"while the program is there", "", 1, func(h *hub) { h.end(acp.StopReasonCancelled) }},
+		{"while the program is away", "", 2, (*hub).endUnseen},
+		{"before the answer that it took the message", "slow", 1, func(h *hub) {
 			h.end(acp.StopReasonCancelled)
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			h.late(wentIn)
 		}},
-		{"and the launcher restarts", "", func(h *hub) {
+		{"and the launcher restarts", "", 2, func(h *hub) {
 			h.end(acp.StopReasonCancelled)
 			h.stop()
 			h.start()
@@ -208,6 +210,7 @@ func TestAStopWithoutAStateForTheMessage(t *testing.T) {
 			row.stop(h)
 			testwait.Span(t, 500*time.Millisecond, "the message would start a turn at once, or at the next join, and nothing says that it does not")
 			h.waitFor()
+			h.wantCalls("m1", slices.Repeat([]string{legionacp.MethodSteering}, row.asks)...)
 			require.Equal(t, 1, h.turns)
 			h.begin()
 			h.waitFor("m1")
@@ -258,7 +261,9 @@ func TestAMessageOfATurnThatEndedBadlyGoesInWithTheNextTurn(t *testing.T) {
 // runs. The first probe is settled only after those lines, and the second goes in after what waits.
 func (r *running) catchUp(h *hub) {
 	r.t.Helper()
-	for _, probe := range []string{"probe-1", "probe-2"} {
+	for range 2 {
+		r.probes++
+		probe := fmt.Sprint("probe-", r.probes)
 		r.put(probe)
 		testwait.Eventually(r.t, "the launcher to have "+probe, func() bool {
 			h.mu.Lock()

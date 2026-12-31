@@ -57,7 +57,7 @@ type hub struct {
 type hubClient struct {
 	conn    net.Conn
 	joined  bool
-	took    map[string]bool // what the launcher has from this connection: it must not come again
+	took    map[string]bool // what the launcher has from this connection and has not saved: it must not come again
 	prompts map[string]json.RawMessage
 }
 
@@ -251,7 +251,7 @@ func (h *hub) message(c *hubClient, method string, id, params json.RawMessage) (
 		return message, true
 	}
 	if slices.Contains(h.conversation, message) || slices.Contains(h.waiting, message) {
-		c.took[message] = true
+		c.took[message] = slices.Contains(h.waiting, message)
 		c.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil)
 		if state := h.states[message]; state != "" {
 			h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": state})
@@ -297,12 +297,12 @@ func (h *hub) sayOfLocked(session string, update map[string]any) {
 }
 
 func (h *hub) dropLocked(message string) {
-	h.lostLocked(message)
+	h.mayComeLocked(message)
 	h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": "dropped"})
 }
 
-// lostLocked lets the message come again.
-func (h *hub) lostLocked(message string) {
+// mayComeLocked lets the message come again.
+func (h *hub) mayComeLocked(message string) {
 	for c := range h.clients {
 		delete(c.took, message)
 	}
@@ -339,6 +339,7 @@ func (h *hub) saveThose(which func(message string) bool) {
 		}
 		h.conversation = append(h.conversation, message)
 		h.states[message] = "saved"
+		h.mayComeLocked(message) // The listener can hand over again what it did not hear was saved.
 		h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": "saved"})
 	}
 	h.waiting = wait
@@ -416,7 +417,7 @@ func (h *hub) endLocked(reason acp.StopReason) {
 	h.completeLocked(reason)
 	for _, message := range nowhere {
 		h.held[message] = true
-		h.lostLocked(message)
+		h.mayComeLocked(message)
 		if !h.unsure {
 			h.dropLocked(message)
 		}
