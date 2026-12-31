@@ -230,7 +230,7 @@ func runWatchman(ctx context.Context, launch func(WatchmanConfig) ([]string, []s
 		ended += fmt.Sprintf(" (%q)", waited.Error())
 	}
 	if user != nil {
-		if err := sweepUserNamespace(user); err != nil {
+		if err := guard.endNamespace(user); err != nil {
 			ended += fmt.Sprintf(", and left processes the launcher could not end (%q)", err.Error())
 		}
 	}
