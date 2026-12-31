@@ -49,6 +49,7 @@ go_test(
         "going_plan_review_schema_install_test.go",
         "going_plan_store_test.go",
         "going_plan_undo_gaps_test.go",
+        "going_plan_undo_later_writers_test.go",
         "going_plan_undo_refusals_test.go",
         "going_routes_test.go",
         "going_run_bounds_test.go",
