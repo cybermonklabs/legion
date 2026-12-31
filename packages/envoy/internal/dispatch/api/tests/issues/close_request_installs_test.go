@@ -88,10 +88,10 @@ func newExactCloseRigOf(t *testing.T, group bool) exactCloseRig {
 	rig.handler, rig.database, _, rig.served = testserver.NewRegisteredTestServer(t, options)
 	rig.issue = testserver.IssueInRepository(t, rig.handler, "CLOSE", apitest.CloseCheckRepo, "A merged issue whose recovery the exact branch proves").Key
 	closeCheckRefuseWrites(t, rig.database, "commit_holds", "true")
-	rig.prove(t, rig.issue, 31, apitest.HeadCommit, apitest.MergeCommit)
+	rig.prove(t, rig.issue, 31, apitest.HeadCommit, apitest.MergeCommit, "k1", "k9")
 	if group {
 		rig.child = closeGroupMember(t, rig.handler, rig.issue, "A child whose recovery the same exact branch proves")
-		rig.prove(t, rig.child, 32, exactCloseChildHead, exactCloseChildMerge)
+		rig.prove(t, rig.child, 32, exactCloseChildHead, exactCloseChildMerge, "k2", "k8")
 	}
 	testserver.AwaitBackgroundWrites(t, rig.served)
 	testserver.AwaitSettledDocuments(t, rig.database)
@@ -102,21 +102,21 @@ func newExactCloseRigOf(t *testing.T, group bool) exactCloseRig {
 	return rig
 }
 
-func (rig exactCloseRig) prove(t *testing.T, issue string, number int, head, merge string) {
+func (rig exactCloseRig) prove(t *testing.T, issue string, number int, head, merge, trunk, merged string) {
 	t.Helper()
 	apitest.CloseCheckDocument(t, rig.handler, issue,
-		":::check{#k1 when=\"default_branch\"}\nThe trunk builds.\n:::\n\n"+apitest.CiCheckBlock("k9", `when="after_merge"`))
+		":::check{#"+trunk+" when=\"default_branch\"}\nThe trunk builds.\n:::\n\n"+apitest.CiCheckBlock(merged, `when="after_merge"`))
 	apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, number, head, issue, "main", merge)
 	apitest.VerifyFixturePullRepository(t, rig.database, apitest.CloseCheckRepo, number)
 	fail := apitest.RecordBranchResultAsPerson(t, rig.handler, issue, "alice",
-		apitest.ResultBody("k1", "fail", apitest.MergeCommit, map[string]any{"failed": 1, "run_branch": "main"}))
+		apitest.ResultBody(trunk, "fail", apitest.MergeCommit, map[string]any{"failed": 1, "run_branch": "main"}))
 	pass := apitest.RecordBranchResultAsPerson(t, rig.handler, issue, "bob",
-		apitest.ResultBody("k1", "pass", apitest.MergeCommit, map[string]any{"run_branch": "main"}))
+		apitest.ResultBody(trunk, "pass", apitest.MergeCommit, map[string]any{"run_branch": "main"}))
 	apitest.WantStatus(t, "say that the pass supersedes the fail", apitest.DispatchRequest(t, rig.handler, http.MethodPut,
 		"/api/v2/results/"+pass.ID+"/supersession", apitest.SupersessionBody(fail.ID, "The repaired environment passed."), "alice"), http.StatusOK)
-	testserver.RecordAfterMerge(t, rig.handler, issue, "k9", "tester", "pass", exactCloseLater)
+	testserver.RecordAfterMerge(t, rig.handler, issue, merged, "tester", "pass", exactCloseLater)
 	results := apitest.ReadResults(t, rig.handler, issue)
-	for _, check := range []string{"k1", "k9"} {
+	for _, check := range []string{trunk, merged} {
 		if stands := apitest.CheckOf(t, results, check).PassStands; stands.Answer != model.PassStandsYes {
 			t.Fatalf("before the close %s of %s stands %+v, want yes", check, issue, stands)
 		}

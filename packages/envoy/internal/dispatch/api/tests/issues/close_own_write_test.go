@@ -112,7 +112,7 @@ func TestAVerifiedCloseStoresTheCreditThatAStoredPullRequestLacks(t *testing.T) 
 				})
 			}
 			apitest.SeedExec(t, rig.Database, "storage holds the merge without its credit", `
-				update pull_request_heads set head_sha = $2, issue_key = null, attribution_source = null, attribution_complete = false, event_at = null
+				update pull_request_heads set head_sha = $2, issue_key = null, attribution_source = default, attribution_complete = false, event_at = null
 				where repo = $1 and number = 91`, rig.repo, closeEvidenceHead)
 			expected := rig.Revision(t)
 			record := testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), expected), core.CloseOutcomeClosedForTest)

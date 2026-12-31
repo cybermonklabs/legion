@@ -532,8 +532,8 @@ func TestACloseStoresTheWholeReadRequestOfAHeadOnlyItsStoredViewNames(t *testing
 
 	answer := closeCheckPatch(t, handler, issue, "done")
 	apitest.RequireTaken(t, "the close", answer, http.StatusOK)
-	if got := runs.Reads(headY) - readsAtY; got != 1 {
-		t.Errorf("the close fetched the check runs at %s %d times, want once, by the pre-run", headY, got)
+	if got := runs.Reads(headY) - readsAtY; got != 2 {
+		t.Errorf("the close fetched the check runs at %s %d times, want once by the pre-run and once by the attempt after it", headY, got)
 	}
 	if asked := apitest.CiReadWholeSHA(t, database, apitest.CloseCheckRepo, 13); asked != headY {
 		t.Errorf("after the close %s#13 asks a whole read at %q, want %s, the head only the stored view names", apitest.CloseCheckRepo, asked, headY)

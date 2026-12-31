@@ -258,8 +258,8 @@ func TestACloseJudgesItsChecksOnceForEachRunOfItsWrite(t *testing.T) {
 			var undisturbed, overtaken int
 			t.Run("no install", func(t *testing.T) { undisturbed = judged(t, false) })
 			t.Run("an install while it reads its checks", func(t *testing.T) { overtaken = judged(t, true) })
-			if undisturbed == 0 || overtaken != undisturbed+1 {
-				t.Errorf("the overtaken close read the inputs of its checks %d times and the undisturbed one %d, want one time more for its second run", overtaken, undisturbed)
+			if undisturbed != 3 || overtaken != undisturbed+2 {
+				t.Errorf("the overtaken close read the inputs of its checks %d times and the undisturbed one %d, want two for each check read and one for the confirmation, and one check read more for the second run", overtaken, undisturbed)
 			}
 		})
 	}
