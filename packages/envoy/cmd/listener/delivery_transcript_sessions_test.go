@@ -192,6 +192,7 @@ func TestDeliveryTranscriptFirstOwnMessage(t *testing.T) {
 			if handover {
 				cfg.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 				registerScoped(t, cfg.known, "person:ada@example.com", nil, transcriptPrevious, transcriptHolder)
+				nameInEntry(t, cfg.sessions, cfg.machineID, transcriptHolder, "person:ada@example.com")
 			}
 			if _, _, err := rig.harness.registry.SetRole(transcriptHolder, cfg.machineID, role, false); err != nil {
 				t.Fatalf("claim %s for its new holder: %v", role, err)

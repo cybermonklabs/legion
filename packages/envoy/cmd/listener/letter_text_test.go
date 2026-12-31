@@ -173,6 +173,9 @@ func TestASecondHandOversLetterNamesTheSessionTheSenderAddressed(t *testing.T) {
 	if copies := storedEnvelopes(t, rig.harness.client, contracts.LegacyAgentSubject(second)); len(copies) != 1 || copies[0].item.EventID != item.EventID {
 		t.Fatalf("UNKNOWN: the first successor holds %+v, want the message", copies)
 	}
+	if err := rig.cfg.sessions.Delete(testwait.Context(t), second); err != nil {
+		t.Fatalf("stop %s: %v", second, err)
+	}
 	refuseCopiesOf(&rig.cfg, subject, item.Payload)
 	rig.handOver(t, role, second, third)
 	letters := sentTo(t, rig.harness.client, sender)
@@ -230,6 +233,9 @@ func TestTheLetterOfACopyThatLostItsAddresseeNamesNoSession(t *testing.T) {
 				origin, msgID := raw.Header.Get(native.HeaderOriginSubject), raw.Header.Get(natsgo.MsgIdHdr)
 				if origin != want || msgID != handedOverMsgID(successor, item.EventID) {
 					t.Fatalf("UNKNOWN: the copy to %s has the message id %q and says that the message was first published on %q, want a hand-over's id and %q, so the row tests nothing", successor, msgID, origin, want)
+				}
+				if err := rig.cfg.sessions.Delete(testwait.Context(t), successor); err != nil {
+					t.Fatalf("stop %s: %v", successor, err)
 				}
 			}
 

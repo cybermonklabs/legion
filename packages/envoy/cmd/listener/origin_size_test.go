@@ -72,7 +72,28 @@ func (r *sizedRig) handOver(t *testing.T, role, previous, successor string) {
 func handOverMail(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) {
 	t.Helper()
 	registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
+	nameInEntry(t, cfg.sessions, cfg.machineID, successor, "person:ada@example.com")
 	passHandover(t, client, cfg, role, previous, successor)
+}
+
+// nameInEntry writes sessionID a live entry whose admission token names principal, keeping the
+// other fields of an entry already there. A session's registration writes its entry and its
+// known-session record together, and a handover copies only to a successor whose live entry names
+// the principal its record names, so a harness that records a successor's principal writes this too.
+func nameInEntry(t *testing.T, sessions *session.SessionRegistry, machineID, sessionID, principal string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	entry, err := sessions.RefreshFromLeader(ctx, sessionID)
+	switch {
+	case errors.Is(err, natsgo.ErrKeyNotFound):
+		entry = session.SessionEntry{MachineID: machineID}
+	case err != nil:
+		t.Fatalf("read %s's entry: %v", sessionID, err)
+	}
+	entry.AdmissionToken = session.NewAdmissionToken(principal, "")
+	if _, _, err := sessions.PutWithin(ctx, sessionID, entry, nil); err != nil {
+		t.Fatalf("write %s's entry naming %s: %v", sessionID, principal, err)
+	}
 }
 
 func passHandover(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) {

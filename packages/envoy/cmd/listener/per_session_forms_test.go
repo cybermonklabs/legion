@@ -310,6 +310,7 @@ func TestAHandoverRetriesFailedMetadataWithoutAdvancingItsPersistedCursor(t *tes
 	cfg := harness.config
 	cfg.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
 	registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
+	nameInEntry(t, cfg.sessions, cfg.machineID, successor, "person:ada@example.com")
 	if _, _, err := harness.registry.SetRole(successor, cfg.machineID, role, false); err != nil {
 		t.Fatalf("claim the role for the successor: %v", err)
 	}
