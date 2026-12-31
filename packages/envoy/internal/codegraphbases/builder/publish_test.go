@@ -131,7 +131,11 @@ func TestPublicationInterruptedPodsAndLateRun(t *testing.T) {
 // its engine identity and seals manifest, with @GENERATION@ replaced by the generation ID that the
 // builder passes to `codegraph base build`, so the manifest always names the build that the
 // builder asked for.
-func replacementEngine(hash, manifest string) string {
+func replacementEngine(hash, manifest, report string) string {
+	stdout := `cat "$dir/manifest.json"`
+	if report != "" {
+		stdout = `printf '%s\n' '` + report + `' | sed "s/@GENERATION@/$8/"`
+	}
 	return `#!/bin/sh
 set -eu
 shift
@@ -148,7 +152,7 @@ printf 'sealed data\n' > "$dir/codegraph.db"
 chmod 400 "$dir/codegraph.db"
 : > "$dir/lease"
 printf '%s\n' '` + manifest + `' | sed "s/@GENERATION@/$8/" > "$dir/manifest.json"
-cat "$dir/manifest.json"
+` + stdout + `
 `
 }
 
@@ -164,7 +168,7 @@ type executeBuildFixture struct {
 	req    Request
 }
 
-func newExecuteBuildFixture(t *testing.T, job, origin, commit, tree string) executeBuildFixture {
+func newExecuteBuildFixture(t *testing.T, job, origin, commit, tree, reportedTree string) executeBuildFixture {
 	t.Helper()
 	bundlePath := filepath.Join(t.TempDir(), "source.bundle")
 	sourceFixtureGit(t, origin, "bundle", "create", bundlePath, "refs/heads/requested")
@@ -173,9 +177,15 @@ func newExecuteBuildFixture(t *testing.T, job, origin, commit, tree string) exec
 		t.Fatal(err)
 	}
 	engine := publicationEngine()
-	manifest := fmt.Sprintf(`{"repo":%q,"repositoryId":%d,"generation":"@GENERATION@","parent":null,"commit":%q,"tree":%q,"engine":%s,"extractionInputs":[],"resolutionInputs":[],"files":[]}`,
-		publicationRepo, publicationRepositoryID, commit, tree, publicationEngineJSON)
-	archive := writeReleaseFixtureWithRuntime(t, "", replacementEngine(engine.Hash, manifest))
+	manifestNaming := func(tree string) string {
+		return fmt.Sprintf(`{"repo":%q,"repositoryId":%d,"generation":"@GENERATION@","parent":null,"commit":%q,"tree":%q,"engine":%s,"extractionInputs":[],"resolutionInputs":[],"files":[]}`,
+			publicationRepo, publicationRepositoryID, commit, tree, publicationEngineJSON)
+	}
+	report := ""
+	if reportedTree != "" {
+		report = manifestNaming(reportedTree)
+	}
+	archive := writeReleaseFixtureWithRuntime(t, "", replacementEngine(engine.Hash, manifestNaming(tree), report))
 	release := engineFixtureInputs(t, archive, fmt.Sprintf("%x", sha256.Sum256(archive)))
 	engine.Release = release.Release
 	buckets := codegraphbases.BucketPair{"us-west1": publicationWest, "us-central1": publicationCentral}
@@ -222,11 +232,13 @@ func newExecuteBuildFixture(t *testing.T, job, origin, commit, tree string) exec
 // that the engine's sealed manifest names a tree. So the builder publishes a generation only when
 // that tree is the tree of the requested commit in the builder's own checkout. An engine that names
 // another tree (a real tree of another commit, or any other string) fails the run before any
-// generation object or index write. A tree mismatch is outcome source, like a manifest for a
-// different build, so the scheduler retries it on the source schedule (architect decision of
-// 2026-12-31). The refusal holds none of the engine's bytes (ruling 145): two
-// planted values give one fixed reason, and neither reaches the Job's error, which main prints to
-// the pod's stderr, the pod's stderr itself, or any object in either bucket.
+// generation object or index write. The check reads the sealed manifest, not the engine's stdout
+// report: an engine that reports the commit's own tree on stdout but seals another tree fails the
+// same way. A tree mismatch is outcome source, like a manifest for a different build, so the
+// scheduler retries it on the source schedule (architect decision of 2026-12-31). The refusal holds
+// none of the engine's bytes (ruling 145): the three planted cases give one fixed reason, and no
+// sealed tree reaches the Job's error, which main prints to the pod's stderr, the pod's stderr
+// itself, or any object in either bucket.
 //
 // Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process environment.
 func TestExecutePublishesOnlyTheTreeOfTheCheckedOutCommit(t *testing.T) {
@@ -237,10 +249,16 @@ func TestExecutePublishesOnlyTheTreeOfTheCheckedOutCommit(t *testing.T) {
 	if otherTree == tree {
 		t.Fatalf("source fixture commits %s and %s share tree %s; the test needs two trees", first, commit, tree)
 	}
-	var reasons [2]string
-	for i, planted := range [2]string{otherTree, "planted-private-path/src/secret-file.ts"} {
-		t.Run("planted tree "+planted, func(t *testing.T) {
-			f := newExecuteBuildFixture(t, job, origin, commit, planted)
+	const privatePath = "planted-private-path/src/secret-file.ts"
+	cases := []struct{ name, sealed, reported string }{
+		{name: "planted tree " + otherTree, sealed: otherTree},
+		{name: "planted tree " + privatePath, sealed: privatePath},
+		{name: "sealed tree " + otherTree + " reported as " + tree, sealed: otherTree, reported: tree},
+	}
+	reasons := make([]string, len(cases))
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newExecuteBuildFixture(t, job, origin, commit, tc.sealed, tc.reported)
 			t.Setenv("POD_UID", fixturePodUID)
 			indexName := publicationIndex(f.engine)
 			indexes := make(map[string]publicationStoredObject, len(f.req.Buckets))
@@ -250,7 +268,7 @@ func TestExecutePublishesOnlyTheTreeOfTheCheckedOutCommit(t *testing.T) {
 			var pod bytes.Buffer
 			err := Execute(t.Context(), jobspec.Full, f.req, &pod)
 			if err == nil {
-				t.Fatalf("the Job published although the sealed manifest names tree %s and commit %s has tree %s", planted, commit, tree)
+				t.Fatalf("the Job published although the sealed manifest names tree %s and commit %s has tree %s", tc.sealed, commit, tree)
 			}
 			outputs := map[string]string{"the Job's error": err.Error(), "the pod's stderr": pod.String()}
 			for _, bucket := range f.req.Buckets {
@@ -265,8 +283,8 @@ func TestExecutePublishesOnlyTheTreeOfTheCheckedOutCommit(t *testing.T) {
 				}
 			}
 			for name, text := range outputs {
-				if strings.Contains(text, planted) {
-					t.Errorf("%s holds the engine's tree %q:\n%s", name, planted, text)
+				if strings.Contains(text, tc.sealed) {
+					t.Errorf("%s holds the engine's tree %q:\n%s", name, tc.sealed, text)
 				}
 			}
 			result, err := f.store.ReadRunResult(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, f.engine.Hash, job, fixturePodUID)
@@ -279,12 +297,15 @@ func TestExecutePublishesOnlyTheTreeOfTheCheckedOutCommit(t *testing.T) {
 			reasons[i] = result.Reason
 		})
 	}
-	if reasons[0] == "" || reasons[0] != reasons[1] {
-		t.Errorf("reasons %q and %q for two planted trees, want one fixed reason", reasons[0], reasons[1])
+	for i := range reasons {
+		if reasons[i] == "" || reasons[i] != reasons[0] {
+			t.Errorf("reasons %q for the cases %+v, want one fixed reason", reasons, cases)
+			break
+		}
 	}
 	// Control: the same Job with the commit's own tree publishes a generation that names it in both indexes.
 	t.Run("tree of the commit", func(t *testing.T) {
-		f := newExecuteBuildFixture(t, job, origin, commit, tree)
+		f := newExecuteBuildFixture(t, job, origin, commit, tree, "")
 		t.Setenv("POD_UID", fixturePodUID)
 		if err := Execute(t.Context(), jobspec.Full, f.req, io.Discard); err != nil {
 			t.Fatalf("the Job with the commit's tree did not publish: %v", err)
@@ -312,7 +333,7 @@ func TestExecuteReplacementPodPublishesItsOwnGeneration(t *testing.T) {
 	const stoppedPod, replacementPod = "3f1d2c4b-8a6e-4f0d-9b7c-2e5a1d3c4b6f", "c7e2a9d1-5b3f-4e8a-a6d4-9f1b2c3e4d5a"
 	ctx := t.Context()
 	origin, _, commit, _ := sourceFixture(t)
-	f := newExecuteBuildFixture(t, job, origin, commit, sourceFixtureGit(t, origin, "rev-parse", commit+"^{tree}"))
+	f := newExecuteBuildFixture(t, job, origin, commit, sourceFixtureGit(t, origin, "rev-parse", commit+"^{tree}"), "")
 	fake, store, engine, req, buckets := f.fake, f.store, f.engine, f.req, f.req.Buckets
 
 	indexName := publicationIndex(engine)
