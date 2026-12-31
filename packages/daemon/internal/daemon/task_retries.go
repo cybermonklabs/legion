@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -25,7 +26,7 @@ func (t *workerTaskRetries) HeldTask(ctx context.Context, c supervise.Claim) (ap
 	if err != nil {
 		return api.HeldTask{}, err
 	}
-	return api.HeldTask{Issues: issues}, nil
+	return api.HeldTask{Issues: slices.DeleteFunc(issues, func(issue string) bool { return !t.work.taskIssues.reconciles(issue) })}, nil
 }
 
 func (t *workerTaskRetries) Retry(ctx context.Context, m *supervise.Machine, c supervise.Claim, held api.HeldTask, fresh bool,

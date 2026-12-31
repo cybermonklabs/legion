@@ -1057,14 +1057,19 @@ func (r *taskRetryRig) retryInANewSession(what string) {
 
 func (r *taskRetryRig) failWhileTheDaemonIsDown() supervise.Claim {
 	r.t.Helper()
+	return r.failWhileDown(`update claims set state = 'failed', locator = null, failure = 'the runtime refused its launch',
+		failure_cause = 'launch_refused', failed_at = now() where token = $1`)
+}
+
+func (r *taskRetryRig) failWhileDown(fail string) supervise.Claim {
+	r.t.Helper()
 	if loc := r.claim(r.token).Locator; loc != nil {
 		if err := r.rt.Runtime.Stop(r.ctx, *loc); err != nil {
 			r.t.Fatalf("end the process of %s: %v", r.token, err)
 		}
 	}
 	r.d.stop()
-	if _, err := r.pool.Exec(r.ctx, `update claims set state = 'failed', locator = null, failure = 'the runtime refused its launch',
-		failure_cause = 'launch_refused', failed_at = now() where token = $1`, string(r.token)); err != nil {
+	if _, err := r.pool.Exec(r.ctx, fail, string(r.token)); err != nil {
 		r.t.Fatalf("fail %s while the daemon is down: %v", r.token, err)
 	}
 	rebindHeldPorts(r.t, &r.cfg)
@@ -1214,5 +1219,28 @@ func TestAPlainRetryOfAFailedTaskWorkerStartsIt(t *testing.T) {
 	if !testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return r.launches() > before }) {
 		t.Fatalf("the operator's retry of the failed %s answered %d (%s) and started nothing in %s. %s; want its worker started again",
 			r.token, status, body, taskRetryStart, r.say("after the retry"))
+	}
+}
+
+func TestARetryOfAFailedTaskWorkerReadsAgainOnlyTheTaskIssuesItsReconcileTracks(t *testing.T) {
+	t.Parallel()
+	r := newTaskRetryRig(t)
+	failed := r.failWhileDown(`update claims set state = 'failed', locator = null, task_launch = null, failure = 'the runtime refused its launch',
+		failure_cause = 'launch_refused', failed_at = now() where token = $1`)
+	if failed.Pending != nil && failed.Pending.TaskLaunch != nil {
+		t.Fatalf("the premise does not stand: the failed %s holds launch %d. %s; want it to hold no launch", r.token,
+			failed.Pending.TaskLaunch.Launch, r.say("after the boot"))
+	}
+	const outside = "OUTSIDE-7"
+	if _, err := r.pool.Exec(r.ctx, `with custody as (insert into task_issue_custody (issue) values ($2) returning team_run)
+		insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run, ended_at)
+		select $2, 'check', gen_random_uuid(), 1, $1, team_run, now() from custody`, string(r.token), outside); err != nil {
+		t.Fatalf("record an ended launch of %s under the outside issue %s: %v", r.token, outside, err)
+	}
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/retry", nil, true)
+	if status/100 != 2 {
+		t.Fatalf("the operator's retry of the failed %s, whose launches stand under %s and under the outside issue %s that its reconcile "+
+			"does not track, = %d; body %s. %s; want it accepted, reading again only the tasks of %s", r.token, r.issue, outside, status, body,
+			r.say("after the retry"), r.issue)
 	}
 }
