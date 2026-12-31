@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
@@ -29,20 +31,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/redact"
 	"golang.org/x/oauth2/google"
 )
 
 func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 	counter := githubrate.NewCounter()
-	counter.SetUntaggedLog(slog.New(slog.NewJSONHandler(output, nil)))
+	counter.SetUntaggedLog(slog.New(logging.NewCloudHandler(output)))
 	return counter
 }
 
 func (startup *startupState) countGitHubCalls() *githubrate.Counter {
 	counter := newDispatchGitHubCounter(startup.diagnostics)
 	counter.SetReceiptStream(githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
-		slog.New(slog.NewJSONHandler(startup.diagnostics, nil)), time.Now))
+		slog.New(logging.NewCloudHandler(startup.diagnostics)), time.Now))
 	return counter
 }
 
@@ -77,11 +80,12 @@ func (startup *startupState) prepareServices() {
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
+		ProcessID:   database.Pool.Identity().String(),
 		Metrics:     startup.met,
 		Rooms:       startup.connectRooms(signingKey),
 	})
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
-	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
+	specForm, err := documents.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)
 		startup.exitBoot()
@@ -111,9 +115,7 @@ func (startup *startupState) configureRuntime() {
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow, met := startup.mergeWindow, startup.met
 	var embedder embed.Embedder
-	if boot.EmbedderOff {
-		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
-	} else {
+	if !boot.skipsEmbedder() {
 		client, err := newEmbedder(ctx, boot.Embedder)
 		if err != nil {
 			slog.Error("dispatch: build the embedder", "error", err)
@@ -174,6 +176,7 @@ func (startup *startupState) configureRuntime() {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
 	built.GitHubConditional = gitHubConditional
+	built.AwaitPrivateListed = startup.awaitPrivateListed
 	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
 		slog.Error("dispatch: build the test models", "error", err)
 		startup.exitBoot()
@@ -283,6 +286,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.Admins = boot.Admins
 	built.AccessAccounts = boot.AccessAccounts
 	built.PrivacyStores = boot.PrivacyStores
+	built.PrivateSwitch = boot.PrivateSwitch
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins
@@ -319,18 +323,18 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
+	built.SearchOneKeywordList = boot.SearchOneKeywordList
+	built.SearchOneListRestricted = boot.SearchOneListRestricted
 	built.SearchItemsWorkerRuns = true
 	appTestHooks(boot, &built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
-	built.GoingRunEvents = api.NewGoingRunEventSignal()
+	built.GoingRunEvents = going.NewGoingRunEventSignal()
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
-	built.ListenerRosterUncached = boot.ListenerRosterUncached
 	built.DevSignIn = boot.DevSignIn
-	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
 	built.LargeFileStorage = boot.LargeFileStorage
 	built.Telemetry = telemetry.NewReader(boot.ClickHouse)

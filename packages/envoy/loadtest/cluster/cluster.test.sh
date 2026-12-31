@@ -281,7 +281,7 @@ fi
 
 part_stored_order_overlays() (
   local test_here root real_go layout source_layout tree metadata other_metadata selected_module other_module source_prefix
-  local selected overlay linked output printed status failed=0 builds tool tool_first="" sentinel
+  local entry selected overlay linked output printed status failed=0 builds tool tool_first="" sentinel
   test_here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
   real_go=$(command -v go)
   root=$(mktemp -d "${TMPDIR:-/tmp}/cluster-stored-order.XXXXXX")
@@ -306,10 +306,12 @@ part_stored_order_overlays() (
       source_layout=root metadata=packages/envoy/go.mod other_metadata=go.mod
       selected_module=github.com/sjawhar/envoy other_module=github.com/cybermonklabs/legion
       source_prefix=$other_module/packages/envoy
+      entry=$'\t{name: "stored-order", run: func(args []string) {'
     else
       source_layout=old metadata=go.mod other_metadata=packages/envoy/go.mod
       selected_module=github.com/cybermonklabs/legion other_module=github.com/sjawhar/envoy
       source_prefix=$other_module
+      entry=$'\t{"stored-order", func(args []string) {'
     fi
     mkdir -p "$tree/packages/envoy/internal/identity" "$tree/packages/envoy/internal/dispatch/docs" \
       "$tree/packages/envoy/cmd/dispatch"
@@ -366,7 +368,7 @@ import (
 
 func storedOrder(_ []string) { fmt.Println(d.Selected(), d.Literal) }
 EOF
-    subcommand_table $'\t{"stored-order", func(args []string) {' $'\t\tstoredOrder(args)' $'\t}},' \
+    subcommand_table "$entry" $'\t\tstoredOrder(args)' $'\t}},' \
       >"$tree/packages/envoy/cmd/dispatch/subcommands.go"
     git -C "$tree" add -A
     git -C "$tree" commit -qm overlay-source
@@ -760,6 +762,7 @@ for a in "$@"; do
     [ "$prev" = -n ] && [ "$a" = "$FAKE_NS" ] && has_ns=true
     [ "$prev" = -l ] && sel=$a
     [ "$prev" = -c ] && ctr=$a
+    if [ "$verb" = exec ] && [ -z "$pod" ] && [[ $a != -* ]]; then pod=$a; fi
     if [ -z "$verb" ] && [ "$prev" != -n ] && [[ $a != -* ]]; then verb=$a; fi
   fi
   prev=$a
@@ -1142,6 +1145,18 @@ case $verb in
       *"get deployment dispatch-listener -o jsonpath="*ENVOY_DISPATCH_PRINCIPAL*)
         awk '$1 == "-" && $2 == "name:" && $3 == "ENVOY_DISPATCH_PRINCIPAL" { getline; print $2; exit }' "$FAKE_DIR/applied.yaml"
         ;;
+      *"get deployment dispatch -o json"*)
+        jq -n --arg run "${FAKE_DEPLOYMENT_RUN:-$(jq -r .data.run "$FAKE_DIR/lock.json")}" \
+          '{metadata: {resourceVersion: "17", labels: {"dispatch-loadtest/run": $run}}}'
+        if [ -n "${FAKE_DISPATCH_GET_LOSE_LOCK:-}" ]; then
+          jq '.data.run = "lt-20261028t080000-beef"' "$FAKE_DIR/lock.json" >"$FAKE_DIR/lock.next"
+          mv -- "$FAKE_DIR/lock.next" "$FAKE_DIR/lock.json"
+        fi
+        ;;
+      *"get statefulset nats -o json"*)
+        jq -n --arg run "${FAKE_STATEFULSET_RUN:-$(jq -r .data.run "$FAKE_DIR/lock.json")}" \
+          '{metadata: {resourceVersion: "23", labels: {"dispatch-loadtest/run": $run}}}'
+        ;;
       *"configmap dispatch-loadtest-lock"*)
         [ ! -f "$lockf" ] || print_json_file "$lockf"
         ;;
@@ -1181,6 +1196,11 @@ case $verb in
         else
           printf '%s\trunner: requests {"cpu":"8"}, limits {"cpu":"8"}\n' "$(head -n1 "$FAKE_DIR/runner-pods" 2>/dev/null || echo runner)"
         fi
+        ;;
+      *" --watch "*)
+        removed=$(wc -l <"$FAKE_DIR/pod-removals")
+        jq -c '.items[] | {type: "ADDED", object: .}' "$FAKE_DIR/pods.role.dispatch.json"
+        exec tail -n "+$((removed + 1))" -f "$FAKE_DIR/pod-removals"
         ;;
       *"-o json"*)
         if [[ $sel == job-name=scratch-sql-* ]]; then
@@ -1529,6 +1549,12 @@ case $verb in
         exit 1
       fi
       case $c in
+        "cat /work/out/"*)
+          if [ "${cmd[1]##*/}" = "${FAKE_DRIVE_COPY_FAIL:-}" ]; then
+            echo 'error: evidence read refused' >&2
+            exit 1
+          fi
+          ;;
         "sh -c while :; do"*)
           printf 'usage_usec 2000000\nthrottled_usec 0\ncpu_max 400000 100000\nmemory_current 1073741824\ninactive_file 4096\nmemory_max 8589934592\nend\n'
           while [ -d "$FAKE_DIR" ]; do
@@ -2984,7 +3010,57 @@ case $verb in
       done
     fi
     ;;
-  scale | wait | patch) ;;
+  scale) ;;
+  patch)
+    if [[ $* == *" patch statefulset nats "* ]]; then
+      case $(jq -r '"\(.metadata.resourceVersion) \(.spec.replicas)"' <<<"${*: -1}") in
+        "23 0")
+          : >"$FAKE_DIR/nats-lingers"
+          change_pods '(.items[] | select(.metadata.labels["dispatch-loadtest/role"] == "nats") | .metadata.deletionTimestamp) = "2026-10-28T10:00:00Z"'
+          ;;
+        "23 3")
+          change_pods 'del(.items[].metadata.deletionTimestamp)
+            | (.items[] | select(.metadata.labels["dispatch-loadtest/role"] == "listener") | .status.containerStatuses[0])
+              |= (.restartCount += 1 | .lastState = {terminated: {reason: "Error"}})'
+          : >"$FAKE_DIR/nats-back"
+          ;;
+        *)
+          echo "fake kubectl: unexpected patch of statefulset nats: ${*: -1}" >&2
+          exit 1
+          ;;
+      esac
+    fi
+    if [[ $* == *" patch deployment dispatch "* ]]; then
+      if [ -n "${FAKE_DISPATCH_PATCH_FAIL:-}" ]; then
+        echo 'Error from server (Forbidden): deployment patch refused' >&2
+        exit 1
+      fi
+      if [ -n "${FAKE_DISPATCH_RESOURCE_CONFLICT:-}" ] &&
+        jq -e '.metadata.resourceVersion == "17"' <<<"${*: -1}" >/dev/null; then
+        echo 'Error from server (Conflict): the object has been modified' >&2
+        exit 1
+      fi
+      if [ -n "${FAKE_DISPATCH_PATCH_LOSE_LOCK:-}" ]; then
+        jq '.data.run = "lt-20261028t080000-beef"' "$FAKE_DIR/lock.json" >"$FAKE_DIR/lock.next"
+        mv -- "$FAKE_DIR/lock.next" "$FAKE_DIR/lock.json"
+      fi
+      printf '%s\n' "${*: -1}" >>"$FAKE_DIR/dispatch-patches"
+      if [ -n "${FAKE_DISPATCH_PATCH_GATE:-}" ]; then
+        : >"$FAKE_DIR/dispatch-patch-started"
+        until [ -e "$FAKE_DISPATCH_PATCH_GATE" ]; do sleep 0.05; done
+      fi
+      if [[ ${*: -1} == *'"image"'* ]]; then
+        jq -c --arg crash "${FAKE_ROLL_CRASH:-}" --arg lost "${FAKE_WATCH_LOST:-}" '.items[] | select(.metadata.name != $lost)
+          | (select(.metadata.name == $crash) | .status.containerStatuses[0]) |= (.restartCount += 1 | .lastState = {terminated: {reason: "Error"}})
+          | .metadata += {deletionTimestamp: "2026-10-28T10:00:35Z", deletionGracePeriodSeconds: 35}
+          | .status.containerStatuses |= map(.state = {terminated: {exitCode: (if .name == "pprof" then 143 else 0 end), finishedAt: "2026-10-28T10:00:06Z"}})
+          | {type: "DELETED", object: .}' "$FAKE_DIR/pods.role.dispatch.json" >>"$FAKE_DIR/pod-removals"
+        change_pods '(.items[].metadata.name) |= ({"dispatch-5d9c": "dispatch-8r4b", "dispatch-7k2q": "dispatch-9m4x",
+          "dispatch-8r4b": "dispatch-2c6t", "dispatch-9m4x": "dispatch-4w8z"}[.] // .)'
+      fi
+    fi
+    ;;
+  wait) ;;
   *)
     echo "fake kubectl: unexpected call: $*" >&2
     exit 1
@@ -3435,11 +3511,17 @@ case $1 in
   # FAKE_DRIVE_SAMPLED=FILE holds until FILE holds a good sample, at most 60 s.
   # FAKE_DRIVE_UNTIL_TERM holds until the drive's SIGTERM, at most 60 s.
   open-docs)
-    mix="" token_file="" multiple=1 prev=""
+    if [ "${2:-}" = -recount ]; then
+      [ "${FAKE_RECOUNT_FAIL:-}" != 1 ] || exit 1
+      exit 0
+    fi
+    mix="" token_file="" pg_file="" multiple=1 markers="" termed="" prev=""
     for a in "$@"; do
+      [ "$a" != -markers ] || markers=1
       case $prev in
         -mix) mix=$a ;;
         -token-file) token_file=$a ;;
+        -pg-file) pg_file=$a ;;
         -multiple) multiple=$a ;;
       esac
       prev=$a
@@ -3452,6 +3534,9 @@ case $1 in
     [ -n "$mix" ] || mix=$FAKE_OPEN_DOCS_EMBEDDED mix_file="${FAKE_OPEN_DOCS_EMBEDDED##*/} (embedded)"
     docs=$(jq -c --argjson m "$multiple" '[range($m) as $c | .rows | to_entries[]
       | {id: "doc-\($c)-\(.key)", row: .key, target_bytes: .value.bytes, stored_bytes: .value.bytes, sockets: .value.sockets}]' "$mix")
+    started=${FAKE_DRIVE_STARTED:-$(date -u -d '2 seconds ago' +%Y-%m-%dT%H:%M:%S.000000Z)}
+    measured_to=$(date -u -d "$started + 1 hour" +%Y-%m-%dT%H:%M:%S.000000Z)
+    printf 'open-docs: measured from=%s to=%s\n' "$started" "$measured_to"
     echo "open-docs: seeding $(jq length <<<"$docs") documents" >&2
     if [ -n "${FAKE_DRIVE_PARTIAL:-}" ]; then
       printf "open-docs: holding 1 of %s documents, 1 of %s sockets at the warm-up's end\n" "$(jq length <<<"$docs")" "$(jq 'map(.sockets) | add' <<<"$docs")"
@@ -3480,7 +3565,16 @@ case $1 in
       warmup_s: 300, duration_s: 3600, person_prefix: "opendocs", started: $now, holding_at: (if $partial == "" then $now else null end), ended: $now, documents: $docs,
       sockets: [$docs[] as $d | range($d.sockets) as $k | {doc: $d.id, caller: "opendocs-\($d.id)-\($k)", process: "dispatch-5d9c", opened: $now, closed: $now}]}' \
       >"$out/open-docs.json"
-    exit 0
+    if [ -n "$markers" ]; then
+      echo '{"nonce":7,"documents":[]}' >"$out/markers.json"
+      echo '{"id":"doc-0-0","text":"lgm0000000071x"}' >"$out/stored-text.jsonl"
+    fi
+    exit "${FAKE_DRIVE_RC:-0}"
+    ;;
+  cgroup-merge)
+    [[ $2 != */outage ]] ||
+      jq '((.window_end | fromdate) - (.window_start | fromdate)) as $s
+        | {failed: false, roles: {postgres: {limit_cores: 40, minutes: [range(1; ($s / 60 | floor) + 1) | {cores: .}]}}}' "$2/meta.json" >"$2/cgroup.json"
     ;;
   # The fake open-docs-series: series.json in -out, its target the -drive report's documents, its
   # window -from and -to (else fixed times), two readings of the drive's documents, and one Dispatch
@@ -4059,6 +4153,30 @@ fi
 exec $real_sleep "\$@"
 EOF
 
+mkdir -p "$fake/pod-bin"
+cat >"$fake/pod-bin/psql" <<'EOF'
+#!/usr/bin/env bash
+told=""
+while IFS= read -r line; do
+  case $line in
+    'listen "'*) printf '%s\n' "$line" >>"$FAKE_DIR/listens" ;;
+    *began*) echo "began ${FAKE_COUNT_BEGAN:-$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)}" ;;
+    *ended*)
+      : >"$FAKE_DIR/count-ended"
+      echo "ended $(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)"
+      ;;
+    'select 1;')
+      echo 1
+      [ -z "${FAKE_PSQL_LOST:-}" ] || { : >"$FAKE_DIR/count-ended"; exit 2; }
+      [ -n "$told" ] || printf 'Asynchronous notification "%s" with payload "{}" received from server process with PID 9.\n' \
+        dispatch_doc_head dispatch_doc_query dispatch_doc_head
+      told=1
+      ;;
+  esac
+done
+EOF
+chmod +x "$fake/pod-bin/psql"
+
 real_jq=$(PATH=$real_path command -v jq)
 cat >"$tmp/jq-stand-in" <<EOF
 #!/usr/bin/env bash
@@ -4295,6 +4413,7 @@ readonly replay_fast_sleep='70 30'
 cat >"$tmp/cluster-fake-clock.sh" <<EOF
 source "$cluster"
 now() { printf %s "\$(<"\$FAKE_DIR/clock")"; }
+utc_now() { date -u -d "@\$(now)" +%Y-%m-%dT%H:%M:%SZ; }
 main "\$@"
 EOF
 run_cluster_fake_clock() {

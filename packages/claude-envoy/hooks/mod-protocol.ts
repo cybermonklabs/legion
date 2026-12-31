@@ -266,7 +266,16 @@ export type ModEvent =
       readonly stop?: ModWithdrawal
     }
   | { readonly kind: "command-complete"; readonly token: string }
-  | { readonly kind: "rows-read" | "rows-let-go"; readonly uuids: readonly string[] }
+  | {
+      readonly kind: "rows-read" | "rows-let-go" | "rows-waiting"
+      readonly uuids: readonly string[]
+    }
+  | {
+      readonly kind: "rows-given-back"
+      readonly uuids: readonly string[]
+      readonly messageIds: readonly string[]
+      readonly tokens?: readonly string[]
+    }
   | {
       readonly kind: "append"
       readonly uuid: string
@@ -418,6 +427,7 @@ export type ComposerRecovery =
       readonly marker: string
       readonly text: string
       readonly messageId: string
+      readonly attempt?: number
       readonly eventId?: string
       readonly attributionToken?: string
     }
@@ -436,7 +446,7 @@ export interface ModSessionState {
 }
 
 export type ComposerRecoveryResult =
-  | { readonly kind: "prompt"; readonly uuid: string }
+  | { readonly kind: "prompt"; readonly uuid: string; readonly waits?: true }
   | { readonly kind: "command"; readonly output: ModCallResults["command.run"] }
   | { readonly kind: "refused"; readonly reason: string }
 
@@ -450,6 +460,7 @@ export interface ModCallArguments {
     readonly content: readonly ModContentBlock[]
     readonly message: ModUnreadMessage | ModStatusMessage
     readonly attributionToken?: string
+    readonly recordName?: string
     readonly serverVerifiedAbsent?: true
     readonly sessionId?: string
   }
@@ -546,6 +557,7 @@ export type ModResult =
 
 export interface ModHealthBody {
   readonly link: string
+  readonly sessionId?: string | undefined
 }
 
 export interface ModEventsBody {
@@ -573,6 +585,8 @@ export type ModRowAttribution = ModHookedRow | ModNote
 
 export interface ModRowAttributionAnswer {
   readonly saved: boolean
+  readonly ended?: true
+  readonly stopped?: true
 }
 
 export interface ModRequestsBody {

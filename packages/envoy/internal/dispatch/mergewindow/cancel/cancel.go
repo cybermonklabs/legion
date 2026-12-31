@@ -68,8 +68,6 @@ const (
 	Destroyed       Action = "destroyed"
 )
 
-var Actions = []Action{ChecksRequested, Destroyed}
-
 type Outcome string
 
 const (
@@ -94,8 +92,6 @@ const (
 	CallAnswered   CallState = "answered"
 	CallUnknown    CallState = "unknown"
 )
-
-var CallStates = []CallState{CallAttempting, CallAnswered, CallUnknown}
 
 var ErrNotOwner = errors.New("merge group cancel: the owner token does not hold the event")
 

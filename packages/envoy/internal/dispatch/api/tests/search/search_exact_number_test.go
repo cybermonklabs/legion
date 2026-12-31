@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
@@ -98,7 +99,7 @@ func (w runIDWorld) searchV2(t *testing.T, query url.Values) displaymodel.Search
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/search-results?%s: status=%d body=%s", query.Encode(), response.Code, response.Body)
 	}
-	answer := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+	answer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
 	if answer.Degraded != "" {
 		t.Fatalf("%v answered degraded %q, so its meaning list decides nothing", query, answer.Degraded)
 	}
@@ -854,7 +855,7 @@ func TestABareRunIDLeadsFromMeaningWhileTheMessageKeywordIndexIsMissing(t *testi
 		searchedRunID:             apitest.QueryVector(),
 		`"` + searchedRunID + `"`: apitest.QueryVector(),
 	}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	w := runIDWorld{handler: handler, names: map[string]string{}}
 	host := apitest.CreateInteractionIssue(t, handler, "MISSING", "Harbour logbook", "Daily entries.").Key
 	literal := searchIssueMessage(t, handler, host, "alice", "Run "+searchedRunID+" passed.")
@@ -900,6 +901,10 @@ func TestABareRunIDLeadsFromMeaningWhileTheMessageKeywordIndexIsMissing(t *testi
 		t.Errorf("quoted results = %q, want %q", got, want)
 	}
 	requireCounts(t, quoted, 1)
+	served.Deps.SearchOneKeywordList = true
+	if got, want := w.named(search(url.Values{"q": {searchedRunID}, "author": {"alice"}, "keywords_only": {"true"}})), []string{"literal"}; !slices.Equal(got, want) {
+		t.Errorf("keyword results = %q from one keyword list, want %q from the index of every kind", got, want)
+	}
 }
 
 func TestABareRunIDLeadsOnlyFromVisibleStatusCommentText(t *testing.T) {

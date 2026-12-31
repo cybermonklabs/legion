@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -86,7 +87,7 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 // Every slice is within its kind's exact-read bound, so no search needs a graph recorded warm.
 func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 	t.Parallel()
-	w := newHiddenTwinWorld(t, "the setting off", hiddenRowsArmsOff)
+	w := newHiddenTwinWorld(t, "the setting off", hiddenRowsArmsOff, kindLists)
 	apitest.SeedExec(t, w.database, "the meaning vector fill done",
 		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 	graphs(t, w.database)
@@ -122,7 +123,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		response, read := send(t, http.MethodGet, target, nil, reader, header)
 		var results []displaymodel.SearchResult
 		if strings.HasPrefix(target, "/api/v2/") {
-			results = apitest.DecodeBody[api.SearchResultsV2ForTest](t, response).Items
+			results = apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response).Items
 		} else {
 			results = apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results
 		}
@@ -132,7 +133,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		api.ServerDetachedForTest(w.served).Wait()
 		return named, oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, target, response)).Shape, read
 	}
-	query := fmt.Sprintf("?q=%s&limit=%d", hiddenRowsMeaningQuery, api.SearchMaxLimitForTest)
+	query := fmt.Sprintf("?q=%s&limit=%d", hiddenRowsMeaningQuery, apiMoveSearch.SearchMaxLimitForTest)
 	present := "/api/v1/search/results" + query
 	document := "document " + w.base.document
 	for _, row := range []struct {

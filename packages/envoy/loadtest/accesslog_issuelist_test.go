@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"math"
 	"net/http"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func fixtureText(t *testing.T, name string) []string {
@@ -34,18 +32,6 @@ func fixtureText(t *testing.T, name string) []string {
 		}
 	}
 	return out
-}
-
-func capturedFixture(t *testing.T, name, writtenBy string) []accessLine {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "accesslog", name))
-	if errors.Is(err, fs.ErrNotExist) {
-		t.Skipf("testdata/accesslog/%s is not committed yet: %s. This row runs once the file is committed.", name, writtenBy)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return judgedLines(t, string(b))
 }
 
 func fieldPattern(key string) *regexp.Regexp {
@@ -118,8 +104,7 @@ func lineTime(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05
 // over every line of the route; and the stack's lines by the form their User-Agent names, at the
 // base, which logs no advances_form and no query_keys, and at the head alike, the priority page's
 // forms in the list of one priority and in no size class, and a form of one priority of another id
-// in both. The rows over the lines the Job's load runs write are skipped while those files are not
-// committed.
+// in both.
 func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 	mix := issueListMix(t)
 	t.Run("production's advances forms", func(t *testing.T) {

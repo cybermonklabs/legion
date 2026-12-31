@@ -10,8 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -44,7 +44,7 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err == nil || !strings.Contains(err.Error(), "controlled partition list failure") {
 		t.Fatalf("control: partition maintenance error = %v", err)
 	}
-	api.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
+	search.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
 	for _, kind := range store.MeaningGraphKinds {
 		name := store.MeaningGraphName("meaning_vectors_p_vect", kind.Key)
 		var valid bool
@@ -85,7 +85,7 @@ func requireThePassWaitsBeside(t *testing.T, project, line string, hold func(*st
 	end := hold(database)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	api.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
+	search.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
 	if found, _ := meaningVectorGraph(t, database, project); found {
 		t.Fatalf("%s's graph stands after the pass beside the other session; want no build started", project)
 	}
@@ -98,7 +98,7 @@ func requireThePassWaitsBeside(t *testing.T, project, line string, hold func(*st
 		}
 	}
 	end()
-	api.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
+	search.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
 	if found, valid := meaningVectorGraph(t, database, project); !found || !valid {
 		t.Fatalf("%s's graph found %t, valid %t after the pass once the other session let go; want it valid", project, found, valid)
 	}
@@ -110,7 +110,7 @@ func requireThePassWaitsBeside(t *testing.T, project, line string, hold func(*st
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
 func TestTheMeaningVectorIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
-	requireThePassWaitsBeside(t, "MVWAIT", api.MeaningVectorIndexBuildDeferredLineForTest, func(database *store.Store) func() {
+	requireThePassWaitsBeside(t, "MVWAIT", search.MeaningVectorIndexBuildDeferredLineForTest, func(database *store.Store) func() {
 		return apitest.StartPartialIndexScan(t, database, "scanned_scan", "scanned")
 	})
 }
@@ -122,7 +122,7 @@ func TestTheMeaningVectorIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
 func TestTheMeaningVectorIndexBuildSaysWhoHoldsItsKey(t *testing.T) {
-	requireThePassWaitsBeside(t, "MVHELD", api.MeaningVectorIndexBuildHeldLineForTest, func(database *store.Store) func() {
+	requireThePassWaitsBeside(t, "MVHELD", search.MeaningVectorIndexBuildHeldLineForTest, func(database *store.Store) func() {
 		ctx := context.Background()
 		holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 		if err != nil {

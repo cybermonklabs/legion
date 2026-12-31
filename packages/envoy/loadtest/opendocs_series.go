@@ -60,6 +60,7 @@ type openDocsSeriesDrive struct {
 	DurationS    float64 `json:"duration_s"`
 	Sockets      int     `json:"sockets"`
 	LinesMissing int     `json:"lines_missing"`
+	Markers      bool    `json:"markers,omitempty"`
 }
 
 type openDocsDocumentReading struct {
@@ -205,6 +206,8 @@ series.json, schema 1:
 		"(kubectl logs, docker logs; gzip or plain), as <process>=<file>; once for each process")
 	snapshotBefore := fs.String("snapshot-before", "", "cluster.sh's container snapshot at the run's start, with -snapshot-after")
 	snapshotAfter := fs.String("snapshot-after", "", "cluster.sh's container snapshot at the run's end, with -snapshot-before")
+	snapshotRolled := fs.String("snapshot-rolled", "", "the pods that each roll of the run replaced, as cluster.sh saw them removed, "+
+		"in the form of its container snapshots, with -snapshot-before")
 	fromText := fs.String("from", "", "the measured window's start, RFC 3339, with -to (default: the drive's started + warmup_s)")
 	toText := fs.String("to", "", "the measured window's end, RFC 3339, with -from (default: its start + the drive's duration_s)")
 	settle := fs.Duration("log-settle", openDocsRunLogSettle, "read Cloud Logging no sooner than this after the drive's ended, so the lines of its last sockets have arrived")
@@ -234,6 +237,8 @@ series.json, schema 1:
 		return fmt.Errorf("reading Cloud Logging needs -project, -namespace and -run together")
 	case (*snapshotBefore == "") != (*snapshotAfter == ""):
 		return fmt.Errorf("-snapshot-before and -snapshot-after go together")
+	case *snapshotRolled != "" && *snapshotBefore == "":
+		return fmt.Errorf("-snapshot-rolled needs -snapshot-before and -snapshot-after")
 	case (*fromText == "") != (*toText == ""):
 		return fmt.Errorf("-from and -to go together")
 	case *settle < 0:
@@ -279,12 +284,17 @@ series.json, schema 1:
 			return fmt.Errorf("-to %s is before -from %s", *toText, *fromText)
 		}
 	}
-	var before, after map[string]openDocsContainerState
+	var before, after, rolled map[string]openDocsContainerState
 	if *snapshotBefore != "" {
 		if before, err = openDocsReadSnapshot(*snapshotBefore, *role); err != nil {
 			return err
 		}
 		if after, err = openDocsReadSnapshot(*snapshotAfter, *role); err != nil {
+			return err
+		}
+	}
+	if *snapshotRolled != "" {
+		if rolled, err = openDocsReadSnapshot(*snapshotRolled, *role); err != nil {
 			return err
 		}
 	}
@@ -352,7 +362,7 @@ series.json, schema 1:
 	if rs := roles[*role]; rs != nil {
 		samples = rs.in
 	}
-	processes := openDocsRunProcesses(samples, times, ended, before, after)
+	processes := openDocsRunProcesses(samples, times, ended, before, after, rolled)
 
 	var driveSockets []openDocsSocket
 	for _, s := range lines.Sockets {
@@ -392,6 +402,7 @@ series.json, schema 1:
 			DurationS:    report.DurationS,
 			Sockets:      len(report.Sockets),
 			LinesMissing: missing,
+			Markers:      report.Markers,
 		},
 		Documents: documents,
 		Processes: processes,
@@ -548,7 +559,7 @@ func openDocsReadSnapshot(path, role string) (map[string]openDocsContainerState,
 	return pods, nil
 }
 
-func openDocsRunProcesses(samples []cgroupSample, times []time.Time, ended time.Time, before, after map[string]openDocsContainerState) []openDocsProcessSeries {
+func openDocsRunProcesses(samples []cgroupSample, times []time.Time, ended time.Time, before, after, rolled map[string]openDocsContainerState) []openDocsProcessSeries {
 	runFrom := times[0].Add(-openDocsRunCadence)
 	byPod := map[string][]cgroupSample{}
 	sampled := map[string]bool{}
@@ -599,7 +610,7 @@ func openDocsRunProcesses(samples []cgroupSample, times []time.Time, ended time.
 		case !inBefore:
 			lifeFrom = lifeTo
 		}
-		p.Ended = openDocsRunEnd(pod, last, ended, before, after)
+		p.Ended = openDocsRunEnd(pod, last, ended, before, after, rolled)
 		p.Readings = make([]openDocsMemoryReading, 0, len(times))
 		next := 0
 		for _, t := range times {
@@ -639,15 +650,22 @@ func openDocsMemoryLimit(text string) (*int64, string) {
 	return nil, text
 }
 
-func openDocsRunEnd(pod string, last, ended time.Time, before, after map[string]openDocsContainerState) string {
+func openDocsRunEnd(pod string, last, ended time.Time, before, after, rolled map[string]openDocsContainerState) string {
 	if before != nil {
 		b, inBefore := before[pod]
 		a, inAfter := after[pod]
+		r, inRolled := rolled[pod]
+		final := a
+		if !inAfter {
+			final = r
+		}
 		switch {
-		case inAfter && a.restarts > b.restarts && a.reason == openDocsReasonOOMKilled:
+		case final.restarts > b.restarts && final.reason == openDocsReasonOOMKilled:
 			return openDocsEndedOOMKilled
-		case inAfter && a.restarts > b.restarts:
+		case final.restarts > b.restarts:
 			return openDocsEndedRestart
+		case inRolled && !inAfter:
+			return openDocsEndedRollout
 		case inBefore && !inAfter:
 			return openDocsEndedGone
 		}
