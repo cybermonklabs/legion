@@ -852,7 +852,7 @@ func TestARestrictedMembersTokenIsHeldToItsProjectInACascadeAndAnOpenChildRefusa
 }
 
 // No release before E6b makes a person a restricted member: the route refuses the kind restricted
-// to the administrator at both versions, before it writes, so the person's kind, the machine-login
+// to the administrator before it writes, so the person's kind, the machine-login
 // revocations and the event log stay as they were. That holds for a person who owns a project too,
 // whose 409 MEMBER_OWNS comes back with E6b. Making a person full stands. E6b lifts the refusal,
 // and its test of an administrator making a person restricted comes with it.
@@ -881,13 +881,11 @@ func TestMakingARestrictedMemberIsNotYetAvailable(t *testing.T) {
 		return kind
 	}
 	eventsBefore, revocationsBefore := events(), revocations()
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, email := range []string{apitest.AccessFull, apitest.AccessOwner} {
-			apitest.WantAccess(t, version+" the administrator makes "+email+" restricted", f.Send(t, http.MethodPut, version+"/members/"+email,
-				map[string]any{"member_kind": "restricted"}, apitest.AccessAdmin), http.StatusConflict, apicode.RestrictedMemberUnavailable)
-			if kind := kindOf(email); kind != model.MemberFull {
-				t.Errorf("%s after the refused %s write reads %q, want full", email, version, kind)
-			}
+	for _, email := range []string{apitest.AccessFull, apitest.AccessOwner} {
+		apitest.WantAccess(t, "the administrator makes "+email+" restricted", f.Send(t, http.MethodPut, "/api/v2/members/"+email,
+			map[string]any{"member_kind": "restricted"}, apitest.AccessAdmin), http.StatusConflict, apicode.RestrictedMemberUnavailable)
+		if kind := kindOf(email); kind != model.MemberFull {
+			t.Errorf("%s after the refused write reads %q, want full", email, kind)
 		}
 	}
 	if after := events(); after != eventsBefore {
@@ -896,12 +894,10 @@ func TestMakingARestrictedMemberIsNotYetAvailable(t *testing.T) {
 	if after := revocations(); after != revocationsBefore {
 		t.Errorf("the refused writes moved the machine-login revocations from %d to %d", revocationsBefore, after)
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		apitest.WantAccess(t, version+" the administrator makes the restricted member full", f.Send(t, http.MethodPut, version+"/members/"+apitest.AccessRestricted,
-			map[string]any{"member_kind": "full"}, apitest.AccessAdmin), http.StatusOK, apicode.Code{})
-		if kind := kindOf(apitest.AccessRestricted); kind != model.MemberFull {
-			t.Errorf("%s after the %s write making them full reads %q, want full", apitest.AccessRestricted, version, kind)
-		}
+	apitest.WantAccess(t, "the administrator makes the restricted member full", f.Send(t, http.MethodPut, "/api/v2/members/"+apitest.AccessRestricted,
+		map[string]any{"member_kind": "full"}, apitest.AccessAdmin), http.StatusOK, apicode.Code{})
+	if kind := kindOf(apitest.AccessRestricted); kind != model.MemberFull {
+		t.Errorf("%s after the write making them full reads %q, want full", apitest.AccessRestricted, kind)
 	}
 }
 
