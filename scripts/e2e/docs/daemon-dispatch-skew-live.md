@@ -28,7 +28,8 @@ A working set above 30 GiB, or a reading it cannot take, stops the run;
 a working set of exactly 30 GiB does not.
 The guard writes the reason and its readings to `memory-guard.txt` and sends SIGTERM to the launcher.
 If it cannot write that file, it prints the reason on standard error and still sends SIGTERM.
-On SIGTERM, SIGINT or SIGHUP the launcher writes `interrupted.txt` and sends SIGTERM to the test's process group, and SIGKILL 20 s later if a process of the group still runs.
+On SIGTERM, SIGINT or SIGHUP the launcher writes `interrupted.txt` and sends SIGTERM to the test's process group.
+It sends SIGKILL if a process of the group still runs when Bash's `SECONDS` has grown by 20, which is 19 to 20 s later.
 A `memory-guard.txt` that the guard wrote fails the run at exit, and the launcher prints it.
 
 ## The two arms
