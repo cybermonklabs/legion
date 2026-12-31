@@ -215,12 +215,7 @@ func SchemaName(t reflect.Type) string {
 	return strings.ToUpper(name[:1]) + name[1:]
 }
 
-// StatusResponse is the response object of one status as JSON, from its entry, the schema of
-// each of its bodies and errorBody's schema (plain): the shape it answers, or one of the shapes it
-// answers, beside every content type its bytes are served as, with the headers its success sets.
-// A status answers each shape once, since two of its bodies can name one shape (two rows of Also,
-// a refusal beside errorBody), and errorBody comes at its place among the bodies (PlainAt).
-func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[string]any) (map[string]any, error) {
+func statusResponse(entry ResponseEntry, bodies []map[string]any, plain map[string]any) (map[string]any, error) {
 	var schemas []map[string]any
 	hold := func(schema map[string]any) error {
 		held, err := json.Marshal(schema)
@@ -288,14 +283,19 @@ func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[stri
 	if len(content) > 0 {
 		response["content"] = content
 	}
-	if len(entry.Headers) != 0 {
-		headers := map[string]any{}
-		for name, description := range entry.Headers {
-			headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
-		}
-		response["headers"] = headers
-	}
+	response["headers"] = answerHeaders(entry.Headers)
 	return response, nil
+}
+
+func answerHeaders(own map[string]string) map[string]any {
+	described := map[string]string{CallerHeader: "The identity and cut GET /api/v2/me answers for the request's credential, every " +
+		"member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved."}
+	maps.Copy(described, own)
+	headers := make(map[string]any, len(described))
+	for name, description := range described {
+		headers[name] = map[string]any{"description": description, "style": "simple", "schema": map[string]any{"type": "string"}}
+	}
+	return headers
 }
 
 func UnionSchema(arms []UnionArm, mapping map[string]any, key string, keyInPath bool) map[string]any {
@@ -319,8 +319,8 @@ func openAPIQualifier() *regexp.Regexp {
 	return regexp.MustCompile(`[\w./-]*\.(\w+)`)
 }
 
-const DefaultRefusalDescription = "A refusal: its code and its message, which every refusal this route does " +
-	"not give a richer body writes (writeError)."
+// CallerHeader is the header in which each answer names the caller its request's credential resolved to.
+const CallerHeader = "Dispatch-Caller"
 
 const SchemaPrefix = "#/components/schemas/"
 

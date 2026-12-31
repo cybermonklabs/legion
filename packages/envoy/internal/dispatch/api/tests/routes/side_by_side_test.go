@@ -6,20 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"log/slog"
-	"maps"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"slices"
-	"strconv"
-	"sync"
-	"testing"
-
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -29,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -39,10 +28,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strconv"
+	"sync"
+	"testing"
 )
 
 type sideBySideWorld struct {
-	server      callerServer
+	server      callerfixture.CallerServer
 	reads       bool
 	part, parts int
 }
@@ -81,12 +80,12 @@ func shareSteps(w sideBySideWorld, steps map[string][]testserver.TourStep, unsen
 }
 
 var sideBySideParts = map[sideBySideWorld]int{
-	{}:                                   4,
-	{server: callerServer{public: true}}: 4,
+	{}: 4,
+	{server: callerfixture.CallerServer{Public: true}}: 4,
 }
 
 func (w sideBySideWorld) tours() bool {
-	return !w.reads && !w.server.hooks && !w.server.issueCreateScope
+	return !w.reads && !w.server.Hooks && !w.server.IssueCreateScope
 }
 
 func sideBySideWorlds() []sideBySideWorld {
@@ -114,12 +113,12 @@ func TestSideBySideList(t *testing.T) {
 	if *apitest.SideBySideList == "" {
 		t.Skip("the side-by-side run's list mode runs only with -" + sidebyside.ListFlag)
 	}
-	mounts := callerMounts(t)
-	requests := callerRequests(t, mounts)
+	mounts := callerfixture.CallerMounts(t)
+	requests := callerfixture.CallerRequests(t, mounts)
 	list := sidebyside.List{Form: sidebyside.Form}
 	for _, mount := range mounts {
 		list.Mounts = append(list.Mounts, sidebyside.Mount{
-			Method: mount.method, Pattern: mount.pattern, Hook: mount.hook, Writes: mount.Writes(), Socket: mount.socket,
+			Method: mount.Method, Pattern: mount.Pattern, Hook: mount.Hook, Writes: mount.Writes(), Socket: mount.Socket,
 			Driven: requests[mount.Name()] != nil, Refusals: sideBySideRefusals(mount), Optional: sideBySideOptional(mount),
 		})
 	}
@@ -327,34 +326,34 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	if err != nil {
 		t.Fatalf("encode the fakes of %s: %v", of.Name, err)
 	}
-	var fakes callerFakes
+	var fakes callerfixture.CallerFakes
 	if err := json.Unmarshal(encoded, &fakes); err != nil {
 		t.Fatalf("decode the fakes of %s: %v", of.Name, err)
 	}
 	world := &sideBySideServed{outbox: &apitest.RecordingOutboxPublisher{}, agents: api.NewAgentPublishRecorder()}
 	world.Secrets = apitest.NewTourSecretsBroker(t)
 	fakes.AgentSecrets = world.Secrets.Server.URL
-	setting := callerServer{hooks: of.Hooks, issueCreateScope: of.IssueCreateScope, public: of.Public}
+	setting := callerfixture.CallerServer{Hooks: of.Hooks, IssueCreateScope: of.IssueCreateScope, Public: of.Public}
 	var options testserver.TestServerOptions
 	if of.Writes {
 		listenerURL, listener := testserver.NewFakeListener(t, nil, nil)
 		world.Listener, world.Moves = listener, &sync.Map{}
 		fakes.Envoy = testserver.TourDeliveryListener(t, listenerURL, world.Moves)
-		options = callerWritesOptions(t, setting, fakes, database, of.AppKey)
+		options = callerfixture.CallerWritesOptions(t, setting, fakes, database, of.AppKey)
 	} else {
-		fakes.Envoy = callerReadsListener(t)
-		options = callerReadsOptions(t, setting, fakes, database, of.AppKey)
+		fakes.Envoy = callerfixture.CallerReadsListener(t)
+		options = callerfixture.CallerReadsOptions(t, setting, fakes, database, of.AppKey)
 	}
 	options.Logger, options.DocumentLogger = logs, logs
 	options.AgentPublisher = world.agents
 	world.Stream = options.AgentStream.(*agentstream.Memory)
 	handler, served, deps, registered := testserver.NewRegisteredTestServer(t, options)
 	world.tags = captureSideBySideQuestionMaps(registered)
-	if setting.hooks {
-		callerHookedDocuments(t, registered, &deps, served)
+	if setting.Hooks {
+		callerfixture.CallerHookedDocuments(t, registered, &deps, served)
 	}
 	holdSideBySideRooms(t, registered, of.Rooms)
-	armSideBySidePauses(t, handler, of.Armed)
+	callerfixture.ArmSideBySidePauses(t, handler, of.Armed)
 	world.handler, world.Served, world.database = handler, registered, served
 	testserver.RunRelayBesideUntil(registered, world.outbox, apitest.CleanupsOf(t))
 	for _, quiet := range testserver.QuietServersOn(served.Pool.Config().ConnConfig.Database) {
@@ -363,8 +362,8 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 		}
 	}
 	world.urls = map[string]string{"": sideBySideListen(t, handler)}
-	identities := deps.Identity.(*callerIdentity)
-	for name, signIn := range map[string]identity.Identity{generate.SignInCookie: identities.cookie, generate.SignInIAP: identities.iap} {
+	identities := deps.Identity.(*callerfixture.CallerIdentity)
+	for name, signIn := range map[string]identity.Identity{generate.SignInCookie: identities.Cookie, generate.SignInIAP: identities.Iap} {
 		signedDeps := (*api.ServerDepsForTest(registered))
 		signedDeps.Identity = signIn
 		mux := http.NewServeMux()

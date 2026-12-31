@@ -27,8 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest, half int) {
-	rig := testserver.NewAsOfRig(t)
+func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, inventory routeInventory, half int) {
+	rig := inventory.asOfRig(t, testserver.TestServerOptions{})
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	rig.Settle(t)
 	cut := rig.Cut(t)
@@ -49,10 +49,10 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	t.Logf("the cut is %s; the token's as_of is none, %s, %s and %q", cut, earlier, later, apitest.MalformedAsOf)
 
 	rows := map[string]testserver.AsOfRow{}
-	for _, row := range testserver.AsOfEqualityRows {
+	for _, row := range inventory.asOf {
 		rows[row.Route] = row
 	}
-	reads := testserver.DeclaredReads(declarationsOf(routes))
+	reads := testserver.DeclaredReads(declarationsOf(inventory.routes))
 	var answers []string
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
 		if reads[name].AsOf == routing.AsOfAnswers {
@@ -68,6 +68,9 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 		row, held := rows[name]
 		if !held {
 			t.Errorf("%s answers as_of, and the harness holds no read of it", name)
+			continue
+		}
+		if !inventory.sends(name) {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
