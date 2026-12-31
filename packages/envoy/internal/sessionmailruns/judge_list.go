@@ -93,9 +93,11 @@ type listKnown struct {
 	changesFrom, changesUntil time.Time
 	changedLeast              int
 	changedUntil              time.Time
-	newestTry                 string
-	overtaken                 *overtaken
-	givenUp                   *overtaken
+	// lateBeats and lateNothing are the heartbeats whose answers came after a newer one had gone out, and those that named nothing missing.
+	lateBeats, lateNothing []time.Time
+	newestTry              string
+	overtaken              *overtaken
+	givenUp                *overtaken
 	// taking are the lists that the save which is out has with it.
 	taking     []*adoption
 	call       int
@@ -727,7 +729,7 @@ func (w *world) hearsStored(t carried, result *native.SessionListResult) {
 		wait := min(max(time.Duration(result.Later.RetryAfterMs)*time.Millisecond, time.Second), longestWait)
 		later = result.Later.Topics
 		for _, topic := range later {
-			w.laterFrom[topic], w.laterUntil[topic] = time.Now().Add(wait), time.Now().Add(aQuarterMore(wait))
+			w.laterFrom[topic], w.laterUntil[topic] = time.Now().Add(wait), latest(w.laterUntil[topic], time.Now().Add(aQuarterMore(wait)))
 		}
 	}
 	had := slices.Clone(w.topics)
@@ -741,6 +743,8 @@ func (w *world) hearsStored(t carried, result *native.SessionListResult) {
 		w.settle(ids)
 		a.settles = append(a.settles, ids...)
 		delete(w.quiet, topic)
+		delete(w.laterFrom, topic)
+		delete(w.laterUntil, topic)
 	}
 	for _, topic := range later {
 		delete(a.off, topic)
@@ -1027,6 +1031,7 @@ func (w *world) hearsListNumber(c call, m *native.HeartbeatMail) {
 			}
 		case m.ListRead && !m.Gaps && !(w.saveOut && w.saveNow.hasList()) && (w.saveAgain == nil || !w.saveAgain.hasList()) && !slices.ContainsFunc(w.adoptions, func(a *adoption) bool { return a.at.LogID != "" }):
 			confirmed, nothing := w.confirmedHere, w.nothingAt
+			w.lateBeats, w.lateNothing = nil, nil
 			w.confirmedAt, w.confirmedHere = c.at, c.at
 			missing, mayMiss := w.knowsOfMissing()
 			if missing {
@@ -1086,14 +1091,26 @@ func (w *world) hearsListNumber(c call, m *native.HeartbeatMail) {
 	clear(w.savedOnce)
 }
 
+// mayConfirm notes a heartbeat whose answer came after a newer one had gone out. A library may count it, by the time when it went out.
+func (w *world) mayConfirm(c call, m *native.HeartbeatMail) {
+	if m == nil || m.State != native.HeartbeatMailStateKnown || !m.ListRead || m.Gaps || w.base == nil || m.LogID != w.base.LogID ||
+		m.ListSeq == nil || *m.ListSeq != w.base.ListSeq || m.ListWrite != w.base.Write {
+		return
+	}
+	w.lateBeats = append(w.lateBeats, c.at)
+	if newest := m.Newest[sessionID]; m.MailboxID == w.box && newest <= max(w.highest, w.confirmed, w.handledUpTo()) {
+		w.lateNothing = append(w.lateNothing, c.at)
+	}
+}
+
 func (w *world) judgeStatus(s Status) {
 	if (w.ending || w.stopping) && (w.endSent || w.goodbye) {
 		return
 	}
-	if !s.ListConfirmedAt.Equal(w.confirmedHere) && !s.ListConfirmedAt.Equal(w.confirmedBefore) {
+	if !s.ListConfirmedAt.Equal(w.confirmedHere) && !s.ListConfirmedAt.Equal(w.confirmedBefore) && !slices.ContainsFunc(w.lateBeats, s.ListConfirmedAt.Equal) {
 		w.fail("told", "the library says that its list was confirmed at %s, want %s", w.clock(s.ListConfirmedAt), w.clock(w.confirmedHere))
 	}
-	if !w.stopping && !w.ending && !s.NothingMissingAt.Equal(w.nothingAt) && !s.NothingMissingAt.Equal(w.nothingSure) && !s.NothingMissingAt.Equal(w.nothingSeen) && !s.NothingMissingAt.Equal(w.nothingBefore) {
+	if !w.stopping && !w.ending && !slices.ContainsFunc(w.lateNothing, s.NothingMissingAt.Equal) && !s.NothingMissingAt.Equal(w.nothingAt) && !s.NothingMissingAt.Equal(w.nothingSure) && !s.NothingMissingAt.Equal(w.nothingSeen) && !s.NothingMissingAt.Equal(w.nothingBefore) {
 		w.fail("told", "the library says that nothing was missing at %s, want %s", w.clock(s.NothingMissingAt), w.clock(w.nothingAt))
 	}
 }
@@ -1213,9 +1230,9 @@ func (w *world) ownGapsSaved() bool {
 	return true
 }
 
-func (w *world) judgeGapGiven(c *hostCall, g *Gap, sleeps, openStart bool) {
-	if g.OpenStart != openStart {
-		w.fail("gap", "the host gets %s with an open start %v, and the page said %v", c.name, g.OpenStart, openStart)
+func (w *world) judgeGapGiven(c *hostCall, g *Gap, sleeps bool) {
+	if said := w.gapAs[c.name]; g.SessionMailPageGap != said {
+		w.fail("gap", "the host gets %s as %+v, and the page said %+v", c.name, g.SessionMailPageGap, said)
 	}
 	want := g.Kind == native.SessionMailGapKindLost && g.Session == sessionID && (w.mark || w.noList)
 	if g.FollowsSlept != want && want == sleeps {
@@ -1420,7 +1437,9 @@ func (w *world) judgeNews(n News) {
 		if w.namesAnswered[c.Topic] && !slices.Contains(changes, c.Topic) {
 			changes = append(changes, c.Topic)
 		}
-		made = append(made, c.Topic)
+		if made = append(made, c.Topic); c.Ends {
+			w.fail("save", "the host saves an end of %s as a change of the library, and a topic that waits has to be followed", w.data.shortTopic(c.Topic))
+		}
 		if w.made[c.Topic].ID == "" {
 			w.made[c.Topic] = c
 		}
@@ -1439,6 +1458,10 @@ func (w *world) judgeNews(n News) {
 	for _, id := range n.Answered {
 		if !w.settled[id] && !struck[id] {
 			w.fail("save", "the host strikes %s, which has no answer", id)
+		}
+		settles := func(a *adoption) bool { return slices.Contains(a.settles, id) }
+		if !struck[id] && !slices.ContainsFunc(taken, settles) && slices.ContainsFunc(w.adoptions[len(taken):], settles) {
+			w.fail("save", "the host strikes %s before it saves the answer to it", id)
 		}
 	}
 	for i, c := range w.host.Changes {

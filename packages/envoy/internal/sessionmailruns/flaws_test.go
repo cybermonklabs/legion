@@ -183,6 +183,7 @@ const (
 	addsBackWhatNobodyKnows                = "adds a topic back although the host does not know its topics"
 	givesAgainFromTheMailboxBefore         = "does not read again after a not now to a copy of the mailbox before"
 	waitsForThePage                        = "waits for a page that names another mailbox"
+	returnsByAPage                         = "goes back to a mailbox that it has left only by a page"
 	goesBackAtALiveCopy                    = "goes back to a mailbox that it left at the word of a live copy"
 	dropsAPageWhole                        = "takes no number from a page that it drops"
 	looksForWhatIsGoneInOnePage            = "takes what is put off for gone only where one page passes it"
@@ -304,6 +305,15 @@ const (
 	repeatsAReceiptAfterTheEnd             = "repeats a receipt after the end of the list has gone out"
 	endsThePresenceBeforeItsReceipts       = "ends the presence of a session that the host ends beside a receipt that has no answer"
 	forgetsASignInForAnotherAnswer         = "forgets that a sign-in is out once another try has its answer"
+	forgetsTheWaitOfAnotherTry             = "forgets the wait that the service named for another try of an answered call"
+	waitsForTheLongerOfTwo                 = "waits for the longer of two waits that the service named for a topic"
+	takesNeverForASavedGap                 = "takes never for the word that a gap is saved"
+	refusesAfterNever                      = "refuses an unreadable copy after never"
+	givesItsEndsUp                         = "gives both ends up after five seconds"
+	tellsOfALongCall                       = "tells the host that the mail stands still while its own call is open"
+	givesAGapFirst                         = "gives a gap before what is put off"
+	knowsWhatThePageNamed                  = "names no message as handled that a page has named"
+	countsRegularOverConnections           = "waits after bad_request for the regular heartbeat over a new connection"
 )
 
 func TestEachBrokenClientIsFound(t *testing.T) {
@@ -372,7 +382,6 @@ var flaws = []flaw{
 	{name: waitsForTheHeartbeat, statement: "read", says: "no read goes out, though", script: "a live copy is lost"},
 	{name: readsAtEachHeartbeat, statement: "read", says: "goes out without a reason", script: "one after the other"},
 	{name: readsWithoutReach, statement: "reach", says: ", the highest number that the library has heard of", script: "a live copy is lost"},
-	{name: forgetsDroppedNumbers, statement: "reach", says: ", the highest number that the library has heard of", script: "a full row"},
 	{name: asksFromItsOldNumber, statement: "after", says: "names a number, and the reading begins anew", script: "put off"},
 	{name: takesBothAnswers, statement: "first page", says: "goes out before the first page of the connection", script: "one after the other", call: "mail 1", fault: "answer_late"},
 	{name: namesTheHighestHandled, statement: "place", says: ", which is neither handled nor refused", script: "one after the other"},
@@ -530,14 +539,13 @@ var flaws = []flaw{
 	{name: neverEndsItsList, statement: "end for good", says: "the end of the list does not go out", script: "the session ends for good"},
 	{name: passesExpiredCalls, statement: "place", says: "passes m1, which the host still has", script: "open calls outlive their copies"},
 	{name: endsAtOnce, statement: "stop", says: "before the bound is over, and the host still has", script: "the program stops"},
-	{name: keepsTheOpenStart, statement: "gap", says: "with an open start", script: "the records come back older"},
+	{name: keepsTheOpenStart, statement: "gap", says: "OpenStart:false}, and the page said", script: "the records come back older"},
 	{name: readsBeforeThePresence, statement: "heartbeat", says: "goes out before the presence of its connection", script: "put off"},
 	{name: namesTheOlderLog, statement: "handled", says: "with 90104, and the newest one is m6", script: "the log comes back older"},
 	{name: silentAboutABadHeartbeat, statement: "standstill", says: "the host does not hear that the service called heartbeat malformed", script: "one after the other", call: "heartbeat 1", fault: "answer_malformed"},
 	{name: neverNamesHandled, statement: "handled", says: "names nothing as handled", script: "answers out of order"},
 	{name: endsTheListOnce, statement: "end for good", says: "does not go out again", script: "the session ends for good", call: "list 4", fault: "request_lost"},
 	{name: ignoresOthers, statement: "told", says: "as times in which mail may be missing, want [ ", script: "more is missing than one project"},
-	{name: asksForTheListAtOnce, statement: "waits", says: "before its time", script: "the mail says that there is no list"},
 	{name: takesAnOlderAnswer, statement: "told", says: "as taken off, want map[]", script: "an older list comes after the word on a removal", call: "list 3", fault: "answer_slow"},
 	{name: takesUnknownForNothingOff, statement: "told", says: "as taken off, want map[]", script: "the word on a removal stands over an unknown heartbeat"},
 	{name: neverForgetsARemoval, statement: "told", says: "the host does not hear that T1 is taken off", script: "a topic is taken off twice"},
@@ -637,5 +645,10 @@ var flaws = []flaw{
 	{name: forgetsARemovalAtALateEnd, statement: "told", says: "as taken off, want map[]", script: "a late answer to an end comes after a newer removal", call: "list 3", fault: "answer_slow"},
 	{name: readsForGoodForAnotherMailbox, statement: "read", says: "goes out without a reason", script: "a server is behind in the new mailbox"},
 	{name: takesTheAnswerThatCameLast, statement: "place", says: "no receipt names the place 41", script: "a page shows a lower place before the receipt is answered", call: "give 3", fault: "host_waits"},
+	{name: forgetsTheWaitOfAnotherTry, statement: "waits", says: "before its time", script: "a topic ends between two tries, and the newer one has to wait"},
+	{name: forgetsTheWaitOfAnotherTry, statement: "waits", says: "before its time", script: "a topic ends between two tries, and the older one has to wait"},
+	{name: takesNeverForASavedGap, statement: "gap", says: "which the host has not saved", script: "a live copy is handled while a read is out", call: "give 2", fault: "host_never"},
+	{name: refusesAfterNever, statement: "refusal", says: "that nobody has to refuse, or not yet", script: "what cannot be read", call: "give 1", fault: "host_never"},
+	{name: givesItsEndsUp, statement: "end for good", says: "has no answer, and does not go out again", script: "the service is away while a session ends"},
 	{name: settlesAWordByAnEarlierPage, statement: "place", says: "of which the library has heard as 41", script: "a copy is gone on the page that was out when it came"},
 }

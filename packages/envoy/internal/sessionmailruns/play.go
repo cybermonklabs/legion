@@ -303,7 +303,7 @@ func (w *world) stored(s Step, kind, project string) {
 	}
 	w.messages = append(w.messages, m)
 	if kind == kindOtherOwner {
-		w.sendLive(&stored{message: m, seq: w.stores.box.last + 1, before: w.stores.box.last, logID: w.stores.log.id, logSeq: w.stores.next(), listSeq: w.stores.fanOutList, at: m.at}, false)
+		w.sendLive(&stored{message: m, seq: w.stores.box.last + 1, before: w.stores.box.last, logID: w.stores.log.id, logSeq: w.stores.next(), listSeq: w.stores.fanOutList, at: m.at, rights: w.connRights}, false)
 		return
 	}
 	w.stores.fansOut()

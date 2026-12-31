@@ -75,6 +75,8 @@ type asking struct {
 	told           bool
 	long           bool
 	since          time.Time
+	// held is until when the service told a try of the call to wait.
+	held time.Time
 }
 
 // bend changes one act of the right client. A function that answers false keeps the act from going out.
@@ -101,6 +103,8 @@ type sample struct {
 	readTries                                                 map[int]bool
 	left                                                      map[string]bool
 	droppedOne                                                bool
+	firstEnd                                                  time.Time
+	pageNamed                                                 *native.SessionHandled
 	givenBox                                                  map[string]string
 	movedOn                                                   map[string]bool
 	readFresh, readTaken, unreadable, afterRecovery, hadAPage bool
@@ -369,7 +373,10 @@ func (c *sample) Status() runs.Status {
 func (c *sample) Up(conn int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.conn, c.up, c.nextBeat, c.regular = conn, true, time.Now(), time.Time{}
+	c.conn, c.up, c.nextBeat = conn, true, time.Now()
+	if !c.is(countsRegularOverConnections) {
+		c.regular = time.Time{}
+	}
 	c.boxAsks = false
 	c.mayKeep = c.mayKeep && !c.owesRights
 	c.newConnection()
@@ -515,7 +522,9 @@ func (a *asking) failed(r *rand.Rand) {
 	if a.keeps {
 		a.tries = max(a.tries, a.was)
 	}
-	a.notYet = time.Now().Add(p + time.Duration(r.Int64N(int64(p)/4)))
+	if a.notYet = time.Now().Add(p + time.Duration(r.Int64N(int64(p)/4))); a.held.After(a.notYet) {
+		a.notYet, a.named = a.held, true
+	}
 }
 
 func (c *sample) send(a *asking, verb string, body []byte, err error, take func(raw []byte) (ok bool, retry time.Duration, unfit bool)) {
@@ -591,9 +600,17 @@ func (c *sample) send(a *asking, verb string, body []byte, err error, take func(
 		ok, retry, unfit := take(raw)
 		switch {
 		case ok:
-			a.open, a.named, a.notYet, a.told, a.since = false, false, time.Time{}, false, time.Time{}
+			waits := a.held
+			a.open, a.named, a.notYet, a.told, a.since, a.held = false, false, time.Time{}, false, time.Time{}, time.Time{}
+			if time.Now().Before(waits) && !c.is(forgetsTheWaitOfAnotherTry) {
+				a.named, a.notYet = true, waits
+			}
 			a.tries, a.was = 0, max(a.was, a.tries)
 			a.number++
+		case !latest && retry > 0:
+			if a.held = time.Now().Add(c.wait(retry)); !a.open && a.held.After(a.notYet) {
+				a.notYet, a.named = a.held, true
+			}
 		case !latest:
 		case unfit:
 			a.open, a.unfit = false, !c.is(repeatsMalformedCalls)
@@ -606,7 +623,7 @@ func (c *sample) send(a *asking, verb string, body []byte, err error, take func(
 			if !a.open && !c.is(hearsLateAnswers) && a.notYet.After(until) {
 				until = a.notYet
 			}
-			a.open, a.named, a.notYet = false, true, until
+			a.open, a.named, a.notYet, a.held = false, true, until, until
 		case a.open || !c.unreadable || c.is(countsATryAsFailedTwice):
 			a.failed(c.rand)
 		case late:
@@ -773,11 +790,18 @@ func (c *sample) reset() {
 	c.number = 0
 }
 
+func (c *sample) allPutOff(row []*item) bool {
+	return !slices.ContainsFunc(row, func(i *item) bool { return !i.open && c.offTill[i.id].IsZero() })
+}
+
 func (c *sample) giveNext() {
 	for c.up && !c.heldAtSignIn && (!c.stopping && !c.asked.Load() || c.is(givesAfterStop)) {
 		at := slices.IndexFunc(c.row, func(i *item) bool { return !i.open })
 		if last := len(c.row) - 1; at >= 0 && c.is(givesTheNewestFirst) && !c.row[last].open {
 			at = last
+		}
+		if gap := slices.IndexFunc(c.row, func(i *item) bool { return !i.open && i.give.Gap != nil }); gap > at && c.is(givesAGapFirst) && c.allPutOff(c.row[at:gap]) {
+			at = gap
 		}
 		if at < 0 || c.openCount() >= mostOpen && !c.is(givesTooMany) {
 			return
@@ -791,6 +815,9 @@ func (c *sample) giveNext() {
 			return
 		}
 		next.open, next.givenAt = true, time.Now()
+		if c.is(tellsOfALongCall) {
+			c.later(silentAfter+time.Second, func() {})
+		}
 		before := c.given
 		c.givenBox[next.id] = c.mailbox
 		c.given = max(c.given, next.at.seq, c.shownAs[next.id])
@@ -821,7 +848,7 @@ func (c *sample) answered(i *item, a runs.Answer) int {
 	if c.dead || !i.open {
 		return c.putOffs
 	}
-	if a == runs.NotNow || a == runs.Never && i.give.Mail == nil {
+	if a == runs.NotNow || a == runs.Never && i.give.Mail == nil && !(i.give.Gap != nil && c.is(takesNeverForASavedGap)) && !(i.give.Unreadable != nil && c.is(refusesAfterNever)) {
 		c.firstPage = c.firstPage || c.is(putOffEndsTheWait)
 		c.putOff(i)
 		c.act()
@@ -844,7 +871,9 @@ func (c *sample) answered(i *item, a runs.Answer) int {
 	default:
 		c.finish(i.id)
 		if at := (&native.SessionHandled{LogID: i.at.logID, LogSeq: i.at.logSeq, MessageID: i.id}); c.handled == nil || at.LogID == c.handled.LogID && at.LogSeq > c.handled.LogSeq || at.LogID != c.handled.LogID && (at.LogID == c.log || c.is(namesTheOlderLog)) {
-			c.handled = at
+			if c.handled = at; c.is(knowsWhatThePageNamed) && c.pageNamed != nil && *c.pageNamed == *at {
+				c.told = at
+			}
 		}
 	}
 	c.act()
@@ -1016,7 +1045,7 @@ func (c *sample) refused(r *native.SessionCallRefusal, err error) (done bool, re
 		return false, time.Duration(r.RetryAfterMs) * time.Millisecond, false
 	case r.Code == native.SessionCallRefusalOtherMailbox:
 		if c.mailbox == "" || !c.askedAt.Before(c.boxAt) {
-			c.otherMailbox(r.MailboxID)
+			c.namesMailbox(r.MailboxID)
 		}
 		return true, 0, false
 	case r.Code == native.SessionCallRefusalNoList, r.Code == native.SessionCallRefusalListTooLarge:
@@ -1064,6 +1093,15 @@ func (c *sample) waitsForOther(verb, box string) bool {
 		return false
 	}
 	return time.Now().Before(row.notYet)
+}
+
+func (c *sample) namesMailbox(id string) {
+	if c.is(returnsByAPage) && c.mailbox != "" && id != c.mailbox && c.left[id] {
+		c.asksForARead()
+		c.boxAsks = c.gapsAsked
+		return
+	}
+	c.otherMailbox(id)
 }
 
 func (c *sample) otherMailbox(id string) {
@@ -1205,6 +1243,9 @@ func (c *sample) sendRead() {
 			c.reconciles = true
 			if !c.is(asksForTheListAtOnce) && !c.noList && !c.list.open {
 				till := c.list.notYet
+				if c.is(forgetsTheTimeOfTheList) {
+					c.list.held = time.Time{}
+				}
 				c.list.tries = c.mail.tries
 				c.list.failed(c.rand)
 				c.list.tries = 0
@@ -1270,6 +1311,8 @@ func (c *sample) form() runs.Form {
 		return runs.Form{HearsLate: true}
 	case waitsForThePage:
 		return runs.Form{WaitsForThePage: true}
+	case returnsByAPage:
+		return runs.Form{ReturnsByAPage: true}
 	case dropsPagesForASignIn:
 		return runs.Form{DropsForASignIn: true}
 	}
@@ -1582,6 +1625,9 @@ func (c *sample) takePage(p *native.SessionMailPage, own native.SessionPlace, af
 	if p.RetryAfterMs > 0 && !stays {
 		c.pageWait = time.Now().Add(wait(c.rand, time.Duration(p.RetryAfterMs)*time.Millisecond))
 		c.wakeAt(c.pageWait)
+	}
+	if p.HostHandled != nil {
+		c.pageNamed = p.HostHandled
 	}
 	if !c.heardFirst && p.HostHandled != nil {
 		c.tell(runs.Told{Kind: runs.ToldLastHandled, MessageID: p.HostHandled.MessageID})
@@ -2092,7 +2138,7 @@ func (c *sample) hearsUnknown() {
 func (c *sample) takeMail(m native.HeartbeatMail, sent time.Time) {
 	c.log = m.LogID
 	if c.mailbox != "" && m.MailboxID != c.mailbox && !sent.Before(c.boxAt) || c.mailbox == "" {
-		c.otherMailbox(m.MailboxID)
+		c.namesMailbox(m.MailboxID)
 	}
 	if newest := m.Newest[c.env.Session]; m.MailboxID == c.mailbox && newest > c.number {
 		c.reach = max(c.reach, newest)
@@ -2761,6 +2807,10 @@ func (c *sample) takeStored(t try, result *native.SessionListResult) {
 		}
 		c.wakeAt(till)
 		for _, topic := range result.Later.Topics {
+			if c.is(waitsForTheLongerOfTwo) && c.laterTill[topic].After(till) {
+				till = c.laterTill[topic]
+				c.wakeAt(till)
+			}
 			if c.laterTill[topic] = till; c.is(forgetsTheWaitOfANewerFollow) && len(c.idsOf(topic)) > len(t.ids[topic]) {
 				delete(c.laterTill, topic)
 			}
@@ -3063,6 +3113,14 @@ func (c *sample) endListOnce() {
 	c.endList()
 }
 
+// gaveUpAt is five seconds after the first end.
+func (c *sample) gaveUpAt() time.Time {
+	if c.firstEnd.IsZero() {
+		c.firstEnd = time.Now()
+	}
+	return c.firstEnd.Add(5 * time.Second)
+}
+
 func (c *sample) endPause() time.Duration {
 	if c.endAgain == 0 {
 		c.endAgain = min(time.Second, max(250*time.Millisecond, time.Until(c.endBy)/4))
@@ -3072,7 +3130,7 @@ func (c *sample) endPause() time.Duration {
 
 func (c *sample) endList() {
 	pause := c.endPause()
-	if c.endAnswered || c.dead || c.forGood && time.Until(c.endBy) <= 0 {
+	if c.endAnswered || c.dead || c.forGood && time.Until(c.endBy) <= 0 || c.is(givesItsEndsUp) && time.Now().After(c.gaveUpAt()) {
 		return
 	}
 	if !c.up {
@@ -3142,7 +3200,7 @@ func (c *sample) goesOn() bool {
 func (c *sample) sayGoodbye() {
 	pause := min(500*time.Millisecond, c.endPause())
 	c.beat.outlives = true
-	if c.saidGoodbye && !c.is(repeatsTheGoodbye) || c.dead || time.Now().After(c.endBy) {
+	if c.saidGoodbye && !c.is(repeatsTheGoodbye) || c.dead || time.Now().After(c.endBy) || c.is(givesItsEndsUp) && time.Now().After(c.gaveUpAt()) {
 		return
 	}
 	if !c.up {
@@ -3197,6 +3255,11 @@ func (c *sample) tellStandstill() {
 	}
 	for _, r := range c.refusals {
 		first(r.since)
+	}
+	for _, i := range c.row {
+		if i.open && c.is(tellsOfALongCall) {
+			first(i.givenAt)
+		}
 	}
 	for _, at := range c.offSince {
 		first(at)

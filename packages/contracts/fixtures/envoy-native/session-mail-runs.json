@@ -1,6 +1,7 @@
 {
-  "what": "Runs that each client library of session mail plays on a virtual clock against a model of fan-out, of the read service and of the host. Each script is played as it stands, and once more for each fault at each call, save, item of the host and live copy that it brings about. Where no fault says otherwise, the service acts on a request `serve_after` seconds after it went out, and its answer is there `answer_after` seconds after it went out. The host needs `host_takes` seconds for each item, also for one that it knew before; for the kinds `slow` and `off_late` the step names the time. It answers at once where the item was given on an older count of its \"not now\". Before the first start the own mailbox and its answered place are at `first_number`, and the log is at `first_log`. Lists take their numbers from the log, and the one that stands before the start has the first number after that.",
+  "what": "Runs that each client library of session mail plays on a virtual clock against a model of fan-out, of the read service and of the host. Each script is played as it stands, and once more for each fault at each call, save, item of the host and live copy that it brings about, but where the fault would leave the answer as it is, and but for a heartbeat later than `beat_faults_until` seconds: in a quiet day each is like the one before. Where no fault says otherwise, the service acts on a request `serve_after` seconds after it went out, and its answer is there `answer_after` seconds after it went out. The host needs `host_takes` seconds for each item, also for one that it knew before; for the kinds `slow` and `off_late` the step names the time. It answers at once where the item was given on an older count of its \"not now\". Before the first start the own mailbox and its answered place are at `first_number`, and the log is at `first_log`. Lists take their numbers from the log, and the one that stands before the start has the first number after that.",
   "world": {
+    "beat_faults_until": 3600,
     "serve_after": 0.05,
     "answer_after": 0.1,
     "live_after": 0.05,
@@ -77,6 +78,8 @@
     "newer_by_a_huge_number": "its format is 1e30",
     "newer_by_a_fraction": "its format is 1.5, which is no number of a format, so it cannot be read",
     "broken": "it does not parse",
+    "wrong_field": "a field of it has the wrong type, so it cannot be read; it comes in a page alone",
+    "later_field": "a page gives it with a field that nobody knows",
     "unknown_kind": "its kind is unknown to the library",
     "too_large": "fan-out has put a word in place of its text",
     "own_order": "an order of this session's own daemon",
@@ -286,6 +289,11 @@
     { "name": "host_ends", "on": ["give"], "what": "it ends the session from inside this call" },
     { "name": "host_waits", "on": ["give"], "what": "the host needs `save_waits` seconds" },
     { "name": "host_not_now", "on": ["give"], "what": "the host says not now" },
+    {
+      "name": "host_never",
+      "on": ["give"],
+      "what": "the host says never to a gap or to what cannot be read, which counts as not now: GP2"
+    },
     {
       "name": "host_not_given",
       "on": ["give"],
@@ -3824,6 +3832,73 @@
         { "at": 0, "do": "start" },
         { "at": 2, "do": "store", "kinds": ["slow"], "count": 16, "host_takes": 20 },
         { "at": 3, "do": "store", "kinds": ["plain", "plain", "plain", "plain"], "every": 0.5 }
+      ]
+    },
+    {
+      "name": "a remembered topic has to wait for a minute, and then for five seconds",
+      "why": "FO17, rule 7: the library may wait for the newer time, or for the longer of the two",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topics": ["later", "T1"] },
+        { "at": 10, "do": "later", "within": 60, "for": 25 },
+        { "at": 20, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 21, "do": "break" },
+        { "at": 39.9, "do": "later", "within": 5, "for": 4 },
+        { "at": 40, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 41, "do": "break" },
+        { "at": 600, "do": "store", "kinds": ["plain"], "topic": "later" }
+      ]
+    },
+    {
+      "name": "a topic ends between two tries, and the newer one has to wait",
+      "why": "FO14, rule 11: the answer to the older try ends the call, and the wait remains",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 30, "do": "answers_late", "within": 14, "for": 0.5 },
+        { "at": 30.1, "do": "follow", "topic": "T1" },
+        { "at": 31, "do": "unfollow", "topic": "T1" },
+        { "at": 32, "do": "list_waits", "for": 11.5 },
+        { "at": 200, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "a topic ends between two tries, and the older one has to wait",
+      "why": "FO14, rule 11: the answer to the newer try ends the call, and the wait remains",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 30, "do": "answers_late", "within": 14, "for": 20 },
+        { "at": 30.05, "do": "list_waits", "for": 2 },
+        { "at": 30.1, "do": "follow", "topic": "T1" },
+        { "at": 31, "do": "unfollow", "topic": "T1" },
+        { "at": 45, "do": "follow", "topic": "T3" },
+        { "at": 200, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the service is away while a session ends",
+      "why": "rule 14: both ends go again for as long as the ending lasts",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 30, "do": "away", "for": 10 },
+        { "at": 31, "do": "end", "within": 20 },
+        { "at": 60, "do": "start" },
+        { "at": 70, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "a field of a copy has the wrong type",
+      "why": "NF1: that copy alone is refused, and a field that nobody knows harms nothing",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "live", "works": false },
+        {
+          "at": 3,
+          "do": "store",
+          "kinds": ["plain", "wrong_field", "later_field", "plain"],
+          "every": 0.1
+        },
+        { "at": 5, "do": "live", "works": true },
+        { "at": 6, "do": "store", "kinds": ["plain"] }
       ]
     },
     {

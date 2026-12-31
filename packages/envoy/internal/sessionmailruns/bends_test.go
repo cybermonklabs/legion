@@ -12,6 +12,8 @@ import (
 const (
 	topic1 = "notifications.dispatch.issue.ACME.ACME-1.>"
 	topic3 = "notifications.dispatch.issue.ACME.ACME-3.>"
+
+	aThirdSession = "01a2a80a-e8ad-7241-9081-1218b905fe77"
 )
 
 func never(verb string, when func(c *sample) bool) bend {
@@ -255,4 +257,45 @@ var bentFlaws = []flaw{
 	{name: "says unasked that a wish has its answer", statement: "standstill", says: "has an answer: it still waits", script: "one after the other", bend: tells(runs.Told{Kind: runs.ToldChangesAnswered, Topics: []string{topic1}})},
 	{name: "calls a call malformed unasked", statement: "standstill", says: "and the service has not said so or it was told", script: "one after the other", bend: tells(runs.Told{Kind: runs.ToldCallUnfit, Call: native.SessionCallVerbMail})},
 	{name: "tells a word that nobody knows", statement: "standstill", says: "which is no word of this file", script: "one after the other", bend: tells(runs.Told{Kind: "nonsense"})},
+	{name: "saves an end of a remembered topic that has to wait", statement: "save", says: "as a change of the library, and a topic that waits has to be followed", script: "a remembered topic has to wait", bend: bend{save: func(c *sample, news *runs.News) bool {
+		news.Changes = slices.Clone(news.Changes)
+		for i, own := range news.Changes {
+			news.Changes[i].Ends = true
+			for j := range c.changes {
+				c.changes[j].Ends = c.changes[j].Ends || c.changes[j].ID == own.ID
+			}
+		}
+		return true
+	}}},
+	{name: "strikes a wish before its refusal is saved", statement: "save", says: "before it saves the answer to it", script: "topics that the service does not take", bend: bend{save: func(c *sample, news *runs.News) bool {
+		if len(news.Answered) > 0 && news.List != nil && len(news.Refused) > 0 {
+			rest := *news
+			rest.Answered = nil
+			*news = runs.News{Answered: news.Answered}
+			c.saves = slices.Insert(c.saves, 1, &saving{news: rest})
+		}
+		return true
+	}}},
+	{name: "ends the presence of another process", statement: "stop", says: "names the process", script: "the session ends for good", bend: bend{heartbeat: func(c *sample, _ *native.HeartbeatRequest) { c.env.Process = "another-process" }}},
+	{name: "names another session in a refusal", statement: "refusal", says: "refuses a copy of the session", script: "what cannot be read", bend: bend{refuse: func(_ *sample, r *native.SessionRefuseRequest) { r.Session = aThirdSession }}},
+	{name: "tells a gap from a day too early", statement: "gap", says: ", and the page said", script: "a live copy is handled while a read is out", bend: bend{give: func(_ *sample, item *runs.Item) {
+		if item.Gap != nil {
+			early := *item.Gap
+			early.Since -= 1000
+			item.Gap = &early
+		}
+	}}},
+	{name: "gives a gap another kind", statement: "gap", says: ", and the page said", script: "a live copy is handled while a read is out", bend: bend{give: func(_ *sample, item *runs.Item) {
+		if item.Gap != nil {
+			other := *item.Gap
+			other.Kind = "invented"
+			item.Gap = &other
+		}
+	}}},
+	{name: "says that a standstill began an hour earlier", statement: "standstill", says: "since", script: "no connection stands for ten seconds", bend: bend{tell: func(_ *sample, word *runs.Told) bool {
+		if word.Kind == runs.ToldMailSilent {
+			word.Since = word.Since.Add(-time.Hour)
+		}
+		return true
+	}}},
 }

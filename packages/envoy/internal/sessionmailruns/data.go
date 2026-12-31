@@ -37,6 +37,8 @@ type Form struct {
 	HearsLate bool
 	// WaitsForThePage stays with its mailbox until a page names another one, also where a live copy has named it.
 	WaitsForThePage bool
+	// ReturnsByAPage goes back to a mailbox that it has left only once a page names it, also where a heartbeat or an answer has.
+	ReturnsByAPage bool
 	// DropsForASignIn drops a page that comes while a sign-in is owed for more than the names of replaced sessions, and reads
 	// once more after it.
 	DropsForASignIn bool
@@ -46,27 +48,28 @@ type Form struct {
 type Runs struct {
 	Form  Form `json:"-"`
 	World struct {
-		AnswerAfter    seconds             `json:"answer_after"`
-		ServeAfter     seconds             `json:"serve_after"`
-		LiveAfter      seconds             `json:"live_after"`
-		Late           seconds             `json:"late"`
-		LiveLate       seconds             `json:"live_late"`
-		TwiceAfter     seconds             `json:"twice_after"`
-		SaveAfter      seconds             `json:"save_after"`
-		SaveWaits      seconds             `json:"save_waits"`
-		Unavailable    seconds             `json:"unavailable"`
-		ReconnectAfter seconds             `json:"reconnect_after"`
-		RestartAfter   seconds             `json:"restart_after"`
-		ListReadAfter  seconds             `json:"list_read_after"`
-		LaterWait      seconds             `json:"later_wait"`
-		HostTakes      seconds             `json:"host_takes"`
-		FirstNumber    uint64              `json:"first_number"`
-		FirstLog       uint64              `json:"first_log"`
-		PageLimit      int                 `json:"page_limit"`
-		ListSize       int                 `json:"list_size"`
-		Rights         map[string][]string `json:"rights"`
-		NamesNoProject []string            `json:"names_no_project"`
-		Topics         map[string]Topic    `json:"topics"`
+		AnswerAfter     seconds             `json:"answer_after"`
+		ServeAfter      seconds             `json:"serve_after"`
+		LiveAfter       seconds             `json:"live_after"`
+		Late            seconds             `json:"late"`
+		LiveLate        seconds             `json:"live_late"`
+		TwiceAfter      seconds             `json:"twice_after"`
+		SaveAfter       seconds             `json:"save_after"`
+		SaveWaits       seconds             `json:"save_waits"`
+		Unavailable     seconds             `json:"unavailable"`
+		ReconnectAfter  seconds             `json:"reconnect_after"`
+		RestartAfter    seconds             `json:"restart_after"`
+		ListReadAfter   seconds             `json:"list_read_after"`
+		LaterWait       seconds             `json:"later_wait"`
+		HostTakes       seconds             `json:"host_takes"`
+		FirstNumber     uint64              `json:"first_number"`
+		FirstLog        uint64              `json:"first_log"`
+		BeatFaultsUntil seconds             `json:"beat_faults_until"`
+		PageLimit       int                 `json:"page_limit"`
+		ListSize        int                 `json:"list_size"`
+		Rights          map[string][]string `json:"rights"`
+		NamesNoProject  []string            `json:"names_no_project"`
+		Topics          map[string]Topic    `json:"topics"`
 	} `json:"world"`
 	Kinds    map[string]string `json:"kinds"`
 	Scripts  []Script          `json:"scripts"`
@@ -196,6 +199,8 @@ const (
 	kindNewerHuge   = "newer_by_a_huge_number"
 	kindNewerPart   = "newer_by_a_fraction"
 	kindBroken      = "broken"
+	kindWrongField  = "wrong_field"
+	kindLaterField  = "later_field"
 	kindUnknown     = "unknown_kind"
 	kindTooLarge    = "too_large"
 	kindOwnOrder    = "own_order"
@@ -224,7 +229,7 @@ var (
 		"live_lost": {callLive}, "live_late": {callLive}, "live_twice": {callLive},
 		"save_waits": {callSave, callWhole}, "save_fails": {callSave}, "save_fails_long": {callSave},
 		"crash_before_save": {callSave, callWhole, callGive}, "crash_after_save": {callSave, callWhole, callGive},
-		"host_waits": {callGive}, "host_not_now": {callGive}, "host_not_given": {callGive},
+		"host_waits": {callGive}, "host_not_now": {callGive}, "host_never": {callGive}, "host_not_given": {callGive},
 	}
 	stepNames = []string{
 		"start", "store", "live", "rights", "break", "moment", "restore", "crash", "stop", "end", "follow", "unfollow",
@@ -299,8 +304,6 @@ func (r *Runs) shortTopic(topic string) string {
 	return topic
 }
 
-const mostBeats = 4
-
 func kindOf(call string) string { return call[:strings.LastIndex(call, " ")] }
 
 func (r *Runs) faultsAt(a *at) []Fault {
@@ -313,17 +316,14 @@ func (r *Runs) faultsAt(a *at) []Fault {
 	return out
 }
 
-// Single is each script as it stands, and once for each fault at each call, save, item of the host and live copy
-// that it brings about. Base plays a script without a fault.
+// Single is each script once for each fault at each call, save, item of the host and live copy that it brings about, where the
+// fault changes something. A heartbeat gets one until BeatFaultsUntil. Base plays a script without a fault.
 func (r *Runs) Single(base func(Script) Outcome) []Run {
 	var out []Run
 	for _, s := range r.Scripts {
-		beats := 0
 		for _, call := range base(s).calls {
-			if kindOf(call.call) == callHeartbeat {
-				if beats++; beats > mostBeats {
-					continue
-				}
+			if kindOf(call.call) == callHeartbeat && call.at > r.World.BeatFaultsUntil.d() {
+				continue
 			}
 			for _, f := range r.faultsAt(call) {
 				out = append(out, Run{Script: s, Faults: []At{{call.call, f}}})
