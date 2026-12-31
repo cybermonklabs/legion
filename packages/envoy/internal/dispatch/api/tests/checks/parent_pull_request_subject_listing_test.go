@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -517,38 +518,36 @@ func TestAResultsReadRefreshesNoMergeTimeOfParentPullRequestsReadThroughTheForkT
 }
 
 // TestTheSettlerAsksNoWholeReadOfAParentPullRequestReadThroughTheForkThatTheIssueOnlyLinks: the
-// issue, in a third repository, links the parent's open pull request acme-upstream/widgets#71, read
-// through the fork, whose listener record at H1 holds a run but not the whole run list, so a settle
-// that holds the row asks a whole read of it, which the CI reconcile answers from GitHub
+// issue, in the fork, links the parent's open pull request acme-upstream/widgets#70, read through
+// the fork, whose head is the fork's commit H1. The listener's record of the fork's #70 at H1 is a
+// webhook's partial record (RunsWhole false, as newScopedWholeReadRig stores it), so a settle that
+// holds the row asks a whole read of it, which the CI reconcile answers from GitHub
 // (askWholeReads). Main's settle held no row the issue only links through the fork, and asked
 // nothing; this branch asks nothing of it (OutsideMain). The control is the same row attributed to
 // the issue, main's by its attributed arm: the settle asks a whole read.
 //
-// Mutant: a linked row is main's whatever its read_via (no OutsideMain), so the settle asks.
+// Mutant: the settle asks, keeps and clears whole reads of OutsideMain rows (no OutsideMain skip).
 func TestTheSettlerAsksNoWholeReadOfAParentPullRequestReadThroughTheForkThatTheIssueOnlyLinks(t *testing.T) {
 	t.Parallel()
+	check := apitest.CiCheckOrdinary + ` ci_check="` + apitest.CheckStatesJob + `" ci_repo="` + matrixFork + `"`
 	asked := func(t *testing.T, attributed bool) bool {
 		t.Helper()
-		r, _ := newPreSwitchParentRig(t, preSwitchParentChecks, true, map[string][]map[string]any{
-			matrixFork: {apitest.CompletedRun(902, apitest.CheckStatesJob, "success")},
-		})
-		testserver.SetDefaultRepository(t, r.Handler, apitest.CiJobProject, matrixThird)
-		issue := ""
-		if attributed {
-			issue = r.Issue
+		rig := newCheckStatesRigWith(t, apitest.CheckStatesBlock("fork-unit", check, "CI runs the fork's unit job."), apitest.CheckStatesRigOptions{})
+		r := &parentMatrixRig{CheckStatesRig: rig}
+		r.seedParentHead(t, matrixShape{headRepo: matrixFork, readVia: matrixFork}, matrixHolder{issueRepo: matrixFork, attributed: attributed})
+		record := partialParentState(matrixFork, false)
+		record.Webhook, record.WebhookAt = true, time.Now().UnixMilli()
+		body, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("encode the partial record of %s: %v", matrixFork, err)
 		}
-		apitest.WriteHead(t, r.Database, matrixParent, 71, apitest.EachHeadH1, "open", issue)
-		linkThroughFork(t, r, 71, true)
-		if attributed {
-			r.Exec(t, `update pull_request_heads set issue_key = $1 where repo = $2 and number = 71`, r.Issue, matrixParent)
-		}
-		r.Listener.Webhook("acme", "widgets", 71, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "success", apitest.CiRunCompletedAt)
+		rig.Listener.Put(record.Owner, record.Repo, 70, apitest.EachHeadH1, string(body))
 		r.settle(t)
 		var whole bool
 		if err := r.Database.Pool.QueryRow(t.Context(), `select ci_read_whole_sha is not distinct from head_sha
-			or coalesce(ci_read_whole_scoped, '{}'::jsonb) <> '{}'::jsonb from pull_request_heads where repo = $1 and number = 71`,
+			or coalesce(ci_read_whole_scoped, '{}'::jsonb) <> '{}'::jsonb from pull_request_heads where repo = $1 and number = 70`,
 			matrixParent).Scan(&whole); err != nil {
-			t.Fatalf("read the whole-read requests of %s#71: %v", matrixParent, err)
+			t.Fatalf("read the whole-read requests of %s#70: %v", matrixParent, err)
 		}
 		return whole
 	}
@@ -556,7 +555,7 @@ func TestTheSettlerAsksNoWholeReadOfAParentPullRequestReadThroughTheForkThatTheI
 		t.Fatalf("control: the settle asked no whole read of a row main held by attribution")
 	}
 	if asked(t, false) {
-		t.Errorf("the settle asked a whole read of %s#71, which the issue only links through the fork, where main asked none", matrixParent)
+		t.Errorf("the settle asked a whole read of %s#70, which the issue only links through the fork, where main asked none", matrixParent)
 	}
 }
 

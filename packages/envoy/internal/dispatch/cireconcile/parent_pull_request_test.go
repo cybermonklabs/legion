@@ -777,21 +777,22 @@ func TestACIReconcileKeepsAForkReadsWaitWhenTheOwnReadMovesToTheParent(t *testin
 }
 
 // When a row's CI record expires, the pass drops the wait of the row's own read that holds no
-// failure, as main dropped the wait of the row whose record expired (leaveExpired): the wait of the
-// repository the own read lists now, read_via for a whole read through it, else the row's ordinary
-// CI record repository. A wait of the repository of main's other row stays. Each case seeds a due
-// row of an installed parent's pull request whose head is the fork's commit, plants the wait a read
-// that left no record leaves (headUnrecorded), and leaves the row unread:
+// failure, as main dropped the wait of the row whose record expired (leaveExpired): the wait the
+// own read keys now (ownWaitRepo), the row's own repository for a row read through read_via, else
+// the repository the own read lists. A wait of the repository of main's other row stays. Each case
+// seeds a due row of an installed parent's pull request whose head is the fork's commit, plants the
+// wait a read that left no record leaves (headUnrecorded), and leaves the row unread:
 //   - the CI repair names the fork alone (only_fork): the own read lists the fork, main's fork-keyed
 //     row, so the fork's wait goes;
 //   - only_fork has ended: the own read lists the parent, main's parent-keyed row, so the parent's
 //     wait goes and the fork's, the wait of main's fork-keyed row, stays;
-//   - a whole read through read_via: the own read lists the fork, on main's one row, so the fork's
-//     wait goes.
+//   - a whole read through read_via: main's one row held one wait, which this head keys by the
+//     row's own repository (ownWaitRepo), so the parent's wait goes.
 //
 // Mutants: every wait of the row's own reads goes (forgetOwnWaits, f63ed7f7), which drops the fork's
 // wait after only_fork ended; only the wait of the row's ordinary record repository goes
-// (head.waitKey()), which keeps the wait of the whole read through read_via.
+// (head.waitKey() as dueHeads reads the row, with no read_via), which keeps the one wait of a row
+// read through read_via.
 func TestAnExpiredCIRecordDropsTheWaitOfTheRepositoryTheOwnReadLists(t *testing.T) {
 	t.Parallel()
 	const parent, number = "acme-upstream/widgets", 22425
@@ -813,7 +814,7 @@ func TestAnExpiredCIRecordDropsTheWaitOfTheRepositoryTheOwnReadLists(t *testing.
 			name: "a whole read through read_via",
 			setup: `update pull_request_heads set head_repo = $3, head_repo_id = $4, read_via = $3, ci_read_whole_sha = head_sha
 				where repo = $1 and number = $2`,
-			dropped: fork,
+			dropped: "acme-upstream/widgets",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
