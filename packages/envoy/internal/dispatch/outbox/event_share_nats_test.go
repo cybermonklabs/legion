@@ -99,12 +99,12 @@ func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
 	answer := capBody(t)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Ask{
+		Payload: answeredPayload(model.Ask{
 			ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"),
 			Question: question, State: "answered",
 			Options: []model.AskOption{{Label: label}},
 			Answer:  &model.AskAnswer{User: "alice", Selected: []string{label}, Text: &answer},
-		},
+		}),
 	})
 	stop := run(t, database, client, broker)
 	defer stop()
@@ -147,7 +147,7 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "OTHER.victim"})
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
+		Payload: answeredPayload(model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"}),
 	})
 	const issueTopic = "notifications.dispatch.issue.T-1.ask.answered"
 	const followerTopic = "notifications.agent.session-follower"
@@ -264,7 +264,7 @@ func TestRunPublishesAStandInForAnEventNATSRefuses(t *testing.T) {
 		t.Fatalf("the stand-in's event id is %q, want %q", envelope.EventID, want)
 	}
 	want := payloadSummary(model.Event{
-		IssueKey: new("T-1"), Type: "comment.created", Payload: map[string]any{"body": body},
+		IssueKey: new("T-1"), Type: "comment.created", Payload: model.CommentEventPayload{Comment: model.Comment{Body: body}},
 	}, "")
 	if envelope.PayloadSummary != want {
 		t.Fatalf("the stand-in's payload_summary is %q, want the refused event's %q", envelope.PayloadSummary, want)
