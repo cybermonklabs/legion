@@ -229,9 +229,13 @@ test("an approval resume binds a replacement packet to the saved request instanc
       writeFile(factsPath, JSON.stringify({ item, facts: { evidence: [] }, withheld: [] }));
 
     await writeFacts({ ...work, request_seq: 44 });
-    await expect(bind()).rejects.toThrow("The replacement packet does not match the claimed arrival");
+    await expect(bind()).rejects.toThrow(
+      "The replacement packet does not match the claimed arrival"
+    );
     await writeFacts({ ...work, arrived: "2026-04-01T01:00:00.123457Z" });
-    await expect(bind()).rejects.toThrow("The replacement packet does not match the claimed arrival");
+    await expect(bind()).rejects.toThrow(
+      "The replacement packet does not match the claimed arrival"
+    );
     expect(await Bun.file(join(destination, "packet/argument.json")).exists()).toBe(false);
 
     await writeFacts({ ...work, arrived: "2026-04-01T01:00:00.123456+00:00" });
