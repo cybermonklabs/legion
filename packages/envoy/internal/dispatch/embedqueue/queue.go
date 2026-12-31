@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -363,7 +362,7 @@ var scanStart = scanCursor{due: pgtype.Timestamptz{InfinityModifier: pgtype.Nega
 
 func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}, after scanCursor) ([]pendingRow, scanCursor, error) {
 	limit := deps.Embedder.Limits().MaxBatchTexts
-	rows, err := deps.Store.Pool.Query(ctx, `select q.next_attempt_at, q.kind, q.id, case when s.stored then '' else left(q.text_snapshot, `+strconv.Itoa(embed.MaxInputRunes)+`) end,
+	rows, err := deps.Store.Pool.Query(ctx, `select q.next_attempt_at, q.kind, q.id, case when s.stored then '' else q.text_snapshot end,
 		q.content_hash, q.attempt_count, q.confirmed_failures, q.pending_since, `+nothingToEmbed("q.text_snapshot")+`, s.stored
 		from embedding_queue q left join embeddings e on e.kind = q.kind and e.id = q.id
 			cross join lateral (select coalesce(`+vectorHoldsQueuedText("$2")+`, false) as stored) s
