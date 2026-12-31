@@ -97,7 +97,8 @@ func TestARootArchitectsStartsAfterFailuresCountAgainOnceItIsReady(t *testing.T)
 			t.Fatalf("after the start after failure %d the architect was launched %d times, want %d: the start was held", failure, launches, failure+1)
 		}
 		h.relaunched()
-		h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText})
+		// The architect's task stays owed through the failure, so the relaunched architect is prompted with it again.
+		h.wantPrompts(failure + 1)
 		h.must(StreamTurnStart{Claim: h.token})
 	}
 }
