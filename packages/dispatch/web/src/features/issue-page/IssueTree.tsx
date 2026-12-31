@@ -20,10 +20,11 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { focusIsLoose, focusOnDocument, watchPageMainLandings } from "../shell/roving";
+import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
+import { useRedrawLanding } from "./drawing";
 import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";
 import {
   bringOnScreen,
@@ -85,7 +86,8 @@ export function IssueTree({
   emptyLine,
   failedReads = NO_FAILED_READS,
   filtering,
-  focusReveal,
+  focusReveal: focusOnOpen,
+  focusRevealOnRedraw = false,
   holdsEscape,
   isClosed,
   landingReport,
@@ -107,6 +109,7 @@ export function IssueTree({
   failedReads?: readonly FailedRead[];
   filtering: boolean;
   focusReveal: boolean;
+  focusRevealOnRedraw?: boolean;
   holdsEscape: boolean;
   isClosed: boolean;
   landingReport?: string;
@@ -182,6 +185,10 @@ export function IssueTree({
 
   const [arrival, setArrival] = useState(0);
   const target = reveal?.at(-1);
+  const following = useFollowing();
+  const [redrawnAddress, setRedrawnAddress] = useState<{ following: string; id: string }>();
+  const focusReveal =
+    focusOnOpen || (redrawnAddress?.following === following && redrawnAddress.id === target?.id);
   const landingKey =
     target === undefined ? undefined : `${addressKey ?? ""}:${target.id}:${arrival}`;
   const [zoomLeftFor, setZoomLeftFor] = useState<string | undefined>(undefined);
@@ -402,6 +409,10 @@ export function IssueTree({
     const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id));
     if (row === null || row === undefined) return;
     focusForFollowing(wanted.following, row);
+    const held = opening.current;
+    if (held.question === wanted.id && row.contains(document.activeElement)) {
+      held.redraw = undefined;
+    }
     if (wanted.byKey === true && !zoomLanding.current) holdInPlaceOf(row, onScreenHold, true);
   }, [wanted]);
 
@@ -496,13 +507,15 @@ export function IssueTree({
   const opening = useRef<{
     done: boolean;
     failed?: boolean;
-    from?: HTMLElement;
+    from?: HTMLElement | undefined;
     landing?: { readonly from: Element | null; readonly signal: AbortSignal };
     lost?: boolean;
     next?: { readonly frame: number; readonly row: HTMLElement };
     placed?: string;
     question?: string;
+    redraw?: { readonly following: string; readonly until: AbortSignal } | undefined;
     row?: HTMLElement;
+    savedRow?: HTMLElement | undefined;
   }>({ done: false });
   const taken = useRef<{ readonly acts: AbortController; readonly key: string } | undefined>(
     undefined
@@ -512,13 +525,13 @@ export function IssueTree({
     { readonly row: HTMLElement; readonly signal: AbortSignal } | undefined
   >(undefined);
   const targetId = target?.id;
-  const following = useFollowing();
   const takenFor = useRef(following);
   useEffect(() => {
     if (takenFor.current !== following) {
       takenFor.current = following;
       taken.current?.acts.abort();
       taken.current = undefined;
+      opening.current.redraw = undefined;
     }
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
@@ -545,10 +558,16 @@ export function IssueTree({
     }
     const asked = landingAsked.current;
     if (asked?.row === row && !asked.signal.aborted) return;
-    const landed = landingReport === undefined ? undefined : () => reportHere(landingReport);
+    const heldOpening = opening.current;
+    const redraw =
+      heldOpening.redraw?.following === following ? heldOpening.redraw.until : undefined;
+    const landed = (): void => {
+      if (redraw !== undefined) heldOpening.redraw = undefined;
+      if (landingReport !== undefined) reportHere(landingReport);
+    };
     landingAsked.current = {
       row,
-      signal: landOnRow(row, onScreenHold, landed, addressActs?.current?.signal).signal,
+      signal: landOnRow(row, onScreenHold, landed, addressActs?.current?.signal, redraw).signal,
     };
   }, [
     addressActs,
@@ -565,25 +584,31 @@ export function IssueTree({
 
   const arrivedFor = useRef(following);
   const pageShown = useRef(false);
-  const drawnAgain = useRef<AbortController | undefined>(undefined);
-  const drawnBefore = useRef(false);
-  const arrive = useCallback((from: HTMLElement | undefined) => {
-    const held = opening.current;
-    if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
-    if (held.landing?.signal.aborted === false) onScreenHold.current?.abort();
-    opening.current = from === undefined ? { done: false } : { done: false, from };
-    taken.current?.acts.abort();
-    taken.current = undefined;
-    setArrival((count) => count + 1);
-  }, []);
+  const arrive = useCallback(
+    (
+      from: HTMLElement | undefined,
+      redraw?: { following: string; until: AbortSignal },
+      savedRow?: HTMLElement
+    ) => {
+      const held = opening.current;
+      if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
+      if (
+        held.landing?.signal.aborted === false ||
+        landingAsked.current?.signal.aborted === false
+      ) {
+        onScreenHold.current?.abort();
+      }
+      opening.current = { done: false, from, redraw, savedRow };
+      taken.current?.acts.abort();
+      taken.current = undefined;
+      setArrival((count) => count + 1);
+    },
+    []
+  );
   useLayoutEffect(() => {
     pageShown.current = true;
-    if (drawnBefore.current) drawnAgain.current = abortOnReaderAct();
-    drawnBefore.current = true;
     return () => {
       pageShown.current = false;
-      drawnAgain.current?.abort();
-      drawnAgain.current = undefined;
     };
   }, []);
   useEffect(() => {
@@ -592,20 +617,53 @@ export function IssueTree({
     if (!pageShown.current || focusOnDocument() || !focusIsLoose(body.current)) return;
     arrive(undefined);
   }, [arrive, following]);
-  useEffect(() => {
-    const listening = new AbortController();
-    watchPageMainLandings((main) => {
-      if (!pageShown.current || !main.contains(body.current)) return;
-      const again = drawnAgain.current;
-      drawnAgain.current = undefined;
-      if (again === undefined || again.signal.aborted) return;
-      again.abort();
+  const addressReveal =
+    (focusReveal || focusRevealOnRedraw) && (targetId !== rootId || tabStop !== undefined)
+      ? targetId
+      : undefined;
+  const redrawPlacement =
+    addressReveal !== undefined
+      ? "address"
+      : rootRow && targetId === undefined
+        ? "outline"
+        : undefined;
+  const refuseAddress = useCallback(() => addressActs?.current?.abort(), [addressActs]);
+  const landsOpenedQuestion = useCallback(
+    (row: HTMLElement) => {
+      const question = opening.current.question;
+      return (
+        rootRow &&
+        targetId === undefined &&
+        question !== undefined &&
+        row.matches("[data-node-row]") &&
+        row.dataset.nodeId === question
+      );
+    },
+    [rootRow, targetId]
+  );
+  useRedrawLanding(
+    body,
+    redrawPlacement,
+    (until, savedRow) => {
       if (!focusIsLoose(body.current)) {
-        addressActs?.current?.abort();
+        refuseAddress();
         return;
       }
-      arrive(main);
-    }, listening.signal);
+      if (focusRevealOnRedraw && addressReveal !== undefined) {
+        setRedrawnAddress({ following, id: addressReveal });
+      }
+      const active = document.activeElement;
+      arrive(
+        active instanceof HTMLElement && active.matches("main") ? active : undefined,
+        { following, until },
+        savedRow
+      );
+    },
+    refuseAddress,
+    landsOpenedQuestion
+  );
+  useEffect(() => {
+    const listening = new AbortController();
     document.addEventListener(
       "focusout",
       (event) => {
@@ -621,7 +679,7 @@ export function IssueTree({
       { capture: true, signal: listening.signal }
     );
     return () => listening.abort();
-  }, [addressActs, arrive]);
+  }, [addressActs]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts a watch of the reader's acts of its own, and the watch reads nothing of it
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
@@ -634,7 +692,8 @@ export function IssueTree({
   // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts the opening again from the state it put in `opening`, which the effect reads from its ref
   useEffect(() => {
     const held = opening.current;
-    if (held.done) return;
+    const redraw = held.redraw?.following === following ? held.redraw.until : undefined;
+    if (held.done || redraw?.aborted === true) return;
     if (!rootRow || targetId !== undefined) {
       held.done = true;
       return;
@@ -649,6 +708,7 @@ export function IssueTree({
       waiting ??= {
         id:
           held.question ??
+          (held.savedRow?.isConnected === true ? held.savedRow.dataset.nodeId : undefined) ??
           (branchAtMount.current === undefined && held.placed === undefined
             ? nodesInOrder(root).find((node) => node.type === "ask" && node.waiting)?.id
             : undefined),
@@ -675,9 +735,11 @@ export function IssueTree({
           retry,
           onScreenHold,
           () => {
+            held.redraw = undefined;
             held.done = true;
           },
-          addressActs?.current?.signal
+          addressActs?.current?.signal,
+          redraw
         ).signal,
       };
       return;
@@ -708,7 +770,11 @@ export function IssueTree({
         const following = addressActs?.current?.signal;
         const stillOpening = (): boolean => {
           if (held.done) return false;
-          if (following?.aborted === true || !openingMayFocus(body.current, held.row)) {
+          if (
+            following?.aborted === true ||
+            redraw?.aborted === true ||
+            !openingMayFocus(body.current, held.row)
+          ) {
             held.done = true;
             return false;
           }
@@ -730,8 +796,15 @@ export function IssueTree({
       held.row = questionRow;
       held.landing = {
         from: active,
-        signal: landOnRow(questionRow, onScreenHold, undefined, addressActs?.current?.signal)
-          .signal,
+        signal: landOnRow(
+          questionRow,
+          onScreenHold,
+          () => {
+            held.redraw = undefined;
+          },
+          addressActs?.current?.signal,
+          redraw
+        ).signal,
       };
       return;
     }
@@ -752,11 +825,11 @@ export function IssueTree({
     if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
     held.next = undefined;
     if (row === held.row) return;
-    const following = addressActs?.current?.signal;
+    const acts = addressActs?.current?.signal;
     const frame = requestAnimationFrame(() => {
       held.next = undefined;
       if (held.done || !row.isConnected) return;
-      if (following?.aborted === true) {
+      if (acts?.aborted === true || redraw?.aborted === true) {
         held.done = true;
         return;
       }
@@ -768,12 +841,14 @@ export function IssueTree({
       held.placed = placed;
       openingRow.current = key;
       row.focus({ preventScroll: true });
+      if (document.activeElement === row) held.redraw = undefined;
       openingRow.current = undefined;
     });
     held.next = { frame, row };
   }, [
     addressActs,
     arrival,
+    following,
     goToNode,
     readsSettled,
     retryLine,
@@ -948,7 +1023,7 @@ export function IssueTree({
       <div
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
-        data-address-reveal={focusReveal && targetId !== rootId ? targetId : undefined}
+        data-address-reveal={addressReveal}
         onBlur={releaseFocus}
         onMouseDown={press.onMouseDown}
         ref={body}
@@ -1040,16 +1115,19 @@ export function landOnRow(
   row: HTMLElement,
   held: RefObject<AbortController | undefined>,
   landed?: () => void,
-  acts?: AbortSignal
+  acts?: AbortSignal,
+  redraw?: AbortSignal
 ): AbortController {
   const landing = abortOnReaderAct();
-  if (acts?.aborted === true) {
+  if (acts?.aborted === true || redraw?.aborted === true) {
     landing.abort();
     return landing;
   }
   held.current?.abort();
   held.current = landing;
-  acts?.addEventListener("abort", () => landing.abort(), { once: true, signal: landing.signal });
+  const stop = () => landing.abort();
+  acts?.addEventListener("abort", stop, { once: true, signal: landing.signal });
+  redraw?.addEventListener("abort", stop, { once: true, signal: landing.signal });
   const from = document.activeElement;
   const frame = requestAnimationFrame(() => {
     landing.abort();
