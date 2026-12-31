@@ -593,7 +593,7 @@ func (s *Server) storeArtifact(
 	answer uploadAnswer,
 ) {
 	if target.IssueKey != nil {
-		if err := s.refuseOwnerBeforeResolving(r.Context(), IssueOwner(*target.IssueKey), RefusedWhenClosed); err != nil {
+		if err := s.refuseOwnerBeforeLocking(r.Context(), IssueOwner(*target.IssueKey), RefusedWhenClosed); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -1827,6 +1827,10 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			r.Context(), tx, ledger, RouteName(r.Context()), artifactIssueKey(artifact), artifact.ID,
 		)
 	}
+	var reverting []displaymodel.AdviceAsk
+	if actor.Kind == "session" && edit.RewordsAsks() {
+		reverting = s.answeredAsksRevertingAdvice(r.Context(), tx, RouteName(r.Context()), artifactIssueKey(artifact), artifact.ID, edit)
+	}
 	var advice *displaymodel.WriteAdvice
 	if artifact.IssueKey != nil && status != nil {
 		advice = s.WriteAdvice(
@@ -1875,6 +1879,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
 		DecisionBlockChecks: s.DecisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, committed,
 			func(ctx context.Context) (model.Viewer, error) { return s.CallerViewer(r.WithContext(ctx)) }),
+		AnsweredAsksReverting: reverting,
 	}
 	if artifact.IssueKey == nil || advice == nil {
 		WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
