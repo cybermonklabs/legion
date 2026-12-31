@@ -2,6 +2,7 @@ package mergewindow
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -197,11 +198,16 @@ func (e *Evaluator) boundRulesFailure(repo string, err error, now time.Time) tim
 // recordBranchRules records rules on repo's row of merge_window_repositories through the reader
 // (BranchRulesRecorder), which judges the read's start against the latest ruleset wake. The write is
 // fenced by the generation of the lease of the pass that read the rules (duty.WriteFenced), so a
-// holder that lost the lease does not replace the rules its successor recorded.
+// holder that lost the lease does not replace the rules its successor recorded. A reader that is no
+// BranchRulesRecorder is a wrong wiring: the row's rules then stay unread after a wake, and the
+// error says so.
 func (e *Evaluator) recordBranchRules(ctx context.Context, repo, branch string, rules GitHubReadinessRules, started time.Time) error {
-	recorder, ok := e.Rules.(BranchRulesRecorder)
-	if e.Pool == nil || !ok {
+	if e.Pool == nil {
 		return nil
+	}
+	recorder, ok := e.Rules.(BranchRulesRecorder)
+	if !ok {
+		return fmt.Errorf("the rules reader %T records no rules (it is no BranchRulesRecorder), so the repository's recorded rules stay unread after a ruleset wake", e.Rules)
 	}
 	return duty.WriteFenced(ctx, e.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		return recorder.RecordBranchRules(ctx, tx, repo, branch, rules, started)

@@ -344,3 +344,37 @@ func TestARulesReadStartedWithinTheSettleOfAWakeKeepsTheRulesUnreadWhenRecordedL
 		t.Fatal("a read of the rules that started within the settle margin of a ruleset wake marked them read, recorded after the margin")
 	}
 }
+
+// rulesOnlyReader reads the rules as the reader it holds does and records none: it is no
+// mergewindow.BranchRulesRecorder.
+type rulesOnlyReader struct{ mergewindow.BranchRulesReader }
+
+// A rules reader that records no rules leaves the repository's recorded rules unread after a
+// ruleset wake. That is a wrong wiring, so the pass that reads the rules says so in its log.
+// Control: the harness's reader records, and its pass logs no such line.
+//
+// Fails where a reader that is no BranchRulesRecorder is passed over in silence.
+func TestAPassSaysWhereItsRulesReaderRecordsNoRules(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		records bool
+	}{{"the harness's reader, which records", true}, {"a reader that records no rules", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h, _ := readyUnderRules(t)
+			if !row.records {
+				h.Evaluator.Rules = rulesOnlyReader{h.Evaluator.Rules}
+			}
+			logged := logJSON(h.Evaluator)
+			h.Pass()
+			if reads, _ := h.GitHub.RulesReads(); reads == 0 {
+				t.Fatal("setup: the pass read no rules")
+			}
+			said := strings.Contains(logged.String(), "records no rules (it is no BranchRulesRecorder)")
+			if said == row.records {
+				t.Fatalf("the pass with %s logged the wrong wiring: %t; want %t:\n%s", row.name, said, !row.records, logged.String())
+			}
+		})
+	}
+}
