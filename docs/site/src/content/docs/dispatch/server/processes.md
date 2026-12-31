@@ -273,14 +273,15 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **Stored documents: the block schema.**
 
   - Stage a new element for reading before creation, so a build still serving beside its writer can preserve it: what a release reads anew, the next release creates.
+    An image's `link` and `linkTitle` are the one exception (below).
     The manifest's `since`, `creatable_since` and, for issue-tree needs, `issue_tree_creatable_since` define that boundary.
-    A build creates an element from the later of the store's number and the one in its own `pmdoc/schema/blocks.json` (`pmdoc.Install`), so each build holds back what it may not create yet, and a store can put a creation off but not bring it forward.
     A test seeds a staged element through the test hook `PUT /api/v1/artifacts/_test/create-staged` or `DISPATCH_TEST_CREATE_STAGED=1`, which only a test build has.
     Keep `attests`, `workspace` and issue-tree needs staged until the consuming daemon reads each; defer still-staged creation in `blocks.json` past an unrelated schema raise so that raise alone cannot enable the writer.
     In particular, creating `workspace` before every consuming daemon uses it would let an older daemon put the task in a working copy it chose itself.
 
-  - A migration raises the store's `version` and moves no `creatable_since` or `issue_tree_creatable_since` to stage an element.
+  - A migration raises the store's `version` and leaves alone each other number that a running release serves: it moves no `creatable_since` or `issue_tree_creatable_since` to stage an element, nor to open its creation.
     A server of the release before serves those numbers at its own version, and it closes every open document connection where what it serves changes, so a moved number cuts off whoever types while `envoy-dispatch migrate` runs.
+    A build creates an element from the later of the store's number and the one in its own `pmdoc/schema/blocks.json` (`pmdoc.Install`), so a release stages a creation, or opens it, in `blocks.json` alone.
     `TestThisTreesMigrationsLeaveThePreviousReleasesDocumentConnectionsOpen` runs the previous release with an open document beside this build's migrations.
 
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.

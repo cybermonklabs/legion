@@ -155,23 +155,36 @@ async function writeStagedCreatableSince(version: number): Promise<void> {
   );
 }
 
+function failureOf(results: readonly PromiseSettledResult<unknown>[]): unknown {
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : []
+  );
+  return failures.length === 1
+    ? failures[0]
+    : new AggregateError(failures, failures.map(String).join("\n"));
+}
+
 async function setCreateStaged(on: boolean): Promise<void> {
-  for (const process of harnessProcessCount === 2 ? dispatchProcesses : (["a"] as const)) {
-    const path = "/api/v1/artifacts/_test/create-staged";
-    const { body, status } = await processHook(process, "PUT", path, { body: { on } });
-    if (status !== 204) {
-      throw new Error(`PUT ${path} on ${process} answered ${status}: ${JSON.stringify(body)}`);
-    }
-  }
+  const path = "/api/v1/artifacts/_test/create-staged";
+  const processes = harnessProcessCount === 2 ? dispatchProcesses : (["a"] as const);
+  const switched = await Promise.allSettled(
+    processes.map(async (process) => {
+      const { body, status } = await processHook(process, "PUT", path, { body: { on } });
+      if (status !== 204) {
+        throw new Error(`PUT ${path} on ${process} answered ${status}: ${JSON.stringify(body)}`);
+      }
+    })
+  );
+  if (switched.some(({ status }) => status === "rejected")) throw failureOf(switched);
 }
 
 export async function whileStagedElementsAreCreated<T>(act: () => Promise<T>): Promise<T> {
-  try {
-    await setCreateStaged(true);
-    return await act();
-  } finally {
-    await setCreateStaged(false);
+  const [acted] = await Promise.allSettled([setCreateStaged(true).then(act)]);
+  const [switchedOff] = await Promise.allSettled([setCreateStaged(false)]);
+  if (acted.status === "rejected" || switchedOff.status === "rejected") {
+    throw failureOf([acted, switchedOff]);
   }
+  return acted.value;
 }
 
 export async function stageType(): Promise<void> {
