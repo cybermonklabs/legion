@@ -661,7 +661,7 @@ async function consent() {
       await typed.fill(code);
       const lookup = activePage.waitForResponse(
         (response) =>
-          new URL(response.url()).pathname === "/api/v1/credential-requests/machine-lookup" &&
+          new URL(response.url()).pathname === "/api/v2/machine-login-lookups" &&
           response.request().method() === "POST"
       );
       await activePage.getByRole("button", { name: "Look up", exact: true }).click();
