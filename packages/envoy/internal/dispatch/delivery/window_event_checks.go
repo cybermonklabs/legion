@@ -35,32 +35,77 @@ func windowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
 }
 
 func readWindowEvidence(ctx context.Context, q store.Queryer, repo, sha string) (json.RawMessage, error) {
-	var evidence json.RawMessage
-	err := q.QueryRow(ctx, `select to_jsonb(e) from ci_window_evidence_stamp($1, $2) e`, repo, sha).Scan(&evidence)
-	return evidence, err
+	evidence, err := readWindowEvidences(ctx, q, []cievents.HeadRef{{Repo: repo, SHA: sha}})
+	if err != nil {
+		return nil, err
+	}
+	return evidence[0], nil
+}
+
+func readWindowEvidences(ctx context.Context, q store.Queryer, refs []cievents.HeadRef) ([]json.RawMessage, error) {
+	repos, shas := make([]string, len(refs)), make([]string, len(refs))
+	for i, ref := range refs {
+		repos[i], shas[i] = ref.Repo, ref.SHA
+	}
+	rows, err := q.Query(ctx, `select to_jsonb(e) from unnest($1::text[], $2::text[]) with ordinality as h (repo, sha, n)
+		cross join lateral ci_window_evidence_stamp(h.repo, h.sha) e order by h.n`, repos, shas)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[json.RawMessage])
+}
+
+type windowRead struct {
+	head cievents.Head
+	view cievents.WindowChecks
 }
 
 func readWindowRecord(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha, verdictAppID string) (cievents.Head, cievents.WindowChecks, error) {
+	records, err := readWindowRecords(ctx, pool, reader, []cievents.HeadRef{{Repo: repo, SHA: sha}}, verdictAppID)
+	if err != nil {
+		return cievents.Head{}, cievents.WindowChecks{}, err
+	}
+	return records[0].head, records[0].view, nil
+}
+
+func readWindowRecords(ctx context.Context, pool *store.Pool, reader cievents.Reader, refs []cievents.HeadRef, verdictAppID string) ([]windowRead, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return cievents.Head{}, cievents.WindowChecks{}, err
+		return nil, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	evidence, err := readWindowEvidence(ctx, tx, repo, sha)
+	evidence, err := readWindowEvidences(ctx, tx, refs)
 	if err != nil {
-		return cievents.Head{}, cievents.WindowChecks{}, err
+		return nil, err
 	}
+	heads, err := readHeadsBy(ctx, tx, reader, refs)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]windowRead, len(refs))
+	for i, head := range heads {
+		records[i].head = head
+		if head.Known {
+			records[i].view = windowView(head, verdictAppID)
+			records[i].view.Evidence = evidence[i]
+		}
+	}
+	return records, tx.Commit(ctx)
+}
+
+func readHeadsBy(ctx context.Context, tx pgx.Tx, reader cievents.Reader, refs []cievents.HeadRef) ([]cievents.Head, error) {
 	switch reader.(type) {
 	case cievents.StoreReader, *cievents.StoreReader:
-		reader = cievents.StoreReader{Queryer: tx}
+		return cievents.ReadHeads(ctx, tx, refs)
 	}
-	head, err := reader.Read(ctx, repo, sha)
-	if err != nil || !head.Known {
-		return head, cievents.WindowChecks{}, err
+	heads := make([]cievents.Head, len(refs))
+	for i, ref := range refs {
+		var err error
+		if heads[i], err = reader.Read(ctx, ref.Repo, ref.SHA); err != nil {
+			return nil, err
+		}
 	}
-	view := windowView(head, verdictAppID)
-	view.Evidence = evidence
-	return head, view, tx.Commit(ctx)
+	return heads, nil
 }
 
 func windowCheckLists(view cievents.WindowChecks) (failed, passed, running, strict []string) {
@@ -105,6 +150,8 @@ func windowEventStatuses(view cievents.WindowChecks) []mergewindow.CommitStatus 
 	return statuses
 }
 
+type windowRefusedKey struct{}
+
 func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
@@ -121,6 +168,9 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	defer rollbackOnItsOwnContext(ctx, tx)
 	stamp := mergewindow.CheckReads{}.Add(windowPullRequestCheckRuns(in), windowEventStatuses(in), windowObservedAt(ctx))
 	keepDelayedRead := func() (bool, error) {
+		if refused, asked := ctx.Value(windowRefusedKey{}).(*bool); asked {
+			*refused = true
+		}
 		if _, observed := ctx.Value(windowReadAtKey{}).(time.Time); !observed {
 			return false, nil
 		}

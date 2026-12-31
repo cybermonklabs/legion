@@ -269,13 +269,14 @@ func (r *Replayer) Attempts() map[string]int {
 }
 
 // ReplayOutcome is what one replay batch did: the rows it took, the rows applied and deleted by
-// kind, and the rows left to wait, parked poison, and published again.
+// kind, the rows left to wait, parked poison, and published again, and what the applied rows changed.
 type ReplayOutcome struct {
 	Rows        int
 	Applied     map[string]int
 	Retried     int
 	Poisoned    int
 	Republished int
+	Changed     []Applied
 }
 
 type parkedRow struct {
@@ -317,6 +318,7 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 	if err := MarkOwed(ctx, tx, applied); err != nil {
 		return outcome, err
 	}
+	outcome.Changed = applied
 	return outcome, tx.Commit(ctx)
 }
 

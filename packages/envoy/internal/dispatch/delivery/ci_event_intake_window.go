@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// CIWindow is what the CI intake records the merge window's view of a head by, after each batch
-// it commits (RecordHead): the window's repositories (DISPATCH_MERGE_WINDOW_REPOS), each as the
+// CIWindow is what the CI intake records the merge window's view of a head by, after the batches
+// that changed it committed (RecordHead): the window's repositories (DISPATCH_MERGE_WINDOW_REPOS), each as the
 // setting spells it, empty for none; the deployment's approval check, Name "" for none; and the
 // verdict App's id (DISPATCH_VERDICT_APP_ID). Projections times the check states each batch marks
 // owed, nil for none.
@@ -28,31 +29,6 @@ type CIWindow struct {
 	Projections   *ProjectionTimer
 }
 
-const ciWindowFailed = "dispatch ci intake: the merge window's view of a head was not recorded; the window's reconcile reads it again"
-
-func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result) {
-	if len(c.window.Repos) == 0 {
-		return
-	}
-	type head struct{ repo, sha string }
-	var heads []head
-	for _, result := range results {
-		for _, applied := range result.Applied {
-			repo, window := windowRepoOf(c.window.Repos, applied.Repo)
-			if changed := (head{repo, applied.SHA}); applied.EvidenceChanged() && window && applied.SHA != "" && !slices.Contains(heads, changed) {
-				heads = append(heads, changed)
-			}
-		}
-	}
-	reader := cievents.StoreReader{Queryer: c.pool}
-	for _, changed := range heads {
-		if err := c.window.RecordHead(ctx, c.pool, reader, changed.repo, changed.sha); err != nil && ctx.Err() == nil {
-			c.windowFailures.Inc()
-			c.tuning.log.Error(ciWindowFailed, "repo", changed.repo, "sha", changed.sha, "error", err)
-		}
-	}
-}
-
 // RecordHead records the window's view of sha, a head of repo, a repository of w.Repos as w spells
 // it, for each open pull request whose current head sha is (pull_request_heads): the view of the
 // record reader holds of the head (readWindowView's), each in its own transaction from pool
@@ -62,31 +38,95 @@ func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result) 
 // one direct read of the pull request (askWindowApprovalCheckRead), whose own guards ask at most
 // once for each run id. A head the record holds no row of records nothing.
 func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha string) error {
-	rows, err := pool.Query(ctx, `
-		select number from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open' order by number`, repo, sha)
+	_, errs := w.recordHeads(ctx, pool, reader, []cievents.HeadRef{{Repo: repo, SHA: sha}})
+	return errs[0]
+}
+
+func (w CIWindow) recordHeads(ctx context.Context, pool *store.Pool, reader cievents.Reader, heads []cievents.HeadRef) (moved []bool, errs []error) {
+	moved, errs = make([]bool, len(heads)), make([]error, len(heads))
+	pulls, err := openPullsAt(ctx, pool, heads)
 	if err != nil {
-		return fmt.Errorf("read the open pull requests of %s at %s: %w", repo, sha, err)
+		return moved, failEach(errs, err)
 	}
-	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
-	if err != nil || len(numbers) == 0 {
-		return err
+	var at []int
+	var refs []cievents.HeadRef
+	for i, ref := range heads {
+		if len(pulls[i]) > 0 {
+			at, refs = append(at, i), append(refs, ref)
+		}
 	}
-	record, view, err := readWindowRecord(ctx, pool, reader, repo, sha, w.VerdictAppID)
-	if err != nil || !record.Known {
-		return err
+	if len(refs) == 0 {
+		return moved, errs
+	}
+	records, err := readWindowRecords(ctx, pool, reader, refs, w.VerdictAppID)
+	switch {
+	case err != nil && len(heads) > 1:
+		for i, ref := range heads {
+			one, oneErrs := w.recordHeads(ctx, pool, reader, []cievents.HeadRef{ref})
+			moved[i], errs[i] = one[0], oneErrs[0]
+		}
+		return moved, errs
+	case err != nil:
+		return moved, failEach(errs, err)
 	}
 	readClock := w.ReadClock
 	if readClock == nil {
 		readClock = time.Now
 	}
 	ctx = withWindowReadAt(ctx, readClock())
+	for n, i := range at {
+		if !records[n].head.Known {
+			continue
+		}
+		var refused bool
+		errs[i] = w.recordPulls(context.WithValue(ctx, windowRefusedKey{}, &refused), pool, refs[n], pulls[i], records[n])
+		if errs[i] == nil && refused {
+			var evidence json.RawMessage
+			evidence, errs[i] = readWindowEvidence(ctx, pool, refs[n].Repo, refs[n].SHA)
+			moved[i] = errs[i] == nil && !bytes.Equal(evidence, records[n].view.Evidence)
+		}
+	}
+	return moved, errs
+}
+
+func failEach(errs []error, err error) []error {
+	for i := range errs {
+		errs[i] = err
+	}
+	return errs
+}
+
+func openPullsAt(ctx context.Context, pool *store.Pool, heads []cievents.HeadRef) ([][]int, error) {
+	repos, shas := make([]string, len(heads)), make([]string, len(heads))
+	for i, ref := range heads {
+		repos[i], shas[i] = ref.Repo, ref.SHA
+	}
+	rows, err := pool.Query(ctx, `
+		select h.n, p.number from unnest($1::text[], $2::text[]) with ordinality as h (repo, sha, n)
+		join pull_request_heads p on lower(p.repo) = lower(h.repo) and p.head_sha = h.sha and p.state = 'open'
+		order by h.n, p.number`, repos, shas)
+	if err != nil {
+		return nil, fmt.Errorf("read the open pull requests of %d heads: %w", len(heads), err)
+	}
+	pulls := make([][]int, len(heads))
+	var n, number int
+	if _, err := pgx.ForEachRow(rows, []any{&n, &number}, func() error {
+		pulls[n-1] = append(pulls[n-1], number)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the open pull requests of %d heads: %w", len(heads), err)
+	}
+	return pulls, nil
+}
+
+func (w CIWindow) recordPulls(ctx context.Context, pool *store.Pool, ref cievents.HeadRef, numbers []int, read windowRead) error {
 	var errs []error
 	for _, number := range numbers {
-		if err := w.recordPull(ctx, pool, repo, number, sha, view); err != nil {
-			errs = append(errs, fmt.Errorf("record the window's view of %s#%d at %s: %w", repo, number, sha, err))
+		if err := w.recordPull(ctx, pool, ref.Repo, number, ref.SHA, read.view); err != nil {
+			errs = append(errs, fmt.Errorf("record the window's view of %s#%d at %s: %w", ref.Repo, number, ref.SHA, err))
 		}
-		if err := journalWindowCheckRuns(ctx, pool, repo, number, sha, record); err != nil {
-			errs = append(errs, fmt.Errorf("journal the check runs of %s#%d at %s: %w", repo, number, sha, err))
+		if err := journalWindowCheckRuns(ctx, pool, ref.Repo, number, ref.SHA, read.head); err != nil {
+			errs = append(errs, fmt.Errorf("journal the check runs of %s#%d at %s: %w", ref.Repo, number, ref.SHA, err))
 		}
 	}
 	return errors.Join(errs...)

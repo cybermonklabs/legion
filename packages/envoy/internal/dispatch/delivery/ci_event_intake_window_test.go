@@ -60,7 +60,8 @@ func startWindowIntake(r *ciRig, window CIWindow) *CIIntake {
 		r.t.Fatalf("connect the CI intake: %v", err)
 	}
 	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), r.registry, r.metrics)
-	intake.window = window
+	intake.projections = window.Projections
+	r.runViews(intake, window, r.metrics)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
