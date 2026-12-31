@@ -212,7 +212,7 @@ func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("bus: read stream %s's index of %s: %w", r.stream, r.subject, err)
 		}
-		return info.State.Subjects[r.subject] > 0, nil
+		return len(info.State.Subjects) > 0, nil
 	}
 	return false, r.noLeaderAnswer()
 }

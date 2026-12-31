@@ -1144,6 +1144,26 @@ func (s *KnownSessions) rewriteLastSeen(ctx context.Context, watcher *kvwatch.Wa
 
 var errKnownUndecodable = errors.New("decode it")
 
+// ReadKnownSession reads a session's whole known-session record from the leader of kv's stream, for a reader
+// that keeps no KnownSessions and so opens no watch. It answers nats.ErrKeyNotFound for a session
+// without one.
+func ReadKnownSession(ctx context.Context, kv bus.KeyValue, sessionID string) (KnownSession, error) {
+	head, err := kv.ReadFromLeader(ctx, sessionID)
+	switch {
+	case err != nil:
+		return KnownSession{}, err
+	case head.Kind == bus.LeaderServerWritten:
+		return KnownSession{}, fmt.Errorf("%w: the server wrote it", errKnownUndecodable)
+	case head.Kind != bus.LeaderPut:
+		return KnownSession{}, nats.ErrKeyNotFound
+	}
+	record, _, _, _, err := readKnownWhole(ctx, kv, sessionID, head)
+	if err == nil && record.SessionID != sessionID {
+		err = fmt.Errorf("%w: it names another session", errKnownUndecodable)
+	}
+	return record, err
+}
+
 func readKnownWhole(ctx context.Context, kv bus.KeyValue, sessionID string, stored bus.LeaderEntry) (KnownSession, map[string]json.RawMessage, kvchunk.Layout, uint64, error) {
 	value, head, layout, revision, err := kvchunk.ReadHead(ctx, kv, sessionID, stored.Value, stored.Revision)
 	if err != nil {
