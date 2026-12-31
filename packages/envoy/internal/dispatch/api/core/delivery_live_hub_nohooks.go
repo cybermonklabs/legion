@@ -8,6 +8,4 @@ func (*hubTestHooks) note(deliveryHubNote) {}
 
 type generationTestHooks struct{}
 
-func newGenerationTestHooks() generationTestHooks { return generationTestHooks{} }
-
-func (*generationTestHooks) catchUpAsked() <-chan chan struct{} { return nil }
+func (*generationTestHooks) beforeHear() (ended func()) { return func() {} }

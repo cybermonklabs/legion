@@ -2,6 +2,8 @@
 
 package core
 
+import "sync"
+
 type hubTestHooks struct {
 	observe func(deliveryHubNote)
 }
@@ -12,16 +14,34 @@ func (h *hubTestHooks) note(n deliveryHubNote) {
 	}
 }
 
+// generationTestHooks holds the channels of the tests that wait for a catch-up (catchUpNow).
 type generationTestHooks struct {
-	barrier chan chan struct{}
+	askedMu sync.Mutex
+	asked   []chan struct{}
 }
 
-func newGenerationTestHooks() generationTestHooks {
-	return generationTestHooks{barrier: make(chan chan struct{})}
+func (g *generationTestHooks) ask() <-chan struct{} {
+	done := make(chan struct{})
+	g.askedMu.Lock()
+	defer g.askedMu.Unlock()
+	g.asked = append(g.asked, done)
+	return done
 }
 
-func (g *generationTestHooks) catchUpAsked() <-chan chan struct{} { return g.barrier }
+func (g *generationTestHooks) beforeHear() (ended func()) {
+	g.askedMu.Lock()
+	defer g.askedMu.Unlock()
+	asked := g.asked
+	g.asked = nil
+	return func() {
+		for _, done := range asked {
+			close(done)
+		}
+	}
+}
 
+// catchUpNow returns once a catch-up that began after the call has ended. It asks inside the put,
+// so that no hearing takes the test's channel without the change that makes it catch up.
 func (h *DeliveryHub) catchUpNow() {
 	h.mu.Lock()
 	g := h.generation
@@ -29,10 +49,13 @@ func (h *DeliveryHub) catchUpNow() {
 	if g == nil {
 		return
 	}
-	done := make(chan struct{})
+	var done <-chan struct{}
+	g.inbox.put(func(heard *hubHeard) {
+		heard.changes = true
+		done = g.ask()
+	})
 	select {
-	case g.barrier <- done:
-		<-done
+	case <-done:
 	case <-g.ctx.Done():
 	}
 }
