@@ -360,7 +360,7 @@ func TestStepDownSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
-func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
+func TestStepDownPublishesOnlyTheLeaderStepDownsOfNotificationsAndFanout(t *testing.T) {
 	forbidden := []string{
 		"$JS.API.STREAM.INFO.*",
 		"$JS.API.STREAM.NAMES",
@@ -380,8 +380,17 @@ func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
 		"notifications.>",
 	}
 	require.NotEmpty(t, natsgrant.StepDown().Publish, "StepDown() publishes nothing, so no entry can collide")
-	require.Empty(t, collisions(natsgrant.StepDown(), forbidden), "StepDown() publishes a subject past the notification stream's leader step-downs")
+	require.Empty(t, collisions(natsgrant.StepDown(), forbidden), "StepDown() publishes a subject past the leader step-downs of the notification stream and of fan-out's stores")
 	requireTheWholeJetStreamAPICollides(t, forbidden)
+	for _, moved := range []string{
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS",
+		"$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.fanout-log-0",
+		"$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout",
+		"$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.fanout-rows-0",
+		"$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout_liveness",
+	} {
+		require.NotEmpty(t, collisions(natsgrant.StepDown(), []string{moved}), "StepDown() cannot move the leader by %s", moved)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

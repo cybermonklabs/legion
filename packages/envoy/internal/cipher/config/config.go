@@ -1181,7 +1181,8 @@ type Config struct {
 	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
 	// -, or empty;
 	// stepdown is the leader step-down service, whose grant only publishes the leader
-	// step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
+	// step-downs of ENVOY_NOTIFICATIONS and of fan-out's two stores, with those of the readers of
+	// ENVOY_NOTIFICATIONS and of envoy_fanout, and subscribes its own inbox
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
 	// more than one, each its own account, and a client asks for one with the CONNECT user
 	// stepdown (natscred.StepDownUser), so its account may also hold an entry for the default

@@ -889,11 +889,16 @@ func ProofFrontier(projects []string) (Permissions, error) {
 
 const StepDownInbox = "_INBOX_envoy_stepdown"
 
+// StepDown moves a leader and does nothing else, for a person who repairs a hub on which a stream or a
+// reader stands still. Fan-out's liveness store has no reader of its own.
 func StepDown() Permissions {
 	return built(Permissions{
 		Publish: []string{
 			jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
 			jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
+			jsAPI + "STREAM.LEADER.STEPDOWN." + kvStream + native.FanoutBucket,
+			jsAPI + "CONSUMER.LEADER.STEPDOWN." + kvStream + native.FanoutBucket + ".>",
+			jsAPI + "STREAM.LEADER.STEPDOWN." + kvStream + topology.FanoutLivenessBucket,
 		},
 		Subscribe: []string{StepDownInbox + ".>"},
 	})

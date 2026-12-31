@@ -25,6 +25,11 @@ body: |-
   that renders static users takes these grants with its next render.
 
   The auth service offers login level 3, whose record adds the denies of fan-out's readers.
+
+  The login `stepdown` can also move the leaders of `envoy_fanout`, of its readers and of
+  `envoy_fanout_liveness`. At the containment cut, where these stores leave `JETSTREAM`, it does not
+  reach them. A hub that keeps this login as a static user takes the three subjects from
+  `natsgrant.StepDown()`.
 time: 2026-12-29T12:00:00Z
 custom:
   Issue: INFRA-8633

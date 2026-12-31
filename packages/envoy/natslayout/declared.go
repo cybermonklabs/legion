@@ -399,10 +399,13 @@ func declare(step Step, in Inputs) (Layout, error) {
 
 	var disjoint []DisjointPair
 	if step == StepContainment {
+		stepDowns := slices.DeleteFunc(natsgrant.StepDown().Publish, func(call string) bool {
+			return holder(calledStream(call)) != JetStreamAccount
+		})
 		for _, account := range storeAccounts {
 			reads := natsgrant.JSRead().Publish
 			if account == JetStreamAccount {
-				reads = append(reads, natsgrant.StepDown().Publish...)
+				reads = append(reads, stepDowns...)
 			}
 			for _, read := range reads {
 				b.service(account, ReaderAccount(account), read, readResponse)

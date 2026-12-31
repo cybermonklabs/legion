@@ -1556,6 +1556,27 @@
     "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.delivery-events",
     "crosses": true
   },
+  {
+    "kind": "stepdown",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "stepdown",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.fanout-rows-0",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "stepdown",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout_liveness",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
 
   {
     "kind": "ossv-find",
