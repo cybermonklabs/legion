@@ -212,3 +212,88 @@ func TestTheFeedsOfAPersonsWritesReachTheNextControllerOnceEachWhateverItMayRead
 		t.Errorf("OTHER's controller's subject stores %d copies, want none", copies)
 	}
 }
+
+// TestAProjectWithNoPublishedControllerRecordGetsOneFeedThatWaitsForItsController: a person creates
+// an issue in HELD, whose published controller holds HELD's controller role, and one in TT, which
+// has no controller record or one that no daemon published. HELD's feed reaches its controller at
+// once. TT gets exactly one feed, which the outbox parks while nobody claims TT's controller role,
+// and which reaches TT's controller exactly once after the claim.
+//
+// Negative control: with the published-controller checks of
+// 20261231161220_controller_feed_recipient_check, TT's create writes no feed.
+func TestAProjectWithNoPublishedControllerRecordGetsOneFeedThatWaitsForItsController(t *testing.T) {
+	t.Parallel()
+	for _, record := range []struct{ name, insert string }{
+		{"no controller record", ""},
+		{"a controller record no daemon published", `insert into project_controllers (project_key, session, written_at) values ('TT', 'ses_before_publication', now())`},
+	} {
+		t.Run(record.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newRoleRig(t)
+			const (
+				owner      = "alice"
+				heldRole   = "legion-held-controller"
+				heldHolder = "ses_feed_held_controller"
+			)
+			if _, err := rig.database.Pool.Exec(ctx, `
+				insert into projects (key, name, default_assignee, owner, visibility)
+				values ('TT', 'Test', $1, $1, 'public'), ('HELD', 'Held', $1, $1, 'public')`, owner); err != nil {
+				t.Fatalf("create the projects: %v", err)
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `
+				insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
+				values ('HELD', null, now(), 1, null)`); err != nil {
+				t.Fatalf("publish HELD's controller record: %v", err)
+			}
+			if record.insert != "" {
+				if _, err := rig.database.Pool.Exec(ctx, record.insert); err != nil {
+					t.Fatalf("write TT's controller record: %v", err)
+				}
+			}
+			rig.claim(t, heldRole, heldHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+			held := rig.receiver(t, heldHolder)
+			recv := rig.receiver(t, feedHolder)
+			handler := rig.writesRoute(t)
+			outbox := holding(t, parkingDeps(rig))
+			var since int64
+			if err := rig.database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&since); err != nil {
+				t.Fatalf("read the newest event: %v", err)
+			}
+
+			writeAs(t, handler, owner, http.MethodPost, "/api/v1/issues", map[string]any{"project": "HELD", "title": "An issue of a held project"}, http.StatusCreated)
+			heldFeeds := writtenFeeds(t, rig, "HELD", since)
+			if len(heldFeeds) != 1 {
+				t.Fatalf("the create in HELD wrote HELD feeds %v, want one", heldFeeds)
+			}
+			outbox.scan(ctx, unfenced{})
+			if forwards := held.receivedNow(t, rig.client); len(forwards) != 1 || forwards[0].SourceEventID != fmt.Sprint(heldFeeds[0]) {
+				t.Fatalf("HELD's controller received %d forwards, want HELD's one feed %d at once", len(forwards), heldFeeds[0])
+			}
+
+			writeAs(t, handler, owner, http.MethodPost, "/api/v1/issues", map[string]any{"project": "TT", "title": "An issue of a project with no published controller"}, http.StatusCreated)
+			feeds := writtenFeeds(t, rig, "TT", since)
+			if len(feeds) != 1 {
+				t.Fatalf("the create in TT wrote TT feeds %v, want one", feeds)
+			}
+			outbox.scan(ctx, unfenced{})
+			if row := readFeedRowState(t, rig.database, feeds[0]); row.attempts != 0 || !row.parked || row.published {
+				t.Fatalf("while nobody claims TT's controller role TT's feed has %d attempts, parked %t, published %t, want it parked",
+					row.attempts, row.parked, row.published)
+			}
+
+			rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+			if err := makeControllerFeedsDue(ctx, outbox.deps, []string{"TT"}); err != nil {
+				t.Fatalf("release TT's parked feeds: %v", err)
+			}
+			outbox.scan(ctx, unfenced{})
+			outbox.scan(ctx, unfenced{})
+			if copies := storedCopies(t, rig.client, recv.subject); copies != 1 {
+				t.Fatalf("TT's controller holds %d copies after its claim, want TT's one feed once", copies)
+			}
+			if forwards := recv.receivedNow(t, rig.client); len(forwards) != 1 || forwards[0].SourceEventID != fmt.Sprint(feeds[0]) {
+				t.Fatalf("TT's controller received %d forwards after its claim, want feed %d once", len(forwards), feeds[0])
+			}
+		})
+	}
+}
