@@ -44,7 +44,7 @@ var whatIsNoGate = map[string][]string{
 	"it shares its round trip with the content that the handler reads": {"asks.(*Reads).ReadWith", "api.(*server).commitRunReport", "core.(*PlanBackend).visibleTitles"},
 	"its answer is the same for every caller":                          {"core.(*Server).ReadLegionIssue", "core.(*Server).PrepareIssueWrite", "core.(*Server).storeArtifact", "core.ReadNewComment"},
 	"it asks who may make one change to a record":                      {"core.readIssuePriorityStanding"},
-	"it writes what the request asked for":                             {"writequeue.(*Writes).CommitReading"},
+	"it writes what the request asked for":                             {"writequeue.(*Writes).CommitReading", "writequeue.(*Writes).sendAfterWrites", "events.(*Broker).Append"},
 	"it reads the grant a run stored, not the request's credential":    {"core.(*Server).goingGrantCallerChecked"},
 	"it is a read that requests share":                                 {"core.(*GitHubSnippetFiles).Read"},
 }

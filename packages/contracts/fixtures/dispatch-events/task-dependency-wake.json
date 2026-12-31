@@ -7,5 +7,5 @@
   "issued_at": 1798600000000,
   "payload_summary": "TT-1 task dependency changed",
   "payload": "{\"id\":7001,\"issue_key\":\"TT-1\",\"project\":\"TT\",\"seq\":1,\"type\":\"workflow.task.dependency_changed\",\"actor\":{\"kind\":\"system\",\"id\":\"dispatch-task-dependency\"},\"notify\":false,\"quiet\":true,\"payload\":{}}",
-  "trace_id": "trace-7001"
+  "trace_id": "dispatch-7001"
 }

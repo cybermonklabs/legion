@@ -1070,21 +1070,50 @@ function privateRecordMatches(
   );
 }
 
+const TooLargeNoticeSchema = /* @__PURE__ */ lazySchema("TooLargeNoticeSchema", () =>
+  z.object({
+    reason: z.literal("too_large"),
+    event_id: z.string().min(1).optional(),
+    original_topic: z.string(),
+    stream_seq: z.number().int().positive(),
+    size: z.number().int().positive(),
+    frame_size: z.number().int().positive(),
+    max_payload: z.number().int().positive(),
+    source: z.literal("dispatch").optional(),
+    source_session: z.string().min(1).optional(),
+    payload_summary: z.string().min(1).optional(),
+    repo: z.string().min(1).optional(),
+    cut: z.array(z.string().min(1)).min(1).optional(),
+  })
+);
+
 function tooLargeRecordNoticeMatches(subject: string, envelope: InboundEnvelope): boolean {
+  const { event_id: noticeID, topic } = envelope;
   if (
     recordOrPrivateEventParts(subject) === undefined ||
     envelope.source !== "envoy" ||
     envelope.payload === undefined ||
-    envelope.event_id === undefined ||
-    envelope.dedupe_key !== `envoy.too_large.${envelope.event_id}`
+    (topic !== subject && topic !== publicForm(subject)) ||
+    noticeID === undefined ||
+    !/^[0-9a-f]{32}$/.test(noticeID) ||
+    envelope.dedupe_key !== `envoy.too_large.${noticeID}`
   ) {
     return false;
   }
-  const names = (topic: unknown) => topic === subject || topic === publicForm(subject);
-  const payload = parseFrameJSON(envelope.payload);
-  if (!names(envelope.topic) || !isObject(payload)) return false;
-  const { reason, original_topic: originalTopic } = payload;
-  return reason === "too_large" && names(originalTopic);
+  const read = TooLargeNoticeSchema.safeParse(parseFrameJSON(envelope.payload));
+  if (!read.success) return false;
+  const notice = read.data;
+  const { cut = [] } = notice;
+  return (
+    notice.original_topic === topic &&
+    (["event_id", "source", "payload_summary"] as const).every(
+      (field) => notice[field] !== undefined || cut.includes(field)
+    ) &&
+    envelope.source_event_id === (notice.event_id ?? noticeID) &&
+    typeof envelope.trace_id === "string" &&
+    envelope.trace_id !== "" &&
+    (envelope.issued_at ?? 0) > 0
+  );
 }
 
 function privateMessageMatches(subject: string, envelope: InboundEnvelope): boolean {
