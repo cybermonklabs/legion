@@ -214,6 +214,16 @@ func requireTaskOutcome(t *testing.T, what string, answer *httptest.ResponseReco
 	}
 }
 
+// requireTaskOutcomeUnknown reads a 503 answer whose code says the task's outcome is not known yet.
+func requireTaskOutcomeUnknown(t *testing.T, what string, answer *httptest.ResponseRecorder) {
+	t.Helper()
+	var refusal listenerwire.APIError
+	if answer.Code != http.StatusServiceUnavailable || json.Unmarshal(answer.Body.Bytes(), &refusal) != nil ||
+		refusal.Code != "task_outcome_unknown" {
+		t.Fatalf("%s: HTTP %d %s, want 503 with code task_outcome_unknown", what, answer.Code, answer.Body)
+	}
+}
+
 func tookTaskMessage(recipient, task string) string {
 	return "the recipient " + recipient + " took task " + task + " and has not answered yet; keep its recipient and call id when checking the outcome"
 }
@@ -344,8 +354,8 @@ func TestExactSessionTaskSenderLearnsABusyRecipientTookIt(t *testing.T) {
 
 // A recipient that took a task natively and then registers without native tasks never gets it again as
 // a message, neither from a repeat of the call nor from a check. Nor does a recipient whose offer is
-// still open. Once an offer has expired with no claim, a check still sends nothing and a repeat sends
-// the task as a message, once.
+// still open. Once an offer has expired with no claim, the first check or repeat sends the task as a
+// message, once, and later calls answer from that delivery.
 func TestExactSessionTaskIsSentAsAMessageOnlyAfterAnOfferExpiredUnclaimed(t *testing.T) {
 	rig := newTaskRouteRig(t)
 	sender := taskSender("BETA")
@@ -375,24 +385,69 @@ func TestExactSessionTaskIsSentAsAMessageOnlyAfterAnOfferExpiredUnclaimed(t *tes
 		tookTaskMessage(took.caller.Session, tookTask))
 	requireTaskOutcome(t, "the first call's answer for the offer nobody claimed", testwait.Receive(t, "the first call's answer", lapsedSent),
 		unknownTaskMessage(lapsedTask))
-	requireTaskOutcome(t, "a check after the offer expired unclaimed", rig.call(t, sender, listenerwire.TaskSendPath+"?check=1", lapsedBody),
-		unknownTaskMessage(lapsedTask))
-	requireNoStoredTaskMessage(t, rig, "after the repeats and checks of the task the recipient took", took.caller.Session)
-	requireNoStoredTaskMessage(t, rig, "before any repeat of the expired offer", lapsed.caller.Session)
-	if got := requireMessageReceipt(t, "a repeat after the offer expired unclaimed",
-		rig.call(t, sender, listenerwire.TaskSendPath, lapsedBody), lapsed.caller.Session); got != lapsedTask {
-		t.Fatalf("the repeat names task %s, want %s", got, lapsedTask)
-	}
-	stored, found := storedTaskMessage(t, rig, lapsed.caller.Session)
-	if !found || !bytes.Contains(stored.Data, []byte(lapsedMessage)) {
-		t.Fatalf("after the repeat the stream holds %v for %s, want the task's text", stored, lapsed.caller.Session)
-	}
-	if got := requireMessageReceipt(t, "a check after the task was sent as a message",
+	requireNoStoredTaskMessage(t, rig, "before any check or repeat after the offer expired", lapsed.caller.Session)
+	if got := requireMessageReceipt(t, "a check after the offer expired unclaimed",
 		rig.call(t, sender, listenerwire.TaskSendPath+"?check=1", lapsedBody), lapsed.caller.Session); got != lapsedTask {
 		t.Fatalf("the check names task %s, want %s", got, lapsedTask)
 	}
-	if again, found := storedTaskMessage(t, rig, lapsed.caller.Session); !found || again.Sequence != stored.Sequence {
-		t.Fatalf("after the check the stream holds %v for %s, want only the message at sequence %d", again, lapsed.caller.Session, stored.Sequence)
+	requireNoStoredTaskMessage(t, rig, "after the repeats and checks of the task the recipient took", took.caller.Session)
+	stored, found := storedTaskMessage(t, rig, lapsed.caller.Session)
+	if !found || !bytes.Contains(stored.Data, []byte(lapsedMessage)) {
+		t.Fatalf("after the check the stream holds %v for %s, want the task's text", stored, lapsed.caller.Session)
+	}
+	for _, call := range []struct{ what, path string }{
+		{"a second check", listenerwire.TaskSendPath + "?check=1"},
+		{"a repeat", listenerwire.TaskSendPath},
+	} {
+		if got := requireMessageReceipt(t, call.what+" after the task was sent as a message",
+			rig.call(t, sender, call.path, lapsedBody), lapsed.caller.Session); got != lapsedTask {
+			t.Fatalf("%s names task %s, want %s", call.what, got, lapsedTask)
+		}
+		if again, found := storedTaskMessage(t, rig, lapsed.caller.Session); !found || again.Sequence != stored.Sequence {
+			t.Fatalf("after %s the stream holds %v for %s, want only the message at sequence %d", call.what, again, lapsed.caller.Session, stored.Sequence)
+		}
+	}
+}
+
+// A task whose native offer expired before anyone claimed it still reaches a recipient that is no
+// longer live. The sender's check, the only retry its tool makes, sends the task as a message once,
+// and a second check answers from that delivery. The recipient cannot claim the expired offer, so the
+// task's text reaches it only as that message.
+func TestExactSessionTaskCheckSendsAnOfferThatExpiredUnclaimedAsAMessage(t *testing.T) {
+	rig := newTaskRouteRig(t)
+	sender := taskSender("BETA")
+	recipient := rig.registerTaskRecipient(t, true, "BETA")
+	const message = "Rotate the staging keys."
+	body := taskBody(sender, recipient.caller.Session, "expired-then-quiet", message)
+	sent := rig.start(t, sender, listenerwire.TaskSendPath, body)
+	task := recipient.woken(t, sent)
+	requireTaskOutcomeUnknown(t, "the first call's answer for the offer nobody claimed", testwait.Receive(t, "the first call's answer", sent))
+	// The recipient is still live on the registration the offer names, so only the offer's expiry can refuse it.
+	refusal := rig.call(t, recipient.caller, listenerwire.TaskClaimPath, recipient.access(task))
+	var refused listenerwire.APIError
+	if refusal.Code != http.StatusConflict || json.Unmarshal(refusal.Body.Bytes(), &refused) != nil ||
+		refused.Error != "the native task offer was already claimed or expired" {
+		t.Fatalf("a claim of the expired offer: HTTP %d %s, want 409 for the expired offer", refusal.Code, refusal.Body)
+	}
+	rig.harness.sessionClock.Advance(session.LiveWindow + time.Second)
+	if _, state := rig.deps.sessions.Lookup(recipient.caller.Session); state != session.Unresponsive {
+		t.Fatalf("%s reads %s past its live window, want unresponsive: the case below would prove nothing", recipient.caller.Session, state)
+	}
+	requireNoStoredTaskMessage(t, rig, "before the sender's check", recipient.caller.Session)
+	if got := requireMessageReceipt(t, "the sender's check after the offer expired unclaimed",
+		rig.call(t, sender, listenerwire.TaskSendPath+"?check=1", body), recipient.caller.Session); got != task {
+		t.Fatalf("the check names task %s, want %s", got, task)
+	}
+	stored, found := storedTaskMessage(t, rig, recipient.caller.Session)
+	if !found || !bytes.Contains(stored.Data, []byte(message)) {
+		t.Fatalf("after the check the stream holds %v for %s, want the task's text", stored, recipient.caller.Session)
+	}
+	if got := requireMessageReceipt(t, "the sender's second check",
+		rig.call(t, sender, listenerwire.TaskSendPath+"?check=1", body), recipient.caller.Session); got != task {
+		t.Fatalf("the second check names task %s, want %s", got, task)
+	}
+	if again, found := storedTaskMessage(t, rig, recipient.caller.Session); !found || again.Sequence != stored.Sequence {
+		t.Fatalf("after the second check the stream holds %v for %s, want only the message at sequence %d", again, recipient.caller.Session, stored.Sequence)
 	}
 }
 

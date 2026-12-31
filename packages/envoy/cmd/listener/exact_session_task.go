@@ -211,7 +211,9 @@ func taskPartition(sender, recipient []string) (string, bool) {
 // sendTaskAsMessage delivers a task as an ordinary message from the sending session, through the
 // send route and every rule it applies, and keeps the call's answer so a check or a repeat of the
 // same call finds it. A call whose native offer the recipient took, or could still take, is never
-// sent again as a message, and a check never sends.
+// sent again as a message. A check sends only a task whose native offer expired with no claim: the
+// sender's tool retries only by check, and a claim after expiry is refused, so the recipient can get
+// the text only from this message. A check with no earlier call sends nothing.
 func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, request listenerwire.TaskSendRequest, project string, checkOnly bool) {
 	hash := sha256.Sum256([]byte(request.SourceSession + "\x00" + request.CallID))
 	id := hex.EncodeToString(hash[:])
@@ -237,7 +239,7 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 	case err == nil && (prior.Claimed || prior.ReadOnly):
 		writeTaskTaken(w, request.TargetSession, taskID)
 		return
-	case err == nil && (checkOnly || prior.ExpiresAt > d.clk().Now().UnixNano()):
+	case err == nil && prior.ExpiresAt > d.clk().Now().UnixNano():
 		writeTaskUnknown(w, taskID)
 		return
 	case err == nil:
