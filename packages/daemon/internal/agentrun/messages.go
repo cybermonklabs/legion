@@ -129,12 +129,12 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 		case in:
 			a.mu.Unlock()
 			return a.stopReason(a.journal.Message(m.ID).Turn), nil
-		case a.free() && a.stopHolds(m.ID):
-			a.mu.Unlock()
-			return "", acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonStopped})
 		case !a.admits():
 			a.mu.Unlock()
 			return "", acphub.AdmissionClosed()
+		case a.free() && a.stopHolds(m.ID):
+			a.mu.Unlock()
+			return "", acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonStopped})
 		case a.free() && !a.owes():
 			held = &message{actor: m.Actor, blocks: m.Blocks}
 			a.messages[m.ID] = held
