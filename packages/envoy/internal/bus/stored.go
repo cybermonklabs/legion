@@ -110,11 +110,15 @@ func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint
 
 func (c *Client) nextStoredMessage(ctx context.Context, subject string, seq uint64, try readTry) (StoredMessage, error) {
 	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "next", from: seq}, func() (StoredMessage, error) {
-		return c.storedMessage(ctx, struct {
-			Seq     uint64 `json:"seq"`
-			NextFor string `json:"next_by_subj"`
-		}{Seq: seq, NextFor: subject}, try)
+		return c.searchStored(ctx, subject, seq, try)
 	}, func(end storedEnd) bool { return end.seq != 0 && end.seq >= seq })
+}
+
+func (c *Client) searchStored(ctx context.Context, subject string, seq uint64, try readTry) (StoredMessage, error) {
+	return c.storedMessage(ctx, struct {
+		Seq     uint64 `json:"seq"`
+		NextFor string `json:"next_by_subj"`
+	}{Seq: seq, NextFor: subject}, try)
 }
 
 type lastStoredMessageRequest struct {
@@ -395,6 +399,15 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 const unreadableSubjectLine = "envoy nats the stream's leader lists a message on the subject but cannot read it"
 
 func (c *Client) unreadableSubject(ctx context.Context, asked storedRead, newest uint64) error {
+	unreadable := &UnreadableSubjectError{Stream: Stream, Subject: asked.subject}
+	unreadable.unreported = func() { c.reportUnreadable(ctx, asked, newest) }
+	if ctx.Value(unreportedKey{}) == nil {
+		unreadable.Report()
+	}
+	return unreadable
+}
+
+func (c *Client) reportUnreadable(ctx context.Context, asked storedRead, newest uint64) {
 	owner, _ := ctx.Value(storedReadOwnerKey{}).(storedReadOwner)
 	listenerWriter := listenerUnreadableWriter(asked.subject)
 	kind, identityKey := "", ""
@@ -438,7 +451,6 @@ func (c *Client) unreadableSubject(ctx context.Context, asked storedRead, newest
 		attrs = append(attrs, slog.String("writer", writer))
 	}
 	c.log().LogAttrs(context.Background(), slog.LevelError, unreadableSubjectLine, attrs...)
-	return &UnreadableSubjectError{Stream: Stream, Subject: asked.subject}
 }
 
 func listenerUnreadableWriter(subject string) string {
@@ -951,6 +963,28 @@ func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[
 
 const KeptRoleClaimWindow = 60 * time.Second
 
+// KeptGap is a stretch of the stream's sequences, From and Through in it, that a lane's cursor moved past
+// while the stream's leader could not read the kept messages in it.
+//
+// Where the leader could not read the lane's cursor record either, From is 0, and Cursor says where to
+// look for that record: it is the lane's newest one at or before the sequence Cursor. The gap begins right
+// past the Kept of that record, and the gaps that the record names belong to the lane as well.
+//
+// Unconfirmed is the message in the gap whose forward got no answer, so its holder can have it already, or 0
+// where there is none. There is never a second one: a walk hands the messages of a gap over in their order
+// and stops at one that gets no answer.
+type KeptGap struct {
+	From        uint64 `json:"from,omitempty"`
+	Through     uint64 `json:"through"`
+	Cursor      uint64 `json:"cursor,omitempty"`
+	Unconfirmed uint64 `json:"unconfirmed,omitempty"`
+}
+
+// Holds reports whether seq lies in the gap, or, where nobody knows its start, at or before its end.
+func (g KeptGap) Holds(seq uint64) bool { return g.From <= seq && seq <= g.Through }
+
+// KeptRoleCursor is how far the walks of one kept lane got: they are done with every message up to Kept,
+// except for those in Gaps, whose later ones lie further on. Standing reads both together.
 type KeptRoleCursor struct {
 	Kept               uint64         `json:"kept"`
 	Claiming           uint64         `json:"claiming"`
@@ -958,6 +992,46 @@ type KeptRoleCursor struct {
 	ForwardUnconfirmed uint64         `json:"forward_unconfirmed,omitempty"`
 	EndID              string         `json:"end_id,omitempty"`
 	Notice             NoticeIdentity `json:"notice,omitzero"`
+	Gaps               []KeptGap      `json:"gaps,omitempty"`
+}
+
+// KeptStanding is what a lane's cursor says of one message on the lane.
+type KeptStanding uint8
+
+const (
+	// KeptOwed is a message that no walk of the lane is done with. It is still to be handed over, or to
+	// end with a notice to its sender.
+	KeptOwed KeptStanding = iota
+	// KeptDone is a message that a walk handed over or ended. Nobody may hand it over again.
+	KeptDone
+	// KeptUnknown is a message that can be either: the record that says so could not be read. Whoever
+	// hands it over can give it out twice, and whoever passes over it can lose it, so it waits until the
+	// record named by the gap (KeptGap.Cursor) is read, or has left the stream.
+	KeptUnknown
+)
+
+// Standing says for the message of the cursor's lane at stream sequence seq whether it is still owed: one
+// past Kept is, and so is one in a gap. It is the one answer to that question: the listener's sweep and
+// drains go by it, and so must every other program that takes over a lane or copies it. The zero cursor, of
+// a lane that no walk has written one for, owes every message.
+//
+// The cursor knows only sequences. It does not know whether a message of the lane stands at seq, nor
+// whether the stream's leader can read it. While Claiming names a message, a walk can be about to hand
+// that one over (ClaimOutstanding).
+func (c KeptRoleCursor) Standing(seq uint64) KeptStanding {
+	if seq > c.Kept {
+		return KeptOwed
+	}
+	for _, gap := range c.Gaps {
+		switch {
+		case !gap.Holds(seq):
+		case gap.Cursor != 0:
+			return KeptUnknown
+		default:
+			return KeptOwed
+		}
+	}
+	return KeptDone
 }
 
 func (c KeptRoleCursor) ClaimOutstanding(written time.Time, now func() time.Time) bool {
