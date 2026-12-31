@@ -73,6 +73,7 @@ go_test(
         "decision_node_hooks_test.go",
         "decision_node_test.go",
         "decisions_test.go",
+        "direct_schema_kinds_test.go",
         "document_asks_v2_test.go",
         "every_question_reaches_a_person_test.go",
         "later_post_answers_test.go",

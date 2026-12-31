@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
 )
 
@@ -73,6 +74,7 @@ type connectOpts struct {
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
 	consumerNames               consumernames.Mode
+	sourceCheck                 bool
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	refusedSubscriptions        bool
 	connectionChanged           func(up bool, err error)
@@ -232,6 +234,11 @@ func WithConsumerNames(mode consumernames.Mode) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.consumerNames = mode })
 }
 
+// WithSourceCheck keeps publisher-origin headers when the listener's source rule is enabled.
+func WithSourceCheck(enabled bool) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.sourceCheck = enabled })
+}
+
 func WithLogger(logger *slog.Logger) DialOption {
 	return func(o *connectOpts) { o.logger = logger }
 }
@@ -378,6 +385,8 @@ type Client struct {
 	windowClock                 clock.Clock
 	ciDeliveries                sync.Map
 	consumerNames               consumernames.Mode
+	sourceCheck                 bool
+	lastStreamID                atomic.Pointer[string]
 	consumerAnswered            atomic.Bool
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
@@ -691,6 +700,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		windowClock:                 opts.windowClock,
 		clientTestHooks:             opts.testHooks.ofClient(),
 		consumerNames:               opts.consumerNames,
+		sourceCheck:                 opts.sourceCheck,
 		streamMessageReads:          opts.streamMessageReads,
 		maxPayloadCap:               opts.maxPayloadCap,
 		inboxPrefix:                 opts.inboxPrefix,
@@ -1295,7 +1305,12 @@ func (c *Client) subscribeCore(next recoverableSubscription) (*nats.Subscription
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	c.mu.Unlock()
-	return c.registerSubscription(next, conn, js)
+	c.beforeCoreSubscriptionForTest()
+	sub, err := c.registerSubscription(next, conn, js)
+	if err == nil {
+		c.afterCoreSubscriptionForTest(sub)
+	}
+	return sub, err
 }
 
 func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
@@ -1326,22 +1341,25 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 	return sub, nil
 }
 
+// DrainSubscription retires the registration for which Subscribe or SubscribeCore returned sub, so
+// that no recovery binds it again, and stops the subscription the registration holds, which a
+// recovery may have bound in place of sub. It waits for a bind of the registration in flight, and
+// leaves a later registration that replaced it as it is.
+//
+// It returns the subscription that is draining, for the caller to wait on, or nil where none is. A
+// JetStream subscription that loses its connection is unsubscribed, since JetStream delivers its
+// unread messages again. Core NATS does not, so a core subscription still hands its handler the
+// messages it holds after a reconnect.
 func (c *Client) DrainSubscription(sub *nats.Subscription) (*nats.Subscription, error) {
-	if sub == nil {
+	active, transport := c.retire(sub)
+	if active == nil {
 		return nil, nil
 	}
-	c.subscriptionsMu.Lock()
-	subscription := &c.subscriptions[jetStreamSubscription]
-	c.awaitBindLocked(subscription)
-	if subscription.subscribed != sub {
-		c.subscriptionsMu.Unlock()
-		return nil, nil
-	}
-	active := subscription.active
-	*subscription = recoverableSubscription{transport: jetStreamSubscription}
-	c.subscriptionsMu.Unlock()
-	if active == nil || !active.IsValid() {
-		return nil, nil
+	if transport == coreSubscription {
+		if err := active.Drain(); err != nil {
+			return nil, err
+		}
+		return active, nil
 	}
 	changed := c.ConnectionChanged()
 	conn := c.Connection()
@@ -1357,6 +1375,29 @@ func (c *Client) DrainSubscription(sub *nats.Subscription) (*nats.Subscription, 
 	}
 	go c.watchDrain(active, conn, reconnects, changed)
 	return active, nil
+}
+
+func (c *Client) retire(sub *nats.Subscription) (*nats.Subscription, subscriptionTransport) {
+	if sub == nil {
+		return nil, 0
+	}
+	c.subscriptionsMu.Lock()
+	defer c.subscriptionsMu.Unlock()
+	index := slices.IndexFunc(c.subscriptions[:], func(s recoverableSubscription) bool { return s.subscribed == sub })
+	if index < 0 {
+		return nil, 0
+	}
+	subscription := &c.subscriptions[index]
+	c.awaitBindLocked(subscription)
+	if subscription.subscribed != sub {
+		return nil, 0
+	}
+	active, transport := subscription.active, subscription.transport
+	*subscription = recoverableSubscription{transport: transport}
+	if !active.IsValid() {
+		return nil, 0
+	}
+	return active, transport
 }
 
 const drainWatchStep = 10 * time.Millisecond
@@ -1384,6 +1425,10 @@ func (c *Client) watchDrain(active *nats.Subscription, conn *nats.Conn, reconnec
 }
 
 func (c *Client) ReleaseFailed(subject string) { c.releaseFailed(jetStreamSubscription, subject) }
+
+// ReleaseFailedCore gives up the registration that a SubscribeCore which returned an error left for subject, so
+// that no recovery binds it.
+func (c *Client) ReleaseFailedCore(subject string) { c.releaseFailed(coreSubscription, subject) }
 
 func (c *Client) releaseFailed(transport subscriptionTransport, subject string) {
 	c.beforeFailedReleaseForTest()
@@ -2176,12 +2221,16 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 }
 
 // PublishSessionCopy stores item on subject, a subject of one session's own, under msgID, and reports
-// whether the stream already held it. It refuses a copy that SessionCopyTooLarge would.
+// whether the stream already held it. It refuses a copy that leaves less than native.OriginHeaderRoomBytes
+// free under the server's max payload.
 func (c *Client) PublishSessionCopy(ctx context.Context, subject string, item contracts.Envelope, msgID string) (duplicate bool, err error) {
-	if err := c.SessionCopyTooLarge(item, msgID); err != nil {
+	if err := c.sessionCopyTooLarge(item, msgIDHeader(msgID)); err != nil {
 		return false, err
 	}
-	ack, err := c.PublishStoredAck(ctx, subject, item, msgID)
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
+		return false, subjectNotDeployed(subject)
+	}
+	ack, err := c.publishStoredEnvelope(ctx, subject, item, msgID, nil, nil, native.OriginHeaderRoomBytes)
 	return ack.Duplicate, err
 }
 
@@ -2205,10 +2254,10 @@ func (c *Client) publishStoredAck(ctx context.Context, subject string, item cont
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredEnvelope(ctx, subject, item, msgID, header, originDropped)
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, header, originDropped, 0)
 }
 
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope), room int64) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
@@ -2223,7 +2272,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 	if err := c.fitForward(msg, item, originDropped); err != nil {
 		return StoredAck{}, err
 	}
-	return c.sendStoredWithin(ctx, msg)
+	return c.sendStoredWithin(ctx, msg, room)
 }
 
 func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
@@ -2249,7 +2298,7 @@ func (c *Client) publishJetStream(ctx context.Context, subject string, item cont
 	if err := c.lineFits(msg, muxReply); err != nil {
 		return StoredAck{}, err
 	}
-	ack, err := c.sendStoredWithin(ctx, msg)
+	ack, err := c.sendStoredWithin(ctx, msg, 0)
 	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
 		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
 	}
@@ -2283,7 +2332,7 @@ func unacknowledged(err error, mayHold bool) error {
 
 var errHandleReplaced = errors.New("bus: the send's JetStream context is of a connection the client has replaced")
 
-func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, error) {
+func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (StoredAck, error) {
 	once := msg.Header.Get(nats.ExpectedLastSubjSeqHdr) != "" || msg.Header.Get(nats.MsgIdHdr) == ""
 	type answer struct {
 		ack *nats.PubAck
@@ -2303,6 +2352,15 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 			ack, err := RequestOnConnection(ctx, c, func(bound context.Context) (*nats.PubAck, error) {
 				if c.Connection() != handleConn {
 					return nil, c.lostOrClosed(errHandleReplaced, true)
+				}
+				if room > 0 {
+					limit, answered := c.payloadLimitOf(handleConn)
+					if !answered || limit <= 0 {
+						return nil, c.lostOrClosed(ErrReconnecting, true)
+					}
+					if err := tooLargeLeaving(room, int64(MessageBytes(out)), limit); err != nil {
+						return nil, err
+					}
 				}
 				return js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
 			})
@@ -2444,16 +2502,16 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 		return StoredAck{}, err
 	}
 	msg.Data = bytes.Clone(data)
-	return c.sendStored(ctx, msg)
+	return c.sendStored(ctx, msg, 0)
 }
 
-func (c *Client) sendStoredWithin(ctx context.Context, msg *nats.Msg) (StoredAck, error) {
+func (c *Client) sendStoredWithin(ctx context.Context, msg *nats.Msg, room int64) (StoredAck, error) {
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, PublishBound)
 	defer cancel()
 	if err := c.connForRequest(ctx); err != nil {
 		return StoredAck{}, err
 	}
-	return c.sendStored(ctx, msg)
+	return c.sendStored(ctx, msg, room)
 }
 
 func cursorMoved(err error) error {
@@ -2694,4 +2752,9 @@ func readPublishAcknowledgement(data []byte) (publishAcknowledgement, bool) {
 		return publishAcknowledgement{}, false
 	}
 	return ack, ack.Error != nil || (ack.Stream != "" && ack.Seq > 0)
+}
+
+// SourceCheckEnabled reports whether this client's listener checks publisher sources and topics.
+func (c *Client) SourceCheckEnabled() bool {
+	return c != nil && c.sourceCheck
 }
