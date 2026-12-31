@@ -24,7 +24,13 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
-import { AskRecipients, type AskRecipientsProps, reachLabel, reachRows } from "./AskRecipients";
+import {
+  AskReaches,
+  AskRecipients,
+  type AskRecipientsProps,
+  reachLabel,
+  reachRows,
+} from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
 function agent(sessionId: string, title: string): Agent {
@@ -925,6 +931,59 @@ test("the card's closed Reaches keeps no count of an earlier read of the subscri
     ).toBe("Reaches 3");
   } finally {
     page.unmount();
+  }
+});
+
+test("the card's closed Reaches reads the subscribers only for an ask the reader stays on: none when the card goes in the task that drew it, one when it stays", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
+    subscriber("b0b0b0b0b0b0b0b0", "Platform PO"),
+  ]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const card = (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AskReaches
+          ask={{ artifact_id: null, id: "ask-1", issue_key: "CORE-1" }}
+          thread={undefined}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const passed = render(card);
+    expect(
+      passed.container.querySelector("[data-ask-reaches]"),
+      "the closed Reaches of the card passed over"
+    ).not.toBeNull();
+    passed.unmount();
+    await afterFrameAndTasks();
+    expect(
+      getIssueSubscribers,
+      "the subscribers reads of a card gone in the task that drew it"
+    ).not.toHaveBeenCalled();
+
+    const stayed = render(card);
+    try {
+      expect(
+        await within(stayed.container).findByRole("button", {
+          expanded: false,
+          name: "Reaches 1",
+        })
+      ).toBeTruthy();
+      await afterFrameAndTasks();
+      expect(
+        getIssueSubscribers,
+        "the subscribers reads of a card the reader stays on"
+      ).toHaveBeenCalledTimes(1);
+      expect(getIssueSubscribers).toHaveBeenCalledWith("CORE-1");
+    } finally {
+      stayed.unmount();
+    }
+  } finally {
+    listAgentStates.mockRestore();
+    getIssueSubscribers.mockRestore();
   }
 });
 

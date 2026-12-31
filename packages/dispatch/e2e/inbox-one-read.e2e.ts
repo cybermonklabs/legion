@@ -12,7 +12,7 @@ import {
   requestApproval,
 } from "./api";
 import { resizeTo } from "./frames";
-import { readingView } from "./inbox-pane";
+import { inboxPane, readingView } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
   agentRowId,
@@ -343,6 +343,33 @@ test("Assignee maps onto waiting_on: one person, two people and Everyone, and th
   }
 });
 
+async function expectOpenedCardCounted(page: Page): Promise<void> {
+  const item = new URL(page.url()).searchParams.get("item") ?? "";
+  const id = item.slice(item.indexOf(":") + 1);
+  const card = inboxPane(page)
+    .locator(`[data-ask-card="${id}"], [data-inbox-thread-card="${id}"]`)
+    .first();
+  await expect(card, `the card of ${item}`).toBeVisible();
+  await page.evaluate(() => {
+    const ran = Promise.withResolvers<void>();
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => {
+          port1.close();
+          ran.resolve();
+        };
+        port2.postMessage(null);
+      })
+    );
+    return ran.promise;
+  });
+  const reaches = card.locator("[data-ask-reaches]");
+  if ((await reaches.count()) > 0) {
+    await expect(reaches.first(), `the Reaches of ${item}`).toHaveText(/^Reaches \d+$/);
+  }
+}
+
 // SLOW(>=2s): the shared seed, then the ask opened, its issue's subscribers held, left and opened again.
 test("opening an ask draws its whole thread from the list's answer and reads nothing but its issue's subscribers, once though it opens again, and nothing moves when Reaches comes @phone", async ({
   browser,
@@ -385,6 +412,7 @@ test("opening an ask draws its whole thread from the list's answer and reads not
         const before = page.url();
         await page.keyboard.press("j");
         await expect.poll(() => page.url()).not.toBe(before);
+        await expectOpenedCardCounted(page);
       }
       expect(page.url()).toContain(`item=${seeded.question}`);
     }
