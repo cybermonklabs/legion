@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -51,10 +50,17 @@ type droppingDispatch struct {
 	historyAfterRows map[string][]int
 	links            map[string][]dispatch.IssueLink
 	statusesByIssue  map[string]dispatch.WorkflowStatus
+	eventIDs         map[reconcileEventRevision]int64
+	nextEventID      int64
 	native           bool
 	rowErrs          map[string]error
 	logDelay         time.Duration
 	onLog            func(key string)
+}
+
+type reconcileEventRevision struct {
+	key string
+	seq int64
 }
 
 func (d *droppingDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -210,7 +216,7 @@ func (d *droppingDispatch) moveWith(t *testing.T, key, changed string, by dispat
 	}
 	maps.Copy(payload, extra)
 	kind := "issue.updated"
-	id := d.eventNumber(key, summary.LastSeq)
+	id := d.recordEventNumber(key, summary.LastSeq)
 	atTime := time.Date(2026, 10, 23, 17, 0, int(summary.LastSeq), 0, time.UTC)
 	if d.native {
 		if wasLabeled && !summary.HandedOver {
@@ -250,14 +256,23 @@ func (d *droppingDispatch) moveWith(t *testing.T, key, changed string, by dispat
 }
 
 func (d *droppingDispatch) eventNumber(key string, seq int64) int64 {
-	if !d.native || key == reconcileRunning {
+	if !d.native {
 		return 1000 + seq
 	}
-	number, err := strconv.ParseInt(strings.TrimPrefix(key, "CAPTURE-"), 10, 64)
-	if err != nil {
-		panic("invalid issue key in reconcile fixture: " + key)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.eventIDs[reconcileEventRevision{key, seq}]
+}
+
+// Dispatch orders historical membership across issues by event ID. Allocate IDs in
+// commit order, while each individual issue still has its own revision sequence.
+func (d *droppingDispatch) recordEventNumber(key string, seq int64) int64 {
+	if !d.native {
+		return 1000 + seq
 	}
-	return number*1000 + seq
+	d.nextEventID++
+	d.eventIDs[reconcileEventRevision{key, seq}] = d.nextEventID
+	return d.nextEventID
 }
 
 func (d *droppingDispatch) assertScopedBacklogReads(t *testing.T) {
@@ -374,6 +389,8 @@ func newNativeIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	})
 	r.client.native = true
 	r.client.statusesByIssue = make(map[string]dispatch.WorkflowStatus)
+	r.client.eventIDs = make(map[reconcileEventRevision]int64)
+	r.client.nextEventID = 1000
 	r.client.logs = make(map[string][]json.RawMessage)
 	for _, summary := range r.client.listed {
 		r.client.seedHistory(summary)
@@ -418,7 +435,7 @@ func (d *droppingDispatch) seedHistory(summary dispatch.IssueSummary) {
 		payload["parent"] = *summary.Parent
 	}
 	d.logs[summary.Key] = []json.RawMessage{(busEvent{
-		ID: d.eventNumber(summary.Key, summary.LastSeq), Key: summary.Key, Seq: summary.LastSeq, Type: "issue.created",
+		ID: d.recordEventNumber(summary.Key, summary.LastSeq), Key: summary.Key, Seq: summary.LastSeq, Type: "issue.created",
 		Actor: map[string]any{"kind": aPerson.Kind, "id": aPerson.ID}, Payload: payload,
 		At: time.Date(2026, 10, 23, 17, 0, int(summary.LastSeq), 0, time.UTC),
 	}).raw()}
@@ -750,8 +767,8 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 	})
 }
 
-func deliveredID(event intake.DispatchIssue) string {
-	return intake.DispatchEventID(1000 + event.Seq)
+func (r *issueReconcileRig) deliveredID(event intake.DispatchIssue) string {
+	return intake.DispatchEventID(r.client.eventNumber(event.Key, event.Seq))
 }
 
 func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *testing.T) {
@@ -792,10 +809,10 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 			}
 			out.read = readIssue(t, rig.w.pool, reconcileRunning)
 			if !givenUp {
-				rig.deliver(t, deliveredID(moved), moved)
+				rig.deliver(t, rig.deliveredID(moved), moved)
 			}
 			if !laterFirst {
-				rig.deliver(t, deliveredID(edited), edited)
+				rig.deliver(t, rig.deliveredID(edited), edited)
 			}
 			if givenUp {
 				answer, err := rig.replayAnswer(t, given, true)

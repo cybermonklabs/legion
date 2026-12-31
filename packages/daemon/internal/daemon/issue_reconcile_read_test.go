@@ -137,8 +137,8 @@ func TestALaterNativeDeliverySettlesAnOlderTodoGiveUp(t *testing.T) {
 		summary.Status = "todo"
 	})
 	given := rig.giveUp(t, todo, 11)
-	if before := rig.giveUpRecord(t, given.ID); before.EventID != deliveredID(todo) || !before.ClosedAt.IsZero() {
-		t.Fatalf("premise: the Todo give-up has event %s and outcome %q, want open for %s", before.EventID, before.ClosedHow, deliveredID(todo))
+	if before := rig.giveUpRecord(t, given.ID); before.EventID != rig.deliveredID(todo) || !before.ClosedAt.IsZero() {
+		t.Fatalf("premise: the Todo give-up has event %s and outcome %q, want open for %s", before.EventID, before.ClosedHow, rig.deliveredID(todo))
 	}
 
 	renamed := rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) {
