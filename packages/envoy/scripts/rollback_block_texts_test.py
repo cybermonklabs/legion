@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import time
 import unittest
 import urllib.parse
 import uuid
@@ -177,6 +178,38 @@ class RollbackTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.require_restored()
 
+    def test_rollback_waits_for_a_snapshot_from_before_the_restore(self):
+        reader = subprocess.Popen(["psql", "-X", "-A", "-t", "-q", "-v", "ON_ERROR_STOP=1"], text=True, bufsize=1,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  env=dict(self.environment, PGAPPNAME="old_snapshot"))
+        self.addCleanup(reader.communicate)
+        reader.stdin.write("begin isolation level repeatable read read only;\n"
+                           "select pg_backend_pid() from pg_current_snapshot();\n")
+        pid = reader.stdout.readline().strip()
+
+        stopped = self.rollback("--batch-size", "1", "--snapshot-wait", "1")
+        reader.stdin.write("select coalesce(json_object_agg(block_id, text), '{}') from document_block_history "
+                           "where block_id in ('a', 'b') and present;\n")
+        self.assertEqual(json.loads(reader.stdout.readline()), TEXTS)
+        self.assertNotEqual(stopped.returncode, 0, stopped.stdout)
+        self.assertIn("pid %s (%s, old_snapshot)" % (pid, self.database), stopped.stderr)
+        self.assertEqual(self.sql("select count(kept_text) from document_block_texts"), "3")
+        self.assertEqual(self.sql("select count(*) from schema_migrations"), "4")
+        self.assertEqual(self.sql("select count(*) from pg_constraint where conname = 'document_block_texts_rollback_whole'"), "0")
+
+        waiting = subprocess.Popen(["bash", str(SCRIPTS / "rollback-block-texts.sh")], text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.environment)
+        self.addCleanup(waiting.communicate)
+        while waiting.poll() is None and self.sql(
+                "select count(*) from pg_stat_activity where datname = current_database() and state = 'active' "
+                "and query like 'select pg_temp.wait_for_older_snapshots%'") == "0":
+            time.sleep(0.05)
+        self.assertIsNone(waiting.poll(), "the rollback did not wait for the open snapshot")
+        reader.communicate("commit;\n")
+        _, stderr = waiting.communicate()
+        self.assertEqual(waiting.returncode, 0, stderr)
+        self.require_restored()
+
     def test_an_unpaused_pass_refuses_rollback(self):
         self.sql("update document_block_text_compaction set paused = false")
         result = self.rollback()
@@ -184,9 +217,11 @@ class RollbackTest(unittest.TestCase):
         self.assertIn("Pause the block-text pass before rollback", result.stderr)
         self.assertEqual(self.sql("select count(*) from document_block_texts where shortened_version is not null"), "2")
 
-    def test_a_nonpositive_batch_size_is_refused_before_connecting(self):
-        result = self.rollback("--batch-size", "0")
-        self.assertEqual(result.returncode, 2, result.stderr)
+    def test_a_number_out_of_range_is_refused_before_connecting(self):
+        for option, value in (("--batch-size", "0"), ("--snapshot-wait", "0"), ("--snapshot-wait", "soon")):
+            with self.subTest(option=option, value=value):
+                result = self.rollback(option, value)
+                self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(self.sql("select count(*) from document_block_texts where shortened_version is not null"), "2")
 
 

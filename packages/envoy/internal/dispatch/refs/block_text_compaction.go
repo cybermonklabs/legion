@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -166,7 +167,7 @@ const (
 )
 
 func (batch *BlockTextCompactionBatch) goesPast(err error) bool {
-	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.IdleInTransactionSessionTimeout, transactionTimeout) ||
+	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.IdleInTransactionSessionTimeout, sqlstate.TransactionTimeout) ||
 		batch.step == rebuildsVersions && isDamage(err)
 }
 
@@ -252,8 +253,6 @@ func compactBlockTextsWithin(ctx context.Context, pool blockTextCompactionPool, 
 	}
 	return batch, nil
 }
-
-const transactionTimeout = "25P04"
 
 func tryCompactBlockTexts(ctx context.Context, pool blockTextCompactionPool, after BlockTextCompactionCursor, limits blockTextCompactionLimits) (BlockTextCompactionBatch, error) {
 	batch := BlockTextCompactionBatch{Next: after}

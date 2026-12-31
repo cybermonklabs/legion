@@ -95,24 +95,11 @@ func TestBlockTextCompactionKeepsTheRuleAndReadsEveryOriginalByte(t *testing.T) 
 			if _, err := database.Pool.Exec(ctx, `update document_block_text_compaction set paused = false`); err != nil {
 				t.Fatal(err)
 			}
-			var cursor BlockTextCompactionCursor
-			shortened := int64(0)
-			for batches := 0; ; batches++ {
-				if batches > 100 {
-					t.Fatal("compaction did not reach the end")
-				}
-				batch, err := CompactBlockTextsBatch(ctx, database.Pool, cursor)
-				if err != nil {
-					t.Fatal(err)
-				}
-				shortened += batch.Shortened
-				if batch.VersionBytes > blockTextCompactionDefaults.versionBytes {
-					t.Errorf("batch rebuilt %d bytes, limit %d", batch.VersionBytes, blockTextCompactionDefaults.versionBytes)
-				}
-				cursor = batch.Next
-				if batch.Done {
-					break
-				}
+			pass := compactToTheEnd(t, 101, func(after BlockTextCompactionCursor) (BlockTextCompactionBatch, error) {
+				return CompactBlockTextsBatch(ctx, database.Pool, after)
+			})
+			if pass.versionBytes > blockTextCompactionDefaults.versionBytes {
+				t.Errorf("a batch rebuilt %d bytes, limit %d", pass.versionBytes, blockTextCompactionDefaults.versionBytes)
 			}
 			wantShortened := int64(0)
 			for _, b := range blocks {
@@ -134,8 +121,8 @@ func TestBlockTextCompactionKeepsTheRuleAndReadsEveryOriginalByte(t *testing.T) 
 					t.Errorf("%s: kept=%v marked=%v present=%v bytes=%d, want shorten=%v and %d original bytes", b.id, kept != nil, marked, present, len(got), b.shorten, len(b.text))
 				}
 			}
-			if shortened != wantShortened {
-				t.Errorf("shortened %d rows, want %d", shortened, wantShortened)
+			if pass.shortened != wantShortened {
+				t.Errorf("shortened %d rows, want %d", pass.shortened, wantShortened)
 			}
 			var removals int
 			var returned bool

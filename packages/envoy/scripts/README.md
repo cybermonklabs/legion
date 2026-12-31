@@ -65,12 +65,15 @@ The pass goes past what it cannot shorten, and names the document (`skipped_docu
 
 - A text whose update ran out of time, because another transaction held its row, stays whole alone, and the line names its block (`skipped_block`).
 
-The pass does not go past a row of `document_block_texts` whose stored text is damaged on the disk.
-It stops there and logs `dispatch: block text compaction failed` with the server's error each minute, and no text after that row is shortened until you recover the row from a backup.
+A pass does not go past a row of `document_block_texts` whose stored text is damaged on the disk.
+It stops there and logs `dispatch: block text compaction failed` with the server's error each minute.
+Short passes still run where the pass over the whole table stopped, but where a short pass stopped, neither kind goes on.
+Recover the row from a backup.
 
 ### Roll back to the earlier schema
 
-Run `packages/envoy/scripts/rollback-block-texts.sh` before rolling Dispatch back past the release that writes through `document_block_text_store`.
+Dispatch can go back to `legion-envoy-v64.5.0` or a later release with no script: those releases read a shortened text through `document_block_history` and save through `document_block_text_store`.
+Every older release writes the column `text`, so run `packages/envoy/scripts/rollback-block-texts.sh` before you go back to one.
 It restores shortened block texts from their versions, checks each SHA-256, renames `kept_text` back to `text`, and removes the records of the range migrations that were applied.
 A later upgrade applies those migrations again.
 
@@ -78,36 +81,44 @@ Use a checkout that holds the script and its migration files.
 Connect with libpq's `PGHOST`, `PGPORT`, `PGDATABASE` and `PGUSER`, and supply the password through `PGPASSFILE` or `PGPASSWORD`.
 The database role must own the affected tables and views.
 
-1. Pause the pass:
+1. Deploy `legion-envoy-v64.5.0` or a later release that does not hold the migration `20261229071433_document_block_texts_kept_text`, and wait until it alone serves.
+   A server that holds the migration applies it again at each start, and then the older release fails at its first save of a block's text.
+
+2. Pause the pass:
 
    ```sh
    psql -X --no-password -v ON_ERROR_STOP=1 -c \
      'update public.document_block_text_compaction set paused = true where singleton'
    ```
 
-2. Restore the texts and undo the schema change:
+3. Restore the texts and undo the schema change:
 
    ```sh
    packages/envoy/scripts/rollback-block-texts.sh --batch-size 100
    ```
 
-3. Right before the deploy, check that the table has the column `text`:
+4. Right before the deploy, check that the table has the column `text`:
 
    ```sh
    psql -X --no-password -v ON_ERROR_STOP=1 -At -c \
      "select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'document_block_texts' and column_name = 'text'"
    ```
 
-   Where this prints `0`, a server of this release restarted after step 2 and applied the migrations again, and the earlier release cannot read the table.
-   Run step 2 again: the pass is paused after those migrations too.
+   Where this prints `0`, a server that holds the migrations started after step 3 and applied them again.
+   Go back to step 1: the pass is paused after those migrations too.
 
-4. Deploy the earlier release.
+5. Deploy the older release.
 
 The script holds the pass's advisory lock across its restore batches.
 Each batch commits independently, and each progress notice follows that commit.
 Restart the same command after an interruption.
 A repeated run after success reports that the original column already exists.
 The batch size defaults to 100 and accepts an integer from 1 to 999999.
+
+After the restore, the script waits until no session holds a snapshot or an open write from before its end, at most 300 seconds or the number of seconds that `--snapshot-wait` gives.
+A snapshot from before the restore would read a shortened text as removed once the schema has changed.
+Where a transaction outlasts the wait, such as a `pg_dump`, the script stops and names the sessions: the texts are restored, and the schema is unchanged.
+End those transactions or wait for them, then run the command again.
 
 A missing version, a changed slice or a remaining mark fails the command before the rename.
 Earlier committed batches remain restored.

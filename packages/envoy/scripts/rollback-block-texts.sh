@@ -2,6 +2,7 @@
 set -euo pipefail
 
 batch_size=100
+snapshot_wait=300
 while (($#)); do
   case $1 in
     --batch-size)
@@ -9,8 +10,13 @@ while (($#)); do
       batch_size=$2
       shift 2
       ;;
+    --snapshot-wait)
+      (($# >= 2)) || { echo 'rollback-block-texts: --snapshot-wait requires a number of seconds' >&2; exit 2; }
+      snapshot_wait=$2
+      shift 2
+      ;;
     --help)
-      echo 'usage: rollback-block-texts.sh [--batch-size <positive integer>]'
+      echo 'usage: rollback-block-texts.sh [--batch-size <positive integer>] [--snapshot-wait <seconds>]'
       echo 'Connect with libpq environment variables. Pause the block-text pass before rollback.'
       exit 0
       ;;
@@ -21,9 +27,13 @@ done
   echo 'rollback-block-texts: --batch-size must be an integer from 1 to 999999' >&2
   exit 2
 }
+[[ $snapshot_wait =~ ^[1-9][0-9]{0,5}$ ]] || {
+  echo 'rollback-block-texts: --snapshot-wait must be a number of seconds from 1 to 999999' >&2
+  exit 2
+}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 migrations=$script_dir/../internal/dispatch/store/migrations
-exec psql -X --no-password -v ON_ERROR_STOP=1 -v batch_size="$batch_size" \
+exec psql -X --no-password -v ON_ERROR_STOP=1 -v batch_size="$batch_size" -v snapshot_wait="$snapshot_wait" \
   -v rename_down="$migrations/20261229071433_document_block_texts_kept_text.down.sql" \
   -v ranges_down="$migrations/20261229071434_document_block_text_ranges.down.sql" \
   -v validation_down="$migrations/20261229071436_document_block_text_validate_key.down.sql" \
@@ -84,6 +94,30 @@ select exists (select from information_schema.columns
   end
   $$;
   call pg_temp.restore_block_texts(:batch_size);
+  create function pg_temp.wait_for_older_snapshots(seconds integer) returns void language plpgsql as $$
+  declare
+    restored xid := pg_snapshot_xmax(pg_current_snapshot())::xid;
+    deadline timestamptz := clock_timestamp() + make_interval(secs => seconds);
+    holders text;
+  begin
+    loop
+      perform pg_stat_clear_snapshot();
+      select string_agg(format('pid %s (%s, %s)', pid, datname, coalesce(nullif(application_name, ''), 'no application name')),
+          ', ' order by xact_start nulls first, pid)
+        into holders
+      from pg_catalog.pg_stat_activity
+      where pid <> pg_backend_pid() and backend_type is distinct from 'autovacuum worker'
+        and ((datname = current_database() and age(backend_xmin) > age(restored)) or age(backend_xid) > age(restored));
+      exit when holders is null;
+      if clock_timestamp() >= deadline then
+        raise exception 'Transactions from before the restore are still open after % s: %', seconds, holders
+          using hint = 'The texts are restored and the schema is unchanged. End these transactions or wait for them, then run this command again.';
+      end if;
+      perform pg_sleep(0.2);
+    end loop;
+  end
+  $$;
+  select pg_temp.wait_for_older_snapshots(:snapshot_wait);
   create function pg_temp.lock_block_text_views() returns void language plpgsql as $$
   declare
     deadline timestamptz := clock_timestamp() + interval '30 seconds';

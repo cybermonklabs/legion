@@ -13,7 +13,7 @@
 set local lock_timeout = '500ms';
 lock table public.document_block_texts in access exclusive mode nowait;
 
--- Commit 9fd089aa1a199853174641b161c23eeeac76327d stopped using document_block_texts.text.
+-- Release legion-envoy-v64.5.0 stopped using document_block_texts.text.
 -- squawk-ignore renaming-column
 alter table public.document_block_texts rename column text to kept_text;
 alter table public.document_block_texts

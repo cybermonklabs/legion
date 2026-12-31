@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,43 @@ func compactionFixture(t *testing.T, value string) (*store.Store, string) {
 		t.Fatal(err)
 	}
 	return database, artifact
+}
+
+type compactedTexts struct {
+	skipped      []SkippedBlockTexts
+	skippedRows  int
+	shortened    int64
+	versionBytes int64
+}
+
+func (c compactedTexts) skippedVersions() []DocumentVersion {
+	versions := make([]DocumentVersion, 0, len(c.skipped))
+	for _, texts := range c.skipped {
+		versions = append(versions, texts.DocumentVersion)
+	}
+	return versions
+}
+
+func compactToTheEnd(t *testing.T, most int, compact func(after BlockTextCompactionCursor) (BlockTextCompactionBatch, error)) (all compactedTexts) {
+	t.Helper()
+	var cursor BlockTextCompactionCursor
+	for batches := range most {
+		batch, err := compact(cursor)
+		if err != nil {
+			t.Fatalf("batch %d: %v", batches, err)
+		}
+		if batch.Skipped != nil {
+			all.skipped = append(all.skipped, *batch.Skipped)
+		}
+		all.skippedRows += batch.SkippedRows
+		all.shortened += batch.Shortened
+		all.versionBytes = max(all.versionBytes, batch.VersionBytes)
+		if cursor = batch.Next; batch.Done {
+			return all
+		}
+	}
+	t.Fatalf("the pass did not reach the end in %d batches: %+v", most, all)
+	return all
 }
 
 func requireCompactionText(t *testing.T, database *store.Store, artifact, want string, marked bool) {
@@ -149,33 +187,11 @@ func TestBlockTextCompactionGoesPastAVersionThatRunsOutOfTime(t *testing.T) {
 				end $$`); err != nil {
 				t.Fatal(err)
 			}
-			var cursor BlockTextCompactionCursor
-			var skipped []DocumentVersion
-			var shortened int64
-			var skippedRows int
-			for batches := 0; ; batches++ {
-				if batches > 20 {
-					t.Fatal("the pass did not reach the end")
-				}
-				batch, err := compactBlockTextsWithin(ctx, database.Pool, cursor, limits)
-				if err != nil {
-					t.Fatalf("batch %d: %v", batches, err)
-				}
-				if batch.Skipped != nil {
-					if batch.Skipped.Block != "" || batch.Skipped.Damage != nil {
-						t.Errorf("batch %d skipped %+v, want the whole version and no damage", batches, *batch.Skipped)
-					}
-					skipped = append(skipped, batch.Skipped.DocumentVersion)
-				}
-				shortened += batch.Shortened
-				skippedRows += batch.SkippedRows
-				cursor = batch.Next
-				if batch.Done {
-					break
-				}
-			}
-			if want := []DocumentVersion{{artifact, 1}}; !slices.Equal(skipped, want) || shortened != 1 || skippedRows != 3 {
-				t.Errorf("skipped %v (%d rows) and shortened %d texts, want %v (3 rows) and the one text of version 2", skipped, skippedRows, shortened, want)
+			pass := compactToTheEnd(t, 21, func(after BlockTextCompactionCursor) (BlockTextCompactionBatch, error) {
+				return compactBlockTextsWithin(ctx, database.Pool, after, limits)
+			})
+			if want := []SkippedBlockTexts{{DocumentVersion: DocumentVersion{artifact, 1}}}; !slices.Equal(pass.skipped, want) || pass.shortened != 1 || pass.skippedRows != 3 {
+				t.Errorf("the pass did %+v, want the whole version 1 skipped (3 rows) with no damage, and the one text of version 2 shortened", pass)
 			}
 			for _, want := range []struct {
 				block   string
@@ -224,31 +240,15 @@ func TestBlockTextCompactionGoesPastADamagedVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	damageCompactionVersion(t, database, artifact, 1)
-	var cursor BlockTextCompactionCursor
-	var skipped []SkippedBlockTexts
-	var shortened int64
-	for batches := 0; ; batches++ {
-		if batches > 5 {
-			t.Fatal("the pass did not reach the end")
-		}
-		batch, err := CompactBlockTextsBatch(ctx, database.Pool, cursor)
-		if err != nil {
-			t.Fatalf("batch %d: %v", batches, err)
-		}
-		if batch.Skipped != nil {
-			skipped = append(skipped, *batch.Skipped)
-		}
-		shortened += batch.Shortened
-		if cursor = batch.Next; batch.Done {
-			break
-		}
+	pass := compactToTheEnd(t, 6, func(after BlockTextCompactionCursor) (BlockTextCompactionBatch, error) {
+		return CompactBlockTextsBatch(ctx, database.Pool, after)
+	})
+	if len(pass.skipped) != 1 || pass.skipped[0].DocumentVersion != (DocumentVersion{artifact, 1}) || pass.skipped[0].Block != "" ||
+		!store.ReadSQLState(pass.skipped[0].Damage).Is(pgerrcode.DataCorrupted) {
+		t.Errorf("skipped %+v, want version 1 once with the server's error", pass.skipped)
 	}
-	if len(skipped) != 1 || skipped[0].DocumentVersion != (DocumentVersion{artifact, 1}) || skipped[0].Block != "" ||
-		!store.ReadSQLState(skipped[0].Damage).Is(pgerrcode.DataCorrupted) {
-		t.Errorf("skipped %+v, want version 1 once with the server's error", skipped)
-	}
-	if shortened != 1 {
-		t.Errorf("shortened %d texts, want the one of version 3", shortened)
+	if pass.shortened != 1 {
+		t.Errorf("shortened %d texts, want the one of version 3", pass.shortened)
 	}
 	requireCompactionText(t, database, artifact, damaged, false)
 }
@@ -300,19 +300,11 @@ func TestAHeldTextLeavesTheOtherTextsOfItsVersionToThePass(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select from document_block_texts where artifact_id = $1 and block_id = 'block' and version = 1 for update`, artifact); err != nil {
 		t.Fatal(err)
 	}
-	batch, err := CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
-	requireSkippedText(t, batch, err, artifact)
-	shortened, skippedRows := batch.Shortened, batch.SkippedRows
-	for batches := 1; err == nil && !batch.Done; batches++ {
-		if batches > 5 {
-			t.Fatal("the pass did not reach the end")
-		}
-		batch, err = CompactBlockTextsBatch(ctx, database.Pool, batch.Next)
-		shortened += batch.Shortened
-		skippedRows += batch.SkippedRows
-	}
-	if err != nil || shortened != 5 || skippedRows != 1 {
-		t.Errorf("the pass shortened %d texts and skipped %d, %v, want the 5 that nobody held and 1", shortened, skippedRows, err)
+	pass := compactToTheEnd(t, 6, func(after BlockTextCompactionCursor) (BlockTextCompactionBatch, error) {
+		return CompactBlockTextsBatch(ctx, database.Pool, after)
+	})
+	if want := []SkippedBlockTexts{{DocumentVersion: DocumentVersion{artifact, 1}, Block: "block"}}; !slices.Equal(pass.skipped, want) || pass.shortened != 5 || pass.skippedRows != 1 {
+		t.Errorf("the pass did %+v, want the held text alone skipped and the 5 that nobody held shortened", pass)
 	}
 	requireCompactionText(t, database, artifact, value, false)
 }
@@ -427,7 +419,12 @@ func TestBlockTextCompactionHoldsASaveUnderASecond(t *testing.T) {
 	value := strings.Repeat("kept ", 1000)
 	database, artifact := compactionFixture(t, value)
 	if _, err := database.Pool.Exec(ctx, `create function block_text_compaction_slow() returns trigger language plpgsql as $$
-		begin perform pg_sleep(30); return null; end $$;
+		begin
+			perform set_config('application_name', extract(epoch from current_setting('statement_timeout')::interval
+				+ current_setting('idle_in_transaction_session_timeout')::interval)::text, false);
+			perform pg_sleep(30);
+			return null;
+		end $$;
 		create trigger block_text_compaction_slow after update on document_block_texts
 		for each row when (new.shortened_version is not null) execute function block_text_compaction_slow()`); err != nil {
 		t.Fatal(err)
@@ -441,22 +438,21 @@ func TestBlockTextCompactionHoldsASaveUnderASecond(t *testing.T) {
 		batch, err := CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
 		done <- answer{batch, err}
 	}()
-	testwait.Until(t, "the pass to hold the row", func() (bool, bool) {
-		var holds bool
-		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
-			where datname = current_database() and wait_event = 'PgSleep')`).Scan(&holds); err != nil {
+	var limits string
+	testwait.Until(t, "the pass to hold the row", func() (string, bool) {
+		if err := database.Pool.QueryRow(ctx, `select coalesce(max(application_name), '') from pg_stat_activity
+			where datname = current_database() and wait_event = 'PgSleep'`).Scan(&limits); err != nil {
 			t.Fatal(err)
 		}
-		return holds, holds
+		return limits, limits != ""
 	})
-	began := time.Now()
+	if bound, err := strconv.ParseFloat(limits, 64); err != nil || bound <= 0 || bound >= 1 {
+		t.Errorf("the update and an idle transaction after it may hold the row for %s s together, %v, want under a second", limits, err)
+	}
 	replacement := strings.Repeat("saved ", 1000)
 	if _, err := database.Pool.Exec(ctx, `update document_block_text_store set kept_text = $2
 		where artifact_id = $1 and block_id = 'block' and version = 1`, artifact, replacement); err != nil {
 		t.Fatal(err)
-	}
-	if waited := time.Since(began); waited > 10*time.Second {
-		t.Errorf("the save waited %s for the pass, whose update sleeps 30 s", waited)
 	}
 	result := testwait.Receive(t, "the pass that ran out of time", done)
 	requireSkippedText(t, result.batch, result.err, artifact)
@@ -589,29 +585,11 @@ func TestBlockTextCompactionShrinksABatchBeforeSkippingAVersion(t *testing.T) {
 	}
 	limits := blockTextCompactionDefaults
 	limits.rebuild, limits.loneRebuild, limits.transaction, limits.update = 20*time.Second, 20*time.Second, 20*time.Second, time.Second
-	var cursor BlockTextCompactionCursor
-	var shortened int64
-	var skippedRows int
-	for batches := 0; ; batches++ {
-		if batches == 24 {
-			t.Fatal("the pass did not reach the end")
-		}
-		batch, err := compactBlockTextsWithin(ctx, database.Pool, cursor, limits)
-		if err != nil {
-			t.Fatalf("batch %d: %v", batches, err)
-		}
-		if batch.Skipped != nil {
-			t.Errorf("batch %d skipped version %+v, whose single-row update fits", batches, *batch.Skipped)
-		}
-		shortened += batch.Shortened
-		skippedRows += batch.SkippedRows
-		cursor = batch.Next
-		if batch.Done {
-			break
-		}
-	}
-	if shortened != 12 || skippedRows != 0 {
-		t.Errorf("shortened %d and skipped %d rows, want 12 and 0", shortened, skippedRows)
+	pass := compactToTheEnd(t, 24, func(after BlockTextCompactionCursor) (BlockTextCompactionBatch, error) {
+		return compactBlockTextsWithin(ctx, database.Pool, after, limits)
+	})
+	if pass.shortened != 12 || len(pass.skipped) != 0 || pass.skippedRows != 0 {
+		t.Errorf("the pass did %+v, want 12 texts shortened and none skipped, since each single-row update fits", pass)
 	}
 	var marked int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from document_block_texts where artifact_id = $1
@@ -675,27 +653,12 @@ func TestBlockTextCompactionReachesTheEndWhenEachBatchFollowsARestart(t *testing
 		t.Fatal(err)
 	}
 	limits := blockTextCompactionDefaults
-	limits.rows, limits.update, limits.transaction = 2, 20*time.Second, 20*time.Second
-	var skipped []DocumentVersion
-	var shortened int64
-	for batches := 0; ; batches++ {
-		if batches > 10 {
-			t.Fatalf("the pass did not reach the end in %d batches: skipped %v, shortened %d", batches, skipped, shortened)
-		}
-		batch, err := compactBlockTextsWithin(ctx, database.Pool, BlockTextCompactionCursor{}, limits)
-		if err != nil {
-			t.Fatalf("batch %d: %v", batches, err)
-		}
-		if batch.Skipped != nil {
-			skipped = append(skipped, batch.Skipped.DocumentVersion)
-		}
-		shortened += batch.Shortened
-		if batch.Done {
-			break
-		}
-	}
-	if want := []DocumentVersion{{artifact, 1}, {artifact, 1}}; !slices.Equal(skipped, want) || shortened != 1 {
-		t.Errorf("skipped %v and shortened %d texts, want version 1 skipped at each of its two blocks and the one text of version 2", skipped, shortened)
+	limits.rows, limits.loneRebuild, limits.update, limits.transaction = 2, time.Second, 20*time.Second, 20*time.Second
+	pass := compactToTheEnd(t, 11, func(BlockTextCompactionCursor) (BlockTextCompactionBatch, error) {
+		return compactBlockTextsWithin(ctx, database.Pool, BlockTextCompactionCursor{}, limits)
+	})
+	if want := []DocumentVersion{{artifact, 1}, {artifact, 1}}; !slices.Equal(pass.skippedVersions(), want) || pass.shortened != 1 {
+		t.Errorf("the pass did %+v, want version 1 skipped at each of its two blocks and the one text of version 2 shortened", pass)
 	}
 }
 
