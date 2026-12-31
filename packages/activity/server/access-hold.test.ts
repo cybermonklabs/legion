@@ -305,10 +305,13 @@ test("Check-in under a hold leaves out DEMO-2's saved Dispatch comment text", as
   }
 });
 
-// Fails if Check-in of a project that no hold covers names a held project's issue as the issue a
-// merge was credited to. Pull request 11 is credited to DEMO-3 when it merges; here it is also
-// credited to OTHER-1, so the Check-in of OTHER lists it.
-test("Check-in of another project names no held project's issue as a merge's credit", async () => {
+/**
+ * Reads the issue that pull request 11 was credited to when it merged, in the Check-in of OTHER,
+ * before and after a hold of DEMO. Pull request 11 is credited to DEMO-3 when it merges; here it is
+ * also credited to OTHER-1, so the Check-in of OTHER lists it. `creditAtMerge` replaces DEMO-3 as
+ * the issue it was credited to when it merged.
+ */
+async function otherCheckinCredits(creditAtMerge: string) {
   const pull = "repo = 'example/overview' AND number = 11";
   const credit = service.db
     .query<Record<string, string | number | null>, []>(`SELECT * FROM pulls_credit WHERE ${pull}`)
@@ -323,6 +326,11 @@ test("Check-in of another project names no held project's issue as a merge's cre
          .join(", ")})`
     )
     .run(...Object.values(shared));
+  // Moves the credit of pull request 11 from the second issue to the first.
+  const moveCredit = service.db.query(
+    `UPDATE checkin_dispatch SET credit = ?
+     WHERE kind = 'issue.pull_request_attribution_changed' AND credit = ? AND ${pull}`
+  );
   const query = { ...window, project: "OTHER", since: fixtureSince };
   const merge = (text: string) => {
     const found: unknown[] = [];
@@ -338,23 +346,45 @@ test("Check-in of another project names no held project's issue as a merge's cre
     return found;
   };
   try {
+    if (creditAtMerge !== "DEMO-3" && moveCredit.run(creditAtMerge, "DEMO-3").changes === 0)
+      throw new Error("The fixture records no credit of pull request 11 to DEMO-3.");
     const before = await call("/api/overview/checkin", query);
-    expect({ status: before.status, credits: merge(before.text) }).toEqual({
-      status: 200,
-      credits: ["DEMO-3"],
-    });
     holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
     const after = await call("/api/overview/checkin", query);
-    // The merge stays in the Check-in of OTHER, without the held issue.
-    expect({ status: after.status, credits: merge(after.text), shown: shown(after.text) }).toEqual({
-      status: 200,
-      credits: [null],
-      shown: [],
-    });
+    return {
+      before: { status: before.status, credits: merge(before.text) },
+      after: { status: after.status, credits: merge(after.text), text: after.text },
+    };
   } finally {
     restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    if (creditAtMerge !== "DEMO-3") moveCredit.run("DEMO-3", creditAtMerge);
     service.db.run(`DELETE FROM pulls_credit WHERE ${pull} AND issue_key = 'OTHER-1'`);
   }
+}
+
+// Fails if Check-in of a project that no hold covers names a held project's issue as the issue a
+// merge was credited to.
+test("Check-in of another project names no held project's issue as a merge's credit", async () => {
+  const { before, after } = await otherCheckinCredits("DEMO-3");
+  expect(before).toEqual({ status: 200, credits: ["DEMO-3"] });
+  // The merge stays in the Check-in of OTHER, without the held issue.
+  expect({ status: after.status, credits: after.credits, shown: shown(after.text) }).toEqual({
+    status: 200,
+    credits: [null],
+    shown: [],
+  });
+});
+
+// Fails if Check-in names an issue that has no snapshot, and so no known project, as the issue a
+// merge was credited to while a hold is recorded.
+test("Check-in names no issue of an unknown project as a merge's credit while a hold is recorded", async () => {
+  const { before, after } = await otherCheckinCredits("GHOST-1");
+  expect(before).toEqual({ status: 200, credits: ["GHOST-1"] });
+  expect({
+    status: after.status,
+    credits: after.credits,
+    named: after.text.includes("GHOST-1"),
+  }).toEqual({ status: 200, credits: [null], named: false });
 });
 
 // Fails if the OpenAPI document leaves out the 403 of a route that a hold refuses, or lists it for
