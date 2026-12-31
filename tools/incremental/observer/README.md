@@ -93,7 +93,8 @@ directory, or has one open, that another one took away or replaced.
 The recorder hears of no call that something outside the work makes. So it looks whether a directory on the way is still the same
 one: by its device, its inode and the time at which it was made. If it is another one, and no call of the work was to change that,
 all below it counts as changed by what belongs to no unit. It looks at each begin and each end of a unit, before a call of the
-work that can move or replace the directory, and else at the first use in each tick of the kernel's clock (1 to 10 ms).
+work that can move or replace the directory, and else where a unit asks for something below it that it had not asked for, once in
+each tick of the kernel's clock (1 to 10 ms).
 
 So these units are not kept, or not each time:
 
@@ -312,8 +313,9 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   something else or was another one for a while, are other ones at the end, by their time, and the record is incomplete also where they
   say what they said. So it is where a stranger only gave the file another name or other rights meanwhile, and the unit runs again
   without need.
-  - A directory on the way that was moved away, had another one in its place and was moved back is seen where the recorder looked in
-    between, and it looks once in each tick of the clock while units use what is below it.
+  - A directory on the way that was moved away, had another one in its place and was moved back is seen only where a unit asked in
+    between for something below it that it had not asked for, in a later tick of the clock than the change. A unit that only uses the
+    same things again meanwhile can get them from the other directory, and its record does not say so.
   - A directory in which the work is, or that it has open, is still the same one for the work after somebody moved it or took it away. A
     new run looks for it by its name and can find another one. So the record is incomplete where a call goes from such a directory.
   - Goes unnoticed: a name that came to a listed directory and went, or went and came back; and something that was there for a while
