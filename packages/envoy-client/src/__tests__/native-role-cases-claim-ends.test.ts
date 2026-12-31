@@ -65,7 +65,7 @@ describe("a claim by force without an epoch", () => {
     expect(bench.hears()).toEqual([`${LOST}${OTHER_SESSION}`]);
   });
 
-  test("K4, 6: nor once a look from before the host's word names it", async () => {
+  test("K4, 6: a look from before the host's word names it and ends nothing, and the next look does", async () => {
     const bench = newBench();
     bench.service.plan("claim", told(120));
     bench.start();
@@ -75,11 +75,11 @@ describe("a claim by force without an epoch", () => {
     await runTo(bench, 91);
     bench.program.mail.take(REVIEWER);
     await runTo(bench, 93);
-    expect(bench.hears()).toEqual([`${LOST}${OTHER_SESSION}`]);
+    expect(bench.hears()).toEqual([]);
     await runTo(bench, 5 * MINUTE);
     expect(bench.asked("claim")).toEqual(["claim reviewer soft"]);
     expect(holdOf(bench)).toBe(other);
-    expect(bench.hears()).toEqual([]);
+    expect(bench.hears()).toEqual([`${LOST}${OTHER_SESSION}`]);
   });
 
   test("K4: a look from before the host's word that names the holder known by then does not end the wish", async () => {
@@ -204,6 +204,23 @@ test("K4, 7: a claim by force that names B's epoch names it again after its wait
   const claims = bench.asked("claim");
   expect(new Set(claims)).toEqual(new Set([`claim reviewer hard seen ${first.epoch}`]));
   expect(claims.length).toBeLessThan(3);
+  expect(holdOf(bench)).toBe(third);
+  expect(lossesIn(bench)).toEqual([`${LOST}${THIRD_SESSION}`]);
+});
+
+test("K4, 7: the claim has no answer when a look names C, and its repeat still names B's epoch", async () => {
+  const bench = newBench();
+  bench.random = 0.99;
+  const first = bench.service.give("reviewer", OTHER_SESSION);
+  bench.start({ roles: [] });
+  await bench.run(1);
+  bench.service.plan("claim", { request: "lost" });
+  bench.program.mail.take(REVIEWER, first.epoch);
+  void bench.program.mail.holder(REVIEWER);
+  const third = bench.service.give("reviewer", THIRD_SESSION);
+  await bench.run(MINUTE);
+  const claims = bench.asked("claim");
+  expect(claims).toEqual(Array(2).fill(`claim reviewer hard seen ${first.epoch}`));
   expect(holdOf(bench)).toBe(third);
   expect(lossesIn(bench)).toEqual([`${LOST}${THIRD_SESSION}`]);
 });
@@ -432,9 +449,11 @@ describe("a claim that is refused", () => {
     bench.service.give("reviewer", SESSION, "process-0");
     bench.service.beat(SESSION, "process-0");
     await runTo(bench, 95);
-    expect(bench.hears()).toEqual([]);
-    await runTo(bench, 110);
     expect(bench.hears()).toEqual(["reviewer pending"]);
+    expect(bench.asked("claim")).toHaveLength(1);
+    await runTo(bench, 110);
+    expect(bench.asked("claim").length).toBeGreaterThan(1);
+    expect(bench.hears()).toEqual([]);
   });
 
   test("K3, 4: the library's own claim after claim_again is refused after a look found nobody, and the host hears of the loss at once", async () => {
@@ -687,7 +706,7 @@ describe("a claim that is refused", () => {
       expect(pauses.slice(0, asksAgain ? 6 : 5)).toEqual(
         about([...(asksAgain ? [0.48] : []), 5, 10, 20, 40, 60])
       );
-      expect(bench.hears()).toEqual([]);
+      expect(bench.hears()).toEqual(["reviewer silent"]);
     }
   });
 });

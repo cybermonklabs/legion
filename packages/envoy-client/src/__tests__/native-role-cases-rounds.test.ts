@@ -6,7 +6,15 @@ import {
   encodeRoleLeaseRead,
 } from "@legion/contracts/envoy-native";
 import { type Bench, MINUTE, OTHER_SESSION, REVIEWER, SESSION } from "../../test/native/role-bench";
-import { epochOf, free, held, newBench, runTo, waits } from "../../test/native/role-cases";
+import {
+  epochOf,
+  free,
+  held,
+  newBench,
+  runTo,
+  takeOver,
+  waits,
+} from "../../test/native/role-cases";
 import type { Verb } from "../../test/native/role-service";
 
 const NO_LEASE = encodeRoleLeaseRead({ result: "no_lease" });
@@ -23,10 +31,10 @@ const holderIs = (process: string) =>
     last_seen: null,
     handed_back: false,
   }) as const;
-const leaseOf = (session: string, process: string, epoch: bigint) =>
+const lapsedLeaseOf = (session: string, process: string, epoch: bigint) =>
   encodeRoleLeaseRead({
     result: "lease",
-    holder: { ...holderIs(process), session },
+    holder: { ...holderIs(process), session, holder_state: "unresponsive" },
     holder_epoch: epoch,
   });
 const lease = (process: string | undefined, epoch: bigint) =>
@@ -68,7 +76,7 @@ describe("the pauses of claims that follow each other", () => {
     answersWith(bench, { read: () => NO_LEASE, release: () => DONE });
     await runTo(bench, 14 * MINUTE);
     expect(waits(firstTries).map((wait) => wait - 61)).toEqual(about(PAUSES));
-    expect(bench.hears()).toEqual([]);
+    expect(bench.hears()).toEqual(["reviewer silent"]);
   });
 
   for (const [what, process] of [
@@ -220,13 +228,13 @@ describe("each look shows the epoch that this session has just won as released",
 });
 
 describe("claims whose looks change from second to second", () => {
-  test("rule 10: the looks name this session and another one in turn, and each claim is refused in its own name", async () => {
+  test("rule 10: the looks name nobody and another session that has lapsed in turn, and each claim is refused in its own name", async () => {
     const bench = newBench();
     answersWith(bench, {
       claim: () => refusedFor("process-1"),
       read: inTurn(
-        () => lease("process-1", 100n),
-        () => leaseOf(OTHER_SESSION, "process-9", 1n)
+        () => lease(undefined, 100n),
+        () => lapsedLeaseOf(OTHER_SESSION, "process-9", 1n)
       ),
       catchup: () => encodeRoleCatchupAnswer({ result: "claim_again" }),
       release: () => DONE,
@@ -263,6 +271,52 @@ describe("claims whose looks change from second to second", () => {
     expect(later.length).toBeGreaterThan(4);
     const pairs = later.slice(1).map((wait, index) => wait + (later[index] ?? 0));
     for (const pair of pairs) expect(pair).toBeGreaterThanOrEqual(60);
+  });
+
+  test("rule 10: the look for a claim by force confirms the hold after a held with an older epoch, and the soft claim after it counts", async () => {
+    const bench = await held();
+    const epoch = epochOf(bench);
+    answersWith(bench, {
+      claim: () => heldAs(1n),
+      read: inTurn(
+        () => lease(undefined, 1n),
+        () => lease("process-1", epoch)
+      ),
+      release: () => encodeRoleEndAnswer({ result: "superseded" }),
+    });
+    bench.program.mail.take(REVIEWER);
+    await bench.run(MINUTE);
+    expect(bench.asked("claim").slice(0, 2)).toEqual([
+      "claim reviewer hard seen 1",
+      "claim reviewer soft",
+    ]);
+    expect(waits(bench.askedAt("claim"))).toEqual(about([0, 5, 10, 20]));
+  });
+
+  test("rule 10: a superseded leaves the pause as it is that a refusal in its own name has begun", async () => {
+    const bench = await held();
+    answersWith(bench, {
+      claim: () => refusedFor("process-1"),
+      catchup: () => SUPERSEDED,
+      read: () => NO_LEASE,
+    });
+    bench.program.mail.want(REVIEWER);
+    await bench.run(1);
+    bench.service.store("m1");
+    await bench.run(MINUTE);
+    expect(waits(bench.askedAt("claim"))).toEqual(about([0, 5, 10, 20]));
+  });
+
+  test("rule 10: a loss that is told while the wish is open leaves the pause as it is", async () => {
+    const bench = await held();
+    answersWith(bench, { claim: () => refusedFor("process-1") });
+    bench.program.mail.want(REVIEWER);
+    await bench.run(20);
+    bench.forgetAsked();
+    takeOver(bench);
+    await bench.run(MINUTE);
+    expect(bench.hears()).toEqual([`reviewer lost to ${OTHER_SESSION}`]);
+    expect(bench.askedAt("claim")[0]).toBeCloseTo(37, 0);
   });
 
   test("rule 10: every other late held changes nothing, and the tries after it still belong to the claim that counts", async () => {
