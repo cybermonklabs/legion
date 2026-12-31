@@ -200,6 +200,7 @@ go_test(
         "release_at_test.go",
         "release_cut_start_test.go",
         "release_names_test.go",
+        "release_restart_failure_window_test.go",
         "release_test.go",
         "reopen_resumes_session_test.go",
         "repairagain_test.go",
