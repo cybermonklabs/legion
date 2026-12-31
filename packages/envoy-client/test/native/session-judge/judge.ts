@@ -83,8 +83,8 @@ export class Judge extends Sides {
     this.turns((facts) => disconnectedFacts(facts, now));
   }
 
-  startsAnew(host: Host): void {
-    this.turns((facts) => restartFacts(facts, host));
+  startsAnew(host: Host, now: number): void {
+    this.turns((facts) => restartFacts(facts, host, now));
   }
 
   newRights(): void {

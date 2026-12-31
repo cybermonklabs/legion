@@ -48,8 +48,8 @@ export const NARROW_CONTROLS: readonly Control[] = [
     edits: [
       [
         "follows.ts",
-        '  state.news.some(({ holds }) => holds === "list") ||\n  [...state.changes',
-        "  state.news.length > 0 ||\n  [...state.changes",
+        "  isListWithHost(state) ||\n  [...state.changes",
+        "  isListWithHost(state) ||\n  state.news.length > 0 ||\n  [...state.changes",
       ],
     ],
     expects: /^calls: a list that another program has overtaken again goes later than its pause/,

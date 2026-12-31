@@ -20,13 +20,11 @@ import { longestOf, namedWait, olderOf } from "./waits";
 const receiptsOut = ({ open }: Facts): number =>
   [...open.values()].filter(({ request }) => request.verb === "receipt").length;
 
-/** @internal One more read of this connection in a row has found no list. */
-function countedAgain({
-  link,
-  refusedReads,
-}: Facts): Pick<Facts["refusedReads"], "least" | "tries"> {
+/** @internal One more read of this connection in a row has found no list. Where a sign-in is out already the service has one to answer,
+ * so the next read may wait like after any such answer, and need not. */
+function countedAgain({ link, refusedReads }: Facts): Omit<Facts["refusedReads"], "at"> {
   const { least, tries } = refusedReads.link === link ? refusedReads : NO_REFUSED_READS;
-  return { least: least + 1, tries: tries + 1 };
+  return { least: least + 1, tries: tries + 1, link };
 }
 
 /** @internal A recovery takes the place of a read, and a sign-in that has become due since it went out that of a list. That the service
@@ -40,9 +38,16 @@ function isReplaced(facts: Facts, call: number, { request, verb }: SessionReques
 const signsIn = ({ request: { verb, request } }: Asked): boolean =>
   verb === "list" && !("end" in request) && request.start;
 
-/** Another try of the same sign-in: once one is answered, nothing in a later answer counts. */
-const isRepeat = (asked: Asked, one: Asked): boolean =>
-  signsIn(asked) && signsIn(one) && one.need === asked.need && one.link === asked.link;
+/** Another try of the same sign-in, or of the same list from before a sign-in was owed: once one is answered, nothing in a later answer
+ * counts. */
+function isRepeat({ listResetThrough, open }: Facts, call: number, other: number): boolean {
+  const [asked, one] = [open.get(call), open.get(other)];
+  if (asked === undefined || one === undefined || one.link !== asked.link) return false;
+  if (signsIn(asked) || signsIn(one))
+    return signsIn(asked) && signsIn(one) && one.need === asked.need;
+  const { verb, request } = one.request;
+  return verb === "list" && !("end" in request) && Math.max(call, other) <= listResetThrough;
+}
 
 function pastAnswered(facts: Facts, call: number, answer: SessionAnswer, now: number): Facts {
   const past = facts.pastStarts.get(call);
@@ -54,8 +59,8 @@ function pastAnswered(facts: Facts, call: number, answer: SessionAnswer, now: nu
 
 /** @internal Only the first matching answer on the call's own connection may change its observations. After the host's word that
  * ends the session, a `no_list` on a connection that has had its page leaves open whether the next one gets a page. `takesOlder` lets
- * `no_list` to a read from before a sign-in begin another one, an older try of a refusal settle it, and `bad_request` to a receipt for
- * a mailbox that was left stop the receipts. */
+ * `no_list` to a read from before a sign-in begin another one, and to an older try of a read that has its page the first one, an older try
+ * of a refusal settle it, and `bad_request` to a receipt for a mailbox that was left stop the receipts. */
 export function answerFacts(
   facts: Facts,
   call: number,
@@ -87,7 +92,7 @@ export function answerFacts(
         one.link === facts.link &&
         one.request.verb === "list" &&
         !("end" in one.request.request)) ||
-      (saysList && isRepeat(asked, one))
+      (saysList && isRepeat(facts, call, id))
   );
   const endedCalls = new Set(ended.map(([id]) => id));
   let next: Facts = {
@@ -96,7 +101,7 @@ export function answerFacts(
     pastStarts: new Map([
       ...[...facts.pastStarts].filter(([, { until }]) => until > seen.now),
       ...ended.flatMap(([id, one]) =>
-        id !== call && signsIn(one) && !isRepeat(asked, one)
+        id !== call && signsIn(one) && !isRepeat(facts, call, id)
           ? [[id, { id: one.id, until: seen.now + GIVEN_UP_MS }] as const]
           : []
       ),
@@ -106,7 +111,10 @@ export function answerFacts(
     "refusal" in answer && answer.refusal.code === "other_mailbox"
       ? answer.refusal.mailbox_id
       : undefined;
-  const isOlder = lastAnswered > call && !(takesOlder && request.verb === "refuse");
+  const isNoListForRead =
+    request.verb === "mail" && "refusal" in answer && answer.refusal.code === "no_list";
+  const isOlder =
+    lastAnswered > call && !(takesOlder && (request.verb === "refuse" || isNoListForRead));
   if (!isDefinite && (saysList || isOlder)) {
     if (saysList) next = { ...next, ending: heardOf(next, call) };
     if (otherStore !== undefined) return leadsElsewhere(next, otherStore, asked);
@@ -134,7 +142,8 @@ export function answerFacts(
     (request.verb !== "receipt" && !["unavailable", "bad_request"].includes(answer.refusal.code));
   if (isSettled || (request.verb === "receipt" && otherStore !== undefined)) {
     const isPage = "result" in answer && call > next.invalidatedThrough;
-    const isNewer = (id: number) => request.verb === "mail" && !isPage && id > call;
+    const isNewer = (id: number) =>
+      request.verb === "mail" && (!isPage || call < facts.droppedThrough) && id > call;
     const isOver = ([id, one]: readonly [number, Asked]) =>
       one.id === UNREAD && !isObsolete && !isNewer(id) && callKey(one.request) === key;
     next = { ...next, open: new Map([...next.open].filter((one) => !isOver(one))) };
@@ -186,16 +195,19 @@ export function answerFacts(
             (id > call || call <= next.invalidatedThrough))
       );
       const isBeforeSignIn = call <= next.invalidatedThrough && call < (next.storedList?.call ?? 0);
-      if ((isRepeated || isBeforeSignIn || isPaged) && !takesOlder) return next;
+      const isNew = call > Math.max(next.invalidatedThrough, next.movedAt);
+      const { least } = next.refusedReads;
+      if (isPaged && !takesOlder) return next;
+      if ((isRepeated || isBeforeSignIn) && !takesOlder)
+        return isNew && least < 2
+          ? { ...next, refusedReads: { ...countedAgain(next), least, at: seen.now } }
+          : next;
       const hasPageAtEnd = next.ending !== undefined && next.pageThrough !== undefined;
       return {
         ...next,
         startNeededAfter: hasPageAtEnd && !takesOlder ? next.startNeededAfter : next.newest,
         invalidatedThrough: next.newest,
-        refusedReads:
-          call > Math.max(next.invalidatedThrough, next.movedAt)
-            ? { ...countedAgain(next), at: seen.now, link: next.link }
-            : next.refusedReads,
+        refusedReads: isNew ? { ...countedAgain(next), at: seen.now } : next.refusedReads,
       };
     }
     if (code === "no_list") return next;
@@ -254,6 +266,7 @@ export function answerFacts(
     return pageFacts({ ...next, answeredCalls }, call, answer.result, {
       ...seen,
       read: request.request,
+      sent: asked.moment,
     });
   }
   if (request.verb === "receipt" && "places" in answer.result)
