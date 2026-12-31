@@ -594,7 +594,7 @@ func withoutIncludes(env, files []string) (direct, leftOut []string, err error) 
 	}
 	home := environValue(env, "HOME")
 	kept := slices.DeleteFunc(slices.Clone(pairs), func(pair [2]string) bool {
-		if !strings.EqualFold(pair[0], "include.path") || !slices.ContainsFunc(files, func(file string) bool { return sameConfigFile(pair[1], file, home) }) {
+		if !strings.EqualFold(pair[0], "include.path") || !slices.ContainsFunc(files, func(file string) bool { return pair[1] == file || home == "\x00" }) {
 			return false
 		}
 		if !slices.Contains(leftOut, pair[1]) {
@@ -662,21 +662,14 @@ func rewritesTo(out string, hosts []string) []string {
 type unreachedEndpoint struct{ host, port string }
 
 var (
-	accessReport    = regexp.MustCompile(`^fatal: unable to access '.*?': (.*)`)
+	accessReport    = regexp.MustCompile(`^fatal: unable to access '[^']*': (.*)`)
 	unreachedReport = regexp.MustCompile(`^(?:Failed to connect to (\S+) port (\d+) after \d+ ms: |Could not resolve host: (\S+))`)
 )
 
 func gitsAccessReport(stderr string) (curl string, ok bool) {
 	for line := range strings.SplitSeq(stderr, "\n") {
 		for part := range strings.SplitSeq(line, "\r") {
-			if strings.HasPrefix(part, "remote:") {
-				return "", false
-			}
-			if strings.HasPrefix(part, "fatal: ") {
-				report := accessReport.FindStringSubmatch(part)
-				if report == nil {
-					return "", false
-				}
+			if report := accessReport.FindStringSubmatch(part); report != nil {
 				return report[1], true
 			}
 		}
@@ -751,7 +744,7 @@ func namesUnreached(source string, unreached unreachedEndpoint) bool {
 
 func inGitsOwnWords(argv, env []string) []string {
 	if _, _, ok := gitTransfer(argv); ok {
-		return merge(env, []string{"LC_ALL=C"})
+		return env
 	}
 	return env
 }
@@ -762,7 +755,7 @@ func pastUnreachedRoute(argv []string, result Result, env []string, ask func(arg
 		return "", nil, false
 	}
 	unreached, found := unreachedEndpointIn(result.Stderr)
-	if !found || namesUnreached(sourceOperand(transfer, args), unreached) {
+	if !found || slices.ContainsFunc(args, func(arg string) bool { return !strings.HasPrefix(arg, "-") && namesUnreached(arg, unreached) }) {
 		return "", nil, false
 	}
 	rewrites, err := ask(rewriteProbe...)
