@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -379,10 +378,10 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	},
 }
 
-func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-	contract := testserver.NewTourContract(t)
-	steps := testserver.TourSteps()
+func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, inventory routeInventory) {
+	tour := inventory.routeTour(t)
+	contract := testserver.NewTourContractOver(t, inventory.document)
+	steps := inventory.tour
 	first := map[string]testserver.TourStep{}
 	for _, step := range steps {
 		if _, seen := first[step.Route()]; !seen {

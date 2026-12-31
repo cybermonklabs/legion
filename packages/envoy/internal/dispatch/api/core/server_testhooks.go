@@ -41,6 +41,9 @@ type TestHooks struct {
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
 }
 
+// On is Enabled, for a file of both builds: the production build's TestHooks has no field.
+func (hooks TestHooks) On() bool { return hooks.Enabled }
+
 type ServerHooks struct {
 	Fanout           *TestHookFanout                  `json:"-" dispatch:"private"`
 	SlowWrites       sync.Map                         `json:"-" dispatch:"private"`
