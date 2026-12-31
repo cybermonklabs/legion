@@ -199,7 +199,7 @@ const STEP_DOING: Readonly<Record<string, string>> = {
 function doingOf(row: PaletteRow): string {
   if (row.kind === "action") return "to run";
   if (row.kind === "all-hits") return "to show them";
-  if (row.kind === "offer") return STEP_DOING[row.id] ?? "to open";
+  if (row.kind === "offer") return row.doing ?? STEP_DOING[row.id] ?? "to open";
   return "to open";
 }
 
