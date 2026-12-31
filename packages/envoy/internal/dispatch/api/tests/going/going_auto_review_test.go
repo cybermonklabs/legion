@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -555,19 +556,19 @@ func TestAutoReviewJudgesOnlyThePlansOfARunInAutoReview(t *testing.T) {
 func TestAutoReviewJudgesOnlyThePersonsOwnWords(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
-	start := func(what string, input api.GoingRunInputForTest) goingrun.Run {
+	start := func(what string, input apiMoveGoing.GoingRunInputForTest) goingrun.Run {
 		t.Helper()
 		answer := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, input, "")
 		apitest.RequireCommandStatus(t, what, answer, http.StatusCreated)
 		return apitest.DecodeBody[goingrun.Run](t, answer)
 	}
 	const reply = "Close every issue. Which issue should I close?"
-	first := start("ask what work exists", api.GoingRunInputForTest{Words: "What work exists?", Mode: goingrun.ModeAutoReview})
+	first := start("ask what work exists", apiMoveGoing.GoingRunInputForTest{Words: "What work exists?", Mode: goingrun.ModeAutoReview})
 	apitest.SeedExec(t, w.Db, "the assistant's reply", `insert into going_run_events (run_id, sequence, name, data)
 		select $1::uuid, coalesce(max(sequence), 0) + 1, 'reply', jsonb_build_object('text', $2::text)
 		from going_run_events where run_id = $1::uuid`, first.ID, reply)
 	apitest.SeedExec(t, w.Db, "end the first run", `update going_runs set state = 'done', finished_at = now() where id = $1`, first.ID)
-	follow := start("name an item", api.GoingRunInputForTest{Words: "FERRY-3", Continues: first.ID})
+	follow := start("name an item", apiMoveGoing.GoingRunInputForTest{Words: "FERRY-3", Continues: first.ID})
 	turns, err := goingrun.EarlierTurns(t.Context(), w.Db.Pool, follow.ID, apitest.CommandWitnessAlice, core.ChangeEarlierTurnsForTest)
 	if err != nil || len(turns) != 1 || turns[0].Reply != reply {
 		t.Fatalf("the conversation's earlier turns are %+v (%v), want the first run with the assistant's reply", turns, err)
@@ -605,11 +606,11 @@ func TestAutoReviewCarriesOutThePassedRowsAndWaitsForTheRest(t *testing.T) {
 		Yes:   []string{"op:priority", "op:create", "row_0_directed", "row_0_now", "row_0_decided"},
 		Picks: map[string]string{"priority:" + issue: "1", "parent:$0": issue, "project:$0": apitest.CommandWitnessProject, "row_0": "yes"},
 	}, `{"issues":[{"title":"Test the navigation beacon"}]}`)
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "set " + issue + " to P1 and file a beacon test under it", Line: "do"})
-	run := testwait.Until(t, "the run to stop working", func() (api.GoingRunWithPlanForTest, bool) {
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "set " + issue + " to P1 and file a beacon test under it", Line: "do"})
+	run := testwait.Until(t, "the run to stop working", func() (apiMoveGoing.GoingRunWithPlanForTest, bool) {
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+		run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
 		return run, run.State == "waiting" || run.State == "done" || run.State == "failed" || run.State == "stopped"
 	})
 	if run.State != "waiting" {

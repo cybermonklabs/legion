@@ -603,27 +603,33 @@ func TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved(t *testing.T) 
 	var documentService *docs.Service
 	wrapper := &peerInsertDocs{}
 	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: apitest.PastTheRun})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		wrapper.API = documentService
 		return wrapper
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A browser writes during the close", apitest.CloseDecision)
-	apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
-	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
+	if err := documentService.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
 	peer := apitest.ConnectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
 	wrapper.insert = func() {
-		peer.AppendParagraph(t, ":::ask{#peer-decision urgency=\"low\" multiple=\"false\"}\nWritten during the close?\n:::\n")
-		apitest.WaitForLiveText(t, documentService, issue.PrimaryArtifactID, "Written during the close?")
+		peer.AppendParagraph(t, ":::ask{#peer-decision urgency=\"low\" multiple=\"false\" state=\"open\"}\nWritten during the close?\n:::\n")
+		apitest.WaitForLiveText(t, documentService, issue.PrimaryArtifactID, `#peer-decision urgency="low" multiple="false" state="open"}`)
 	}
 	closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice")
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
+	requireLiveTree(t, documentService, issue.PrimaryArtifactID,
+		`#close-decision urgency="med" multiple="false" state="resolved"`, `#peer-decision urgency="low" multiple="false"}`)
 	apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID,
 		`#close-decision state="resolved"`,
 		`#peer-decision state="resolved"`,
 	)
+	if err := documentService.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 	if id := apitest.FindBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "peer-decision"); id != "" {
 		t.Fatalf("the browser's block is ask %s on a closed issue", id)

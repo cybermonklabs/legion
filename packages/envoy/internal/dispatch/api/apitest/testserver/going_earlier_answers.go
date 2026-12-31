@@ -3,14 +3,13 @@
 package testserver
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type conversation struct {
@@ -33,7 +32,7 @@ func (c *conversation) Ask(t *testing.T, words, answer string, decisions *apites
 	c.Script.Store(decisions)
 	c.Writer.Say(answer)
 	asked := c.Writer.Count()
-	c.Last = AskAndWait(t, c.As, api.GoingRunInputForTest{Words: words, Line: "ask", Continues: c.Last})
+	c.Last = AskAndWait(t, c.As, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "ask", Continues: c.Last})
 	return c.Writer.Since(asked)
 }
 
@@ -42,7 +41,7 @@ func (c *conversation) File(t *testing.T, words string) string {
 	c.Script.Store(&apitest.ScriptedDecisions{Yes: []string{"op:create"}, Picks: map[string]string{"project:$0": apitest.CommandWitnessProject}})
 	c.Writer.Say(`{"issues":[{"title":"Change the lock of the gate"}]}`)
 	asked := c.Writer.Count()
-	res := apitest.DispatchRequest(t, c.As, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: words, Line: "do", Continues: c.Last}, "")
+	res := apitest.DispatchRequest(t, c.As, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "do", Continues: c.Last}, "")
 	apitest.RequireCommandStatus(t, "start a change run", res, http.StatusCreated)
 	c.Last = apitest.DecodeBody[struct{ ID string }](t, res).ID
 	path := apitest.CommandBarRuns + "/" + c.Last
@@ -71,7 +70,7 @@ func (c *conversation) RequireEarlierAnswer(t *testing.T, when string, given boo
 	}
 }
 
-func StartBarRun(t *testing.T, as http.Handler, input api.GoingRunInputForTest) string {
+func StartBarRun(t *testing.T, as http.Handler, input apiMoveGoing.GoingRunInputForTest) string {
 	t.Helper()
 	res := apitest.DispatchRequest(t, as, http.MethodPost, apitest.CommandBarRuns, input, "")
 	apitest.RequireCommandStatus(t, "start a run", res, http.StatusCreated)

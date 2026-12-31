@@ -1310,6 +1310,10 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 	return d.base, d.token
 }
 
+// createsStaged starts a scratch Dispatch that creates what its block schema reads and leaves to the
+// next release, such as a plan task's role.
+var createsStaged = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
+
 type scratchDispatchOptions struct {
 	natsURL      string
 	natsSetupURL string

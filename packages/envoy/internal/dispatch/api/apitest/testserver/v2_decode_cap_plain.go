@@ -48,15 +48,6 @@ func (tour *RouteTour) AtTheDecodeCap(t *testing.T, artifactID string) {
 	}
 }
 
-func (tour *RouteTour) AskBlockAtTheDecodeCap(t *testing.T, issueKey string) string {
-	t.Helper()
-	document := tour.IssueDocument(t, issueKey, "decode-cap.md", apitest.TourDecodeCapAsk)
-	apitest.SettleIssue(t, RoutedDocuments(t, tour.Served), issueKey)
-	ask := apitest.BlockAskID(t, tour.Handler, issueKey, "tour-cap")
-	tour.AtTheDecodeCap(t, document.ID)
-	return ask
-}
-
 func (tour *RouteTour) HoldRoomOpen(t *testing.T, artifactID string) {
 	t.Helper()
 	documents := RoutedDocuments(t, tour.Served)

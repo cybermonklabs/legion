@@ -36,6 +36,12 @@ func goingActs(ctx context.Context) bool {
 	return GoingMutation(ctx) != nil || ctx.Value(goingCallKey{}) != nil
 }
 
+type goingWriteKey struct{}
+
+// GoingWrite reports whether ctx is that of a write the command bar sends through GoingWrites: the
+// run's grant admits it, and the request carries no credential of its own.
+func GoingWrite(ctx context.Context) bool { return ctx.Value(goingWriteKey{}) != nil }
+
 func goingDispatchWrite(tool string, arguments json.RawMessage) bool {
 	if tool != agentwire.ToolDispatch {
 		return false
@@ -143,7 +149,7 @@ func (s *Server) sendGoingWrite(ctx context.Context, caller ResolvedCaller, call
 }
 
 func (s *Server) serveGoingWrite(ctx context.Context, caller ResolvedCaller, call goingplan.Call, header http.Header) (agentwire.CallAnswer, apicode.Code, http.Header) {
-	ctx = withGoingCaller(context.WithValue(ctx, RequestViewerKey{}, nil), caller)
+	ctx = withGoingCaller(context.WithValue(context.WithValue(ctx, RequestViewerKey{}, nil), goingWriteKey{}, true), caller)
 	ctx = store.WithTurnWait(ctx, cmp.Or(s.GoingTurnLimit, goingTurnWait))
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.Deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {

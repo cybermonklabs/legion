@@ -49,7 +49,7 @@ func noEventStoreMigrationApplied() lineWant {
 	})
 }
 
-func TestNoEventStoreMigrationAppliedIsReadInEachForm(t *testing.T) {
+func TestNoEventStoreMigrationAppliedIsReadInTheCloudForm(t *testing.T) {
 	t.Parallel()
 	for _, form := range serverLogForms {
 		for _, applied := range []struct {
@@ -63,8 +63,8 @@ func TestNoEventStoreMigrationAppliedIsReadInEachForm(t *testing.T) {
 		} {
 			written := form.info(t, eventStoreAppliedLine, slog.Any("applied", applied.versions))
 			lines := dispatchlog.ServerLines(written)
-			if got := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds); got != applied.want {
-				t.Errorf("%s, %s: the second boot's read holds the line %q = %t, want %t", form.name, applied.name, written, got, applied.want)
+			if got, want := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds), applied.want && form.current; got != want {
+				t.Errorf("%s, %s: the second boot's read holds the line %q = %t, want %t", form.name, applied.name, written, got, want)
 			}
 		}
 	}
@@ -176,7 +176,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		t.Errorf("step 4: the second boot changed the version rows from\n%s\nto\n%s", recorded, again)
 	}
 	t.Logf("step 4: the second boot logged %s with no version applied, and the version rows are as they were:\n%s", eventStoreAppliedLine, recorded)
-	snapshotLine := logLine(telemetry.SnapshotLine)
+	snapshotLine := logLine(eventStoreProjectsBootLine)
 	second.awaitLoggedLine(t, snapshotLine)
 	t.Logf("step 4: the second boot logged %s; events.project_visibility holds, unmerged (project, visibility, event id, snapshot, written at):\n%s", second.linesMatching(snapshotLine)[0].Raw,
 		store.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, written_at FROM events.project_visibility WHERE project_key IN ('"+stale+"', '"+unstated+"') ORDER BY project_key, event_id, is_snapshot, written_at"))

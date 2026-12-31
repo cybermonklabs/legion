@@ -3,15 +3,14 @@
 package testserver
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"net/http"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func AskAndWait(t *testing.T, as http.Handler, input api.GoingRunInputForTest) string {
+func AskAndWait(t *testing.T, as http.Handler, input apiMoveGoing.GoingRunInputForTest) string {
 	t.Helper()
 	res := apitest.DispatchRequest(t, as, http.MethodPost, apitest.CommandBarRuns, input, "")
 	apitest.RequireCommandStatus(t, "start a question run", res, http.StatusCreated)

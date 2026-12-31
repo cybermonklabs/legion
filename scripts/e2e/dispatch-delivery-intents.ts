@@ -612,6 +612,15 @@ function registeredBeside(known: string): boolean {
   );
 }
 
+function outboxHoldRowBeforeRegistration(known: string): boolean {
+  return (
+    sql(
+      `select exists (select 1 from duty_holds where name = '${publisherHold}') and not exists (select 1 from server_processes where instance::text <> all(string_to_array('${known}', ',')))`,
+      "read whether the outbox's publisher hold stands without the restarted server's registration"
+    ) === "t"
+  );
+}
+
 /** The heartbeat of the server the start-order case refuses: its LiveWindow is three of them
  *  (6 s), and it waits a LiveWindow and a HeartbeatInterval (8 s) after its first refusal,
  *  retrying every heartbeat (cmd/dispatch's startup_preflight). */
@@ -1003,7 +1012,7 @@ await runCase("message-direct-during-registration", async () => {
     for (;;) {
       const relayed = countOf(sessionA, pending) !== 0;
       earlyRelay ||= relayed && !registeredBeside(known);
-      earlyHold ||= outboxHoldRow() && !registeredBeside(known);
+      earlyHold ||= outboxHoldRowBeforeRegistration(known);
       const log = logSince();
       const registered = log.indexOf(registeredLine);
       if (registered !== -1) {

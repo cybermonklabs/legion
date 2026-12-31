@@ -9,10 +9,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/question"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -141,7 +141,7 @@ func TestARunStartedAgainFinishesTheAnswerItShowed(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
-	run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
+	run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
 	// What a run that was stopped while it answered leaves behind: a block on the page, and no
 	// reply under it. The judgment below answers that the request asks nothing.
 	if _, err := w.Db.Pool.Exec(t.Context(), `insert into going_run_events (run_id, sequence, name, data)

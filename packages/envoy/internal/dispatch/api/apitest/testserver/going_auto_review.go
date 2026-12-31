@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -92,12 +93,12 @@ func NewAutoReviewWitness(t *testing.T, answers map[string]string) (CommandWitne
 
 func (w CommandWitness) SaveMode(t *testing.T, who http.Handler, mode string) {
 	t.Helper()
-	apitest.RequireCommandStatus(t, "save the approval mode", apitest.DispatchRequest(t, who, http.MethodPut, apitest.GoingApprovalModePath, api.GoingApprovalModeForTest{Mode: mode}, ""), http.StatusOK)
+	apitest.RequireCommandStatus(t, "save the approval mode", apitest.DispatchRequest(t, who, http.MethodPut, apitest.GoingApprovalModePath, apiMoveGoing.GoingApprovalModeForTest{Mode: mode}, ""), http.StatusOK)
 }
 
 func (w CommandWitness) ProposeReviewed(t *testing.T, words string, changes ...agentwire.PlanChange) apitest.AutoReviewed {
 	t.Helper()
-	id := apitest.DecodeBody[struct{ ID string }](t, apitest.RequireCreated(t, apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: words}, ""))).ID
+	id := apitest.DecodeBody[struct{ ID string }](t, apitest.RequireCreated(t, apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words}, ""))).ID
 	client, request := E4Lease(t, w.Server, id)
 	request.Proposal = &agentwire.PlanProposal{Summary: words, Changes: changes}
 	answer, err := client.Call(t.Context(), request)

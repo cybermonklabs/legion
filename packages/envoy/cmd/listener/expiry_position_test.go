@@ -208,6 +208,24 @@ func TestAMessageAnsweredBetweenTwoTriesOfAJudgementIsNotOwed(t *testing.T) {
 	}
 }
 
+const builtCaseTries = 5
+
+func untilBuilt(t *testing.T, name string, run func(t *testing.T, missed *string)) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		t.Parallel()
+		var missed string
+		for try := 1; try <= builtCaseTries; try++ {
+			missed = ""
+			if !t.Run(fmt.Sprintf("try %d", try), func(t *testing.T) { run(t, &missed) }) || missed == "" {
+				return
+			}
+			t.Logf("try %d of %d did not build the case: %s", try, builtCaseTries, missed)
+		}
+		t.Fatalf("UNKNOWN: none of %d tries built the case; in the last, %s", builtCaseTries, missed)
+	})
+}
+
 // A purge leaves the consumer's acknowledgement floor behind the messages that the session answers next, if it removed
 // mail that had been handed out twice. Mail that leaves by its age does not. The listener reads that floor as mail that
 // it cannot vouch for, so it can tell of a possible loss that was none.
@@ -220,8 +238,7 @@ func TestAPurgeUnderMailHandedOutTwiceCostsOneNoticeAtMost(t *testing.T) {
 		{"with one message left unanswered", 1},
 		{"with every later message answered", 0},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
+		untilBuilt(t, row.name, func(t *testing.T, missed *string) {
 			rig := newExpiryRig(t)
 			var mail []uint64
 			store := func() {
@@ -262,10 +279,14 @@ func TestAPurgeUnderMailHandedOutTwiceCostsOneNoticeAtMost(t *testing.T) {
 					return false
 				}
 				if behind := info.AckFloor.Stream < answered; behind != (row.unanswered > 0) {
-					t.Fatalf("UNKNOWN: with the messages through %d answered and %d left the server's floor is at %d", answered, row.unanswered, info.AckFloor.Stream)
+					*missed = fmt.Sprintf("with the messages through %d answered and %d left the server's floor is at %d, and its consumer counts %d deliveries",
+						answered, row.unanswered, info.AckFloor.Stream, info.Delivered.Consumer)
 				}
 				return true
 			})
+			if *missed != "" {
+				return
+			}
 			rig.pass(t, walkedAge)
 			for _, sequence := range mail[3:] {
 				if sequence > answered {

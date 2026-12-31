@@ -38,7 +38,7 @@ func (kv KeyValue) GetListedFromLeader(ctx context.Context, key string) (nats.Ke
 
 func (kv KeyValue) newestListed(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	return pastMiss(ctx, kv, key, func() (nats.KeyValueEntry, error) {
-		entry, err := askLeader(ctx, kv, func(_ nats.KeyValueEntry, err error) bool { return !notTheLeaders(err) },
+		entry, err := askLeader(ctx, kv.owner, func(_ nats.KeyValueEntry, err error) bool { return !notTheLeaders(err) },
 			func(ctx context.Context) (nats.KeyValueEntry, error) { return kv.NewestFromLeader(ctx, key) })
 		return entry, noLeader(err)
 	})

@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -531,9 +533,37 @@ func RespellVerification(t *testing.T, database *store.Store, artifactID string,
 	if written == RespelledCheckBlock {
 		t.Fatalf("this build writes check k1 as %q; the test needs a spelling no build writes", written)
 	}
+	storeBlocksRespelled(t, database, artifactID, number, RespelledCheck, map[string]string{"k1": RespelledCheckBlock, paragraph: RespelledCheckParagraph})
+}
+
+// RespellText stores version number of a document and each block that last changed in it as another
+// renderer wrote them, with respelled where this build writes written.
+func RespellText(t *testing.T, database *store.Store, artifactID string, number int, written, respelled string) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select block_id, text from document_block_history where artifact_id = $1 and version = $2 and strpos(text, $3) > 0
+	`, artifactID, number, written)
+	if err != nil {
+		t.Fatalf("read the blocks of version %d that hold %q: %v", number, written, err)
+	}
+	bodies := map[string]string{}
+	var id, body string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &body}, func() error {
+		bodies[id] = strings.ReplaceAll(body, written, respelled)
+		return nil
+	}); err != nil || len(bodies) == 0 {
+		t.Fatalf("%d blocks of version %d hold %q: %v", len(bodies), number, written, err)
+	}
+	storeBlocksRespelled(t, database, artifactID, number,
+		strings.ReplaceAll(VersionText(t, database, artifactID, number), written, respelled), bodies)
+}
+
+func storeBlocksRespelled(t *testing.T, database *store.Store, artifactID string, number int, markdown string, bodies map[string]string) {
+	t.Helper()
+	ctx := context.Background()
 	another := pmdoc.RendererVersion - 1
-	StoreVersionAs(t, database, artifactID, number, RespelledCheck, &another)
-	for id, body := range map[string]string{"k1": RespelledCheckBlock, paragraph: RespelledCheckParagraph} {
+	StoreVersionAs(t, database, artifactID, number, markdown, &another)
+	for id, body := range bodies {
 		indexed, err := database.Pool.Exec(ctx, `
 			update document_blocks set text_sha256 = $3, excerpt = $4
 			where artifact_id = $1 and block_id = $2 and changed_version = $5

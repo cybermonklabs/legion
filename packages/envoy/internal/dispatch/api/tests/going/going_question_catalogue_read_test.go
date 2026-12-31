@@ -3,12 +3,11 @@
 package going_test
 
 import (
-	"strings"
-	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"strings"
+	"testing"
 )
 
 func TestAQuestionNoHandWrittenReadCoversIsAnsweredFromTheCataloguesRoute(t *testing.T) {
@@ -21,7 +20,7 @@ func TestAQuestionNoHandWrittenReadCoversIsAnsweredFromTheCataloguesRoute(t *tes
 		Picks: map[string]string{"read_group": "projects", "route": "GET /api/v2/projects/{key}/access",
 			"path:key": apitest.CommandWitnessProject},
 	}, "", testserver.AgentWrites(writer))
-	run := w.Settled(t, w.Ask(t, api.GoingRunInputForTest{Words: "who may see the " + apitest.CommandWitnessProject + " project, and who changes that", Line: "ask", Level: "fast"}))
+	run := w.Settled(t, w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "who may see the " + apitest.CommandWitnessProject + " project, and who changes that", Line: "ask", Level: "fast"}))
 	if run.State != "done" {
 		t.Fatalf("the question ended %s %q, want done", run.State, testserver.StopReason(run))
 	}
