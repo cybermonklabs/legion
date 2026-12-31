@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -16,8 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Role) bool {
@@ -247,21 +251,56 @@ func TestAFailedChildArchitectQueuesARetryWhenATreeClosedByEarlierDispatchReopen
 	failChildArchitect(rig, machine, clock.Now())
 	failed := machine.Claim()
 	machine.OnDurableState(rig.sup.durableState)
+	logRetryOnMemberReturn(rig, "before close")
 	closeRootOverItsOpenChildAsAnEarlierDispatchDid(rig)
 
 	rig.sup.durableState(failed, supervise.StateFailed)
+	logRetryOnMemberReturn(rig, "after close and terminal delivery")
 	if starts := childArchitectStartsIn(rig, child.Generation); len(starts) != 0 {
 		t.Fatalf("the failure while the tree lingers queued %+v, want no architect start", starts)
 	}
 
 	rig.apply("root-todo", rootMoved(rig, doorRoot, "root", "U", "todo"))
+	logRetryOnMemberReturn(rig, "after root todo")
 	registerReopenedRootGate(rig)
+	logRetryOnMemberReturn(rig, "after gate registration")
 	if got := readIssue(t, rig.pool, doorChild); got.Generation != child.Generation || got.StoppedBy != "" {
 		t.Fatalf("the child after reopening its tree = %+v, want the original generation %d without a stop", got, child.Generation)
 	}
 	starts := childArchitectStartsIn(rig, child.Generation)
 	if len(starts) != 1 || starts[0].RetryFailedLaunch == nil || *starts[0].RetryFailedLaunch != failed.Generation {
 		t.Fatalf("the reopened tree queued %+v, want one retry of launch %d", starts, failed.Generation)
+	}
+}
+
+func logRetryOnMemberReturn(rig *childArchitectRig, stage string) {
+	rig.t.Helper()
+	root, child := readIssue(rig.t, rig.pool, doorRoot), readIssue(rig.t, rig.pool, doorChild)
+	owner, err := record.OwnerClaim(*child)
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	err = store.ReadOnly(rig.ctx, rig.pool, "read the historical retry's admission state", func(ctx context.Context, tx pgx.Tx) error {
+		run, err := rig.records.RoleRun(ctx, tx, owner, *child, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		gates, err := rig.records.GatesOf(ctx, tx, doorRoot)
+		if err != nil {
+			return err
+		}
+		var rootSlot, childSlot bool
+		if err := tx.QueryRow(ctx, `select exists(select 1 from slots where issue = $1),
+			exists(select 1 from slots where issue = $2)`, doorRoot, doorChild).Scan(&rootSlot, &childSlot); err != nil {
+			return err
+		}
+		rig.t.Logf("%s: root=%+v root slot=%t gates=%+v; child=%+v child slot=%t wants architect=%t; claim=%+v queued=%+v acting stop=%d",
+			stage, root, rootSlot, gates, child, childSlot, record.WantsChildArchitect(*child),
+			run.Claim, run.Queued, workflow.ActingStop(run, *root))
+		return nil
+	})
+	if err != nil {
+		rig.t.Fatal(err)
 	}
 }
 
