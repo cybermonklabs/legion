@@ -207,7 +207,7 @@ test("a press on a view control's word, on its count and beside them each move t
     const spec = screen.getByRole("button", { name: "Spec" });
     const places = {
       "beside the word": spec.closest("label") ?? spec,
-      "the count": view.container.querySelector('[data-preset-count="spec"]'),
+      "the count": view.container.querySelector('[data-signal-count="spec"]'),
       "the word": view.container.querySelector(
         `#${CSS.escape(spec.getAttribute("aria-labelledby") ?? "")}`
       ),
