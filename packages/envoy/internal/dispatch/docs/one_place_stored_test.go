@@ -705,6 +705,58 @@ func TestACommentOnAnOptionsLineThatAnOldPagePastesTwiceStaysOnBothCopies(t *tes
 	}
 }
 
+func TestACommentOnAChangedWordThatLeavesADecidedOptionIsAnOrphanInTheSameSettlement(t *testing.T) {
+	t.Parallel()
+	const words, line = "Leaves at eight", "Morning: Leaves at eight from platform two."
+	for _, row := range []struct {
+		name    string
+		deleted bool
+	}{
+		{"the word cut out of its option", false},
+		{"the option deleted", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service := newTestServiceOn(t, storetest.Open(t))
+			createDocument(t, service.store, "# The issue of the comments")
+			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# Parcels")}
+			openParcels(t, service, d.artifactID, parcelsDocument)
+			decideParcels(t, service, d.artifactID, true)
+			settleCurrentGeneration(t, service, d.artifactID)
+			for _, kind := range onePlaceComments {
+				d.anchorOn(t, words, kind)
+			}
+			settleCurrentGeneration(t, service, d.artifactID)
+			d.peerEdits(t, func(t *testing.T, tree *pmdoc.Node) {
+				closing := blockOfText(t, tree, "Closing words.")
+				moveWords(blockOfText(t, tree, line), words, closing, "words.")(t, tree)
+				changeWords(closing, words, "Starts at nine")(t, tree)
+				if row.deleted {
+					options := optionsOf(tree)
+					options.Children = options.Children[1:]
+				}
+			})
+
+			settleCurrentGeneration(t, service, d.artifactID)
+
+			settled := d.state(t)
+			settleCurrentGeneration(t, service, d.artifactID)
+			if again := d.state(t); again != settled {
+				t.Errorf("a second settlement changed the document or a row:\n%s\nwas\n%s", again, settled)
+			}
+			tree := persistedProofTree(t, service.store, d.artifactID)
+			blockOfText(t, tree, line)
+			blockOfText(t, tree, "Closing words.Starts at nine")
+			for _, anchor := range d.anchors {
+				drawn, stored := drawPlaces(tree, anchor.mark, anchor.id), d.row(t, anchor)
+				if len(markedBlocks(drawn)) != 0 || !stored.orphaned || stored.quote != words {
+					t.Errorf("%s stands on\n\t%s\nand its row is %s, want no mark and an orphan with its quote", anchor.name, drawn, stored.raw)
+				}
+			}
+		})
+	}
+}
+
 type onePlacePieces struct {
 	name, markdown string
 	blocks         []int

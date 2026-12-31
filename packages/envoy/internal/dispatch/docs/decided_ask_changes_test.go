@@ -36,7 +36,6 @@ const (
 	limitByWord   = "a comment is orphaned where its word stands twice in its paragraph"
 	limitByChange = "a comment whose own option was changed goes with the change, though a copy of its words stands elsewhere"
 	limitBySwap   = "what stands under two options that swap their labels in an upload goes with the label"
-	limitByMove   = "a changed word of a decided line that was pasted elsewhere keeps the mark until the settlement after the line is back"
 	limitByEither = "what stands under a line with a new id, the label of one option and the description of another goes with either"
 )
 
@@ -1205,6 +1204,7 @@ type changedDocument struct {
 	blocks   map[string]standingBlock
 	copies   map[string]int
 	ids      map[string]int
+	named    map[string]*pmdoc.Node
 	comments map[string][]commentSpot
 	marked   map[string][]markedWords
 }
@@ -1220,11 +1220,12 @@ func strippedMarkdown(node *pmdoc.Node) string {
 func readChanged(tree *pmdoc.Node, answered map[string]asks.Ask, options *optionsLeft) *changedDocument {
 	d := &changedDocument{
 		lines: map[string]decidedLine{}, order: map[string][]string{}, unread: map[string]bool{}, blocks: map[string]standingBlock{},
-		copies: map[string]int{}, ids: map[string]int{}, comments: map[string][]commentSpot{}, marked: map[string][]markedWords{},
+		copies: map[string]int{}, ids: map[string]int{}, named: map[string]*pmdoc.Node{}, comments: map[string][]commentSpot{}, marked: map[string][]markedWords{},
 	}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if id := node.ID(); id != "" {
 			d.ids[id]++
+			d.named[id] = node
 		}
 		if node.Type == "paragraph" {
 			d.copies[tagIn(node)]++
@@ -1552,6 +1553,8 @@ func (j *judgedChange) judgeComments() {
 			_, decided := j.decided.lines[place.line]
 			switch {
 			case decided && !stands:
+			case j.standsOnAMovedWord(id, j.left.marked[id][0]):
+				j.reached["a comment whose changed word stands outside its decided line"]++
 			case place.line == "" || was.text == now.text:
 				j.fault("comment lost: one stood on %s, which did not change, and stands on %v", place, j.settled.comments[id])
 			case !decided:
@@ -1627,8 +1630,8 @@ func (d *changedDocument) textOf(block string) string {
 			return line.text
 		}
 	}
-	if standing, stands := d.blocks[block]; stands {
-		return pmdoc.TextContent(standing.node)
+	if node, stands := d.named[block]; stands {
+		return pmdoc.TextContent(node)
 	}
 	return ""
 }
@@ -1670,7 +1673,6 @@ func (j *judgedChange) judgeCopiedComment(id string) {
 			}
 		case stands:
 		case j.standsOnAMovedWord(id, marked):
-			j.limits[limitByMove] = place.String()
 		case place.line == "" || j.left.lines[place.line].text == j.settled.lines[place.line].text:
 			j.fault("comment lost: one stood on %s and stands on %v", place, j.settled.comments[id])
 		case !j.before[id].resolved && len(j.settled.marked[id]) == 0:
@@ -1702,8 +1704,6 @@ func (j *judgedChange) judgeRows() {
 			j.fault("row: the %s comment stands on %v, and its row names %q, not the block %q that it named", what, j.settled.comments[id], row.block, was.block)
 		case len(stands) > 1 && row.quote != was.quote && slices.ContainsFunc(left, func(marked markedWords) bool { return strings.Contains(marked.words, was.quote) }):
 			j.fault("row: the %s comment stands on %v, and its row has the quote %q, not %q", what, j.settled.comments[id], row.quote, was.quote)
-		case len(stands) == 1 && row.block == was.block && j.standsOnAMovedWord(id, stands[0]):
-			j.limits[limitByMove] = stands[0].place.String()
 		case len(stands) == 1 && row.block != stands[0].paragraph:
 			j.fault("row: the %s comment stands on %s in the block %s, and its row names %q", what, stands[0].place, stands[0].paragraph, row.block)
 		case len(stands) == 0 && !row.orphaned && !row.resolved:
