@@ -180,15 +180,6 @@ func confirmPublished(ctx context.Context, conn *nats.Conn, subject string, befo
 	return confirmedAcross(subject, before, after)
 }
 
-type unexplainedError struct {
-	before, after error
-	said          error
-}
-
-func (e *unexplainedError) Error() string { return e.said.Error() }
-
-func (e *unexplainedError) Unwrap() error { return e.said }
-
 func confirmedAcross(subject string, before, after connState) error {
 	if !after.connected || after.reconnects != before.reconnects {
 		return fmt.Errorf("bus: %w: NATS disconnected during the publish to %q", ErrPublishUnconfirmed, subject)
@@ -199,9 +190,8 @@ func confirmedAcross(subject string, before, after connState) error {
 	if denied := publishDenial(after.lastError, subject); denied != nil {
 		return denied
 	}
-	return &unexplainedError{before: before.lastError, after: after.lastError,
-		said: fmt.Errorf("bus: %w: NATS reported an error during the publish to %q: %w",
-			ErrPublishUnconfirmed, subject, natsconn.ConnectionError(after.lastError))}
+	return fmt.Errorf("bus: %w: NATS reported an error during the publish to %q: %w",
+		ErrPublishUnconfirmed, subject, natsconn.ConnectionError(after.lastError))
 }
 
 func publishDenial(err error, subject string) error {

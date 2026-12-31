@@ -117,7 +117,7 @@ func (c *Client) deniedPublish(subject string, sentAt time.Time) error {
 	return c.deniedPublishLocked(subject, sentAt)
 }
 
-func (c *Client) deniedSend(subject string, sent *sendMark) error {
+func (c *Client) deniedSend(subject string, sent *errorWatch) error {
 	if sent == nil {
 		return nil
 	}

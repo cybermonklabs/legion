@@ -26,6 +26,7 @@ func (c *Client) callbacks() connectCallbacks {
 }
 
 func (c *Client) queueReconnect(nc *nats.Conn) {
+	c.heard.reconnected(nc)
 	c.connectionChanged()
 	c.countConnectionEvent(nc)
 	c.reconnectQueueMu.Lock()
@@ -78,6 +79,7 @@ func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
 	if c.closedHook != nil {
 		c.closedHook()
 	}
+	c.heard.forget(nc)
 	c.connectionChanged()
 	c.runEventWork(c.recover)
 	c.closeHandled(nc, written)
@@ -161,7 +163,6 @@ func (c *Client) AddDisconnectHook(hook func()) {
 }
 
 func (c *Client) onDisconnect(nc *nats.Conn) {
-	c.heard.hear(nc, nil)
 	c.connectionChanged()
 	if nc != c.Connection() {
 		return

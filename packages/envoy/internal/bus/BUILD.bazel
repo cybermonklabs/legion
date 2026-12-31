@@ -569,7 +569,6 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -582,14 +581,15 @@ _CONTROLS = [(
     filter,
     message,
 ) for fault, filter, message in [
-    ("hidden-refusal-not-asked", "TestTwoRequestsRefusedAtOneMomentBothEndAtOnce", "want ErrPublishDenied naming its own subject"),
-    ("older-refusal-counts", "TestAnOlderRefusalNeverAnswersALaterRequest", "an answer to the granted request before its reply yielded"),
-    ("forward-waits-out-its-refusal", "TestARefusalThatAnotherHidesEndsEachKindOfRequest/a_stored_forward", "a stored forward that NATS refused beside another ="),
-    ("hidden-subscription-refusal-accepted", "TestASubscriptionBesideAnotherRefusalIsJudgedByItsOwn/refused", "the refused subscription, with a refused publish behind it = <nil>"),
-    ("any-refusal-refuses-the-send", "TestACoreSendBesideAnotherRefusalIsJudgedByItsOwn/granted", "the granted subscription, with a refused publish behind it: accepted false"),
-    ("refused-lane-asks-no-other-queue", "TestARoleLaneBesideAnotherRefusalOpensInTheQueueItsGrantAllows/shared_queue_refused", "shared queue refused, with a refused publish behind the subscription:"),
-    ("older-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal", "counts as refused: the older refusal answered it"),
-    ("older-refusal-answers-the-stored-publish", "TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish/another_refusal_hides_it", "an answer to the stored publish before its acknowledgement yielded"),
+    ("hidden-subscription-refusal-accepted", "TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal/SubscribeAccepted_refused_between_two_slow_consumers_and_before_another_refusal", "the subscription = <nil>, want refused true"),
+    ("any-refusal-refuses-the-send", "TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal/a_core_send_granted_before_another_refusal", "the core subscription: accepted false"),
+    ("slow-consumer-refuses-the-send", "TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal/a_core_send_granted_before_a_slow_consumer", "the core subscription: accepted false"),
+    ("replaced-connection-judged-by-the-old-ones-error", "TestASubscriptionOnAReplacedConnectionIsJudgedByTheNewOnesErrors/refused", "the subscription on the new connection = <nil>"),
+    ("older-refusal-answers-the-stored-publish", "TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish/it_is_the_last_error_of_the_connection", "an answer to the stored publish before its acknowledgement yielded"),
+    ("refusal-before-a-reconnect-answers-the-stored-publish", "TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish/a_reconnect_came_after_it", "an answer to the stored publish before its acknowledgement yielded"),
+    ("refusal-behind-a-slow-consumer-answers-the-stored-publish", "TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish/a_slow_consumer_hides_it_and_one_came_before_it", "an answer to the stored publish before its acknowledgement yielded"),
+    ("last-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal/handled_before_the_read", "the older refusal answered it"),
+    ("older-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal/handled_during_the_read", "the older refusal answered it"),
 ]]
 
 # keep

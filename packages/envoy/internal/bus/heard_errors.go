@@ -3,174 +3,197 @@ package bus
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 )
 
-const heardErrorsKept = 256
-
 type heardErrors struct {
-	mu             sync.Mutex
-	oldest, newest *heardError
-	kept           int
+	mu      sync.Mutex
+	last    time.Time
+	handled map[*nats.Conn]handledErrors
+	watches map[*errorWatch]struct{}
+}
+
+type handledErrors struct {
+	refusal    error
+	reconnects uint64
+	events     uint64
 }
 
 type heardError struct {
-	conn     *nats.Conn
-	err      error
-	at       time.Time
-	followed chan struct{}
-	next     *heardError
+	conn *nats.Conn
+	err  error
 }
 
-func (h *heardErrors) mark() *heardError {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.newestLocked()
+type errorWatch struct {
+	errors     *heardErrors
+	conn       *nats.Conn
+	before     error
+	reconnects uint64
+	behind     bool
+	from       time.Time
+	heard      []heardError
+	more       chan struct{}
 }
 
-func (h *heardErrors) newestLocked() *heardError {
-	if h.newest == nil {
-		h.newest = &heardError{followed: make(chan struct{})}
-		h.oldest = h.newest
+func (h *heardErrors) nextLocked() time.Time {
+	at := time.Now()
+	if !at.After(h.last) {
+		at = h.last.Add(1)
 	}
-	return h.newest
+	h.last = at
+	return at
+}
+
+func (h *heardErrors) handledLocked(conn *nats.Conn, change func(*handledErrors)) {
+	handled := h.handled[conn]
+	change(&handled)
+	handled.events++
+	if h.handled == nil {
+		h.handled = make(map[*nats.Conn]handledErrors)
+	}
+	h.handled[conn] = handled
 }
 
 func (h *heardErrors) hear(conn *nats.Conn, err error) (at time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	last := h.newestLocked()
-	heard := &heardError{conn: conn, err: err, at: time.Now(), followed: make(chan struct{})}
-	last.next = heard
-	close(last.followed)
-	h.newest = heard
-	if h.kept++; h.kept > heardErrorsKept {
-		h.oldest, h.kept = h.oldest.next, heardErrorsKept
+	at = h.nextLocked()
+	if errors.Is(err, nats.ErrPermissionViolation) {
+		h.handledLocked(conn, func(handled *handledErrors) { handled.refusal = err })
 	}
-	return heard.at
+	for watch := range h.watches {
+		switch {
+		case watch.conn != conn || !watch.behind:
+			watch.heard = append(watch.heard, heardError{conn: conn, err: err})
+			close(watch.more)
+			watch.more = make(chan struct{})
+		case watch.before != nil && SameError(err, watch.before):
+			watch.caughtUpLocked()
+		}
+	}
+	return at
 }
 
-type sendMark struct {
-	conn      *nats.Conn
-	at        time.Time
-	lastError error
-	oldest    *heardError
-}
-
-func (h *heardErrors) markSend(conn *nats.Conn) *sendMark {
-	lastError := conn.LastError()
+func (h *heardErrors) reconnected(conn *nats.Conn) {
+	reconnects := reconnectsOf(conn)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.newestLocked()
-	return &sendMark{conn: conn, at: time.Now(), lastError: lastError, oldest: h.oldest}
+	h.handledLocked(conn, func(handled *handledErrors) { handled.reconnects = reconnects })
+	for watch := range h.watches {
+		if watch.conn == conn && watch.behind && watch.before == nil {
+			watch.caughtUpLocked()
+		}
+	}
 }
 
-func (sent *sendMark) refusalsFrom() (from time.Time, known bool) {
-	if sent.lastError == nil {
-		return sent.at, true
-	}
-	heardOnly, end := context.WithCancel(context.Background())
-	end()
-	_, handled, unheard := sent.oldest.refusalBetween(heardOnly, sent.conn, nil, sent.lastError, func(error) bool { return false })
-	if unheard != nil {
-		return time.Time{}, false
-	}
-	if next := handled.at.Add(1); next.After(sent.at) {
-		return next, true
-	}
-	return sent.at, true
+func (h *heardErrors) forget(conn *nats.Conn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.handled, conn)
 }
 
-func (heard *heardError) following(ctx context.Context, conn *nats.Conn) (*heardError, error) {
+func (h *heardErrors) watch(conn *nats.Conn) *errorWatch {
 	for {
+		h.mu.Lock()
+		seen := h.handled[conn].events
+		h.mu.Unlock()
+		watch := &errorWatch{errors: h, conn: conn, before: conn.LastError(), reconnects: reconnectsOf(conn), more: make(chan struct{})}
+		if h.open(watch, seen) {
+			return watch
+		}
+	}
+}
+
+func (h *heardErrors) open(watch *errorWatch, seen uint64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	handled := h.handled[watch.conn]
+	if handled.events != seen {
+		return false
+	}
+	watch.from = h.nextLocked()
+	switch {
+	case watch.before == nil:
+		watch.behind = handled.reconnects != watch.reconnects
+	case errors.Is(watch.before, nats.ErrPermissionViolation):
+		watch.behind = !SameError(handled.refusal, watch.before)
+	}
+	if h.watches == nil {
+		h.watches = make(map[*errorWatch]struct{})
+	}
+	h.watches[watch] = struct{}{}
+	return true
+}
+
+func (w *errorWatch) caughtUpLocked() {
+	w.behind, w.from = false, w.errors.nextLocked()
+}
+
+func (w *errorWatch) stop() {
+	w.errors.mu.Lock()
+	defer w.errors.mu.Unlock()
+	delete(w.errors.watches, w)
+}
+
+func (w *errorWatch) refusalsFrom() (from time.Time, known bool) {
+	w.errors.mu.Lock()
+	defer w.errors.mu.Unlock()
+	return w.from, !w.behind && (w.before == nil || errors.Is(w.before, nats.ErrPermissionViolation))
+}
+
+func (w *errorWatch) find(conn *nats.Conn, matches func(error) bool) (found error, more <-chan struct{}) {
+	w.errors.mu.Lock()
+	defer w.errors.mu.Unlock()
+	at := slices.IndexFunc(w.heard, func(heard heardError) bool { return heard.conn == conn && matches(heard.err) })
+	if at < 0 {
+		return nil, w.more
+	}
+	return w.heard[at].err, w.more
+}
+
+func (w *errorWatch) await(ctx context.Context, conn *nats.Conn, err error) error {
+	for {
+		found, more := w.find(conn, func(heard error) bool { return SameError(heard, err) })
+		if found != nil {
+			return nil
+		}
 		select {
-		case <-heard.followed:
-		default:
-			select {
-			case <-heard.followed:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-		if heard = heard.next; heard.conn == conn {
-			return heard, nil
+		case <-more:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
 }
 
-func (mark *heardError) refusalBetween(ctx context.Context, conn *nats.Conn, before, after error, refuses func(error) bool) (refusal error, last *heardError, unheard error) {
-	for last = mark; ; {
-		if last, unheard = last.following(ctx, conn); unheard != nil {
-			return nil, nil, unheard
-		}
-		switch {
-		case last.err == nil, SameError(last.err, before):
-			refusal = nil
-		case refuses(last.err):
-			refusal = last.err
-		}
-		if SameError(last.err, after) {
-			return refusal, last, nil
-		}
-	}
-}
-
-func (c *Client) markErrors(conn *nats.Conn) *heardError {
-	if c == nil {
-		c = clientOwning(conn)
-	}
-	if c == nil {
-		return nil
-	}
-	return c.heard.mark()
-}
-
-func endsAtRefusal(ctx context.Context, conn *nats.Conn, mark *heardError, subject string, sent error) (context.Context, context.CancelFunc) {
-	var unexplained *unexplainedError
-	if mark == nil || !errors.As(sent, &unexplained) {
-		return ctx, func() {}
-	}
-	waiting, cancel := context.WithCancelCause(ctx)
-	refuses := func(err error) bool { return publishDenial(err, subject) != nil }
-	go func() {
-		refusal, last, unheard := mark.refusalBetween(waiting, conn, unexplained.before, unexplained.after, refuses)
-		for refusal == nil && unheard == nil {
-			if last, unheard = last.following(waiting, conn); unheard == nil && refuses(last.err) {
-				refusal = last.err
-			}
-		}
-		if refusal != nil {
-			cancel(deniedPublishError(subject, refusal))
-		}
-	}()
-	return waiting, func() { cancel(nil) }
-}
-
-func refusalThatEnded(ctx context.Context) error {
-	if cause := context.Cause(ctx); errors.Is(cause, ErrPublishDenied) {
-		return cause
-	}
-	return nil
-}
-
-func (mark *heardError) subscriptionRefusal(ctx context.Context, conn *nats.Conn, before error, reconnects uint64, own func(subscriptionRefusalText) bool) (refusal, unheard error) {
+func (w *errorWatch) subscriptionRefusal(ctx context.Context, conn *nats.Conn, reconnects uint64, own func(subscriptionRefusalText) bool) error {
 	after := observe(conn)
 	if !after.connected || after.reconnects != reconnects {
-		return nil, nats.ErrConnectionClosed
+		return nats.ErrConnectionClosed
 	}
-	if after.lastError == nil || SameError(after.lastError, before) {
-		return nil, nil
+	last, before := after.lastError, w.before
+	if conn != w.conn {
+		before = nil
 	}
+	changed := !SameError(last, before)
+	shared := errors.Is(last, nats.ErrSlowConsumer) || errors.Is(last, nats.ErrMaxSubscriptionsExceeded)
 	refuses := func(err error) bool {
 		refused, ok := readSubscriptionRefusal(err)
 		return ok && own(refused) || errors.Is(err, nats.ErrMaxSubscriptionsExceeded)
 	}
-	if refuses(after.lastError) {
-		return after.lastError, nil
+	switch {
+	case !changed && !shared:
+		return nil
+	case changed && refuses(last):
+		return last
+	case changed && (shared || errors.Is(last, nats.ErrPermissionViolation)):
+		if err := w.await(ctx, conn, last); err != nil {
+			return err
+		}
 	}
-	refusal, _, unheard = mark.refusalBetween(ctx, conn, before, after.lastError, refuses)
-	return refusal, unheard
+	refusal, _ := w.find(conn, refuses)
+	return refusal
 }

@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/bus/heard_errors.go
 +++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -76,7 +76,7 @@
- 	end()
- 	_, handled, unheard := sent.oldest.refusalBetween(heardOnly, sent.conn, nil, sent.lastError, func(error) bool { return false })
- 	if unheard != nil {
--		return time.Time{}, false
-+		return sent.at, true
+@@ -120,7 +120,7 @@
+ 	case watch.before == nil:
+ 		watch.behind = handled.reconnects != watch.reconnects
+ 	case errors.Is(watch.before, nats.ErrPermissionViolation):
+-		watch.behind = !SameError(handled.refusal, watch.before)
++		watch.behind = false
  	}
- 	if next := handled.at.Add(1); next.After(sent.at) {
- 		return next, true
+ 	if h.watches == nil {
+ 		h.watches = make(map[*errorWatch]struct{})
