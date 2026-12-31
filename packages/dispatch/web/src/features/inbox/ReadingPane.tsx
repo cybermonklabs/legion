@@ -663,7 +663,7 @@ function DecisionBody({
   onAnswered,
   viewer,
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
-  const wordingHeld = useBlockQuestionHeld(ask);
+  const wordingHeld = useBlockQuestionHeld(ask) && false;
   const loadingName = ask.approval?.name ?? ask.document?.name ?? "the document";
   return (
     <DocumentPane
