@@ -66,8 +66,8 @@ func (p TextVersionParts) Whole() string {
 // the items' own tables. Its columns, in this order, are a contract its readers build on
 // (TestTheKeywordRelationAnswersTheContractColumns): kind text, id text, issue_key text,
 // project_key text, event_id bigint, event_seq integer, started_at timestamptz, body text,
-// spec_artifact_id uuid, spec_version integer, search tsvector, deleted_at timestamptz and
-// match_search tsvector.
+// spec_artifact_id uuid, spec_version integer, search tsvector, deleted_at timestamptz,
+// match_search tsvector and stored_kind text.
 //
 // search is the version's whole vector, which a reader ranks and rechecks a match on, and
 // match_search the vector the row stores, which the table's GIN index holds, so a reader that
@@ -105,7 +105,9 @@ func (p TextVersionParts) Whole() string {
 // A row of kind message is a version a build before this one wrote of a post that was a message
 // and is now the comment with its id, whose later versions are rows of kind comment: the relation
 // answers it as that comment's (kind comment), and reads the rows of both kinds of one id as the
-// versions of one item (TextVersionKinds).
+// versions of one item (TextVersionKinds). stored_kind is the row's own kind, message included, which
+// the table's indexes begin with: a reader that wants some kinds alone tests it, so that the index
+// leaves the versions of the others out.
 //
 // deleted_at is the post's own delete mark as it stands now (comments.deleted_at), on every
 // version of a deleted post whatever the cut, and null on every version of a post that stands and
@@ -139,7 +141,8 @@ func (v TextVersions) SQL() string {
              then (select c.deleted_at from public.comments c
                     where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
         end as deleted_at,
-        v.search as match_search
+        v.search as match_search,
+        v.kind as stored_kind
    from public.search_text_versions v
   where v.started_at <= ` + cut + `
     and not exists (select from public.search_text_versions l

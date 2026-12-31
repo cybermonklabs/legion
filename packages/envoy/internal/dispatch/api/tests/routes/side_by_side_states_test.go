@@ -36,6 +36,14 @@ func recordKind(pattern string) string {
 	return recordKinds[at]
 }
 
+// recordTable is the table that holds the records of kind: a message is a comment.
+func recordTable(kind string) string {
+	if kind == "messages" {
+		return "comments"
+	}
+	return kind
+}
+
 type sideBySideState struct {
 	name  string
 	needs func(mount callerMount) string
@@ -313,7 +321,7 @@ func answeredAskState(t *testing.T, w *callerWorld, mount callerMount, built cal
 
 func twinRecordState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
 	t.Helper()
-	table, id := recordKind(mount.pattern), mount.pathValues(built.send.target)["id"]
+	table, id := recordTable(recordKind(mount.pattern)), mount.pathValues(built.send.target)["id"]
 	if _, err := uuid.Parse(id); err != nil {
 		return built, "its valid request names its record by no id", nil
 	}
@@ -352,7 +360,7 @@ func twinRecordState(t *testing.T, w *callerWorld, mount callerMount, built call
 func besidePost(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string) {
 	t.Helper()
 	table := recordKind(mount.pattern)
-	issues := w.strings(t, `select issue_key from `+pgx.Identifier{table}.Sanitize()+` where id::text = $1 and issue_key is not null`,
+	issues := w.strings(t, `select issue_key from `+pgx.Identifier{recordTable(table)}.Sanitize()+` where id::text = $1 and issue_key is not null`,
 		mount.pathValues(built.send.target)["id"])
 	if len(issues) != 1 {
 		return built, "its drive's record is no issue's"
@@ -386,7 +394,7 @@ func closedIssueState(t *testing.T, w *callerWorld, mount callerMount, built cal
 	t.Helper()
 	named := mount.pathValues(built.send.target)
 	key := named["key"]
-	if table := recordKind(mount.pattern); table != "" {
+	if table := recordTable(recordKind(mount.pattern)); table != "" {
 		var issue *string
 		if err := w.database.Pool.QueryRow(context.Background(), `select issue_key from `+pgx.Identifier{table}.Sanitize()+` where id::text = $1`, named["id"]).Scan(&issue); err != nil {
 			t.Fatalf("read whose the %s %s is: %v", table, named["id"], err)

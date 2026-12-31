@@ -40,7 +40,7 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
 	if ranksFirst {
 		columns = "v.kind, v.id, v.issue_key, v.project_key, "
 	}
-	wanted := " and " + kinds.versionsOn("v.kind")
+	wanted := " and " + kinds.versionsOn("v.stored_kind")
 	if ranksFirst {
 		wanted += searchAsOfTextsOfProject
 	}
@@ -304,7 +304,7 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds SearchKinds) strin
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          true, ` + rank + `
     from q, unnest(q.own_keys) as named(key), issues i, text_versions v
-   where i.key = named.key and v.kind = 'issue' and v.id = i.key and ` + searchOneProject.ofReadable("i.project_key") +
+   where i.key = named.key and v.stored_kind = 'issue' and v.id = i.key and ` + searchOneProject.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
      and ` + searchNamedKeyMeets(`v.search @@ q.tsq`)
 	legs := joinKeywordSearchArms(kinds, [...]string{issue, "\n" + documents, posts[0], posts[1]})
@@ -422,8 +422,8 @@ var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a 
       when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
       when 'ask' then (select k.found_text from ` + askrows.Judged(askrows.ID, askrows.FoundText) + ` k where k.id = r.id::uuid)
       when 'comment' then (select ` + refs.StatusCommentBodySQL("tv.body", searchStatusStoredAuthorSQL("tv.id"), searchViewer) + `
-        from text_versions tv where tv.kind = 'comment' and tv.id = r.id)
-      else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
+        from text_versions tv where tv.stored_kind in ('comment', 'message') and tv.id = r.id)
+      else (select tv.body from text_versions tv where tv.stored_kind = r.kind and tv.id = r.id)
     end as text
   offset 0) txt on true
 `

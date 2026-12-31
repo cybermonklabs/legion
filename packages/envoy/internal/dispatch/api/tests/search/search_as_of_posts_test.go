@@ -335,7 +335,8 @@ func TestATextThatLeftItsProjectIsRankedOnlyWhereItStoodAtTheCut(t *testing.T) {
 	joined := apitest.CreateInteractionIssue(t, w.handler, "JOINED", "The new home", "no word of it")
 	const body = "the lantern keeper"
 	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+w.issue+"/asks", map[string]any{"question": body}, "alice"))
-	texts := []string{"ask " + ask.ID, "comment " + w.Comment(t, body), "message " + w.Message(t, body)}
+	texts := []string{"ask " + ask.ID, "comment " + w.Comment(t, body), "comment " + w.Message(t, body)}
+	slices.Sort(texts)
 	before := w.Cut(t)
 	w.Fill(t, before)
 	after := before.Time().Add(time.Hour)

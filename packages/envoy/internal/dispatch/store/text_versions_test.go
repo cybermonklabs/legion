@@ -172,6 +172,7 @@ func TestTheKeywordRelationAnswersTheContractColumns(t *testing.T) {
 		"search tsvector",
 		"deleted_at timestamp with time zone",
 		"match_search tsvector",
+		"stored_kind text",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the relation's columns:\n got %q\nwant %q", got, want)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -363,10 +364,11 @@ func frozenMessageClause(alias, viewerParam string) string {
 // alice and refuses bob for a message between the same parties (the precheck). S and alice's
 // person scope read the post by id, through the id-prefix answer and by reference; bob's person
 // scope, W, the successor, T, the shared agent token and alice's tokens, which list no private
-// project, each get the route's not-found answer, as main's gate gives each of them for the message.
+// project, each get the route's not-found answer, as main's gate gives each of them for the message;
+// W reads by id the one answer that it wrote, with nothing of the post it answered.
 // A prefix that a post of the conversation shares with an ordinary comment of an issue is ambiguous
-// to S and alice's person scope, and to each of the others it is the ordinary comment's alone, with
-// nothing of the post.
+// to S, to alice's person scope and to W, whose answer that post is, and to each of the others it is
+// the ordinary comment's alone, with nothing of the post.
 // In the same fixture a direct post to S whose node
 // has the base's shape (no project and no parties) is read, before the comment pass restates it,
 // by S and alice by id, by its reply's id, through the id-prefix answer and by reference.
@@ -693,11 +695,22 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 			if row.reads {
 				want = ok
 			}
+			wrote := row.reader.name == w.name
 			t.Run("by id/"+row.reader.name, func(t *testing.T) {
-				requireDirectPostReads(t, row.reader, reads, want, text, replyText)
+				others := slices.Clone(reads)
+				if wrote {
+					others = slices.DeleteFunc(others, func(read directPostRead) bool { return strings.HasSuffix(read.path, "/comments/"+reply) })
+					for _, version := range []string{"v1", "v2"} {
+						path := "/api/" + version + "/comments/" + reply
+						if response := row.reader.read(t, path); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), replyText) || strings.Contains(response.Body.String(), text) {
+							t.Errorf("GET %s as %s: status=%d body=%s, want 200 with its own answer and none of the post's text", path, row.reader.name, response.Code, response.Body.String())
+						}
+					}
+				}
+				requireDirectPostReads(t, row.reader, others, want, text, replyText)
 			})
 			t.Run("by a prefix an ordinary comment shares/"+row.reader.name, func(t *testing.T) {
-				if row.reads {
+				if row.reads || wrote {
 					requireMixedPrefixLists(t, row.reader, true)
 					return
 				}

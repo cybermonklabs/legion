@@ -69,7 +69,6 @@ test("a pin of an event its reader may no longer see draws no words of it", () =
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   client.setQueryData(historyLogKey(KEY), {
     pageParams: [null],
     pages: [

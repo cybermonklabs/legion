@@ -1338,7 +1338,7 @@ func TestTheItemsOfAnAuthorOfNearlyAllAreReadInTheirProjectAlone(t *testing.T) {
 		}
 	}
 	keepItemsWithoutWords(t, w.database)
-	kinds := append(slices.Clone(keptKinds), "comment")
+	kinds := append(slices.Clone(keptKinds), "comment", "document")
 	for _, in := range []struct {
 		project string
 		items   int

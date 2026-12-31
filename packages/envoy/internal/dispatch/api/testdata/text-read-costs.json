@@ -1595,16 +1595,16 @@
   },
   "GET /api/v2/issues/{key}/references [three lists] trees": {
     "cold": {
-      "statements": 16,
-      "round_trips": 25
+      "statements": 14,
+      "round_trips": 22
     },
     "not modified": {
-      "statements": 16,
-      "round_trips": 16
+      "statements": 14,
+      "round_trips": 14
     },
     "warm": {
-      "statements": 16,
-      "round_trips": 16
+      "statements": 14,
+      "round_trips": 14
     }
   },
   "GET /api/v2/me/answers trees": {

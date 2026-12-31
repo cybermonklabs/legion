@@ -291,13 +291,13 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 }
 
 // A post with no issue and no document reaches a session only through an attempt to it, as a direct
-// message did, and no project owns it. So the answers view lists it to every viewer, as main lists
-// a direct message, though the deployment holds a private project and the viewer reads no project.
+// message did, and no project owns it. So the answers view lists it to that session, as it lists a
+// direct message, though the deployment holds a private project and the session reads no project.
 // Each post is a person's, and the session's own attempt of it is sent or queued: the direct post
 // and the broadcast copy that release 1 writes, and a direct message the base wrote, which the
 // bridge carried and whose attempt release 1's relay sent to the session. A second such message, to
 // another session, is in that session's list alone. A person's comment on the private project's
-// issue reached the session too, and only the project's member is shown it. Release 1's relay sent
+// issue reached the session too, and is listed only while the session reads the project. Release 1's relay sent
 // each as a comment, so a reader that does not declare targetedComments is told of comments with no
 // mark, at the present and at a cut.
 func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
@@ -352,8 +352,10 @@ func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 	carriedToOther := carried("Review the pool.", other, at.Add(3*time.Second))
 	f.send()
 
-	noProject := model.Viewer{Person: "bob", Open: true, AnyPrivate: true}
-	member := model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}}
+	noProject := func(session string) model.Viewer {
+		return model.Viewer{Person: "bob", Session: session, Open: true, AnyPrivate: true}
+	}
+	member := model.Viewer{Person: "alice", Session: answersReader, Open: true, AnyPrivate: true, Sees: []string{"AN"}}
 	cut := asof.CutAt(at.Add(10 * time.Second))
 	for _, when := range []struct {
 		name  string
@@ -369,11 +371,11 @@ func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 			session string
 			want    map[string]bool
 		}{
-			{"the reader's list to a viewer that reads no project", noProject, answersReader,
+			{"the reader's list to the reader that reads no project", noProject(answersReader), answersReader,
 				map[string]bool{toReader: false, readerCopy: false, carriedToReader: false}},
-			{"the reader's list to the private project's member", member, answersReader,
+			{"the reader's list to the reader that reads the private project", member, answersReader,
 				map[string]bool{toReader: false, readerCopy: false, carriedToReader: false, private.ID: false}},
-			{"the other session's list to a viewer that reads no project", noProject, other,
+			{"the other session's list to that session that reads no project", noProject(other), other,
 				map[string]bool{carriedToOther: false}},
 		} {
 			t.Run(read.name+" "+when.name, func(t *testing.T) {

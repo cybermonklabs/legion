@@ -67,6 +67,7 @@ import {
   acceptedAttemptFailure,
   acceptedTurnText,
   answeredTurnText,
+  failedMentions,
   noDeliveryLine,
 } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
@@ -954,15 +955,28 @@ function AgentThreadBody({
           reply.author.kind === "session" &&
           reply.author.id === sessionId
       );
+    const noted = withdrawn || accepted;
+    const failures = threadMentionFailures(post, {
+      attempts: failedMentions(post.deliveries ?? []).filter(
+        (attempt) => attempt.accepted_as !== "user_turn" && attempt.withdrawn_at == null
+      ),
+      reads: [options.queryKey],
+      thread: replies,
+    });
     return commentTurn(
       post,
-      withdrawn || accepted ? (
-        <LiveTurnNote
-          answered={answered}
-          refused={refused}
-          sessionId={sessionId}
-          withdrawn={withdrawn}
-        />
+      noted || failures !== null ? (
+        <>
+          {noted ? (
+            <LiveTurnNote
+              answered={answered}
+              refused={refused}
+              sessionId={sessionId}
+              withdrawn={withdrawn}
+            />
+          ) : null}
+          {failures}
+        </>
       ) : undefined
     );
   };

@@ -277,6 +277,13 @@ var matrixDirectCorrection = matrixMessagesWant(matrixIssuesGate, wantTargetHidd
 	"project-scoped": apitest.WantDenied("PROJECT_SCOPE"),
 })
 
+var matrixOwnDirectCorrection = matrixMessagesWant(matrixIssuesGate, wantTargetHidden(), map[string]apitest.MatrixWant{
+	"project-scoped": apitest.WantDenied("PROJECT_SCOPE"),
+	"box-sign-in":    apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"),
+	"person-broker":  apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"),
+	"person-pod":     apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"),
+})
+
 var matrixReadDirectCorrection = matrixMessagesWant(matrixIssuesGate, apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"), map[string]apitest.MatrixWant{
 	"project-scoped": apitest.WantDenied("PROJECT_SCOPE"),
 })
@@ -430,9 +437,9 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_edit_message", state: "direct-message-its-caller-does-not-read",
 		targets: map[string]string{"message": matrixMessageID(matrixDirectMessage)}, withheld: matrixEditBody,
 		want: matrixDirectCorrection},
-	{tool: "dispatch_edit_message", state: "direct-message-its-session-does-not-read",
+	{tool: "dispatch_edit_message", state: "direct-message-its-session-wrote",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionDirectMessage)}, withheld: matrixEditBody,
-		want: matrixDirectCorrection},
+		want: matrixOwnDirectCorrection},
 	{tool: "dispatch_edit_message", state: "direct-message-its-caller-reads",
 		targets: map[string]string{"message": matrixMessageID(matrixPersonDirectMessage)}, withheld: matrixEditBody,
 		want: matrixReadDirectCorrection},
@@ -468,9 +475,9 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_delete_message", state: "direct-message-its-caller-does-not-read",
 		targets: map[string]string{"message": matrixMessageID(matrixDirectMessage)},
 		want:    matrixDirectCorrection},
-	{tool: "dispatch_delete_message", state: "direct-message-its-session-does-not-read",
+	{tool: "dispatch_delete_message", state: "direct-message-its-session-wrote",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionDirectMessage)},
-		want:    matrixDirectCorrection},
+		want:    matrixOwnDirectCorrection},
 	{tool: "dispatch_delete_message", state: "direct-message-its-caller-reads",
 		targets: map[string]string{"message": matrixMessageID(matrixPersonDirectMessage)},
 		want:    matrixReadDirectCorrection},

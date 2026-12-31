@@ -435,6 +435,7 @@ func (s *Server) blockWordingAt(ctx context.Context, askID string, subject revie
 }
 
 func SideQuestionWriter(ctx context.Context, q Queryer, id string, viewer model.Viewer) (writer string, asked bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
 	whole, ok := access.CanonicalID(id)
 	if !ok {
 		return "", false, nil

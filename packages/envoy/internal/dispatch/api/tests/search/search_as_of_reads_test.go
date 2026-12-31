@@ -142,7 +142,7 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 			t.Errorf("a search of one project for %s reads %v versions and looks for a newer one of %v, want the %v of that kind and the %v of them with one of the words in the project", name, read, lookedUp, ofKind, ofProject)
 		}
 		without := strings.ReplaceAll(sql, core.SearchAsOfTextsOfProjectForTest, "")
-		without = strings.ReplaceAll(without, "v.kind in ('"+name+"')", "not (v."+core.SearchKindsExclusionForTest(parameters.Kinds)+")")
+		without = strings.ReplaceAll(without, "v.stored_kind in ('"+name+"')", "not (v."+core.SearchKindsExclusionForTest(parameters.Kinds)+")")
 		if read, lookedUp, _ := planned(without, parameters); read != all || lookedUp != withWords {
 			t.Errorf("the control without the two conditions reads %v versions for %s and looks for a newer one of %v, want all %v and the %v with one of the words", read, name, lookedUp, all, withWords)
 		}
@@ -184,9 +184,9 @@ type cutIssueSearch struct {
 func cutIssueSearches() []cutIssueSearch {
 	_, vocabulary := asOfSyntheticItems()
 	return []cutIssueSearch{
-		{"an exclusion alone", "-absentword", "", false, []string{"c", "k", "m"}},
-		{"words with a status", strings.Join(vocabulary[:100], " OR "), model.IssueStatusTriage, false, []string{"c", "k", "m"}},
-		{"words with no filter, where each text has one rank", "absentword OR -otherabsentword", "", true, []string{"c", "k", "m", "d"}},
+		{"an exclusion alone", "-absentword", "", false, []string{"c", "k"}},
+		{"words with a status", strings.Join(vocabulary[:100], " OR "), model.IssueStatusTriage, false, []string{"c", "k"}},
+		{"words with no filter, where each text has one rank", "absentword OR -otherabsentword", "", true, []string{"c", "k", "d"}},
 	}
 }
 

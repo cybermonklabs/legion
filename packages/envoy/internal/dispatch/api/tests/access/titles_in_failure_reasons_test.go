@@ -271,6 +271,20 @@ func reasonsOnComment(told bool) []string {
 	}
 }
 
+func reasonsOnIssueComments(told bool) []string {
+	return append(reasonsOnComment(told),
+		reasonLine(reasonRole, apitest.SightHiddenSession, "failed", reasonShown(told), nil),
+		reasonLine(reasonRole, reasonOpenAgent, "failed", reasonOpenText, nil),
+		reasonLine(reasonRole, nil, "failed", reasonShown(told), nil))
+}
+
+func reasonsOnDirectPost(told bool) []string {
+	return []string{
+		reasonLine("session:"+reasonOpenAgent, apitest.SightHiddenSession, "failed", reasonShown(told), nil),
+		reasonLine("session:"+reasonOpenAgent, reasonOpenAgent, "failed", reasonOpenText, nil),
+	}
+}
+
 func reasonsOnRetriedMessage(told bool) []string {
 	return []string{reasonLine(nil, apitest.SightHiddenSession, "failed", reasonShown(told), nil)}
 }
@@ -327,7 +341,7 @@ func requireReasons(t *testing.T, what string, response *httptest.ResponseRecord
 		t.Errorf("%s: %d %s, want an answer", what, response.Code, response.Body)
 		return
 	}
-	want = slices.Sorted(slices.Values(want))
+	want = slices.Compact(slices.Sorted(slices.Values(want)))
 	if got := reasonsIn(t, response.Body.Bytes()); !slices.Equal(got, want) {
 		t.Errorf("%s shows the deliveries\n%s\nwant\n%s", what, strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -441,7 +455,7 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 	r.read(at+"/agents/{session_id}/messages", people, at+"/agents/"+reasonOpenAgent+"/messages", reasonsOnRoleMessage)
 	r.read(at+"/artifacts/{id}/comments", everyone, at+"/artifacts/"+w.Seen.Document+"/comments", reasonsOnComment)
 	r.read(at+"/comments/{id}", everyone, at+"/comments/"+w.Seen.Comment, reasonsOnComment)
-	r.read(at+"/issues/{key}/comments", everyone, at+"/issues/"+w.Seen.Issue+"/comments", reasonsOnComment)
+	r.read(at+"/issues/{key}/comments", everyone, at+"/issues/"+w.Seen.Issue+"/comments", reasonsOnIssueComments)
 	r.read(at+"/issues/{key}/decisions", everyone, at+"/issues/"+w.Seen.Issue+"/decisions", func(bool) []string { return nil })
 	r.read(at+"/issues/{key}/messages", everyone, at+"/issues/"+w.Seen.Issue+"/messages", reasonsOnRoleMessage)
 	r.read(at+"/messages/{id}", everyone, at+"/messages/"+w.Seen.Message, reasonsOnRoleMessage)
@@ -479,6 +493,9 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 	}{
 		{at + "/comments/{id}" + replies, w.mentioned, w.plantOnComment, itself("session:" + w.own.session), reasonsOnComment},
 		{at + "/messages/{id}" + replies, w.addressed, w.plantOnRoleMessage, itself(nil), reasonsOnRoleMessage},
+		{at + "/comments/{id}/direct-replies", func(t *testing.T, session string) string {
+			return w.posted(t, w.member, "/api/v2/agents/"+session+"/comments", map[string]any{"body": "Can this ship?", "delivery": "btw"}, "")
+		}, w.plantOnComment, itself("session:" + w.own.session), reasonsOnComment},
 	} {
 		r.write("POST "+reply.pattern, own, func(t *testing.T, _ reasonReader) string { return reply.post(t, w.own.session) },
 			map[string]any{"attempt": 1, "error": reasonText}, reply.itself)
@@ -554,7 +571,7 @@ func TestAV1AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		r.read("/api/v1/inbox", people, "/api/v1/inbox", reasonsOnComment)
 		r.read("/api/v1/issues/{key}/asks", everyone, issue+"/asks?thread=1", reasonsOnComment)
 		r.read("/api/v1/issues/{key}/asks", everyone, issue+"/asks?thread=1&order=activity&limit=20", reasonsOnComment)
-		r.read("/api/v1/issues/{key}/comments", everyone, issue+"/comments?order=activity&limit=20", reasonsOnComment)
+		r.read("/api/v1/issues/{key}/comments", everyone, issue+"/comments?order=activity&limit=20", reasonsOnIssueComments)
 		r.read("/api/v1/issues/{key}/messages", everyone, issue+"/messages?order=activity&limit=20", reasonsOnRoleMessage)
 		r.read("/api/v1/issues/{key}/messages/{id}", everyone, issue+"/messages/"+r.Seen.Message, reasonsOnRoleMessage)
 		r.write("POST /api/v1/comments/{id}/resolve", everyone, r.failedComment, map[string]any{}, reasonsOnComment)
@@ -583,7 +600,15 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		r.read("/api/v2/asks/{id}", everyone, "/api/v2/asks/"+r.Seen.Ask+"?include=thread", reasonsOnComment)
 		r.read("/api/v2/issues/{key}", everyone, issue, func(bool) []string { return nil })
 		r.read("/api/v2/issues/{key}/ask-threads", everyone, issue+"/ask-threads?include=thread", reasonsOnComment)
-		r.read("/api/v2/issues/{key}/comment-threads", everyone, issue+"/comment-threads", reasonsOnComment)
+		r.read("/api/v2/issues/{key}/comment-threads", everyone, issue+"/comment-threads", reasonsOnIssueComments)
+		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree", func(told bool) []string {
+			return append(reasonsOnComment(told), reasonLine(reasonRole, nil, "failed", reasonShown(told), nil))
+		})
+		r.read("/api/v2/agents/{session_id}/comments", people, "/api/v2/agents/"+reasonOpenAgent+"/comments", func(told bool) []string {
+			return append(reasonsOnIssueComments(told), reasonsOnDirectPost(told)...)
+		})
+		r.create("POST /api/v2/agents/{session_id}/comments", people, func(*testing.T) string { return "/api/v2/agents/" + reasonOpenAgent + "/comments" },
+			map[string]any{"body": "And then?", "delivery": "btw"}, r.plantOnMessage, reasonsOnDirectPost)
 		r.read("/api/v2/issues/{key}/message-threads", everyone, issue+"/message-threads", reasonsOnRoleMessage)
 		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
 		r.read("/api/v2/me/inbox", people, "/api/v2/me/inbox", reasonsOnComment)
@@ -794,7 +819,7 @@ func TestAReasonThatCannotBeJudgedIsHidden(t *testing.T) {
 	t.Parallel()
 	for _, unread := range []struct{ name, statement string }{
 		{"the agents that the reader sees", access.RosterSessionsSQL},
-		{"the target of a message", "from unnest($1::text[]::uuid[]) as post (id)"},
+		{"the target of a message", "from unnest($1::text[]::uuid[]) as post(id)"},
 	} {
 		t.Run(unread.name, func(t *testing.T) {
 			t.Parallel()

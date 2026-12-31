@@ -217,6 +217,8 @@ func (f *directPostSight) stored(t *testing.T) string {
 type directCaller struct {
 	name string
 	take int
+	// ownReply is what a reply to a post that the caller wrote answers: an agent reads its own posts to an agent hidden from its person.
+	ownReply int
 	do   func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder
 }
 
@@ -232,7 +234,7 @@ func (f *directPostSight) callersOutside(t *testing.T) []directCaller {
 		input["name"], input["scopes"] = name, []string{model.ScopePerson}
 		token := apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "mint "+name,
 			apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v2/me/agent-tokens", input, login), http.StatusCreated)).Token
-		return directCaller{name: name, take: http.StatusConflict, do: func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder {
+		return directCaller{name: name, take: http.StatusConflict, ownReply: http.StatusBadRequest, do: func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder {
 			request := apitest.NewDispatchRequest(t, method, path, body, "")
 			request.Header.Set("Authorization", "Bearer "+token)
 			return serve(request, key)
@@ -243,10 +245,10 @@ func (f *directPostSight) callersOutside(t *testing.T) []directCaller {
 	answer.Session, answer.Person = directSeenAgent, apitest.SightOutsider
 	f.Rig.Broker.Says(brokered, answer)
 	return []directCaller{
-		{name: "the outsider's browser", take: http.StatusOK, do: func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder {
+		{name: "the outsider's browser", take: http.StatusOK, ownReply: http.StatusBadRequest, do: func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder {
 			return serve(apitest.NewDispatchRequest(t, method, path, body, apitest.SightOutsider), key)
 		}},
-		{name: "the outsider's agent", take: http.StatusConflict, do: func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder {
+		{name: "the outsider's agent", take: http.StatusConflict, ownReply: http.StatusCreated, do: func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder {
 			return serve(f.caller.Presenting(t, method, path, brokered, body), key)
 		}},
 		personal("the outsider's personal token", apitest.SightOutsider, map[string]any{}),
@@ -681,10 +683,19 @@ func TestADirectPostToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnows(t *test
 						if nobodys.Code != http.StatusBadRequest {
 							t.Errorf("a reply to a post nobody holds: %d %s, want 400", nobodys.Code, nobodys.Body)
 						}
-						requireDirectAnswersAlike(t, "a reply to the caller's post to the unknown agent", reply(directUnknownAgent, toUnknown), nobodys)
-						for _, post := range append(slices.Clone(f.posts), f.own, directPostOfHidden{name: "the caller's post", id: first.ID}) {
+						for _, post := range append(slices.Clone(f.posts), f.own) {
 							requireDirectAnswersAlike(t, "a reply to "+post.name, reply(directHiddenAgent, post.id), nobodys)
 						}
+						toOwn, toOwnUnknown := reply(directHiddenAgent, first.ID), reply(directUnknownAgent, toUnknown)
+						requireDirectAnswersAlike(t, "a reply to the caller's post", toOwn, toOwnUnknown)
+						if toOwn.Code != caller.ownReply {
+							t.Errorf("a reply to the caller's post: %d %s, want %d", toOwn.Code, toOwn.Body, caller.ownReply)
+						}
+						if toOwn.Code == http.StatusCreated {
+							testserver.AwaitIntentsSettled(t, f.Rig.Database, testserver.PostID(t, toOwn))
+							return
+						}
+						requireDirectAnswersAlike(t, "a refused reply to the caller's post", toOwn, nobodys)
 						if after := f.stored(t); after != before {
 							t.Errorf("the refused replies changed what is stored:\n%s\nwas\n%s", after, before)
 						}
@@ -731,7 +742,7 @@ func TestADirectPostToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnows(t *test
 // TestAnAnswerAndATakeOfAPrivateProjectsDirectPostAreRefusedAsOfAPostNobodyHolds: an agent whose
 // token names a private project and whose person is outside it answers a direct post of another
 // agent of the project, and takes its delivery, as for an id no post has: 404, with nothing stored,
-// at each route and for a post of each way of storing one, its own post to that agent among them.
+// at each route and for a post of each way of storing one, its person's own post to that agent among them.
 // The agent the post is addressed to takes it and answers it.
 //
 // Production change that fails it: access.CommentClause passing a post of no issue and no document
@@ -756,9 +767,9 @@ func TestAnAnswerAndATakeOfAPrivateProjectsDirectPostAreRefusedAsOfAPostNobodyHo
 				uuid.NewString(), map[string]any{"body": directHiddenWord + " fresh post", "delivery": "steer"}), http.StatusCreated))
 			testserver.AwaitIntentsSettled(t, f.Rig.Database, fresh)
 			before := f.stored(t)
-			unknown := as(directHiddenPeer, apitest.SightOutsider, uuid.NewString())
+			unknown := as(directSeenAgent, apitest.SightOutsider, uuid.NewString())
 			for _, post := range append(slices.Clone(f.posts), f.own, directPostOfHidden{name: "a post with no answer", id: fresh}) {
-				refused := as(directHiddenPeer, apitest.SightOutsider, post.id)
+				refused := as(directSeenAgent, apitest.SightOutsider, post.id)
 				requireDirectAnswersAlike(t, post.name, refused, unknown)
 				if refused.Code != http.StatusNotFound {
 					t.Errorf("%s: %d %s, want 404", post.name, refused.Code, refused.Body)

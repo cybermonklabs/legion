@@ -25,9 +25,9 @@ type answerShape struct {
 // command to S that S took and a stop failed. S's attempts are sent or queued, and the command's
 // failed.
 //
-// (1) Every reader gets each seed with no issue and no document whose attempt reached S, a viewer
-// that reads no project included, and the issue's post only where it reads the project; H's post is
-// in H's list and not in S's. (2) A reader that declares targetedComments, as every read at /api/v2
+// (1) S gets each seed with no issue and no document whose attempt reached it, also while it reads
+// no project, and the issue's post only where it reads the project; H's post is in H's list and not
+// in S's. (2) A reader that declares targetedComments, as every read at /api/v2
 // does, gets each item S's attempt reached as a comment marked targeted, with its relation and
 // command outcome. (3) A reader that does not declare it gets a message marked targeted, with its
 // relation and command outcome, where a message frame reached S: an attempt whose send receipt is a
@@ -135,8 +135,10 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 	f.sendReceipt(model.IntentPostMessage, command.ID, toReader, at.Add(10*time.Second))
 	f.send()
 
-	noProject := model.Viewer{Person: "bob", Open: true, AnyPrivate: true}
-	member := model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}}
+	noProject := func(session string) model.Viewer {
+		return model.Viewer{Person: "bob", Session: session, Open: true, AnyPrivate: true}
+	}
+	member := model.Viewer{Person: "alice", Session: answersReader, Open: true, AnyPrivate: true, Sees: []string{"AN"}}
 	directPosts := []string{direct, broadcastCopy.ID, reply.ID, carriedToReader, repeatedMessage.ID, command.ID}
 	flagged := map[string]answerShape{
 		direct:           {model.SessionAnswerKindComment, model.SessionAnswerRelationSentYouMessage, true, ""},
@@ -190,9 +192,9 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 					session string
 					want    []string
 				}{
-					{"S's list to a viewer that reads no project", noProject, answersReader, directPosts},
-					{"S's list to the private project's member", member, answersReader, append([]string{mention.ID, repeatedMention.ID}, directPosts...)},
-					{"H's list to a viewer that reads no project", noProject, other, []string{carriedToOther}},
+					{"S's list to S that reads no project", noProject(answersReader), answersReader, directPosts},
+					{"S's list to S that reads the private project", member, answersReader, append([]string{mention.ID, repeatedMention.ID}, directPosts...)},
+					{"H's list to H that reads no project", noProject(other), other, []string{carriedToOther}},
 				} {
 					got := list(t, read.viewer, read.session, targetedComments)
 					want := make(map[string]bool, len(read.want))

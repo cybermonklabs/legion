@@ -24,7 +24,7 @@ var messageReadingObjects = map[string]string{
 }
 
 // TestReleaseOneSendsNoStatementThatNamesAMessageTable runs every writer of postWriters, every
-// reader of postReaders and one pass of each background job on a server whose database holds a
+// reader of postReaders, one pass of each background job and each search by meaning_vectors on a server whose database holds a
 // moved post of each shape, and fails on each statement the database counted for them whose text
 // names a message table or column: release 1 reads no message table, which the drop of release 2
 // needs. The seed and the audit run first, and the database's own counts are reset after them;
@@ -55,6 +55,7 @@ func TestReleaseOneSendsNoStatementThatNamesAMessageTable(t *testing.T) {
 	}
 	rig.SettleEveryIntent(t)
 	t.Run("one pass of each background job", func(t *testing.T) { rig.PassEachJob(t) })
+	t.Run("the searches by the arms of meaning_vectors", func(t *testing.T) { rig.SearchByMeaningVectors(t) })
 
 	rows, err := rig.Database.Pool.Query(ctx, `
 		select query from pg_stat_statements

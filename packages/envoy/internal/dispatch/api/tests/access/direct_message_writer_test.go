@@ -354,7 +354,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		for _, route := range routes {
 			for _, conversation := range conversations {
 				path := "/api/" + version + "/messages/" + conversation.ids[conversation.hidden] + route
-				if response := serve(member.request(t, http.MethodGet, path, nil)); response.Code != http.StatusOK || strings.HasSuffix(route, "blocks") && !strings.Contains(response.Body.String(), conversation.word) {
+				if response := serve(member.request(t, http.MethodGet, path, nil)); response.Code != http.StatusOK || strings.HasSuffix(route, "blocks") && conversation.name != begunBefore.name && !strings.Contains(response.Body.String(), conversation.word) {
 					t.Errorf("%s: the member's read of %s answers %d %.300s", conversation.name, path, response.Code, response.Body.String())
 				}
 				if response := serve(outsider.request(t, http.MethodGet, path, nil)); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), conversation.word) {

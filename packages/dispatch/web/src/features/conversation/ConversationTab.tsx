@@ -685,7 +685,7 @@ export const ConversationTab = memo(function ConversationTab({
                   <MentionComposer
                     box="phone-thread-composer"
                     closed={isClosed}
-                    frame={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+                    frame={`relative z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
                     intake={phone.threadIntake}
                     listed={listed}
                     mutationKey={phone.composerKey}

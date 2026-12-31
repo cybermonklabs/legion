@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -348,7 +349,7 @@ func TestTheActualDispatchQueueAndKeyedListenerShareADirectSendSequence(t *testi
 	useDispatchPrincipal(d, rigDispatchPrincipal)
 	payload := queued.Payload
 	request := listenerwire.SendRequest{TargetSession: target, MessageBody: listenerwire.MessageBody{
-		Source: "dispatch", Message: queued.PayloadSummary, Payload: &payload, IdempotencyKey: message.ID + ":" + deliveryMode,
+		Source: "dispatch", Message: queued.PayloadSummary, Payload: &payload, IdempotencyKey: model.CommentMentionIdempotencyKey(message.ID, "session:"+target, deliveryMode, 1),
 	}}
 	for range 2 {
 		answer := callerKeyAccepted(t, callerKeyPost(t, d, "send", request, callerKeyCredential{principal: rigDispatchPrincipal}), http.StatusOK, true)

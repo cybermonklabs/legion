@@ -8,11 +8,19 @@ import { MemoryRouter } from "react-router-dom";
 import { type CorrectionFeed, correctionFeed } from "../../__tests__/correction-feed";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { answerStatesRequests } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
-import type { Comment, CommentDelivery, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import type {
+  Agent,
+  AgentCommentRow,
+  Comment,
+  CommentDelivery,
+  IssueDetails,
+  MyReplyThreadRow,
+} from "../../api/types";
 import {
   deliveryEvent,
   GATE_REFUSAL,
@@ -23,6 +31,7 @@ import {
   refusedMention,
 } from "../conversation/mention-attempt-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { agentRow } from "../threads/replies-fixture";
 import { ThreadBody } from "./ThreadBody";
 
 beforeAll(async () => {
@@ -107,7 +116,7 @@ function FedThread(): ReactNode {
   return <ThreadBody thread={threadRow} />;
 }
 
-function openThread(served: Served, before?: (client: QueryClient) => void): QueryClient {
+function openPage(page: ReactNode, before?: (client: QueryClient) => void): QueryClient {
   answerRequests(
     http.get("/api/v1/agents/known", ({ request }) =>
       Response.json({
@@ -118,13 +127,6 @@ function openThread(served: Served, before?: (client: QueryClient) => void): Que
       })
     )
   );
-  restores.push(
-    spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
-    spyOn(api, "getComment").mockImplementation(async () => {
-      const [root, ...replies] = served.thread;
-      return { comment: root, replies };
-    })
-  );
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -132,12 +134,69 @@ function openThread(served: Served, before?: (client: QueryClient) => void): Que
   before?.(client);
   render(
     <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <FedThread />
-      </QueryClientProvider>
+      <QueryClientProvider client={client}>{page}</QueryClientProvider>
     </MemoryRouter>
   );
   return client;
+}
+
+function openThread(served: Served, before?: (client: QueryClient) => void): QueryClient {
+  restores.push(
+    spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
+    spyOn(api, "getComment").mockImplementation(async () => {
+      const [root, ...replies] = served.thread;
+      return { comment: root, replies };
+    })
+  );
+  return openPage(<FedThread />, before);
+}
+
+const marlin: Agent = {
+  capabilities: ["steer", "aside", "btw"],
+  dir: "/work",
+  host: "box",
+  last_activity: null,
+  last_seen: Date.now(),
+  machine_id: "box",
+  open_asks: 0,
+  roles: [],
+  session_id: MARLIN.session,
+  state: "live",
+  title: MARLIN.title,
+};
+
+const directRow = agentRow(ROOT, {
+  session: { id: MARLIN.session, name: MARLIN.title },
+  subject: "Is the rollout green?",
+  unread: false,
+  unread_count: 0,
+  unread_reply_ids: [],
+});
+
+function directPost(id: string, body: string, overrides: Partial<Comment>): Comment {
+  return comment(id, body, { direct_session_id: MARLIN.session, issue_key: null, ...overrides });
+}
+
+function firstPost(...deliveries: CommentDelivery[]): Comment {
+  return directPost(ROOT, "Is the rollout green?", { deliveries });
+}
+
+function laterPost(...deliveries: CommentDelivery[]): Comment {
+  return directPost(REPLY, "Ask again.", {
+    created_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+    deliveries,
+    reply_to: ROOT,
+  });
+}
+
+function openDirectThread([root, ...replies]: readonly [Comment, ...Comment[]]) {
+  answerStatesRequests([marlin]);
+  const read = spyOn(api, "listAgentComments").mockResolvedValue([
+    { ...root, replies, unread: false },
+  ]);
+  restores.push(read);
+  openPage(<ThreadBody thread={directRow} />);
+  return read;
 }
 
 const turnOf = (id: string): HTMLElement => {
@@ -302,3 +361,72 @@ test("a Retry in a thread that fails again keeps the line with the new reason an
   expect(within(kept).getByRole("button", { name: "Retry" })).not.toHaveAttribute("aria-disabled");
   expect(retry).toHaveBeenCalledTimes(1);
 });
+
+for (const [place, failed, thread] of [
+  ["the first post", ROOT, [firstPost(refusedMention(ROOT))]],
+  ["a later post", REPLY, [firstPost(mentionAttempt(ROOT)), laterPost(refusedMention(REPLY))]],
+] as const) {
+  test(`${place} of a direct thread whose send failed says so once under it, with the reason and one Retry`, async () => {
+    openDirectThread(thread);
+    const list = await drawnDeliveries(() => turnOf(failed));
+    await waitFor(() => expect(list.textContent ?? "").toMatch(WHOLE_FAILURE));
+    expect(screen.getAllByRole("list", { name: "Mention deliveries" })).toHaveLength(1);
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+  });
+
+  test(`Retry under ${place} of a direct thread sends that post once, and the line goes once the server says the attempt was taken`, async () => {
+    const user = userEvent.setup();
+    const answer = Promise.withResolvers<CommentDelivery>();
+    const retry = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
+    restores.push(retry);
+    const read = openDirectThread(thread);
+    const list = await drawnDeliveries(() => turnOf(failed));
+    const button = within(list).getByRole("button", { name: "Retry" });
+    await user.click(button);
+    await user.click(button);
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveBeenCalledWith(failed, MARLIN_TARGET, "steer", keyedAttempt);
+    const reads = read.mock.calls.length;
+    read.mockReturnValue(Promise.withResolvers<AgentCommentRow[]>().promise);
+    await act(async () => {
+      answer.resolve(mentionAttempt(failed, { attempt: 2 }));
+      await answer.promise;
+    });
+    await waitFor(() => expect(deliveriesOf(turnOf(failed))).toBeNull());
+    expect(read.mock.calls.length).toBe(reads + 1);
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+}
+
+test("a post of a direct thread that arrived draws no line beside one whose send failed", async () => {
+  openDirectThread([firstPost(refusedMention(ROOT)), laterPost(mentionAttempt(REPLY))]);
+  await drawnDeliveries(() => turnOf(ROOT));
+  expect(deliveriesOf(turnOf(REPLY))).toBeNull();
+  expect(within(turnOf(REPLY)).queryByRole("button", { name: /Retry|instead|again/ })).toBeNull();
+});
+
+test("a failed post of a direct thread that its agent answered keeps its reason and offers no Retry", async () => {
+  const answer = directPost("comment-3", "It is green.", {
+    answers: REPLY,
+    author: { id: MARLIN.session, kind: "session" },
+    created_at: new Date(Date.now() - 4 * 60_000).toISOString(),
+    reply_to: ROOT,
+  });
+  openDirectThread([firstPost(mentionAttempt(ROOT)), laterPost(refusedMention(REPLY)), answer]);
+  const list = await drawnDeliveries(() => turnOf(REPLY));
+  await waitFor(() => expect(list).toHaveTextContent(`${MARLIN.title} · failed · ${GATE_REFUSAL}`));
+  expect(within(list).queryByRole("button", { name: /Retry|instead|again/ })).toBeNull();
+});
+
+for (const [outcome, attempt, note] of [
+  ["its agent accepted", { accepted_as: "user_turn" }, "agent-reply-refused"],
+  ["a stop withdrew", { withdrawn_at: new Date().toISOString() }, "agent-reply-withdrawn"],
+] as const) {
+  test(`a post of a direct thread whose failed attempt ${outcome} keeps its one note and draws no mention line`, async () => {
+    openDirectThread([firstPost(refusedMention(ROOT, attempt))]);
+    expect(await screen.findByTestId(note)).toBeTruthy();
+    expect(deliveriesOf(document.body)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+}

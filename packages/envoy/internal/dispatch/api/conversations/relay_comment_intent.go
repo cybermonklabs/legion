@@ -499,6 +499,9 @@ func (c *CommentRelay) settleAttemptRow(ctx context.Context, tx pgx.Tx, in Relay
 }
 
 func (c *CommentRelay) readRow(ctx context.Context, tx pgx.Tx) (settledAttempt, bool, error) {
+	if err := lockCommentAttemptTx(ctx, tx, c.Intent.PostID, c.Intent.Target, c.Intent.Attempt); err != nil {
+		return settledAttempt{}, false, err
+	}
 	var mine bool
 	row, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
 		select `+inboxsql.CommentDeliveryColumns+`, `+pendingIntentHoldsClaim("comment_deliveries", "$4")+`

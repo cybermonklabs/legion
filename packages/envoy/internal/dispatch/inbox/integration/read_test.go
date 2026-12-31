@@ -728,7 +728,8 @@ func TestReadCounts(t *testing.T) {
 
 // TestCountReadJoinsNoEntryColumns: the counts alone are plain counts: neither half's statement
 // plans an entry, a table only an entry draws, or the thread and agent rows the entries rest on.
-// comment_deliveries is read only under the alias delivered of inboxsql.MyAgentRootFilter, since
+// comment_deliveries is read only under the alias delivered of inboxsql.MyAgentRootFilter, whose
+// second scan in one plan is delivered_1, since
 // an Agent count, as an Agent row, leaves out a command the session took as a turn; an entry reads
 // its delivery attempts unaliased (inboxsql.CommentSideTables).
 func TestCountReadJoinsNoEntryColumns(t *testing.T) {
@@ -769,7 +770,7 @@ func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 			}
 		}
 		for _, scan := range deliveriesScan.FindAllStringSubmatch(plan.String(), -1) {
-			if scan[1] != "delivered" {
+			if scan[1] != "delivered" && scan[1] != "delivered_1" {
 				t.Fatalf("a half's count statement reads comment_deliveries as %q, where only the Agent root test's delivered may read it:\n%s\n%s",
 					scan[1], plan.String(), statement)
 			}

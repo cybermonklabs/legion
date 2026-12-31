@@ -363,6 +363,8 @@ func seedStepConversation(t *testing.T, database *store.Store, issue, session, b
 	apitest.SeedExec(t, database, "store the session's conversation root", `
 		insert into messages (id, issue_key, author, body, target)
 		values ($1, $2, '{"kind":"user","id":"alice"}', $3, $4)`, id, issue, body, "session:"+session)
+	apitest.SeedExec(t, database, "store the root's first delivery", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', $2, 'sent')`, id, session)
 	return id
 }
 
@@ -1777,9 +1779,7 @@ func TestStepsNameEachRunsOwnReadableConversation(t *testing.T) {
 		minute++
 	}
 	for session, began := range map[string]string{"ses-first-run": issue, "ses-second-run": issue, "ses-private-run": source} {
-		apitest.SeedExec(t, database, "begin the conversation of "+session, `
-			insert into messages (issue_key, author, body, target)
-			values ($1, '{"kind":"user","id":"alice"}', 'Take the run.', 'session:' || $2)`, began, session)
+		seedStepConversation(t, database, began, session, "Take the run.")
 		apitest.SeedExec(t, database, "record that "+session+" works where its conversation began", `
 			insert into session_projects (session_id, project_key) values ($1, split_part($2, '-', 1))
 			on conflict do nothing`, session, began)

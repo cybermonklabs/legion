@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"testing"
@@ -26,11 +27,11 @@ type handedRoute struct {
 	withheld     func(reason string) float64
 }
 
-func (r handedRoute) awaitWithheld(t *testing.T, reason string) {
+func (r handedRoute) awaitWithheld(t *testing.T, reason string, want int) {
 	t.Helper()
-	testwait.Until(t, "the relay to count one frame withheld for "+reason, func() (float64, bool) {
+	testwait.Until(t, fmt.Sprintf("the relay to count %d frames withheld for %s", want, reason), func() (float64, bool) {
 		count := r.withheld(reason)
-		return count, count == 1
+		return count, count == float64(want)
 	})
 }
 
@@ -233,7 +234,7 @@ func TestAPersonsDirectMessageReachesTheSuccessorOfTheSessionItNames(t *testing.
 						reason = route.notHeld
 					}
 					if reason != "" {
-						route.awaitWithheld(t, reason)
+						route.awaitWithheld(t, reason, 1)
 					}
 				})
 			}
@@ -304,8 +305,9 @@ func TestADirectPostReachesOnlyTheSuccessorOfTheSessionItNames(t *testing.T) {
 						withheld++
 					}
 				}
-				if count := route.withheld(withheldDispatchProjectUnread); count != float64(withheld) {
-					t.Errorf("the relay counts %v withheld frames, want %d", count, withheld)
+				route.awaitWithheld(t, withheldDispatchProjectUnread, withheld)
+				if marker, next := route.mark(t), route.next(t); next != marker {
+					t.Errorf("after the relay counted %d withheld frames came %s, want the marker %s", withheld, next, marker)
 				}
 			})
 		}

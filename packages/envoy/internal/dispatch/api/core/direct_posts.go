@@ -250,6 +250,7 @@ func SeesDirectPost(ctx context.Context, q Queryer, id string, viewer model.View
 	if access.SeesEveryRow(viewer) {
 		return true, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	var sees bool
 	err := q.QueryRow(ctx, sightCommentStatement, id, access.VisibilityArgument(viewer)).Scan(&sees)
 	return sees, err

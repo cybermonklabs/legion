@@ -426,8 +426,8 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 				t.Errorf("%s gives the member %v, want %s too", path, got, kind)
 			}
 		}
-		if got := eventsOf(member(path), path, sent{id: answer.ID}); !slices.Contains(got, "comment.created") {
-			t.Errorf("%s gives the member %v of the hidden agent's answer, want its comment.created", path, got)
+		if got := eventsOf(member(path), path, sent{id: answer.ID}); !slices.Contains(got, "comment.answered") {
+			t.Errorf("%s gives the member %v of the hidden agent's answer, want its comment.answered", path, got)
 		}
 		if got := eventsOf(person(apitest.SightOutsider, http.MethodGet, path, nil), path, joined); len(got) != 0 {
 			t.Errorf("%s gives the outsider %v of the hidden agent's message to a visible agent, want nothing", path, got)
