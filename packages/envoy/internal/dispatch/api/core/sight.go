@@ -500,7 +500,7 @@ func ReadSightDefinition(ctx context.Context, q Queryer, id string, viewer model
 	return ScanSeen(q.QueryRow(ctx, sightDefinitionQuery, canonical, access.VisibilityArgument(viewer)), "the definition "+canonical)
 }
 
-func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
+func ReadSightRow(ctx context.Context, q store.Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
 	defer AuthTimeOf(ctx).Span()()
 	read, held := SightRows[of]
 	if !held {
@@ -539,6 +539,13 @@ func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path Pat
 		return false, false, fmt.Errorf("api: no sight statement for row kind %d", of)
 	}
 	return ScanSeen(row, "the "+read.noun+" "+value)
+}
+
+func StatusProjectSeen(ctx context.Context) func(project string) bool {
+	if !ViewerHidesRows(ctx) {
+		return nil
+	}
+	return ProjectSeen(ctx)
 }
 
 // ReadsRow reports whether the request's viewer may read the row that path names. While no project

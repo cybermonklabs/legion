@@ -122,6 +122,7 @@ func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved 
 		return nil
 	})
 	load.ownPlan = true
+	load.identity = rowIs("block", `node_id, _, _, _, _, _, _, _, _, node_project`)
 	return nil
 }
 
@@ -135,7 +136,7 @@ func loadMessageBlockNodes(read *nodeRead, kind string, _ bool, ids []string, no
 		return err
 	}
 	readable := itemAccess(ItemMessage, "m", viewer)
-	read.queue("message block", `
+	load := read.queue("message block", `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
 		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+storedColumns+`,
 		       `+ItemMessage.postMarkColumns("m")+`,
@@ -182,6 +183,7 @@ func loadMessageBlockNodes(read *nodeRead, kind string, _ bool, ids []string, no
 		nodes[[2]string{kind, nodeID}] = resolvedNode{GraphNode: node, text: excerpt}
 		return nil
 	})
+	load.identity = rowIs("block", `node_id, _, _, _, _, _, _, node_project`)
 	return nil
 }
 
