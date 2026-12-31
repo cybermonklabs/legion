@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  In Claude Code, leave the topics that a session followed behind when it is cleared with `/clear`. The new session follows its own direct messages and the topics of a role that it takes over, and it can follow a topic again. Before, the new session went on following every topic of the old one. A session forked in the same process still goes on with them.
+time: 2026-12-29T10:00:00Z
+custom:
+  Issue: INFRA-8612
