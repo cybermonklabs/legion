@@ -191,9 +191,9 @@ func TestConfirmTaskLaunchRefusesAnUnreadableDurableReportCatalogue(t *testing.T
 		name, length, body, reason string
 		status                     int
 	}{
-		{"HTTP failure", "", `{"error":"catalogue unavailable"}`, "503", http.StatusServiceUnavailable},
-		{"truncated body", "1000", `{`, "could not read the response body", http.StatusOK},
-		{"invalid JSON", "", `{`, "the response does not match the expected JSON", http.StatusOK},
+		{"HTTP failure", "", `{"error":"catalogue unavailable"}`, "catalogue unavailable", http.StatusServiceUnavailable},
+		{"truncated body", "1000", `{`, "unexpected EOF", http.StatusOK},
+		{"invalid JSON", "", `{`, "decode Dispatch GET /api/v2/openapi response", http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
