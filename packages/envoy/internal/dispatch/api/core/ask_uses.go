@@ -58,7 +58,11 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 }
 
 func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
-	responds, err := readRespondsTo(ctx, tx, under.Reader, issue, under.RespondsTo, "the ask")
+	return placeAskUnder(ctx, tx, issue, under, askID, at)
+}
+
+func placeAskUnder(ctx context.Context, q store.Queryer, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
+	responds, err := readRespondsTo(ctx, q, under.Reader, issue, under.RespondsTo, "the ask")
 	if err != nil {
 		return nil, err
 	}
@@ -68,11 +72,11 @@ func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, unde
 	} else if err := responds.refuseUnder(address); err != nil {
 		return nil, err
 	}
-	place, err := askUnderPlace(ctx, tx, under.Reader, issue, &address)
+	place, err := askUnderPlace(ctx, q, under.Reader, issue, &address)
 	if err != nil || place == nil {
 		return nil, err
 	}
-	rank, err := treePlaceKey(ctx, tx, issue, address, under.After, responds, graphstore.KindAsk, askID, at)
+	rank, err := treePlaceKey(ctx, q, issue, address, under.After, responds, graphstore.KindAsk, askID, at)
 	if err != nil {
 		return nil, err
 	}
@@ -106,11 +110,19 @@ func (s askServer) Quote(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner asking.Owner, quote *model.AnchorInput, askID string, who model.Actor,
 ) (asking.Quoted, error) {
 	quoting := OwnerOf(owner.IssueKey, owner.ArtifactID)
-	anchor, name, written, err := s.resolveAnchor(ctx, tx, quoting, quote, docs.MarkAsk, askID, who)
+	before, name, err := s.resolveAnchor(ctx, tx, quoting, quote, docs.MarkAsk, askID, who)
+	if err != nil || before == nil {
+		return asking.Quoted{}, err
+	}
+	ledger.RegisterPendingAnchor(docs.PendingAnchor{
+		ID: askID, Kind: docs.MarkAsk, Anchor: *before, Open: true, Writes: docs.RefreshWritesNothing,
+	})
+	written, err := s.snapshotAnchor(ctx, before, who)
 	if err != nil {
 		return asking.Quoted{}, err
 	}
-	quoted := asking.Quoted{Anchor: anchor}
+	anchor := AnchorTheWriteLeft(ledger, askID, before)
+	quoted := asking.Quoted{Anchor: anchor, AnchorBefore: before}
 	if written != nil {
 		quoted.VersionEvent = func() (*model.Event, error) {
 			return s.CommitArtifactVersionEvent(ledger, quoting, who, anchor.ArtifactID, name, *written, nil)

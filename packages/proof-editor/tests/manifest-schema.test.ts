@@ -482,7 +482,7 @@ test("a stored task keeps its attestation target, which the editor of the versio
   );
 });
 
-test("this manifest's editor adds an attestation target to a task", async () => {
+test("the editor of the version after this manifest adds an attestation target to a task", async () => {
   const target = "dispatch://ACME-1/artifact/plan-md#b-build";
   await withMarksEditor(
     ":::plan_task{#review}\nReview it.\n:::\n",
@@ -491,7 +491,7 @@ test("this manifest's editor adds an attestation target to a task", async () => 
       expect(blockOfType(view.state.doc, "plan_task").attrs.attests).toEqual([target]);
       expect(handle.getMarkdown()).toContain(`attests="${target}"`);
     },
-    { blockSchema: manifest }
+    { blockSchema: { ...manifest, version: stagedVersion } }
   );
 });
 

@@ -47,17 +47,20 @@ that does not end. Data lists the other files under .github/ that a reached file
 out .github/workflows/ and test files, and also such a name whose link leaves the checkout.
 Tools lists each label, with its repository, that a reached file passes to bazel run, read from
 one shell command (a Python list's strings are read together); failed-targets then needs
---tools, the query of their inputs. Comments and message lines are not read. A named file that
-is missing is left out, as is a name below a regular file or through one, which the system
-cannot reach either; a missing entry, or one that leaves the checkout, is an error. The scan
-reads text, not a run, so it can list a script that a run skips; failed-targets reads the Bazel
-files of the checkout's root (MODULE.bazel, .bazelrc and the like) on its own.
+--tools, the query of their inputs. Comments and message lines are not read. Missing lists each
+script and .github file that a reached file names and the checkout does not hold, such as one a
+change deleted while another script still names it, and each such name below a regular file or
+through one, which the system cannot reach either: failed-targets names it as a file the job runs,
+and as no target's input. A missing entry, or one that leaves the checkout, is an error.
+The scan reads text, not a run, so it can list a script that a run skips; failed-targets reads the
+Bazel files of the checkout's root (MODULE.bazel, .bazelrc and the like) on its own.
 Exit status: 0 the file is written, 1 a file could not be read or written, 2 invalid arguments.`
 
 type executedInventory struct {
-	Files []string
-	Data  []string
-	Tools []string
+	Files   []string
+	Data    []string
+	Tools   []string
+	Missing []string
 }
 
 var (
@@ -142,7 +145,7 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 			return executedInventory{}, fmt.Errorf("entry %s is not a regular file", entry)
 		}
 	}
-	files, data, tools := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	files, data, tools, missing := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	scanned := map[[3]string]bool{}
 	queue := slices.Clone(entries)
 	for len(queue) > 0 {
@@ -154,6 +157,7 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 		real, info, err := executedResolve(root, file)
 		switch {
 		case executedMissing(err):
+			missing[file] = true
 			continue
 		case errors.Is(err, errExecutedLinkOut):
 			files[file] = true
@@ -198,7 +202,9 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 					_, info, err := executedResolve(root, candidate)
 					if err == nil && info.Mode().IsRegular() || errors.Is(err, errExecutedLinkOut) {
 						data[candidate] = true
-					} else if err != nil && !executedMissing(err) {
+					} else if executedMissing(err) {
+						missing[candidate] = true
+					} else if err != nil {
 						return executedInventory{}, fmt.Errorf("stat %s: %w", candidate, err)
 					}
 				}
@@ -240,7 +246,7 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 	for file := range files {
 		delete(data, file)
 	}
-	return executedInventory{Files: executedSorted(files), Data: executedSorted(data), Tools: executedSorted(tools)}, nil
+	return executedInventory{Files: executedSorted(files), Data: executedSorted(data), Tools: executedSorted(tools), Missing: executedSorted(missing)}, nil
 }
 
 func executedSorted(set map[string]bool) []string {
