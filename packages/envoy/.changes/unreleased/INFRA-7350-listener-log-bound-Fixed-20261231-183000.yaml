@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A line of the Envoy listener's log holds at most the first 4 KiB of each text and 16 KiB of each
+  list, and says how long the text was or how many items it left out. Before, a caller of a listener
+  that requires no credential could have up to 4 MiB of a request's body written to one line, and
+  every other line waited while the log looked for credentials in it.
+time: 2026-12-31T18:30:00Z
+custom:
+    Issue: INFRA-7350

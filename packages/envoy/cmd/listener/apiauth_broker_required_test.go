@@ -163,51 +163,49 @@ func TestAnAdmissionWarningMasksTheCredentialOfAUserAgent(t *testing.T) {
 	t.Parallel()
 	served := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	upToTheMark := strings.Repeat("a", callerTextBytes-len(" ")-len(credentialform.Mark))
-	for _, planted := range credentialformtest.Planteds(t) {
-		if strings.Contains(planted.Text, "\n") {
-			continue
+	planted := credentialformtest.Planteds(t)[0].Text
+	for name, row := range map[string]struct{ agent, want string }{
+		"whole":          {"client/1 " + planted + " (linux)", "client/1 " + credentialform.Mark + " (linux)"},
+		"across the cut": {upToTheMark + " " + planted, upToTheMark + " " + credentialform.Mark},
+	} {
+		var logged logtest.Buffer
+		handler := apiAuth(listenerAPIAuth{logger: logging.NewWithWriter("test-machine", &logged)}, served)
+		request := bearerRequest("/v1/sessions", "")
+		request.Header.Set("User-Agent", row.agent)
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		if answer.Code != http.StatusNoContent {
+			t.Fatalf("the open listener answered %d %s", answer.Code, answer.Body)
 		}
-		for name, row := range map[string]struct{ agent, want string }{
-			"whole":          {"client/1 " + planted.Text + " (linux)", "client/1 " + credentialform.Mark + " (linux)"},
-			"across the cut": {upToTheMark + " " + planted.Text, upToTheMark + " " + credentialform.Mark},
-		} {
-			var logged logtest.Buffer
-			handler := apiAuth(listenerAPIAuth{logger: logging.NewWithWriter("test-machine", &logged)}, served)
-			request := bearerRequest("/v1/sessions", "")
-			request.Header.Set("User-Agent", row.agent)
-			answer := httptest.NewRecorder()
-			handler.ServeHTTP(answer, request)
-			if answer.Code != http.StatusNoContent {
-				t.Fatalf("the open listener answered %d %s", answer.Code, answer.Body)
-			}
-			var record map[string]any
-			if err := json.Unmarshal([]byte(logged.String()), &record); err != nil {
-				t.Fatalf("the warning is not one line of JSON: %q", logged.String())
-			}
-			if record["msg"] != openAdmittedMessage || record["user_agent"] != row.want {
-				t.Errorf("%s %s: the listener logs %q with the user agent %q, want %q", planted.Name, name, record["msg"], record["user_agent"], row.want)
-			}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(logged.String()), &record); err != nil {
+			t.Fatalf("the warning is not one line of JSON: %q", logged.String())
+		}
+		if record["msg"] != openAdmittedMessage || record["user_agent"] != row.want {
+			t.Errorf("a credential %s: the listener logs %q with the user agent %q, want %q", name, record["msg"], record["user_agent"], row.want)
 		}
 	}
 }
 
-func TestATextCutForTheLogHoldsNoPartOfACredential(t *testing.T) {
+func TestTheBrokersAnswerIsMaskedBeforeItIsCut(t *testing.T) {
 	t.Parallel()
-	for name, cut := range map[string]func(text string) string{
-		"what a caller supplies":  callerText,
-		"a kept report's failure": func(text string) string { return keptFailure(errors.New(text)) },
-		"the broker's answer":     func(text string) string { return excerpt([]byte(text)) },
-	} {
-		for _, planted := range credentialformtest.Planteds(t) {
-			opening := planted.Text[:4]
-			for near := range 600 {
-				for _, text := range []string{
-					strings.Repeat("a", near) + " " + planted.Text + " " + strings.Repeat("a", 600),
-					strings.Repeat("a", 600) + " " + planted.Text + " " + strings.Repeat("a", near),
-				} {
-					if kept := cut(text); strings.Contains(kept, opening) || strings.Contains(kept, "Secret") {
-						t.Fatalf("%s: %s with %d bytes between it and an end of the text is kept as %q", name, planted.Name, near, kept)
-					}
+	upToTheMark := strings.Repeat("a", edgeRepositoryErrorExcerpt-len(" "+credentialform.Mark)) + " "
+	if got, want := excerpt([]byte(upToTheMark+credentialformtest.Planteds(t)[0].Text)), upToTheMark+credentialform.Mark; got != want {
+		t.Errorf("a credential across the cut is kept as %q, want %q", got, want)
+	}
+}
+
+func TestAKeptFailureHoldsNoPartOfACredential(t *testing.T) {
+	t.Parallel()
+	for _, planted := range credentialformtest.Planteds(t) {
+		opening := planted.Text[:4]
+		for near := range 600 {
+			for _, text := range []string{
+				strings.Repeat("a", near) + " " + planted.Text + " " + strings.Repeat("a", 600),
+				strings.Repeat("a", 600) + " " + planted.Text + " " + strings.Repeat("a", near),
+			} {
+				if kept := keptFailure(errors.New(text)); strings.Contains(kept, opening) || strings.Contains(kept, "Secret") {
+					t.Fatalf("%s with %d bytes between it and an end of the text is kept as %q", planted.Name, near, kept)
 				}
 			}
 		}

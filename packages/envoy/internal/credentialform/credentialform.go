@@ -154,13 +154,30 @@ func Replace(text string, spans []Span) string {
 	return out.String()
 }
 
-var begunForms = func() []*regexp.Regexp {
-	begun := []*regexp.Regexp{regexp.MustCompile(`eyJ[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*){0,2}\z`)}
+const begunSignedToken = `eyJ(?:[A-Za-z0-9_-]*|[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_.\-]*)`
+
+var begunCredential = func() *regexp.Regexp {
+	starts := []string{begunSignedToken}
 	for _, token := range Tokens {
-		begun = append(begun, regexp.MustCompile(token.Prefix+token.Body+`*\z`))
+		starts = append(starts, token.Prefix+token.Body+"*")
 	}
-	return begun
+	return regexp.MustCompile(`(?:` + strings.Join(starts, "|") + `)\z`)
 }()
+
+// BegunAtEnd is the span of a credential's start that runs to the end of text, and whether text ends
+// in one. It is what a cut leaves of a credential that crossed it: too short for the least length of
+// its form, and still its first bytes. Ask it only of a text that a cut ended, since other text can
+// end this way too, such as base64 text that starts with eyJ. What is left of a signed JWT can end in
+// any of its parts: a header that ended before the cut has the least length of a whole one's, and one
+// that the cut ran through can have any. A PEM private key needs no rule here, since its whole form
+// runs to the text's end.
+func BegunAtEnd(text string) (Span, bool) {
+	found := begunCredential.FindStringIndex(text)
+	if found == nil {
+		return Span{}, false
+	}
+	return Span{found[0], found[1]}, true
+}
 
 const maskCutReads = 16 << 10
 
@@ -178,10 +195,8 @@ func MaskCut(text string, limit int) (masked string, cut bool) {
 	}
 	spans := Spans(read)
 	if len(read) < len(text) {
-		for _, form := range begunForms {
-			if at := form.FindStringIndex(read); at != nil {
-				spans = append(spans, Span{at[0], at[1]})
-			}
+		if begun, ok := BegunAtEnd(read); ok {
+			spans = append(spans, begun)
 		}
 	}
 	whole := Replace(read, spans)

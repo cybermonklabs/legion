@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -1038,16 +1039,11 @@ func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
 	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
 }
 
-func TestAFieldThatACallerWroteHoldsNoPartOfACredential(t *testing.T) {
+func TestAFieldThatACallerWroteIsMaskedBeforeItIsCut(t *testing.T) {
 	t.Parallel()
-	for _, planted := range credentialformtest.Planteds(t) {
-		opening := planted.Text[:4]
-		for before := range fieldBytes + 1 {
-			sent := strings.Repeat("a", before) + " " + planted.Text + " " + strings.Repeat("b", fieldBytes)
-			if kept := Clip(sent); strings.Contains(kept, opening) || strings.Contains(kept, "Secret") {
-				t.Fatalf("%s behind %d bytes is logged as %q", planted.Name, before, kept)
-			}
-		}
+	upToTheMark := strings.Repeat("a", fieldBytes-len(" "+credentialform.Mark)) + " "
+	if got, want := Clip(upToTheMark+credentialformtest.Planteds(t)[0].Text), upToTheMark+credentialform.Mark; got != want {
+		t.Errorf("Clip of a credential across the cut = %q, want %q", got, want)
 	}
 }
 

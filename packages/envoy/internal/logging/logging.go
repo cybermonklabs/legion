@@ -33,12 +33,15 @@ func New(machineID string, opts ...Option) *Logger {
 	return NewWithWriter(machineID, os.Stderr, opts...)
 }
 
+// NewWithWriter is New for lines that go to w. A line holds at most the first 4 KiB of each text and
+// the first 16 KiB of each list, so that whoever sent them does not choose how long the mask of the
+// line holds the log's lock. A text is masked before it is cut, and what is left out is counted.
 func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
 	o := options{level: slog.LevelInfo}
 	for _, opt := range opts {
 		opt(&o)
 	}
-	logger := NewWithHandler(machineID, slog.NewJSONHandler(maskJSON(w), &slog.HandlerOptions{Level: o.level}))
+	logger := NewWithHandler(machineID, slog.NewJSONHandler(maskJSON(w), &slog.HandlerOptions{Level: o.level, ReplaceAttr: boundAttr}))
 	if o.instance != "" {
 		logger.ids = append(logger.ids, slog.String("instance", o.instance))
 	}

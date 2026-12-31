@@ -141,6 +141,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/credentialform",
         "//packages/envoy/internal/credentialform/credentialformtest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",

@@ -149,6 +149,16 @@ func TestACutTextIsReadToItsBoundAlone(t *testing.T) {
 	}
 }
 
+func TestADottedNameThatEndsAtTheCutIsKept(t *testing.T) {
+	t.Parallel()
+	const reads = 16 << 10
+	name := " .publicKeyJwk.kty.value"
+	read := strings.Repeat("a", reads-len(name)) + name
+	if kept, cut := credentialform.MaskCut(read+strings.Repeat("b", 100), 1<<20); kept != read || !cut {
+		t.Errorf("MaskCut of a text whose first 16 KiB end with a dotted name ends with %q, %t; want %q, true", kept[len(kept)-min(len(kept), 40):], cut, name)
+	}
+}
+
 func TestACutTextEndsAtACharacter(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

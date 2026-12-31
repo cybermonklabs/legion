@@ -27,12 +27,17 @@ func (m maskingWriter) Write(line []byte) (int, error) {
 
 // MaskText is a writer for lines of plain text, such as those of the standard library's log, each
 // written by one Write. credentialform.Mark stands in the place of each credential in a line, and
-// every other byte stays as it was, the newline behind a key that its text cuts included.
+// every other byte stays as it was, the newline behind a key that its text cuts included. A line
+// longer than 16 KiB is cut there, with its length behind it.
 func MaskText(w io.Writer) io.Writer { return maskingWriter{w, maskTextLine} }
 
 func maskTextLine(line string) (masked string, held bool) {
 	text, ended := strings.CutSuffix(line, "\n")
-	masked, held = credentialform.Mask(text)
+	if len(text) > listBytes {
+		masked, held = boundText(text, listBytes), true
+	} else {
+		masked, held = credentialform.Mask(text)
+	}
 	if ended {
 		masked += "\n"
 	}

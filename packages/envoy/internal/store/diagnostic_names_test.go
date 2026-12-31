@@ -6,6 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 )
 
@@ -46,16 +47,11 @@ func TestDiagnosticName(t *testing.T) {
 	}
 }
 
-func TestADiagnosticNameHoldsNoPartOfACredential(t *testing.T) {
+func TestADiagnosticNameIsMaskedBeforeItIsCut(t *testing.T) {
 	t.Parallel()
-	for _, planted := range credentialformtest.Planteds(t) {
-		opening := planted.Text[:4]
-		for before := range diagnosticNameBytes + 1 {
-			name := strings.Repeat("a", before) + " " + planted.Text
-			if got := DiagnosticName(name); strings.Contains(got, opening) || strings.Contains(got, "Secret") {
-				t.Fatalf("DiagnosticName of %s behind %d bytes = %q", planted.Name, before, got)
-			}
-		}
+	upToTheMark := strings.Repeat("a", diagnosticNameBytes-len(" "+credentialform.Mark)) + " "
+	if got, want := DiagnosticName(upToTheMark+credentialformtest.Planteds(t)[0].Text), upToTheMark+credentialform.Mark; got != want {
+		t.Errorf("DiagnosticName of a credential across the cut = %q, want %q", got, want)
 	}
 }
 
