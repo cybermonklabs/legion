@@ -17,9 +17,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -322,7 +322,7 @@ func (l *brokerLine) RoundTrip(r *http.Request) (*http.Response, error) {
 // answers again.
 func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 	t.Parallel()
-	const token, keptFor = "a-token-behind-a-lock", oauthwire.MaxValidFor - time.Second
+	const token, keptFor = "a-token-behind-a-lock", cipheroauth.MaxValidFor - time.Second
 	const sandbox, movedTo = "019a0000-1234-7000-8000-000000000003", "019a0000-1234-7000-8000-000000000004"
 	const stored = `select count(*) from comments where body = '` + lockedText + `'`
 	revoke := func(_ *testing.T, rig *testserver.BrokerTokenRig, _ *brokerLine) {
@@ -524,7 +524,7 @@ func TestAWriteThatAsksNothingCommitsWithinARevocationsTime(t *testing.T) {
 	t.Parallel()
 	for name, latest := range map[string]time.Duration{
 		"a sign-in or a personal token": identity.IdentityCacheTTL + api.SignInCommitAgeForTest,
-		"a broker token":                oauthwire.MaxValidFor + access.DefaultCredentialCheckForTest,
+		"a broker token":                cipheroauth.MaxValidFor + access.DefaultCredentialCheckForTest,
 	} {
 		if latest >= apitest.RevokedWithin {
 			t.Errorf("a write on %s can commit %s after its end with no question, want less than %s", name, latest, apitest.RevokedWithin)
