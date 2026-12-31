@@ -41,7 +41,7 @@ var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(callerR
 func callerReceived(version string) callerRequest {
 	return func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 		return w.readsBuild(m, func(t *testing.T) callerSend {
-			return callerSend{method: http.MethodGet, target: version + "/request-keys/" + testserver.ReceivingRequestKey(t, w.served, "caller-") + "/received"}
+			return callerSend{method: http.MethodGet, target: version + "/request-keys/" + apitest.ReceivingRequestKey(t, w.Set, "caller-") + "/received"}
 		})
 	}
 }

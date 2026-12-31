@@ -24,17 +24,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-var sightKnownLeaks = map[string][]string{
-	"GET /api/v1/issues/{key}": {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
-}
+var sightKnownLeaks = map[string][]string{}
 
 const sightAgentRoutesHeldBy = "TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows reads an agent of a private project as its member and as an outsider"
 
 var sightEchoedProject = []string{"GET /api/v1/near-copy-checks", "GET /api/v2/related-check-stats"}
 
 var sightBlindExempt = map[string]string{
-	"GET /api/v1/credential-requests":                                    "a credential request names a machine and the person asked, never a project's row",
-	"GET /api/v1/github/app-installation/{owner}/{repo}":                 "the GitHub App's installation on a repository, no project's row",
+	"GET /api/v1/credential-requests":                    "a credential request names a machine and the person asked, never a project's row",
+	"GET /api/v1/github/app-installation/{owner}/{repo}": "the GitHub App's installation on a repository, no project's row",
+	"GET /api/v1/issues/resolve": "it answers the key of the issue its reference names, which is the key the walk sends; " +
+		"TestResolveFindsAHiddenIssueOnlyForItsReaders reads it by a pull request",
 	"GET /api/v1/people":                                                 "everyone who has signed in, no project's row",
 	"GET /api/v1/users":                                                  "everyone who has signed in, no project's row",
 	"GET /api/v1/agents/{session_id}/messages":                           "HIDDEN's agent has no message in the walk's data; " + sightAgentRoutesHeldBy,
@@ -164,13 +164,19 @@ func holdSightWalkPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, sightWalkParts, sightWalkTests())
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	var seenChild, reportIssue string
+	var seenChild, reportIssue, hiddenResult string
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) {
 		seedHiddenReads(t, tour, f)
 		seenChild = apitest.CreatedIssue(t, "file SEEN's child of HIDDEN's issue", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": apitest.SightSeen, "title": "Cross-project child", "parent": f.Hidden.Issue, "force": true})).Key
 		reportIssue = apitest.CreatedIssue(t, "file HIDDEN's issue for the report walk", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": apitest.SightHidden, "title": "Private report for the sight walk", "force": true})).Key
+		apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+f.Seen.Issue, "verification.md", apitest.TwoChecks)
+		seenCheck := "dispatch://" + f.Seen.Issue + "/artifact/verification-md#b-k1"
+		seenResult := apitest.RecordBranchResultAsPerson(t, f.Rig.Handler, f.Seen.Issue, apitest.SightControl, apitest.ResultBody(seenCheck, "pass", apitest.HeadCommit, nil))
+		hiddenResult = apitest.RecordBranchResultAsPerson(t, f.Rig.Handler, f.HiddenChild, apitest.SightControl, apitest.ResultBody(seenCheck, "pass", apitest.HeadCommit, nil)).ID
+		apitest.SeedExec(t, f.Rig.Database, "let SEEN's result replace HIDDEN's", hiddenSupersession, seenResult.ID, hiddenResult)
+		f.WalkMarkers = append(f.WalkMarkers, hiddenResult)
 	})
 	const privateReportText = "private-report-body-for-the-sight-walk"
 	privateReport := testserver.SeedStepReportRead(t, f.Rig, reportIssue, apitest.SightControl, `{"summary":"`+privateReportText+`"}`)
@@ -186,6 +192,12 @@ func holdSightWalkPart(t *testing.T) {
 	}
 	testserver.AwaitBackgroundWrites(t, f.Rig.Served)
 	markers := f.HiddenMarkers()
+	markersIn := func(name string) []string {
+		if name == "GET /api/v1/issues/{key}/events" || name == "GET /api/v2/issues/{key}/events" {
+			return slices.DeleteFunc(slices.Clone(markers), func(marker string) bool { return marker == hiddenResult })
+		}
+		return markers
+	}
 	routes := testserver.ServedRoutes(f.Rig.Served)
 	mounted := len(api.ServerRouteIndexForTest(f.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(f.Rig.Served))
 	names := make([]string, len(routes))
@@ -246,7 +258,7 @@ func holdSightWalkPart(t *testing.T) {
 	workflowReads := 0
 	checkLeaks := func(route core.ApiRouteForTest, call apitest.SightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
-		for _, field := range apitest.LeakedFields(pastSentProject(t, name, call, response), markers, call) {
+		for _, field := range apitest.LeakedFields(pastSentProject(t, name, call, response), markersIn(name), call) {
 			if !slices.Contains(sightKnownLeaks[name], field) {
 				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
 					route.Sight, call.Target, login, field, response.Code, response.Body.String())

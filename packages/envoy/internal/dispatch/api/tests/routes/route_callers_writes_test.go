@@ -54,7 +54,7 @@ func callerWrites() map[string]callerRequest {
 			map[string]any{"question": "Which way does alice go?"}, "alice")
 		return testserver.IdOf(t, "alice's ask", created)
 	}
-	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+	now := func() string { return apitest.DriveClock(0, time.RFC3339Nano) }
 
 	add("POST /api/v1/comments/{id}/resolve", byID("/api/v1/comments/", "/resolve", comment, nil))
 	add("POST /api/v1/comments/{id}/reopen", byID("/api/v1/comments/", "/reopen", func(t *testing.T, tour *testserver.RouteTour) string {
@@ -230,12 +230,12 @@ func callerWrites() map[string]callerRequest {
 		return callerSend{target: "/api/v1/me/agents/" + apitest.TourSession + "/state", body: map[string]any{"pinned": true}}
 	})
 	add("PUT /api/v1/me/asks/{id}/snooze", byID("/api/v1/me/asks/", "/snooze", callerAsk, map[string]any{
-		"snoozed_until": time.Now().Add(apitest.PastTheRun).UTC().Format(time.RFC3339),
+		"snoozed_until": apitest.DriveClock(apitest.PastTheRun, time.RFC3339),
 	}))
 	add("DELETE /api/v1/me/asks/{id}/snooze", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		asked := callerAsk(t, tour)
 		snoozed := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/me/asks/"+asked+"/snooze",
-			map[string]any{"snoozed_until": time.Now().Add(apitest.PastTheRun).UTC().Format(time.RFC3339)}, "alice")
+			map[string]any{"snoozed_until": apitest.DriveClock(apitest.PastTheRun, time.RFC3339)}, "alice")
 		if snoozed.Code != http.StatusOK {
 			t.Fatalf("snooze ask %s: status=%d body=%s", asked, snoozed.Code, apitest.CutBody(snoozed.Body.String()))
 		}

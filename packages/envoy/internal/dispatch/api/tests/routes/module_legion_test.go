@@ -142,7 +142,7 @@ var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]
 var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
 	reportWriteRow: func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		t.Helper()
-		made := callerTourWrites()[reportWriteRow].Setup(t, tour)
+		made := callerTourWrites(testserver.TourSteps())[reportWriteRow].Setup(t, tour)
 		bound, err := tour.Database.Pool.Exec(context.Background(), `update workflow_run_launches set session = $2 where run_id = $1::uuid`, made.Path["run"], apitest.TourSession)
 		if err != nil || bound.RowsAffected() != 1 {
 			t.Fatalf("bind the launch of the run %s to %s: %v (%v)", made.Path["run"], apitest.TourSession, bound, err)
