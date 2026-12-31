@@ -465,7 +465,8 @@ var (
 	replayFrameReport  = regexp.MustCompile(`^(?:    )*--- (PASS|FAIL|SKIP): (\S+) \(([0-9]+\.[0-9]+s)\)$`)
 	replayApplied      = regexp.MustCompile(`^` + regexp.QuoteMeta(replayMarker) + `[1-9][0-9]*$`)
 	replayTemplate     = regexp.MustCompile(`^testdb: migrated template legion_(?:store|record)_test in (?:(?:[0-9]+h)?(?:[0-9]+m)?[0-9]+(?:\.[0-9]{1,3})?s|[0-9]+ms)$`)
-	replayStoreLog     = regexp.MustCompile(`^([0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (?:` + strings.Join(replayQuoted(replayStoreRecords), "|") + `)(?: [A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|[^\s"=]+))*$`)
+	replayStoreLog     = regexp.MustCompile(`^([0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (?:` + strings.Join(replayQuoted(replayStoreRecords), "|") + `)((?:` + replayStoreField.String() + `)*)$`)
+	replayStoreField   = regexp.MustCompile(` [A-Za-z_][A-Za-z0-9_]*=("(?:[^"\\]|\\.)*"|[^\s"=]+)`)
 	replayIdentifier   = regexp.MustCompile(`[A-Za-z0-9_$]+`)
 	replayTraceSummary = regexp.MustCompile(`^sqlcheck: (?:no statement was sent under a tree scope, so this binary's tests checked none` +
 		`|[0-9]+ statements sent under a tree scope; [0-9]+ of them the daemon's reads of tree state across the project, or not classed)$`)
@@ -579,8 +580,17 @@ func replayStoreRecord(line string) bool {
 	if record == nil {
 		return false
 	}
-	_, err := time.Parse("2006/01/02 15:04:05", record[1])
-	return err == nil
+	if _, err := time.Parse("2006/01/02 15:04:05", record[1]); err != nil {
+		return false
+	}
+	for _, field := range replayStoreField.FindAllStringSubmatch(record[2], -1) {
+		if value := field[1]; strings.HasPrefix(value, `"`) {
+			if text, err := strconv.Unquote(value); err != nil || strconv.Quote(text) != value {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
