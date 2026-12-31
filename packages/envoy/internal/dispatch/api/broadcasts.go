@@ -199,34 +199,28 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	excluded := s.withoutHiddenTitles(r, point.Excluded)
+	excluded := s.withoutHiddenTitles(ctx, point.Excluded)
 	if excluded == nil {
 		excluded = []core.BroadcastExclusion{}
 	}
 	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: read, Excluded: excluded})
 }
 
-func (s *server) withoutHiddenTitles(r *http.Request, excluded []core.BroadcastExclusion) []core.BroadcastExclusion {
+func (s *server) withoutHiddenTitles(ctx context.Context, excluded []core.BroadcastExclusion) []core.BroadcastExclusion {
+	if !core.ViewerHidesRows(ctx) {
+		return excluded
+	}
+	viewer, _ := core.ViewerFrom(ctx)
 	var titled []string
 	for _, item := range excluded {
 		if item.Title != "" {
 			titled = append(titled, item.SessionID)
 		}
 	}
-	if len(titled) == 0 {
-		return excluded
-	}
-	r, viewer, resolved, err := s.RequestViewerOf(r)
-	if err == nil && !resolved {
-		return excluded
-	}
-	var seen map[string]bool
-	if err == nil {
-		seen, err = s.ProjectVisibleSessions(r.Context(), s.Database(), titled, viewer)
-	}
+	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), titled, viewer)
 	if err != nil {
-		s.Log().WarnContext(r.Context(), "dispatch: a repeated broadcast leaves without the titles of its excluded sessions, since it could not be read which agents its caller sees",
-			append([]any{"operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+		s.Log().WarnContext(ctx, "dispatch: a repeated broadcast leaves without the titles of its excluded sessions, since it could not be read which agents its caller sees",
+			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 	}
 	shown := slices.Clone(excluded)
 	for index := range shown {

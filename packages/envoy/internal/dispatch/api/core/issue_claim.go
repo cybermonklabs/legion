@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -60,16 +59,6 @@ func (s *Server) callerSeesHolder(r *http.Request, session string) bool {
 	return !resolved || s.seesHolder(r.Context(), s.Database(), viewer, session)
 }
 
-func (s *Server) callerSeesEveryRow(r *http.Request) bool {
-	r, viewer, resolved, err := s.RequestViewerOf(r)
-	if err != nil {
-		s.Log().WarnContext(r.Context(), "dispatch: the repeated refusal of a broadcast leaves without its agents, since it could not be read which agents its caller sees",
-			append([]any{"operation", RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
-		return false
-	}
-	return !resolved || access.SeesEveryRow(viewer)
-}
-
 func (s *Server) seesHolder(ctx context.Context, q Queryer, viewer model.Viewer, session string) bool {
 	seen, err := s.ProjectVisibleSessions(ctx, q, []string{session}, viewer)
 	if err != nil {
@@ -96,7 +85,7 @@ func (s *Server) withoutHiddenAgent(r *http.Request, body []byte) ([]byte, error
 	hidden := false
 	switch {
 	case refused.Code == apicode.BroadcastEmpty.Name():
-		hidden = !s.callerSeesEveryRow(r)
+		hidden = ViewerHidesRows(r.Context())
 	case slices.ContainsFunc(holderRefusals, func(code apicode.Code) bool { return code.Name() == refused.Code }):
 		hidden = refused.Claim != nil && refused.Claim.Actor.Kind == "session" && !s.callerSeesHolder(r, refused.Claim.Actor.ID)
 	}
