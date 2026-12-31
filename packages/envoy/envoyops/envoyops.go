@@ -352,6 +352,9 @@ func (o *Ops) prepareWrite(ctx context.Context, r resolved, route, destination, 
 	}
 	if r.socket != nil {
 		prepared, err := o.socket.PrepareWrite(ctx, agentsocket.Write{Route: route, Destination: destination, Key: key})
+		if errors.Is(err, agentsession.ErrInvalidSocketSession) {
+			return nil, "", o.socketSessionError(err)
+		}
 		if err != nil {
 			return nil, "", err
 		}
