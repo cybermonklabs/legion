@@ -41,7 +41,7 @@ const AdviceBoundForTest = adviceBound
 
 const AgentTokenUseForTest = agentTokenUse
 
-const SessionUseBeginForTest = sessionUseBegin
+const SessionUseBeginForTest = "begin isolation level read committed; " + sessionUseSettings
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
@@ -121,7 +121,11 @@ const AuthServiceTokenForTest = authServiceToken
 
 const AuthSharedTokenForTest = authSharedToken
 
+func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
+
 type AuthTimeForTest = AuthTime
+
+type AuthTimeKeyForTest = AuthTimeKey
 
 func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
 
@@ -766,6 +770,8 @@ const MaxJSONRequestBytesForTest = MaxJSONRequestBytes
 
 const MaxNewArtifactKeyBytesForTest = MaxNewArtifactKeyBytes
 
+const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
+
 const MeaningEveryProjectForTest = meaningEveryProject
 
 const MeaningOneProjectForTest = meaningOneProject
@@ -1341,6 +1347,8 @@ const SearchFusionKForTest = searchFusionK
 
 var SearchIndexedKindsForTest = SearchIndexedKinds
 
+var SearchKeyFormsForTest = searchKeyForms
+
 var SearchKeywordRankForTest = searchKeywordRank
 
 var SearchKeywordScanForTest = &searchKeywordScan
@@ -1448,6 +1456,7 @@ type ServerFieldsForTest struct {
 	DeploysRefusal         string
 	Deps                   Deps
 	Lifetime               context.Context
+	ServerQuestionsState   ServerQuestionsStateFieldsForTest
 	ServerSearchState      ServerSearchStateFieldsForTest
 	Telemetry              *telemetry.Reader
 }
@@ -1500,6 +1509,8 @@ type SpecFormResultFieldsForTest struct {
 }
 
 var SpecFormResultRefusalForTest = specFormResult.refusal
+
+func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
 
 var SpecFormSpecFormOfForTest = SpecForm.SpecFormOf
 

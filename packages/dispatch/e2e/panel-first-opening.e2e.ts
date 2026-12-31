@@ -386,9 +386,8 @@ test("Back after Enter in Search before its script has come closes it, and nothi
     await expect(page).toHaveURL(list);
     await expect(bar(page)).toHaveCount(0);
 
-    const came = page.waitForResponse(DIALOGS);
-    dialogs.release();
-    await (await came).finished();
+    await scriptComes(page, dialogs.release, DIALOGS);
+    await expect(bar(page), "Search opened by itself").toHaveCount(0);
     await page.keyboard.press("/");
     await expect(bar(page).getByRole("listbox", { name: "Search results" })).toBeVisible();
     await expect(barField(page), "Search opened by itself").toHaveValue("");
@@ -502,29 +501,45 @@ async function openAt(page: Page, path: string): Promise<void> {
   await expect(page.getByText("First opening row").first()).toBeVisible();
 }
 
-for (const { acts, open, where } of [
-  { acts: null, open: (page: Page) => openAt(page, "/"), where: "the Inbox" },
+for (const { open, says, where } of [
+  { open: (page: Page) => openAt(page, "/"), says: [], where: "the Inbox" },
   {
-    acts: "the project CORE",
     open: (page: Page) => openAt(page, "/projects/CORE/issues"),
+    says: ["Acting on the project CORE"],
     where: "a project",
   },
   {
-    acts: "CORE-1",
     open: async (page: Page) => {
+      await createIssue({ project: "CORE", title: "Second opening row" });
+      await createIssue({ project: "CORE", title: "Third opening row" });
       await openAt(page, "/projects/CORE/issues");
-      await page.getByRole("checkbox", { exact: true, name: "Select CORE-1" }).check();
+      for (const key of ["CORE-1", "CORE-2", "CORE-3"]) {
+        await page.getByRole("checkbox", { exact: true, name: `Select ${key}` }).check();
+      }
     },
-    where: "a project with a row selected",
+    says: ["Acting on CORE-1, CORE-2 and CORE-3", "for the whole project"],
+    where: "a project with three rows selected",
   },
-  { acts: "CORE-1", open: (page: Page) => openAt(page, "/issues/CORE-1"), where: "an issue" },
-  { acts: "harbour-notes.md", open: openDocument, where: "a document" },
   {
-    acts: "harbour-notes.md",
+    open: (page: Page) => openAt(page, "/issues/CORE-1"),
+    says: ["Acting on CORE-1", "for the whole project"],
+    where: "an issue",
+  },
+  {
+    open: openDocument,
+    says: ["Acting on harbour-notes.md", "for the whole project"],
+    where: "a document",
+  },
+  {
     open: async (page: Page) => {
       await openDocument(page);
       await placeCaretIn(documentEditor(page), "before", BLOCK);
     },
+    says: [
+      "Acting on harbour-notes.md",
+      "for the block you are writing in",
+      "for the whole project",
+    ],
     where: "a document with the cursor in a block",
   },
 ]) {
@@ -558,8 +573,8 @@ for (const { acts, open, where } of [
       await expect(bar(page).getByText("Loading…")).toBeVisible();
       await scriptComes(page, dialogs.release, DIALOGS);
       await expect(bar(page).getByText("Loading…")).toHaveCount(0);
-      if (acts === null) await expect(line).toHaveCount(0);
-      else await expect(line).toContainText(`Acting on ${acts}`);
+      await expect(line).toHaveCount(says.length === 0 ? 0 : 1);
+      for (const words of says) await expect(line).toContainText(words);
       expect(await places()).toEqual(before);
     } finally {
       await context.close();
@@ -1385,8 +1400,8 @@ test("words typed in Name this version before the panels' script has come change
   }
 });
 
-// SLOW(>=2s): an issue is read, and its tabs are gone through with a held script.
-test("Name this version opened before the panels' script has come leaves with its tab on Back, and Forward brings it back with its words, its caret and the focus @webkit @firefox", async ({
+// SLOW(>=2s): an issue is read, and its Activity tab and Spec view are gone through with a held script.
+test("Name this version opened before the panels' script has come leaves with its view on Back, and Forward brings it back with its words, its caret and the focus @webkit @firefox", async ({
   browser,
 }) => {
   const issue = await createIssue({ project: "CORE", spec: "## Plan", title: "A held name" });
@@ -1396,7 +1411,9 @@ test("Name this version opened before the panels' script has come leaves with it
     const panels = await holdPanels(page);
     await page.goto(`/issues/${issue.key}/activity`, { waitUntil: "commit" });
     await panels.asked;
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await expect(page.getByRole("tab", { exact: true, name: "Conversation" })).toBeVisible();
+    await page.keyboard.press("t");
+    await page.keyboard.press("s");
     await page.getByRole("button", { name: "Name version" }).focus();
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Name this version" });
