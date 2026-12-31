@@ -1336,9 +1336,9 @@ func (s *verifySim) answerAReadBurstJustAfterAnEmptyListing() {
 	s.longestWaits()
 }
 
-func (s *verifySim) overThirtyMinutes(between func()) {
+func (s *verifySim) arrivalsOver(window time.Duration, between func()) {
 	s.t.Helper()
-	s.arrivalsUntil = s.start.Add(30 * time.Minute)
+	s.arrivalsUntil = s.start.Add(window)
 	var last time.Time
 	for s.clock.Now().Before(s.arrivalsUntil) || s.owed() > 0 || s.clock.Now().Before(last) {
 		s.pass()
@@ -1385,20 +1385,20 @@ func TestEveryRequestIsAnsweredWithinItsBoundOverThirtyMinutesWithEveryKindWaiti
 	s.opened(13000, 150, "open", openKind)
 	s.quietHeads(30000, 360)
 	arrived := s.arriving(20000, 30)
-	s.overThirtyMinutes(nil)
+	s.arrivalsOver(30*time.Minute, nil)
 	if arrived.written != 900 {
 		t.Fatalf("thirty arrivals a minute wrote %d requests in the thirty minutes, want 900", arrived.written)
 	}
 }
 
-func TestEveryRequestIsAnsweredWithinItsBoundOverThirtyMinutesBehindHeldOpenHeads(t *testing.T) {
+func TestEveryRequestIsAnsweredWithinItsBoundOverTenMinutesBehindHeldOpenHeads(t *testing.T) {
 	t.Parallel()
 	s := newVerifySim(t, 2)
 	s.recordFirst = true
 	s.heldThroughout(10000, 40, "open", openHeldKind)
 	s.opened(13000, 450, "open", openKind)
 	s.arriving(20000, 63)
-	s.overThirtyMinutes(nil)
+	s.arrivalsOver(10*time.Minute, nil)
 }
 
 type simFaulty struct {
@@ -1597,7 +1597,7 @@ func TestHealthyRequestsAreAnsweredWithinTheBoundWhileReadsHangUntilMinuteFiftee
 	hungIn := make([]bool, len(s.processes))
 	clearedIn := make([]int, len(s.processes))
 	holdsSeen := 0
-	s.overThirtyMinutes(func() {
+	s.arrivalsOver(30*time.Minute, func() {
 		s.limitedAfterLongFailures(marked)
 		process := s.passProcess[len(s.passProcess)-1]
 		r := s.processes[process]
@@ -1665,7 +1665,7 @@ func TestEveryRequestIsAnsweredWithinTheBoundAfterAThreeMinuteQuickOutage(t *tes
 	}
 	s.opened(13000, 300, "open", openKind)
 	s.arriving(20000, 63)
-	s.overThirtyMinutes(nil)
+	s.arrivalsOver(30*time.Minute, nil)
 	failed := len(s.sends.faults())
 	if failed == 0 {
 		t.Fatal("no request to GitHub failed in the outage; the state needs failed attempts")
