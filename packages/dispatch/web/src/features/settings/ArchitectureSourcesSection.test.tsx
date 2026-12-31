@@ -935,11 +935,13 @@ test("one project's failed read keeps the other sources and the form, and Retry 
   const server = sourceServer([architectureSource, opsSource]);
   const asked: string[] = [];
   let failing = true;
+  let coreOut: Promise<void> | undefined;
   const page = await sourcesOf(
     async (project) => {
       asked.push(project);
       if (failing && project === "OPS")
         throw new ApiError(500, { code: "INTERNAL", error: "boom" });
+      if (project === "CORE") await coreOut;
       return server.list(project);
     },
     server.put,
@@ -955,10 +957,16 @@ test("one project's failed read keeps the other sources and the form, and Retry 
     expect(asked).toEqual(["CORE", "OPS"]);
 
     failing = false;
+    const coreRead = Promise.withResolvers<void>();
+    coreOut = coreRead.promise;
+    const { queryKey } = projectArchitectureSourcesQuery("CORE");
+    act(() => void page.queryClient.refetchQueries({ queryKey }));
+    await waitFor(() => expect(asked).toEqual(["CORE", "OPS", "CORE"]));
     await user.click(page.section.getByRole("button", { name: "Retry" }));
     expect(await page.section.findByRole("cell", { name: "acme/runbooks" })).toBeDefined();
     expect(page.section.getByRole("cell", { name: "legion/arch" })).toBeDefined();
-    expect(asked).toEqual(["CORE", "OPS", "OPS"]);
+    expect(asked).toEqual(["CORE", "OPS", "CORE", "OPS"]);
+    await act(async () => coreRead.resolve());
   } finally {
     page.restore();
   }

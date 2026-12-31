@@ -58,14 +58,15 @@ export function PageError({
   readonly reads: readonly PageRead[];
 }): ReactNode {
   const control = useErrorControl(reads);
+  const refused = reads.filter(({ replaced }) => replaced);
   return (
     <QueryError
       error={error}
       message={message}
       onRetry={() => {
-        for (const read of reads) if (read.replaced) void read.refetch();
+        for (const read of refused) void read.refetch();
       }}
-      reads={reads}
+      reads={refused}
       retryRef={control}
     />
   );
