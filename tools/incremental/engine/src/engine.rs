@@ -4677,6 +4677,9 @@ impl<'a> Engine<'a> {
             Placing::Keeps => return Ok(Ok(Vec::new())),
             Placing::Puts(puts) => puts,
         };
+        // What the plug-in does at the places as it hears of it, as where it moves a file of somebody's aside, is a part of the
+        // engine's write, and nobody else's: each place is looked at before it hears ([`World::begins_to_write`]).
+        let writes: Vec<Write> = puts.iter().map(|put| self.writes_at(&put.at)).collect();
         // The plug-in hears of it before the first write, so that what it writes beside an output is there whatever
         // kills this program after.
         if !puts.is_empty()
@@ -4685,7 +4688,7 @@ impl<'a> Engine<'a> {
             plugin.outputs_come_back(unit)?;
         }
         let (mut names, mut back) = (Vec::with_capacity(puts.len()), Vec::with_capacity(puts.len()));
-        for Put { name, at, content, chmod, dir_goes, by_link, seen } in puts {
+        for (Put { name, at, content, chmod, dir_goes, by_link, seen }, write) in puts.into_iter().zip(writes) {
             // What was put back before can be a link on the way to it. Behind one that the plug-in saw, a file of somebody's that went
             // aside on another file system as a copy is still there, and goes now.
             let seen = seen.as_deref().map_or(Seen::Nothing, Seen::These);
@@ -4694,7 +4697,6 @@ impl<'a> Engine<'a> {
             {
                 return Ok(Err(Err(why)));
             }
-            let write = self.writes_at(&at);
             self.note_put(unit, &at);
             if let Some(dir) = chmod {
                 // It stays writable, as the host's own restore left it before the engine.

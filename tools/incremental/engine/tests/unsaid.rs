@@ -119,7 +119,8 @@ fn whoever_read_what_a_later_unit_wrote_unsaid_is_decided_again_in_that_run() {
 }
 
 /// What a unit says that it made or wrote is no reason for another round: the order of the units sees to that. Nor is what
-/// came into a directory on the way, or what an output is that was put back.
+/// came into a directory on the way, or what an output is that was put back, or what the plug-in moved aside as it heard that
+/// the output comes back, where the run looked at what was there before.
 #[test]
 fn a_run_in_which_every_unit_says_what_it_wrote_decides_once() {
     let runs = |scratch: &Scratch, name: &str| {
@@ -144,8 +145,15 @@ fn a_run_in_which_every_unit_says_what_it_wrote_decides_once() {
         assert_eq!(rounds, 0, "{source} {text}: {ends:?}");
     }
     fs::remove_file(scratch.path("out/a")).unwrap();
-    let (rounds, ends) = rounds(&scratch, &mut plugin);
-    assert!(rounds == 0 && matches!(ends["a"], End::Restored(_)), "{rounds}: {ends:?}");
+    let (count, ends) = rounds(&scratch, &mut plugin);
+    assert!(count == 0 && matches!(ends["a"], End::Restored(_)), "{count}: {ends:?}");
+    scratch.write("out/a", "somebody's");
+    later();
+    let aside = || fs::rename(scratch.path("out/a"), scratch.path("aside-a")).unwrap();
+    plugin.comes_back = Some(("a".to_owned(), Box::new(aside)));
+    let (count, ends) = rounds(&scratch, &mut plugin);
+    assert!(count == 0 && matches!(ends["a"], End::Restored(_)), "{count}: {ends:?}");
+    assert_eq!(scratch.read("aside-a"), "somebody's");
 }
 
 /// A host that does not ask for it gets one round, and the next run decides with nothing else changed: right one run late, and
