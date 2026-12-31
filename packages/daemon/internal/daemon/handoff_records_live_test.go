@@ -602,7 +602,7 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	r.tested = r.awaitImportedReport(launch, facts, "test", 1)
 
 	reviewer, review, prompt := r.awaitNativeHandoff(r.a7, "review", claim.RoleReviewer, "reviewer", "")
-	args := r.assertNativeHandoffInput(review, prompt, r.tested)
+	args := r.assertNativeHandoffInput(review, prompt, r.tested, "test")
 	credential := r.handoffReader(reviewer.session, reviewer.session)
 	mark := len(r.dispatch.output.String())
 	meta, read := r.readCLI(credential, args...)
@@ -648,7 +648,7 @@ func (r *handoffRecordsLive) rounds() {
 	firstWorker.endTurn()
 	one := r.awaitImportedReport(first, facts, "implement", 1)
 	tester, test, prompt := r.awaitNativeHandoff(r.renew, "test", claim.RoleTester, "tester", "")
-	r.assertNativeHandoffInput(test, prompt, one)
+	r.assertNativeHandoffInput(test, prompt, one, "implement")
 	failed := r.submitNativeHandoff(test, "test", 1, report.Facts{
 		Summary: "Round 1 fails.", Verdict: "fail", Commit: firstHead, FailedTasks: []string{"work"},
 		Body: string(r.smallBody(r.renew, "test", "round 1 fails")),
@@ -668,7 +668,7 @@ func (r *handoffRecordsLive) rounds() {
 		t.Fatalf("the two rounds share a receipt, handoff, or revision: %+v and %+v", one, two)
 	}
 	_, next, prompt := r.awaitNativeHandoff(r.renew, "test", claim.RoleTester, "tester", test.Attempt)
-	r.assertNativeHandoffInput(next, prompt, two)
+	r.assertNativeHandoffInput(next, prompt, two, "implement")
 	r.assertHandoffDetail(one, "implement")
 	r.assertHandoffDetail(two, "implement")
 	if strings.Contains(prompt, strings.TrimSpace(one.Body)) {
@@ -776,7 +776,7 @@ func (r *handoffRecordsLive) submitNativeHandoff(launch store.SavedTaskLaunch, w
 	return got
 }
 
-func (r *handoffRecordsLive) assertNativeHandoffInput(launch store.SavedTaskLaunch, prompt string, receipt report.Receipt) []string {
+func (r *handoffRecordsLive) assertNativeHandoffInput(launch store.SavedTaskLaunch, prompt string, receipt report.Receipt, word string) []string {
 	t := r.t
 	t.Helper()
 	view := readTypedPlan(t, r.taskClient, launch.Issue)
@@ -796,7 +796,7 @@ func (r *handoffRecordsLive) assertNativeHandoffInput(launch store.SavedTaskLaun
 	_, commandTail, found := strings.Cut(prompt, identity)
 	command, _, closed := strings.Cut(commandTail, "`")
 	args := strings.Fields(command)
-	want := []string{"dispatch", "handoff-read", "--issue", receipt.Issue, "--phase", report.HandoffPhase(source.Definition.Role),
+	want := []string{"dispatch", "handoff-read", "--issue", receipt.Issue, "--phase", word,
 		"--version", strconv.Itoa(receipt.HandoffVersion)}
 	if !found || !closed || !slices.Equal(args, want) {
 		t.Fatalf("attempt %s has handoff command %q in %q, want %q for %s", launch.Attempt, command, prompt, want, receipt.Session)
@@ -950,6 +950,25 @@ func (r *handoffRecordsLive) a10Restarted() {
 func (r *handoffRecordsLive) retryChanged() {
 	t := r.t
 	launch := r.interrupted
+	planner := r.claimants[r.token(r.a10, claim.RolePlanner)]
+	if planner == nil || planner.session != launch.Session {
+		t.Fatalf("retry requires the original planner session %s", launch.Session)
+	}
+	changed := r.interruptedFacts
+	changed.Body = string(r.smallBody(r.a10, "plan", "the same completion with another report"))
+	status, failure := planner.completeReport(r.interruptedFacts)
+	if status != http.StatusOK {
+		t.Fatalf("the original planner's unchanged completion retry = %d %+v, want 200", status, failure)
+	}
+	r.assertRecoveredReport()
+	r.note("planner %s retried the original completion through the daemon: %d", planner.session, status)
+	status, failure = planner.completeReport(changed)
+	if status != http.StatusConflict || failure.Code != "HANDOFF_RETRY_CHANGED" {
+		t.Fatalf("the original planner's changed completion retry = %d %+v, want 409 HANDOFF_RETRY_CHANGED", status, failure)
+	}
+	r.assertRecoveredReport()
+	r.note("planner %s retried with a changed report through the daemon: %d %s", planner.session, status, failure.Code)
+
 	write := report.Submission{Launch: launch.Launch, BindingID: launch.BindingID, Session: launch.Session, Facts: r.interruptedFacts}
 	got, err := r.taskClient.SubmitRunReport(t.Context(), r.a10, launch.Attempt, write)
 	if err != nil || !sameAcceptedHandoff(got, r.recovered) {
@@ -958,7 +977,7 @@ func (r *handoffRecordsLive) retryChanged() {
 	r.assertRecoveredReport()
 	r.note("unchanged replay returned %s receipt %s for handoff %s version %d",
 		got.Status, got.ID, got.HandoffID, got.HandoffVersion)
-	write.Body = string(r.smallBody(r.a10, "plan", "the same completion with another report"))
+	write.Facts = changed
 	_, err = r.taskClient.SubmitRunReport(t.Context(), r.a10, launch.Attempt, write)
 	var refusal *dispatch.Error
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "RUN_REPORT_CONFLICT" {
@@ -986,6 +1005,11 @@ func (r *handoffRecordsLive) assertRecoveredReport() {
 func (r *handoffRecordsLive) assertOnlyRecoveredReport() {
 	t := r.t
 	t.Helper()
+	handoffs := r.dispatch.handoffs(r.a10)
+	if len(handoffs) != 1 || !matchesHandoffRecord(handoffs[0], r.recovered, "plan") {
+		t.Fatalf("%s lists handoffs %+v, want only the original planner handoff %s", r.a10, handoffs, r.recovered.HandoffID)
+	}
+
 	db, err := pgx.Connect(t.Context(), r.dispatch.database)
 	if err != nil {
 		t.Fatal(err)
@@ -1163,8 +1187,7 @@ func (r *handoffRecordsLive) plannerFacts(issue, summary string) report.Facts {
 
 func (r *handoffRecordsLive) stageImportedReport(c *handoffClaimant, facts report.Facts) {
 	r.t.Helper()
-	status, failure := c.complete(api.HandoffCompleteRequest{Summary: facts.Summary, Report: facts.Body,
-		Commit: facts.Commit, Verdict: facts.Verdict, ReturnTo: facts.ReturnTo, FailedTasks: facts.FailedTasks})
+	status, failure := c.completeReport(facts)
 	if status != http.StatusOK {
 		r.t.Fatalf("stage the completion of %s = %d %+v, want 200", c.session, status, failure)
 	}
@@ -1741,6 +1764,12 @@ func (c *handoffClaimant) complete(req api.HandoffCompleteRequest) (int, api.Fai
 		}
 	}
 	return status, failure
+}
+
+func (c *handoffClaimant) completeReport(facts report.Facts) (int, api.Failure) {
+	c.r.t.Helper()
+	return c.complete(api.HandoffCompleteRequest{Summary: facts.Summary, Report: facts.Body,
+		Commit: facts.Commit, Verdict: facts.Verdict, ReturnTo: facts.ReturnTo, FailedTasks: facts.FailedTasks})
 }
 
 type handoffDispatch struct {
