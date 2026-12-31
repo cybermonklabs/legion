@@ -135,10 +135,9 @@ type ProvisionTokens interface {
 
 type Store interface {
 	TreeLive(ctx context.Context, project, tree string) (bool, error)
-	IssueRunsElsewhere(ctx context.Context, project, issue, tree string) (string, error)
 	IssueSandboxHome(ctx context.Context, project, issue string) (string, error)
-	ReadIssueHome(ctx context.Context, project, issue string) (runtime.IssueHome, error)
-	// ActOnIssueHome runs act with a read of the issue's home (as ReadIssueHome) while it holds back every write that
+	ReadIssueHome(ctx context.Context, project, issue, label, outside string) (runtime.IssueHome, error)
+	// ActOnIssueHome runs act with a read of the issue's home (as ReadIssueHome for label tree) while it holds back every write that
 	// could change that home: a move of the issue, a change of its tree's root, the opening or the end of a tree.
 	ActOnIssueHome(ctx context.Context, project, issue, tree string, act func(context.Context, runtime.IssueHome) error) error
 	ClaimLive(ctx context.Context, token claim.Token) (bool, error)

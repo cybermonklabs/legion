@@ -29,12 +29,12 @@ func (liveTrees) IssueRunsElsewhere(context.Context, string, string, string) (st
 func (liveTrees) IssueSandboxHome(context.Context, string, string) (string, error) {
 	return "", nil
 }
-func (liveTrees) ReadIssueHome(context.Context, string, string) (runtime.IssueHome, error) {
+func (liveTrees) ReadIssueHome(context.Context, string, string, string, string) (runtime.IssueHome, error) {
 	return runtime.IssueHome{}, nil
 }
 
-func (s liveTrees) ActOnIssueHome(ctx context.Context, project, issue, _ string, act func(context.Context, runtime.IssueHome) error) error {
-	home, err := s.ReadIssueHome(ctx, project, issue)
+func (s liveTrees) ActOnIssueHome(ctx context.Context, project, issue, tree string, act func(context.Context, runtime.IssueHome) error) error {
+	home, err := s.ReadIssueHome(ctx, project, issue, tree, "")
 	if err != nil {
 		return err
 	}
