@@ -103,16 +103,16 @@ func (s Stopping) Stands(ctx context.Context) (bool, error) {
 	return s.stands(ctx)
 }
 
-// ErrEntryUnjudged says that a deletion had to judge the session's entry, and that the leader refused
-// the read of it, so nothing was deleted.
+// ErrEntryUnjudged says that a deletion had to judge the session's entry, and that the bus client
+// refused the read of it, so nothing was deleted.
 var ErrEntryUnjudged = errors.New("the session's entry could not be read, so nothing says who may delete it, and it was not deleted")
 
 var ErrStopRevisionMoved = errors.New("session: the live revision the stop read is no longer the one the bucket holds")
 
 // StopWithin deletes sessionID's entry at the revision that it read from the leader, where that entry
 // meets conditions, and calls beforeDelete on it first. Each of checks judges every entry read before
-// anything else does, and its refusal is the error, with nothing deleted. Where the leader refuses the
-// read, an unconditional stop deletes what it could not read, and a stop with checks answers
+// anything else does, and its refusal is the error, with nothing deleted. Where the bus client refuses
+// the read, an unconditional stop deletes what it could not read, and a stop with checks answers
 // ErrEntryUnjudged.
 func (r *SessionRegistry) StopWithin(ctx context.Context, sessionID string, conditions DeleteConditions, beforeDelete func(ctx context.Context, stopping Stopping) error, checks ...EntryCheck) (DeleteOutcome, error) {
 	return r.deleteIf(ctx, sessionID, conditions, true, beforeDelete, checks)

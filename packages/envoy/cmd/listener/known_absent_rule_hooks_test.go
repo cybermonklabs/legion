@@ -127,8 +127,9 @@ func TestAStrangersRequestThatPassedItsCheckChangesNothing(t *testing.T) {
 				requireStoreMissing(t, answer, row.name)
 				role := s.askedRole(projects)
 				after := s.state(t, c, role)
-				if !after.Found || !slices.Equal(after.Projects, s.projects) || after.AdmissionToken != registered.AdmissionToken {
-					t.Errorf("the entry (found %t) names %v under %q, want the session's own: %v under %q", after.Found, after.Projects, after.AdmissionToken, s.projects, registered.AdmissionToken)
+				if !after.Found || !slices.Equal(after.Projects, s.projects) || after.AdmissionToken != registered.AdmissionToken || after.UpdatedAt != registered.UpdatedAt {
+					t.Errorf("the entry (found %t) names %v under %q, of %d, want the session's own: %v under %q, of %d",
+						after.Found, after.Projects, after.AdmissionToken, after.UpdatedAt, s.projects, registered.AdmissionToken, registered.UpdatedAt)
 				}
 				if holder := after.Holders[role]; holder != "" {
 					t.Errorf("%s is held by %q, want nobody", role, holder)
@@ -329,7 +330,7 @@ func TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead
 // TestARefusedRegistrationFreesNoRoleThatANewerOneHolds: a session holds a role of PRIV. A
 // registration without PRIV is refused, and a newer one with PRIV is stored before the refused one
 // starts to free the role. A third session claims the role whenever it finds it free. The role stays
-// with the first session, also where the leader refuses the read of the entry from then on. In the
+// with the first session, also where the entry cannot be read from then on. In the
 // control the newer one is without PRIV too, and the role is freed.
 func TestARefusedRegistrationFreesNoRoleThatANewerOneHolds(t *testing.T) {
 	t.Parallel()
@@ -398,7 +399,7 @@ func refusedAfterANewerOne(t *testing.T, newer []string, unread bool, answer int
 // TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile: acme/two leaves PRIV and is INFRA's now.
 // An edge listener's pass judges that it leaves a session of PRIV, and before the pass removes the
 // topic, the session registers with INFRA as well. The topic stays, and an event stored before the
-// pass ends arrives. Where the leader refuses to read the entry after the removal, the pass stores the
+// pass ends arrives. Where the entry cannot be read after the removal, the pass stores the
 // topic again, and a later one removes it. In the control no registration comes, and the topic leaves.
 func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 	t.Parallel()

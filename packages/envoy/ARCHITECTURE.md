@@ -1686,7 +1686,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A deletion of the interests (`DELETE /v1/interests/{id}`) and an unsubscribe write no entry, and are judged once.
   So a session that registers in the same moment keeps its entry and its projects, but it can lose a role until it claims it again and topics until its next registration.
   A topic that Dispatch alone had subscribed it to comes back only when Dispatch does so again.
-  Where the leader refuses the read of the entry, such a deletion is refused too (`session.ErrEntryUnjudged`), while an unconditional one that a record allows goes on.
+  The bus client refuses to read an id that is no key of the bucket, before it asks the leader, and no session can hold an entry under such an id.
+  A deletion that has to judge the entry is refused then (`session.ErrEntryUnjudged`), while an unconditional one that a record allows goes on.
 
 - A registration with a broker's token that leaves out a project that the entry or an edge's admission names narrows both once, before its topics are judged, where the listener can read the session's known-session record and the recorded key or proof, or without a recorded key the entry's admission token, allows the registration.
   The entry then holds those of its projects that the token names, those that Dispatch refused among them, and the time of that check, written as one value, and the admission holds the same projects without the refused ones.

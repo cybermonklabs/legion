@@ -1729,9 +1729,9 @@ func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) 
 }
 
 // ReadEntry reads sessionID's entry from the leader of the bucket's stream, and answers false where
-// the bucket holds no writer's record of it. It answers a read that the leader refuses as an error,
-// where StoredByWriter answers it as no entry, so that a caller which judges by the entry never takes
-// one that it could not read for none.
+// the bucket holds no writer's record of it. It answers a read that the bus client refuses as an
+// error, where StoredByWriter answers it as no entry, so that a caller which judges by the entry never
+// takes one that it could not read for none.
 func (r *SessionRegistry) ReadEntry(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
 	kv, _ := r.watcher.Handle()
 	entry, _, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID)
