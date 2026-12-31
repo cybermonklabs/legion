@@ -341,7 +341,7 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 		if err != nil {
 			return st.abandon(err)
 		}
-		if err := s.refreshSettledAnchors(ctx, tx, room, settled, SettlementActor); err != nil {
+		if err := s.refreshAnchorsOf(ctx, tx, room, settled, SettlementActor, "", true, st.stamp != nil); err != nil {
 			return st.abandon(err)
 		}
 	}
