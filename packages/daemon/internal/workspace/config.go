@@ -670,7 +670,7 @@ func gitsAccessReport(stderr string) (curl string, ok bool) {
 	for line := range strings.SplitSeq(stderr, "\n") {
 		for part := range strings.SplitSeq(line, "\r") {
 			if strings.HasPrefix(part, "remote:") {
-				break
+				return "", false
 			}
 			if strings.HasPrefix(part, "fatal: ") {
 				report := accessReport.FindStringSubmatch(part)

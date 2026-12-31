@@ -234,6 +234,8 @@ func TestOnlyAGitTransferThatCouldNotReachARoutedHostRunsAgain(t *testing.T) {
 			"fatal: unable to access 'https://" + frontHost + "/acme/widgets/': The requested URL returned error: 403\n"), "", "", ""},
 		{"a server's message with git's whole report after a carriage return", fetch, failed("remote: Permission denied.\r" + refused.Stderr +
 			"fatal: unable to access 'https://" + frontHost + "/acme/widgets/': The requested URL returned error: 403\n"), "", "", ""},
+		{"a server's sideband error whose next line is git's whole report", fetch, failed("remote: Permission denied.\n" + refused.Stderr +
+			"fatal: protocol error: bad pack header\n"), "", "", ""},
 		{"git's report of a URL with an apostrophe", fetch, failed("fatal: unable to access 'https://" + frontHost + "/o'reilly/widgets/': Failed to connect to " +
 			frontHost + " port 443 after 1 ms: Couldn't connect to server\n"), "git fetch", "/r", frontHost},
 		{"a server's error over more lines", fetch, failed("fatal: remote error: Permission denied.\nfatal: unable to access 'https://" + frontHost + "/acme/widgets/': Failed to connect to " +
@@ -622,7 +624,7 @@ func TestAnIssueCloneScrubsTheTokenFromTheDirectAttemptsError(t *testing.T) {
 	r.requireScrubbed(t, err, forms, logged)
 }
 
-func lsRemoteThroughAPlainRoute(t *testing.T, handler http.HandlerFunc) (Result, []string) {
+func throughAPlainRoute(t *testing.T, handler http.HandlerFunc, argv ...string) (Result, []string) {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -636,7 +638,7 @@ func lsRemoteThroughAPlainRoute(t *testing.T, handler http.HandlerFunc) (Result,
 		t.Fatal(err)
 	}
 	r := refuseTheDirectAttemptAt(t, route, "direct")
-	result, err := r.run.Run(t.Context(), Command{Argv: []string{"git", "ls-remote", "https://github.com/acme/widgets"}, Dir: t.TempDir(), Timeout: time.Minute,
+	result, err := r.run.Run(t.Context(), Command{Argv: argv, Dir: t.TempDir(), Timeout: time.Minute,
 		Env: []string{"GIT_ALLOW_PROTOCOL=http:https"}})
 	if err != nil {
 		t.Fatal(err)
@@ -652,9 +654,9 @@ func TestAPodRunnerRunsOnceWhenTheRoutedHostAnswersWithCurlsWords(t *testing.T) 
 		"Permission denied.\rFailed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server",
 		"Permission denied.\rfatal: unable to access 'https://github.com/acme/widgets/': Failed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server",
 	} {
-		result, past := lsRemoteThroughAPlainRoute(t, func(w http.ResponseWriter, _ *http.Request) {
+		result, past := throughAPlainRoute(t, func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, said, http.StatusForbidden)
-		})
+		}, "git", "ls-remote", "https://github.com/acme/widgets")
 		if result.ExitCode == 0 || !strings.Contains(result.Stderr, "remote: "+said+"\n") || !strings.Contains(result.Stderr, "error: 403") {
 			t.Fatalf("Run = exit %d, stderr %q; want the routed host's 403, with its message as git prints it", result.ExitCode, result.Stderr)
 		}
@@ -682,7 +684,7 @@ func TestAPodRunnerRunsOnceWhenAServerWritesGitsReportAfterGitsOwn(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			result, past := lsRemoteThroughAPlainRoute(t, func(w http.ResponseWriter, r *http.Request) {
+			result, past := throughAPlainRoute(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
 					w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
 					_, _ = io.WriteString(w, packetLine("version 2")+packetLine("ls-refs")+packetLine("fetch")+"0000")
@@ -690,7 +692,7 @@ func TestAPodRunnerRunsOnceWhenAServerWritesGitsReportAfterGitsOwn(t *testing.T)
 				}
 				w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
 				_, _ = io.WriteString(w, packetLine(tc.answer+"\n"+tc.forged)+"0000")
-			})
+			}, "git", "ls-remote", "https://github.com/acme/widgets")
 			if result.ExitCode != gitFatalExit || !strings.Contains(result.Stderr, tc.git+"\n"+tc.forged+"\n") {
 				t.Fatalf("Run = exit %d, stderr %q; want git's %q with the server's line after it", result.ExitCode, result.Stderr, tc.git)
 			}
@@ -701,6 +703,28 @@ func TestAPodRunnerRunsOnceWhenAServerWritesGitsReportAfterGitsOwn(t *testing.T)
 				t.Fatal("a review fetch reads the server's certificate words as a transport failure")
 			}
 		})
+	}
+}
+
+func TestAPodRunnerRunsOnceWhenAServersSidebandErrorHoldsGitsReport(t *testing.T) {
+	t.Parallel()
+	forged := "fatal: unable to access 'https://github.com/acme/widgets/': Failed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server"
+	tip := strings.Repeat("1", 40)
+	result, past := throughAPlainRoute(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+			_, _ = io.WriteString(w, packetLine("# service=git-upload-pack")+"0000"+
+				packetLine(tip+" HEAD\x00multi_ack_detailed side-band-64k ofs-delta object-format=sha1")+packetLine(tip+" refs/heads/main")+"0000")
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+		_, _ = io.WriteString(w, packetLine("NAK")+packetLine("\x03Permission denied.\n"+forged)+"0000")
+	}, "git", "clone", "https://github.com/acme/widgets", "widgets")
+	if result.ExitCode == 0 || !strings.Contains(result.Stderr, "remote: Permission denied.\n"+forged+"\n") {
+		t.Fatalf("Run = exit %d, stderr %q; want the server's error on git's remote: line and the line after it", result.ExitCode, result.Stderr)
+	}
+	if len(past) != 0 {
+		t.Fatalf("the pod runner logged %q, want no second run on a server's words", past)
 	}
 }
 
