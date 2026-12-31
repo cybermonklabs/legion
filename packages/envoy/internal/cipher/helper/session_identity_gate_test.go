@@ -702,9 +702,7 @@ func TestAStaleEnrollArrivingAfterARenameIsNotKeptOverTheBlocker(t *testing.T) {
 	release()
 
 	waitFor(t, func() bool { return sess.snapshot().State == "enrolled" })
-	if got := sess.RuntimeID(); got != SessionRuntimeID(testSessionID) {
-		t.Fatalf("the session enrolled under %q, want its new name's runtime id", got)
-	}
+	requireLastEnrollUnder(t, r.fake, SessionRuntimeID(testSessionID), testSessionID)
 	_, deletes, _ := r.fake.snapshot()
 	if !slices.Contains(deletes, "enr-blocking") {
 		t.Fatalf("the blocking enrollment was never revoked (deletes %v); the stale enroll took its slot", deletes)
@@ -753,9 +751,7 @@ func TestARenameDuringTheOldRevokeRevokesTheNewBlockerFirst(t *testing.T) {
 	open()
 
 	waitFor(t, func() bool { return sess.snapshot().State == "enrolled" })
-	if got := sess.RuntimeID(); got != SessionRuntimeID(testSessionID) {
-		t.Fatalf("the session enrolled under %q, want its new name's runtime id", got)
-	}
+	requireLastEnrollUnder(t, r.fake, SessionRuntimeID(testSessionID), testSessionID)
 	_, deletes, _ := r.fake.snapshot()
 	if !slices.Contains(deletes, "enr-blocking") {
 		t.Fatalf("the blocker was never revoked (deletes %v); the loop enrolled over it", deletes)

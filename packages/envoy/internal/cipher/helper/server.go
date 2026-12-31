@@ -826,12 +826,12 @@ type finalRefusal struct {
 }
 
 // line is what the helper logs for the refusal of a session named sessionID ("" for none): the
-// cause, how much more the helper asks, and the remedy. A session with no name yet asks once more
-// if it is named (awaitRename), so its line does not say that the helper asks no more.
+// cause, how much more the helper asks, and the remedy. A session with no name yet asks again if
+// it is named (awaitRename), so its line does not say that the helper asks no more.
 func (r *finalRefusal) line(sessionID string) string {
 	asks := "The helper asks no more for this session"
 	if sessionID == "" {
-		asks = "The helper asks again only if this session is named, and then once, under that name"
+		asks = "The helper asks again only if this session is named, and then under that name"
 	}
 	return r.cause + ". " + asks + r.remedy
 }
@@ -1151,9 +1151,12 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 // refusal for good answers the identity the session asked under, so the session waits for a new
 // name to enroll under. A session that retired, or a ctx that ended, makes it report false, even
 // where the session was also named: no other pass runs for a session that has ended, and the
-// retire keeps or revokes what the session holds (Server.retire).
+// retire keeps or revokes what the session holds (Server.retire). It reads the generation before
+// it looks whether the session or ctx has ended, so an end that comes while it waits for that
+// read makes it report false too.
 func awaitRename(ctx context.Context, sess *Session, generation uint64) bool {
 	for {
+		moved := sess.identity().Generation != generation
 		select {
 		case <-sess.stop:
 			return false
@@ -1161,7 +1164,7 @@ func awaitRename(ctx context.Context, sess *Session, generation uint64) bool {
 			return false
 		default:
 		}
-		if sess.identity().Generation != generation {
+		if moved {
 			return true
 		}
 		select {

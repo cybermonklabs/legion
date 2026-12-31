@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -81,6 +82,7 @@ func TestANameAndTheEnrollmentItMustRevokeFirstArriveTogether(t *testing.T) {
 		before := sess.identity().Generation
 		name := fmt.Sprintf("%s-%d", testSessionID, i)
 		var readOnce, ended sync.WaitGroup
+		var stop atomic.Bool
 		split := make(chan identity, readers)
 		readOnce.Add(readers)
 		for range readers {
@@ -88,6 +90,9 @@ func TestANameAndTheEnrollmentItMustRevokeFirstArriveTogether(t *testing.T) {
 				cur := sess.identity()
 				readOnce.Done()
 				for cur.Generation == before {
+					if stop.Load() {
+						return
+					}
 					cur = sess.identity()
 				}
 				if cur.SessionID != name || cur.LapsedID != "enr-blocking" {
@@ -99,13 +104,14 @@ func TestANameAndTheEnrollmentItMustRevokeFirstArriveTogether(t *testing.T) {
 		got := r.ClaimName(sess, name, func(Record, bool) reclaimed {
 			return reclaimed{RuntimeID: SessionRuntimeID(name), Revoke: []string{"enr-blocking"}, Blocking: true}
 		})
+		if cur := sess.identity(); !got.Named || len(got.Orphans) != 0 ||
+			cur.SessionID != name || cur.Generation != before+1 || cur.LapsedID != "enr-blocking" {
+			stop.Store(true)
+			ended.Wait()
+			t.Fatalf("ClaimName of session %d answered %+v, and the session reads %+v; want it named %q at generation %d, with enr-blocking to revoke first and no enrollment left over",
+				i, got, cur, name, before+1)
+		}
 		ended.Wait()
-		if !got.Named || len(got.Orphans) != 0 {
-			t.Fatalf("ClaimName of session %d: %+v; want it named, with no enrollment left over", i, got)
-		}
-		if cur := sess.identity(); cur.SessionID != name || cur.Generation != before+1 || cur.LapsedID != "enr-blocking" {
-			t.Fatalf("after claim %d the session reads %+v; want it named %q at generation %d, with enr-blocking to revoke first", i, cur, name, before+1)
-		}
 		select {
 		case cur := <-split:
 			t.Fatalf("a reader saw the session at generation %d named %q with %q to revoke first, on claim %d; want the name and the enrollment it must revoke first to arrive together",
@@ -153,8 +159,9 @@ func TestASessionNamedWhileItsEnrollCallRunsRevokesWhatItsNameHeldFirst(t *testi
 		st := sess.snapshot()
 		return fmt.Sprintf("the session reads %+v", st), st.State == "enrolled"
 	})
-	if got := sess.RuntimeID(); got != SessionRuntimeID(testSessionID) {
-		t.Fatalf("the session enrolled under %q, want its new name's runtime id", got)
+	requireLastEnrollUnder(t, f, SessionRuntimeID(testSessionID), testSessionID)
+	if posts, _, _ := f.snapshot(); len(posts) != 1 {
+		t.Fatalf("the broker recorded %d enroll requests past its first answer, want one, under the new name: %v", len(posts), posts)
 	}
 	f.mu.Lock()
 	conflicts := f.conflicts
@@ -170,7 +177,7 @@ func TestASessionNamedWhileItsEnrollCallRunsRevokesWhatItsNameHeldFirst(t *testi
 	}
 }
 
-// A session with no name yet asks the broker once more if it is named (awaitRename). So where
+// A session with no name yet asks the broker again if it is named (awaitRename). So where
 // the broker refuses it as a restricted member's, the line the helper logs says that the helper
 // asks again only if the session is named, and only the refusal under its name says that the
 // helper asks no more.
@@ -311,8 +318,9 @@ func TestTheEnrollmentARecordHadYetToRevokeTakesTheSlotOfTheSessionNamedForIt(t 
 // awaitRename reports false once the session or ctx has ended, even where the session was also
 // named: no pass runs for a session that has ended, as Server.retire keeps or revokes what it
 // holds, and a pass that ran would revoke what the session holds and log that it starts again
-// before it looked whether the session had ended. For a live session named past the generation
-// it reports true at once.
+// before it looked whether the session had ended. That holds too for a session that ends while
+// the wait reads its identity. For a live session named past the generation it reports true at
+// once.
 func TestAwaitRenameReportsNoRenameOnceTheSessionOrTheServerHasEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -350,5 +358,58 @@ func TestAwaitRenameReportsNoRenameOnceTheSessionOrTheServerHasEnded(t *testing.
 				t.Fatalf("awaitRename of a session named past generation %d: %t, want %t", before, got, tc.want)
 			}
 		})
+	}
+
+	t.Run("a session that ends while the wait reads its identity", func(t *testing.T) {
+		t.Parallel()
+		r := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
+		sess, err := newSession(os.Getpid(), 1, "testhost:1:1", "", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Add(sess)
+		before := sess.identity().Generation
+		if got := r.ClaimName(sess, testSessionID, func(Record, bool) reclaimed {
+			return reclaimed{RuntimeID: SessionRuntimeID(testSessionID)}
+		}); !got.Named {
+			t.Fatalf("ClaimName: %+v; want the session named", got)
+		}
+		sess.mu.Lock()
+		unlock := sync.OnceFunc(sess.mu.Unlock)
+		t.Cleanup(unlock)
+		started := make(chan uint64, 1)
+		answered := make(chan bool, 1)
+		go func() {
+			started <- goroutinetest.ID()
+			answered <- awaitRename(context.Background(), sess, before)
+		}()
+		wait := testwait.Receive(t, "the wait's goroutine to start", started)
+		testwait.Until(t, "the wait to block reading the session's identity", func() (string, bool) {
+			trace, live := goroutinetest.Trace(wait)
+			return trace, live && strings.Contains(trace, "(*Session).identity(")
+		})
+		if !r.Remove(sess) {
+			t.Fatal("retire the session")
+		}
+		unlock()
+		if testwait.Receive(t, "the wait to answer", answered) {
+			t.Fatalf("awaitRename of a session named past generation %d that ended while the wait read its identity: true, want false", before)
+		}
+	})
+}
+
+// requireLastEnrollUnder fails t unless the last enroll request f recorded carried runtimeID and
+// sessionID: the identity the broker enrolled, which the session's own fields do not show.
+func requireLastEnrollUnder(t *testing.T, f *fakeBroker, runtimeID, sessionID string) {
+	t.Helper()
+	posts, _, _ := f.snapshot()
+	if len(posts) == 0 {
+		t.Fatal("the broker recorded no enroll request")
+	}
+	last := posts[len(posts)-1]
+	gotRuntime, _ := last["runtime_id"].(string)
+	gotSession, _ := last["session_id"].(string)
+	if gotRuntime != runtimeID || gotSession != sessionID {
+		t.Fatalf("the last enroll request carried runtime_id %q and session_id %q, want %q and %q (requests %v)", gotRuntime, gotSession, runtimeID, sessionID, posts)
 	}
 }
