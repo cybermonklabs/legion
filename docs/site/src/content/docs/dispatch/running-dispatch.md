@@ -1566,10 +1566,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 78 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 139 | 49 |
-| `api,worker` or `all` | 141 | 49 |
+| `worker` or `rooms,worker` | 140 | 50 |
+| `api,worker` or `all` | 142 | 50 |
 
-Every lease caller is of `worker`: among them are the key fill's, the keyword fill's and its hold renewal's, one for the BM25 counts fill and the search word counts' walk together, one for the search coverage report, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, four for the holds of the two take-over intakes and their renewals, and two each for the holds of the push sender, the embedding queue and the search upkeep, with their renewals.
+Every lease caller is of `worker`: among them are the key fill's, the anchor artifact spelling fill's, the keyword fill's and its hold renewal's, one for the BM25 counts fill and the search word counts' walk together, one for the search coverage report, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, four for the holds of the two take-over intakes and their renewals, and two each for the holds of the push sender, the embedding queue and the search upkeep, with their renewals.
 
 ### Delivery-rank cutover
 
