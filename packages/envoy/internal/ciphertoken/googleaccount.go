@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-const GoogleAccountCacheTTL = 30 * time.Second
-
 const GoogleAccountMintTimeout = 10 * time.Second
 
 const googleIAMCredentialsURL = "https://iamcredentials.googleapis.com"
@@ -37,43 +35,55 @@ type GoogleAccount struct {
 	IAMCredentialsURL string
 	HTTP              *http.Client
 	MintTimeout       time.Duration
-	TTL               time.Duration
 
 	metadataToken func(context.Context, string) (string, error)
 
-	mu         sync.Mutex
-	cached     string
-	readAt     time.Time
+	heldToken
 	flight     singleflight.Group
 	accessOnce sync.Once
 	access     oauth2.TokenSource
 }
 
 func NewGoogleAccount(audience string) *GoogleAccount {
-	return &GoogleAccount{Audience: audience, TTL: GoogleAccountCacheTTL, MintTimeout: GoogleAccountMintTimeout}
+	return &GoogleAccount{Audience: audience, MintTimeout: GoogleAccountMintTimeout}
 }
 
 func (g *GoogleAccount) Read() (string, error) {
-	if token, fresh := g.fresh(); fresh {
+	return g.ReadContext(context.Background())
+}
+
+// ReadContext returns the held identity token, or the token of the one read that every caller
+// waiting for it shares. A caller whose ctx ends stops waiting, and the read goes on for the others.
+func (g *GoogleAccount) ReadContext(ctx context.Context) (string, error) {
+	if token, held := g.current(); held {
 		return token, nil
 	}
-	shared, err, _ := g.flight.Do(g.Audience, func() (any, error) {
-		if token, fresh := g.fresh(); fresh {
-			return token, nil
+	flight := g.flight.DoChan(g.Audience, func() (any, error) { return g.renew() })
+	select {
+	case answer := <-flight:
+		if answer.Err != nil {
+			return "", answer.Err
 		}
-		token, err := g.read()
-		if err != nil {
-			return "", err
-		}
-		g.mu.Lock()
-		g.cached, g.readAt = token, time.Now()
-		g.mu.Unlock()
+		return answer.Val.(string), nil
+	case <-ctx.Done():
+		return "", fmt.Errorf("brokertoken: wait for the Google identity token for %s: %w", g.Audience, ctx.Err())
+	}
+}
+
+func (g *GoogleAccount) renew() (string, error) {
+	if token, held := g.current(); held {
 		return token, nil
-	})
+	}
+	token, err := g.read()
 	if err != nil {
 		return "", err
 	}
-	return shared.(string), nil
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := g.keepLocked(token); err != nil {
+		return "", fmt.Errorf("brokertoken: read the Google identity token for %s: %w", g.Audience, err)
+	}
+	return token, nil
 }
 
 func (g *GoogleAccount) read() (string, error) {
@@ -89,15 +99,6 @@ func (g *GoogleAccount) read() (string, error) {
 		return "", fmt.Errorf("brokertoken: read this machine's Google identity token for %s: %w", g.Audience, err)
 	}
 	return token, nil
-}
-
-func (g *GoogleAccount) fresh() (string, bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.cached != "" && time.Since(g.readAt) < g.TTL {
-		return g.cached, true
-	}
-	return "", false
 }
 
 func (g *GoogleAccount) mint() (string, error) {
