@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -8,7 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -273,6 +276,64 @@ func TestAStopProvesNoEndWhileACommandOfTheStartIsLeft(t *testing.T) {
 			waitFor(t, "a stop proves the end once the command is gone", func() bool { return stop(5).ScopeEnded })
 		})
 	}
+}
+
+// A process that ended belongs to its group until its parent takes it away. The program beside the agent
+// starts one below a parent that left the group and takes nothing: the kernel can hold one for as long.
+func TestAFailedStartProvesNoEndWhileAProgramBesideTheAgentIsLeft(t *testing.T) {
+	t.Parallel()
+	r := newRoleCommandRigFor(t, filepath.Join("roles", "a", RolePrivateDir, shimwire.GenerationDir(5), agentSocketFile))
+	r.m.private = filepath.Join(r.cover.RolesDir, r.role, RolePrivateDir)
+	volume := filepath.Join(r.dir, "volume")
+	if err := os.MkdirAll(volume, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	up, parent := filepath.Join(volume, "up"), 0
+	heldRunner(r.m, func(context.Context, agentrun.Host, agentrun.Daemon) error {
+		if !untilFile(t, up) {
+			return errors.New("the program beside the agent never started")
+		}
+		text, err := os.ReadFile(up)
+		if err != nil {
+			return err
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(text)))
+		if err != nil {
+			return err
+		}
+		for range 2000 {
+			if group, err := syscall.Getpgid(pid); err != nil || group == pid {
+				parent = pid
+				return cmp.Or(err, errors.New("the journal did not open"))
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return errors.New("the parent never left the group")
+	})
+	started := r.m.start(context.Background(), shimwire.LauncherStart{ID: "start-5", Generation: 5, TaskScope: true, Argv: []string{"/bin/true"},
+		Env:   append(environmentIn(filepath.Join(volume, "caches"))[len(os.Environ()):], "XDG_STATE_HOME="+filepath.Join(volume, "state")),
+		Files: map[string]string{"role.md": "You implement."},
+		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: r.role, RoleType: "implementer", Directory: volume,
+			RoleTextFile: filepath.Join(generationDir(filepath.Join(r.m.cfg.fixedRoot(), RolePrivateDir), 5), "role.md"),
+			Beside: [][]string{{"/bin/sh", "-c", `(sleep 600 & exec setsid sleep 601) >/dev/null 2>&1 &
+				echo $! >"$0.new"; mv "$0.new" "$0"; exec sleep 602`, up}}}},
+		startMark{received: time.Now(), stopped: make(chan struct{})})
+	if parent == 0 {
+		t.Fatalf("the start answered %+v, and no process of the program beside the agent is held", started)
+	}
+	letGo := sync.OnceFunc(func() { _ = syscall.Kill(parent, syscall.SIGKILL) })
+	t.Cleanup(letGo)
+	if started.OK || !strings.Contains(started.Error, errCommandLeft.Error()) {
+		t.Errorf("the start answered %+v, want %q: a program beside the agent is left", started, errCommandLeft)
+	}
+	stop := func() shimwire.LauncherStopResult {
+		return r.m.stop(shimwire.LauncherStop{ID: "stop-5", Generation: 5, GraceMs: 200, ProveScope: true})
+	}
+	if result := stop(); result.OK || result.ScopeEnded {
+		t.Errorf("a stop answered %+v while a program beside the agent was left", result)
+	}
+	letGo()
+	waitFor(t, "a stop proves the end once the program beside the agent is gone", func() bool { return stop().ScopeEnded })
 }
 
 func TestTheLauncherMakesADirectoryOfTheRolesEnvironmentOnlyWhereTheRoleItselfCan(t *testing.T) {

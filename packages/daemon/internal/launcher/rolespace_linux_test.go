@@ -345,6 +345,26 @@ func TestAMicroVMProvesNoEndWhileACommandBesideTheAgentIsLeft(t *testing.T) {
 	}
 }
 
+// The launcher gets the orphans of a program beside the agent, and at its own end nothing else takes them away.
+func TestAProgramBesideTheAgentWithChildrenEndsWithTheLauncher(t *testing.T) {
+	if !inAnAdopter(t) {
+		return
+	}
+	m, up := agentManager(t), filepath.Join(t.TempDir(), "up")
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() {
+		ended <- m.runInGroup(ctx, roleCommand{Argv: []string{"/bin/sh", "-c", `sleep 600 & : >"$0"; wait`, up}})
+	}()
+	if !untilFile(t, up) {
+		t.Fatal("the program never started")
+	}
+	cancel()
+	if err := testwait.Receive(t, "the end of the program and its child", ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("the program ended with %v, want %v", err, context.Canceled)
+	}
+}
+
 // TestTheEndOfAStartThatRanNoProgramIsProven has a start that fails before there is a program, and so
 // before there is an exit that could name its generation.
 func TestTheEndOfAStartThatRanNoProgramIsProven(t *testing.T) {
