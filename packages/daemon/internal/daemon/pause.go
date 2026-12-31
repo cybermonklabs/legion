@@ -282,9 +282,6 @@ func (r *outbox) resumeAfterALateEnd(ctx context.Context, pauseID int64, c super
 	if err == nil && !now.Ended() {
 		return
 	}
-	if r.requestRoster != nil {
-		defer r.requestRoster()
-	}
 	if err != nil {
 		r.log.Error("outbox pause stop could not read its pause after the end; it asks the task roster's read again, and the next resume or boot starts the claim",
 			"pause", pauseID, "claim", c.Token, "error", err)
