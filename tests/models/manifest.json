@@ -148,7 +148,8 @@
           "module": "packages/envoy",
           "package": "./internal/dispatch/legion/fencemodel",
           "run": "^TestTheFenceCodeAgreesWithItsModel$",
-          "postgres": true
+          "postgres": true,
+          "tags": ["testhooks"]
         }
       ],
       "faults": [
@@ -1854,7 +1855,7 @@
         "packages/daemon/internal/intake/giveup.go",
         "packages/daemon/internal/workflow/engine_dispatch.go",
         "packages/envoy/internal/dispatch/api/core/status_change.go",
-        "packages/envoy/internal/dispatch/api/status_change.go"
+        "packages/envoy/internal/dispatch/api/issues/status_change.go"
       ],
       "quint": {
         "main": "dispatch_intake_checks.qnt",

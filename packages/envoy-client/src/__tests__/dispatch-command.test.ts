@@ -608,6 +608,49 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  test("the words before search's first flag are its --query", () => {
+    for (const [words, query] of [
+      [["broker", "token"], "broker token"],
+      [["broker token"], "broker token"],
+      [["ACME-12"], "ACME-12"],
+      [["broker", "-draft", "a=b"], "broker -draft a=b"],
+    ] as const) {
+      for (const flags of [[], ["--project", "ACME", "--limit", "5"]]) {
+        const parsed = parseCommand(["search", ...words, ...flags], noFiles);
+        expect(parsed, words.join(" ")).toMatchObject({ kind: "call", args: { query } });
+        expect(parsed).toEqual(parseCommand(["search", "--query", query, ...flags], noFiles));
+      }
+    }
+  });
+
+  test("search refuses words together with --query or --query-file", () => {
+    const files = { readText: () => "token" };
+    for (const [flag, ...rest] of [
+      ["--query", "token"],
+      ["--query-file", "q.txt"],
+    ] as const) {
+      expect(parseCommand(["search", "broker", flag, ...rest], files)).toEqual({
+        kind: "refused",
+        tool: "dispatch_search",
+        problems: [`the words before the first flag and ${flag} both set query`],
+      });
+    }
+  });
+
+  test("search refuses a word that follows a flag, and a short flag", () => {
+    for (const [argv, refused] of [
+      [["search", "broker", "--project", "ACME", "token"], "token"],
+      [["search", "broker", "-h"], "-h"],
+      [["search", "broker", "-"], "-"],
+    ] as const) {
+      expect(parseCommand(argv, noFiles)).toEqual({
+        kind: "refused",
+        tool: "dispatch_search",
+        problems: [`unexpected argument ${refused}: every value follows its flag`],
+      });
+    }
+  });
+
   test("a bare issue key is refused when --issue is also given", () => {
     expect(parseCommand(["read", "--issue", "ACME-1", "ACME-12"], noFiles)).toEqual({
       kind: "refused",
@@ -953,10 +996,12 @@ describe("a bare - given to a text flag", () => {
     for (const spec of dispatchToolSpecs) {
       const command = commandName(spec.name);
       const rows = new Map(
-        commandHelp(spec.name).split("\n").flatMap((line) => {
-          const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
-          return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
-        })
+        commandHelp(spec.name)
+          .split("\n")
+          .flatMap((line) => {
+            const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
+            return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
+          })
       );
       let checked = 0;
       for (const [fileFlag, placeholder] of rows) {
@@ -1455,7 +1500,7 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
 }
 
 describe("proven sessions in config and project listings", () => {
-  test("set sends PUT with the acting session", async () => {
+  test("set patches the project with the acting session", async () => {
     const { result, requests } = run(
       "dispatch_config",
       { action: "set", setting: "proven-sessions", value: "true", project: "CORE" },
@@ -1463,15 +1508,16 @@ describe("proven sessions in config and project listings", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "PUT /api/v1/projects/CORE/proven-sessions",
+      "PATCH /api/v2/projects/CORE",
     ]);
     expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
+      proven_sessions: true,
       actor: { kind: "session", id: "session-1" },
     });
     expect(JSON.parse(answered.text)).toEqual(projectBody(true));
   });
 
-  test("unset sends DELETE with the acting session in the query", async () => {
+  test("unset patches the project with the acting session in the query", async () => {
     const { result, requests } = run(
       "dispatch_config",
       { action: "unset", setting: "proven-sessions", project: "CORE" },
@@ -1479,8 +1525,9 @@ describe("proven sessions in config and project listings", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
-      ["DELETE /api/v1/projects/CORE/proven-sessions?session=session-1"]
+      ["PATCH /api/v2/projects/CORE?session=session-1"]
     );
+    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({ proven_sessions: false });
     expect(JSON.parse(answered.text)).toEqual(projectBody(false));
   });
 
@@ -1586,7 +1633,7 @@ describe("architecture source listing and config writes", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "PUT /api/v1/projects/CORE/architecture-sources/acme/infra",
+      "PUT /api/v2/projects/CORE/architecture-sources/acme/infra",
     ]);
     expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
       branch: "main",
@@ -1669,7 +1716,7 @@ describe("architecture source listing and config writes", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "DELETE /api/v1/projects/CORE/architecture-sources/acme/infra",
+      "DELETE /api/v2/projects/CORE/architecture-sources/acme/infra",
     ]);
     const sent = JSON.parse(requests[0]?.body ?? "") as Record<string, unknown>;
     expect(Object.keys(sent)).toEqual(["actor"]);

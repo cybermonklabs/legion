@@ -14,10 +14,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 )
 
 type preparedCommitEvidenceRead struct {
@@ -105,7 +105,7 @@ func TestPreparedPullCheckRefusesWhenFinalAttributionNeedsUnreadCommits(t *testi
 			read.calls, read.dropBranch, read.mutated = 0, tc.dropBranch, false
 			beforeLists, beforeNamed := github.lists.Load(), github.named.Load()
 			response := apitest.WantStatus(t, "check the prepared pull", rig.Call(t, http.MethodPost, apitest.PreparedPullRoute, rig.Daemon, apitest.PreparedPullBody(issue.Key)), http.StatusOK)
-			answer := apitest.DecodeBody[api.PreparedPullCheckResultForTest](t, response)
+			answer := apitest.DecodeBody[legion.PreparedPullCheckResultForTest](t, response)
 			if read.calls != 3 || read.mutated != tc.dropBranch || github.lists.Load() != beforeLists+2 || github.named.Load() != beforeNamed+2 {
 				t.Fatalf("the probe did not reach the final attribution: reads %d, mutated %t, lists %d, named %d", read.calls, read.mutated, github.lists.Load()-beforeLists, github.named.Load()-beforeNamed)
 			}
