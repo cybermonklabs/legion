@@ -129,7 +129,7 @@ test("a mention of a role of a project that does not answer is queued for the ro
       dispatch_post: { id: comment.id, kind: "comment" },
       keep: true,
       source: "dispatch",
-      topic: `notifications.role.${token}`,
+      topic: `notifications.role.E2ELEGION.${token}`,
     });
     expect(await getSentMessages()).toEqual([]);
   } finally {

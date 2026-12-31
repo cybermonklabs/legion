@@ -469,7 +469,7 @@ test("a stopped role's mention is stored as a link to the role and queued for th
       dispatch_post: { id: stored?.id, kind: "comment" },
       keep: true,
       source: "dispatch",
-      topic: `notifications.role.${tokens.implementer}`,
+      topic: `notifications.role.E2E.${tokens.implementer}`,
     });
   } finally {
     await alice.close();

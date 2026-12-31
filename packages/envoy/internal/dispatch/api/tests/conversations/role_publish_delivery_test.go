@@ -107,7 +107,7 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 		},
 		{
 			name: "the listener kept it for a role of another project than the issue", role: "legion-infra-infra-7347-reviewer",
-			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
+			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-",
 		},
 		{
 			name: "the listener handed it to the role's stopped agent", role: apitest.HandedOffRole,

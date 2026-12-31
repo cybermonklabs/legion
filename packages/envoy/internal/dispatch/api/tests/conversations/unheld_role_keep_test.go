@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -344,7 +345,7 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			}
 			writer := cmp.Or(r.writer, "alice")
 			roleTarget := "role:" + r.role
-			roleTopic := "notifications.role." + r.role
+			roleTopic := subjectnamestest.RoleTopic(r.role)
 
 			published := func(what string, index int, kind, id string) string {
 				t.Helper()
