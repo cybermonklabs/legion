@@ -269,7 +269,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     await eventBarrier(page, traffic, source.key, source.title);
     await drainRefreshWindow(page, traffic);
     expect(
-      traffic.gets.filter((get) => get.startsWith("/api/v1/agents/known")),
+      traffic.gets.filter((get) => get.startsWith("/api/v2/known-sessions")),
       "batched session reads at the mount"
     ).toHaveLength(1);
     traffic.reset();
@@ -415,7 +415,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
       return [...traffic.gets];
     };
     const issueReads = (gets: readonly string[]) =>
-      gets.filter((get) => get.startsWith("/api/v1/issues/"));
+      gets.filter((get) => /^\/api\/v[12]\/issues\//u.test(get));
 
     const renaming = await windowOf(async () => {
       await patchIssue(cited.key, { title: `${cited.title} renamed` }, bob);

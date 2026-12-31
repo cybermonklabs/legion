@@ -1320,7 +1320,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${api}/me/agents/state`,
     `${api}/priorities`,
     `${api}/projects`,
-    `${issue}/subscribers`,
+    `/api/v2/issues/${data.key}/subscribers?limit=200&offset=0`,
     "/api/v2/me/inbox",
   ]);
   const project = data.key.split("-")[0];

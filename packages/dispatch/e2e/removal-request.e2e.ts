@@ -734,7 +734,15 @@ test("the dialog that unfollows an agent says that answers may still reach it un
       async (route) => {
         if (failing) {
           return route.fulfill({
-            json: { code: "ENVOY_UNAVAILABLE", error: "Envoy listener unreachable" },
+            contentType: "application/problem+json",
+            json: {
+              code: "ENVOY_UNAVAILABLE",
+              detail: "Envoy listener unreachable",
+              error: "Envoy listener unreachable",
+              status: 503,
+              title: "Service Unavailable",
+              type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#envoy_unavailable",
+            },
             status: 503,
           });
         }

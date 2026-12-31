@@ -238,6 +238,59 @@ test("a page of the issue list answered with a bare list rejects, and is not rea
   expect(stub.requests).toHaveLength(2);
 });
 
+test("an issue with more agents than one page holds lists every one of them", async () => {
+  const rows = Array.from({ length: 201 }, (_, index) => ({
+    last_seen: 1_000 - index,
+    live: true,
+    removable: true,
+    session_id: `session-${index}`,
+    title: `Agent ${index}`,
+    topics: ["notifications.dispatch.issue.CORE-1.>"],
+  }));
+  const stub = scriptedFetch(
+    [0, 200].map(
+      (offset) => () =>
+        Response.json({ items: rows.slice(offset, offset + 200), limit: 200, offset, total: 201 })
+    )
+  );
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+
+  expect(await api.getIssueSubscribers("CORE-1")).toEqual(rows);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/issues/CORE-1/subscribers?limit=200&offset=0",
+    "/api/v2/issues/CORE-1/subscribers?limit=200&offset=200",
+  ]);
+});
+
+test("the reads of agents by id, a Stop and earlier turns go to v2", async () => {
+  const pod = { pod: "planner-0", session_id: "planner/1", state: "running" };
+  const known = { session_id: "planner/1", title: "Planner" };
+  const stopped = { outcome: "stopped", turn_id: "turn-1" };
+  const history = { frames: [], next: null };
+  const page = { limit: 100, offset: 0, total: 1 };
+  const stub = scriptedFetch([
+    () => Response.json({ ...page, items: [pod] }),
+    () => Response.json({ ...page, items: [known] }),
+    () => Response.json(stopped),
+    () => Response.json(history),
+  ]);
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+
+  const answers: unknown[] = [
+    await api.listAgentPods(["planner/1"]),
+    await api.getKnownSessions(["planner/1"]),
+    await api.interruptAgent("planner/1", { turn_id: "turn-1" }, { key: "stop-1" }),
+    await api.getAgentStreamHistory("planner/1", "turn-1", new AbortController().signal),
+  ];
+  expect(answers).toEqual([[pod], [known], stopped, history]);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/agents/pods?id=planner%2F1",
+    "/api/v2/known-sessions?id=planner%2F1",
+    "/api/v2/agents/planner%2F1/interrupts",
+    "/api/v2/agents/planner%2F1/stream/history?before=turn-1",
+  ]);
+});
+
 test("a request aborted during a no-route wait rejects at once with the abort and is not sent again", async () => {
   const stub = scriptedFetch([
     () => noRoute("GET", "/api/github/rest/user"),

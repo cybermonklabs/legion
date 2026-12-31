@@ -33,9 +33,7 @@ function flush(): void {
     const chunk = ids.slice(at, at + KNOWN_SESSIONS_MAX);
     api.getKnownSessions(chunk).then(
       (answer) => {
-        const found = new Map(
-          (answer.sessions ?? []).map((session) => [session.session_id, session])
-        );
+        const found = new Map(answer.map((session) => [session.session_id, session]));
         for (const id of chunk) {
           const session = found.get(id);
           const reply = { known: session !== undefined, title: session?.title ?? undefined };

@@ -797,7 +797,7 @@ test("Unsubscribe hands the focus on when an earlier read of the subscribers was
 test("an Unsubscribe the reader stopped is read again, and the read that draws the agent gone hands the focus on", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1/subscribers", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1/subscribers", new TypeError("Failed to fetch"))
   );
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const view = renderHeader(

@@ -849,7 +849,7 @@ test.each([
       async () => subscribed
     );
     const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-      new NetworkError(`/api/v1/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
+      new NetworkError(`/api/v2/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
     );
     const view = renderPeople();
     try {
@@ -2157,11 +2157,11 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
 });
 
 test("a delivery fact links its session only once the delivery found it or Dispatch has a record of it", async () => {
-  const known = stubKnownSessions(async (sessions) => ({
-    sessions: sessions
+  const known = stubKnownSessions(async (sessions) =>
+    sessions
       .filter((session) => session === "recorded")
-      .map((session) => ({ session_id: session, title: null })),
-  }));
+      .map((session) => ({ session_id: session, title: null }))
+  );
   const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
   const facts = drawCommentFacts(
     bobsComment("comment-2", {

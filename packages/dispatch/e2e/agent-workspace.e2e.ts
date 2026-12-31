@@ -1110,7 +1110,7 @@ test("a timed-out Stop hands focus to Delivery mode when the workspace turn ends
   );
   const answer = Promise.withResolvers<void>();
   const interrupts: unknown[] = [];
-  await page.route(`**/api/v1/agents/${first.id}/interrupts`, async (route) => {
+  await page.route(`**/api/v2/agents/${first.id}/interrupts`, async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     interrupts.push(route.request().postDataJSON());
     await answer.promise;
@@ -1118,9 +1118,13 @@ test("a timed-out Stop hands focus to Delivery mode when the workspace turn ends
       body: JSON.stringify({
         cause: "timeout",
         code: "AGENT_NO_ANSWER",
+        detail: "no answer from session",
         error: "no answer from session",
+        status: 409,
+        title: "Conflict",
+        type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_no_answer",
       }),
-      contentType: "application/json",
+      contentType: "application/problem+json",
       status: 409,
     });
   });

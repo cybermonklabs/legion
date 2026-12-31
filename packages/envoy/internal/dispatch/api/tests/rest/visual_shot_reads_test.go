@@ -175,7 +175,6 @@ type shotCorpus struct {
 func shotReadPaths(c shotCorpus) map[string]string {
 	return map[string]string{
 		"/api/v1/agents":                              "/api/v1/agents",
-		"/api/v1/agents/pods":                         "/api/v1/agents/pods?id=planner",
 		"/api/v1/agents/states":                       "/api/v1/agents/states?id=planner",
 		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
@@ -203,7 +202,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/map":                    "/api/v1/issues/" + c.issue + "/map",
 		"/api/v1/issues/{key}/references":             "/api/v1/issues/" + c.issue + "/references?versions=latest",
 		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
-		"/api/v1/issues/{key}/subscribers":            "/api/v1/issues/" + c.issue + "/subscribers",
 		"/api/v1/issues/{key}/summary":                "/api/v1/issues/" + c.issue + "/summary",
 		"/api/v1/me/agent-tokens":                     "/api/v1/me/agent-tokens",
 		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
@@ -230,6 +228,8 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/settings/project-default-assignees":  "/api/v1/settings/project-default-assignees",
 		"/api/v1/signins":                             "/api/v1/signins",
 		"/api/v1/whoami":                              "/api/v1/whoami",
+		"/api/v2/agents/pods":                         "/api/v2/agents/pods?id=planner",
+		"/api/v2/issues/{key}/subscribers":            "/api/v2/issues/" + c.issue + "/subscribers?limit=200&offset=0",
 		"/api/v2/me":                                  "/api/v2/me",
 		"/api/v2/me/inbox":                            "/api/v2/me/inbox",
 		"/api/v2/me/push":                             "/api/v2/me/push",

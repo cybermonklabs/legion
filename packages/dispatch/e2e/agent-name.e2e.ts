@@ -130,7 +130,7 @@ test("the page reads its agents' states together, asks nothing per agent, and sh
         statesReads.push(url);
       } else if (url.pathname === "/api/v1/agents") {
         listReads.push(url.pathname);
-      } else if (url.pathname.startsWith("/api/v1/agents/")) {
+      } else if (/^\/api\/v[12]\/(?:agents\/|known-sessions$)/u.test(url.pathname)) {
         perAgentReads.push(url.pathname);
       }
     });

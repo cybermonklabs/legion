@@ -267,7 +267,7 @@ export class Relay {
   interrupt(session: string, turnId: string): Promise<Json> {
     return this.post(
       this.rig.dispatch,
-      `/api/v1/agents/${session}/interrupts`,
+      `/api/v2/agents/${session}/interrupts`,
       { turn_id: turnId },
       true
     );

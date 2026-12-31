@@ -413,7 +413,7 @@ test("AskRecipients says what became of an unfollow only on the ask it was press
 
 test("AskRecipients says what became of an unsubscribe only on an ask of the issue it was pressed on, and retries it there", async () => {
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1/subscribers", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1/subscribers", new TypeError("Failed to fetch"))
   );
   const page = await renderRecipients({
     subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],

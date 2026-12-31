@@ -70,7 +70,7 @@ function drawWithParties() {
   const reads: string[] = [];
   let recording = false;
   answerRequests(
-    http.get("/api/v1/*", ({ request }) => {
+    http.get("/api/*", ({ request }) => {
       if (recording) reads.push(new URL(request.url).pathname);
     })
   );

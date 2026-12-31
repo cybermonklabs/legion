@@ -103,6 +103,7 @@ import type {
   TargetCandidate,
   UserIssueState,
 } from "./types";
+import { everyRow } from "./whole-list";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -581,11 +582,11 @@ export function agentMessageRequest(
 
 export function interruptRequest(
   sessionID: string,
-  input: Body<"/api/v1/agents/{session_id}/interrupts", "post">
+  input: Body<"/api/v2/agents/{session_id}/interrupts", "post">
 ) {
   return writeRequest(
     "post",
-    "/api/v1/agents/{session_id}/interrupts",
+    "/api/v2/agents/{session_id}/interrupts",
     { session_id: sessionID },
     input
   );
@@ -1701,7 +1702,7 @@ export class DispatchApiClient {
     const rows: AgentPodRow[] = [];
     for (let start = 0; start < sessions.length; start += KNOWN_SESSIONS_MAX) {
       const page = await this.read(
-        "/api/v1/agents/pods",
+        "/api/v2/agents/pods",
         {},
         { id: sessions.slice(start, start + KNOWN_SESSIONS_MAX) }
       );
@@ -1710,8 +1711,9 @@ export class DispatchApiClient {
     return rows;
   }
 
-  getKnownSessions(sessions: readonly string[]) {
-    return this.read("/api/v1/agents/known", {}, { id: [...sessions] });
+  async getKnownSessions(sessions: readonly string[]) {
+    const page = await this.read("/api/v2/known-sessions", {}, { id: [...sessions] });
+    return page.items ?? [];
   }
 
   createAsk(key: string, input: Body<"/api/v1/issues/{key}/asks", "post">, bounds: WriteBounds) {
@@ -1949,7 +1951,7 @@ export class DispatchApiClient {
 
   interruptAgent(
     sessionID: string,
-    input: Body<"/api/v1/agents/{session_id}/interrupts", "post">,
+    input: Body<"/api/v2/agents/{session_id}/interrupts", "post">,
     bounds: WriteBounds
   ) {
     return this.send(interruptRequest(sessionID, input), bounds);
@@ -1972,7 +1974,7 @@ export class DispatchApiClient {
 
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
     return this.read(
-      "/api/v1/agents/{session_id}/stream/history",
+      "/api/v2/agents/{session_id}/stream/history",
       { session_id: sessionID },
       { before },
       { signal, ...(before === AGENT_STREAM_HISTORY_PROBE && { headers: probesHistory }) }
@@ -2389,7 +2391,10 @@ export class DispatchApiClient {
   }
 
   getIssueSubscribers(key: string) {
-    return this.read("/api/v1/issues/{key}/subscribers", { key });
+    return everyRow(
+      (page) => this.read("/api/v2/issues/{key}/subscribers", { key }, page),
+      (subscriber) => subscriber.session_id
+    );
   }
 
   async unsubscribeIssueSession(

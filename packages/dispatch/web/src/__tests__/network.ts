@@ -48,7 +48,7 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/agents/states", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
-  http.get("/api/v1/agents/pods", () =>
+  http.get("/api/v2/agents/pods", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
   http.get("/api/v1/projects", () => Response.json([])),

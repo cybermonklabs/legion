@@ -189,8 +189,8 @@ listener -X POST -H 'Content-Type: application/json' --data "$registration" \
   fail "registering $follower with the listener failed; see $evidence/logs/registration.json"
 note "issue $issue, document $document; $follower follows $issue_topic and $document_topic"
 lists_follower() {
-  dispatch GET "/api/v1/issues/$issue/subscribers"
-  [ "$status" = 200 ] && jq -e --arg s "$follower" 'any(.[]; .session_id == $s)' "$work/answer.json" >/dev/null
+  dispatch GET "/api/v2/issues/$issue/subscribers"
+  [ "$status" = 200 ] && jq -e --arg s "$follower" 'any(.items[]; .session_id == $s)' "$work/answer.json" >/dev/null
 }
 until_true 60 "Dispatch to list $follower as the issue's subscriber" lists_follower
 
@@ -199,7 +199,7 @@ echo "== $check"
 proxy_idle() { curl -fsS --max-time 5 "$proxy_url/__record/in-flight" | jq -e '.in_flight == 0'; }
 until_true 60 "no request through the proxy to be in flight" proxy_idle
 recording -X POST "$proxy_url/__record/on" >/dev/null || fail "the proxy did not turn its recording on"
-for target in "/api/v1/issues/$issue/subscribers" "/api/v2/issues/$issue/subscribers" \
+for target in "/api/v2/issues/$issue/subscribers" \
   "/api/v1/artifacts/$document/subscribers" "/api/v2/artifacts/$document/subscribers"; do
   dispatch GET "$target"
   [ "$status" = 200 ] || fail "GET $target answered $status: $(head -c 300 "$work/answer.json")"

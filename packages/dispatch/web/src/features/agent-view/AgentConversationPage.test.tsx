@@ -463,10 +463,26 @@ function openStopView(
 function mockInterrupt() {
   const interrupt = spyOn(api, "interruptAgent");
   spies.push(interrupt);
-  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockImplementation(
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v2/agents/*/interrupts").mockImplementation(
     (...args) => api.interruptAgent(...args)
   );
   return interrupt;
+}
+
+function noAnswerProblem(cause: string | null | undefined): Response {
+  const error = "no answer from session";
+  return Response.json(
+    {
+      type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_no_answer",
+      title: "Conflict",
+      status: 409,
+      detail: error,
+      code: "AGENT_NO_ANSWER",
+      error,
+      cause,
+    },
+    { headers: { "Content-Type": "application/problem+json" }, status: 409 }
+  );
 }
 
 function heldInterrupt() {
@@ -1205,12 +1221,7 @@ describe("Stop", () => {
   });
 
   test("17: AGENT_NO_ANSWER with no_responder is final and never warns of a late stop", async () => {
-    const fetch = jest.fn(async () =>
-      Response.json(
-        { code: "AGENT_NO_ANSWER", error: "no answer from session", cause: "no_responder" },
-        { status: 409 }
-      )
-    );
+    const fetch = jest.fn(async () => noAnswerProblem("no_responder"));
     const client = createApiClient(fetch);
     const interrupt = mockInterrupt().mockImplementation(client.interruptAgent.bind(client));
     const view = openStopView({ replay: [RUNNING_TURN] });
@@ -1241,12 +1252,7 @@ describe("Stop", () => {
     ["a non-text cause", null],
   ] as const) {
     test(`17: AGENT_NO_ANSWER with ${name} preserves the warning and idle-frame transition`, async () => {
-      const fetch = jest.fn(async () =>
-        Response.json(
-          { code: "AGENT_NO_ANSWER", error: "no answer from session", cause },
-          { status: 409 }
-        )
-      );
+      const fetch = jest.fn(async () => noAnswerProblem(cause));
       const client = createApiClient(fetch);
       const interrupt = mockInterrupt().mockImplementation(client.interruptAgent.bind(client));
       const view = openStopView({ replay: [RUNNING_TURN] });
