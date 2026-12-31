@@ -71,7 +71,7 @@ func TestAnEditAnInstallOvertakesIsTakenUnderTheInstalledSchema(t *testing.T) {
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnEditTwoInstallsOvertakeIsTakenUnderTheSecondInstalledSchema(t *testing.T) {
-	edit := newSchemaInstallEdit(t, pmdoctest.CalloutKindCreatableSince(t, 1), apitest.CalloutKindDefault(t, "warning"))
+	edit := newSchemaInstallEdit(t, pmdoctest.CalloutKindDefault(t, 1, "note"), pmdoctest.CalloutKindDefault(t, 1, "warning"))
 	if status, code, refusal := testserver.PostEdits(t, edit.handler, edit.id, schemaInstallEditOps); status != http.StatusOK {
 		t.Fatalf("an edit two installs overtook answered %d %s %q, want 200", status, code, refusal)
 	}

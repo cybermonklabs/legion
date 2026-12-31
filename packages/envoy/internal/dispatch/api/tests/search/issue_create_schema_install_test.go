@@ -143,10 +143,10 @@ func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t 
 		}, gateRuns
 	}
 	for _, route := range []string{"/api/v1/issues", "/api/v2/issues"} {
-		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+		if err := pmdoc.Install(pmdoctest.CalloutKindDefault(t, pmdoc.BuiltSchemaVersion()+1, "note")); err != nil {
 			t.Fatalf("install the schema that the create starts under: %v", err)
 		}
-		got, gates := create(route, pmdoctest.CalloutKindCreatableSince(t, 1), apitest.CalloutKindDefault(t, "warning"))
+		got, gates := create(route, pmdoctest.CalloutKindDefault(t, 1, "note"), pmdoctest.CalloutKindDefault(t, 1, "warning"))
 		if gates != 3 {
 			t.Errorf("POST %s that two installs overtook ran its duplicate gate %d times, want 3", route, gates)
 		}
