@@ -2503,7 +2503,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		entry, _ := m.sessions.Get(sessionID)
 		notice = &expiryNotice{key: *gone, confirms: entry.ConfirmsGap, front: true}
 	}
-	judged := m.judgeExpiryStart(ctx, sessionID, start, gone)
+	judged := m.judgeExpiryStart(ctx, run, start, gone)
 	m.pruneRefusals(run, start)
 	m.pruneProofs(run, start)
 	for {

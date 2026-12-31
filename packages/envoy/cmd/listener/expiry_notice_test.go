@@ -787,6 +787,73 @@ func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
 	}
 }
 
+func TestAReturningSessionIsToldWhatItWasOwedBeforeItsRelayStartedAndNotThatRelaysFrontGap(t *testing.T) {
+	t.Parallel()
+	earlier := lossKey{StreamID: "an-earlier-report", Sequence: 1}
+	for _, row := range []struct {
+		name  string
+		owe   func(expiry *session.KnownExpiry, lost session.ExpiryCandidate)
+		under *lossKey
+	}{
+		{"an expired message", func(expiry *session.KnownExpiry, lost session.ExpiryCandidate) { expiry.Lose(lost) }, nil},
+		{"an earlier report of an expired message", func(expiry *session.KnownExpiry, lost session.ExpiryCandidate) {
+			expiry.Lose(lost)
+			expiry.Reports = append(expiry.Reports, session.ExpiryReport{Key: session.ExpiryKey(earlier), Losses: []session.ExpiryKey{lost.Key()}})
+			expiry.Told = true
+		}, &earlier},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newFrontGapTwiceRig(t)
+			rig.away(t)
+			lost := session.ExpiryCandidate{StreamID: rig.streamID(t), Sequence: rig.deletePastTheFloor(t), AccessFacts: session.ExpiryAccessFacts{Asks: &session.ExpiryAsks{}}}
+			if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
+				if record.Expiry == nil {
+					record.Expiry = &session.KnownExpiry{StreamID: lost.StreamID}
+				}
+				row.owe(record.Expiry, lost)
+				return nil
+			}); err != nil {
+				t.Fatalf("record what %s is owed before it returns: %v", rig.sessionID, err)
+			}
+			front := session.FrontKeyStream(lost.StreamID)
+			held, release := make(chan struct{}), make(chan struct{})
+			let := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(let)
+			rig.deps.consumers.beforeAnswer = sync.OnceFunc(func() {
+				close(held)
+				<-release
+			})
+			body, answers := rig.registration(t, expiryReturn{confirms: true}), make(chan *httptest.ResponseRecorder, 1)
+			go func() { answers <- rig.send(t, body) }()
+			testwait.Receive(t, "the registration to be held before it writes the session's record", held)
+			frontGapStep(t, "the front report of the relay that the registration started to land in the record", func() (string, bool) {
+				record, found, err := rig.deps.known.Read(testwait.Context(t), rig.sessionID)
+				if err != nil || !found || record.Expiry == nil {
+					return fmt.Sprintf("found %t: %v", found, err), false
+				}
+				return fmt.Sprintf("%+v", record.Expiry.Reports), slices.ContainsFunc(record.Expiry.Reports, func(report session.ExpiryReport) bool {
+					return report.Key.StreamID == front
+				})
+			})
+			let()
+			answer := expiryAnswerOf(t, testwait.Receive(t, "the registration's answer", answers))
+			rig.deps.consumers.beforeAnswer = nil
+			rig.store(t, rig.inbox())
+			requireFrameGap(t, frontGapReceive(t, "the relay's first frame after the answer", rig.standIn.frames), true)
+			if !answer.gap || answer.key == nil || answer.key.StreamID == front {
+				t.Fatalf("the answer to %s's return is %s, want a gap under a key other than its relay's front gap, which its first frame tells", rig.sessionID, answer.raw)
+			}
+			if row.under != nil && *answer.key != *row.under {
+				t.Fatalf("the answer to %s's return tells %+v, want the earlier report %+v", rig.sessionID, *answer.key, *row.under)
+			}
+			if named := rig.reported(t, rig.sessionID, *answer.key); !slices.Contains(named, lost.Key()) {
+				t.Fatalf("the notice %+v that the answer tells names %+v, want the message at %d that %s was owed before its relay started", *answer.key, named, lost.Sequence, rig.sessionID)
+			}
+		})
+	}
+}
+
 func TestTheSessionsEntryHoldsTheWordOfItsLastRegistration(t *testing.T) {
 	t.Parallel()
 	rig := newExpiryRig(t)
@@ -824,7 +891,7 @@ func TestATellingToASessionWithNoEntryClearsNothing(t *testing.T) {
 	lost := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost)
-	notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), nil, nil)
+	notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), nil, nil, 0)
 	if err != nil || notice == nil {
 		t.Fatalf("UNKNOWN: the relay's notice of the loss is %+v (%v)", notice, err)
 	}
@@ -877,7 +944,7 @@ func TestATellingClearsNothingWhereTheLeaderHasNoAnswer(t *testing.T) {
 	lost := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost)
-	notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), nil, nil)
+	notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), nil, nil, 0)
 	if err != nil || notice == nil || notice.confirms {
 		t.Fatalf("UNKNOWN: the relay's notice of the loss is %+v (%v), want one without a key", notice, err)
 	}

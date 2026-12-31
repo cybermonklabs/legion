@@ -187,7 +187,7 @@ func TestAMessageAnsweredBetweenTwoTriesOfAJudgementIsNotOwed(t *testing.T) {
 		}
 	})
 	confirmed := session.ExpiryKey(*told.key)
-	_, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), &confirmed, nil)
+	_, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), &confirmed, nil, 0)
 	if n := writes.Load(); n < 3 {
 		t.Fatalf("UNKNOWN: the record was written %d times (%v), want the judgement's first try, the answer and the second try", n, err)
 	}
@@ -418,7 +418,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			}
 			testwait.Eventually(t, "the listener's copy of the record to hold the open set", func() bool {
 				record, _ := rig.deps.known.Get(rig.sessionID)
-				return expiryPending(record.Expiry)
+				return expiryPending(record.Expiry, nil)
 			})
 			if row.before {
 				sleep(t)

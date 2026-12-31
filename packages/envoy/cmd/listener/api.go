@@ -3668,7 +3668,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				return
 			}
 			if leaderHoldsAdmissionWithinBound(r.Context(), d, body.SessionID, admission) {
-				told := d.tellExpiry(r.Context(), budgetEnds.Add(knownRecordWriteBound()), body, registered.delivery.streamFirst, &answer, logger)
+				told := d.tellExpiry(r.Context(), budgetEnds.Add(knownRecordWriteBound()), body, registered.delivery.streamFirst, registered.delivery.heard, &answer, logger)
 				logRegistration(logger, body, true)
 				logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
 				notice.answeredOK()
@@ -3738,10 +3738,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			admission = admission.WroteRow()
 		}
 		admissionCtx, cancelAdmission := boundedUntil(d, r, knownRecordWriteBound(), budgetEnds.Add(knownRecordWriteBound()))
-		admissionAfterRow := d.known.LeaderHoldsAdmission(admissionCtx, record.SessionID, admission)
+		admissionAfterRow := leaderHoldsAdmissionWithinBound(admissionCtx, d, record.SessionID, admission)
 		cancelAdmission()
 		record.Expiry = d.consumers.registeredExpiry(body, registered.delivery)
-		stored, landed := answerRegistration(w, r, d, budgetEnds, admission, admissionAfterRow, record, answer, registered.delivery.streamFirst, proof, &body, notice, move, logger)
+		stored, landed := answerRegistration(w, r, d, budgetEnds, admission, admissionAfterRow, record, answer, registered.delivery.streamFirst, registered.delivery.heard, proof, &body, notice, move, logger)
 		accepted = stored
 		if landed && rekey != "" {
 			logger.Info("listener re-keyed a session's registration",
@@ -3854,7 +3854,7 @@ func boundedUntil(d *listenerDeps, r *http.Request, bound time.Duration, final t
 	return shown, cancel
 }
 
-func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, admissionAfterRow bool, record session.KnownSession, answer listenerwire.SubscribeResponse, streamFirst uint64, proof string, body *listenerwire.SubscribeRequest, notice *registrationGap, move *registrationMove, logger *logging.Logger) (stored, landed bool) {
+func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, admissionAfterRow bool, record session.KnownSession, answer listenerwire.SubscribeResponse, streamFirst, heard uint64, proof string, body *listenerwire.SubscribeRequest, notice *registrationGap, move *registrationMove, logger *logging.Logger) (stored, landed bool) {
 	if d.consumers != nil && d.consumers.beforeAnswer != nil {
 		d.consumers.beforeAnswer()
 	}
@@ -3889,7 +3889,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	settled := standing && storeAnswer(err) && !errors.Is(err, session.ErrRecordWrittenSince)
 	stored = err == nil && d.known != nil
 	landed = landed || stored
-	owed := err == nil && d.expiryOwed(*body, streamFirst, answer.Delivery)
+	owed := err == nil && d.expiryOwed(*body, streamFirst, heard, answer.Delivery)
 	var completionErr error
 	if d.known != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		reconcileCtx, cancelReconcile := d.clk().WithDeadline(r.Context(), final)
@@ -3935,7 +3935,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	}
 	var told func()
 	if owed {
-		told = d.tellExpiry(r.Context(), final, *body, streamFirst, &answer, logger)
+		told = d.tellExpiry(r.Context(), final, *body, streamFirst, heard, &answer, logger)
 	}
 	notice.answeredOK()
 	move.answeredOK()
