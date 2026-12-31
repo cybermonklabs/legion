@@ -3475,7 +3475,8 @@ holder, and a copy that reached a session is not handed out again. A mark means 
 withdrawn, so the route forwards the frame again, under its own event id and the id
 `<forward id>:past-withdrawn:<sequence>`, which every listener derives alike, so the retries that
 meet the frame store one forward past it on that holder's subject, and answers `200` for that
-forward. That is one publish and at most one read of the lane. The forward past it has an
+forward. That is one publish and at most one read of the lane, and one more of each for every
+message under the copy's id that reaches nobody, since the copy is stored past it. The forward past it has an
 `issued_at` of its own, on this route the time its holder was resolved and on the kept lane the
 time of the resend, so a later duplicate of it is judged by its own age: one the stream stored in
 time is answered at once. This route withdraws its own forward past a withdrawn frame in its turn
@@ -3780,7 +3781,7 @@ Only the hour-end drop also increments `envoy_role_kept_expired_total`.
 The ERROR names `forward_unconfirmed` if a forward may have reached the holder.
 The walk also sends a copy's sender session a dead letter for a copy inside its hour whose live holder does not take the copy's delivery mode, or whose next copy is too large for the bus.
 `envoy_role_dead_letters_total` counts each.
-The dead letter is a stored envelope from source `envoy` on the sender's agent subject, or a Legion daemon's report subject, and it names the role, the copy's event id, its first line, why Envoy dropped it, when Envoy kept it and dropped it, and the key the sender gave the message (`keptCopyKey`: a takeover copy's names the key of the message it copied).
+The dead letter is a stored envelope from source `envoy` on the sender's notice lane, on its agent subject where that lane cannot take it and source checking is off, or on a Legion daemon's report subject, and it names the role, the copy's event id, its first line, why Envoy dropped it, when Envoy kept it and dropped it, and the key the sender gave the message (`keptCopyKey`: a takeover copy's names the key of the message it copied).
 It tells the sender to send the message again as a new message with a new key, since a send under the same key can be answered as the first one was.
 The summary of a copy from source `dispatch` is the head of a Dispatch comment's or message's body, which its author can edit or delete before the copy's hour ends, so that copy's dead letter quotes none of it: it names the post by its id and its `dispatch://` reference, read from the Dispatch event the copy's payload holds, or by the copy's event id alone where that event names no post (`internal/rolenotice`, which builds the dead letter of every kept copy).
 Within either storage form, the stream holds one dead letter for each copy, however many walks send it.
@@ -4843,11 +4844,15 @@ One builder makes the logical id from those coordinates; writers never recover t
 A keyed kept publication with missing or invalid coordinates is refused before storage.
 A keyless compatible reader validates that metadata against the trusted lane and envelope for keyed copies and uses the existing parser for clear copies, whose headers remain unchanged except that a withdrawal mark carries no receipt headers.
 Caller-supplied headers on ordinary lanes confer no authority, and malformed or contradictory keyed metadata never turns a withdrawal mark into mail or a wake.
-A kept copy with such metadata reaches nobody, so the listener keeps a repeat that meets it anew, and a late forward whose takeover copy it is counts as withdrawn and is sent again.
+The stream compares message ids over all its subjects, so the message that a duplicate names can be one that the drain of the role's kept lanes hands to nobody, and no writer takes such a message for its own copy, except a withdrawal mark.
+A takeover copy or a withdrawal that meets the mark of its own frame lets that mark stand, because the message was withdrawn on purpose; a mark whose source the listener's check refuses does not stand.
+The listener's keep, its takeover copies and withdrawal marks, and a publish window each store the message again under the identity that follows that one.
+`bus.ReadKeptCopy` judges the copy's frame, its place on one of the role's kept lanes and its coordinates, for the drain and for each of these writers; the listener alone also judges the copy's source, in its drain and in its writers, where its source check is on.
 A compatible direct-send reader accepts the exact legacy id or a canonical keyed id without recalculating it with a key.
 It retains subject, sequence, body, publication-coordinate and compare-and-set checks, and refuses missing or malformed ids and server-written records, including `no_hdr` answers.
-Only keyed listener admission reserves predictable future-copy room before accepting the original request.
-General stored sends, async windows and accepted-mail delivery check actual complete headers and body against `max_payload`, and headers against JetStream's 65,535-byte header-block bound, without reserving a hypothetical later copy.
+Only keyed listener admission measures the copy that a takeover would store, before it accepts the original request.
+General stored sends, async windows and accepted-mail delivery check actual complete headers and body against `max_payload`, and headers against JetStream's 65,535-byte header-block bound.
+An async window or a fast batch also leaves 8 KiB free (`native.OriginHeaderRoomBytes`) in a first copy on a session's subject or a role's kept lane, for the headers of a later copy (`windowSendTooLarge`).
 Predictable replay, repair, backfill and lane-control ids use the normal storage codec.
 Independent random lane ids, independently keyed CI copies and nonce-backed publication protocols retain their own forms.
 Within either storage form, the stream stores one copy of a message per recipient however often it is forwarded, and two messages under one key as two.
@@ -5127,7 +5132,7 @@ The listener declares at its start, at 0, the five series that can occur (`wakes
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
 While the last one waits to be stored, the listener makes no new one.
 
-The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
+The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject, the interval and the `last_seen` of the session's known-session record, where there is one (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<base>`, where `base` is `bus.MsgIDKey` of the message to the session (`agentWakeID`).
 The send route, a repeat of its send and Dispatch's queued copy use that same rule.
 So the send route and the durable of every listener that decides one message store one agent wake of it on each subject, without a caller's key occupying the wake of Dispatch's message, and a host listener stores its wake on the shared subject alone.
@@ -5155,7 +5160,10 @@ An unknown private list or unreadable stopped-session scope postpones an undecid
 The listener beside Dispatch raises no followed-topic wake, whether or not it reads a list; shared listeners see the stopped rows and judge them with their private lists.
 
 Each publish waits up to 2 s for JetStream to store its copy.
-JetStream stores at most one report per session and subject on each wake subject in each five-minute interval, even when several listeners publish it.
+JetStream stores at most one report per session, subject and stop of the session on each wake subject in each five-minute interval, even when several listeners publish it.
+A stop moves `last_seen` on the session's known-session record, and the report's key holds it, so a session that was woken, ran and stopped again is woken by the next message in the same interval.
+A listener that holds no such record, or an older copy of it, makes another key, so it can store one more report.
+One more can also follow where the record's `last_seen` moves after the session is already gone: a message that lands before the stop has written it, a role claim whose write comes after the stop, or a session that ended without a stop, whose last heartbeat the reaper writes up to a minute later.
 Each listener remembers the keys that JetStream confirms for that interval, so a burst on one subject needs no repeat publish.
 The listener logs `legion wake report published` for a new report and `legion wake report was already stored` for a duplicate.
 If any report is not stored on every wake subject it needs, the listener requests redelivery of the original message.
