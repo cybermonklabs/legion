@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+var gapHook func(string)
+
 type windowSource struct {
 	tx         pgx.Tx
 	schema     pmdoc.Schema
@@ -139,6 +141,9 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 	}
 	if readErr != nil && !errors.Is(readErr, ErrDocumentUnloadable) && !errors.Is(readErr, ErrDocOutsideSchema) {
 		return windowSource{}, readErr
+	}
+	if options.BeginQuery != "" && gapHook != nil {
+		gapHook(artifactID)
 	}
 	source, err = s.lockWindowOwner(ctx, artifactID, options)
 	source.schema = schema

@@ -863,6 +863,12 @@ go_test(
         "websocket_hooks_test.go",
         "websocket_test.go",
         "window_membership_repair_test.go",
+        "zz_gap_test.go",
+        "zz_lost_test.go",
+        "zz_measure2_test.go",
+        "zz_race_test.go",
+        "zz_settlegap_test.go",
+        "zz_twenty_test.go",
         "window_source_test.go",
         "workspace_room_test.go",
         "write_corpus_test.go",
@@ -1233,4 +1239,26 @@ go_test_part(
 exports_files(
     ["schema_admission.go"],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+go_test_part(
+    name = "docs_zzgap_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(['TestZZASettlementBetweenTheRepairsReadAndItsLock', 'TestZZAChangeBetweenTheRepairsReadAndItsLock']),
+        "-test.v",
+    ],
+    deadline = 3000,
+)
+
+go_test_part(
+    name = "docs_zzlost_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(['TestZZTheRepairLosesNoTextOfADocument']),
+        "-test.v",
+    ],
+    deadline = 3000,
 )
