@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { z } from "zod";
+import { parseInstant } from "./production-dispatch";
 import { PlansAnswerSource, type RecordedPlan, RecordedPlans } from "./scored-runs-contracts";
 
 export interface HeldPlansAnswer {
@@ -9,6 +11,17 @@ export interface HeldPlansAnswer {
 }
 
 export const PLANS_SOURCE = "plans-answer.source";
+
+export const plansRoute = (project: string) => `/api/v2/projects/${project}/plans`;
+export const oldPlansRoute = (project: string) => `/api/v1/projects/${project}/plans`;
+
+export function readsPlans(path: string, project: string): boolean {
+  const { pathname, searchParams } = new URL(path, "http://localhost");
+  if (pathname === oldPlansRoute(project)) return true;
+  const counts =
+    searchParams.get("limit") === "1" && searchParams.get("planned_or_rated") !== "true";
+  return pathname === plansRoute(project) && !counts;
+}
 
 export interface RecordedPlansFiles {
   raw: Buffer;
@@ -74,6 +87,39 @@ export function readPlansAnswer(
     throw new Error(`the key map of its source does not fit it: ${problems.join("; ")}`);
   const number = (key: string) => Number(key.slice(key.lastIndexOf("-") + 1));
   return { answer, plans: plans.sort((a, b) => number(a.key) - number(b.key)) };
+}
+
+const integer = z
+  .string()
+  .regex(/^[+-]?\d+$/)
+  .transform(Number);
+const time = z.string().transform(parseInstant).pipe(z.bigint());
+const once = <T extends z.ZodType>(value: T) => z.tuple([value]).optional();
+
+const PlansQuery = z
+  .strictObject({
+    limit: once(integer.pipe(z.number().min(1).max(200))),
+    offset: once(integer.pipe(z.number().min(0))),
+    planned_or_rated: once(z.enum(["true", "false"])),
+    from: once(time),
+    to: once(time),
+  })
+  .refine(({ from, to }) => from === undefined || to === undefined || from[0] < to[0]);
+
+export function recordedPlansPage(answer: RecordedPlans, query: URLSearchParams) {
+  const asked = PlansQuery.safeParse(
+    Object.fromEntries([...query.keys()].map((name) => [name, query.getAll(name)]))
+  );
+  if (!asked.success) return undefined;
+  const total = answer.total ?? answer.issues.length;
+  const [limit] = asked.data.limit ?? [answer.issues.length];
+  const [offset] = asked.data.offset ?? [0];
+  return {
+    items: answer.issues.slice(offset, offset + limit),
+    total: asked.data.planned_or_rated?.[0] === "true" ? total : (answer.finished_total ?? total),
+    limit,
+    offset,
+  };
 }
 
 export function wholeKeys(keys: Iterable<string>): RegExp {
