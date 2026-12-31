@@ -1429,10 +1429,13 @@ def _find_modules(seen: Seen) -> None:
 def _find_unreachable(seen: Seen) -> None:
     """At a path below a link to itself, or where a name is too long, nobody can look, so no look
     could tell whether something changed there. The last part of the way there that is something
-    says it: nothing can be at the path while that part is what it is."""
+    says it: nothing can be at the path while that part is what it is. A list that the stage got
+    is what it ran on, whatever the way there is at its end: nobody looked at that way then."""
     absent = [path for path, what in seen.got.items() if what == _hooks.NOTHING]
+    given = seen.given
+    unlisted = [path for path in seen.lists if all(names is None for names in given.get(path, ()))]
     known = set[str]()  # directories to which the way leads
-    for path in dict.fromkeys([*absent, *seen.lists]):
+    for path in dict.fromkeys([*absent, *unlisted]):
         folder, _, name = path.rpartition("/")
         if folder in known and len(path) <= _MOST_LETTERS and path.isascii():
             continue
