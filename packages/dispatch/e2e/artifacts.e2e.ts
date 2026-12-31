@@ -37,7 +37,7 @@ import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { navigateInApp, pasteFile } from "./sends";
-import { expandedState } from "./settled";
+import { expandedState, settledValue } from "./settled";
 import {
   expect,
   type Locator,
@@ -47,8 +47,10 @@ import {
   type TestInfo,
   test,
 } from "./test";
+import { touchDrag } from "./touch";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
+import { asUser } from "./users";
 
 async function diagramFile(testInfo: TestInfo): Promise<string> {
   const path = testInfo.outputPath("diagram.png");
@@ -1016,13 +1018,53 @@ test("More opens on its last item with ArrowUp, Tab leaves it for the control af
     const boxes = links.map((link) => link.getBoundingClientRect());
     return boxes.findIndex(({ bottom, top }) => top > 100 && bottom < window.innerHeight - 100);
   });
+  expect(at, "SETUP: a document's link stands whole in the window").toBeGreaterThanOrEqual(0);
   const note = inView.nth(at);
   const name = await note.innerText();
+  const address = await note.evaluate((link: HTMLAnchorElement) => link.href);
   await note.click();
   await expect(menu).toHaveCount(0);
-  await expect(page, `the press on ${name} opens it, with More scrolled away`).not.toHaveURL(
-    /\/artifacts$/
-  );
+  await expect(page, `the press opens ${name}, with More scrolled away`).toHaveURL(address);
+});
+
+// SLOW(>=2s): it seeds an issue with 30 documents and loads its Artifacts tab.
+test("by touch, a swipe shuts a More that the page has scrolled away, gives it the focus, and leaves the page where the swipe took it", async ({
+  browser,
+}) => {
+  await createProject({ key: "FAR", name: "A long list" });
+  const issue = await createIssue({ project: "FAR", title: "Many documents" });
+  for (let number = 1; number <= 30; number += 1) {
+    await createIssueArtifact(issue.key, { content: "", name: `notes-${number}.md` });
+  }
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/artifacts`);
+    await expect(page.getByRole("link", { name: /notes-1\.md/ })).toBeAttached();
+    const more = page.getByRole("button", { exact: true, name: "More" });
+    const menu = page.getByRole("menu", { exact: true, name: "More" });
+    await more.click();
+    await expect(menu.getByRole("menuitem").first()).toBeFocused();
+    await page.mouse.move(195, 700);
+    await expect(async () => {
+      await page.mouse.wheel(0, 900);
+      await expect(more).not.toBeInViewport({ timeout: 1000 });
+    }).toPass();
+    const scrolled = () => page.evaluate(() => window.scrollY);
+    const before = await settledValue("the page's place before the swipe", scrolled);
+
+    await touchDrag(page, { x: 195, y: 700 }, { x: 195, y: 500 }, 0);
+    await expect(menu).toHaveCount(0);
+    await expect(more).toBeFocused();
+    expect(await settledValue("the page's place after the swipe", scrolled)).toBeGreaterThan(
+      before
+    );
+  } finally {
+    await alice.close();
+  }
 });
 
 // SLOW(>=2s): it seeds an issue and loads its Artifacts tab.
