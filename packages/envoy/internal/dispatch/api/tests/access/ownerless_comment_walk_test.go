@@ -745,7 +745,7 @@ func ownerlessV1Requests() map[string]func(*testing.T, *testserver.RouteTour) te
 			return testserver.TourRequest{Path: map[string]string{"id": object(t, tour), "session_id": apitest.TourRecipient}, Body: body, As: as}
 		}
 	}
-	comment := func(t *testing.T, tour *testserver.RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
+	comment := func(t *testing.T, tour *testserver.RouteTour) string { return tour.Comment(t, tour.CommentIssue(t)) }
 	mentioned := func(t *testing.T, tour *testserver.RouteTour) string { return tour.MentionedComment(t, tour.Issue(t)) }
 	return map[string]func(*testing.T, *testserver.RouteTour) testserver.TourRequest{
 		"GET /api/v1/comments/{id}":    on(comment, nil, alice),

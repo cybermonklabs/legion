@@ -29,7 +29,7 @@ func threadsTourSteps() []TourStep {
 			return TourRequest{Path: map[string]string{param: object(t, tour)}, Query: query, Body: body, As: as}
 		}
 	}
-	comment := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
+	comment := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.CommentIssue(t)) }
 	mentioned := func(t *testing.T, tour *RouteTour) string { return tour.MentionedComment(t, tour.Issue(t)) }
 	targeted := func(t *testing.T, tour *RouteTour) string { return tour.TargetedMessage(t, tour.Issue(t)) }
 	issueKey := func(t *testing.T, tour *RouteTour) string { return tour.Issue(t).Key }
