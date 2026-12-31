@@ -162,9 +162,7 @@ func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("list due edit notices: %w", err)
 	}
-	if s.afterEditNoticeIDs != nil {
-		s.afterEditNoticeIDs(ids)
-	}
+	s.serviceSeams.runAfterEditNoticeIDs(ids)
 	sent := 0
 	for _, id := range ids {
 		if ctx.Err() != nil {
@@ -214,9 +212,7 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	if err != nil {
 		return false, fmt.Errorf("read due edit notice: %w", err)
 	}
-	if s.afterEditNoticeRead != nil {
-		s.afterEditNoticeRead(artifactID)
-	}
+	s.serviceSeams.runAfterEditNoticeRead(artifactID)
 	claimed := func(row pgx.Row) error {
 		var from, to int
 		err := row.Scan(&from, &to)
@@ -234,6 +230,9 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	drop := func() (bool, error) {
 		if err := claimed(tx.QueryRow(ctx, claimEditNotice, artifactID)); err != nil {
 			return false, ignoreUnclaimed(err)
+		}
+		if schemaMovedFrom(schema) != nil {
+			return false, nil
 		}
 		return false, tx.Commit(ctx)
 	}
@@ -256,11 +255,7 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		return false, err
 	}
 	if beforeFound && afterFound {
-		stateOnly := serverStateOnly(before, after)
-		if schemaMovedFrom(schema) != nil {
-			return false, nil
-		}
-		if stateOnly {
+		if serverStateOnly(before, after) {
 			return drop()
 		}
 		payload.Diff, payload.DiffTruncated = text.UnifiedDiffCut(before.Text, after.Text, editNoticeDiffBytes)
@@ -277,6 +272,9 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		return nil
 	}); err != nil {
 		return false, ignoreUnclaimed(err)
+	}
+	if schemaMovedFrom(schema) != nil {
+		return false, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit edit notice: %w", err)
