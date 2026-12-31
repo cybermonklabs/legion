@@ -62,13 +62,20 @@ func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *u
 	if !provisioned {
 		issue = s.Labels[labelIssue]
 	}
-	home, held, err := r.sandboxHome(ctx, issue, s.Labels[labelTree])
+	home, held, waits, err := r.sandboxHome(ctx, issue, s.Labels[labelTree])
 	if err != nil {
 		return false, err
 	}
 	switch {
-	case home == "" || labelValue(home) == s.Labels[labelTree]:
+	case home == "" || labelValue(home) == s.Labels[labelTree] && !waits:
 		return false, r.deleteSandbox(ctx, object)
+	case labelValue(home) == s.Labels[labelTree]:
+		// The tree's root was moved back to todo after its cleanup was reserved: it waits for its slot to open
+		// the tree again, and the tree's Sandboxes stay for it, as the orphan sweep keeps them once the cleanup
+		// is confirmed.
+		r.log.Info("sandbox runtime: kept a sandbox at its tree's cleanup while the tree's root waits for its slot",
+			"sandbox", s.Name, "uid", s.UID, "tree", tree)
+		return true, nil
 	case held != "":
 		r.log.Info("sandbox runtime: kept a sandbox at its tree's cleanup while a role of its issue still runs outside the tree the issue is in",
 			"sandbox", s.Name, "uid", s.UID, "tree", tree, "for", home, "running", held)
@@ -77,20 +84,23 @@ func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *u
 	return true, r.relabelForHome(ctx, s, home)
 }
 
-func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, held string, err error) {
+// sandboxHome reads the tree whose Sandboxes the Sandbox of issue, labelled with tree label, belongs to (home,
+// "" for none), a role of the issue that still runs outside that tree (held), and whether that tree's root waits
+// for its slot to open the tree again (waits), in one snapshot of the store (ReadIssueHome).
+func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, held string, waits bool, err error) {
 	read, err := r.store.ReadIssueHome(ctx, r.project, issue)
 	if err != nil || read.Tree == "" || labelValue(read.Tree) == label {
-		return read.Tree, "", err
+		return read.Tree, "", read.TreeWaits, err
 	}
 	// A root that waits for its slot opens its tree again when it is admitted; until then its tree is not live,
 	// and the Sandboxes of its issues stay for it.
 	if read.Tree != issue && !read.TreeLive && !read.TreeWaits {
-		return "", "", nil
+		return "", "", false, nil
 	}
 	if label == labelValue(issue) && !read.OwnTreeLive {
-		return read.Tree, "", nil
+		return read.Tree, "", read.TreeWaits, nil
 	}
-	return read.Tree, read.RunsElsewhere, nil
+	return read.Tree, read.RunsElsewhere, read.TreeWaits, nil
 }
 
 func (r *Runtime) relabelForHome(ctx context.Context, s *sandbox, home string) error {
