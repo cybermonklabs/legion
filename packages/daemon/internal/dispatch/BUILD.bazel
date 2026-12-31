@@ -63,7 +63,6 @@ go_test(
         "broker_test.go",
         "client_issue_test.go",
         "client_plan_test.go",
-        "client_step_test.go",
         "client_test.go",
         "credential_tail_test.go",
         "export_test.go",

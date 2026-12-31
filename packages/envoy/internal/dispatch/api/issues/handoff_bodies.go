@@ -29,12 +29,32 @@ type handoffBody struct {
 	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
+type handoffBodiesV2Query struct {
+	IDs string `query:"ids" required:"true"`
+}
+
 func (s *Server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"])
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.writeHandoffBodies(w, r, ids)
+}
+
+func (s *Server) getHandoffBodiesV2(w http.ResponseWriter, r *http.Request) {
+	ids, err := parseHandoffBodyIDs([]string{core.V2Query[handoffBodiesV2Query](r).IDs})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	s.writeHandoffBodies(w, r, ids)
+}
+
+func (s *Server) writeHandoffBodies(w http.ResponseWriter, r *http.Request, ids []string) {
 	stored, err := s.readHandoffBodies(r.Context(), r.PathValue("key"), ids)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

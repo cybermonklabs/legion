@@ -375,6 +375,10 @@ if [ -z "$sample_file" ]; then
   pass
 fi
 
+begin nats
+two_builds_nats
+pass
+
 begin fake-envoy
 two_builds_fake_envoy
 pass

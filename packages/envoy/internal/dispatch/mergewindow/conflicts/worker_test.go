@@ -1044,6 +1044,10 @@ func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
 }
 
+// TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay: git merge-tree's lazy fetch starts an
+// upload-pack that leaves git's process group, which GitCommand.Run kills whole, as a daemon would,
+// and holds git's output, so git returns once its wait for that output runs out.
+//
 //nolint:paralleltest // it sets the package variable gitWaitDelay, and it bounds on the wall clock the span from the move to git merge-tree's return, against that wait.
 func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	start := time.Now()
@@ -1107,7 +1111,8 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	letGo := sync.OnceFunc(func() { _ = hold.Close() })
 	t.Cleanup(letGo)
 	stub := filepath.Join(dir, "upload-pack")
-	script := fmt.Sprintf("#!/bin/sh\nprintf S > %s\nread -r line < %s\n: > %s\nprintf E > %s\nexit 1\n",
+	script := fmt.Sprintf("#!/bin/sh\nif [ -z \"$STUB_LEFT_GROUP\" ]; then STUB_LEFT_GROUP=1 && export STUB_LEFT_GROUP && exec setsid \"$0\" \"$@\"; fi\n"+
+		"printf S > %s\nread -r line < %s\n: > %s\nprintf E > %s\nexit 1\n",
 		shellword.Word(signals), shellword.Word(fifo), shellword.Word(ended), shellword.Word(signals))
 	if err := testexec.WriteFile(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

@@ -35,11 +35,7 @@ func ReadDocument(t *testing.T, handler http.Handler, artifactID string) model.A
 
 func TitleIssue(t *testing.T, handler http.Handler, title string) model.Issue {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	return CreateIssue(t, handler, map[string]any{
 		"project": "TEST", "title": title, "force": true,
 	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create the issue %q: status=%d body=%s", title, response.Code, response.Body.String())
-	}
-	return DecodeBody[model.Issue](t, response)
 }

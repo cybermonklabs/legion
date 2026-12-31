@@ -1036,7 +1036,7 @@ func (b *retainedBoard) daemonWrite(issue dispatch.Issue, status string) (dispat
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED",
 			Message: fmt.Sprintf("the issue changed since the sequence you read: read %d, now %d", issue.LastSeq, row.LastSeq)}
 	}
-	if _, err := b.commit(issue.Key, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issue.Key)}, backlogStopTo(status)); err != nil {
+	if _, err := b.commit(issue.Key, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issue.Key)}, "", backlogStopTo(status)); err != nil {
 		return dispatch.Issue{}, err
 	}
 	return b.issueRowLocked(issue.Key)
