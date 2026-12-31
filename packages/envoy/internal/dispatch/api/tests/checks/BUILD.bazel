@@ -44,6 +44,7 @@ go_test(
         "e3_document_epoch_test.go",
         "gate_acceptance_test.go",
         "gate_fork_acceptance_test.go",
+        "gate_nested_acceptance_test.go",
         "gate_results_ci_case_test.go",
         "gate_results_claims_test.go",
         "gate_results_record_test.go",
