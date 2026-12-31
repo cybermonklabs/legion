@@ -205,11 +205,13 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
       shownOnPage.values.slice(fromPick),
       "every assignee the page showed from the pick on"
     ).toEqual(["alice"]);
+    await expect.poll(() => listedInDrawer.values.some((value) => value !== "(none)")).toBe(true);
     const fromListed = listedInDrawer.values.findIndex((value) => value !== "(none)");
     expect(
       listedInDrawer.values.slice(fromListed),
       `the drawer's row of the issue, from its first paint: ${JSON.stringify(listedInDrawer.values)}`
     ).toEqual(["P3"]);
+    await expect.poll(() => cardInDrawer.values.some((value) => value !== "(none)")).toBe(true);
     const fromDrawn = cardInDrawer.values.findIndex((value) => value !== "(none)");
     expect(fromDrawn, "the drawer drew the card of the issue's question").toBeGreaterThanOrEqual(0);
     expect(

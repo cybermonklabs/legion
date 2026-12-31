@@ -44,6 +44,9 @@ class MainGroupsTest(unittest.TestCase):
         packages = {
             'packages/daemon': 'daemon',
             'packages/daemon/internal/agentsession/e2e': 'sessions',
+            'packages/daemon/internal/runtime': 'sessions',
+            'packages/daemon/internal/runtime/sandbox': 'sessions',
+            'packages/daemon/internal/runtime-extra': 'daemon',
             'packages/envoy': 'envoy',
             'packages/envoy/internal/bus': 'libraries',
             'packages/envoy/internal/dispatch/api': 'api',
@@ -72,6 +75,8 @@ class MainGroupsTest(unittest.TestCase):
             'packages/envoy/infra/gcp': 'infra',
             'tools/moves/cmd/legion-carry': 'infra',
             'packages/pi-legion': 'clients',
+            'packages/pi-envoy': 'layout',
+            'packages/pi-envoy-extra': 'clients',
             'packages/design': 'layout',
             'packages/envoy-client': 'layout',
             'packages/proof-editor': 'layout',

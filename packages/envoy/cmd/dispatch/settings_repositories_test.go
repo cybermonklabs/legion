@@ -47,6 +47,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			withBranch("release.lock"),
 			withBranch("-main"),
 			withBranch("main/"),
+			withBranch("HEAD"),
+			`{"example-org/widgets": {"id": 42, "default_branch": "main", "publisher": ".github/workflows/p.yaml", "Publisher": ".github/workflows/q.yaml", "producers": [{"workflow": ".github/workflows/ci.yaml", "timeout": "3h"}]}}`,
+			`{"example-org/widgets": {"id": 42, "default_branch": "main", "publisher": ".github/workflows/p.yaml", "producers": [{"workflow": ".github/workflows/ci.yaml", "timeout": "3h", "merge_group": false, "merge_group": true}]}}`,
+			`{"example-org/widgets": {"id": 42, "default_branch": "main", "publisher": ".github/workflows/p.yaml", "publiſher": ".github/workflows/q.yaml", "producers": [{"workflow": ".github/workflows/ci.yaml", "timeout": "3h"}]}}`,
 		} {
 			refusedWith(t, map[string]string{"DISPATCH_REPOSITORY_SETTINGS": value}, "DISPATCH_REPOSITORY_SETTINGS")
 		}
