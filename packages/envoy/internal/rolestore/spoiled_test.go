@@ -430,6 +430,9 @@ func privateStaysPrivate(t *testing.T, r *rig, client *nats.Conn) {
 			if got := r.open(t, client).Projects.Public(t.Context(), "ACME"); got != c.want {
 				t.Errorf("a private project is public: %v, want %v", got, c.want)
 			}
+			if private, err := r.open(t, client).Projects.Private(t.Context()); err == nil && !slices.Contains(private, "ACME") || (err != nil) != (c.want == rolelease.Unknown) {
+				t.Errorf("the private projects are read as %v (%v), and ACME is one", private, err)
+			}
 		})
 	}
 }
