@@ -4,6 +4,8 @@ import { newEntry, type ProxyEntry } from "./entry.ts";
 import { proxySession } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { openLedger } from "./ledger.ts";
+import { openCausesForSwitch, transferSwitchReportJournals } from "./ledger-switch-reports.ts";
+import { ledgerSwitchSnapshot } from "./ledger-switch-snapshot.ts";
 import {
   ledgerRef,
   readLedgerLocation,
@@ -60,6 +62,16 @@ export async function switchLedgerCommand(args: string[], configPath?: string) {
     start_id: start.id,
     graph_records: graphRecords ?? graph,
   };
+  const snapshot = ledgerSwitchSnapshot(
+    entries,
+    config.owner.email.toLowerCase(),
+    await openCausesForSwitch(config, from)
+  );
+  const emptySnapshot =
+    snapshot.learning_cursor === null &&
+    snapshot.spec_proposals.length === 0 &&
+    snapshot.spec_edits.length === 0 &&
+    snapshot.open_causes.length === 0;
   let staged: ProxyEntry | undefined;
   for (const [id, record] of existing) {
     if (isDeepStrictEqual(expected.get(id), record)) continue;
@@ -69,6 +81,8 @@ export async function switchLedgerCommand(args: string[], configPath?: string) {
       record.kind === "proxy" &&
       record.type === "ledger_switch" &&
       Object.entries(transfer).every(([key, value]) => isDeepStrictEqual(record[key], value)) &&
+      (isDeepStrictEqual(record.snapshot, snapshot) ||
+        (emptySnapshot && record.snapshot === undefined)) &&
       isDeepStrictEqual(comparableReportRoute(record.report_route), report_route)
     ) {
       staged = record;
@@ -88,6 +102,7 @@ export async function switchLedgerCommand(args: string[], configPath?: string) {
     (await target.append(
       newEntry({
         ...transfer,
+        snapshot,
         report_route,
         session,
         actor: session,
@@ -103,6 +118,9 @@ export async function switchLedgerCommand(args: string[], configPath?: string) {
   expected.delete(receipt.id);
   if (!isDeepStrictEqual(expected, byID(await source.readDays())))
     throw new Error("The source ledger changed during the switch. Quiesce its writers and retry");
+  await transferSwitchReportJournals(config, from, to);
+  if (!isDeepStrictEqual(snapshot.open_causes, await openCausesForSwitch(config, to)))
+    throw new Error("The target report history does not match the open causes at cutover");
   if (
     readLedgerLocation(config.path) !== from ||
     loadConfig(config.path).changed_at !== config.changed_at

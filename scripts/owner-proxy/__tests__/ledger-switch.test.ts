@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
@@ -12,12 +12,14 @@ import {
   readLedgerLocation,
   writeLedgerLocation,
 } from "../../../skills/owner-proxy/scripts/lib/lifecycle-location.ts";
+import { readCauseHistory } from "../../../skills/owner-proxy/scripts/lib/report-cause-history.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const session = "00000000-0000-0000-0000-000000000001";
 const owner = { email: "owner@example.com", github: "example-owner" };
 const reportTo = "dispatch://EXAMPLE-1";
+const origin = "http://127.0.0.1:1";
 
 async function fixture(mode: "shadow" | "decide" = "shadow") {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-ledger-switch-"));
@@ -73,9 +75,9 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
         env: {
           ...process.env,
           OMP_SESSION_ID: session,
-          DISPATCH_URL: "http://127.0.0.1:1",
+          DISPATCH_URL: origin,
           OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: undefined,
-          ...(attest && attestDispatchFixture(dir, "http://127.0.0.1:1")),
+          ...(attest && attestDispatchFixture(dir, origin)),
           XDG_STATE_HOME: dir,
         },
         stdout: "pipe",
@@ -118,7 +120,13 @@ test("moves the complete history before activating the destination and keeps a s
     const after = await rig.target.readDays();
     expect(after.filter(({ type }) => type !== "ledger_switch")).toEqual(expected);
     expect(after.filter(({ type }) => type === "ledger_switch")).toMatchObject([
-      { from: rig.from, to: rig.to, start_id: rig.start.id, graph_records: "dispatch://GRAPH" },
+      {
+        from: rig.from,
+        to: rig.to,
+        start_id: rig.start.id,
+        graph_records: "dispatch://GRAPH",
+        snapshot: { learning_cursor: null, spec_proposals: [], spec_edits: [], open_causes: [] },
+      },
     ]);
     writeLedgerLocation(rig.path, rig.from);
     expect(await rig.invoke("switch-ledger", true)).toMatchObject({
@@ -126,6 +134,359 @@ test("moves the complete history before activating the destination and keeps a s
       answer: { ledger: rig.to },
     });
     expect(await rig.target.readDays()).toEqual(after);
+  } finally {
+    rmSync(rig.dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("snapshots the current learning cursor and preserves the Spec proposal and edit rows", async () => {
+  const rig = await fixture();
+  try {
+    let sequence = 0;
+    const append = (fields: Record<string, unknown>) =>
+      rig.source.append(
+        newEntry({
+          kind: "proxy",
+          session,
+          actor: session,
+          at: new Date(Date.UTC(2026, 11, 30, 13, 0, ++sequence)).toISOString(),
+          ...fields,
+        })
+      );
+    const artifact = "d4176b19-2a0a-46d8-94cc-000000000000";
+    const batchKey = `owner-proxy:${"1".repeat(64)}`;
+    const plan = {
+      type: "learning_day",
+      state: "final",
+      day: "2026-12-30",
+      revision: "2026-12-30",
+      learning_owner: owner.email,
+      arrived: "2026-12-30T12:00:00.000Z",
+      edits: [
+        {
+          artifact,
+          project: "EXAMPLE",
+          document: "spec-guidance.md",
+          baseVersion: 7,
+          block: "d4176b19-2a0a-46d8-94cc-000000000001",
+          old: "Approve after a review.",
+          text: "Approve after two reviews.",
+          source: "dispatch://EXAMPLE-1",
+          words: `owner-proxy:${"2".repeat(64)}`,
+        },
+      ],
+    };
+    const legacy = await append({
+      ...plan,
+      day: "2026-12-29",
+      revision: "2026-12-29",
+      arrived: "2026-12-29T12:00:00.000Z",
+      source_cursor: 9999,
+    });
+    const current = await append({
+      ...plan,
+      source_cursor: 42,
+      source_cursor_at: "2026-12-30T11:50:00.000Z",
+    });
+    await append({ ...plan, edits: [] });
+    const foreign = await append({
+      ...plan,
+      learning_owner: "another@example.com",
+      source_cursor: 123,
+      source_cursor_at: "2026-12-30T12:50:00.000Z",
+      arrived: "2026-12-30T13:00:00.000Z",
+    });
+    const proposal = await append({
+      type: "learning_proposal",
+      state: "sending",
+      proposal_key: `owner-proxy:${"3".repeat(64)}`,
+    });
+    const batch = await append({
+      type: "learning_batch",
+      state: "answer",
+      batch_key: batchKey,
+      answer: { selected: ["Require two reviews"], answer_event_id: 45 },
+    });
+    const edit = await append({
+      type: "learning_edit",
+      state: "stale",
+      batch_key: batchKey,
+      edit_key: `owner-proxy:${"4".repeat(64)}`,
+    });
+    const followup = await append({
+      type: "learning_spec_followup",
+      state: "sending",
+      followup_key: `owner-proxy:${"5".repeat(64)}`,
+      message: "Approval requested again.",
+      after_seq: 0,
+    });
+    const original = await rig.source.readDays();
+
+    const result = await rig.invoke("switch-ledger");
+    expect(result).toMatchObject({ code: 0 });
+    const target = await rig.target.readDays();
+    expect(target.filter(({ type }) => type !== "ledger_switch")).toEqual(original);
+    expect(target.find(({ id }) => id === result.answer.cutover)?.snapshot).toEqual({
+      learning_cursor: {
+        entry_id: current.id,
+        source_cursor: 42,
+        source_cursor_at: "2026-12-30T11:50:00.000Z",
+      },
+      spec_proposals: [legacy.id, current.id, foreign.id, proposal.id, batch.id],
+      spec_edits: [edit.id, followup.id],
+      open_causes: [],
+    });
+  } finally {
+    rmSync(rig.dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+function jsonLines(rows: object[]) {
+  return rows.map((row) => `${JSON.stringify(row)}\n`).join("");
+}
+
+test("switch transfers open R13 causes and exact pending reports across a route change", async () => {
+  const rig = await fixture();
+  try {
+    const report = join(rig.dir, "legion", "owner-proxy", "reports.jsonl");
+    mkdirSync(join(rig.dir, "legion", "owner-proxy"), { recursive: true, mode: 0o700 });
+    const causeJournal = `${report}.failure-causes.jsonl`;
+    const unknownJournal = `${report}.unknown-creates.jsonl`;
+    const attemptJournal = `${report}.dispatch-creates.jsonl`;
+    const scope = (ledger: string, destination = "") =>
+      JSON.stringify([owner.email, owner.github, ledger, origin, destination]);
+    const first = "2026-12-30T12:00:00.000Z";
+    const next = "2026-12-30T12:05:00.000Z";
+    const oldCause = '["source_unreadable","original credential error"]';
+    const failure = {
+      type: "source_unreadable",
+      kind: "questions",
+      sourceFailure: "dispatch_inbox",
+      at: first,
+      message: "Cannot read the queue.",
+    };
+    const open = {
+      id: "outage-first",
+      cause: oldCause,
+      source: "questions",
+      notice: "outage-notice-key",
+      at: first,
+      failure,
+    };
+    const alreadyClosed = { ...open, id: "outage-closed", cause: "closed-cause" };
+    const recovered = {
+      ...open,
+      id: "recovered-item",
+      at: next,
+      failure: {
+        ...failure,
+        type: "missed_event",
+        recoveredFrom: "source_unreadable" as const,
+        item: "dispatch://EXAMPLE-2/ask/recovered",
+        at: next,
+      },
+    };
+    const part = { key: "part-key", name: "part.md", slug: "part-md", content: "Part content.\n" };
+    const notice = {
+      key: open.notice,
+      destination: reportTo,
+      body: "Original report.\r\n\r\nFull list: dispatch://EXAMPLE-1/artifact/list-md@v1  ",
+      failure,
+      fullList: {
+        key: "list-key",
+        name: "list.md",
+        slug: "list-md",
+        content: "Full list.\n",
+        parts: [part],
+      },
+    };
+    const replaced = { ...notice, key: "replaced-notice-key" };
+    const causeRows = [
+      {
+        scope: scope(rig.from),
+        at: first,
+        observations: [open, alreadyClosed],
+        notices: [notice, replaced],
+        cleared: [],
+      },
+      {
+        scope: scope(rig.from),
+        at: next,
+        observations: [recovered],
+        notices: [],
+        cleared: [alreadyClosed.cause],
+        replaced: [replaced.key],
+      },
+    ];
+    writeFileSync(
+      causeJournal,
+      jsonLines([...causeRows, { ...causeRows[0], scope: scope(rig.to) }])
+    );
+    const checkpoint = {
+      type: "report",
+      owner: owner.github,
+      destination: reportTo,
+      failure,
+      delivery_key: "queued-report-key",
+      delivery_body: "Saved queued body.\r\n  ",
+      delivery_queued_at: first,
+      delivery_scope: scope(rig.from, reportTo),
+    };
+    const unrelated = {
+      ...checkpoint,
+      delivery_scope: scope(join(rig.dir, "unrelated.md"), reportTo),
+    };
+    writeFileSync(report, jsonLines([checkpoint, unrelated]));
+    const unknown = {
+      type: "unknown_dispatch_create",
+      state: "unknown",
+      scope: scope(rig.from, reportTo),
+      key: `owner-proxy:${createHash("sha256")
+        .update(JSON.stringify(["unknown-dispatch-create", reportTo, notice.key]))
+        .digest("hex")}`,
+      body: "Original uncertainty.\r\n  ",
+      original: { key: notice.key, target: reportTo },
+    };
+    const deferred = {
+      scope: unknown.scope,
+      key: unknown.key,
+      body: unknown.body,
+      type: "unknown_create_notice_deferred",
+    };
+    writeFileSync(unknownJournal, jsonLines([unknown, deferred]));
+    const attempts = jsonLines([
+      {
+        type: "dispatch_create_attempt",
+        origin,
+        path: "/api/v1/issues/EXAMPLE-1/comments",
+        key: notice.key,
+        session,
+        body: { body: notice.body },
+      },
+      {
+        type: "dispatch_create_started",
+        origin,
+        path: "/api/v1/issues/EXAMPLE-1/comments",
+        key: notice.key,
+        at: Date.parse(first),
+      },
+      {
+        type: "dispatch_create_attempt",
+        origin,
+        path: "/api/v1/issues/EXAMPLE-1/artifacts",
+        key: part.key,
+        session,
+        body: { name: part.name, content: part.content },
+      },
+      {
+        type: "dispatch_create_started",
+        origin,
+        path: "/api/v1/issues/EXAMPLE-1/artifacts",
+        key: part.key,
+        at: Date.parse(first),
+      },
+    ]);
+    writeFileSync(attemptJournal, attempts);
+    const original = await rig.source.readDays();
+
+    const result = await rig.invoke("switch-ledger");
+    expect(result).toMatchObject({ code: 0 });
+    expect(readLedgerLocation(rig.path)).toBe(rig.to);
+    const {
+      open: transferred,
+      seen,
+      notices,
+    } = await readCauseHistory(causeJournal, scope(rig.to));
+    expect([...transferred]).toEqual([[oldCause, recovered]]);
+    expect([...seen.keys()]).toEqual([open.id, alreadyClosed.id, recovered.id]);
+    expect(notices.get(notice.key)).toMatchObject(notice);
+    expect(notices.has(replaced.key)).toBe(false);
+    const copied = await rig.target.readDays();
+    const receipt = copied.find(({ id }) => id === result.answer.cutover);
+    expect(receipt?.report_route).toEqual({
+      owner,
+      report_to: `file:${join(rig.dir, "reports.jsonl")}`,
+    });
+    expect(receipt?.snapshot).toEqual({
+      learning_cursor: null,
+      spec_proposals: [],
+      spec_edits: [],
+      open_causes: [recovered],
+    });
+    expect(copied.filter(({ type }) => type !== "ledger_switch")).toEqual(original);
+    expect(await rig.source.readDays()).toEqual(original);
+
+    const expectJournals = () => {
+      expect(readFileSync(causeJournal, "utf8")).toBe(
+        jsonLines([...causeRows, ...causeRows.map((row) => ({ ...row, scope: scope(rig.to) }))])
+      );
+      expect(readFileSync(report, "utf8")).toBe(
+        jsonLines([
+          checkpoint,
+          unrelated,
+          { ...checkpoint, delivery_scope: scope(rig.to, reportTo) },
+        ])
+      );
+      expect(readFileSync(unknownJournal, "utf8")).toBe(
+        jsonLines([
+          unknown,
+          deferred,
+          ...[unknown, deferred].map((row) => ({ ...row, scope: scope(rig.to, reportTo) })),
+        ])
+      );
+      expect(readFileSync(attemptJournal, "utf8")).toBe(attempts);
+    };
+    expectJournals();
+    writeLedgerLocation(rig.path, rig.from);
+    expect(await rig.invoke("switch-ledger")).toMatchObject({
+      code: 0,
+      answer: { cutover: receipt?.id },
+    });
+    expectJournals();
+    expect(await rig.target.readDays()).toEqual(copied);
+  } finally {
+    rmSync(rig.dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("refuses a stale staged R13 snapshot and keeps the active ledger", async () => {
+  const rig = await fixture();
+  try {
+    expect(await rig.invoke("switch-ledger")).toMatchObject({ code: 0 });
+    const staged = await rig.target.readDays();
+    writeLedgerLocation(rig.path, rig.from);
+    mkdirSync(join(rig.dir, "legion", "owner-proxy"), { recursive: true, mode: 0o700 });
+    const causeJournal = join(
+      rig.dir,
+      "legion",
+      "owner-proxy",
+      "reports.jsonl.failure-causes.jsonl"
+    );
+    const at = "2026-12-30T12:00:00.000Z";
+    const row = {
+      scope: JSON.stringify([owner.email, owner.github, rig.from, origin, ""]),
+      at,
+      observations: [
+        {
+          id: "new-observation",
+          cause: "new-outage",
+          source: "questions",
+          notice: "new-notice",
+          at,
+          failure: { type: "source_unreadable", message: "The queue failed.", at },
+        },
+      ],
+      notices: [],
+      cleared: [],
+    };
+    writeFileSync(causeJournal, jsonLines([row]));
+    expect(await rig.invoke("switch-ledger")).toMatchObject({
+      code: 1,
+      answer: { error: expect.stringContaining("different record") },
+    });
+    expect(readLedgerLocation(rig.path)).toBe(rig.from);
+    expect(await rig.target.readDays()).toEqual(staged);
+    expect(readFileSync(causeJournal, "utf8")).toBe(jsonLines([row]));
   } finally {
     rmSync(rig.dir, { recursive: true, force: true });
   }
