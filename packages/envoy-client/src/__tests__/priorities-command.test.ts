@@ -131,6 +131,7 @@ const NONE_WRITTEN =
   "No priority is live now, so the list is empty. Write one, then say which work advances it.";
 
 let priorities: Served = recorded;
+let afterPriorities: ((page: number) => void) | undefined;
 
 let ownAdvances = ["ship-the-daemon"];
 const inherited: IssueAdvance = { id: "legion-first", inherited: true };
@@ -187,13 +188,15 @@ const server = Bun.serve({
       const limit = Number(searchParams.get("limit") ?? 50);
       const offset = Number(searchParams.get("offset") ?? 0);
       const items = priorities.items ?? [];
-      return Response.json({
+      const answer = {
         ...priorities,
         items: items.slice(offset, offset + limit),
         limit,
         offset,
         total: items.length,
-      } satisfies PrioritiesV2);
+      } satisfies PrioritiesV2;
+      afterPriorities?.(requests.filter(({ path }) => path === pathname).length);
+      return Response.json(answer);
     }
     if (pathname === "/api/v1/issues" && request.method === "POST") {
       const advances = (body.advances ?? []) as string[];
@@ -233,6 +236,7 @@ let stateDir = "";
 beforeEach(() => {
   requests.length = 0;
   priorities = recorded;
+  afterPriorities = undefined;
   ownAdvances = ["ship-the-daemon"];
   patchRefusal = undefined;
   readFields = {};
@@ -486,6 +490,40 @@ describe("dispatch priorities", () => {
       items.map(({ id }) => id)
     );
     expect(stdout.split("\n").filter((line) => line.startsWith("- CORE-7 "))).toHaveLength(1);
+  });
+
+  test("a priority that ends between two pages hides no other", async () => {
+    const [first] = recorded.items ?? [];
+    if (first === undefined) throw new Error("the recorded answer holds no priority");
+    const items = Array.from({ length: 230 }, (_, index) => ({ ...first, id: `p${index}` }));
+    const left = items.filter(({ id }) => id !== "p1");
+    priorities = { ...recorded, items };
+    afterPriorities = (page) => {
+      if (page === 1) priorities = { ...recorded, items: left };
+    };
+
+    const { code, stdout } = await run(["priorities"]);
+
+    expect(code).toBe(0);
+    expect(stdout).toStartWith("229 priorities.\n");
+    expect([...stdout.matchAll(/^(p\d+) · /gm)].map(([, id]) => id)).toEqual(
+      left.map(({ id }) => id)
+    );
+  });
+
+  test("a list that changes in each of three readings is refused, not printed in part", async () => {
+    const [first] = recorded.items ?? [];
+    if (first === undefined) throw new Error("the recorded answer holds no priority");
+    const items = Array.from({ length: 230 }, (_, index) => ({ ...first, id: `p${index}` }));
+    priorities = { ...recorded, items };
+    afterPriorities = (page) => {
+      priorities = { ...recorded, items: items.slice(page) };
+    };
+
+    const { code, stdout } = await run(["priorities"]);
+
+    expect(code).toBe(1);
+    expect(stdout).toContain("The list of priorities changed during each of 3 readings");
   });
 
   test("a deployment that has written no priority prints the server's sentence, exit 0", async () => {

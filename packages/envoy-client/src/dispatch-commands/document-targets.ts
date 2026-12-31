@@ -5,7 +5,7 @@ import {
   type DispatchClient,
   type DocumentArtifact,
   type DocumentRead,
-  ProjectDocumentsMovedError,
+  ListMovedError,
 } from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
@@ -62,7 +62,7 @@ async function liveOrDeletedByReference(
     try {
       listed = await withDeleted();
     } catch (failed) {
-      throw deleted || failed instanceof ProjectDocumentsMovedError ? failed : error;
+      throw deleted || failed instanceof ListMovedError ? failed : error;
     }
     let found: DocumentArtifact;
     try {

@@ -320,6 +320,33 @@ describe("listProjectDocuments of a list that changes while it is read", () => {
     );
   });
 
+  test("reads again when two documents of different pages change places", async () => {
+    held = documents(230);
+    const moved = documents(230);
+    moved.splice(1, 1, document(221));
+    moved.splice(220, 1, document(2));
+    beforeList = (list) => {
+      if (list === 2) held = moved;
+    };
+    expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(idsOf(moved));
+    expect(lists).toHaveLength(4);
+  });
+
+  test("reads again when the last page is shorter than the total says", async () => {
+    held = documents(230);
+    answerList = (list) =>
+      list === 2
+        ? Response.json({
+            items: documents(229).slice(199),
+            total: 230,
+            limit: 200,
+            offset: 199,
+          })
+        : undefined;
+    expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(idsOf(documents(230)));
+    expect(lists).toHaveLength(4);
+  });
+
   test("reads the matches again on a server that declares reference=", async () => {
     refusesReference = () => false;
     const shared = documents(203).map((file) => ({ ...file, name: "shared.bin" }));
