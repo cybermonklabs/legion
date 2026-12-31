@@ -4123,7 +4123,7 @@ function installRoleRecord(
 
   let restoredRole: string | undefined
   const restoreRole = async (previousSessionID: string): Promise<"settled" | "pending"> => {
-    const holdsRole = vars.heldRole !== undefined && vars.heldRole !== restoredRole
+    const holdsRole = vars.heldRole !== undefined
     let held: "settled" | "pending"
     try {
       held = await restoreHeldRole(previousSessionID)

@@ -720,7 +720,6 @@ const ENVOY_ENTRY_KINDS = [
   REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,
   REPLAY_STATE_ENTRY,
-  ROLE_ASKED_ENTRY,
   ROLE_CLAIM_ENTRY,
   RUNTIME_CONTEXT_ENTRY,
   STALE_ASKS_PROMPTED_ENTRY,
@@ -8894,7 +8893,6 @@ function installReconcile(
         sendNotice(
           `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claimed.holder} holds it.`
         );
-        settleAskedRole(host);
         return false;
       }
     }
@@ -8920,7 +8918,7 @@ function installReconcile(
     const asked = askedRole(context.sessionManager.getBranch?.() ?? [], {
       lineage: continuedBy(host),
       clientInstanceID: registrationState.clientInstanceID,
-      holdsRole: held !== undefined && held !== restoredRole,
+      holdsRole: held !== undefined,
     });
     let recorded: SettledRole;
     try {
