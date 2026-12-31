@@ -212,14 +212,26 @@ func receivesFirstHandling(entry session.SessionEntry) bool {
 	return entry.Delivery == session.DeliveryConsumer && len(entry.Capabilities) != 0
 }
 
-func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.Envelope, read *legionEntryRead) func(context.Context) (bool, error) {
+func (t *sendTarget) meets(ctx context.Context, d *listenerDeps, item contracts.Envelope, repeat *keyedRepeat) error {
+	t.repeat = repeat
+	switch {
+	case repeat == nil:
+		return nil
+	case repeat.handoff != nil:
+		_, answers := storedHandoffRecipient(ctx, d, nil, nil, item, repeat.handoff)
+		return sendAnswered(answers)
+	}
+	return repeat.unread
+}
+
+func legionHandOff(d *listenerDeps, target *sendTarget, subject string, item contracts.Envelope, keyed string, read *legionEntryRead) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
 		data, err := json.Marshal(item)
 		if err != nil {
-			return false, fmt.Errorf("encode the message to %s: %w", sessionID, err)
+			return false, fmt.Errorf("encode the message to %s: %w", target.sessionID, err)
 		}
 		frame, _ := copyrules.ReadStoredFrame(subject, data)
-		switch d.privateProjects.handOffVerdict(checkedCopyScope(sessionID, subject, frame)).action {
+		switch d.privateProjects.handOffVerdict(checkedCopyScope(target.sessionID, subject, frame)).action {
 		case framePass:
 		case frameGiveBack:
 			return false, errPrivateProjectsUnknown
@@ -227,8 +239,15 @@ func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.En
 			return false, nil
 		}
 		handed, err := d.handoff.handOffToLegion(ctx, legionHandoffTarget{
-			envelope: item, session: sessionID, stampSender: true, checkFinishedBody: d.stampedTooLarge, mustRead: true, read: read,
+			envelope: item, session: target.sessionID, stampSender: true, checkFinishedBody: d.stampedTooLarge, mustRead: true, read: read, msgID: keyed,
 		})
-		return handed != nil, err
+		if err != nil || handed == nil || !handed.ack.Duplicate {
+			return handed != nil, err
+		}
+		repeat, err := handed.repeat(ctx, d.client, true)
+		if err != nil {
+			return false, &handoffFailed{handoff: handed, err: err}
+		}
+		return false, target.meets(ctx, d, item, repeat)
 	}
 }

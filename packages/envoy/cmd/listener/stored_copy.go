@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -289,17 +290,14 @@ func readStoredHandoff(stored bus.StoredMessage, seq uint64, dedupeKey string) (
 	return handoff, nil
 }
 
-func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, keyed string, unseen bool) (repeat *keyedRepeat, answered bool) {
-	if keyed == "" {
-		return nil, false
-	}
+func storedRepeat(ctx context.Context, d *listenerDeps, logger *logging.Logger, item contracts.Envelope, keyed string, unseen bool) (*keyedRepeat, error) {
 	lane := bus.ExceptionTopicPrefix + item.Topic
 	if d.client.UndeployedRefusal(ctx, lane) != nil {
 		if d.lookupLaneWarnings.first(lane) {
-			record.logger.Warn("listener skipped a keyed send lookup because the deployed stream does not capture its lane",
+			logger.Warn("listener skipped a keyed send lookup because the deployed stream does not capture its lane",
 				slog.String("lane", lane))
 		}
-		return nil, false
+		return nil, nil
 	}
 	lookup := func() (bus.StoredAck, error) {
 		seq, found, err := d.client.StoredUnderID(ctx, lane, keyed)
@@ -315,28 +313,42 @@ func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWrit
 		ack, err = publishPastInProcess(ctx, clock.Real(), lookup)
 	}
 	if err != nil {
-		record.refuseBusUnavailable(w, fmt.Errorf("%w: %w", errKeyedLookupFailed, err))
-		return nil, true
+		return nil, fmt.Errorf("%w: %w", errKeyedLookupFailed, err)
 	}
 	if !ack.Duplicate || unseen {
+		return nil, nil
+	}
+	repeat, err := readKeyedCopy(ctx, d.client, item, ack.Sequence)
+	if err != nil {
+		return &keyedRepeat{unread: err}, nil
+	}
+	return repeat, nil
+}
+
+func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, keyed string, unseen bool) (repeat *keyedRepeat, answered bool) {
+	if keyed == "" {
 		return nil, false
 	}
-	repeat, err = readKeyedCopy(ctx, d.client, *item, ack.Sequence)
-	record.charge.forgive()
+	repeat, err := storedRepeat(ctx, d, record.logger, *item, keyed, unseen)
 	if err != nil {
-		return &keyedRepeat{unread: err}, false
+		record.refuseBusUnavailable(w, err)
+		return nil, true
 	}
-	if !answerStoredHandoff(ctx, r, w, d, record, item, sender, expectsReply, repeat) {
-		return repeat, false
+	if repeat == nil {
+		return nil, false
 	}
-	return nil, true
+	record.charge.forgive()
+	if answerStoredHandoff(ctx, r, w, d, record, item, sender, expectsReply, repeat) {
+		return nil, true
+	}
+	return repeat, false
 }
 
 func answerStoredHandoff(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, repeat *keyedRepeat) bool {
 	if repeat == nil || repeat.handoff == nil {
 		return false
 	}
-	recipient, answers := storedHandoffRecipient(ctx, r, d, *item, repeat.handoff)
+	recipient, answers := storedHandoffRecipient(ctx, d, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), *item, repeat.handoff)
 	if !answers {
 		return false
 	}

@@ -2346,7 +2346,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It does so too where it cannot read whether a Legion agent runs under the target's session, where the route goes on as if none did.
   Both paths make one decision (`decideSend`): a session with no entry whose plugin answers the relay probe is neither handed off nor woken, and a failed probe of it refuses the send.
   The resolve has no word for a standing entry whose relay nobody answers: it answers `connected`, as Dispatch reads the route's empty state, and `stopped` where the request asks for a connected session alone.
-  The resolve does not look for a stored copy of the message, as the route does for a keyed send, so a repeat can be handed off beside the session's own copy, or stored beside a hand-off.
+  Before it acts, the resolve looks for a message that is stored under the send's key, as the route does for a keyed send.
+  A stored hand-off is answered `handed_off`, and beside a stored copy for the session the resolve hands nothing off and wakes nobody.
+  The resolve stores its own hand-off under that key too, so a repeat on either path finds it.
   A removal takes the topic out of that record too, also for a stopped session whose interest row stands, by the rule of the route's own removal (`reconcileRemoval`).
   It asks the bucket's leader for that record before it names a session unknown, where the route trusts its copy.
 

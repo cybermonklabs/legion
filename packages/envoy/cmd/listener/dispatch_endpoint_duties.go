@@ -147,7 +147,8 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 			return "", nil, errBadEndpointRequest(refusal)
 		}
 	}
-	if err := d.firstCopyTooLarge(request.Envelope, bus.KeyedMsgID(request.Envelope, contracts.LegacyAgentSubject(request.SessionID))); err != nil {
+	keyed := bus.KeyedMsgID(request.Envelope, contracts.LegacyAgentSubject(request.SessionID))
+	if err := d.firstCopyTooLarge(request.Envelope, keyed); err != nil {
 		return "", nil, d.refusedSend(err)
 	}
 	ended, err := beginReports(d)
@@ -165,15 +166,26 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		return answered(listenerwire.DispatchOutcomeOutsideProjects, listenerwire.SendsResolveAnswer{})
 	}
 	var read legionEntryRead
-	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, read: &read}
+	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, read: &read,
+		lookUp: func(ctx context.Context) error {
+			repeat, err := storedRepeat(ctx, d, logger, request.Envelope, keyed, false)
+			if err != nil {
+				return err
+			}
+			return target.meets(ctx, d, request.Envelope, repeat)
+		},
+	}
 	if request.Project == nil && request.Handoff && !request.ConnectedOnly {
-		duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, &read)
+		duty.handOff = legionHandOff(d, &target, request.Subject, request.Envelope, keyed, &read)
 	}
 	decision, err := decideSend(ctx, d, &target, duty)
-	if err != nil {
+	switch {
+	case errors.Is(err, errSendAnswered):
+		return answered(listenerwire.DispatchOutcomeHandedOff, listenerwire.SendsResolveAnswer{})
+	case err != nil:
 		return "", nil, d.refusedSend(err)
 	}
-	if decision.wakeOwed {
+	if decision.wakeOwed && target.repeat == nil {
 		reportAgentWake(d, logger, request.SessionID, bus.MsgIDKey(request.Envelope), read)
 	}
 	switch decision.outcome {
@@ -185,7 +197,7 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	default:
 		return answered(decision.outcome, listenerwire.SendsResolveAnswer{Error: decision.refusal})
 	}
-	connection := target.connection(ctx, d, logger, request.ConnectedOnly)
+	connection := target.connection(ctx, d, logger, request.ConnectedOnly && target.repeat == nil)
 	var answer listenerwire.SendsResolveAnswer
 	if epoch, streamID := directSendReceiver(ctx, d, target, request.Envelope, request.DirectSend, request.ConnectedOnly); epoch != "" {
 		answer.DirectSend = &listenerwire.DirectSendReceiver{Epoch: epoch, StreamID: streamID}
