@@ -872,6 +872,14 @@ func TestEachUnknownBroadcastStepIsRecoveredBySendingItsKey(t *testing.T) {
 
 func TestABroadcastUnderAReplyGrantSendsTheGrantsKeyToItsDestination(t *testing.T) {
 	g := agentsockettest.NewGrantCase(t)
+	grant, err := json.Marshal(agentsocket.ReplyGrant{Recipient: g.Recipient, Delivery: g.Delivery, Route: g.Route, Destination: g.Destination})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The case's own session "A" is no session agentsession.Resolve accepts; its grant and key are kept.
+	g.Server.Script(http.MethodGet, "/session",
+		agentsockettest.Answer{Status: http.StatusConflict, Body: `{"code":"turn_over","error":"turn ended"}`},
+		envoyopstest.SocketSession(sessionA, `,"turn_mode":"message","reply_grant":`+string(grant)))
 	r := envoyopstest.New(t)
 	r.Socket = g.Server
 	r.Env["ENVOY_AGENT_SOCKET"], r.Env["ENVOY_AGENT_SOCKET_KIND"] = g.Server.Path, "go-harness"
