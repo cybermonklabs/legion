@@ -131,7 +131,7 @@ export function ThreadList({
   const list = useRef<HTMLDivElement>(null);
   const [arrived, setArrived] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    if (arrived !== null) placeInView(arrived, { block: "nearest" });
+    if (arrived !== null) void placeInView;
   }, [arrived]);
   const cardMoved = useFocusHandOff((left) => {
     const key = left.dataset.threadPlace;
