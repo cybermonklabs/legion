@@ -584,22 +584,55 @@ func TestClaudeCodeSendsTheLaunchsIssueToTheGateway(t *testing.T) {
 	}
 }
 
-// TestClaudeCodesToolShellsInheritTheSpendTags runs the pinned Claude Code on a held route with a
-// stand-in that asks for one Bash call, which writes its shell's ANTHROPIC_CUSTOM_HEADERS to a file.
-func TestClaudeCodesToolShellsInheritTheSpendTags(t *testing.T) {
+// TestClaudeCodesToolShellsGetNoSpendTags runs the pinned Claude Code on each route with a stand-in
+// that asks for one Bash call, which writes its shell's ANTHROPIC_CUSTOM_HEADERS to a file. Claude
+// Code leaves the variable out of the environment of its tool shells, so a client that a role starts
+// there does not send the launch's tags.
+func TestClaudeCodesToolShellsGetNoSpendTags(t *testing.T) {
 	t.Parallel()
-	r := newRole(t)
-	written := filepath.Join(r.root, "shell-headers")
-	r.gateway.mu.Lock()
-	r.gateway.shell = `printf '%s' "${ANTHROPIC_CUSTOM_HEADERS-unset}" > ` + shellprefix.Literal(written)
-	r.gateway.mu.Unlock()
-	env, args := bridgeLaunch(t, r.environment("ANTHROPIC_API_KEY=synthetic-key", "LEGION_ISSUE=ABC-12"))
-	r.takesOneTurn(t, env, args...)
-	r.gateway.mu.Lock()
-	asked := r.gateway.asked
-	r.gateway.mu.Unlock()
-	got, err := os.ReadFile(written)
-	if want := "x-litellm-tags: legion-project:ABC,legion-issue:ABC-12"; !asked || err != nil || string(got) != want {
-		t.Errorf("the stand-in asked for the Bash call: %t; the shell read ANTHROPIC_CUSTOM_HEADERS %q (%v), want %q", asked, got, err, want)
+	routes := []struct {
+		name   string
+		launch func(t *testing.T, r role, env []string) ([]string, []string)
+	}{
+		{"the bridge, the environment key", func(t *testing.T, _ role, env []string) ([]string, []string) {
+			return bridgeLaunch(t, append(env, "ANTHROPIC_API_KEY=synthetic-key"))
+		}},
+		{"the bridge, the key command", func(t *testing.T, r role, env []string) ([]string, []string) {
+			keyCommand := filepath.Join(r.root, "model-key")
+			writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
+			return bridgeLaunch(t, append(env, runtime.ClaudeModelKeyCommandFileVariable+"="+keyCommand))
+		}},
+		{"the launcher, the environment key", func(_ *testing.T, _ role, env []string) ([]string, []string) {
+			return HoldModelRoute(append(env, "ANTHROPIC_API_KEY=synthetic-key")), nil
+		}},
+		{"the bridge, the role's own route", func(t *testing.T, r role, env []string) ([]string, []string) {
+			writeJSON(t, filepath.Join(r.configDir, "settings.json"), map[string]string{"apiKeyHelper": "echo the-roles-own-key"})
+			return bridgeLaunch(t, env)
+		}},
+	}
+	for _, route := range routes {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRole(t)
+			written := filepath.Join(r.root, "shell-headers")
+			r.gateway.mu.Lock()
+			// LEGION_ISSUE, which the shell inherits, shows that the shell reads the launch's environment.
+			r.gateway.shell = `printf '%s|%s' "${ANTHROPIC_CUSTOM_HEADERS-unset}" "${LEGION_ISSUE-unset}" > ` + shellprefix.Literal(written)
+			r.gateway.mu.Unlock()
+			env, args := route.launch(t, r, r.environment("ANTHROPIC_CUSTOM_HEADERS=X-Route-Probe: kept", "LEGION_ISSUE=ABC-12"))
+			r.takesOneTurn(t, env, args...)
+			r.gateway.mu.Lock()
+			asked := r.gateway.asked
+			r.gateway.mu.Unlock()
+			got, err := os.ReadFile(written)
+			if want := "unset|ABC-12"; !asked || err != nil || string(got) != want {
+				_, said := r.gateway.received()
+				result := fmt.Sprintf("no tool result; the calls named the Bash tool %d times", strings.Count(said, `"name":"Bash"`))
+				if i := strings.LastIndex(said, `"tool_result"`); i >= 0 {
+					result = said[i:min(len(said), i+1500)]
+				}
+				t.Errorf("the stand-in asked for the Bash call: %t; the shell read ANTHROPIC_CUSTOM_HEADERS %q (%v), want %q; %s", asked, got, err, want, result)
+			}
+		})
 	}
 }
