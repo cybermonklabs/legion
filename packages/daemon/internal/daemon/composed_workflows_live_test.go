@@ -28,12 +28,15 @@ const composedPreviousReaderOverlay = "packages/daemon/internal/dispatch/compose
 
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's and the daemon's logs and its captures into the one directory LEGION_E2E_COMPOSED_EVIDENCE names, which a proof beside it would share.
 func TestComposedWorkflowsLive(t *testing.T) {
-	if os.Getenv(liveNATSURLEnv) == "" {
-		t.Skip("scripts/e2e/composed-workflows.sh supplies the real services")
-	}
 	cases := os.Getenv("LEGION_E2E_COMPOSED_CASES")
 	if cases == "" {
+		if os.Getenv(liveNATSURLEnv) == "" {
+			t.Skip("select the composed workflow cases or run scripts/e2e/composed-workflows.sh")
+		}
 		cases = "readers"
+	}
+	if os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE") == "" {
+		t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"))
 	}
 	available := map[string]func(*testing.T){
 		"readers":                       composedReaders,
@@ -57,7 +60,12 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		seen[name] = true
 	}
 	for _, name := range strings.Split(cases, ",") {
-		t.Run(name, available[name])
+		t.Run(name, func(t *testing.T) {
+			available[name](t)
+			if _, err := os.Stat(filepath.Join(composedEvidence(t), name+"-complete.json")); err != nil {
+				t.Fatalf("the composed workflow case did not write its completion record: %v", err)
+			}
+		})
 	}
 }
 
