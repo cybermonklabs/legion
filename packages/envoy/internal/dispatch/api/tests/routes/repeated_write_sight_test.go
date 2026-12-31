@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -30,11 +31,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const writtenRowsSQL = `select format('%s issues, %s comments, %s questions, %s projects, %s asks, %s documents, %s versions',
+	(select count(*) from issues), (select count(*) from comments), (select count(*) from going_requests), (select count(*) from projects),
+	(select count(*) from asks), (select count(*) from artifacts), (select count(*) from artifact_versions))`
+
+const storedNamesSQL = `select array_agg(name) from (
+	select key from projects union all select key from issues union all select title from issues
+	union all select id::text from artifacts union all select id::text from asks
+	union all select id::text from comments union all select body from comments
+) stored(name) where length(name) > 3`
+
 func countWritten(t *testing.T, database *store.Store) (written string) {
 	t.Helper()
-	if err := database.Pool.QueryRow(t.Context(), `select format('%s issues, %s comments, %s questions, %s projects, %s asks, %s documents, %s versions',
-		(select count(*) from issues), (select count(*) from comments), (select count(*) from going_requests), (select count(*) from projects),
-		(select count(*) from asks), (select count(*) from artifacts), (select count(*) from artifact_versions))`).Scan(&written); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), writtenRowsSQL).Scan(&written); err != nil {
 		t.Fatalf("count what the writes stored: %v", err)
 	}
 	return written
@@ -50,16 +59,17 @@ func settleWrites(t *testing.T, served *api.ServerForTest) {
 	}
 }
 
-func namesOfStoredRows(t *testing.T, database *store.Store) (names []string) {
+func repeatProjectState(t *testing.T, database *store.Store) (projects []byte, names []string, written string) {
 	t.Helper()
-	if err := database.Pool.QueryRow(t.Context(), `select array_agg(name) from (
-		select key from projects union all select key from issues union all select title from issues
-		union all select id::text from artifacts union all select id::text from asks
-		union all select id::text from comments union all select body from comments
-	) stored(name) where length(name) > 3`).Scan(&names); err != nil {
-		t.Fatalf("read the names that an answer may not hold: %v", err)
+	var batch pgx.Batch
+	batch.Queue(`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&projects) })
+	batch.Queue(storedNamesSQL).QueryRow(func(row pgx.Row) error { return row.Scan(&names) })
+	batch.Queue(writtenRowsSQL).QueryRow(func(row pgx.Row) error { return row.Scan(&written) })
+	if err := database.Pool.SendBatch(t.Context(), &batch).Close(); err != nil {
+		t.Fatalf("read the stored state before hiding every project: %v", err)
 	}
-	return names
+	return projects, names, written
 }
 
 // requireWritten holds a first send to a write that took place. Two refusals of one key compare as equal, so a test of a
@@ -120,6 +130,21 @@ var stepsStillTaken = []string{
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	t.Parallel()
 	tour := witnessedTour(t)
+	tour.SettleIssuesSynchronously = true
+	fixtureCtx := context.Background()
+	fixtureConn := apitest.ConnectOwn(t, tour.Database)
+	if _, err := fixtureConn.Exec(fixtureCtx, "set statement_timeout = 0"); err != nil {
+		t.Fatalf("set the project fixture writer's statement timeout: %v", err)
+	}
+	writeProjects := func(t *testing.T, database *store.Store, what, query string, args ...any) error {
+		t.Helper()
+		if database != tour.Database || fixtureConn.IsClosed() {
+			apitest.SeedExec(t, database, what, query, args...)
+			return nil
+		}
+		_, err := fixtureConn.Exec(fixtureCtx, query, args...)
+		return err
+	}
 	refused := map[string]int{}
 	var sentByAToken, stillTaken []string
 	for _, step := range testserver.TourSteps() {
@@ -137,18 +162,23 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			first := tour.Send(t, route, request, key)
 			requireWritten(t, "the first send", first, step.Status)
 			settleWrites(t, tour.Served)
-			var before []byte
-			if err := tour.Database.Pool.QueryRow(t.Context(),
-				`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
-				t.Fatal(err)
-			}
+			before, hidden, written := repeatProjectState(t, tour.Database)
 			restore := func() {
-				apitest.SeedExec(t, tour.Database, "every project as it was", `update projects p
-					set owner = held.value->>0, visibility = held.value->>1 from jsonb_each($1::jsonb) held where held.key = p.key`, string(before))
+				const query = `update projects p
+					set owner = held.value->>0, visibility = held.value->>1
+					from jsonb_each($1::jsonb) held
+					where held.key = p.key
+					and (p.owner, p.visibility) is distinct from (held.value->>0, held.value->>1)`
+				const what = "every project's owner and visibility"
+				if err := writeProjects(t, tour.Database, what, query, string(before)); err != nil {
+					t.Errorf("restore %s using the fixture connection: %v", what, err)
+					apitest.SeedExec(t, tour.Database, what, query, string(before))
+				}
 			}
-			hidden, written := namesOfStoredRows(t, tour.Database), countWritten(t, tour.Database)
-			apitest.SeedExec(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
 			defer restore()
+			if err := writeProjects(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`); err != nil {
+				t.Fatalf("hide every project using the fixture connection: %v", err)
+			}
 			again := tour.Send(t, route, request, key)
 			if after := countWritten(t, tour.Database); after != written {
 				t.Errorf("the repeat wrote: %s, before it %s", after, written)
