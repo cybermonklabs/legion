@@ -113,8 +113,8 @@ func TestAQuestionTheWebAnswersIsSearchedWithThePersonsOwnWords(t *testing.T) {
 		t.Fatalf("the reply's items are %+v, want the result it links", outcome.Items)
 	}
 
-	if !slices.ContainsFunc(run.states, func(state json.RawMessage) bool {
-		return strings.Contains(string(state), `"dispatch_projects":["FERRY: Ferry"]`)
+	if !slices.ContainsFunc(run.states, func(state string) bool {
+		return strings.Contains(state, `"dispatch_projects":["FERRY: Ferry"]`)
 	}) {
 		t.Fatal("the judgment that chooses the outside reads was not told the projects of Dispatch")
 	}
@@ -146,8 +146,8 @@ func TestAGitHubReadIsChosenFromTheWordsAndTheRepositoryOfTheProject(t *testing.
 	if steps := stepsShown(run); !slices.Contains(steps, "Read the files of pull request 16697 of acme/ferry") {
 		t.Fatalf("the steps shown are %q", steps)
 	}
-	if !slices.ContainsFunc(run.states, func(state json.RawMessage) bool {
-		return strings.Contains(string(state), `"dispatch_projects":["FERRY: Ferry, repository acme/ferry"]`)
+	if !slices.ContainsFunc(run.states, func(state string) bool {
+		return strings.Contains(state, `"dispatch_projects":["FERRY: Ferry, repository acme/ferry"]`)
 	}) {
 		t.Fatal("the judgment that chooses the outside reads was not told the repository of the project")
 	}
@@ -188,7 +188,7 @@ func TestOutsideTextChoosesNoAddressAndNoLink(t *testing.T) {
 		t.Fatalf("the outside reads were %q, want the page of the words alone", reads)
 	}
 	for _, state := range run.states {
-		if strings.Contains(string(state), `"web_pages"`) && strings.Contains(string(state), "evil.example") {
+		if strings.Contains(state, `"web_pages"`) && strings.Contains(state, "evil.example") {
 			t.Fatalf("the judgment that chooses the outside reads was given an address from outside text: %s", state)
 		}
 	}

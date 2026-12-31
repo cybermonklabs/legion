@@ -1,5 +1,5 @@
 import type { UndoField } from "@legion/contracts/dispatch-api-v2";
-import { Button, Checkbox, Field, Input, Textarea } from "@legion/design/ui";
+import { Button, Checkbox, DisclosureButton, Field, Input, Textarea } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -89,7 +89,7 @@ import {
 } from "./result-words";
 import type { ChangePlan, ChangeRun, PlanRow, RowSource, UndoAnswer } from "./run-api";
 import { forgetRun, markGone } from "./run-store";
-import { failureKept, phaseOf, useRunRead } from "./useRun";
+import { failureKept, phaseOf, type RunningStep, useRunRead } from "./useRun";
 
 export type RunPhase =
   | "working"
@@ -133,6 +133,7 @@ export interface RunModel {
   readonly blocks: readonly GoingBlockData[];
   readonly reply: string | undefined;
   readonly spoken?: string;
+  readonly running: readonly RunningStep[];
   readonly status: string;
   readonly steps: readonly string[];
   readonly ticks: Ticks;
@@ -141,6 +142,7 @@ export interface RunModel {
   readonly waitsForChanges: boolean;
   readonly words: string;
   readonly worked: number | undefined;
+  readonly writing: string | undefined;
   readonly approve: () => void;
   readonly edit: (row: number, words: string) => void;
   readonly reject: () => void;
@@ -870,32 +872,80 @@ function StepItem({ step }: { readonly step: string }): ReactNode {
   );
 }
 
-function Steps({ model }: { readonly model: RunModel }): ReactNode {
-  if (model.phase === "working") {
-    return (
-      <div
-        className={`flex min-w-0 flex-col gap-1 text-sm ${textSecondaryOnSurface}`}
-        data-plan-steps=""
-      >
-        {model.steps.length === 0 ? null : (
-          <p className={`text-xs font-semibold ${textSecondaryOnSurface}`}>Steps</p>
-        )}
-        {model.steps.length === 0 ? null : (
-          <ul className="flex flex-col gap-1">
-            {counted(model.steps).map((step) => (
-              <StepItem key={step.key} step={step.words} />
-            ))}
-          </ul>
-        )}
+const SECOND_MS = 1_000;
+
+function useClock(ticking: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), SECOND_MS);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  return now;
+}
+
+function secondsWords(since: number, now: number): string {
+  const seconds = Math.floor((now - since) / SECOND_MS);
+  return seconds < 1 ? "" : ` ${seconds} s`;
+}
+
+function RunningItem({
+  now,
+  step,
+}: {
+  readonly now: number;
+  readonly step: RunningStep;
+}): ReactNode {
+  return (
+    <li
+      className={`flex min-w-0 items-start gap-2 ${textMutedOnSurface}`}
+      data-plan-step-running=""
+    >
+      <span className="inline-flex h-5 w-4 shrink-0 items-center justify-center">
+        <Spinner />
+      </span>
+      <span className="min-w-0 break-words">
+        <StepLabel label={step.label} />…{secondsWords(step.since, now)}
+      </span>
+    </li>
+  );
+}
+
+function WorkingSteps({ model }: { readonly model: RunModel }): ReactNode {
+  const [since] = useState(() => Date.now());
+  const now = useClock(true);
+  const { running, steps } = model;
+  return (
+    <div
+      className={`flex min-w-0 flex-col gap-1 text-sm ${textSecondaryOnSurface}`}
+      data-plan-steps=""
+    >
+      {steps.length === 0 && running.length === 0 ? null : (
+        <ul className="flex flex-col gap-1">
+          {counted(steps).map((step) => (
+            <StepItem key={step.key} step={step.words} />
+          ))}
+          {running.map((step) => (
+            <RunningItem key={`${step.pair ?? step.label}-${step.since}`} now={now} step={step} />
+          ))}
+        </ul>
+      )}
+      {running.length > 0 ? null : (
         <p className={`flex items-center gap-2 ${textMutedOnSurface}`} data-plan-working="">
           <span className="inline-flex h-5 w-4 shrink-0 items-center justify-center">
             <Spinner />
           </span>
-          Working…
+          Working…{secondsWords(since, now)}
         </p>
-      </div>
-    );
-  }
+      )}
+    </div>
+  );
+}
+
+function Steps({ model }: { readonly model: RunModel }): ReactNode {
+  const [open, setOpen] = useState(false);
+  if (model.phase === "working") return <WorkingSteps model={model} />;
   const done = model.steps.filter((step) => !LEFT_OUT.test(step));
   const left = model.steps.filter((step) => LEFT_OUT.test(step));
   const seconds =
@@ -914,15 +964,16 @@ function Steps({ model }: { readonly model: RunModel }): ReactNode {
         )
       ) : (
         <div className={`min-w-0 text-sm ${textSecondaryOnSurface}`} data-plan-steps="">
-          <p className={`flex flex-wrap items-baseline gap-x-2 text-xs ${textMutedOnSurface}`}>
-            <span className={`font-semibold ${textSecondaryOnSurface}`}>Steps</span>
-            {summary.length === 0 ? null : <span>{summary.join(" · ")}</span>}
-          </p>
-          <ul className="mt-1 flex flex-col gap-1">
-            {counted(done).map((step) => (
-              <StepItem key={step.key} step={step.words} />
-            ))}
-          </ul>
+          <DisclosureButton onClick={() => setOpen(!open)} open={open}>
+            {summary.join(" · ")}
+          </DisclosureButton>
+          {open ? (
+            <ul className="flex flex-col gap-1">
+              {counted(done).map((step) => (
+                <StepItem key={step.key} step={step.words} />
+              ))}
+            </ul>
+          ) : null}
         </div>
       )}
       {left.length === 0 ? null : (
@@ -1154,6 +1205,19 @@ function RunWords({
   );
 }
 
+function saidNow({ phase, reply, writing }: RunModel): string | undefined {
+  switch (phase) {
+    case "question":
+      return reply;
+    case "working":
+      return reply ?? writing;
+    case "failure":
+      return reply === undefined ? writing : undefined;
+    default:
+      return undefined;
+  }
+}
+
 export interface RunViewProps {
   readonly children?: ReactNode;
   readonly model: RunModel;
@@ -1162,6 +1226,7 @@ export interface RunViewProps {
 
 export function RunView({ children, model, viewRef }: RunViewProps): ReactNode {
   const { plan, phase } = model;
+  const said = saidNow(model);
   return (
     <div
       className={`flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto border-t p-3 ${borderDefault}`}
@@ -1193,9 +1258,7 @@ export function RunView({ children, model, viewRef }: RunViewProps): ReactNode {
         <PlanList model={model} now plan={plan} />
       )}
       {hiddenShown(model) ? <HiddenPlan model={model} /> : null}
-      {phase === "question" && model.reply !== undefined ? (
-        <RunWords model={model} words={model.reply} />
-      ) : null}
+      {said === undefined ? null : <RunWords model={model} words={said} />}
       {(phase === "failure" || phase === "result") && model.failure !== undefined ? (
         <div
           className={`flex min-w-0 flex-wrap items-center gap-2 rounded-md px-3 py-2 ${

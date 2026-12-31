@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,8 @@ type fakeRun struct {
 	unread   map[string]error
 	went     []OutsideRead
 	systems  []string
-	states   []json.RawMessage
+	records  []string
+	states   []string
 }
 
 func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
@@ -70,12 +72,12 @@ func (r *fakeRun) denies(state json.RawMessage) bool {
 }
 
 func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
-	r.states = append(r.states, state)
 	answers := map[string]agentloop.Decision{}
 	if r.asked == nil {
 		r.asked = map[string]agentloop.Question{}
 	}
 	maps.Copy(r.asked, questions)
+	r.states = append(r.states, string(state))
 	if _, claimed := questions[claimAsk]; claimed {
 		var held claimState
 		_ = json.Unmarshal(state, &held)
@@ -85,6 +87,14 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 		answer := agentloop.Decision{Type: question.Type}
 		if question.Type == "noul" && r.yes[id] {
 			answer.Noul = 1
+		}
+		if at, judged := strings.CutPrefix(id, sentenceAsk); judged {
+			var held sentenceState
+			_ = json.Unmarshal(state, &held)
+			index, _ := strconv.Atoi(at)
+			if index < len(held.Sentences) && !slices.ContainsFunc(r.records, func(word string) bool { return strings.Contains(held.Sentences[index], word) }) {
+				answer.Noul = 1
+			}
 		}
 		if id == claimAsk {
 			answer.Choice, answer.Confidence = "same", 1
@@ -975,5 +985,48 @@ func TestAnAnswerThatSaysNothingIsHeldIsFirstCheckedAgainstTheItemsRead(t *testi
 		if c.answers && (strings.Contains(shown.String(), "holds no") || run.named(FrameReplace) != 0) {
 			t.Errorf("%s: the person saw %q and %d replaces before the check, want no words that nothing is held", c.name, shown.String(), run.named(FrameReplace))
 		}
+	}
+}
+
+func TestAGeneralQuestionIsAnsweredFromWhatTheModelKnows(t *testing.T) {
+	const written = "The CAP theorem says that a replicated store keeps at most 2 of 3 guarantees: consistency, availability and partition tolerance. Eric Brewer stated it in 2000."
+	run := ferryRun(written)
+	run.yes = map[string]bool{aspectGeneral: true}
+	if outcome := ask(t, run, "explain the CAP theorem"); outcome.Answer != written || len(run.inputs) != 1 {
+		t.Fatalf("the answer is %q after %d drafts, want the first draft kept:\n%s", outcome.Answer, len(run.inputs), written)
+	}
+}
+
+func TestAGeneralAnswerGivesNoFactOfDispatchThatNoItemHolds(t *testing.T) {
+	const general = "Eventual consistency means that replicas agree once writes stop."
+	for _, c := range []struct{ name, made, refusal string }{
+		{"an issue that no item names", general + " FERRY-42 is about it.", "FERRY-42"},
+		{"a count that no item gives", general + " FERRY has 12 open issues about it.", "the number 12"},
+	} {
+		run := ferryRun(c.made, general)
+		run.yes, run.records = map[string]bool{aspectGeneral: true}, []string{"FERRY"}
+		outcome := ask(t, run, "what is eventual consistency, and which FERRY issue is about it")
+		if outcome.Answer != general || len(run.inputs) != 2 || !strings.Contains(run.inputs[1], c.refusal) {
+			t.Errorf("%s: the answer is %q after %d drafts, want the first draft refused for %q and the second kept", c.name, outcome.Answer, len(run.inputs), c.refusal)
+		}
+	}
+}
+
+func TestAFollowUpToAGeneralAnswerIsReadWithTheEarlierTurns(t *testing.T) {
+	const written = "Two CRDTs in wide use are a grow-only counter, which only adds, and an observed-remove set, which Riak has shipped since 2013."
+	earlier := Turn{Words: "what does CRDT stand for", Answer: "CRDT stands for conflict-free replicated data type: data that replicas change apart and merge without conflicts."}
+	run := ferryRun(written)
+	run.yes = map[string]bool{aspectGeneral: true}
+	outcome, err := Answer(t.Context(), run, Request{Words: "give me two examples of it", Earlier: []Turn{earlier}, Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Answer != written || len(run.inputs) != 1 || !strings.Contains(run.inputs[0], earlier.Answer) {
+		t.Fatalf("the answer is %q after %d drafts, want the first draft kept, written with the earlier answer", outcome.Answer, len(run.inputs))
+	}
+	if !slices.ContainsFunc(run.states, func(state string) bool {
+		return strings.Contains(state, earlier.Words) && strings.Contains(state, "give me two examples")
+	}) {
+		t.Errorf("no typed judgment read the follow-up with its earlier turn: %q", run.states)
 	}
 }

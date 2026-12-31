@@ -600,6 +600,7 @@ export function restingModel(
         ? ""
         : statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
     status: statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
+    running: local.running,
     steps: local.steps,
     ticks: live.ticks,
     toBox,
@@ -610,6 +611,7 @@ export function restingModel(
     waitsForChanges: false,
     words: turns[0] ?? run?.words ?? "",
     worked: run?.used.working_ms,
+    writing: local.writing,
   };
 }
 
@@ -1456,6 +1458,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       undo: live.undo,
       waits: kept,
     }),
+    running: local.running,
     steps: local.steps,
     ticks: live.ticks,
     toBox,
@@ -1466,6 +1469,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     waitsForChanges: kept,
     words: said[0] ?? asked,
     worked: run?.used.working_ms,
+    writing: local.writing,
   };
   const earlier = above.map((one, at) => (
     <EarlierTurn

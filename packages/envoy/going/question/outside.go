@@ -698,9 +698,9 @@ func (a *answer) searchWeb(ctx context.Context, words string) error {
 
 func (a *answer) writerRules() string {
 	if slices.ContainsFunc(a.cites, func(cited citation) bool { return cited.outside }) {
-		return rules + outsideRules
+		return a.rules() + outsideRules
 	}
-	return rules
+	return a.rules()
 }
 
 var pageBlocks = map[string]bool{

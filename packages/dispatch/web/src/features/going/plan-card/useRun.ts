@@ -37,6 +37,22 @@ import {
 } from "./run-api";
 import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
 
+export interface RunningStep {
+  readonly label: string;
+  readonly pair: string | undefined;
+  readonly since: number;
+}
+
+function withoutStep(
+  running: readonly RunningStep[],
+  ended: { readonly label: string; readonly pair: string | undefined }
+): readonly RunningStep[] {
+  const at = running.findIndex((step) =>
+    ended.pair === undefined ? step.label === ended.label : step.pair === ended.pair
+  );
+  return at === -1 ? running : running.filter((_, index) => index !== at);
+}
+
 export interface RunLocal {
   readonly answer: string | undefined;
   readonly approved: ChangePlan | undefined;
@@ -45,9 +61,11 @@ export interface RunLocal {
   readonly id: string | undefined;
   readonly note: string | undefined;
   readonly reply: string | undefined;
+  readonly running: readonly RunningStep[];
   readonly steps: readonly string[];
   readonly stuck: StuckWay | undefined;
   readonly undo: UndoAnswer | undefined;
+  readonly writing: string | undefined;
 }
 
 function freshLocal(id: string | undefined): RunLocal {
@@ -59,9 +77,11 @@ function freshLocal(id: string | undefined): RunLocal {
     id,
     note: undefined,
     reply: undefined,
+    running: [],
     steps: [],
     stuck: undefined,
     undo: undefined,
+    writing: undefined,
   };
 }
 
@@ -373,16 +393,38 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       (event) => {
         switch (event.kind) {
           case "call":
-            update((current) => ({ steps: [...current.steps, event.label] }));
+            update((current) =>
+              event.running
+                ? {
+                    running: [
+                      ...current.running,
+                      { label: event.label, pair: event.pair, since: Date.now() },
+                    ],
+                  }
+                : {
+                    running: withoutStep(current.running, event),
+                    steps: [...current.steps, event.label],
+                  }
+            );
             return;
           case "reply":
-            update(() => (event.beforePlan ? { answer: event.text } : { reply: event.text }));
+            update(() => ({
+              ...(event.beforePlan ? { answer: event.text } : { reply: event.text }),
+              writing: undefined,
+            }));
+            return;
+          case "text":
+            update((current) => ({ writing: `${current.writing ?? ""}${event.text}` }));
             return;
           case "block":
             update((current) => ({ blocks: [...current.blocks, event.block] }));
             return;
           case "replace":
-            if (event.blocks) update(() => ({ blocks: [] }));
+            update(() =>
+              event.blocks
+                ? { answer: undefined, blocks: [], reply: undefined, writing: undefined }
+                : { writing: undefined }
+            );
             return;
           case "end":
             reread();
@@ -582,6 +624,8 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     });
   };
 
+  const reply = local.reply ?? (run?.reply === "" ? undefined : run?.reply);
+
   return {
     ...phase,
     approve,
@@ -606,7 +650,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     readable,
     reading,
     reject,
-    reply: local.reply ?? (run?.reply === "" ? undefined : run?.reply),
+    reply: reply === local.answer ? undefined : reply,
     reread,
     run,
     stop,
