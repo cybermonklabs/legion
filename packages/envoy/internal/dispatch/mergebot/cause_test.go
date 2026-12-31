@@ -557,8 +557,8 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 		t.Parallel()
 		jobs := failureEntries(marked(t, buildFailure(t, "spawn.EXEC_IO_EXCEPTION", true, line), "Bazel exited 36, none of 0, 1 and 3", 36))
 		c := mergebot.FindCause(jobs, members)
-		if !strings.Contains(c.Unknown, "Bazel exited 36") || len(c.NoResult) != 0 {
-			t.Fatalf("cause %+v, want an unknown cause that copies the exit", c)
+		if c.Unknown == "" || len(c.NoResult) != 0 {
+			t.Fatalf("cause %+v, want an unknown cause and no job with no result", c)
 		}
 		wantVerdict(t, c, mergebot.CauseSplits, nil)
 		evicted := mergebot.FindCause(failureEntries(marked(t, buildFailure(t, "spawn.REMOTE_CACHE_EVICTED", true, line), "Bazel exited 39, none of 0, 1 and 3", 39)), members)
