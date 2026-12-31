@@ -275,6 +275,8 @@ func reopenTheRoot(rig *childArchitectRig, architect claim.Token) {
 func resumeTheChild(rig *childArchitectRig) {
 	rig.t.Helper()
 	stopped := readIssue(rig.t, rig.pool, doorChild)
+	rig.t.Logf("before the person's todo, Dispatch shows %s as %q (local %s/%s, stopped by %q)",
+		doorChild, rig.board.statusOf(doorChild), stopped.Phase, stopped.Status, stopped.StoppedBy)
 	rig.apply("child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorChild) + 1,
 		Type: "issue.updated", Status: "todo", StatusChanged: true, HandedOver: true, Title: doorChild, Parent: doorRoot, Rank: "V",
 		PersonActor: "a-person"})
