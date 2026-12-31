@@ -76,8 +76,9 @@ func TestAChildsTaskLaunchesItsWorkerInTheTreeItsIssueIsPlacedIn(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 {
-				t.Fatalf("runtime launches = %+v, want one worker for the child's task", calls)
+			calls := r.rt.CallsOf("Spawn")
+			if len(calls) != 1 || calls[0].Spec.Tree != row.placed {
+				t.Fatalf("runtime launches = %+v, want one worker for the child's task in tree %s", calls, row.placed)
 			}
 			m, found := r.sup.Machine(worker)
 			if !found {
