@@ -21,6 +21,13 @@ const (
 	transitionRender = transitionSeed + "\n"
 )
 
+func startBothOnAShortLiveWindow(t *testing.T, builds *twoBuilds) {
+	t.Helper()
+	heartbeat := map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": restartProcessHeartbeat.String()}
+	builds.startPrevious(t, heartbeat)
+	builds.startCurrent(t, heartbeat)
+}
+
 func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters, want string) *docstest.Peer {
 	t.Helper()
 	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
@@ -156,8 +163,7 @@ func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *tes
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
-	builds.startPrevious(t, nil)
-	builds.startCurrent(t, nil)
+	startBothOnAShortLiveWindow(t, builds)
 	this := builds.documentSides(t)[1]
 
 	fleet := builds.fleet(t)
@@ -195,8 +201,7 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 			t.Parallel()
 			b := newTwoBuilds(t)
 			dispatchSlots.reserve(t, 2)
-			b.startPrevious(t, nil)
-			b.startCurrent(t, nil)
+			startBothOnAShortLiveWindow(t, b)
 			sides := b.documentSides(t)
 			fleet := b.fleet(t)
 			t.Logf("the %s reads version %d and its page sends schema_creatable %d; this build reads %d and its page sends %d; the fleet reads %d and creates up to %d",
@@ -269,8 +274,8 @@ func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItCo
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
-	builds.startPrevious(t, nil)
-	current := builds.startCurrent(t, nil)
+	startBothOnAShortLiveWindow(t, builds)
+	current := builds.current()
 	project := uniqueProjectKey(t, "LPG")
 	current.createProject(t, project, "A linked picture and two pages")
 	const linked = "[![x](i.png \"t\")](https://u.com \"lt\")"
