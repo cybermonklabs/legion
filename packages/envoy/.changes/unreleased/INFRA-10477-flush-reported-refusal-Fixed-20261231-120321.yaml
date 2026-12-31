@@ -1,0 +1,5 @@
+kind: Fixed
+body: A confirmed request on the bus no longer takes the refusal of an earlier request to the same subject as its own. When nats.go delivered the client's record of a refusal after the earlier request had already learned of it from its flush, the next request on that subject could stop before it sent, or return the earlier refusal. The listener's consumer grant probe then did not ask the server again after its backoff.
+time: 2026-12-31T12:03:21Z
+custom:
+  Issue: INFRA-10477
