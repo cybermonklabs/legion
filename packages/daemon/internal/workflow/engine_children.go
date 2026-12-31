@@ -135,6 +135,17 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
 	}
+	if child.Status == "in_progress" {
+		kept, err := e.store.VisibleBlockers(ctx, tx, child.Project)
+		if err != nil {
+			return err
+		}
+		if len(kept[child.Key].Keys) != 0 {
+			if err := e.store.ReleaseSlot(ctx, tx, child.Key); err != nil {
+				return err
+			}
+		}
+	}
 	if len(retained) != 0 {
 		if err := e.store.CarryDefects(ctx, tx, child.Key, next, "", retained); err != nil {
 			return err
