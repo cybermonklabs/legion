@@ -1116,6 +1116,30 @@ func TestReceiptAgreesOnCompleteNegativeRuns(t *testing.T) {
 	}
 }
 
+func TestReceiptRetainsPartialNegativeObservationWithoutCredit(t *testing.T) {
+	for _, action := range []string{"fail", "skip"} {
+		t.Run(action, func(t *testing.T) {
+			verdict := strings.ToUpper(action)
+			packageTerminal := "pass"
+			if action == "fail" {
+				packageTerminal = "fail"
+			}
+			current := packageLog(newPackage, packageTerminal, caseLog(newPackage, failedCase, action)+
+				caseLog(newPackage, skippedCase, "pass"))
+			args, files := comparisonArgs(t, defaultMap(), current)
+			args, records := fixtureRunEvidence(t, args, []string{
+				"go", "test", "-json", "-count=1", "-skip", "^" + failedCase + "$/^unused$", "./...",
+			})
+			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+			wantOutcomes(t, rows, "UNKNOWN", "filtered-current-test", "PASS", "passed")
+			terminals := []any{map[string]any{"test": failedCase, "file": files[0], "line": float64(5), "verdict": verdict}}
+			if rows[0]["observed_current_verdict"] != verdict || !reflect.DeepEqual(rows[0]["observed_current_terminals"], terminals) {
+				t.Fatalf("the filtered %s lost its observed terminal: %v", action, rows[0])
+			}
+		})
+	}
+}
+
 func TestReceiptDoesNotReplaceAChildWithTheCurrentRoot(t *testing.T) {
 	const prefix = `[{
 		"baseline_package":"example.org/project/internal/api","baseline_test":"TestRecordsResult",
