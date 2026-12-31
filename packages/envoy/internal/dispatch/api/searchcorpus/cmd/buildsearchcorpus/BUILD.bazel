@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "buildsearchcorpus_lib",
+    testonly = True,
+    srcs = [
+        "main.go",
+        "server.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus/cmd/buildsearchcorpus",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/graph",
+        "//packages/envoy/internal/dispatch/api/searchcorpus",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_binary(
+    name = "buildsearchcorpus",
+    testonly = True,
+    embed = [":buildsearchcorpus_lib"],
+    visibility = ["//bazel/postgres:__pkg__"],
+)

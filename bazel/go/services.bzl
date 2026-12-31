@@ -68,6 +68,32 @@ SERVICES = {
         },
         data = [],
     ),
+    # postgres_dispatch's server with the API tests' speed corpora already written: its archive
+    # holds each Snapshot Filled's template, which storetest finds and clones, and fills none.
+    "postgres_speed_corpus": struct(
+        label = "//bazel/postgres:server_speed_corpus",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_speed_corpus",
+            "DISPATCH_TEST_BAZEL_FILLED": "1",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_speed_corpus",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_speed_corpus",
+        },
+        data = [],
+    ),
+    # postgres_dispatch's server with the search-at-a-cut corpora already written (searchcorpus):
+    # storetest finds and clones each Snapshot Filled's template its archive holds, and fills none.
+    "postgres_search_corpus": struct(
+        label = "//bazel/postgres:server_search_corpus",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_search_corpus",
+            "DISPATCH_TEST_BAZEL_FILLED": "1",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_search_corpus",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_search_corpus",
+        },
+        data = [],
+    ),
     "postgres_autovacuum": struct(
         label = "//bazel/postgres:server_autovacuum",
         env = {

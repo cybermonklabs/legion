@@ -11,23 +11,33 @@ def _postgres_snapshot_impl(ctx):
         ctx.file._locale_ctype,
         ctx.file._clock,
     ]
+    arguments = [file.path for file in files] + [
+        ctx.executable.builder.path,
+        tar.tarinfo.binary.path,
+        output.path,
+    ]
+    scripts = [ctx.file._script]
+    command = 'bash "$@"'
+    if ctx.attr.check:
+        # The check's script reads the archive pg_snapshot.sh wrote, so the action fails before Bazel
+        # keeps an archive the check refused.
+        scripts.append(ctx.file._check_script)
+        command = 'bash "$1" "${@:3}" && bash "$2" "${@:3}"'
     ctx.actions.run_shell(
-        command = 'bash "$@"',
-        arguments = [ctx.file._script.path] + [file.path for file in files] + [
-            ctx.executable.builder.path,
-            tar.tarinfo.binary.path,
-            output.path,
-        ],
+        command = command,
+        arguments = [script.path for script in scripts] + arguments,
         # Nothing reads _host_libc. It keeps machines with different GNU libc versions apart in a
         # shared cache. It names the machine that runs Bazel, so for a remote executor the image in
         # the platform's properties does that (bazel/remote/README.md).
         inputs = depset(
-            [ctx.file._script, ctx.file._locales, ctx.file._host_libc] + files,
+            scripts + [ctx.file._locales, ctx.file._host_libc] + files,
             transitive = [ctx.attr._distribution.files, ctx.attr._locale.files, tar.default.files],
         ),
         tools = [ctx.attr.builder[DefaultInfo].files_to_run],
         outputs = [output],
-        env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"},
+        env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"} | (
+            {"PG_SNAPSHOT_STEPPED_CLOCK": "1"} if ctx.attr.stepped_clock else {}
+        ),
         execution_requirements = {"block-network": "1"} | (
             {"no-remote-exec": "1"} if ctx.attr.client else {}
         ),
@@ -40,7 +50,21 @@ postgres_snapshot = rule(
     implementation = _postgres_snapshot_impl,
     attrs = {
         "builder": attr.label(cfg = "target", executable = True, mandatory = True),
+        "check": attr.bool(
+            default = False,
+            doc = "Whether the action also runs pg_snapshot_check.sh: the builder answers `compare`, " +
+                  "and the archive, restored on a test service's settings, must equal a second build " +
+                  "made as pg_snapshot.sh makes the first.",
+        ),
         "client": attr.bool(doc = "Build on the same client that restores the snapshot."),
+        "stepped_clock": attr.bool(
+            default = False,
+            doc = "Whether the builder may move the servers' fixed clock: each server of the action, " +
+                  "and the builder, get FIXED_CLOCK_STEP, a file of 8 bytes that holds the " +
+                  "microseconds the clock reads past FIXED_CLOCK (fixed_clock.c). The clock moves " +
+                  "only when the builder writes the file, so each build dates its rows alike.",
+        ),
+        "_check_script": attr.label(default = ":pg_snapshot_check.sh", allow_single_file = True),
         "_clock": attr.label(default = ":libfixed_clock.so", allow_single_file = True),
         "_distribution": attr.label(default = ":postgres"),
         "_host_libc": attr.label(default = "@postgres_snapshot_host//:libc-version.txt", allow_single_file = True),

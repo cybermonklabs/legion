@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "speedcorpus",
+    srcs = [
+        "census.go",
+        "list.go",
+        "rows.go",
+        "settle.go",
+        "snapshots.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

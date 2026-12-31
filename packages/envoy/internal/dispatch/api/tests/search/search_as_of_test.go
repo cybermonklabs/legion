@@ -57,12 +57,21 @@ func newSearchAtCutWorld(t *testing.T, project, title, spec string) *searchAtCut
 
 func newSearchAtCutWorldWith(t *testing.T, options testserver.TestServerOptions, project, title, spec string) *searchAtCutWorld {
 	t.Helper()
+	w := searchAtCutWorldOn(t, options, "", "")
+	issue := apitest.CreateInteractionIssue(t, w.handler, project, title, spec)
+	w.issue, w.spec = issue.Key, issue.PrimaryArtifactID
+	return w
+}
+
+// searchAtCutWorldOn is a searchAtCutWorld on the issue and spec a corpus's write made in
+// options.Store, or on a new database where that is nil.
+func searchAtCutWorldOn(t *testing.T, options testserver.TestServerOptions, issue, spec string) *searchAtCutWorld {
+	t.Helper()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}}
 	options.Embedder = embedder
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	issue := apitest.CreateInteractionIssue(t, handler, project, title, spec)
-	return &searchAtCutWorld{handler: handler, database: database, served: served, embedder: embedder, issue: issue.Key, spec: issue.PrimaryArtifactID}
+	return &searchAtCutWorld{handler: handler, database: database, served: served, embedder: embedder, issue: issue, spec: spec}
 }
 
 func (w *searchAtCutWorld) Settle(t *testing.T) {

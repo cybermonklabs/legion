@@ -40,7 +40,6 @@
 ["TestAPastTimeSearchFindsAnEditedMessageByItsTextThen"]	300
 ["TestAPastTimeSearchFindsNoPostDeletedAfterTheCut"]	300
 ["TestAPhraseSearchAtACutFindsOnlyTheVersionsThenThatHoldThePhrase"]	300
-["TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent"]	300
 ["TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops"]	300
 ["TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord"]	300
 ["TestAQueueWriteWithNoEventWakesTheWorker"]	300

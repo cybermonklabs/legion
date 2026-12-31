@@ -245,6 +245,48 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+# Open's migrated template and the API tests' speed corpora (speedcorpus.Snapshots), so a test of
+# server_speed_corpus clones a corpus instead of writing it: the archive's action builds again only
+# when the migrations, the corpus's code or PostgreSQL change, never for a test's own edit. The
+# action restores its archive and compares it with a second build made as the first was
+# (pg_snapshot_check.sh), and fails where they differ.
+postgres_snapshot(
+    name = "speed_corpus_snapshot",
+    builder = "//packages/envoy/internal/dispatch/api/speedcorpus/cmd/buildspeedcorpus",
+    check = True,
+)
+
+# The restored archive and the corpora that its tests clone take more than the default 512 MiB: at
+# 512, pg_server_in_memory.sh stopped the server once its files took 1168 MiB.
+postgres_server(
+    name = "server_speed_corpus",
+    shm_mib = 1280,
+    snapshot = ":speed_corpus_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+# Open's migrated template and the search-at-a-cut corpora (searchcorpus), each written through a
+# Dispatch API server, so a test of server_search_corpus clones a corpus instead of writing it. The
+# builder links the migrations, the corpus's writer and the API code its writes run, so the action
+# builds again when any of them changes. The writes take their times from the server's clock, so it
+# steps the fixed clock (stepped_clock). Two builds are not byte-equal: PostgreSQL draws ids with
+# gen_random_uuid() (artifact_versions, search_text_versions_fill) and the API's background workers
+# write queues, checks and text trees at times the requests do not fix. So the builder checks what
+# the corpus's writes checked, and each test checks its clone against the census the build stored.
+postgres_snapshot(
+    name = "search_corpus_snapshot",
+    testonly = True,
+    builder = "//packages/envoy/internal/dispatch/api/searchcorpus/cmd/buildsearchcorpus",
+    check = False,
+    stepped_clock = True,
+)
+
+postgres_server(
+    name = "server_search_corpus",
+    snapshot = ":search_corpus_snapshot",
+    visibility = ["//visibility:public"],
+)
+
 postgres_server(
     name = "server_dispatch_client",
     snapshot = ":dispatch_snapshot_client",

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -150,7 +151,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 		projects = append(projects, apitest.SeededProject(key, projectCounts[index], at))
 	}
 	// The per-row triggers of priority_members and issue_resolved stand down while the COPY runs, as
-	// writeListCorpus's do: row by row they recompute each issue's chain once for every issue and
+	// speedcorpus.WriteList's do: row by row they recompute each issue's chain once for every issue and
 	// tuple, most of the COPY's time. An AFTER trigger on a COPY runs once the rows are all in, so
 	// one recompute of each table over every issue afterwards writes what the triggers would have.
 	ctx := context.Background()
@@ -190,10 +191,8 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 
 func recomputePriorityProjections(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		select priority_members_recompute(array(select key from issues), null, false),
-		       issue_resolved_recompute(array(select key from issues), false)`); err != nil {
-		t.Fatalf("recompute priority_members and issue_resolved over the corpus: %v", err)
+	if err := speedcorpus.RecomputePriorityProjections(context.Background(), database); err != nil {
+		t.Fatal(err)
 	}
 }
 
