@@ -536,7 +536,7 @@ func handedOverMsgID(successor, eventID string) string {
 
 func addressedSubject(message bus.StoredMessage, item contracts.Envelope) string {
 	origin := message.Keep.Origin
-	if mayBeHandedOver(message, item) && origin == contracts.LegacyAgentSubject(sessionNamedBy(origin)) {
+	if mayBeHandedOver(message, item) && origin == contracts.LegacyAgentSubject(contracts.SubjectSession(origin)) {
 		return ""
 	}
 	return origin
