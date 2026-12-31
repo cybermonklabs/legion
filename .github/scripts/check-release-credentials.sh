@@ -225,6 +225,7 @@ NOT_DEPENDENCY_SCRIPTS = (
     ".github/scripts/dispatch-ci-input-scan.sh",
     ".github/scripts/release-create.sh",
     ".github/scripts/release-current-source.sh",
+    ".github/scripts/release-legion-cli-notes.sh",
     ".github/scripts/release-publish-npm.sh",
     ".github/scripts/release-npm-package-exists.sh",
     ".github/scripts/release-publish-index.sh",

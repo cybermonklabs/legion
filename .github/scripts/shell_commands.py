@@ -32,7 +32,6 @@ import re
 
 EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
-ARRAY_START = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 SKIP_WORDS = {
     "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "in",
     "time", "exec", "env", "!", "{", "}", "case", "esac",
@@ -134,7 +133,7 @@ class Scanner:
                 quote = char
                 self.started = True
                 self.at_word_start = False
-            elif char == "(" and self.started and ARRAY_START.fullmatch(self.word):
+            elif char == "(" and self.started and ASSIGNMENT.fullmatch(self.word):
                 self.end_word()
                 open_subs.append(("array", None))
             elif char == "(" or (char in "<>" and after == "("):

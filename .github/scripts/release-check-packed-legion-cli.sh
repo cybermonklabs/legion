@@ -59,7 +59,7 @@ jq -e --argjson held "$held" '(.publishConfig.tag // "latest") == (if $held then
 while IFS= read -r name; do
   listing=$(tar -tvzf "$tarball" "package/bin/$name") || fail "the packed tarball holds no bin/$name"
   [[ $listing == "-rwxr-xr-x "* ]] || fail "bin/$name is not a regular file with mode 0755"
-  tar -xzOf "$tarball" "package/bin/$name" | cmp -s - "$root/packages/legion-cli/launcher.js" ||
+  tar -xzOf "$tarball" "package/bin/$name" | cmp -s - "$launcher" ||
     fail "bin/$name is not packages/legion-cli/launcher.js"
   if [[ $bin_type == object ]]; then
     jq -e --arg name "$name" '(.bin | type) == "object" and .bin[$name] == "bin/" + $name' <<< "$manifest" >/dev/null ||

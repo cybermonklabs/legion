@@ -21,7 +21,7 @@ else
 fi
 [[ $tag != latest ]] || exit 0
 
-for read in 1 2 3 4 5 6 7 8 9 10 11 12; do
+for read in {1..12}; do
   tags=$(npm view --json --prefer-online "$name" dist-tags)
   if [[ $published == false ]] || jq -e --arg tag "$tag" --arg version "$version" '.[$tag] == $version' <<< "$tags" >/dev/null; then
     break
