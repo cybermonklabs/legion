@@ -145,37 +145,11 @@ func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T)
 	for index, risk := range core.PremortemRisksForTest(&parsed) {
 		risks[index] = []apitest.WrittenText{{Field: "heading", Markdown: core.PremortemRiskHeadingForTest(&risk)}, {Field: "early_warning", Markdown: core.PremortemRiskEarlyWarningForTest(&risk)}, {Field: "prevention", Markdown: core.PremortemRiskPreventionForTest(&risk)}}
 	}
-	written := slices.Concat(verdict, slices.Concat(risks...))
-	unasked := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "graph-premortem-unasked.md", rig.Capture.Document.Markdown)
-	convert := func(slug string, dryRun, trees bool) *httptest.ResponseRecorder {
-		t.Helper()
-		return apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/artifacts/"+slug+"/premortem-convert",
-			map[string]any{"prevented_by": rig.PremortemMap(), "dry_run": dryRun}, trees, http.StatusOK)
+	report, err := rig.Convert(rig.PremortemMap(), false)
+	if err != nil {
+		t.Fatalf("convert the pre-mortem: %v", err)
 	}
-
-	previewed := convert(rig.Slug, true, true)
-	apitest.RequireTextTrees(t, "the dry run's report", previewed, "lens.", verdict, nil)
-	requireListTrees(t, "the dry run's report", previewed, "risks.", risks)
-	apitest.RequireNoTrees(t, "the dry run's report", convert(rig.Slug, true, false))
-	for _, text := range written {
-		if _, held := testserver.StoredTreeOf(t, rig.Database, text.Markdown); held {
-			t.Errorf("the dry run stored the tree of a %s %q, which it wrote nothing of", text.Field, text.Markdown)
-		}
-	}
-
-	apitest.RequireNoTrees(t, "the conversion's report", convert(unasked.Artifact.Slug, false, false))
-	for _, text := range written {
-		testserver.RequireStoredTree(t, rig.Database, "a converted "+text.Field, text.Markdown)
-	}
-
-	converted := convert(rig.Slug, false, true)
-	apitest.RequireTextTrees(t, "the conversion's report", converted, "lens.", verdict, nil)
-	requireListTrees(t, "the conversion's report", converted, "risks.", risks)
-	lens := apitest.DecodeBody[documents.PremortemReport](t, converted).Lens.Address
-	if lens == nil {
-		t.Fatalf("the conversion names no lens: %s", converted.Body.String())
-	}
-	target := "/api/v1/lenses?on=" + url.QueryEscape(*lens)
+	target := "/api/v1/lenses?on=" + url.QueryEscape(*report.Lens.Address)
 	read := apitest.TreesRequest(t, rig.Handler, target, true)
 	apitest.RequireTextTrees(t, "GET "+target, read, "lens.", verdict, nil)
 	requireListTrees(t, "GET "+target, read, "lens.risks.", risks)

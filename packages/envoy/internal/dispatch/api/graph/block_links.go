@@ -2,41 +2,15 @@ package graph
 
 import (
 	"context"
-	"net/http"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (s *Server) getBlockLinks(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	caller, err := s.GraphReader(r.Context(), caller)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	query := r.URL.Query()
-	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.Get("from"), query.Get("to")}, apicode.NotFound)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	links, err := refs.BlockLinks(r.Context(), s.Deps.Store.Pool, caller.Reader(), documents[0].ID, documents[1].ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, model.BlockLinks{From: documents[0], To: documents[1], Links: links})
-}
-
-func (s *Server) blockLinkDocuments(ctx context.Context, caller model.Actor, raws [2]string, notFound apicode.Code) ([2]model.GraphNode, error) {
+func (s *Server) blockLinkDocuments(ctx context.Context, caller model.Actor, raws [2]string) ([2]model.GraphNode, error) {
 	var documents [2]model.GraphNode
 	for index, param := range [2]string{"from", "to"} {
 		raw := strings.TrimSpace(raws[index])
@@ -49,7 +23,7 @@ func (s *Server) blockLinkDocuments(ctx context.Context, caller model.Actor, raw
 			return documents, err
 		}
 		if !found {
-			return documents, core.Errorf(notFound, "no document %s", raw)
+			return documents, core.Errorf(apicode.ArtifactNotFound, "no document %s", raw)
 		}
 		documents[index] = document
 	}

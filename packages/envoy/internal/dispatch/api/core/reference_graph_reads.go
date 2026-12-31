@@ -51,11 +51,6 @@ func GraphTextPiece(node model.GraphNode, blockID string) bool {
 	return ofDocument || node.Kind == "block" && node.Parent != nil && refs.ItemBodyBlock(refs.ItemKind(node.Parent.Kind))
 }
 
-type ArtifactReferencesRead struct {
-	Outgoing     []model.OutgoingReference           `json:"outgoing"`
-	ReferencedBy []displaymodel.ReferencedByWithTree `json:"referenced_by"`
-}
-
 type GraphExcerptRead struct {
 	model.GraphExcerpt
 	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`

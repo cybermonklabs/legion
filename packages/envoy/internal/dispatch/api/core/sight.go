@@ -76,6 +76,13 @@ func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer
 	return lazy.Viewer, true
 }
 
+func withReadSight(ctx context.Context) context.Context {
+	if viewer, read := cachedViewerFrom(ctx, false); read {
+		return WithHeldViewer(ctx, viewer)
+	}
+	return ctx
+}
+
 // WritesByItsListAlone reports whether token writes for the project it lists and not for the person
 // its entry names: a CI run's results token and a Legion daemon's own token.
 func WritesByItsListAlone(token *model.Credential) bool {
@@ -282,7 +289,7 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 			named = append(named, finding.Issue)
 		}
 	}
-	hidden, err := HiddenIssueKeys(ctx, q, named)
+	hidden, err := HiddenIssueKeys(withReadSight(ctx), q, named)
 	if err != nil {
 		return nil, nil, SpecFormList{}, err
 	}

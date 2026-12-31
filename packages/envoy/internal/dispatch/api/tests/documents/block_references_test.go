@@ -429,16 +429,16 @@ func TestArtifactReferencesKeepADocumentThatCitesOnlyABlock(t *testing.T) {
 	notes := testserver.CreateProjectDocument(t, handler, "CORE", "Notes", "Decision: "+blockRef+"\n")
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "See "+blockRef+" in dispatch://"+issue.Key+"/spec.")
 
-	spec := apitest.DecodeBody[model.ArtifactReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/references", nil, "alice"))
-	sources := make([][2]string, len(spec.ReferencedBy))
-	for index, reference := range spec.ReferencedBy {
+	referencedBy := apitest.EveryRow[model.ReferencedBy](t, handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/references", "alice")
+	sources := make([][2]string, len(referencedBy))
+	for index, reference := range referencedBy {
 		sources[index] = [2]string{reference.Kind, reference.ID}
 	}
 	if want := [][2]string{{"artifact", notes.ID}, {"comment", comment.ID}}; !reflect.DeepEqual(sources, want) {
 		t.Fatalf("spec referenced_by = %v, want %v", sources, want)
 	}
 
-	outgoing := apitest.DecodeBody[model.ArtifactReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/references", nil, "alice")).Outgoing
+	outgoing := apitest.EveryRow[model.OutgoingReference](t, handler, "/api/v2/artifacts/"+notes.ID+"/references?direction=out", "alice")
 	if len(outgoing) != 1 || outgoing[0].Kind != "block" || outgoing[0].ToID != issue.Key+"/spec#ship_it" || outgoing[0].Artifact == nil || outgoing[0].Artifact.ID != issue.PrimaryArtifactID {
 		t.Fatalf("notes outgoing = %#v, want the block ship_it carrying the spec", outgoing)
 	}
@@ -546,7 +546,7 @@ func TestADeletedBlockLeavesEveryListAndReturnsWithItsID(t *testing.T) {
 		if toBlock != want {
 			t.Fatalf("%s: links of the notes to the block = %d, want %d", stage, toBlock, want)
 		}
-		outgoing := apitest.DecodeBody[model.ArtifactReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/references", nil, "alice")).Outgoing
+		outgoing := apitest.EveryRow[model.OutgoingReference](t, handler, "/api/v2/artifacts/"+notes.ID+"/references?direction=out", "alice")
 		if len(outgoing) != want || listed && (outgoing[0].ToID != nodeID || outgoing[0].Artifact == nil || outgoing[0].Artifact.ID != core.PrimaryArtifactID) {
 			t.Fatalf("%s: notes outgoing = %#v, want %d entries for the block", stage, outgoing, want)
 		}

@@ -80,11 +80,11 @@ readonly comment_id="$(jq --exit-status --raw-output '.id' <<<"$comment")"
 
 references="$(
   curl --fail-with-body --silent --show-error "${headers[@]}" \
-    "$DISPATCH_URL/api/v1/artifacts/$artifact_id/references"
+    "$DISPATCH_URL/api/v2/artifacts/$artifact_id/references?limit=200"
 )"
 readonly references
 jq --exit-status --arg comment_id "$comment_id" \
-  '.referenced_by[] | select(.kind == "comment" and .id == $comment_id)' \
+  '.items[] | select(.kind == "comment" and .id == $comment_id)' \
   <<<"$references" >/dev/null
 
 printf 'document roundtrip passed: %s/%s created; comment %s appears in references\n' \

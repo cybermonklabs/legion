@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The bundled `dispatch` command and the Codex `dispatch` tool no longer take `premortem-convert`, since Dispatch no longer serves the address that it called: a call of that address answers `410 API_V1_ENDED`. An operator converts a pre-mortem document with the server's own subcommand, `envoy-dispatch premortem-convert`, which stays as it was.
+time: 2026-12-31T05:05:00Z
+custom:
+  Issue: INFRA-10464
