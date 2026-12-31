@@ -5154,6 +5154,7 @@ export async function claudeTwoTerminalsAfterALostServer(scenarios: Scenarios, d
 /** Zero leaves the slow hook out, to see what the hook itself changes. */
 const SLOW_SECONDS = Number(process.env.HOST_RECORDS_HOOK_SECONDS ?? "8");
 const HOOK_BESIDE = process.env.HOST_RECORDS_HOOK_BESIDE ?? "0";
+const HOOK_RESTART = process.env.HOST_RECORDS_HOOK_RESTART ?? "0";
 
 /**
  * A hook of the person runs for eight seconds at each start of a session, and the person changes the session in one terminal three times: by `/clear`,
@@ -5161,7 +5162,8 @@ const HOOK_BESIDE = process.env.HOST_RECORDS_HOOK_BESIDE ?? "0";
  * once and one that comes well after the hook show once, each in the session that the terminal has then.
  */
 async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Promise<void> {
-  if (!Number.isFinite(SLOW_SECONDS) || !["0", "1"].includes(HOOK_BESIDE)) throw new Refusal(`The row does not know this setting: ${process.env.HOST_RECORDS_HOOK_SECONDS} ${HOOK_BESIDE}`);
+  if (!Number.isFinite(SLOW_SECONDS) || ![HOOK_BESIDE, HOOK_RESTART].every((each) => ["0", "1"].includes(each)))
+    throw new Refusal(`The row does not know this setting: ${process.env.HOST_RECORDS_HOOK_SECONDS} ${HOOK_BESIDE} ${HOOK_RESTART}`);
   const { model, relay } = scenarios;
   const own = join(dir, "the-session");
   const host = scenarios.host(own, true);
@@ -5215,6 +5217,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     const refusals: string[] = [];
     let toTheSecond = null as { words: string; readAfterMs: number | null } | null;
     const sent: { name: string; words: string; at: number }[] = [];
+    const ids = new Map<string, string>();
     const sends = async (when: string): Promise<void> => {
       const agent = { name: `${when}-of-an-agent`, words: tag(`${when}-of-an-agent-after-${name}`), at: Date.now() };
       const person = { name: `${when}-of-a-person`, words: tag(`${when}-of-a-person-after-${name}`), at: Date.now() };
@@ -5222,7 +5225,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       await relay.publish(session, agent.words);
       await sentByAPerson(relay, { to: session, body: person.words, end: Date.now() + COMES_AGAIN_MS }, () => readBy(person.words).length > 0, {
         refused: (reason) => refusals.push(reason),
-        taken: () => undefined,
+        taken: (id) => ids.set(person.name, id),
       });
       await soon(() => readBy(agent.words).length > 0, Math.max(0, agent.at + COMES_AGAIN_MS - Date.now()));
     };
@@ -5298,6 +5301,34 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     };
     record(join(dir, "slow-start-hook.jsonl"), { at: Date.now(), before: host.id, ...change });
     const said = JSON.stringify(change);
+    if (HOOK_RESTART === "1" && name === "a-resume") {
+      const hidden = sent.filter(({ words }) => readBy(words).length === 0);
+      const inDispatch = async (): Promise<Json> => Object.fromEntries(await Promise.all([...ids].map(async ([which, id]) => [which, (await relay.messageThread(id)).message.deliveries])));
+      const answersTo = (words: string): string[] => relay.deliveries.filter(({ data }) => String(data).includes(words)).flatMap((copy) => relay.answers(copy).map(({ data }) => String(data).slice(0, 200)));
+      const beforeTheRestart = { inDispatch: await inDispatch(), toTheListener: Object.fromEntries(hidden.map(({ name: which, words }) => [which, answersTo(words)])) };
+      const restartedAt = Date.now();
+      await host.kill();
+      await host.start(true);
+      await soon(() => hidden.every(({ words }) => readBy(words).length > 0), SLOW_SECONDS * 1_000 + COMES_AGAIN_MS);
+      await Bun.sleep(QUIET_MS);
+      await host.capture("after-the-restart");
+      const again = await host.stored("transcript").catch((error: unknown) => String(error).slice(0, 200));
+      writeFileSync(join(own, "after-the-restart-transcript.txt"), again);
+      record(join(dir, "restart-after-a-resume.jsonl"), {
+        at: Date.now(),
+        session,
+        hiddenForMs: restartedAt - namedAt,
+        beforeTheRestart,
+        hidden: hidden.map(({ name: which, words }) => ({
+          which,
+          readAfterMs: readBy(words)[0] === undefined ? null : readBy(words)[0]!.at - restartedAt,
+          rows: matching(again, session, words).length,
+          most: whatTheAgentHad(scenarios, words, asked),
+          toTheListener: answersTo(words),
+        })),
+        inDispatch: await inDispatch(),
+      });
+    }
     const named = new Set(events.filter(({ hook_event_name }) => hook_event_name === "SessionStart").map(({ session_id }) => session_id as string));
     const isRight = named.size === 1 && (name === "a-resume" ? session === host.id : !known.has(session));
     if (!isRight) throw new Refusal(`Claude Code names another session than the row expects: ${said}`);
