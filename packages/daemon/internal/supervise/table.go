@@ -2122,9 +2122,11 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.PendingCause = ""
 	// An architect that starts and then exits with nothing open fails again at its exit, not at its launch; its
 	// count runs on past ready so that the backoff grows and its issue is told at the limit.
-	if !m.claim.exitedUnproductive() {
-		m.claim.Budgets.LaunchFailures = 0
+	m.claim.Budgets.LaunchFailures = m.claim.ArchitectExitStreak
+	if m.claim.ArchitectExitStreak == 0 {
 		m.clearLaunchFailures()
+	}
+	if m.claim.ArchitectExitStreak == 0 || m.claim.LastStartFailure != UnproductiveExit {
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
 	}
 	if !m.launchMet() {
@@ -2365,11 +2367,8 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 	case exitLeavesWork:
 		m.forgetUnproductiveExits()
 	case exitReadFailed:
-		if err := m.ended(ctx, exitEnd, releaseAfter); err != nil {
-			return err
-		}
-		m.arm(TimerExitRead, m.deps.Timeouts.Probe, "")
-		return nil
+		m.claim.ArchitectExitStep = ArchitectExitRead
+		m.awaitRecord(afterRecord{architectExit: true})
 	}
 	return m.ended(ctx, exitEnd, releaseAfter)
 }
@@ -2377,10 +2376,14 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 // exitReadAgain reads again, at the probe interval, what an architect's exit left open after the read at the
 // exit failed. The claim waits queued, so a start that comes meanwhile launches it as at any other time.
 func exitReadAgain(m *Machine, ctx context.Context, _ Event) error {
+	if m.claim.ArchitectExitStep != ArchitectExitRead {
+		return nil
+	}
 	switch m.exitLeaves(ctx) {
 	case exitLeavesNothing:
 		m.chargeUnproductiveExit("")
-		m.relaunchUnproductive()
+		m.awaitRecord(afterRecord{architectExit: true})
+		return m.persist(ctx)
 	case exitLeavesWork:
 		m.forgetUnproductiveExits()
 		return m.persist(ctx)
@@ -2394,6 +2397,14 @@ func exitReadAgain(m *Machine, ctx context.Context, _ Event) error {
 // task, child, ask or wait open: nothing would start the architect again, so the exit counts as a failed
 // launch and the architect is launched again.
 const UnproductiveExit = "the architect exited with no task, child, ask or wait open on its issue"
+
+// ArchitectExitStep is the next decision owed after an architect reports an exit.
+type ArchitectExitStep string
+
+const (
+	ArchitectExitRead     ArchitectExitStep = "read"
+	ArchitectExitRelaunch ArchitectExitStep = "relaunch"
+)
 
 type exitLeft int
 
@@ -2422,33 +2433,52 @@ func (m *Machine) exitLeaves(ctx context.Context) exitLeft {
 
 func (m *Machine) unproductiveExit(ctx context.Context, reason string) error {
 	m.chargeUnproductiveExit(reason)
-	if err := m.ended(ctx, exitEnd, releaseAfter); err != nil {
-		return err
-	}
-	m.relaunchUnproductive()
-	return nil
+	m.awaitRecord(afterRecord{architectExit: true})
+	return m.ended(ctx, exitEnd, releaseAfter)
 }
 
 func (m *Machine) chargeUnproductiveExit(reason string) {
+	m.claim.ArchitectExitStreak++
+	m.claim.ArchitectExitStep = ArchitectExitRelaunch
 	m.log.Warn("supervise: the architect exited with nothing open on its issue; the exit counts as a failed launch and the architect is launched again",
 		"reason", reason, "launchFailures", m.claim.Budgets.LaunchFailures+1)
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = UnproductiveExit, m.deps.Clock.Now()
 	m.chargeLaunch(runtime.OutcomeLaunchFailed)
 }
 
-func (m *Machine) relaunchUnproductive() {
-	m.reviveAfterWindow(m.deps.Clock.Now(), "unproductive exit", false, true, StartWork{}, reviveSession{charged: true}, nil)
+// ResumeArchitectExit arms the step recorded by a daemon that stopped after the exit.
+func (m *Machine) ResumeArchitectExit() bool {
+	m.mu.Lock()
+	defer m.unlock()
+	return m.resumeArchitectExit()
 }
 
-func (c Claim) exitedUnproductive() bool { return c.LastStartFailure == UnproductiveExit }
+func (m *Machine) resumeArchitectExit() bool {
+	c := m.claim
+	if c.Role != claim.RoleArchitect || c.State != StateQueued || c.Locator != nil || c.Over || c.StopHolds() {
+		return false
+	}
+	switch c.ArchitectExitStep {
+	case ArchitectExitRead:
+		if _, armed := m.timers[TimerExitRead]; !armed && m.deps.ExitAwaits != nil {
+			m.arm(TimerExitRead, m.deps.Timeouts.Probe, "")
+		}
+	case ArchitectExitRelaunch:
+		m.reviveAfterWindow(m.deps.Clock.Now(), "unproductive exit", false, true, StartWork{}, reviveSession{charged: true}, nil)
+	default:
+		return false
+	}
+	return true
+}
 
 // forgetUnproductiveExits ends a run of unproductive exits at an exit that leaves work open. An architect that
 // reached ready counts failed launches only in such a run, so the count goes whether or not a restore cleared
 // the run's start failure.
 func (m *Machine) forgetUnproductiveExits() {
+	m.claim.ArchitectExitStep, m.claim.ArchitectExitStreak = "", 0
 	m.claim.Budgets.LaunchFailures = 0
 	m.clearLaunchFailures()
-	if m.claim.exitedUnproductive() {
+	if m.claim.LastStartFailure == UnproductiveExit {
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
 	}
 }

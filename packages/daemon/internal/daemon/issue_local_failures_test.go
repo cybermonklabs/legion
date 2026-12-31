@@ -111,9 +111,12 @@ func TestEachIssuesObligationOutlivesItsDeadArchitectAndReachesItsCurrentArchite
 	architectClaim(t, sup, "LEGION-1", supervise.StateLaunching)
 	architectClaim(t, sup, "LEGION-2", supervise.StateLaunching)
 	limits := supervise.Limits{LaunchFailures: 3}
-	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: limits}
+	queueFailure := func(issue string, count int) {
+		notice := architectFailingNotice(failingArchitect(t, issue, count), limits)
+		enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, notice, time.Now()))
+	}
 
-	w.architectLaunchesFailing(failingArchitect(t, "LEGION-2", 3))
+	queueFailure("LEGION-2", 3)
 	waitForOutboxRows(t, pool, 1)
 	worker := record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Testing,
 		Reason: "LEGION-3's tester ran out of launches", Failure: &record.NoticeFailure{Cause: string(supervise.CauseProviderError),
@@ -121,7 +124,7 @@ func TestEachIssuesObligationOutlivesItsDeadArchitectAndReachesItsCurrentArchite
 			LaunchFailures: record.FailureBudget{Count: 3, Limit: 3}}}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-3", worker, time.Now()))
 	for _, failures := range []int{3, 6} {
-		w.architectLaunchesFailing(failingArchitect(t, "LEGION-1", failures))
+		queueFailure("LEGION-1", failures)
 	}
 	waitForOutboxRows(t, pool, 4)
 
@@ -203,8 +206,10 @@ func TestOneProviderOutageAcrossManySessionsTellsEachOwnerOfItsOwnAndNobodyOfAll
 		w.providerErrorRunReached(supervise.Claim{Token: mustClaimToken(t, s.issue, s.role), Project: "legion", Tree: "LEGION-1", Issue: s.issue,
 			Role: s.role, Generation: 1, ProviderErrorRun: 6}, reason)
 	}
-	w.architectLaunchesFailing(failingArchitect(t, "LEGION-1", 3))
-	w.architectLaunchesFailing(failingArchitect(t, "LEGION-2", 3))
+	for _, issue := range []string{"LEGION-1", "LEGION-2"} {
+		notice := architectFailingNotice(failingArchitect(t, issue, 3), w.limits)
+		enqueueOutbox(t, pool, w.records, mustOutboxRow(t, issue, notice, time.Now()))
+	}
 	waitForOutboxRows(t, pool, 6)
 
 	type told struct {
@@ -258,12 +263,14 @@ func TestOneProviderOutageAcrossManySessionsTellsEachOwnerOfItsOwnAndNobodyOfAll
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	architectClaim(t, sup, "LEGION-2", supervise.StateLaunching)
 	publisher := &everyTopicPublisher{holderPublisher: &holderPublisher{}}
+	clock := time.Now()
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: w.records, notices: publisher, supervisor: sup,
-		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	for tick := range 3 {
+		project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	for tick := 0; tick < len(want) && outboxRows(t, pool) > 0; tick++ {
 		if err := runner.RunOnce(runCtx(t)); err != nil {
 			t.Fatalf("tick %d: %v", tick, err)
 		}
+		clock = clock.Add(2 * time.Minute)
 	}
 	if _, delivered := publisher.snapshot(); len(delivered) != len(want) || outboxRows(t, pool) != 0 {
 		t.Fatalf("delivered %v with %d rows left, want one publish for each of the %d sessions: nothing sums the outage",

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 func TestAnArchitectsExitWithNothingOpenCountsAsAFailedLaunchAndLaunchesItAgain(t *testing.T) {
@@ -122,4 +123,47 @@ func TestAnArchitectsExitWhoseReadFailedIsReadAgainAndLaunchesItAgainWithNothing
 		t.Fatalf("the architect was launched %d times after the read again found nothing open, want once", launches()-before)
 	}
 	h.relaunched()
+}
+
+func TestAnArchitectsExitReadIsResumedAfterRestart(t *testing.T) {
+	t.Parallel()
+	var readFails atomic.Bool
+	readFails.Store(true)
+	h, launches := unproductiveArchitect(t, func(context.Context, Claim) (bool, error) {
+		if readFails.Load() {
+			return false, errors.New("Dispatch is unavailable")
+		}
+		return false, nil
+	})
+	h.start(h.store.load(h.token))
+	h.reach(StateReady)
+	before := launches()
+	h.exit()
+	h.wantState(StateQueued)
+	h.restart()
+	h.m.ResumeArchitectExit()
+	readFails.Store(false)
+	h.advance(testProbe)
+	h.advance(wakeInterval + wakePart)
+	if got := launches() - before; got != 1 {
+		t.Fatalf("the restored claim made %d launches after Dispatch recovered, want one", got)
+	}
+}
+
+func TestARefusedRelaunchDoesNotResetTheArchitectsConsecutiveEmptyExits(t *testing.T) {
+	t.Parallel()
+	h, _ := unproductiveArchitect(t, func(context.Context, Claim) (bool, error) { return false, nil })
+	h.start(h.store.load(h.token))
+	h.reach(StateReady)
+	h.rt.ScriptResume(fake.SpawnResult{Err: errors.New("runtime refused the first resume")})
+	h.exit()
+	h.advance(wakeInterval + wakePart)
+	if got := len(h.calls("Resume")); got != 2 {
+		t.Fatalf("the runtime saw %d resume attempts, want the refusal and the successful retry", got)
+	}
+	h.relaunched()
+	h.exit()
+	if got := h.store.load(h.token).Budgets.LaunchFailures; got != 2 {
+		t.Fatalf("the second exit with nothing open left %d failed launches, want both exits counted", got)
+	}
 }

@@ -126,133 +126,132 @@ type overrides struct {
 }
 
 type plan struct {
-	identityAs               func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
-	knownIdentity            func(app appauth.AppRole) (runtime.GitIdentity, bool)
-	repository               func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
-	launchRepository         func(ctx context.Context, issue string) (launchRepository, error)
-	recordedRepository       func(ctx context.Context, issue string) (string, error)
-	ensureWorkspace          func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	provisionTask            func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error)
-	prepareReview            func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
-	roleFile                 func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
-	controllerRoleFile       func(ctx context.Context) (prompts.RepositoryRole, error)
-	repositoryRoles          func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
-	controllerRepository     func(ctx context.Context) (api.ControllerRepository, error)
-	controllerSkills         func() []api.RepositorySkillFile
-	owner                    func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
-	repositories             *repositories
-	installed                *appauth.Installed
-	left                     *appauth.LeftOut
-	stepStands               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	recordStartFailure       func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
-	waitHolds                func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
-	waitTaskCurrent          func(context.Context, supervise.Claim, string) (bool, error)
-	lookHolds                func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
-	retroWakeHolds           func(ctx context.Context, issue string) (bool, error)
-	retroAfterCloseHolds     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	rootHears                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	rootTask                 func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
-	designNews               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	agentProgramRole         func(claim.Role) bool
-	taskText                 func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	reportTaskText           func(context.Context, supervise.Claim, supervise.Delivery) string
-	retireBoundReports       func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
-	readReportRetryStart     func(context.Context, supervise.Claim) (supervise.StartWork, error)
-	workingCopy              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	treeClosable             func(ctx context.Context, c supervise.Claim) (bool, error)
-	phaseRole                func(ctx context.Context, issue string) (claim.Role, error)
-	waitsOnChildren          func(ctx context.Context, c supervise.Claim) (bool, error)
-	exitAwaits               func(ctx context.Context, c supervise.Claim) (bool, error)
-	cacheRepositories        func() []ghrepo.Repository
-	memoryGuardKills         *memoryGuardKills
-	agentRuns                *taskwayRuns
-	agentRegistry            *taskway.Registry
-	setAgentRuns             func(*taskwayRuns)
-	volumeReports            *volumeTrimReports
-	launchRounds             *launchRounds
-	launchMarks              *launchMarks
-	pauseFlag                *pauseFlag
-	taskConfirmed            func(context.Context, supervise.Claim)
-	taskStartDue             func(supervise.Claim)
-	launchStarted            func(c supervise.Claim) bool
-	workerEvent              func(context.Context, workerevent.Event) error
-	workerEventsWith         func(context.Context, []workerevent.Event, func(context.Context) error) error
-	workerPrompt             func(context.Context, workerevent.Event, supervise.Delivery, string) error
-	workerRelease            string
-	sessionLost              func(c supervise.Claim, cause supervise.SessionLoss, detail string)
-	sessionStoreFault        func(c supervise.Claim, detail string)
-	providerErrorRunReached  func(c supervise.Claim, reason string)
-	architectLaunchesFailing func(c supervise.Claim)
-	claimWriteRefused        func(supervise.WriteRefusal)
-	tools                    map[string]string
-	project                  string
-	operatorToken            string
-	stateToken               string
-	secrets                  map[string]string
-	listener                 listenerCredential
-	roleSide                 notify.Roles
-	nats                     natsConnection
-	instructions             string
-	instructionsCopies       *instructionsCopies
-	planGuidance             string
-	hookPrompts              map[string]string
-	prompts                  *prompts.Composer
-	commandPrompts           *prompts.Composer
-	roleReferences           promptrefs.Names
-	stream                   string
-	newRuntime               runtimeFactory
-	gate                     func(ctx context.Context) error
-	launchGate               func(ctx context.Context) error
-	probe                    func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
-	clusterCheck             func(ctx context.Context) error
-	claimsCheck              func(ctx context.Context, st *store.Store) error
-	modelFallback            func(ctx context.Context) string
-	clock                    supervise.Clock
-	podStartClock            supervise.Clock
-	orphanSweep              time.Duration
-	bootCall                 time.Duration
-	bootClaimClock           legionclock.Clock
-	bootCallBegan            func(call string, began, deadline time.Time)
-	podLoadSettle            time.Duration
-	releaseTiming            projectReleaseTiming
-	controllerRetry          time.Duration
-	keeperTicks              <-chan time.Time
-	claimIndexRetry          func(attempt int) time.Duration
-	stopBudget               time.Duration
-	stopBegan                func()
-	secretsEnroller          supervise.Enroller
-	secretsRegistrar         supervise.Registrar
-	pluginRelaunchable       bool
-	plugins                  *runtime.PluginInstall
-	pluginsSource            string
-	secretsLogin             *cipher.Client
-	beforeServingLatched     func(ctx context.Context)
-	checkLaunch              func(context.Context, supervise.Claim) error
-	checkProcessStart        func(context.Context, supervise.Claim) error
-	orderProcessStart        runtime.OrderProcessStart
-	codexIssues              *codexIssuePolicy
-	release                  *projectRelease
-	enqueue                  func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	holdOutbox               func(record.OutboxRow) bool
-	outboxLaneCount          func(int)
-	beforeStartTask          func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
-	passedStartStop          func(ctx context.Context, row record.OutboxRow)
-	beforeStartRecord        func(ctx context.Context, row record.OutboxRow)
-	beforeStartCut           func(ctx context.Context, request supervise.RequestEnd)
-	beforeProcessStart       func(ctx context.Context, c supervise.Claim)
-	gateRegistrationRead     func(ctx context.Context, issue string)
-	beforeOutboxStatusWrite  func(record.OutboxRow)
-	dropConsumedEvent        func(intake.Fact) bool
-	failOutboxFinish         func(record.OutboxRow) error
-	streamWaitBegan          func(claim.Token)
-	beforeDecision           func(claim.Token, supervise.Event)
-	streamListen             func(network, address string) (net.Listener, error)
-	fleetAlerts              func(*fleetalert.Writer)
-	totalsClock              supervise.Clock
-	beforeKeepFinal          func(stream.FinalTotals)
-	paneModes                paneuser.Modes
-	paneActs                 paneActs
-	projectHold              *projectHold
+	identityAs              func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
+	knownIdentity           func(app appauth.AppRole) (runtime.GitIdentity, bool)
+	repository              func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
+	launchRepository        func(ctx context.Context, issue string) (launchRepository, error)
+	recordedRepository      func(ctx context.Context, issue string) (string, error)
+	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
+	provisionTask           func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error)
+	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
+	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
+	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
+	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
+	controllerRepository    func(ctx context.Context) (api.ControllerRepository, error)
+	controllerSkills        func() []api.RepositorySkillFile
+	owner                   func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
+	repositories            *repositories
+	installed               *appauth.Installed
+	left                    *appauth.LeftOut
+	stepStands              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	recordStartFailure      func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
+	waitHolds               func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
+	waitTaskCurrent         func(context.Context, supervise.Claim, string) (bool, error)
+	lookHolds               func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
+	retroWakeHolds          func(ctx context.Context, issue string) (bool, error)
+	retroAfterCloseHolds    func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
+	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	agentProgramRole        func(claim.Role) bool
+	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
+	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
+	readReportRetryStart    func(context.Context, supervise.Claim) (supervise.StartWork, error)
+	workingCopy             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)
+	phaseRole               func(ctx context.Context, issue string) (claim.Role, error)
+	waitsOnChildren         func(ctx context.Context, c supervise.Claim) (bool, error)
+	exitAwaits              func(ctx context.Context, c supervise.Claim) (bool, error)
+	cacheRepositories       func() []ghrepo.Repository
+	memoryGuardKills        *memoryGuardKills
+	agentRuns               *taskwayRuns
+	agentRegistry           *taskway.Registry
+	setAgentRuns            func(*taskwayRuns)
+	volumeReports           *volumeTrimReports
+	launchRounds            *launchRounds
+	launchMarks             *launchMarks
+	pauseFlag               *pauseFlag
+	taskConfirmed           func(context.Context, supervise.Claim)
+	taskStartDue            func(supervise.Claim)
+	launchStarted           func(c supervise.Claim) bool
+	workerEvent             func(context.Context, workerevent.Event) error
+	workerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
+	workerPrompt            func(context.Context, workerevent.Event, supervise.Delivery, string) error
+	workerRelease           string
+	sessionLost             func(c supervise.Claim, cause supervise.SessionLoss, detail string)
+	sessionStoreFault       func(c supervise.Claim, detail string)
+	providerErrorRunReached func(c supervise.Claim, reason string)
+	claimWriteRefused       func(supervise.WriteRefusal)
+	tools                   map[string]string
+	project                 string
+	operatorToken           string
+	stateToken              string
+	secrets                 map[string]string
+	listener                listenerCredential
+	roleSide                notify.Roles
+	nats                    natsConnection
+	instructions            string
+	instructionsCopies      *instructionsCopies
+	planGuidance            string
+	hookPrompts             map[string]string
+	prompts                 *prompts.Composer
+	commandPrompts          *prompts.Composer
+	roleReferences          promptrefs.Names
+	stream                  string
+	newRuntime              runtimeFactory
+	gate                    func(ctx context.Context) error
+	launchGate              func(ctx context.Context) error
+	probe                   func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
+	clusterCheck            func(ctx context.Context) error
+	claimsCheck             func(ctx context.Context, st *store.Store) error
+	modelFallback           func(ctx context.Context) string
+	clock                   supervise.Clock
+	podStartClock           supervise.Clock
+	orphanSweep             time.Duration
+	bootCall                time.Duration
+	bootClaimClock          legionclock.Clock
+	bootCallBegan           func(call string, began, deadline time.Time)
+	podLoadSettle           time.Duration
+	releaseTiming           projectReleaseTiming
+	controllerRetry         time.Duration
+	keeperTicks             <-chan time.Time
+	claimIndexRetry         func(attempt int) time.Duration
+	stopBudget              time.Duration
+	stopBegan               func()
+	secretsEnroller         supervise.Enroller
+	secretsRegistrar        supervise.Registrar
+	pluginRelaunchable      bool
+	plugins                 *runtime.PluginInstall
+	pluginsSource           string
+	secretsLogin            *cipher.Client
+	beforeServingLatched    func(ctx context.Context)
+	checkLaunch             func(context.Context, supervise.Claim) error
+	checkProcessStart       func(context.Context, supervise.Claim) error
+	orderProcessStart       runtime.OrderProcessStart
+	codexIssues             *codexIssuePolicy
+	release                 *projectRelease
+	enqueue                 func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
+	holdOutbox              func(record.OutboxRow) bool
+	outboxLaneCount         func(int)
+	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	passedStartStop         func(ctx context.Context, row record.OutboxRow)
+	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
+	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
+	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
+	gateRegistrationRead    func(ctx context.Context, issue string)
+	beforeOutboxStatusWrite func(record.OutboxRow)
+	dropConsumedEvent       func(intake.Fact) bool
+	failOutboxFinish        func(record.OutboxRow) error
+	streamWaitBegan         func(claim.Token)
+	beforeDecision          func(claim.Token, supervise.Event)
+	streamListen            func(network, address string) (net.Listener, error)
+	fleetAlerts             func(*fleetalert.Writer)
+	totalsClock             supervise.Clock
+	beforeKeepFinal         func(stream.FinalTotals)
+	paneModes               paneuser.Modes
+	paneActs                paneActs
+	projectHold             *projectHold
 }
 
 func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {

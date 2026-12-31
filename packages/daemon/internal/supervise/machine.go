@@ -116,6 +116,8 @@ type Claim struct {
 	Over                         bool `json:"-"`
 	Budgets                      Budgets
 	LaunchFailureTimes           []time.Time
+	ArchitectExitStreak          int               `json:"-"`
+	ArchitectExitStep            ArchitectExitStep `json:"-"`
 	Readmissions                 Readmissions
 	Failure                      string
 	PodEnd                       string
@@ -440,37 +442,36 @@ type Deps struct {
 	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
 	// the claim's task process start (ErrTaskStartPaced), and its turn has come. It runs on the machine, so it
 	// must not wait for the roster's pass. Nil leaves task process starts unpaced.
-	TaskStartDue             func(c Claim)
-	RetireBoundReports       func(context.Context, Claim) (ReportRetirement, error)
-	ReadReportRetryStart     func(context.Context, Claim) (StartWork, error)
-	WorkingCopy              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	TreeClosable             func(ctx context.Context, c Claim) (bool, error)
-	ClaimActivity            func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
-	PluginContract           int
-	PluginRelaunchable       bool
-	NoPluginInstall          func(c Claim) bool
-	RefreshHeld              func(ctx context.Context, c Claim, contract int, since time.Time) error
-	ProjectReleaseHolds      func() bool
-	PaneDataDirs             func(c Claim) []string
-	TaskConfirmed            func(c Claim)
-	RecordStartFailure       func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
-	LaunchStarted            func(c Claim) bool
-	SessionLost              func(c Claim, cause SessionLoss, detail string)
-	SessionStoreFault        func(c Claim, detail string)
-	SessionGone              func(session string)
-	RoleHolder               func(ctx context.Context, role string) (notify.Holder, error)
-	ProviderErrorRunReached  func(c Claim, reason string)
-	ArchitectLaunchesFailing func(c Claim)
-	PromptAnswersReached     func(ctx context.Context, c Claim, reason string) (bool, error)
-	ClaimWriteRefused        func(WriteRefusal)
-	Paused                   func() (int64, bool)
-	PausedController         func() (int64, bool)
-	PauseStands              func(ctx context.Context, pause int64) error
-	PauseLaunchOwed          func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
-	Worker                   func(context.Context) context.Context
-	BoundWrite               func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
-	BeforeStartCut           func(ctx context.Context, request RequestEnd)
-	BeforeProcessStart       func(ctx context.Context, c Claim)
+	TaskStartDue            func(c Claim)
+	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
+	ReadReportRetryStart    func(context.Context, Claim) (StartWork, error)
+	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
+	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
+	PluginContract          int
+	PluginRelaunchable      bool
+	NoPluginInstall         func(c Claim) bool
+	RefreshHeld             func(ctx context.Context, c Claim, contract int, since time.Time) error
+	ProjectReleaseHolds     func() bool
+	PaneDataDirs            func(c Claim) []string
+	TaskConfirmed           func(c Claim)
+	RecordStartFailure      func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
+	LaunchStarted           func(c Claim) bool
+	SessionLost             func(c Claim, cause SessionLoss, detail string)
+	SessionStoreFault       func(c Claim, detail string)
+	SessionGone             func(session string)
+	RoleHolder              func(ctx context.Context, role string) (notify.Holder, error)
+	ProviderErrorRunReached func(c Claim, reason string)
+	PromptAnswersReached    func(ctx context.Context, c Claim, reason string) (bool, error)
+	ClaimWriteRefused       func(WriteRefusal)
+	Paused                  func() (int64, bool)
+	PausedController        func() (int64, bool)
+	PauseStands             func(ctx context.Context, pause int64) error
+	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
+	Worker                  func(context.Context) context.Context
+	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
+	BeforeStartCut          func(ctx context.Context, request RequestEnd)
+	BeforeProcessStart      func(ctx context.Context, c Claim)
 	// StopRow takes an outbox row id of its own when a person or the controller stops a claim. The stop writes
 	// it as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
 	// Nil takes no row: the mark then holds back only rows up to the claim's own last start row.
@@ -2361,7 +2362,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 			c := m.claim
 			// A task's start request makes an exact claim's launches. An architect whose exit left its issue
 			// nothing open has no task to start it, so its run of unproductive exits launches it again.
-			unproductive := c.Role == claim.RoleArchitect && c.exitedUnproductive()
+			unproductive := c.Role == claim.RoleArchitect && c.ArchitectExitStep == ArchitectExitRelaunch
 			asked := requested && c.Role == claim.RoleArchitect && c.Start.Generation != 0 && !c.ProcessEndedAt().IsZero()
 			if !unproductive && !asked || c.Pending != nil && c.Pending.TaskLaunch != nil {
 				return nil
@@ -2745,6 +2746,9 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 
 func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (token string, err error) {
 	m.claim.State, m.claim.BootRelaunchOwed = StateLaunching, false
+	if m.claim.ArchitectExitStep == ArchitectExitRead {
+		m.claim.ArchitectExitStep = ""
+	}
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
 	m.nameStart()
@@ -3702,6 +3706,7 @@ func (m *Machine) endClaim(ctx context.Context, state ClaimState, cause FailureC
 func (m *Machine) persistEndedClaim(ctx context.Context, state ClaimState, cause FailureCause, why string) error {
 	m.claim.State, m.claim.Failure = state, why
 	m.claim.BootRelaunchOwed = false
+	m.claim.ArchitectExitStep = ""
 	m.claim.FailureCause, m.claim.FailedAt = cause, m.deps.Clock.Now()
 	m.claim.PendingCause = ""
 	m.claim.endSignOffMark()
@@ -4348,6 +4353,9 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	}
 	if c.Locator != nil && c.Start != (StartWork{}) {
 		c.Start, changed = StartWork{}, true
+	}
+	if c.ArchitectExitStep != "" && (c.Locator != nil || c.StopHolds() || c.Over) {
+		c.ArchitectExitStep, changed = "", true
 	}
 	if c.Locator == nil {
 		if c.DeathCharged {

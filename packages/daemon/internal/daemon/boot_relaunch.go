@@ -107,11 +107,15 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 }
 
 func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.Token, m *supervise.Machine) releaseOutcome {
+	if !m.Published().BootRelaunchOwed && m.ResumeArchitectExit() {
+		return releaseSettled
+	}
 	if exact, err := s.recoverUnfinishedTaskProcess(ctx, m); exact || err != nil {
 		if err != nil {
 			s.log.Warn("recover the task process", "claim", token, "error", err)
 			return releaseRefused
 		}
+		m.ResumeArchitectExit()
 		return releaseSettled
 	}
 	released, err := m.ReleaseUnfinishedLaunch(ctx)
@@ -125,6 +129,9 @@ func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.To
 	c := m.Claim()
 	if !released || c.State != supervise.StateQueued || c.Locator != nil {
 		s.log.Info("supervise: unrecorded launch settled without relaunch", "claim", token, "state", c.State)
+		return releaseSettled
+	}
+	if m.ResumeArchitectExit() {
 		return releaseSettled
 	}
 	return releaseQueued

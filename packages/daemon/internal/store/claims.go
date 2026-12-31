@@ -70,7 +70,8 @@ const claimColumnsBeforeBootRelaunch = `select c.token, c.project, c.tree, c.iss
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
 	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
-const claimColumns = claimColumnsBeforeBootRelaunch + `, c.boot_relaunch_owed, c.exhausted_at`
+const claimColumnsBeforeArchitectExit = claimColumnsBeforeBootRelaunch + `, c.boot_relaunch_owed, c.exhausted_at`
+const claimColumns = claimColumnsBeforeArchitectExit + `, c.architect_exit_streak, c.architect_exit_step`
 const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 const claimSelect = claimColumns + claimFrom
 
@@ -209,6 +210,15 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 	return over, err
 }
 
+func (s *Store) architectFailureAtLimit(c supervise.Claim) *architectFailurePublication {
+	p := s.architectFailures.Load()
+	count := c.Budgets.LaunchFailures
+	if p == nil || p.limit <= 0 || c.Role != claim.RoleArchitect || c.Issue == "" || count <= 0 || count%p.limit != 0 {
+		return nil
+	}
+	return p
+}
+
 func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (over, stale bool, err error) {
 	if err := clearAtEpoch(ctx, tx, c); err != nil {
 		return false, false, err
@@ -226,7 +236,8 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 	}
 	holders, left := s.queuesRoleHolders(c), s.queuesLeftSessionRelease(c)
 	worker := s.queuesWorker(c)
-	if !holders && !left && worker == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+	failure := s.architectFailureAtLimit(c)
+	if !holders && !left && worker == nil && failure == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
 		over, err := save(ctx, tx, c)
 		return over, false, err
 	}
@@ -240,6 +251,11 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 	over, err = save(ctx, tx, c)
 	if err != nil {
 		return false, false, err
+	}
+	if failure != nil && stored.role == claim.RoleArchitect && !over && stored.launchFailures < c.Budgets.LaunchFailures {
+		if err := failure.queue(ctx, tx, c); err != nil {
+			return false, false, fmt.Errorf("queue the launch failure notice of %s: %w", c.Token, err)
+		}
 	}
 	if holders && (roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) || over != stored.over) {
 		queued, err := EnqueueRoleHolders(ctx, tx, c.Project, c.Issue, time.Now().UTC())
@@ -265,22 +281,23 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 }
 
 type storedClaim struct {
-	state       supervise.ClaimState
-	session     string
-	over        bool
-	hasProcess  bool
-	role        claim.Role
-	generation  uint64
-	incarnation string
+	state          supervise.ClaimState
+	session        string
+	over           bool
+	hasProcess     bool
+	role           claim.Role
+	generation     uint64
+	incarnation    string
+	launchFailures int
 }
 
 func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, session *string
 	err := tx.QueryRow(ctx, `select state, session, over, locator is not null, role, generation,
-		coalesce(locator->>'incarnation', '') from claims where token = $1 for update`,
+		coalesce(locator->>'incarnation', ''), launch_failures from claims where token = $1 for update`,
 		string(c.Token)).Scan(&storedState, &session, &stored.over, &stored.hasProcess, &stored.role, &stored.generation,
-		&stored.incarnation)
+		&stored.incarnation, &stored.launchFailures)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return stored, nil
 	}
@@ -438,12 +455,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
 		release_stopped, terminal_capability_hash, terminal_capability_generation, stopped_start_row, native_task_start_binding, boot_relaunch_owed,
-		exhausted_at)
+		exhausted_at, architect_exit_streak, architect_exit_step)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101, $102, $103)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -541,6 +558,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		session_agent = excluded.session_agent,
 		role_entries = excluded.role_entries,
 		launch_failure_times = excluded.launch_failure_times,
+		architect_exit_streak = excluded.architect_exit_streak,
+		architect_exit_step = excluded.architect_exit_step,
 		readmissions = excluded.readmissions,
 		wake_place = excluded.wake_place,
 		answered_model = excluded.answered_model,
@@ -627,6 +646,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
 		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled, exhaustedAtOf(c),
+		c.ArchitectExitStreak, string(c.ArchitectExitStep),
 	).Scan(&over)
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -671,6 +691,7 @@ type int4Column struct {
 func claimInt4Columns(c supervise.Claim) []int4Column {
 	return []int4Column{
 		{"launch_failures", c.Budgets.LaunchFailures},
+		{"architect_exit_streak", c.ArchitectExitStreak},
 		{"deaths", c.Budgets.Deaths},
 		{"prompt_failures", c.Budgets.PromptFailures},
 		{"prompt_retires", c.Budgets.PromptRetires},
@@ -778,17 +799,23 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 	if !errors.As(err, &pgErr) || pgErr.Code != "42703" {
 		return claims, err
 	}
-	var hasBootRelaunch bool
-	if checkErr := tx.QueryRow(ctx, `select exists (
-		select 1 from pg_attribute where attrelid = 'claims'::regclass
-		and attname = 'boot_relaunch_owed' and not attisdropped
-	)`).Scan(&hasBootRelaunch); checkErr != nil {
+	var hasBootRelaunch, hasArchitectExit bool
+	if checkErr := tx.QueryRow(ctx, `select
+		count(*) filter (where attname = 'boot_relaunch_owed') = 1,
+		count(*) filter (where attname = 'architect_exit_step') = 1
+		from pg_attribute where attrelid = 'claims'::regclass and not attisdropped
+		and attname in ('boot_relaunch_owed', 'architect_exit_step')
+	`).Scan(&hasBootRelaunch, &hasArchitectExit); checkErr != nil {
 		return nil, errors.Join(err, fmt.Errorf("check the live claims schema: %w", checkErr))
 	}
-	if hasBootRelaunch {
+	if hasArchitectExit {
 		return nil, err
 	}
-	return read(claimColumnsBeforeBootRelaunch + `, false, null::timestamptz` + claimFrom)
+	columns := claimColumnsBeforeArchitectExit
+	if !hasBootRelaunch {
+		columns = claimColumnsBeforeBootRelaunch + `, false, null::timestamptz`
+	}
+	return read(columns + `, 0, ''` + claimFrom)
 }
 
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
@@ -1532,7 +1559,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
-		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &c.BootRelaunchOwed, &exhaustedAt)
+		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &c.BootRelaunchOwed, &exhaustedAt,
+		&c.ArchitectExitStreak, &c.ArchitectExitStep)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
