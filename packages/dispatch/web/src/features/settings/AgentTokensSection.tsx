@@ -333,7 +333,7 @@ export function AgentTokensSection(): ReactNode {
   const callerRefusal = me.isError
     ? {
         message: CALLER_UNREAD,
-        onRetry: () => void me.refetch(),
+        onRetry: () => me.refetch(),
         retrying: me.isFetching,
       }
     : undefined;
@@ -448,7 +448,7 @@ export function AgentTokensSection(): ReactNode {
         <div className="mt-6">
           <QueryError
             message="Couldn't load agent tokens."
-            onRetry={() => void tokens.refetch()}
+            onRetry={() => tokens.refetch()}
             retrying={tokens.isFetching}
           />
         </div>
@@ -505,7 +505,7 @@ export function AgentTokensSection(): ReactNode {
             projects.isError ? (
               <QueryError
                 message="Could not check the token's projects."
-                onRetry={() => void projects.refetch()}
+                onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}
               />
             ) : (

@@ -106,7 +106,7 @@ export function RevocableList<Row>({
         <div className="mt-6">
           <QueryError
             message={`Couldn't load ${noun}.`}
-            onRetry={() => void query.refetch()}
+            onRetry={() => query.refetch()}
             retrying={query.isFetching}
           />
         </div>
