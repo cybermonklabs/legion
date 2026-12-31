@@ -148,6 +148,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	case walkOwnsSplitPods:
 		s.log.Info("supervise: the claims of this issue run in two pods; their update round waits for the replacement in flight",
 			"issue", issue)
+		s.endWaitsOnLeftPod(issue, group)
 		return nil
 	case walkOwnsPodlessRound:
 		return s.podlessRound(ctx, issue, group, openPodRound(group), waiting, clock)
@@ -1681,6 +1682,7 @@ func (s *supervision) endRoundOverAGonePod(ctx context.Context, issue string, gr
 	if round == "" {
 		s.log.Info("supervise: the pod this issue's claims record is not there, and no update round is open over it; nothing is decided of this issue",
 			"issue", issue, "pod", pod)
+		s.endWaitsOnLeftPod(issue, group)
 		return
 	}
 	s.endRoundWhosePodWent(ctx, issue, s.noticeGroup(group), round, pod, podNotThereOverLine, podDeparture{})
@@ -1943,6 +1945,40 @@ func (s *supervision) postRoundEnd(issue string, group []supervise.Claim, round 
 		}
 	}
 }
+
+// endWaitsOnLeftPod ends each start's wait on a pod that the issue's Sandbox no longer holds, once the Sandbox holds
+// another pod. A pod replaced from outside has no update round, so no round's end reaches a start that waited for it,
+// and the walk reads the issue's claims as waiting on a pod that is gone, or, beside a claim that waits on the new pod,
+// on two pods; over neither it opens a round. That also holds the wait the daemon keeps for a start it no longer
+// makes, such as a retro that was lost. A supervised claim that is in no round over the pod it waits on takes that
+// pod's end as a round's end (supervise endPodUpdate): its start goes again, and the next walk reads it as waiting on
+// no pod. A member of a round over that pod gets its end when the walk ends that round.
+func (s *supervision) endWaitsOnLeftPod(issue string, group []supervise.Claim) {
+	if !slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.Locator == nil && podOf(c.AwaitsPod) != "" }) {
+		return
+	}
+	pods, ok := s.runtime.(runtime.IssuePodReader)
+	if !ok {
+		return
+	}
+	live, read := pods.IssuePod(issue)
+	if !read || live == "" {
+		return
+	}
+	for _, c := range group {
+		left := podOf(c.AwaitsPod)
+		round := supervise.PodRound(left)
+		if c.Locator != nil || left == "" || left == live || memberOf(c, round) || supervise.IsGone(c.State) {
+			continue
+		}
+		if _, held := s.supervisor.Machine(c.Token); held {
+			s.log.Info(leftPodWaitEndsLine, "issue", issue, "claim", c.Token, "pod", left, "live", live)
+			s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
+		}
+	}
+}
+
+const leftPodWaitEndsLine = "supervise: a start of this issue waits for a pod the issue's Sandbox no longer holds, in no update round; that wait ends as a round's end would end it"
 
 func (s *supervision) keepEndedRound(issue, round string) {
 	s.podUpdateEndedMu.Lock()
