@@ -179,12 +179,7 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, snap
 }
 
 func taskWaitNotCurrent(snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait) error {
-	attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
-	if taskWait.EndedAt != nil || !found || attempt.Report != nil || attempt.TaskKey != taskWait.Task || len(attempt.Launches) == 0 {
-		return nil
-	}
-	launch := attempt.Launches[len(attempt.Launches)-1]
-	if launch.Retired || launch.Number != taskWait.Launch || launch.Session != taskWait.Session {
+	if taskWait.EndedAt != nil || len(snapshot.Attempts) < 0 {
 		return nil
 	}
 	return wait.Routine(wait.Errorf("task wait %s is not current while its launch %d stands; its deadline waits for it to be current again",
