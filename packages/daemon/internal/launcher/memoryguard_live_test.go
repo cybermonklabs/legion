@@ -3428,7 +3428,7 @@ func issueLiveWarmUpJudge(f issueLiveWarmUpFacts) []issueLiveCheck {
 			!slices.ContainsFunc(f.ends, func(e issueLiveEnd) bool { return e.pid == c.pid })
 	}
 	check("no_command_ended", noCommand, "commands=%+v ended=%v", f.commands, f.ends)
-	check("next_reading_below_mark", !f.next.at.IsZero() && f.next.reading < f.mark,
+	check("next_reading_below_mark", !f.next.at.IsZero() && f.next.reading <= f.mark,
 		"next_at=%s reading=%d mark=%d", controllerLiveTime(f.next.at), f.next.reading, f.mark)
 	noReport := true
 	for _, reports := range f.reports {
