@@ -3,8 +3,10 @@ package envoyops_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -165,6 +167,44 @@ func TestViewConfigNamesTheBearersKindWithoutResolvingIt(t *testing.T) {
 			}
 			if strings.Contains(asJSON(t, view), "secret-") {
 				t.Errorf("the view holds a secret: %s", asJSON(t, view))
+			}
+		})
+	}
+}
+
+func TestViewConfigReadsTheSettingsFileOnce(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("a pipe reopened through /proc/self/fd is a Linux path")
+	}
+	for _, row := range []struct {
+		token string
+		kind  string
+	}{
+		{"secret-literal", "literal"},
+		{"!echo secret-command", "command"},
+		{"", "empty"},
+	} {
+		t.Run(row.kind, func(t *testing.T) {
+			e := newConfigEnv(t)
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			if _, err := w.WriteString(asJSON(t, map[string]any{"envoy": map[string]any{"enabled": true, "token": row.token}})); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			view, err := envoyops.ViewConfig(e.config(fmt.Sprintf("/proc/self/fd/%d", r.Fd())))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if view.Bearer.Source == nil || *view.Bearer.Source != "envoy.token" || view.Bearer.Kind != row.kind {
+				t.Errorf("bearer %s from a file that can be read once, want envoy.token %s", asJSON(t, view.Bearer), row.kind)
 			}
 		})
 	}
