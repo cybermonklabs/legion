@@ -1534,7 +1534,7 @@ func (l *unreadableLiveServer) result(t *testing.T, issue string) (string, strin
 			CheckIssueKey string `json:"check_issue_key"`
 		} `json:"result"`
 	}
-	l.write(t, "a result of "+issue, "/api/v1/issues/"+issue+"/results", map[string]any{
+	l.write(t, "a result of "+issue, "/api/v2/issues/"+issue+"/results", map[string]any{
 		"check": "c1", "verdict": "fail", "commit": unreadableLiveCommit, "observed": "The row is not kept.",
 	}, &recorded)
 	if recorded.Result.ID == "" || recorded.Result.CheckIssueKey == "" {

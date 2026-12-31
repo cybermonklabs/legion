@@ -53,17 +53,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}))
 			defer listener.Close()
 			overrides["ENVOY_URL"] = listener.URL
-			request := signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice")
+			request := signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v2/agents", nil), "alice")
 			response := httptest.NewRecorder()
 			routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: storetest.Open(t)}).ServeHTTP(response, request)
 			if response.Code != http.StatusOK {
-				t.Fatalf("GET /api/v1/agents: %d %s", response.Code, response.Body.String())
+				t.Fatalf("GET /api/v2/agents: %d %s", response.Code, response.Body.String())
 			}
 			select {
 			case got := <-authorization:
 				return got
 			default:
-				t.Fatal("GET /api/v1/agents answered without calling the listener")
+				t.Fatal("GET /api/v2/agents answered without calling the listener")
 				return ""
 			}
 		}

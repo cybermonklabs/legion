@@ -295,11 +295,11 @@ func listenerBearers(t *testing.T, overrides map[string]string, taken string) []
 	}))
 	defer listener.Close()
 	overrides["ENVOY_URL"] = listener.URL
-	request := signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice")
+	request := signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v2/agents", nil), "alice")
 	response := httptest.NewRecorder()
 	routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: storetest.Open(t)}).ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/agents: %d %s", response.Code, response.Body.String())
+		t.Fatalf("GET /api/v2/agents: %d %s", response.Code, response.Body.String())
 	}
 	close(authorizations)
 	var got []string

@@ -309,21 +309,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			overrides["ENVOY_URL"] = listener.URL
 			response := httptest.NewRecorder()
 			routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: storetest.Open(t)}).
-				ServeHTTP(response, signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice"))
+				ServeHTTP(response, signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v2/agents", nil), "alice"))
 			return response
 		}
 		var logged logtest.Buffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		past := clock.DeadlineAt(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC), true)
 		if response := agents(map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": past.String()}); response.Code != http.StatusServiceUnavailable || reads.Load() != 0 {
-			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: GET /api/v1/agents answered %d %s after %d listener reads, want 503 and no read",
+			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: GET /api/v2/agents answered %d %s after %d listener reads, want 503 and no read",
 				past, response.Code, response.Body.String(), reads.Load())
 		}
 		if line, want := logged.Lines("dispatch: the Envoy listener did not answer"), fmt.Sprintf("call_window=%q", "the end "+past.String()); !strings.Contains(line, want) {
 			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: the refusal's log line is %q, want it to hold %s", past, line, want)
 		}
 		if response := agents(map[string]string{}); response.Code != http.StatusOK || reads.Load() != 1 {
-			t.Errorf("unset: GET /api/v1/agents answered %d %s after %d listener reads, want 200 after one", response.Code, response.Body.String(), reads.Load())
+			t.Errorf("unset: GET /api/v2/agents answered %d %s after %d listener reads, want 200 after one", response.Code, response.Body.String(), reads.Load())
 		}
 	},
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": func(t *testing.T) {

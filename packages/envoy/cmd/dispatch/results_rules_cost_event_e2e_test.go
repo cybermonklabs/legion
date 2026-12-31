@@ -472,7 +472,7 @@ func (b *costBuildEvent) read(t *testing.T, step, issue, at string) {
 	userAgent := fmt.Sprintf("results-rules-cost/%d", len(b.reads))
 	header := asUser(fmt.Sprintf("caller-not-seen-before-%d", len(b.reads)))
 	header.Set("User-Agent", userAgent)
-	target := "/api/v1/issues/" + issue + "/results"
+	target := "/api/v2/issues/" + issue + "/checks"
 	if at != "" {
 		target += "?at=" + at
 	}
@@ -538,9 +538,9 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 		head.requireRan(t)
 		newest := costProvedHeadsEvent[len(costProvedHeadsEvent)-1]
 		proved := head.reads[costStepProvedEvent].body
-		build := rulesChecksEvent(t, proved, "checks", "c-build")
+		build := rulesChecksEvent(t, proved, "items", "c-build")
 		requireCIEvent(t, build, "fail", "failure", newest.commit(), costDerivedEvent(newest.namedBuild()))
-		lint := rulesChecksEvent(t, proved, "checks", "c-lint")
+		lint := rulesChecksEvent(t, proved, "items", "c-lint")
 		requireCIEvent(t, lint, "pass", "success", newest.commit(), costDerivedEvent(newest.laterLint()))
 		for _, at := range costProvedHeadsEvent {
 			verdict, _ := at.verdict()
@@ -548,14 +548,14 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 			requireDerivedEvent(t, lint, costDerivedEvent(at.laterLint()), "pass", rulesActionsAppSlugEvent)
 		}
 		provedAt := head.reads[costStepProvedAtEvent].body
-		buildAt := rulesChecksEvent(t, provedAt, "checks", "c-build")
+		buildAt := rulesChecksEvent(t, provedAt, "items", "c-build")
 		requireCIEvent(t, buildAt, "pass", "success", costReadAtEvent.commit(), costDerivedEvent(costReadAtEvent.namedBuild()))
 		requireDerivedEvent(t, buildAt, costDerivedEvent(costReadAtEvent.namedBuild()), "pass", rulesActionsAppSlugEvent)
-		lintAt := rulesChecksEvent(t, provedAt, "checks", "c-lint")
+		lintAt := rulesChecksEvent(t, provedAt, "items", "c-lint")
 		requireCIEvent(t, lintAt, "pass", "success", costReadAtEvent.commit(), costDerivedEvent(costReadAtEvent.laterLint()))
 		requireDerivedEvent(t, lintAt, costDerivedEvent(costReadAtEvent.laterLint()), "pass", rulesActionsAppSlugEvent)
 		for _, step := range []string{costStepNoneEvent, costStepNoneAtEvent} {
-			docs := rulesChecksEvent(t, head.reads[step].body, "checks", "c-docs")
+			docs := rulesChecksEvent(t, head.reads[step].body, "items", "c-docs")
 			if docs.CI != nil || len(docs.Results) != 1 || docs.Results[0].Verdict != "pass" || docs.Results[0].NegativeControl != rulesNegativeControlEvent {
 				t.Errorf("%s: check c-docs carries ci %+v and results %+v, want no ci and the one pass recorded, naming its negative control", step, docs.CI, docs.Results)
 			}
@@ -564,7 +564,7 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 
 	t.Run("the read loads the matching fixture result and the loaded marker vetoes fallback without a verdict", func(t *testing.T) {
 		head.requireRan(t)
-		check := rulesChecksEvent(t, head.reads[costStepFallbackEvent].body, "checks", "c-build")
+		check := rulesChecksEvent(t, head.reads[costStepFallbackEvent].body, "items", "c-build")
 		if !slices.ContainsFunc(check.Results, func(result rulesResultEvent) bool {
 			return result.ID == head.fallbackResult && result.Verdict == "pass" && result.NegativeControl == rulesNegativeControlEvent
 		}) {
@@ -583,7 +583,7 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 		head.requireRan(t)
 		for index, step := range []string{costStepUnmarkedOneEvent, costStepUnmarkedManyEvent} {
 			for block := 1; block <= 1+2*index; block++ {
-				check := rulesChecksEvent(t, head.reads[step].body, "checks", fmt.Sprintf("c-codeql-%d", block))
+				check := rulesChecksEvent(t, head.reads[step].body, "items", fmt.Sprintf("c-codeql-%d", block))
 				if check.CI != nil {
 					t.Errorf("%s: skipped job created CI verdict %+v", step, check.CI)
 				}
@@ -606,10 +606,10 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 	t.Run("the fifth head reads unread (read_failed) in the results read, naming the workflow run its record lacks, until that workflow_run is delivered, then decides", func(t *testing.T) {
 		head.requireRan(t)
 		fifth := costFifthEvent
-		first := rulesChecksEvent(t, head.reads[costStepFifthFirstEvent].body, "checks", "c-build")
+		first := rulesChecksEvent(t, head.reads[costStepFifthFirstEvent].body, "items", "c-build")
 		requireCIEvent(t, first, "unread", "read_failed", fifth.commit(), "")
 		requireDetailEvent(t, first, fmt.Sprintf("the record holds no workflow run of check suite %d, a GitHub Actions suite", fifth.namedSuite()))
-		second := rulesChecksEvent(t, head.reads[costStepFifthSecondEvent].body, "checks", "c-build")
+		second := rulesChecksEvent(t, head.reads[costStepFifthSecondEvent].body, "items", "c-build")
 		requireCIEvent(t, second, "pass", "success", fifth.commit(), costDerivedEvent(fifth.namedBuild()))
 	})
 
@@ -618,13 +618,13 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 		sixth := costSixthEvent
 		first := head.reads[costStepSixthFirstEvent].body
 		for _, id := range []string{"c-build", "c-lint"} {
-			check := rulesChecksEvent(t, first, "checks", id)
+			check := rulesChecksEvent(t, first, "items", id)
 			requireCIEvent(t, check, "unread", "read_failed", sixth.commit(), "")
 			requireDetailEvent(t, check, "the record holds no row of the head")
 		}
 		second := head.reads[costStepSixthSecondEvent].body
-		requireCIEvent(t, rulesChecksEvent(t, second, "checks", "c-build"), "pass", "success", sixth.commit(), costDerivedEvent(sixth.namedBuild()))
-		requireCIEvent(t, rulesChecksEvent(t, second, "checks", "c-lint"), "pass", "success", sixth.commit(), costDerivedEvent(sixth.laterLint()))
+		requireCIEvent(t, rulesChecksEvent(t, second, "items", "c-build"), "pass", "success", sixth.commit(), costDerivedEvent(sixth.namedBuild()))
+		requireCIEvent(t, rulesChecksEvent(t, second, "items", "c-lint"), "pass", "success", sixth.commit(), costDerivedEvent(sixth.laterLint()))
 	})
 
 	t.Run("no settle, of any head before a late webhook or after it, and no CI intake of a webhook makes a GitHub request", func(t *testing.T) {
