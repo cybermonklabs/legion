@@ -2,10 +2,13 @@
   "role_service": {
     "publish": [
       "envoy.roles.v1.pass.send",
+      "envoy.roles.v1.pass.read",
       "_INBOX_envoy.session.*.*.roles.>",
+      "_INBOX_envoy.listener.*.roles.>",
       "_INBOX_envoy.dispatch.*.roles.>",
       "_INBOX_envoy.daemon.*.roles.>",
       "_INBOX_envoy.operator.*.roles.>",
+      "envoy.live.session.*.*",
       "$SYS.REQ.USER.INFO"
     ],
     "subscribe": [
@@ -80,7 +83,6 @@
       "notifications.legion.wake",
       "notifications.legion.*.wake",
       "private.*.notifications.legion.wake",
-      "envoy.live.session.*.*",
       "$SYS.REQ.USER.INFO"
     ],
     "subscribe": ["_INBOX_envoy.role-storage.service.roleleases.>"],
@@ -95,10 +97,16 @@
     ]
   },
   "catchup_answer": {
-    "publish": ["_INBOX_envoy.session.*.*.catchup.>"],
+    "publish": ["_INBOX_envoy.session.*.*.catchup.>", "$SYS.REQ.USER.INFO"],
     "subscribe": [
       "envoy.catchup.v1.heartbeat.session.*.*",
-      "envoy.catchup.v1.heartbeat.session.*.* envoy-catchup"
+      "envoy.catchup.v1.heartbeat.session.*.* envoy-catchup",
+      "envoy.catchup.v1.list.session.*.* envoy-catchup",
+      "envoy.catchup.v1.mail.session.*.* envoy-catchup",
+      "envoy.catchup.v1.receipt.session.*.* envoy-catchup",
+      "envoy.catchup.v1.refuse.session.*.* envoy-catchup",
+      "envoy.catchup.v1.read.session.*.* envoy-catchup",
+      "_INBOX_envoy._catchup_answer.>"
     ]
   }
 }
