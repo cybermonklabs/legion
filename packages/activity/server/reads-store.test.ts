@@ -857,18 +857,30 @@ async function request(route: Route, form: Form, given: Record<string, string>) 
   }
 }
 
-/** Asks a route in each cell, the routes that continue its answers, and moved next pages. */
-async function askRoute(route: Route) {
-  const problems = [...formProblems];
-  const asked: Asked[] = [];
-  const accepted =
-    route.usesSelection === false
-      ? [noSelection]
-      : forms.filter((form) => route.experiments || form.selection.scope.kind !== "experiments");
-  const donors: { form: Form; cursor: string }[] = [];
+/** The selection forms a route accepts. */
+const acceptedForms = (route: Route) =>
+  route.usesSelection === false
+    ? [noSelection]
+    : forms.filter((form) => route.experiments || form.selection.scope.kind !== "experiments");
+const kindOf = (form: Form) => form.selection.scope.kind;
+
+/** A cursor a route answered for its own next page, in a form. */
+interface Donor {
+  form: Form;
+  cursor: string;
+}
+
+/** A route's requests in some of its forms, the problems found, and the cursors it answered. */
+interface Part {
+  asked: Asked[];
+  problems: string[];
+  donors: Donor[];
+}
+
+/** Asks a request unless the same request was asked already (undefined then), into `asked`. */
+function asker(asked: Asked[]) {
   const sent = new Set<string>();
-  // Asks unless the same request was asked already; undefined then.
-  const ask = async (
+  return async (
     target: Route,
     form: Form,
     cell: string,
@@ -894,6 +906,14 @@ async function askRoute(route: Route) {
     });
     return { status, body };
   };
+}
+
+/** Asks a route in each cell of the given forms, and the routes that continue its answers. */
+async function askForms(route: Route, accepted: readonly Form[]): Promise<Part> {
+  const problems: string[] = [];
+  const asked: Asked[] = [];
+  const donors: Donor[] = [];
+  const ask = asker(asked);
   for (const form of accepted) {
     for (const cell of cellsFor(route, form, problems)) {
       const answer = await ask(route, form, cell.name, "first", cell.given, cell.strict);
@@ -927,23 +947,33 @@ async function askRoute(route: Route) {
       }
     }
   }
-  // A selection whose data cannot fill a page, such as one experiment on the Timeline, or whose
-  // first page is a reviewed refusal, gets another selection's cursor moved to it.
-  if (takesCursor(route, false))
-    for (const form of accepted) {
-      const own = asked.filter((entry) => entry.route === address(route) && entry.form === form);
-      const base = own.find((entry) => entry.cell === everyParameter);
-      if (!base || own.some((entry) => entry.page !== "first")) continue;
-      const kind = form.selection.scope.kind;
-      const donor = donors.find((each) => each.form.selection.scope.kind === kind) ?? donors[0];
-      const parse = (each: Form) =>
-        selectionFrom(new URLSearchParams(each.query), route.parameters, route.fixedWindow);
-      const moved = donor && moveCursor(donor.cursor, parse(donor.form), parse(form));
-      if (moved)
-        await ask(route, form, everyParameter, "moved", { ...base.given, cursor: moved }, true);
-    }
-  check(route, accepted, asked, problems);
-  return problems;
+  return { asked, problems, donors };
+}
+
+/**
+ * A selection whose data cannot fill a page, such as one experiment on the Timeline, or whose
+ * first page is a reviewed refusal, gets another selection's cursor moved to it: one of the same
+ * scope kind, else the first the route answered in the order of its forms.
+ */
+async function askMoved(
+  route: Route,
+  accepted: readonly Form[],
+  asked: Asked[],
+  donors: readonly Donor[]
+) {
+  if (!takesCursor(route, false)) return;
+  const ask = asker(asked);
+  for (const form of accepted) {
+    const own = asked.filter((entry) => entry.route === address(route) && entry.form === form);
+    const base = own.find((entry) => entry.cell === everyParameter);
+    if (!base || own.some((entry) => entry.page !== "first")) continue;
+    const donor = donors.find((each) => kindOf(each.form) === kindOf(form)) ?? donors[0];
+    const parse = (each: Form) =>
+      selectionFrom(new URLSearchParams(each.query), route.parameters, route.fixedWindow);
+    const moved = donor && moveCursor(donor.cursor, parse(donor.form), parse(form));
+    if (moved)
+      await ask(route, form, everyParameter, "moved", { ...base.given, cursor: moved }, true);
+  }
 }
 
 function check(
@@ -1074,7 +1104,50 @@ test("each route whose cursor is required continues another route's answer", () 
   ).toEqual([]);
 });
 
-for (const route of routes.filter((each) => !takesCursor(each, true)))
+// Each route is asked in one row for each scope kind. Its last row asks the moved next pages and
+// checks all the answers together: in one row, all of a route's requests took more than half of
+// the row's guard on a loaded machine. A kind's requests run once; the last row asks a kind that
+// no earlier row asked, such as when it runs alone, one kind after another, because `request`
+// tells reads apart by one `current`.
+const parts = new Map<string, Promise<Part>>();
+function askKind(route: Route, kind: string) {
+  const key = `${address(route)}\0${kind}`;
+  let part = parts.get(key);
+  if (part === undefined) {
+    part = askForms(
+      route,
+      acceptedForms(route).filter((form) => kindOf(form) === kind)
+    );
+    parts.set(key, part);
+  }
+  return part;
+}
+
+for (const route of routes.filter((each) => !takesCursor(each, true))) {
+  const kinds = [...new Set(acceptedForms(route).map(kindOf))];
+  for (const kind of kinds)
+    test(`${address(route)} is asked in each cell of its ${kind} selection forms`, async () => {
+      expect((await askKind(route, kind)).asked.length).toBeGreaterThan(0);
+    });
   test(`${address(route)} declares readsStore exactly when a request in some cell the router accepts reads the transcript store; each answer is 200 or a reviewed refusal, as a refusal before a store read hides that read, or a 400 for a parameter left out or out of its scope kind`, async () => {
-    expect([...new Set(await askRoute(route))]).toEqual([]);
+    const accepted = acceptedForms(route);
+    const asked: Asked[] = [];
+    const donors: Donor[] = [];
+    const problems = [...formProblems];
+    for (const kind of kinds) {
+      const part = await askKind(route, kind);
+      asked.push(...part.asked);
+      donors.push(...part.donors);
+      problems.push(...part.problems);
+    }
+    const order = (donor: Donor) => accepted.indexOf(donor.form);
+    await askMoved(
+      route,
+      accepted,
+      asked,
+      donors.sort((a, b) => order(a) - order(b))
+    );
+    check(route, accepted, asked, problems);
+    expect([...new Set(problems)]).toEqual([]);
   });
+}
