@@ -1086,9 +1086,9 @@ func TestACopyOfTheSeedHoldsNoMarkerOfAPrivateProjectsText(t *testing.T) {
 // their events, each naming the session by its title, and delivery session groups, one named with
 // the marker, one with a name of 39 characters and 17 of one letter each. Predecessor is a word of
 // the server's code, which the id rule keeps, and no row of a public project is a private row, so
-// only the scrub of actor origins, token names and session titles removes it. Before the copy at multiple 2
-// each table that stores the actor or its session's title holds the marker; after it no row of any
-// table holds it, as text or as bytes, and each group is named with a distinct word of lowercase
+// only the scrub of actor origins, token names and session titles removes it. Before the copy each table
+// that stores the actor or its session's title holds the marker. After the scrub alone no column of any
+// table holds it, and after the multiply by 2 no row does, as text or as bytes, and each group is named with a distinct word of lowercase
 // hex of its name's length, but one of the one-letter groups, which takes two letters since only
 // sixteen words of one letter exist.
 //
@@ -1228,7 +1228,15 @@ func TestACopyHoldsNoActorOriginOfAPublicProject(t *testing.T) {
 	if t.Failed() {
 		t.FailNow()
 	}
-	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
+	opts := copyOptions{ScrubOnly: true, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), Probe: ownServerProbe{pgCopyProbe{pool: database.Pool}, nil}}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+		t.Fatal(err)
+	}
+	if held := columnsHolding(t, ctx, database.Pool, marker); len(held) > 0 {
+		t.Errorf("the scrub alone leaves the marker %s of a session or a token in the columns %v", marker, held)
+	}
+	opts.ScrubOnly, opts.Multiple = false, 2
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
 		t.Fatal(err)
 	}
 	after := copyMarkerRows(t, ctx, database.Pool, marker)

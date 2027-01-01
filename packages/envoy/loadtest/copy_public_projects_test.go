@@ -14,24 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// openProductionCopy is a dump of production in which PRVA was private at the recovery point.
-func openProductionCopy(t *testing.T) (scrubRulesCopy, copyOptions) {
-	t.Helper()
-	c := openScrubRulesCopy(t)
-	c.exec(`update projects set visibility = 'private' where key = 'PRVA'`)
-	c.exec(`insert into session_titles (session_id, title, titled_at) values ('titled', 'A titled session of the production copy', now())`)
-	conn, err := c.database.Pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
-	now := time.Now().UTC()
-	if err := writeRestoreSource(t.Context(), conn.Conn(), copySource{Kind: copySourceDump, SnapshotTime: now.Add(-time.Minute), BuildStartedAt: now}); err != nil {
-		t.Fatal(err)
-	}
-	return c, copyOptions{CopyID: "production", Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true}
-}
-
 // TestACopyOfProductionServesPublicProjectsAlone takes a copy at its first start, stopped between two
 // tables of its scrub, and finished, and lets PRVB turn private in production. Each command that
 // goes on with the copy refuses, before it writes a row, and names no project; so it does with no
@@ -121,10 +103,10 @@ func TestAProjectWhoseSwitchStandsIsNotAskedOfProduction(t *testing.T) {
 func TestADatabaseOutsideThePodIsProductionsData(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	if err := requirePublicProjects(t.Context(), database, cloudSQLCopyTarget{}, copyOptions{}, time.Now()); err == nil || !strings.Contains(err.Error(), "-public-projects FILE is required") {
+	if _, err := requirePublicProjects(t.Context(), database, cloudSQLCopyTarget{}, copyOptions{}, time.Now(), newLogger("copy")); err == nil || !strings.Contains(err.Error(), "-public-projects FILE is required") {
 		t.Errorf("a database outside the pod with no file answered %v, want the file required", err)
 	}
-	if err := requirePublicProjects(t.Context(), database, newStoreTestCopyTarget(t, database), copyOptions{}, time.Now()); err != nil {
+	if _, err := requirePublicProjects(t.Context(), database, newStoreTestCopyTarget(t, database), copyOptions{}, time.Now(), newLogger("copy")); err != nil {
 		t.Errorf("a made-up seed with no file answered %v, want it taken", err)
 	}
 }
@@ -230,6 +212,17 @@ func TestThePublicProjectsFileHoldsForOneDay(t *testing.T) {
 		"a name, not a key":  {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN","ZULU Yankee"]}`, says: "alone"},
 		"no project":         {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":[]}`, says: "names no project"},
 		"no list":            {text: `{"read_at":"2026-12-29T06:00:00Z"}`, says: "names no project"},
+		"a true count":       {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"],"count":1}`},
+		"true times":         {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"],"created_at":{"OPEN":"2026-12-01T06:00:00.5Z"}}`},
+		"both, at once":      {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"],"count":1,"created_at":{"OPEN":"2026-12-29T06:00:00Z"}}`},
+		"cut short":          {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"],"count":2}`, says: "not whole"},
+		"a count too low":    {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN","ZULU"],"count":1}`, says: "not whole"},
+		"a key, no time":     {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN","ZULU"],"created_at":{"OPEN":"2026-12-01T06:00:00Z"}}`, says: "and no other"},
+		"a time, no key":     {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"],"created_at":{"OPEN":"2026-12-01T06:00:00Z","ZULU":"2026-12-01T06:00:00Z"}}`, says: "and no other"},
+		"a key twice":        {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN","OPEN"],"created_at":{"OPEN":"2026-12-01T06:00:00Z","ZULU":"2026-12-01T06:00:00Z"}}`, says: "and no other"},
+		"no times":           {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"],"created_at":{}}`, says: "and no other"},
+		"a zero time":        {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["ZULU"],"created_at":{"ZULU":"0001-01-01T00:00:00Z"}}`, says: "and no other"},
+		"a later time":       {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["ZULU"],"created_at":{"ZULU":"2026-12-29T06:00:01Z"}}`, says: "and no other"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

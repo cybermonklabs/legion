@@ -270,6 +270,16 @@ func writeSourceOfTwoHNSWIndexes(t *testing.T, ctx context.Context, database *st
 			t.Fatal(err)
 		}
 	}
+	// A recorded migration whose index is absent makes the copy build that index before its multiply.
+	owed, err := database.OwedIndexes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, index := range owed {
+		if _, err := database.Pool.Exec(ctx, `delete from public.schema_migrations where version = $1`, int64(index.Version)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, kind := range []string{"issue", "comment"} {
 		if _, err := database.Pool.Exec(ctx, `create index loadtest_hnsw_`+kind+` on public.embeddings
 			using hnsw (embedding vector_cosine_ops) where kind = '`+kind+`' and embedding is not null`); err != nil {
@@ -364,25 +374,45 @@ func TestACopyStopsBeforeAnIndexBuildThatWouldEndItAfterItsEndBy(t *testing.T) {
 	}
 }
 
-// TestTheIndexesLeftAreForecastAtTheLongestBuild holds the check before an index build to the time
-// of the longest build so far, and to none before the first build is measured or with no -end-by.
-func TestTheIndexesLeftAreForecastAtTheLongestBuild(t *testing.T) {
+// TestTheIndexesLeftAreForecastByTheirSizes holds the check before an index build to the sizes of the
+// indexes left, at the slowest time for a byte so far and at most at the longest build. In each case the
+// builds end just at -end-by, and the check stops the copy where that is one second earlier.
+func TestTheIndexesLeftAreForecastByTheirSizes(t *testing.T) {
 	t.Parallel()
+	const gb = 1_000_000_000
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	small := []int64{gb, gb, gb, gb, gb, gb, gb, gb, gb}
 	for _, tc := range []struct {
-		name  string
-		took  []time.Duration
-		endBy time.Time
-		stops bool
+		name string
+		done []int64
+		took []time.Duration
+		left []int64
+		need time.Duration
 	}{
-		{"two left at the longest end at -end-by", []time.Duration{3 * time.Hour, time.Hour}, now.Add(6 * time.Hour), false},
-		{"two left at the longest end after -end-by", []time.Duration{3 * time.Hour, time.Hour}, now.Add(6*time.Hour - time.Second), true},
-		{"no build measured", nil, now.Add(-time.Hour), false},
-		{"no -end-by", []time.Duration{3 * time.Hour}, time.Time{}, false},
+		{"nine small ones after one as large as all of them", []int64{9 * gb}, []time.Duration{9 * time.Hour}, small, 9 * time.Hour},
+		{"two as large as the longest", []int64{9 * gb}, []time.Duration{9 * time.Hour}, []int64{9 * gb, 9 * gb}, 18 * time.Hour},
+		{"one at the pace of a build that was slower for its size", []int64{9 * gb, gb}, []time.Duration{9 * time.Hour, 2 * time.Hour}, []int64{3 * gb}, 6 * time.Hour},
+		{"one that the slowest pace would take past the longest", []int64{9 * gb, 1}, []time.Duration{9 * time.Hour, time.Hour}, []int64{8 * gb}, 9 * time.Hour},
+		{"one without a size beside a small one", []int64{9 * gb}, []time.Duration{9 * time.Hour}, []int64{0, gb}, 10 * time.Hour},
+		{"one after builds without a size", []int64{0, 0}, []time.Duration{3 * time.Hour, time.Hour}, []int64{gb}, 3 * time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := copyIndexEndCheck(tc.took, 2, now, tc.endBy); (err != nil) != tc.stops {
-				t.Errorf("the check before the next index build answered %v, want a stop: %t", err, tc.stops)
+			var builds []copyIndexBuild
+			for i, bytes := range slices.Concat(tc.done, tc.left) {
+				builds = append(builds, copyIndexBuild{name: fmt.Sprintf("index_%d", i), bytes: bytes})
+			}
+			if err := copyIndexEndCheck(builds, tc.took, now, now.Add(tc.need)); err != nil {
+				t.Errorf("with -end-by %s away the check answered %v, want no stop", tc.need, err)
+			}
+			says := fmt.Sprintf("the %d index builds left, ", len(tc.left))
+			if err := copyIndexEndCheck(builds, tc.took, now, now.Add(tc.need-time.Second)); err == nil || !strings.Contains(err.Error(), says) || !strings.Contains(err.Error(), "need about "+tc.need.String()) {
+				t.Errorf("with -end-by one second less than %s away the check answered %v, want a stop that says %q and that time", tc.need, err, says)
+			}
+			if err := copyIndexEndCheck(builds, nil, now, now.Add(-time.Hour)); err != nil {
+				t.Errorf("before a build is measured the check answered %v, want no stop", err)
+			}
+			if err := copyIndexEndCheck(builds, tc.took, now, time.Time{}); err != nil {
+				t.Errorf("with no -end-by the check answered %v, want no stop", err)
 			}
 		})
 	}

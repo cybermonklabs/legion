@@ -155,6 +155,7 @@ func copyRuleInventoryFailures(tables []string, colsByTable map[string][]schemaC
 			}
 		}
 		addList("copyEmptyColumns", copyEmptyOf(table), true)
+		failures = append(failures, newTableFailures(table, cols)...)
 
 		switch rule.Table {
 		case copyRuleReplicate:
@@ -206,7 +207,7 @@ func copyRuleInventoryFailures(tables []string, colsByTable map[string][]schemaC
 
 	var extra []string
 	for table, rule := range copyRules {
-		if newest && !tableSet[table] && rule.DroppedBy == "" {
+		if _, added := copyNewTables[table]; newest && !tableSet[table] && !added && rule.DroppedBy == "" {
 			extra = append(extra, table)
 		}
 	}

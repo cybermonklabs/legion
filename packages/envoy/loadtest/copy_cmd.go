@@ -7,7 +7,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -28,11 +30,13 @@ import (
 type copyOptions struct {
 	CopyID            string
 	ScrubOnly         bool
+	FillSource        bool
 	Multiple          int
 	Baselines         copyBaselines
 	MaxMultiple       int
 	PrivateProjects   []string
 	PublicProjects    string
+	AcceptPrivate     *acceptedPrivateProjects
 	OutDir            string
 	RecoveryPoint     time.Time
 	BuildStart        time.Time
@@ -71,6 +75,7 @@ type copyOptions struct {
 	SearchShardRows   int
 	TextShardBlocks   int64
 	RowShardBlocks    int64
+	VacuumFrom        int64
 	TitleCheckAccept  []string
 	EndBy             time.Time
 	IndexAllowance    time.Duration
@@ -147,7 +152,8 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 				return nil, err
 			}
 		}
-		return nil, requirePublicProjects(ctx, database, target, opts, time.Now())
+		_, err := requirePublicProjects(ctx, database, target, opts, time.Now(), logger)
+		return nil, err
 	}
 	if opts.ProbeProjects {
 		return runCopyProbeProjects(ctx, database, opts, logger)
@@ -177,7 +183,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		return runCopyMarkReady(opts, logger)
 	}
 	if opts.MakeRankCopy {
-		if err := requirePublicProjects(ctx, database, target, opts, time.Now()); err != nil {
+		if _, err := requirePublicProjects(ctx, database, target, opts, time.Now(), logger); err != nil {
 			return nil, err
 		}
 	}
@@ -191,7 +197,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 	if err != nil {
 		return nil, err
 	}
-	if err := requirePublicProjects(ctx, database, target, opts, time.Now()); err != nil {
+	if source.AcceptedPrivateProjects, err = requirePublicProjects(ctx, database, target, opts, time.Now(), logger); err != nil {
 		return nil, err
 	}
 
@@ -206,6 +212,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		return nil, err
 	}
 	defer func() { err = release(err) }()
+	if err := refuseNewTables(ctx, database.Pool, target); err != nil {
+		return nil, err
+	}
 	if err := progress.endMeaningVectorMoves(ctx, database, opts); err != nil {
 		return nil, err
 	}
@@ -238,6 +247,10 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		if err := rec.requireMultiple(opts); err != nil {
 			return nil, err
 		}
+		if err := progress.refuseServedSinceScrub(ctx); err != nil {
+			return nil, err
+		}
+		rec.Source.AcceptedPrivateProjects = source.AcceptedPrivateProjects
 		logger.Printf("resuming copy %s from its saved census", rec.CopyID)
 	}
 	if !opts.SkipMigrate && !opts.ImageMigrated {
@@ -277,6 +290,18 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 			return nil, fmt.Errorf("the saved copy's stored_keys is %q and this invocation's is %q: go on with the saved one (-stored-keys)", saved, storedKeys)
 		}
 		rec.StoredKeys = storedKeys
+		begun, err := progress.done(ctx, copyStepKeyFill, "", 0)
+		if err != nil {
+			return nil, err
+		}
+		if begun && !rec.carriesKeys() {
+			return nil, fmt.Errorf("-fill-source has begun to write the stored keys of copy %q, so each replica takes its source's: go on with -stored-keys %s", rec.CopyID, copyStoredKeysCarry)
+		}
+		if !opts.ScrubOnly {
+			if err := (&copyMultiplier{db: database, progress: progress, rec: rec}).refuseUnfilledRestore(ctx); err != nil {
+				return nil, err
+			}
+		}
 	}
 	logger.Printf("the stored keys of row security: %s", storedKeys)
 	counts, err := progress.requireDumpCounts(ctx, opts, rec, logger)
@@ -425,6 +450,12 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 			return nil, err
 		}
 	}
+	if scrubbed && len(rec.Largest.Clone) == 0 {
+		// A ranking from before the scrub still names private keys, and stands in a file with no copy id.
+		if existing, err := readCopyRecordFile(opts.OutDir); err == nil && existing.CopyID == rec.CopyID {
+			rec.Largest = existing.Largest
+		}
+	}
 	if opts.ImageMigrated {
 		if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
 			return nil, err
@@ -437,9 +468,31 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		}
 		logger.Printf("wrote census markdown: %s", censusPath)
 	}
+	meta, err := loadCopyTableMeta(ctx, database.Pool)
+	if err != nil {
+		return nil, err
+	}
+	masking := &copyMultiplier{db: database, progress: progress, rec: rec, meta: meta, writeWorkers: cmp.Or(opts.WriteWorkers, copyWriteWorkers)}
+	if err := masking.maskSessions(ctx, logger, opts.TitleCheckAccept); err != nil {
+		return nil, err
+	}
 	if opts.ScrubOnly {
-		if err := (&copyMultiplier{db: database, progress: progress}).renewStatistics(ctx, copyStepScrubStatistics, logger); err != nil {
+		if err := masking.renewStatistics(ctx, copyStepScrubStatistics, logger); err != nil {
 			return nil, err
+		}
+		if err := progress.recordScrubServer(ctx); err != nil {
+			return nil, err
+		}
+		if opts.FillSource {
+			if opts.StopAfterSteps > 0 {
+				masking.stopper = &copyStopper{left: opts.StopAfterSteps}
+			}
+			if err := masking.fillScrubbed(ctx, logger, opts); err != nil {
+				return nil, fmt.Errorf("fill the scrubbed source (the same command goes on from there): %w", err)
+			}
+			if err := masking.renewStatistics(ctx, copyStepScrubStatistics, logger); err != nil {
+				return nil, err
+			}
 		}
 		logCopyBuilds(logger, rec)
 		if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
@@ -448,7 +501,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		if err := refuseDatabasesBeside(ctx, probe, targetInfo.DatabaseName); err != nil {
 			return nil, err
 		}
-		logger.Printf("copy %s ended after its scrub; %s. Go on with it, on this database or on a copy of its disk, with -copy-id %s and -multiple N; no server runs on it before that multiply ends",
+		logger.Printf("copy %s ended after its scrub; %s. Go on with it, on this database, on a copy of its disk or on a restore of its dump, with -copy-id %s and -multiple N; no server runs on it before that multiply ends",
 			rec.CopyID, copyScrubOnlyPrivacy, rec.CopyID)
 		return rec, nil
 	}
@@ -871,6 +924,7 @@ type copyCLIConfig struct {
 	writeTargetsTo    string
 	copyID            string
 	scrubOnly         bool
+	fillSource        bool
 	candidates        int
 	scrubSeed         uint64
 	probeProjects     bool
@@ -920,8 +974,10 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
   -check-complete  Check without writing the progress records for -copy-id, that the database holds
                    no other copy's census, and that this build's privacy rules, -scrub-seed and,
                    where given, -private-projects scrubbed it. On production's data it also checks
-                   -public-projects, as -make-rank-copy and the multiply do. With -upkeep-counted it
-                   also refuses a database that still owes the search upkeep's first count.
+                   -public-projects, as -make-rank-copy and the multiply do; each of them lets the
+                   projects that -accept-private-projects lists pass, and takes the same list. With
+                   -upkeep-counted it also refuses a database that still owes the search upkeep's
+                   first count.
   -make-rank-copy  Make the ranking copy, dispatch_rank, a file copy of the target on its server.
   -drop-rank-copy  Drop the ranking copy.
   Default          Multiply the source by -multiple, or by the smallest whole multiple at which
@@ -929,9 +985,10 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    replace text in -private-projects. Print the source's snapshot time, the
                    start of the copy's build, each kind's count in the source and the copy
                    beside its floor, and the multiple. Write copy.json and a
-                   census-<recovery point>.md under -out. Before the time shift, sample the
-                   source's session titles and origin directories; after it, count them in every
-                   column, and stop before the first replica at a column holding one, unless
+                   census-<recovery point>.md under -out. At the end of the scrub, sample the
+                   source's session titles and origin directories, mask the sessions' titles and
+                   places and the names of groups and tokens in every project's rows, count the
+                   sample in every column, and stop at a column holding one, unless
                    -title-check-accept names it. Then fill the keys of row security in the
                    source's rows, unless -stored-keys is empty. The HNSW indexes of embeddings and, at a
                    multiple above 1, those of the partitions of meaning_vectors and the secondary
@@ -941,18 +998,25 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    replica's time and each index build's; with -end-by, stop before the next
                    replica once the replicas left, each as long as the last, and
                    -index-allowance would end the multiply after that time, and before the next
-                   index build once the builds left, each as long as the longest, would. After the
+                   index build once the builds left, judged by their sizes, would. After the
                    last replica, rebuild each key that holds a row's number, write the display tree
                    of every text, the rows of search_items and its indexes, and vacuum each large
                    table; -index-allowance covers these too. A copy run again under its -copy-id
                    repeats no replica table and no index build that ended.
   -scrub-only      Do the default's work up to the end of the scrub and its checks, and stop before a
-                   multiple is chosen. Then each copy of the database's disk can take its own: run
-                   the copy again there with the same -copy-id and -multiple N, 1 or more, once. That
-                   run counts the time shift from its own start. Finish every copy of the disk this
-                   way before a server runs on it. Until its multiply ends, the database still holds
-                   production's session titles, session group names and origin directories, so keep it
-                   and each copy of its disk as closed as the dump.
+                   multiple is chosen. Then each copy of the database's disk, and each restore of
+                   its dump, can take its own: run the copy again there with the same -copy-id and
+                   -multiple N, 1 or more, once. That run counts the time shift from its own start.
+                   Finish every copy this way before a server runs on it. The scrub's last step masks
+                   the sessions' words and runs the title check, so give -title-check-accept to this
+                   run. The disk still holds old row versions, index pages and log from before the
+                   scrub, so keep it and each copy of it as closed as the source's dump. A dump of the
+                   scrubbed database carries none of them.
+  -scrub-only -fill-source
+                   After the scrub, end the source's fills of meaning_vectors and, unless -stored-keys
+                   is empty, of the keys of row security, so that a dump taken then carries them. Run
+                   on a copy that -scrub-only ended, it does only what is missing. A restore of the
+                   dump of a scrubbed copy whose fills have not ended is refused with -multiple.
   -probe-projects  Create the probe projects, public, through Dispatch and record expected counts in
                    copy.json.
   -probe-visibility private|public
@@ -1015,6 +1079,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 		return nil
 	})
 	fs.BoolVar(&cfg.scrubOnly, "scrub-only", false, "end the copy after its scrub, before its multiple is chosen; a later run with the same -copy-id and -multiple N goes on with it")
+	fs.BoolVar(&cfg.fillSource, "fill-source", false, "with -scrub-only, end the fills of the source's meaning vectors and stored keys after the scrub, so that a dump of the scrubbed copy carries them")
 	fs.IntVar(&cfg.multiple, "multiple", 0, "corpus multiple m (>= 1), or 0 for the smallest at which every kind reaches its floor, which needs the three -baseline- flags")
 	fs.Int64Var(&cfg.baselineDocuments, "baseline-documents", 0, "documents created on or before 2026-12-01, read from production (130089 in dispatch://INFRA-7159/comment/e1bbd56e-5abe-4fe7-809a-47fd737d8dab); the floor of documents is ten times it (required with -multiple 0)")
 	fs.Int64Var(&cfg.baselineComments, "baseline-comments", 0, "comments created on or before 2026-12-01, read from production (268870 in that read); the floor of comments is ten times it (required with -multiple 0)")
@@ -1022,6 +1087,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.IntVar(&cfg.maxMultiple, "max-multiple", 0, "the largest multiple the target's disk was sized for; a larger chosen multiple is refused before anything is written (0: no bound)")
 	fs.StringVar(&cfg.privateProjects, "private-projects", "", "comma-separated keys of the projects to scrub beside those that are private in the database or whose switch to private stands there, or 'none' for no other (required), which alone is taken on production's data")
 	fs.StringVar(&cfg.publicProjects, "public-projects", "", "the projects that are public in production, as public-projects.sql prints them, read in the last 24 hours (required for the multiply, -make-rank-copy and -check-complete on production's data: a dump, or a database outside the pod that no restore loaded). A project of the copy that is missing from it is refused, by number alone. A copy of a made-up seed needs none")
+	acceptPrivateFlags(fs)
 	fs.StringVar(&cfg.outDir, "out", "", "output directory for copy.json and census-<recovery point>.md (required)")
 	fs.StringVar(&cfg.recoveryPoint, "recovery-point", "", "snapshot time of a source no restore loaded, RFC3339 UTC (required there); a restored dump's own snapshot otherwise")
 	fs.StringVar(&cfg.buildStart, "build-start", "", "start of the copy's build on a source no restore loaded, the database's creation, RFC3339 UTC (required for -target cloudsql; a seed's snapshot by default); a restored dump's restore start otherwise")
@@ -1044,7 +1110,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.tokenFile, "token-file", "", "optional file holding the service bearer token for -server")
 	fs.StringVar(&cfg.serviceUser, "service-user", copyDefaultServiceUser, "the person -server is read and written as when -token-file is empty: the X-Dispatch-User header's value, or the person signed in with "+signin.IssuerEnv+" set")
 	fs.StringVar(&cfg.titleCheckAccept, "title-check-accept", "", "comma-separated table.column or schema.table.column entries, each a column the title check named, holding a person's own public text, that the copy then goes on past; no pattern is taken")
-	fs.StringVar(&cfg.endBy, "end-by", "", "RFC3339 UTC time the multiply must end by: after each replica, the copy stops before the next one when the replicas left, each as long as that one, and -index-allowance would end it later, and before the next index build when the builds left, each as long as the longest of this run, would (default: no bound)")
+	fs.StringVar(&cfg.endBy, "end-by", "", "RFC3339 UTC time the multiply must end by: after each replica, the copy stops before the next one when the replicas left, each as long as that one, and -index-allowance would end it later, and before the next index build when the builds left, each forecast from its index's size at the slowest pace of this run and at most as long as the longest, would (default: no bound)")
 	fs.DurationVar(&cfg.indexAllowance, "index-allowance", 0, "time the work after the last replica, the rebuild of the keys that hold a row's number, the index builds of embeddings, meaning_vectors and graph_tuples, the display trees, the write of search_items with its indexes and the vacuum of the large tables, may take together, a Go duration, which -end-by's check after each replica adds to the replicas left until every index is built (default 0: none stated, and the log says the index builds are not in the forecast)")
 	fs.IntVar(&cfg.tupleIndexMemory, "tuple-index-memory-gib", copyDefaultTupleIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds graph_tuples' secondary indexes, which a build's workers share; 1 to 2047")
 	fs.IntVar(&cfg.writeWorkers, "write-connections", copyWriteWorkers, "how many connections write one table's shards at once, 1 to "+strconv.Itoa(copyWriteWorkers))
@@ -1068,7 +1134,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		return nil, copyOptions{}, err
 	}
 	if fs.NArg() > 0 {
-		return nil, copyOptions{}, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+		return nil, copyOptions{}, fmt.Errorf("unexpected positional arguments, which are not printed: %d", fs.NArg())
 	}
 	if strings.TrimSpace(cfg.dsnFile) == "" {
 		return nil, copyOptions{}, errors.New("-dsn-file is required")
@@ -1091,6 +1157,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		CountDump:         true,
 		CopyID:            strings.TrimSpace(cfg.copyID),
 		ScrubOnly:         cfg.scrubOnly,
+		FillSource:        cfg.fillSource,
 		Multiple:          cfg.multiple,
 		PublicProjects:    strings.TrimSpace(cfg.publicProjects),
 		OutDir:            strings.TrimSpace(cfg.outDir),
@@ -1153,8 +1220,11 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	if cfg.upkeepCounted && !cfg.checkComplete {
 		return nil, copyOptions{}, errors.New("-upkeep-counted goes with -check-complete")
 	}
-	if opts.PublicProjects != "" && modeCount > 0 && !cfg.checkComplete && !cfg.makeRankCopy {
-		return nil, copyOptions{}, errors.New("-public-projects goes with the multiply, -make-rank-copy and -check-complete")
+	if opts.AcceptPrivate, err = acceptedPrivateOf(fs); err != nil {
+		return nil, copyOptions{}, err
+	}
+	if (opts.PublicProjects != "" || opts.AcceptPrivate != nil) && modeCount > 0 && !cfg.checkComplete && !cfg.makeRankCopy {
+		return nil, copyOptions{}, errors.New("-public-projects goes with the multiply, -make-rank-copy and -check-complete, and so does -" + acceptPrivateFlag)
 	}
 	if cfg.deferReady && !cfg.rank {
 		return nil, copyOptions{}, errors.New("-defer-ready goes with -rank: it leaves ready_at unwritten at the copy's ranking")
@@ -1224,6 +1294,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	}
 	if cfg.scrubOnly && (cfg.multiple != 0 || cfg.maxMultiple != 0 || opts.Baselines != copyBaselines{}) {
 		return nil, copyOptions{}, errors.New("-scrub-only ends the copy before its multiple is chosen: give -multiple, -max-multiple and the -baseline- flags to the run that goes on with it")
+	}
+	if cfg.fillSource && !cfg.scrubOnly {
+		return nil, copyOptions{}, errors.New("-fill-source goes with -scrub-only alone: a run that multiplies fills its source by itself")
 	}
 	if cfg.multiple == 0 && !cfg.scrubOnly {
 		for _, b := range []struct {
@@ -1420,11 +1493,23 @@ func parseWriteTargetsWindow(day, fromRaw, toRaw string) (time.Time, time.Time, 
 	return from.UTC(), to.UTC(), nil
 }
 
+// copyLogHandler writes the lines of the server's own packages. Where the parser panics they hold the
+// panic's value, which can quote a document, and a Job's log is kept, so it writes that value's type.
+func copyLogHandler(w io.Writer) slog.Handler {
+	return slog.NewTextHandler(w, &slog.HandlerOptions{ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+		if attr.Key == "panic" {
+			attr.Value = slog.StringValue(fmt.Sprintf("%T", attr.Value.Any()))
+		}
+		return attr
+	}})
+}
+
 func runCopy(args []string) error {
 	target, opts, err := parseCopyCLI(args)
 	if err != nil {
 		return err
 	}
+	slog.SetDefault(slog.New(copyLogHandler(os.Stderr)))
 	_, err = copyDatabase(context.Background(), target, opts)
 	return err
 }

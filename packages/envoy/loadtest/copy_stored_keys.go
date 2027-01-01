@@ -153,6 +153,7 @@ type copyKeyFillStep struct {
 // ends. The steps run one after another, so a step's share is what lies between its mark and the mark
 // before it. A mark without a step is a start of the fill.
 const copyKeyFillMarksSQL = `
+create schema if not exists loadtest_copy;
 create table if not exists loadtest_copy.key_fill_marks (place bigint generated always as identity primary key, step text, at timestamptz not null, lsn pg_lsn not null);
 create or replace function loadtest_copy.mark_key_fill() returns trigger language plpgsql as $f$
 begin
@@ -170,31 +171,20 @@ const copyKeyFillStepsSQL = `select m.step, f.filled, sum(m.seconds)::float8, su
 	join public.key_fills f on f.table_name = m.step
 	group by m.step, f.filled order by min(m.place)`
 
-// fillStoredKeys has the server's own fill give the source's rows their keys, so that each replica takes
-// them over with its row. The fill has one walker, and this is its one call.
+// fillStoredKeys gives the source's rows their keys, so that each replica takes them over with its row, and
+// makes the source ready for the replicas.
 func (mp *copyMultiplier) fillStoredKeys(ctx context.Context, logger *log.Logger) error {
-	done, err := mp.progress.done(ctx, copyStepFillKeys, "", 0)
+	begun, err := mp.progress.done(ctx, copyStepKeyFill, "", 0)
 	if err != nil {
 		return err
 	}
-	if !done {
-		if err := setKeyTriggers(ctx, mp.db.Pool, true); err != nil {
-			return err
-		}
-		if _, err := mp.db.Pool.Exec(ctx, copyKeyFillMarksSQL, pgx.QueryExecModeSimpleProtocol); err != nil {
-			return fmt.Errorf("prepare to time the fill of the stored keys: %w", err)
-		}
-		if err := pgx.BeginFunc(ctx, mp.db.Pool, func(tx pgx.Tx) error { return setWriteCountTriggers(ctx, tx, false) }); err != nil {
-			return err
-		}
-		began := time.Now()
-		if err := mp.db.FillKeys(ctx, slog.New(slog.NewTextHandler(logger.Writer(), nil))); err != nil {
-			return fmt.Errorf("fill the stored keys: %w", err)
-		}
-		if _, err := mp.runStep(ctx, copyStepFillKeys, "", 0, func(tx pgx.Tx) error { return mp.endKeyFill(ctx, tx) }); err != nil {
-			return fmt.Errorf("end the fill of the stored keys: %w", err)
-		}
-		logger.Printf("%s: %d steps in %s; copy.json holds the rows, the time and the log of each", copyStepFillKeys, len(mp.rec.KeyFill), time.Since(began).Round(time.Millisecond))
+	if begun {
+		err = mp.takeFilledKeys(ctx, logger)
+	} else {
+		err = mp.writeStoredKeys(ctx, logger, copyStepFillKeys)
+	}
+	if err != nil {
+		return err
 	}
 	if mp.rec.Multiple > 1 {
 		if err := mp.vacuumFilledTables(ctx, logger); err != nil {
@@ -204,20 +194,57 @@ func (mp *copyMultiplier) fillStoredKeys(ctx context.Context, logger *log.Logger
 	return mp.stampReplicas(ctx)
 }
 
+// writeStoredKeys has the server's own fill write the keys, which has one walker, and records its end as a step.
+func (mp *copyMultiplier) writeStoredKeys(ctx context.Context, logger *log.Logger, step string) error {
+	done, err := mp.progress.done(ctx, step, "", 0)
+	if err != nil || done {
+		return err
+	}
+	if err := setKeyTriggers(ctx, mp.db.Pool, true); err != nil {
+		return err
+	}
+	if _, err := mp.db.Pool.Exec(ctx, copyKeyFillMarksSQL, pgx.QueryExecModeSimpleProtocol); err != nil {
+		return fmt.Errorf("prepare to time the fill of the stored keys: %w", err)
+	}
+	if err := pgx.BeginFunc(ctx, mp.db.Pool, func(tx pgx.Tx) error { return setWriteCountTriggers(ctx, tx, false) }); err != nil {
+		return err
+	}
+	began := time.Now()
+	if err := mp.db.FillKeys(ctx, slog.New(slog.NewTextHandler(logger.Writer(), nil))); err != nil {
+		return fmt.Errorf("fill the stored keys: %w", err)
+	}
+	if _, err := mp.runStep(ctx, step, "", 0, func(tx pgx.Tx) error { return mp.endKeyFill(ctx, tx) }); err != nil {
+		return fmt.Errorf("end the fill of the stored keys: %w", err)
+	}
+	logger.Printf("%s: %d steps in %s; copy.json holds the rows, the time and the log of each", step, len(mp.rec.KeyFill), time.Since(began).Round(time.Millisecond))
+	return nil
+}
+
 func (mp *copyMultiplier) endKeyFill(ctx context.Context, tx pgx.Tx) error {
 	rows, err := tx.Query(ctx, copyKeyFillStepsSQL)
 	if err != nil {
 		return err
 	}
-	if mp.rec.KeyFill, err = pgx.CollectRows(rows, pgx.RowToStructByPos[copyKeyFillStep]); err != nil {
+	steps, err := pgx.CollectRows(rows, pgx.RowToStructByPos[copyKeyFillStep])
+	if err != nil {
 		return err
 	}
-	for _, statement := range []string{
+	mp.rec.KeyFill = append(mp.rec.KeyFill, steps...)
+	mapped, err := mp.progress.done(ctx, copyStepMaps, "", 0)
+	if err != nil {
+		return err
+	}
+	statements := []string{
 		`drop trigger loadtest_copy_key_fill_marks on public.key_fills`,
 		`drop function loadtest_copy.mark_key_fill()`,
 		`drop table loadtest_copy.key_fill_marks`,
-		`create table loadtest_copy.source_sessions as select id from public.agent_sessions`,
-	} {
+	}
+	if mapped {
+		statements = append(statements, `create table if not exists loadtest_copy.source_sessions as select id from public.agent_sessions`)
+	} else {
+		statements = append(statements, `drop schema loadtest_copy`)
+	}
+	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("%s: %w", statement, err)
 		}
@@ -225,7 +252,42 @@ func (mp *copyMultiplier) endKeyFill(ctx context.Context, tx pgx.Tx) error {
 	if err := setWriteCountTriggers(ctx, tx, true); err != nil {
 		return err
 	}
+	if !mapped {
+		// The multiply moves the times of rows that have their keys, which no trigger is to compute again.
+		if err := setKeyTriggers(ctx, tx, false); err != nil {
+			return err
+		}
+	}
 	return mp.progress.mark(ctx, tx, copyStepCensus, "", 0, mp.rec)
+}
+
+// takeFilledKeys goes on with keys that were written before the maps. The fill gives a session the time at which it
+// runs as that of its first use, and the events have moved past that time since. So it moves to the start of
+// this multiply, behind every event, where a fill in this run would have put it. A later build can have steps
+// that the fill lacked, and a server takes the keys for whole only once each step has ended.
+func (mp *copyMultiplier) takeFilledKeys(ctx context.Context, logger *log.Logger) error {
+	if _, err := mp.runStep(ctx, copyStepSourceSessions, "", 0, func(tx pgx.Tx) error {
+		if sets, args := mp.timeSets("agent_sessions", true); len(args) > 0 {
+			if err := updateWithoutTriggers(ctx, tx, "agent_sessions", sets, "", args...); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `create table loadtest_copy.source_sessions as select id from public.agent_sessions`)
+		return err
+	}); err != nil {
+		return fmt.Errorf("list the source's sessions: %w", err)
+	}
+	if err := mp.db.NameKeyFillSteps(ctx); err != nil {
+		return err
+	}
+	var whole bool
+	if err := mp.db.Pool.QueryRow(ctx, `select not exists (select from public.key_fills where done_at is null)`).Scan(&whole); err != nil {
+		return fmt.Errorf("read whether each step of the key fill has ended: %w", err)
+	}
+	if whole {
+		return nil
+	}
+	return mp.writeStoredKeys(ctx, logger, copyStepFillLaterKeys)
 }
 
 // vacuumFilledTables frees the room of the rows that the fill rewrote, so that the first replica takes it.

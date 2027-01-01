@@ -26,6 +26,7 @@ const (
 	copyTitleConnections = 4
 	copyTitleLegion      = `^Legion \S+ · \S+$`
 	copyScratchSchema    = "loadtest_copy"
+	copyTitleSampleTable = copyScratchSchema + ".title_sample"
 	copyTitleSeedSkip    = "seed copy: the sample is empty, as dispatch-seed writes only Legion titles and no cwd"
 )
 
@@ -91,23 +92,30 @@ func startCopyTitleCheck(ctx context.Context, pool *store.Pool, progress copyPro
 		c.result = recorded
 		return c, nil
 	}
+	if c.sample, err = savedCopyTitles(ctx, pool); err != nil {
+		return nil, err
+	}
+	if len(c.sample.values()) > 0 {
+		logger.Printf("title check: going on with the %d session titles and %d origin directories that an earlier run sampled", len(c.sample.titles), len(c.sample.directories))
+		return c, nil
+	}
 	started := time.Now()
 	sample, err := sampleCopyTitles(ctx, pool)
 	if err != nil {
 		return nil, err
 	}
-	logger.Printf("title check: sampled %d session titles and %d origin directories in %.3f s, of %d characters or more and not x's alone, from the origins of the newest %d events' actors and session_titles, leaving out Legion's role titles; the values stay in this process's memory",
-		len(sample.titles), len(sample.directories), time.Since(started).Seconds(), copyTitleMinLength, copyTitleEventScan)
+	logger.Printf("title check: sampled %d session titles and %d origin directories in %.3f s, of %d characters or more and not x's alone, from the origins of the newest %d events' actors and session_titles, leaving out Legion's role titles; the values stay in the table %s until the count is recorded",
+		len(sample.titles), len(sample.directories), time.Since(started).Seconds(), copyTitleMinLength, copyTitleEventScan, copyTitleSampleTable)
 	if len(sample.titles)+len(sample.directories) > 0 {
 		c.sample = sample
-		return c, nil
+		return c, sample.save(ctx, pool)
 	}
 	if rec.Source.Kind != copySourceSeed {
 		kind := rec.Source.Kind
 		if kind == "" {
 			kind = "naming no kind"
 		}
-		return nil, fmt.Errorf("title check: the check could not run on this copy (source %s): its database holds no session title or origin directory of %d characters or more that is not x's alone, so no sample is left to count, as when the shift already scrubbed every one before the check was recorded; no -title-check-accept passes it: copy the dump again from its start",
+		return nil, fmt.Errorf("title check: the check could not run on this copy (source %s): its database holds no session title or origin directory of %d characters or more that is not x's alone, so no sample is left to count, as when an earlier run masked every one and lost its sample; no -title-check-accept passes it: copy the dump again from its start",
 			kind, copyTitleMinLength)
 	}
 	result := &copyTitleCheckResult{Skipped: copyTitleSeedSkip}
@@ -131,7 +139,13 @@ func (c *copyTitleCheck) run(ctx context.Context, pool *store.Pool, accept []str
 		c.result = &copyTitleCheckResult{Titles: len(c.sample.titles), Directories: len(c.sample.directories), Tables: count.Tables,
 			Columns: count.Columns, Seconds: count.Seconds, Held: count.Held, Accepted: []copyTitleHeld{}}
 		c.sample = copyTitleSample{}
-		if err := c.record(ctx, pool, c.result); err != nil {
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if err := c.record(ctx, tx, c.result); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "drop table if exists "+copyTitleSampleTable)
+			return err
+		}); err != nil {
 			return err
 		}
 	}
@@ -175,11 +189,11 @@ func (c *copyTitleCheck) run(ctx context.Context, pool *store.Pool, accept []str
 	if len(result.Held) == 1 {
 		verb = "holds"
 	}
-	line := fmt.Sprintf("%s %s rows with a session title or origin directory sampled before the shift: %s",
+	line := fmt.Sprintf("%s %s rows with a session title or origin directory sampled before the masking: %s",
 		plural(len(result.Held), "column"), verb, strings.Join(parts, ", "))
 	if refused > 0 {
 		c.logger.Printf("title check: %s", line)
-		return fmt.Errorf("title check: %s. The copy stops before its replicas, so no load starts: read each column, and resume the copy with -title-check-accept naming each one that holds a person's own public text", line)
+		return fmt.Errorf("title check: %s. The copy stops here, before a dump or a replica of it: read each column, and resume the copy with -title-check-accept naming each one that holds a person's own public text", line)
 	}
 	c.logger.Printf("title check: %s; each is accepted, so the copy goes on", line)
 	return nil
@@ -202,12 +216,12 @@ func (c *copyTitleCheck) read(ctx context.Context) (*copyTitleCheckResult, error
 	return &result, nil
 }
 
-func (c *copyTitleCheck) record(ctx context.Context, pool *store.Pool, result *copyTitleCheckResult) error {
+func (c *copyTitleCheck) record(ctx context.Context, q copyExecer, result *copyTitleCheckResult) error {
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return err
 	}
-	return c.progress.markRaw(ctx, pool, copyStepTitleCheck, "", 0, raw)
+	return c.progress.markRaw(ctx, q, copyStepTitleCheck, "", 0, raw)
 }
 
 const (
@@ -251,6 +265,36 @@ func sampleCopyTitles(ctx context.Context, pool *store.Pool) (copyTitleSample, e
 		*read.into = values
 	}
 	return sample, nil
+}
+
+// save keeps the sample in the database: a run that goes on after the masking has nothing left to sample.
+func (s copyTitleSample) save(ctx context.Context, pool *store.Pool) error {
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "create schema if not exists "+copyScratchSchema); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "create table "+copyTitleSampleTable+" (titles text[], directories text[])"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "insert into "+copyTitleSampleTable+" values ($1, $2)", s.titles, s.directories)
+		return err
+	}); err != nil {
+		return fmt.Errorf("title check: keep the sample: %w", err)
+	}
+	return nil
+}
+
+func savedCopyTitles(ctx context.Context, pool *store.Pool) (copyTitleSample, error) {
+	var s copyTitleSample
+	var saved bool
+	err := pool.QueryRow(ctx, "select to_regclass($1) is not null", copyTitleSampleTable).Scan(&saved)
+	if err == nil && saved {
+		err = pool.QueryRow(ctx, "select titles, directories from "+copyTitleSampleTable).Scan(&s.titles, &s.directories)
+	}
+	if err != nil {
+		return s, fmt.Errorf("title check: read the sample of an earlier run: %w", err)
+	}
+	return s, nil
 }
 
 func (s copyTitleSample) values() []string {
@@ -368,7 +412,7 @@ func countCopyTitles(ctx context.Context, pool *store.Pool, values []string, log
 		count.Held = []copyTitleHeld{}
 	}
 	count.Seconds = time.Since(started).Seconds()
-	logger.Printf("title check: counted %d columns of %d tables in %.3f s on %d connections; left out the schema %s, which holds the multiply's snapshots of rows from before the shift and which the rebuild drops before the copy ends",
+	logger.Printf("title check: counted %d columns of %d tables in %.3f s on %d connections; left out the schema %s, which holds the sample itself and which the copy drops before it ends",
 		count.Columns, count.Tables, count.Seconds, copyTitleConnections, copyScratchSchema)
 	return count, nil
 }
@@ -521,6 +565,6 @@ func checkCopyScratchGone(ctx context.Context, q interface {
 	if len(tables) > 0 {
 		holding = strings.Join(tables, ", ")
 	}
-	return fmt.Errorf("the copy's schema %s is still there, holding %s: it holds the multiply's snapshots of rows from before the shift, which the title check leaves out of its count, and the copy's rebuild drops it, so the copy refuses to go on to load while it is there",
+	return fmt.Errorf("the copy's schema %s is still there, holding %s: it holds the multiply's snapshots of rows, which the title check leaves out of its count, and the copy's rebuild drops it, so the copy refuses to go on to load while it is there",
 		copyScratchSchema, holding)
 }

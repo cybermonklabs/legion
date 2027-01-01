@@ -2,12 +2,11 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 )
 
 // TestACopyMadeInTwoPartsEqualsOneMadeInOne scrubs a source in one run and multiplies it in the next,
@@ -183,47 +183,6 @@ func issueCreated(t *testing.T, database *store.Store) time.Time {
 	return at
 }
 
-// rowsBeforeStart is each table's rows without the values that differ between any two copies: the ids
-// of transactions, the order numbers that the parallel writes of graph_tuples drew, the random client
-// and block ids inside a rewritten document's updates, and each time from start on, which a copy wrote
-// by its own clock. The text of those documents stands in artifact_versions, which is compared.
-func rowsBeforeStart(t *testing.T, database *store.Store, start time.Time) map[string]string {
-	t.Helper()
-	ctx := t.Context()
-	byChance := map[string][]string{
-		"graph_tuples": {"seq"}, "search_coverage_issues": {"inputs"}, "search_term_totals": {"snapshot"}, "doc_updates": {"update"},
-	}
-	meta, err := loadCopyTableMeta(ctx, database.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows := map[string]string{}
-	for _, table := range slices.Sorted(maps.Keys(meta)) {
-		if slices.Contains(copyOwnTables, table) {
-			continue
-		}
-		left, times := []string{}, []string{"'{}'::jsonb"}
-		for _, column := range meta[table].Columns {
-			name := column.Name
-			switch {
-			case column.TimeTZ:
-				times = append(times, fmt.Sprintf("case when t.%s < $2 then jsonb_build_object(%s, t.%s) else '{}' end", quoteIdent(name), store.QuoteLiteral(name), quoteIdent(name)))
-				left = append(left, name)
-			case column.UDT == "xid8", slices.Contains(byChance[table], name):
-				left = append(left, name)
-			}
-		}
-		var held string
-		if err := database.Pool.QueryRow(ctx, `select coalesce(string_agg(row, e'\n' order by row), '') from (
-			select ((to_jsonb(t) - $1::text[]) || `+strings.Join(times, " || ")+`)::text as row from public.`+quoteIdent(table)+` t where $2::timestamptz is not null) rows`,
-			left, start).Scan(&held); err != nil {
-			t.Fatalf("read the rows of %s: %v", table, err)
-		}
-		rows[table] = held
-	}
-	return rows
-}
-
 // TestTheSecondPartMovesTheFirstPartsOwnTimesOnce shifts a table whose times a server or the copy wrote
 // after the recovery point, in a copy that was scrubbed two days before it is multiplied. A time of the
 // source moves by the shift. One that was written before the first part moves by the two days, so it
@@ -280,6 +239,118 @@ func TestTheSecondPartMovesTheFirstPartsOwnTimesOnce(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestTheSecondPartRefusesADatabaseOnWhichAServerStarted: the multiply puts the work queues back as they stood
+// before the scrub, so a server's work in between would be lost. A server that ran before the first part, and one
+// that runs once the multiply has ended, stop nothing, and neither does a stop of the second part.
+func TestTheSecondPartRefusesADatabaseOnWhichAServerStarted(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	writeSmallCopySource(t, database, "SRV", 1)
+	startServer := func(on *store.Store) {
+		t.Helper()
+		if err := texttreefill.RecordBuild(ctx, on.Pool, "the-servers-build"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := copyOptions{ScrubOnly: true, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}
+	run := func(on *store.Store) error {
+		opts.Probe = ownServerProbe{pgCopyProbe{pool: on.Pool}, nil}
+		_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, on), opts)
+		return err
+	}
+	refused := func(what string, on *store.Store) {
+		t.Helper()
+		steps := countTable(t, ctx, on.Pool, "loadtest_copy_progress")
+		if err := run(on); err == nil || !strings.Contains(err.Error(), "the-servers-build") {
+			t.Errorf("%s answered %v, want a refusal that names the server's build", what, err)
+		}
+		if after := countTable(t, ctx, on.Pool, "loadtest_copy_progress"); after != steps {
+			t.Errorf("%s recorded %d steps before its refusal, want none", what, after-steps)
+		}
+	}
+
+	startServer(database)
+	unscrubbed := copyProgress{pool: database.Pool, copyID: "unscrubbed"}
+	if err := unscrubbed.ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := unscrubbed.refuseServedSinceScrub(ctx); err != nil {
+		t.Errorf("a first part that is taken up before its scrub ended: %v", err)
+	}
+	if err := run(database); err != nil {
+		t.Fatalf("the first part, after a server: %v", err)
+	}
+	served := storetest.Twin(t, database)
+	startServer(served)
+	opts.ScrubOnly, opts.Multiple, opts.StopAfterSteps = false, 2, 1
+	refused("the second part, after a server", served)
+	if err := run(database); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("the second part, with a server before the first part alone, answered %v, want errCopyStopped", err)
+	}
+	stopped := storetest.Twin(t, database)
+	startServer(stopped)
+	opts.StopAfterSteps = 0
+	refused("the stopped second part, after a server", stopped)
+	if err := run(database); err != nil {
+		t.Fatalf("the stopped second part, taken up again: %v", err)
+	}
+	startServer(database)
+	if err := run(database); err != nil {
+		t.Errorf("the finished copy, run again beside its server: %v", err)
+	}
+}
+
+// TestTheSecondPartKeepsTheRankingOfTheScrubbedCopy ranks a scrubbed copy, as its own server does on a copy of the
+// disk, and multiplies it with a stop on the way. A ranking that names no copy is of the source from before a scrub,
+// whose private keys it holds, and is left out.
+func TestTheSecondPartKeepsTheRankingOfTheScrubbedCopy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	writeSmallCopySource(t, database, "RNK", 1)
+	writeSupportedLedger(t, database)
+	opts := copyOptions{ScrubOnly: true, PrivateProjects: []string{}, SkipMigrate: true, OutDir: t.TempDir(), RecoveryPoint: time.Now().UTC(),
+		ImageMigrated: true, AfterCopyFills: []string{"search_items"}}
+	run := func(on *store.Store, opts copyOptions) (*copyRecord, error) {
+		opts.Probe = ownServerProbe{pgCopyProbe{pool: on.Pool}, nil}
+		return copyDatabase(ctx, newStoreTestCopyTarget(t, on), opts)
+	}
+	if _, err := run(database, opts); err != nil {
+		t.Fatalf("the scrub alone: %v", err)
+	}
+	clone := storetest.Twin(t, database)
+	ranked, err := readCopyRecordFile(opts.OutDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranked.Largest = copyLargest{Rule: copyLargestRule, Candidates: 20, Clone: []copyLargeIssue{{Key: "RNK-1", AnswerBytes: 900}}}
+	if err := writeCopyRecordFile(opts.OutDir, ranked); err != nil {
+		t.Fatal(err)
+	}
+	opts.ScrubOnly, opts.Multiple, opts.StopAfterSteps = false, 2, 1
+	if _, err := run(database, opts); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("the stopped multiply answered %v, want errCopyStopped", err)
+	}
+	opts.StopAfterSteps = 0
+	if _, err := run(database, opts); err != nil {
+		t.Fatalf("the multiply: %v", err)
+	}
+	if written, err := readCopyRecordFile(opts.OutDir); err != nil || !reflect.DeepEqual(written.Largest, ranked.Largest) {
+		t.Errorf("copy.json holds the ranking %+v, %v after the multiply, want %+v", written.Largest, err, ranked.Largest)
+	}
+
+	opts.Multiple, opts.OutDir = 1, t.TempDir()
+	if err := writeCopyRecordFile(opts.OutDir, &copyRecord{Schema: copySchema, Largest: ranked.Largest}); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err := run(clone, opts); err != nil {
+		t.Errorf("the multiply beside a ranking from before the scrub: %v", err)
+	} else if len(rec.Largest.Clone) > 0 {
+		t.Errorf("the multiply took the ranking %+v from before the scrub, want none", rec.Largest)
 	}
 }
 

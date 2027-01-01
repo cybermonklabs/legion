@@ -327,23 +327,33 @@ This workflow separates copying the data, replaying the workload, and judging th
 A fenced CronJob in the deployment repository dumps production's `dispatch` database at one snapshot with every credential column masked, plus an ordered SHA-256 manifest under its own prefix.
 `cluster.sh restore --dump-bucket <bucket> --dump-prefix dumps/<snapshot>/` loads it into the copy's Postgres pod (production's major version, CPU and memory) as ServiceAccount `dispatch-copy-restore` (`--restore-service-account`), the namespace's only bucket reader, mounting only that prefix read-only via Cloud Storage FUSE CSI.
 `loadgen restore` refuses manifest/part mismatches, snapshots over 24 h old, or missing Postgres extensions before loading, creating extensions before tables.
+With `--dump-key-secret projects/<project>/secrets/<name>/versions/<number> --dump-manifest-sha256 <hex>` the prefix is a sealed dump's, `sealed/<snapshot>/`, whose objects are encrypted with a customer-supplied key.
+The restore then mounts no bucket: `loadgen restore -dump-bucket` reads the key and the objects as that ServiceAccount, gives `pg_restore` each table's rows on standard input and writes no row to a file.
 Before the first paid preparation, and again when either commit is another, `restore-proof.sh <release> <head>` proves that the head's migrations run on a restored dump of the release that production runs:
 it restores that release's empty schema with `loadgen restore` on a new local server, as a login that is no superuser, and prints the last migration, the owners and the views read, or the migration that stopped.
 On a machine for heavy runs the manual target `loadtest_restore_proof_run` runs it with the two commits of `restore-proof.request` at the repository root.
 `cluster.sh copy` multiplies rows per project by `--multiple` (or the smallest multiple reaching 10× per item kind;
 `cluster.sh --help`), scrubs private text, renames private project keys (recorded renamed in *copy.json*), and ranks source and copy;
 each replica holds its own workflow plans and runs. *copy.json* records the dump, restore start, multiple and its rule, and ready time.
+A document whose text the parser refuses does not stop the copy: each of its replicas keeps the room of its source, and *copy.json* counts them by refusal in `rooms_kept`.
 On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start;
 `start --reuse-copy` restarts a finished copy.
 `loadgen copy -scrub-only` ends a copy after its scrub, before a multiple is chosen, so one scrub serves several copies of the database's disk.
 Finish each of them with the same `-copy-id` and its own `-multiple N` (1 or more, once), by a build with the same scrub, before a server runs on it.
+That second run refuses a database on which a server has started since the scrub, and keeps a ranking of the scrubbed copy that it finds in *copy.json*.
+Before it multiplies, each copy ends the server's fill of `meaning_vectors` and builds the indexes that migrations leave to a server, since a server would do that work on the rows of every replica.
 Its times count from the start of that second run; *copy.json* keeps the scrub's start as `scrub_started_at`.
-Until that run ends, the database still holds production's session titles, session group names and token names, the directory, host, machine, tmux session and pane of each origin, and the titles in delivery errors and delivery events.
-The disk also holds old row versions, index pages and log from before the scrub, which a superuser can read after that run too.
+The scrub's last step masks what is left of production's sessions: their titles, the names of their groups and tokens, the directory, host, machine, tmux session and pane of each origin, and the titles in delivery errors and delivery events.
+So a `pg_dump` of the scrubbed database can be restored for each copy instead of a copy of its disk: the second run there scrubs, masks and checks nothing again.
+`-scrub-only -fill-source` then ends the fills of `meaning_vectors` and of the stored keys on the scrubbed source, so the dump carries both and no restore of it writes them again; run on a copy whose scrub has ended, it does only what is missing.
+While the fills run, each check that production added `NOT VALID` is dropped, since a stored row can break one; the command adds them back before it ends.
+While the keys are written, the HNSW indexes of `embeddings` and the text indexes (GIN) of the filled tables are dropped too, since each row would enter its vector or its whole text again; the command builds them again with `-vector-index-memory-gib`, `-tuple-index-memory-gib` and `-tuple-index-workers`.
+The second run on a restore of the dump goes on from there with the declared indexes, and it refuses a restore in which one of these fills is missing or half done or such a check or index is still away. On the database of the scrub or a copy of its disk, it ends the fills itself.
+The disk still holds old row versions, index pages and log from before the scrub, which a superuser can read after the second run too; a dump carries none of them.
 A copy of the disk also takes every other database of the server, above all the ranking copy `dispatch_rank`, a file copy of the unscrubbed source.
 While the server holds one, `-scrub-only` records its scrub and ends with an error that names it: drop it (`loadgen copy -drop-rank-copy`), run the same command again, and copy the disk after that.
-Keep the database and each copy of its disk as closed as the dump.
-Each part ends by emptying PostgreSQL's statistics of every table and analyzing it, since they hold values that the scrub and the shift replaced; `-check-complete` requires that step.
+Keep the database's disk and each copy of it as closed as the source's dump.
+Each part ends by emptying PostgreSQL's statistics of every table and analyzing it, since they hold values that the scrub replaced; `-check-complete` requires that step.
 *copy.json* and the copy's census name the commits that built `loadgen` for each part (`builds`), and the copy prints a line where they differ: the digests below leave out what the multiply replaces (*copy_multiply.go*).
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
@@ -359,7 +369,10 @@ psql "$PRODUCTION_READ_DSN" -XAtq -v ON_ERROR_STOP=1 -f packages/envoy/loadtest/
 ```
 
 It holds the time of the reading and the keys of the public projects, never that of a private one or of one whose switch to private stands, and is good for 24 hours; an older, future, empty or unreadable file is refused.
+A file from another writer may also give `count`, the number of its keys, and `created_at`, an object with each key's time of creation: it is refused where the count is another number, or where `created_at` lacks a key, holds another one, or gives a time after the reading.
 A project that production made since the recovery point stops nothing, and a made-up seed needs no file.
+`--accept-private-projects FILE`, one project key a line, and `--accept-private-reason TEXT` keep the listed projects in the copy, unscrubbed, though production has closed them or closes them later; every other project is refused as before.
+Give each command on the copy the same list and text: *copy.json* records how many projects are listed, how many of them are not public, and the text, which may hold none of the keys.
 The refusal gives the number of closed projects, no key, and the command that deletes the copy: delete it and take a newer recovery point, whose dump marks them private. Nothing deletes a copy by itself.
 A project made by hand on the copy, as for `--create-project`, counts as closed unless its key is public in production.
 `derive` takes the file, since it keeps one more copy; `recall` takes none, since it starts no server, keeps no copy and reads an instance that a checked command made.
@@ -378,6 +391,7 @@ A copy that stopped after its own rename ends such a move itself.
 The scrub first empties the stored keys of row security (`copyEmptyColumns`) in each table that holds one, and a table without one is only read.
 A start that goes on with a stopped scrub empties them again, since a migration that it applies first can turn such a trigger on and write rows.
 With `-stored-keys carry`, the default, the multiply then has the server's own fill (`Store.FillKeys`) write them once, before the first replica, and each replica takes over its source's: only a session's id changes to the replica's session.
+Where `-fill-source` has written them before the multiply, it writes none again, and refuses `-stored-keys empty`.
 The copy then holds a row of `agent_sessions` for each session of its events, and `key_fills` with each step done.
 *copy.json* records the rows, the seconds and the bytes of write-ahead log of each step in `key_fill`.
 The fill has one walker, and no replica is written before it has ended; a multiply that stopped in it goes on where it was.
@@ -413,7 +427,7 @@ A resumed multiply must keep the same choice; completion requires the load gener
 Ordinary copies keep their existing display-tree build.
 Before the multiply, after migrations and the scrub, this mode saves `search_sources`: eligible issue, document, comment, ask and message counts in the census progress record and *copy.json*.
 A resumed copy keeps that baseline instead of counting already-multiplied rows.
-Before the multiply, `cluster.sh prepare` runs `loadgen copy-fills -before-multiply`, which counts by kind the rows of the dump's own `search_items`, the eligible items and the items still in `search_items_queue`, and writes the counts into *prepare.json* as `search_items_before_multiply`.
+Before the multiply, and before the scrub, which empties `search_items`, `cluster.sh prepare` runs `loadgen copy-fills -before-multiply`, which counts by kind the rows of the dump's own `search_items`, the eligible items and the items still in `search_items_queue`, and writes the counts into *prepare.json* as `search_items_before_multiply`.
 A kind with no row counts 0, and for a database with no `search_items` the field says so.
 The eligible documents leave out uploaded files: `text_files` counts those, and `text_files_unsearched` those of them with neither a row nor a queued write of it, which are all of them where production runs with `off`.
 Rows that differ from the eligible items stop nothing: the dump's index can be stale, and the copy's is written anew.
@@ -481,7 +495,8 @@ No write of the replay or of the open-documents drive goes to either project, so
 See `cluster.sh restore --help`, `cluster.sh copy --help`, `stack.sh loadgen restore -h` and `stack.sh loadgen copy -h`.
 
 **The title check.**
-Before the time shift, `loadgen copy` samples session titles and origin folders of 24 characters or more; after it, and before any replica, it counts the rows of every column that still hold one.
+At the end of the scrub, `loadgen copy` samples session titles and origin folders of 24 characters or more, masks them, and counts the rows of every column that still hold one.
+That is before a dump or a replica of the copy, so a run with `-scrub-only` needs the list below too.
 A column that holds one stops the copy, unless `--title-check-accept LIST` of `cluster.sh copy`, `prepare` or `tenfold`, or the campaign's `-title-check-accept`, names it as `table.column`, a column whose text people or agents wrote themselves.
 A copy of the replay's seed needs the list too, since that seed holds real rows; only `dispatch-seed`'s data has an empty sample, and its check is recorded as skipped.
 The log and *copy.json*'s `title_check` name columns and counts, never a value.
@@ -555,6 +570,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    `run-job` prints `tenfold`'s manifest.
    Its ConfigMap holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
+   With `--accept-private-projects`, whose file names private projects, `run-job` prints no manifest and takes `--create`, which makes the Job itself.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore (each beside `--private-projects none` and `--public-projects`); `--seed` swaps in synthetic data.
    `--private-projects` takes `none` alone: the copy refuses a restored database with a project that is not public (*dump-counts.sql*), and `--public-projects` ([the copy](#ten-times-run)) stops a copy with one that was closed since.
    `<up's flags>` here stand for up's flags and the stub embedder's:

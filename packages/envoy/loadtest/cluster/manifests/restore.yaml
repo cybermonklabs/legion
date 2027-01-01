@@ -8,6 +8,9 @@
 # its /work and runs loadgen restore there. For the copy's Postgres pod loadgen restore receives
 # the DSN on the exec's standard input. The pod reads the run's login Secret as secretKeyRef env
 # for SQL commands on either database mode.
+# Rendered for a sealed dump (# @sealed in place of # @dump) it mounts no bucket: loadgen restore reads
+# the objects and their key from Google's APIs, whose names the pod resolves to Google's private API
+# address, the one that the namespace's egress reaches.
 # Rendered with no dump (# @dump blocks left out, the namespace's default ServiceAccount), the same
 # pod runs the copy's readiness queries and prepare and shape's SQL commands.
 # Rendered with no dump as the restore identity, it restores a replay manifest's seed (prepare
@@ -54,6 +57,11 @@ spec:
       enableServiceLinks: false
       restartPolicy: Never
       terminationGracePeriodSeconds: 5
+      # @sealed
+      hostAliases:
+        - ip: __GOOGLE_API_ADDRESS__
+          hostnames: [storage.googleapis.com, secretmanager.googleapis.com]
+      # @end
       containers:
         - name: restore
           image: __PG_IMAGE__

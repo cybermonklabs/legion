@@ -89,28 +89,6 @@ func titleCheckOptions(t *testing.T, multiple int, seed bool) copyOptions {
 	return opts
 }
 
-func copyWithLog(t *testing.T, database *store.Store, opts copyOptions) (*copyRecord, string, error) {
-	t.Helper()
-	f, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, copyErr := func() (*copyRecord, error) {
-		stderr := os.Stderr
-		os.Stderr = f
-		defer func() { os.Stderr = stderr }()
-		return copyDatabase(context.Background(), newStoreTestCopyTarget(t, database), opts)
-	}()
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	logged, err := os.ReadFile(f.Name())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return rec, string(logged), copyErr
-}
-
 func withoutOriginScrub(t *testing.T, table string) func() {
 	t.Helper()
 	kept := copyOriginTexts[table]
@@ -183,8 +161,8 @@ func requireNoPlantedValueInRecords(t *testing.T, database *store.Store, outDir 
 // TestTheTitleCheckSamplesTheSourcesTitlesAndFindsNoneAfterTheScrub copies, at multiple 1 and at
 // multiple 2, a restored source whose session wrote three long titles and three long directories
 // and one Legion role title. The check samples the three titles and the three directories, not the
-// Legion one, counts no row of any column holding one after the shift and the copy finishes, the
-// check's step done after every step of the shift and before the first replica. Neither the copy's
+// Legion one, counts no row of any column holding one after the masking and the copy finishes, the
+// check's step done after the masking of every table and before the first replica. Neither the copy's
 // log, nor a file of its output directory, nor any record of public.loadtest_copy_progress holds a
 // planted value, and an independent scan of every row finds none either.
 //
@@ -214,13 +192,13 @@ func TestTheTitleCheckSamplesTheSourcesTitlesAndFindsNoneAfterTheScrub(t *testin
 			if multiple == 2 {
 				var after, before bool
 				if err := database.Pool.QueryRow(context.Background(), `select
-						max(done_at) filter (where step = $2) > max(done_at) filter (where step = $3),
+						max(done_at) filter (where step = $2) > max(done_at) filter (where step = $3 and table_name <> ''),
 						max(done_at) filter (where step = $2) < min(done_at) filter (where step = $4)
-					from public.loadtest_copy_progress where copy_id = $1`, titleCheckCopyID, copyStepTitleCheck, copyStepShift, copyStepReplicate).Scan(&after, &before); err != nil {
+					from public.loadtest_copy_progress where copy_id = $1`, titleCheckCopyID, copyStepTitleCheck, copyStepMask, copyStepReplicate).Scan(&after, &before); err != nil {
 					t.Fatal(err)
 				}
 				if !after || !before {
-					t.Errorf("the title check's step is done after the shift: %t, before the first replica: %t; want both", after, before)
+					t.Errorf("the title check's step is done after the masking: %t, before the first replica: %t; want both", after, before)
 				}
 			}
 			requireNoPlantedValue(t, "the copy's log", logged)
@@ -237,7 +215,7 @@ func TestTheTitleCheckSamplesTheSourcesTitlesAndFindsNoneAfterTheScrub(t *testin
 }
 
 // TestTheTitleCheckStopsACopyThatKeepsASessionTitleUntilItsColumnIsAccepted copies the same source
-// at multiple 2 with the shift's scrub of session_titles left out. The check counts the session's
+// at multiple 2 with the masking of session_titles.title left out. The check counts the session's
 // stored title in session_titles.title, 1 row, and the copy stops before any replica with an error
 // naming that column and its count and holding no planted value, nor does its log. Resumed with
 // -title-check-accept naming another column, it stops again without counting again; resumed with
@@ -295,7 +273,7 @@ func TestTheTitleCheckStopsACopyThatKeepsASessionTitleUntilItsColumnIsAccepted(t
 }
 
 // TestTheTitleCheckCannotRunOnACopyWhoseShiftScrubbedItsSample copies the restored source, then
-// takes the title check's record away, as a copy that stopped after its shift and before the
+// takes the title check's record away, as a copy that lost its sample between its masking and the
 // check's record would leave it. Resumed, with no flag or with -title-check-accept naming a column,
 // the copy stops: its every sampled source is scrubbed, so the check cannot run, and no flag passes
 // that.
@@ -315,7 +293,7 @@ func TestTheTitleCheckCannotRunOnACopyWhoseShiftScrubbedItsSample(t *testing.T) 
 		opts.TitleCheckAccept = accept
 		_, logged, err := copyWithLog(t, database, opts)
 		if err == nil || !strings.Contains(err.Error(), "could not run on this copy") || !strings.Contains(err.Error(), "no -title-check-accept passes it") {
-			t.Errorf("the copy resumed after its shift with no title check recorded, accepting %v, ended with %v; want a stop saying the check could not run and no flag passes it\n%s", accept, err, logged)
+			t.Errorf("the copy resumed after its masking with no title check recorded, accepting %v, ended with %v; want a stop saying the check could not run and no flag passes it\n%s", accept, err, logged)
 		}
 	}
 }
@@ -323,7 +301,7 @@ func TestTheTitleCheckCannotRunOnACopyWhoseShiftScrubbedItsSample(t *testing.T) 
 // TestTheTitleCheckSkipsOnlyASeedCopyWhoseSampleIsEmpty runs the check on a copy by the source
 // kind its record names and by what its sample holds. A copy whose restore record names no kind,
 // holding the titled session, samples its 3 titles and 3 directories and counts. A seed copy (no
-// restore record) holding them samples and counts as well, and with the shift's scrub of
+// restore record) holding them samples and counts as well, and with the masking of
 // session_titles left out it stops on session_titles.title. A seed copy of untitled writes samples
 // nothing and records the skip, in its log, its progress record and copy.json, and finishes.
 //

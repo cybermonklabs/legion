@@ -88,6 +88,8 @@ func (mp *copyMultiplier) dropIndexes(ctx context.Context, set copyIndexSet) err
 type copyIndexBuild struct {
 	set              copyIndexSet
 	name, definition string
+	// bytes is the size that the drop recorded, 0 where a copy begun by an older version recorded none.
+	bytes int64
 }
 
 func (mp *copyMultiplier) indexesLeft(ctx context.Context, sets ...copyIndexSet) ([]copyIndexBuild, error) {
@@ -100,7 +102,7 @@ func (mp *copyMultiplier) indexesLeft(ctx context.Context, sets ...copyIndexSet)
 		if !dropped {
 			continue
 		}
-		rows, err := mp.db.Pool.Query(ctx, `select k.name, k.definition from `+set.kept+` k
+		rows, err := mp.db.Pool.Query(ctx, `select k.name, k.definition, coalesce((to_jsonb(k) -> 'bytes')::bigint, 0) from `+set.kept+` k
 			where not exists (select 1 from public.loadtest_copy_progress p
 				where p.copy_id = $1 and p.step = $2 || k.name and p.table_name = '' and p.replica = 0)
 			order by (to_jsonb(k) -> 'bytes')::bigint desc nulls last, k.name`, mp.progress.copyID, copyStepBuildIndex+" ")
@@ -108,7 +110,7 @@ func (mp *copyMultiplier) indexesLeft(ctx context.Context, sets ...copyIndexSet)
 			return nil, fmt.Errorf("read the indexes of %s left to build: %w", set.table, err)
 		}
 		build := copyIndexBuild{set: set}
-		if _, err := pgx.ForEachRow(rows, []any{&build.name, &build.definition}, func() error {
+		if _, err := pgx.ForEachRow(rows, []any{&build.name, &build.definition, &build.bytes}, func() error {
 			left = append(left, build)
 			return nil
 		}); err != nil {
@@ -134,7 +136,7 @@ func (mp *copyMultiplier) buildIndexesLeft(ctx context.Context, logger *log.Logg
 	var took []time.Duration
 	for i, build := range builds {
 		began := time.Now()
-		if err := copyIndexEndCheck(took, len(builds)-i, began, endBy); err != nil {
+		if err := copyIndexEndCheck(builds, took, began, endBy); err != nil {
 			return err
 		}
 		if _, err := mp.runStep(ctx, copyStepBuildIndex+" "+build.name, "", 0, func(tx pgx.Tx) error {
@@ -158,7 +160,13 @@ func (mp *copyMultiplier) buildIndexesLeft(ctx context.Context, logger *log.Logg
 	return nil
 }
 
+// useLimits sets a build's memory and workers for its transaction. The build also reads its table from the first
+// block on: a scan of a large table can start where another one stands, and a BM25 index that is built from
+// the middle of its table can lose words.
 func (s copyIndexSet) useLimits(ctx context.Context, tx pgx.Tx) (memory, workers string, err error) {
+	if _, err := tx.Exec(ctx, `set local synchronize_seqscans = off`); err != nil {
+		return "", "", fmt.Errorf("have the build read its table from the first block: %w", err)
+	}
 	if err := tx.QueryRow(ctx, `select set_config('maintenance_work_mem', $1, true), set_config('max_parallel_maintenance_workers', $2, true)`,
 		fmt.Sprintf("%dGB", s.memoryGiB), strconv.Itoa(s.workers)).Scan(&memory, &workers); err != nil {
 		return "", "", fmt.Errorf("set the session's memory and workers: %w", err)
@@ -239,16 +247,37 @@ func (s copyIndexSet) checkBuilt(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func copyIndexEndCheck(took []time.Duration, left int, now, endBy time.Time) error {
+// copyIndexEndCheck stops the copy where the builds left would end it after endBy. took holds the times
+// of the builds that are done, the first of builds. Each build left is forecast from the size of its index
+// at the slowest time for a byte so far, and at the longest build so far where that is less or the index has
+// no recorded size: a small index can take long for its size, and would make a large one's forecast absurd.
+func copyIndexEndCheck(builds []copyIndexBuild, took []time.Duration, now, endBy time.Time) error {
 	if endBy.IsZero() || len(took) == 0 {
 		return nil
 	}
-	longest := slices.Max(took)
-	need := time.Duration(left) * longest
+	longest, left := slices.Max(took), builds[len(took):]
+	var pace float64
+	slowest := "no index built has a recorded size"
+	for i, spent := range took {
+		if done := builds[i]; done.bytes > 0 && float64(spent)/float64(done.bytes) > pace {
+			pace = float64(spent) / float64(done.bytes)
+			slowest = fmt.Sprintf("%s was the slowest for its size, %s for %d bytes", done.name, spent.Round(time.Second), done.bytes)
+		}
+	}
+	var need time.Duration
+	var bytes int64
+	for _, build := range left {
+		forecast := longest
+		if pace > 0 && build.bytes > 0 {
+			forecast = time.Duration(min(float64(longest), pace*float64(build.bytes)))
+		}
+		need += forecast
+		bytes += build.bytes
+	}
 	end := now.Add(need)
 	if !end.After(endBy) {
 		return nil
 	}
-	return fmt.Errorf("the longest index build took %s, so the %d index builds left need about %s and the multiply would end at about %s, after -end-by %s: the copy stops before the next index build",
-		longest.Round(time.Second), left, need.Round(time.Second), end.UTC().Format(time.RFC3339), endBy.UTC().Format(time.RFC3339))
+	return fmt.Errorf("the %d index builds left, of %d recorded bytes, need about %s (%s; the longest build took %s) and the multiply would end at about %s, after -end-by %s: the copy stops before the next index build",
+		len(left), bytes, need.Round(time.Second), slowest, longest.Round(time.Second), end.UTC().Format(time.RFC3339), endBy.UTC().Format(time.RFC3339))
 }

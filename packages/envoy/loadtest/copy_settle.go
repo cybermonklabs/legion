@@ -218,15 +218,16 @@ func copyTreeShards() []copyTreeShard {
 
 const copyVacuumWorkers = 8
 
-// vacuumLarge gives the visibility map what the multiply left out, before the server's migrate step and
-// first passes read the tables it filled.
-func (mp *copyMultiplier) vacuumLarge(ctx context.Context, logger *log.Logger) error {
+// vacuumLarge vacuums each table of at least the given bytes, its indexes among them. It gives the visibility
+// map what the multiply left out, before the server's migrate step and first passes read the tables it filled,
+// and freezes the rows, so a later vacuum that freezes the finished copy passes over the pages read here.
+func (mp *copyMultiplier) vacuumLarge(ctx context.Context, logger *log.Logger, atLeast int64) error {
 	if done, err := mp.progress.done(ctx, copyStepVacuum, "", 0); err != nil || done {
 		return err
 	}
 	rows, err := mp.db.Pool.Query(ctx, `select c.relname::text from pg_class c
 		where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and pg_total_relation_size(c.oid) >= $1
-		order by pg_total_relation_size(c.oid) desc`, int64(copyWriteShardBytes))
+		order by pg_total_relation_size(c.oid) desc`, atLeast)
 	if err != nil {
 		return err
 	}
@@ -250,7 +251,7 @@ func (mp *copyMultiplier) runVacuum(ctx context.Context, table string) (bool, er
 	if done, err := mp.progress.done(ctx, copyStepVacuum, table, 0); err != nil || done {
 		return false, err
 	}
-	if _, err := mp.db.Pool.Exec(ctx, "vacuum "+quoteIdent(table)); err != nil {
+	if _, err := mp.db.Pool.Exec(ctx, "vacuum (freeze) "+quoteIdent(table)); err != nil {
 		return false, fmt.Errorf("vacuum %s: %w", table, err)
 	}
 	return mp.runStep(ctx, copyStepVacuum, table, 0, func(pgx.Tx) error { return nil })

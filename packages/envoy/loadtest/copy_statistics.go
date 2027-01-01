@@ -16,8 +16,8 @@ const (
 
 // renewStatistics empties PostgreSQL's statistics of every table and analyzes it. The statistics hold
 // values of the rows, which the tables' owner reads in pg_stats. ANALYZE writes none for a table with no
-// rows, nor for an index whose condition no row of its sample meets, so the values that the scrub and
-// the shift took out of the rows would stay there. It follows the last write of a part of the copy.
+// rows, nor for an index whose condition no row of its sample meets, so the values that the scrub
+// took out of the rows would stay there. It follows the last write of a part of the copy.
 func (mp *copyMultiplier) renewStatistics(ctx context.Context, step string, logger *log.Logger) error {
 	if done, err := mp.progress.done(ctx, step, "", 0); err != nil || done {
 		return err

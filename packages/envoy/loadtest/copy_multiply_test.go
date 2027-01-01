@@ -182,6 +182,9 @@ func TestOwnTimesShiftScrubsAnActorsOriginWithoutMovingItsServerTime(t *testing.
 			}
 			mp := copyMultiplier{db: database, progress: progress, meta: meta,
 				rec: &copyRecord{TimeShiftSeconds: (72 * time.Hour).Seconds(), Clone: copyClone{RecoveryPoint: recovery}}}
+			if _, err := mp.maskTable(ctx, table); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := mp.shiftTable(ctx, table); err != nil {
 				t.Fatal(err)
 			}

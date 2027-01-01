@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -62,9 +63,11 @@ const (
 	copyStepBuildIndex  = "buildindex"
 	copyStepNumbers     = "numbers"
 	copyStepRebuild     = "rebuild"
+	copyStepSettle      = "settle"
 	copyStepConstraints = "constraints"
 	copyStepSearch      = "search-items"
 	copyStepCoverage    = "coverage"
+	copyStepCoverageAt  = "coverage at"
 	copyStepOwed        = "owed"
 	copyStepSeed        = "seed"
 	copyStepTrees       = "trees"
@@ -547,44 +550,20 @@ $f$;
 create function loadtest_copy.idsa(text[], integer) returns text[] language sql stable as $f$
 	select case when $1 is null then null else array(select loadtest_copy.ids(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
 $f$;
-create function loadtest_copy.idsj(jsonb, integer) returns jsonb language sql stable as $f$
-	select case when $1 is null then null else loadtest_copy.ids($1::text, $2)::jsonb end
-$f$;
-create function loadtest_copy.xs(t text) returns text language sql immutable strict as $f$
-	select array_to_string(array(select repeat('x', octet_length(l)) from unnest(string_to_array(t, E'\n')) with ordinality u(l, n) order by n), E'\n')
-$f$;
-create function loadtest_copy.xtitle(t text) returns text language sql immutable strict as $f$
-	select coalesce((select m[1] || loadtest_copy.xs(m[2]) || m[3]
-		from regexp_match(t, '^(.*?session \S+ \()(.*)(\) (does not advertise |sent a delivery mode that cannot be read unambiguously).*)$') m), t)
-$f$;
-create function loadtest_copy.delivery(kind text, p jsonb) returns jsonb language sql immutable strict as $f$
-	select case when kind in ` + copyDeliveryEventTypes + ` and jsonb_typeof(p) = 'object'
-		then p || jsonb_strip_nulls(jsonb_build_object('title', loadtest_copy.xs(p ->> 'title'), 'error', loadtest_copy.xtitle(p ->> 'error')))
-		else p end
-$f$;
-create function loadtest_copy.origin(o jsonb) returns jsonb language sql immutable as $f$
-	select coalesce(jsonb_object_agg(k.key, case when jsonb_typeof(k.value) = 'string'
-		then to_jsonb(loadtest_copy.xs(k.value #>> '{}'))
-		else k.value end), '{}'::jsonb)
-	from jsonb_each(o) k
-$f$;
-create function loadtest_copy.origins(p jsonb) returns jsonb language plpgsql immutable as $f$
+-- ids takes no key that follows a letter or a digit, and an escape of JSON text, such as \n, ends in one. So a
+-- character that JSON text never holds stands after each escape while ids reads it.
+create function loadtest_copy.idsjt(j text, rr integer) returns text language plpgsql stable as $f$
 begin
-	case jsonb_typeof(p)
-	when 'object' then
-		return (select coalesce(jsonb_object_agg(k.key, case
-			when k.key = 'origin' and jsonb_typeof(k.value) = 'object' and jsonb_typeof(p -> 'kind') = 'string' then loadtest_copy.origin(k.value)
-			when k.key = 'token_name' and jsonb_typeof(k.value) = 'string' then to_jsonb(loadtest_copy.xs(k.value #>> '{}'))
-			else loadtest_copy.origins(k.value) end), '{}'::jsonb) from jsonb_each(p) k);
-	when 'array' then
-		return (select coalesce(jsonb_agg(loadtest_copy.origins(a.value) order by a.o), '[]'::jsonb)
-			from jsonb_array_elements(p) with ordinality a(value, o));
-	else
-		return p;
-	end case;
+	if j ~ '\\(u[0-9a-f]{4}|[bfnrt])[A-Z][A-Z0-9]{1,9}[-/]' then
+		return replace(loadtest_copy.ids(regexp_replace(j, '\\(u[0-9a-f]{4}|.)', '\\\1' || chr(1), 'g'), rr), chr(1), '');
+	end if;
+	return loadtest_copy.ids(j, rr);
 end
 $f$;
-` + copyTimeFunctionsSQL
+create function loadtest_copy.idsj(jsonb, integer) returns jsonb language sql stable as $f$
+	select loadtest_copy.idsjt($1::text, $2)::jsonb
+$f$;
+` + copyMaskFunctionsSQL + copyTimeFunctionsSQL
 
 func copyEventPayloadFunctionsSQL() string {
 	return `
@@ -628,16 +607,28 @@ $f$;
 create function loadtest_copy.sesa(text[], integer) returns text[] language sql immutable as $f$
 	select case when $1 is null then null else array(select loadtest_copy.ses(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
 $f$;
-create function loadtest_copy.sesj(p jsonb, r integer) returns jsonb language plpgsql immutable as $f$
+-- A session stands under a key that names one, as the id of an object of the kind session, in a target or in a
+-- topic. named says which of these a value's key makes it, for the elements of a list too. Most of a payload names no
+-- session, and a value is walked only where its key or its text speaks of one.
+create function loadtest_copy.sesj(p jsonb, r integer, named text default null) returns jsonb language plpgsql immutable as $f$
 begin
 	case jsonb_typeof(p)
 	when 'object' then
-		return (select coalesce(jsonb_object_agg(k.key, case
-			when k.key = 'session' and jsonb_typeof(k.value) = 'string' then to_jsonb(loadtest_copy.ses(k.value #>> '{}', r))
-			else loadtest_copy.sesj(k.value, r) end), '{}'::jsonb) from jsonb_each(p) k);
+		return (select coalesce(jsonb_object_agg(k.key, case when k.named is not null or k.value::text ~ 'session|"topics"'
+				then loadtest_copy.sesj(k.value, r, k.named) else k.value end), '{}'::jsonb)
+			from (select e.key, e.value, case
+				when e.key ~ '(^|_)session(s|_id)?$' or e.key = 'id' and p->>'kind' = ` + sessionKind + ` then 'session'
+				when e.key ~ '(^|_)(targets?|route)$' then 'target'
+				when e.key = 'topics' then 'topic' end as named from jsonb_each(p) e) k);
 	when 'array' then
-		return (select coalesce(jsonb_agg(loadtest_copy.sesj(a.value, r) order by a.o), '[]'::jsonb)
+		return (select coalesce(jsonb_agg(loadtest_copy.sesj(a.value, r, named) order by a.o), '[]'::jsonb)
 			from jsonb_array_elements(p) with ordinality a(value, o));
+	when 'string' then
+		return case
+			when named = 'session' then to_jsonb(loadtest_copy.ses(p #>> '{}', r))
+			when named = 'target' and starts_with(p #>> '{}', 'session:') then to_jsonb('session:' || loadtest_copy.ses(substr(p #>> '{}', 9), r))
+			when named = 'topic' then to_jsonb(loadtest_copy.topic(p #>> '{}', r))
+			else p end;
 	else
 		return p;
 	end case;
@@ -678,6 +669,11 @@ create function loadtest_copy.target(text, integer) returns text language sql st
 $f$;
 create function loadtest_copy.targeta(text[], integer) returns text[] language sql stable as $f$
 	select case when $1 is null then null else array(select loadtest_copy.target(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
+$f$;
+-- A fact's value can be JSON as text. An answer is a person's plain text, whatever it looks like.
+create function loadtest_copy.factvalue(kind text, v text, r integer) returns text language sql stable as $f$
+	select case when $1 <> ` + store.QuoteLiteral(graphstore.TupleAnswer) + ` and $2 ~ '^[[{]' and pg_input_is_valid($2, 'json')
+		then loadtest_copy.idsjt($2, $3) else loadtest_copy.ids($2, $3) end
 $f$;
 create function loadtest_copy.node(text, text, integer) returns text language sql stable as $f$
 	select case when $1 = ` + sessionKind + ` then loadtest_copy.ses($2, $3)
@@ -755,6 +751,10 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := setKeyTriggers(ctx, database.Pool, false); err != nil {
 		return err
 	}
+	logger := newLogger("copy")
+	if err := mp.fillSource(ctx, logger, opts); err != nil {
+		return err
+	}
 
 	if err := mp.maps(ctx, tables); err != nil {
 		return err
@@ -777,15 +777,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			}
 		}
 	}
-	logger := newLogger("copy")
-	titleCheck, err := startCopyTitleCheck(ctx, database.Pool, progress, rec, logger)
-	if err != nil {
-		return err
-	}
 	if err := mp.shiftTimes(ctx, logger); err != nil {
-		return err
-	}
-	if err := titleCheck.run(ctx, database.Pool, opts.TitleCheckAccept); err != nil {
 		return err
 	}
 	if err := mp.finishSeed(ctx); err != nil {
@@ -812,6 +804,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			if err := mp.reserveNumbers(ctx, tables); err != nil {
 				return err
 			}
+		}
+		if err := mp.listOwnReviewPins(ctx); err != nil {
+			return err
 		}
 		if err := mp.cutReplicas(ctx, opts, tables); err != nil {
 			return err
@@ -840,7 +835,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		if err := mp.writeBulk(ctx, logger, r); err != nil {
 			return fmt.Errorf("replica %d: %w", r, err)
 		}
-		if err := mp.rooms(ctx, r); err != nil {
+		if err := mp.rooms(ctx, logger, r); err != nil {
 			return fmt.Errorf("seed rooms of replica %d: %w", r, err)
 		}
 		if err := copyReplicaEndCheck(logger, r, time.Since(began), mp.rec.Multiple-1-r, indexAllowance, time.Now(), opts.EndBy); err != nil {
@@ -898,13 +893,18 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			return err
 		}
 	}
-	if err := mp.vacuumLarge(ctx, logger); err != nil {
+	if err := mp.vacuumLarge(ctx, logger, cmp.Or(opts.VacuumFrom, copyWriteShardBytes)); err != nil {
 		return err
 	}
 	if err := mp.renewStatistics(ctx, copyStepStatistics, logger); err != nil {
 		return err
 	}
-	logger.Printf("the schema %s is gone, which the title check left out of its count as it holds the multiply's snapshots of rows from before the shift", copyScratchSchema)
+	if rec.Multiple > 1 {
+		if rec.RoomsKept, err = mp.roomsKept(ctx, 1, rec.Multiple-1); err != nil {
+			return err
+		}
+	}
+	logger.Printf("the schema %s is gone, which the title check left out of its count", copyScratchSchema)
 	return nil
 }
 
@@ -973,21 +973,29 @@ func (mp *copyMultiplier) refuseStepsWithoutBoundaries(ctx context.Context) erro
 }
 
 func (mp *copyMultiplier) runStep(ctx context.Context, step, table string, replica int, fn func(tx pgx.Tx) error) (bool, error) {
+	return mp.runRecordedStep(ctx, step, table, replica, func(tx pgx.Tx) ([]byte, error) {
+		var record []byte
+		if mp.boundariesRestOn(step, table) {
+			record = []byte(copyBoundaryMark)
+		}
+		return record, fn(tx)
+	})
+}
+
+func (mp *copyMultiplier) runRecordedStep(ctx context.Context, step, table string, replica int, fn func(tx pgx.Tx) ([]byte, error)) (bool, error) {
 	done, err := mp.progress.done(ctx, step, table, replica)
 	if err != nil || done {
 		return false, err
 	}
+	began := time.Now()
 	tx, err := mp.db.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := fn(tx); err != nil {
+	record, err := fn(tx)
+	if err != nil {
 		return false, err
-	}
-	var record []byte
-	if mp.boundariesRestOn(step, table) {
-		record = []byte(copyBoundaryMark)
 	}
 	if err := mp.progress.markRaw(ctx, tx, step, table, replica, record); err != nil {
 		return false, err
@@ -995,7 +1003,19 @@ func (mp *copyMultiplier) runStep(ctx context.Context, step, table string, repli
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
+	newLogger("copy").Print(stepEnded(step, table, replica, time.Since(began)))
 	return true, nil
+}
+
+func stepEnded(step, table string, replica int, took time.Duration) string {
+	line := "step " + step
+	if table != "" {
+		line += " of " + table
+	}
+	if replica > 0 {
+		line += fmt.Sprintf(", replica %d,", replica)
+	}
+	return line + fmt.Sprintf(" ended in %.3f s", took.Seconds())
 }
 
 const copyIssueHash = `encode(sha256(convert_to(%s, 'UTF8')), 'hex')`
@@ -1022,11 +1042,19 @@ where e.kind = 'issue' and e.id = m.new_key and own.hash <> e.content_hash`
 // own text, which names their own keys, addresses and ids. With their source's hash the server would
 // make a new vector of each such replica. A replica whose source owes a vector keeps owing it. The
 // step runs before the vector indexes are built, since content_hash and embedded_hash stand in their
-// predicates, so each row would enter them again.
+// predicates, so each row would enter them again. The trigger that is off meanwhile refreshes the
+// coverage of each issue of the update, under an advisory lock for each until the transaction ends,
+// more than a server has room for. The rebuild refreshes every issue.
 func (mp *copyMultiplier) hashIssueTexts(ctx context.Context) error {
 	if _, err := mp.runStep(ctx, copyStepIssueHashes, "", 0, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, copyIssueHashes)
-		return err
+		resume, err := pauseTriggers(ctx, tx, []string{"search_coverage_embeddings_update"}, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, copyIssueHashes); err != nil {
+			return err
+		}
+		return resume()
 	}); err != nil {
 		return fmt.Errorf("give the replicas' issues the hash of their own text: %w", err)
 	}
@@ -1278,7 +1306,7 @@ func (mp *copyMultiplier) shiftTimes(ctx context.Context, logger *log.Logger) er
 		began := time.Now()
 		shifted, err := mp.shiftTable(ctx, table)
 		if err != nil {
-			return err
+			return fmt.Errorf("shift the times of %s: %w", table, err)
 		}
 		if took := time.Since(began); shifted && took >= time.Second {
 			logger.Printf("%s: %s in %s", copyStepShift, table, took.Round(time.Millisecond))
@@ -1299,85 +1327,72 @@ func (mp *copyMultiplier) largestFirst(ctx context.Context) ([]string, error) {
 }
 
 func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, error) {
-	shift := mp.rec.TimeShiftSeconds
-	rule, ok := copyRules[table]
-	if !ok || rule.Table == copyRuleOmit || rule.Table == copyRuleOwed || table == "schema_migrations" {
+	if !copyKeepsRows(table) {
 		return false, nil
 	}
-	bound := ""
-	if shift >= 1 || shift <= -1 {
-		bound = "$1"
-	}
-	var sets, origins, held []string
-	for _, c := range mp.meta[table].Columns {
-		col := quoteIdent(c.Name)
-		switch out, origin, timed := copyShifted(table, c, col, bound); {
-		case timed && c.TimeTZ && rule.OwnTimes:
-			sets = append(sets, col+" = "+mp.rec.ownTimeSQL(col, out))
-		case timed:
-			sets = append(sets, col+" = "+out)
-		case origin != "":
-			origins = append(origins, col+" = "+out)
-			held = append(held, origin)
-		}
-	}
-	if len(sets) == 0 && len(origins) == 0 {
+	sets, args := mp.timeSets(table, copyRules[table].OwnTimes)
+	if len(sets) == 0 {
 		return false, nil
-	}
-	args := []any{shift}
-	if rule.OwnTimes {
-		args = append(args, mp.rec.ownTimeArgs()...)
 	}
 	return mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
-		if table == "delivery_session_groups" {
-			if err := writeCopyGroupWords(ctx, tx); err != nil {
-				return err
-			}
+		if len(args) == 0 {
+			return nil
 		}
-		switch {
-		case len(sets) == 0:
-			return shiftTableTimes(ctx, tx, table, origins, strings.Join(held, " or "))
-		case bound != "":
-			return shiftTableTimes(ctx, tx, table, append(sets, origins...), "", args...)
-		case len(origins) > 0:
-			return shiftTableTimes(ctx, tx, table, origins, "")
-		}
-		return nil
+		return updateWithoutTriggers(ctx, tx, table, sets, "", args...)
 	})
 }
 
-func copyShifted(table string, c copyColumn, expr, shift string) (out, origin string, timed bool) {
+// timeSets gives what moves the times of a table's rows, where own says that a server on the copy can have
+// written some of them (ownTimeSQL). There are no arguments where the shift is under a second and moves none.
+func (mp *copyMultiplier) timeSets(table string, own bool) (sets []string, args []any) {
+	shift, bound := mp.rec.TimeShiftSeconds, ""
+	if shift >= 1 || shift <= -1 {
+		bound = "$1"
+	}
+	for _, c := range mp.meta[table].Columns {
+		col := quoteIdent(c.Name)
+		out, timed := copyShifted(table, c, col, bound)
+		if !timed {
+			continue
+		}
+		if c.TimeTZ && own {
+			out = mp.rec.ownTimeSQL(col, out)
+		}
+		sets = append(sets, col+" = "+out)
+	}
+	if bound == "" {
+		return sets, nil
+	}
+	args = []any{shift}
+	if own {
+		args = append(args, mp.rec.ownTimeArgs()...)
+	}
+	return sets, args
+}
+
+// copyKeepsRows says whether the copy holds the source's rows of a table.
+func copyKeepsRows(table string) bool {
+	rule, ok := copyRules[table]
+	return ok && rule.Table != copyRuleOmit && rule.Table != copyRuleOwed && table != "schema_migrations"
+}
+
+func copyShifted(table string, c copyColumn, expr, shift string) (out string, timed bool) {
 	if shift != "" {
-		unshifted, _, _ := copyShifted(table, c, expr, "")
-		if moved, ok := copyTimesMoved(table, c, unshifted, shift); ok {
-			return moved, "", true
+		if moved, ok := copyTimesMoved(table, c, expr, shift); ok {
+			return moved, true
 		}
 	}
 	switch {
 	case c.Generated:
 	case c.TimeTZ && shift == "":
-		return expr, "", true
+		return expr, true
 	case table == "priority_members" && c.Name == "newest_event_hour":
 		return `case when last_seq > 0 and last_event_at_seq = last_seq
-			then date_bin('1 hour', last_event_at + make_interval(secs => ` + shift + `), timestamptz '2000-01-01 00:00:00+00') end`, "", true
+			then date_bin('1 hour', last_event_at + make_interval(secs => ` + shift + `), timestamptz '2000-01-01 00:00:00+00') end`, true
 	case c.TimeTZ:
-		return "(" + expr + ") + make_interval(secs => " + shift + ")", "", true
-	case table == "events" && c.Name == "payload":
-		out, origin = copyOriginRewrite(expr, c.UDT)
-		kind := quoteIdent("type")
-		return "loadtest_copy.delivery(" + kind + ", " + out + ")", "(" + origin + ") or " + kind + " in " + copyDeliveryEventTypes, false
-	case (c.UDT == "json" || c.UDT == "jsonb") && copyOriginColumn(table, c.Name):
-		out, origin = copyOriginRewrite(expr, c.UDT)
-		return out, origin, false
-	case copyOriginTexts[table][c.Name] != "":
-		return copyOriginTexts[table][c.Name] + "(" + expr + ")", expr + " is not null", false
-	case table == "delivery_session_groups" && c.Name == "name":
-		return "(select w.word from loadtest_group_words w where w.id = delivery_session_groups.id)", expr + " is not null", false
-	case c.Name == "to_id" && copyRules[table].ValueTuplesOf != "":
-		out, origin = copyValueOriginRewrite(expr)
-		return out, origin, false
+		return "(" + expr + ") + make_interval(secs => " + shift + ")", true
 	}
-	return expr, "", false
+	return expr, false
 }
 
 func copyShiftLiteral(shift float64) string {
@@ -1387,7 +1402,9 @@ func copyShiftLiteral(shift float64) string {
 	return ""
 }
 
-func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string, where string, args ...any) error {
+// updateWithoutTriggers updates a table's rows with its triggers off, and turns them on again in the same
+// transaction.
+func updateWithoutTriggers(ctx context.Context, tx pgx.Tx, table string, sets []string, where string, args ...any) error {
 	type userTrigger struct {
 		Name, Enabled string
 	}
@@ -1406,7 +1423,7 @@ func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string
 	}
 	if len(triggers) == 0 {
 		if _, err := tx.Exec(ctx, update, args...); err != nil {
-			return fmt.Errorf("shift times of %s: %w", table, err)
+			return fmt.Errorf("update %s: %w", table, err)
 		}
 		return nil
 	}
@@ -1438,11 +1455,11 @@ func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string
 			}
 			switch {
 			case i < len(triggers):
-				firstErr = fmt.Errorf("disable trigger %s of %s for the shift: %w", triggers[i].Name, table, err)
+				firstErr = fmt.Errorf("disable trigger %s of %s: %w", triggers[i].Name, table, err)
 			case i == len(triggers):
-				firstErr = fmt.Errorf("shift times of %s: %w", table, err)
+				firstErr = fmt.Errorf("update %s: %w", table, err)
 			default:
-				firstErr = fmt.Errorf("enable trigger %s of %s after the shift: %w", triggers[i-len(triggers)-1].Name, table, err)
+				firstErr = fmt.Errorf("enable trigger %s of %s: %w", triggers[i-len(triggers)-1].Name, table, err)
 			}
 		}
 	}
@@ -1466,6 +1483,13 @@ var copyReportAnswers = map[string]bool{"workflow_run_report_acceptances": true,
 const copyAnswerOwnerSQL = `case when t.key_owner ~ '^delegation:"[^"\\]*":"[^"\\]*"$'
 	then 'delegation:"' || loadtest_copy.ses(split_part(t.key_owner, '"', 2), $1) || '":"' || loadtest_copy.ses(split_part(t.key_owner, '"', 4), $1) || '"'
 	else loadtest_copy.ids(t.key_owner, $1) end`
+
+// copySharedRowEvents are the events that speak of a row that every replica shares (copyRuleGlobal). That row keeps
+// the source's session, so their payloads do too.
+var copySharedRowEvents = []string{
+	"deploy.written", "project.controller_changed",
+	"settings.architecture_source.updated", "settings.repo_project.updated", "settings.spec_source.updated",
+}
 
 func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	if c.Generated {
@@ -1498,9 +1522,9 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	case table == "events" && c.Name == "seq":
 		return "case when t.issue_key is null and t.artifact_id is null and t.project_key is not null then t.seq + $1 * lp.s_p else t.seq end", true
 	case table == "events" && c.Name == "payload":
-		return `loadtest_copy.evp(case when t.type in ('issue.role_holders_changed', 'step.recorded')
-			then loadtest_copy.sesj(loadtest_copy.idsj(t.payload, $1), $1)
-			else loadtest_copy.idsj(t.payload, $1) end, $1)`, true
+		return `loadtest_copy.evp(case when t.type in ('` + strings.Join(copySharedRowEvents, "', '") + `')
+			then loadtest_copy.idsj(t.payload, $1)
+			else loadtest_copy.sesj(loadtest_copy.idsj(t.payload, $1), $1) end, $1)`, true
 	case table == "issue_role_session_holders" && c.Name == "claim":
 		return `case when t.claim = '' then '' else regexp_replace(t.claim,
 			'^(legion-[a-z0-9]+-)[a-z][a-z0-9]*-[0-9]+-',
@@ -1509,15 +1533,18 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return "loadtest_copy.sesj(loadtest_copy.idsj(t.attributes, $1), $1)", true
 	case table == "workflow_tuples" && c.Name == "to_id":
 		return `case when t.kind = 'session' and t.to_kind = 'value'
-			then loadtest_copy.ses(t.to_id, $1) else loadtest_copy.ids(t.to_id, $1) end`, true
+			then loadtest_copy.ses(t.to_id, $1) else loadtest_copy.factvalue(t.kind, t.to_id, $1) end`, true
 	case copyReportAnswers[table] && c.Name == "request_key":
 		return "t.request_key || '-r' || $1::integer", true
 	case copyReportAnswers[table] && c.Name == "key_owner":
 		return copyAnswerOwnerSQL, true
 	case table == "graph_nodes" && c.Name == "id":
 		return "loadtest_copy.node(t.kind, t.id, $1)", true
-	case table == "graph_tuples" && (c.Name == "from_id" || c.Name == "to_id"):
-		return fmt.Sprintf("loadtest_copy.node(t.%s, t.%s, $1)", strings.TrimSuffix(c.Name, "_id")+"_kind", c.Name), true
+	case table == "graph_tuples" && c.Name == "from_id":
+		return "loadtest_copy.node(t.from_kind, t.from_id, $1)", true
+	case table == "graph_tuples" && c.Name == "to_id":
+		return `case when t.to_kind = 'value' then loadtest_copy.factvalue(t.kind, t.to_id, $1)
+			else loadtest_copy.node(t.to_kind, t.to_id, $1) end`, true
 	}
 	in := func(list []string) bool { return slices.Contains(list, c.Name) }
 	if in(copyEmptyOf(table)) {
@@ -1634,7 +1661,9 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 			continue
 		}
 		if len(meta.PK) == 0 && expr != "null" {
-			expr, _, _ = copyShifted(meta.Name, c, expr, shift)
+			// A snapshot taken before its table was masked still holds the sessions' words.
+			masked, _ := copyMasked(meta.Name, c, expr)
+			expr, _ = copyShifted(meta.Name, c, masked, shift)
 		}
 		for i, rc := range remapped {
 			if rc.Name == c.Name {
@@ -1762,7 +1791,25 @@ func (meta *copyTableMeta) sourceKey() string {
 
 const copyRoomShards = 256
 
-func (mp *copyMultiplier) rooms(ctx context.Context, r int) error {
+// copyRoomsKept counts the replica documents that keep the room of their source, by why the parser
+// refuses their text. It names no document and none of the parser's own words, which can quote one:
+// a Job's log and copy.json are kept where production's texts may not be.
+type copyRoomsKept struct {
+	Documents int64            `json:"documents"`
+	Refusals  map[string]int64 `json:"refusals,omitempty"`
+}
+
+const copyRoomOtherRefusal = "a refusal of no known class"
+
+func copyRoomRefusal(err error) string {
+	class := docs.RefusalClass(err)
+	if class == "" && errors.Is(err, pmdoc.ErrPanic) {
+		class = pmdoc.ErrPanic.Error()
+	}
+	return cmp.Or(class, copyRoomOtherRefusal)
+}
+
+func (mp *copyMultiplier) rooms(ctx context.Context, logger *log.Logger, r int) error {
 	if done, err := mp.progress.done(ctx, copyStepRooms, "", r); err != nil || done {
 		return err
 	}
@@ -1775,13 +1822,16 @@ func (mp *copyMultiplier) rooms(ctx context.Context, r int) error {
 	}); err != nil {
 		return err
 	}
+	if err := mp.logRoomsKept(ctx, logger, r); err != nil {
+		return err
+	}
 	_, err := mp.runStep(ctx, copyStepRooms, "", r, func(pgx.Tx) error { return nil })
 	return err
 }
 
 func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
 	first := fmt.Sprintf("%02x", shard)
-	_, err := mp.runStep(ctx, copyStepRoomShard, first, r, func(tx pgx.Tx) error {
+	_, err := mp.runRecordedStep(ctx, copyStepRoomShard, first, r, func(tx pgx.Tx) ([]byte, error) {
 		rows, err := tx.Query(ctx, `
 		select ra.id::text, rv.body
 		from loadtest_copy.src_artifacts s
@@ -1793,7 +1843,7 @@ func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
 			and sa.kind = 'doc' and rv.body is not null and sv.body is distinct from rv.body
 		order by ra.id`, r, first)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		type room struct{ id, markdown string }
 		var seeds []room
@@ -1801,27 +1851,73 @@ func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
 			var x room
 			if err := rows.Scan(&x.id, &x.markdown); err != nil {
 				rows.Close()
-				return err
+				return nil, err
 			}
 			seeds = append(seeds, x)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return err
+			return nil, err
 		}
 		persist := docs.NewPgVersioned(mp.db)
+		kept := copyRoomsKept{Refusals: map[string]int64{}}
 		for _, x := range seeds {
-			seed, err := copyDocumentSeed(x.id, x.markdown)
+			// CopySeedUpdate reads the text alone, so each of its errors is about the text.
+			seed, err := docs.CopySeedUpdate(x.markdown)
 			if err != nil {
-				return err
+				kept.Documents++
+				kept.Refusals[copyRoomRefusal(err)]++
+				continue
 			}
 			if err := reseedOneDocumentRoomTx(ctx, tx, persist, x.id, seed); err != nil {
-				return fmt.Errorf("seed room of %s: %w", x.id, err)
+				return nil, fmt.Errorf("seed room of %s: %w", x.id, err)
 			}
 		}
-		return nil
+		if kept.Documents == 0 {
+			return nil, nil
+		}
+		return json.Marshal(kept)
 	})
 	return err
+}
+
+// roomsKept sums what the shards of the replicas from to to recorded, so a shard that an earlier start
+// of the copy wrote counts too.
+func (mp *copyMultiplier) roomsKept(ctx context.Context, from, to int) (*copyRoomsKept, error) {
+	rows, err := mp.db.Pool.Query(ctx, `select record from public.loadtest_copy_progress
+		where copy_id = $1 and step = $2 and replica between $3 and $4 and record is not null`, mp.progress.copyID, copyStepRoomShard, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("read the rooms kept: %w", err)
+	}
+	shards, err := pgx.CollectRows(rows, pgx.RowTo[copyRoomsKept])
+	if err != nil {
+		return nil, fmt.Errorf("read the rooms kept: %w", err)
+	}
+	sum := &copyRoomsKept{Refusals: map[string]int64{}}
+	for _, shard := range shards {
+		sum.Documents += shard.Documents
+		for class, n := range shard.Refusals {
+			sum.Refusals[class] += n
+		}
+	}
+	return sum, nil
+}
+
+func (mp *copyMultiplier) logRoomsKept(ctx context.Context, logger *log.Logger, r int) error {
+	kept, err := mp.roomsKept(ctx, r, r)
+	if err != nil {
+		return err
+	}
+	var documents int64
+	if err := mp.db.Pool.QueryRow(ctx, `select count(*) from loadtest_copy.src_artifacts s join artifacts a on a.id = s.id where a.kind = 'doc'`).Scan(&documents); err != nil {
+		return fmt.Errorf("count the documents of replica %d: %w", r, err)
+	}
+	classes := make([]string, 0, len(kept.Refusals))
+	for _, class := range slices.Sorted(maps.Keys(kept.Refusals)) {
+		classes = append(classes, fmt.Sprintf("%d: %s", kept.Refusals[class], class))
+	}
+	logger.Printf("replica %d: %d of its %d documents keep the room of their source, since the parser refuses their text (%s)", r, kept.Documents, documents, cmp.Or(strings.Join(classes, "; "), "none"))
+	return nil
 }
 
 func (mp *copyMultiplier) finishSeed(ctx context.Context) error {
@@ -1932,6 +2028,35 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	if err != nil || done {
 		return err
 	}
+	if err := mp.settle(ctx); err != nil {
+		return err
+	}
+	at, err := mp.refreshCoverage(ctx)
+	if err != nil {
+		return fmt.Errorf("refresh each issue's search coverage state: %w", err)
+	}
+	var ended time.Time
+	if _, err := mp.runStep(ctx, copyStepRebuild, "", 0, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica, done_at, record)
+			values ($1, $2, '', 0, clock_timestamp(), jsonb_build_object('started_at', $3::timestamptz, 'issues', $4::bigint))
+			on conflict (copy_id, step, table_name, replica) do update set done_at = excluded.done_at, record = excluded.record
+			returning done_at`, mp.progress.copyID, copyStepCoverage, at.StartedAt, at.Issues).Scan(&ended); err != nil {
+			return fmt.Errorf("write copy progress %s: %w", copyStepCoverage, err)
+		}
+		return restoreOwedQueues(ctx, tx, mp.rec.Multiple, mp.rec.TimeShiftSeconds)
+	}); err != nil {
+		return err
+	}
+	newLogger("copy").Printf("%s: refreshed the search coverage state of %d issues in %s, from %s to %s", copyStepCoverage, at.Issues,
+		ended.Sub(at.StartedAt).Round(time.Millisecond), at.StartedAt.UTC().Format(time.RFC3339Nano), ended.UTC().Format(time.RFC3339Nano))
+	return nil
+}
+
+func (mp *copyMultiplier) settle(ctx context.Context) error {
+	done, err := mp.progress.done(ctx, copyStepSettle, "", 0)
+	if err != nil || done {
+		return err
+	}
 	if err := checkReplicaDeltaVersions(ctx, mp.db.Pool, mp.rec.Multiple); err != nil {
 		return err
 	}
@@ -1942,55 +2067,68 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	if err := truncateNonKeptTables(ctx, mp.db.Pool, filled...); err != nil {
 		return fmt.Errorf("empty omit, derived and cache tables after the multiply: %w", err)
 	}
-	tx, err := mp.db.Pool.Begin(ctx)
-	if err != nil {
-		return err
+	_, err = mp.runStep(ctx, copyStepSettle, "", 0, func(tx pgx.Tx) error {
+		if err := rebuildDeltaSearch(ctx, tx, versions.SearchOf("t")+" is null"); err != nil {
+			return fmt.Errorf("replicas: %w", err)
+		}
+		if err := settleDocuments(ctx, tx); err != nil {
+			return err
+		}
+		if err := settlePersonAnswers(ctx, tx); err != nil {
+			return err
+		}
+		if err := settleNewerTables(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into doc_compaction_owed (artifact_id) select artifact_id from doc_updates group by artifact_id having count(*) > 1`); err != nil {
+			return fmt.Errorf("name the documents owing a compaction: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `insert into task_progress_owed (issue_key) select i.key from issues i where `+docs.TaskProgressDrift); err != nil {
+			return fmt.Errorf("owe the issues whose task count is drift: %w", err)
+		}
+		return nil
+	})
+	return err
+}
+
+// copyCoverageBatch bounds the issues of one transaction of the refresh, which holds an advisory lock
+// for each until it ends. A server's lock table has far less room than a copy has issues.
+const copyCoverageBatch = 200
+
+// copyCoverageAt is how far the refresh is: every issue up to Last is done.
+type copyCoverageAt struct {
+	Last      string    `json:"last"`
+	StartedAt time.Time `json:"started_at"`
+	Issues    int64     `json:"issues"`
+}
+
+func (mp *copyMultiplier) refreshCoverage(ctx context.Context) (copyCoverageAt, error) {
+	var at copyCoverageAt
+	if err := mp.db.Pool.QueryRow(ctx, `select coalesce(max(record->>'last'), ''), coalesce(max((record->>'started_at')::timestamptz), clock_timestamp()),
+		coalesce(max((record->>'issues')::bigint), 0) from public.loadtest_copy_progress where copy_id = $1 and step = $2`,
+		mp.progress.copyID, copyStepCoverageAt).Scan(&at.Last, &at.StartedAt, &at.Issues); err != nil {
+		return at, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := rebuildDeltaSearch(ctx, tx, versions.SearchOf("t")+" is null"); err != nil {
-		return fmt.Errorf("replicas: %w", err)
+	for {
+		var refreshed int64
+		if err := pgx.BeginFunc(ctx, mp.db.Pool, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `select count(*), coalesce(max(key), $1) from (select key, search_coverage_issue_refresh(key)
+				from (select key from issues where key > $1 order by key limit $2) batch order by key) refreshed`, at.Last, copyCoverageBatch).Scan(&refreshed, &at.Last); err != nil {
+				return err
+			}
+			at.Issues += refreshed
+			record, err := json.Marshal(at)
+			if err != nil {
+				return err
+			}
+			return mp.progress.markRaw(ctx, tx, copyStepCoverageAt, "", 0, record)
+		}); err != nil {
+			return at, err
+		}
+		if refreshed < copyCoverageBatch {
+			return at, nil
+		}
 	}
-	if err := settleDocuments(ctx, tx); err != nil {
-		return err
-	}
-	if err := settlePersonAnswers(ctx, tx); err != nil {
-		return err
-	}
-	if err := settleNewerTables(ctx, tx); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `insert into doc_compaction_owed (artifact_id) select artifact_id from doc_updates group by artifact_id having count(*) > 1`); err != nil {
-		return fmt.Errorf("name the documents owing a compaction: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `insert into task_progress_owed (issue_key) select i.key from issues i where `+docs.TaskProgressDrift); err != nil {
-		return fmt.Errorf("owe the issues whose task count is drift: %w", err)
-	}
-	var started, ended time.Time
-	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&started); err != nil {
-		return err
-	}
-	var refreshed int64
-	if err := tx.QueryRow(ctx, `select count(*) from (select search_coverage_issue_refresh(key) from issues order by key) refreshed`).Scan(&refreshed); err != nil {
-		return fmt.Errorf("refresh each issue's search coverage state: %w", err)
-	}
-	if err := tx.QueryRow(ctx, `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica, done_at, record)
-		values ($1, $2, '', 0, clock_timestamp(), jsonb_build_object('started_at', $3::timestamptz, 'issues', $4::bigint))
-		on conflict (copy_id, step, table_name, replica) do update set done_at = excluded.done_at, record = excluded.record
-		returning done_at`, mp.progress.copyID, copyStepCoverage, started, refreshed).Scan(&ended); err != nil {
-		return fmt.Errorf("write copy progress %s: %w", copyStepCoverage, err)
-	}
-	if err := restoreOwedQueues(ctx, tx, mp.rec.Multiple, mp.rec.TimeShiftSeconds); err != nil {
-		return err
-	}
-	if err := mp.progress.mark(ctx, tx, copyStepRebuild, "", 0, nil); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	newLogger("copy").Printf("%s: refreshed the search coverage state of %d issues in %s, from %s to %s", copyStepCoverage, refreshed,
-		ended.Sub(started).Round(time.Millisecond), started.UTC().Format(time.RFC3339Nano), ended.UTC().Format(time.RFC3339Nano))
-	return nil
 }
 
 func (mp *copyMultiplier) loadRemapper(ctx context.Context) error {

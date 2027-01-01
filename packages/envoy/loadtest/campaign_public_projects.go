@@ -12,13 +12,14 @@ import (
 const campaignPublicProjectsFile = "public-projects.json"
 
 // keepPublicProjects takes a reading into inputs, in the place of the one before it. cluster.sh reads its
-// time in whole seconds alone.
+// time in whole seconds alone, and a created_at within that second would then be after it: the kept file
+// holds the time and the keys alone.
 func (c *campaign) keepPublicProjects(src, inputs string) (string, error) {
 	r, err := readPublicProjects(src, c.now())
 	if err != nil {
 		return "", err
 	}
-	r.ReadAt = r.ReadAt.UTC().Truncate(time.Second)
+	r = publicProjects{ReadAt: r.ReadAt.UTC().Truncate(time.Second), Keys: r.Keys}
 	kept := filepath.Join(inputs, campaignPublicProjectsFile)
 	before, _, err := readStepFile[publicProjects](kept, "public projects", "a reading of the public projects", true)
 	if err != nil {
@@ -56,8 +57,9 @@ func (c *campaign) lastWindowEnd(shape tableShape, r campaignPlannedRun, args []
 }
 
 // publicProjectsLet tells whether a Job on dump d's copies may be made. The campaign waits for a newer
-// reading where the one it has ends before until. A copy with a project that production has closed can
-// serve no more, and neither can the dump's other copies, which hold the same projects.
+// reading where the one it has ends before until. A copy with a project that production has closed, and
+// that -up-args does not list as accepted, can serve no more, and neither can the dump's other copies,
+// which hold the same projects.
 func (c *campaign) publicProjectsLet(d *campaignDump, what string, until time.Time) (bool, error) {
 	if d.SeedManifest != "" {
 		return true, nil
@@ -69,6 +71,13 @@ func (c *campaign) publicProjectsLet(d *campaignDump, what string, until time.Ti
 	if err != nil {
 		return false, fmt.Errorf("%w: %s is not made: %v: a new reading of the public projects, -resume -public-projects FILE", errCampaignWaits, what, err)
 	}
+	var accepted *acceptedPrivateProjects
+	file, reason := argAfterFlag(c.st.Config.UpArgs, "--"+acceptPrivateFlag), argAfterFlag(c.st.Config.UpArgs, "--"+acceptPrivateReasonFlag)
+	if file != "" || reason != "" {
+		if accepted, err = readAcceptedPrivate(file, reason); err != nil {
+			return false, fmt.Errorf("-up-args: %w", err)
+		}
+	}
 	for _, cp := range d.Copies {
 		rec, found, err := readStepFile[copyRecord](c.path("dumps", strconv.Itoa(d.Index), "copies", cp.Key, copyRecordFile), "copy", "a copy's copy.json", true)
 		if err != nil {
@@ -77,7 +86,11 @@ func (c *campaign) publicProjectsLet(d *campaignDump, what string, until time.Ti
 		if !found {
 			continue
 		}
-		if closed := r.requireAll(rec.productionProjects()); closed != nil {
+		_, left, err := accepted.takeFrom(rec.productionProjects(), r)
+		if err != nil {
+			return false, fmt.Errorf("-up-args: %w", err)
+		}
+		if closed := r.requireAll(left); closed != nil {
 			return false, c.closeCopies(d, closed)
 		}
 	}

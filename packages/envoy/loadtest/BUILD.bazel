@@ -19,6 +19,28 @@ _COPY_ORIGIN_CASES = [
     "TestACopyHoldsNoActorOriginOfAPublicProject",
 ]
 
+_COPY_MASK_PARTS = {
+    "loadtest_copy_mask_scrub_again_test": "TestTheScrubAloneMasksACopyThatWasScrubbedWithoutTheMasking",
+    "loadtest_copy_mask_multiply_test": "TestTheMultiplyMasksACopyThatWasScrubbedWithoutTheMasking",
+    "loadtest_copy_mask_begun_test": "TestAMultiplyThatBeganWithoutTheMaskingEndsMasked",
+    "loadtest_copy_mask_stop_test": "TestAScrubStoppedAfterItsMaskingCountsTheSameSample",
+}
+
+_COPY_MASK_DUMP_PARTS = {
+    "loadtest_copy_mask_dump_test": "TestTheMultiplyOfARestoredDumpScrubsNothingAgain",
+    "loadtest_copy_mask_straight_test": "TestACopyOfARestoredDumpEqualsTheStraightCopy",
+}
+
+_COPY_FILL_PARTS = {
+    "loadtest_copy_fill_refused_test": "TestARestoreWithoutItsFillsIsRefused",
+    "loadtest_copy_fill_stopped_test": "TestAMultiplyEndsAKeyFillThatStoppedAfterTheScrub",
+}
+
+_COPY_FILL_DUMP_PARTS = {
+    "loadtest_copy_fill_carried_test": "TestAScrubbedSourceIsFilledOnceAndItsDumpCarriesTheFills",
+    "loadtest_copy_fill_equal_test": "TestACopyOfAFilledDumpEqualsOneThatFillsItself",
+}
+
 _COPY_TITLE_CHECK_CASES = [
     "TestTheTitleCheckSamplesTheSourcesTitlesAndFindsNoneAfterTheScrub",
     "TestTheTitleCheckStopsACopyThatKeepsASessionTitleUntilItsColumnIsAccepted",
@@ -364,12 +386,15 @@ go_library(
         "copy_constraints.go",
         "copy_dump_counts.go",
         "copy_empty_columns.go",
+        "copy_fill_indexes.go",
         "copy_fills.go",
         "copy_guard.go",
         "copy_indexes.go",
         "copy_largest.go",
+        "copy_mask.go",
         "copy_multiple.go",
         "copy_multiply.go",
+        "copy_new_tables.go",
         "copy_owed_marks.go",
         "copy_parallel.go",
         "copy_private_ids.go",
@@ -389,6 +414,7 @@ go_library(
         "copy_search_counts.go",
         "copy_search_items.go",
         "copy_settle.go",
+        "copy_source_fills.go",
         "copy_statistics.go",
         "copy_steps.go",
         "copy_stored_keys.go",
@@ -604,6 +630,9 @@ go_library(
         "restart.go",
         "restartreport.go",
         "restore.go",
+        "restore_sealed.go",
+        "restore_sealed_archive.go",
+        "restore_sealed_objects.go",
         "restore_seed.go",
         "results_measures.go",
         "rooms.go",
@@ -1829,6 +1858,10 @@ go_test(
 # gazelle:exclude copy_seed_test.go
 # gazelle:exclude restore_accept_dump_test.go
 # gazelle:exclude restore_output_test.go
+# gazelle:exclude restore_sealed_archive_test.go
+# gazelle:exclude restore_sealed_fixture_test.go
+# gazelle:exclude restore_sealed_objects_test.go
+# gazelle:exclude restore_sealed_test.go
 # gazelle:exclude restore_seed_test.go
 # gazelle:exclude restore_test.go
 # keep
@@ -1845,9 +1878,14 @@ go_test(
         "copy_source_test.go",
         "copy_test_target_test.go",
         "copy_tree_fill_test.go",
+        "credential_file_test.go",
         "own_postgres_test.go",
         "restore_accept_dump_test.go",
         "restore_output_test.go",
+        "restore_sealed_archive_test.go",
+        "restore_sealed_fixture_test.go",
+        "restore_sealed_objects_test.go",
+        "restore_sealed_test.go",
         "restore_seed_test.go",
         "restore_test.go",
         "shape_fixture_test.go",
@@ -1860,6 +1898,7 @@ go_test(
     embed = [":loadtest_lib"],
     env = {"LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)"},
     services = ["postgres"],
+    shard_count = 4,
     tools = ["postgresql"],
     deps = [
         "//packages/envoy/clock",
@@ -1997,7 +2036,7 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
-    shard_count = 4,
+    shard_count = 6,
     tags = ["cpu:4"],
     deps = [
         "//packages/envoy/clock",
@@ -2031,11 +2070,341 @@ go_test(
     name = "loadtest_copy_scrub_only_test",
     size = "medium",
     srcs = [
+        "copy_rows_fixture_test.go",
         "copy_scrub_only_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "testmain_test.go",
     ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/texttreefill",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_fill_dump_test.go
+# keep
+go_test(
+    name = "loadtest_copy_fill_dump_test",
+    size = "small",
+    srcs = [
+        "copy_fill_dump_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_source_fills_test.go",
+        "copy_source_test.go",
+        "copy_stored_keys_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheFillsLeftOfASourceAreNamed",
+            "TestFillSourceGoesWithTheScrubAlone",
+        ]),
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shared_inner = True,
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_copy_fill_dump_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, case in _COPY_FILL_PARTS.items()
+]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_copy_fill_dump_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+        tools = ["postgresql"],
+    )
+    for name, case in _COPY_FILL_DUMP_PARTS.items()
+]
+
+# gazelle:exclude copy_new_tables_test.go
+# keep
+go_test(
+    name = "loadtest_copy_new_tables_test",
+    size = "small",
+    srcs = [
+        "copy_new_tables_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_mask_test.go
+# gazelle:exclude copy_rows_fixture_test.go
+# keep
+go_test(
+    name = "loadtest_copy_mask_test",
+    size = "small",
+    srcs = [
+        "copy_mask_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_COPY_MASK_PARTS.values() + _COPY_MASK_DUMP_PARTS.values()),
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shared_inner = True,
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_copy_mask_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, case in _COPY_MASK_PARTS.items()
+]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_copy_mask_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+        tools = ["postgresql"],
+    )
+    for name, case in _COPY_MASK_DUMP_PARTS.items()
+]
+
+# gazelle:exclude copy_coverage_test.go
+# gazelle:exclude copy_many_issues_test.go
+# keep
+go_test(
+    name = "loadtest_copy_coverage_test",
+    size = "medium",
+    srcs = [
+        "copy_coverage_test.go",
+        "copy_many_issues_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_source_fills_test.go
+# keep
+go_test(
+    name = "loadtest_copy_source_fills_test",
+    size = "medium",
+    srcs = [
+        "copy_source_fills_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_escaped_keys_test.go
+# keep
+go_test(
+    name = "loadtest_copy_escaped_keys_test",
+    size = "small",
+    srcs = [
+        "copy_escaped_keys_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_event_sessions_test.go
+# keep
+go_test(
+    name = "loadtest_copy_event_sessions_test",
+    size = "small",
+    srcs = [
+        "copy_event_sessions_test.go",
+        "copy_fill_fixture_test.go",
+        "copy_replica_fixture_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_freeze_test.go
+# keep
+go_test(
+    name = "loadtest_copy_freeze_test",
+    size = "small",
+    srcs = [
+        "copy_freeze_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,
     embed = [":loadtest_lib"],
     services = ["postgres"],
     tags = ["cpu:4"],
@@ -2338,6 +2707,35 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_rooms_kept_test.go
+# keep
+go_test(
+    name = "loadtest_copy_rooms_kept_test",
+    size = "medium",
+    srcs = [
+        "copy_rooms_kept_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)
+
 # gazelle:exclude copy_search_upkeep_test.go
 # keep
 go_test(
@@ -2532,6 +2930,38 @@ go_test(
         "testmain_test.go",
     ],
     data = ["public-projects.sql"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_accepted_projects_test.go
+# keep
+go_test(
+    name = "loadtest_copy_accepted_projects_test",
+    size = "small",
+    srcs = [
+        "copy_accepted_projects_test.go",
+        "copy_dump_test.go",
+        "copy_scrub_rules_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "credential_file_test.go",
+        "testmain_test.go",
+    ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     tags = ["cpu:4"],
@@ -2851,6 +3281,7 @@ go_test(
 # gazelle:exclude search_replacement_test.go
 # gazelle:exclude search_pool_file_test.go
 # gazelle:exclude server_routes_test.go
+# gazelle:exclude copy_lock_room_test.go
 # gazelle:exclude copy_marked_seed_test.go
 # gazelle:exclude failover_gates_test.go
 # gazelle:exclude failover_rules_test.go
@@ -2864,9 +3295,12 @@ go_test(
     srcs = [
         "api_transport_test.go",
         "copied_fixture_test.go",
+        "copy_lock_room_test.go",
+        "copy_many_issues_test.go",
         "copy_marked_seed_test.go",
         "copy_protocol_test.go",
         "copy_reserved_kinds_test.go",
+        "copy_rows_fixture_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "copy_title_check_test.go",
@@ -3158,6 +3592,27 @@ _FAILOVER_COMMIT = "1111111111111111111111111111111111111111"
         ("loadtest_failover_schedule_later_test", "TestAScheduledFailoverRunShowsAServerThatFailsAgainWithinItsWindow"),
     ]
 ]
+
+# keep
+go_tagged_test(
+    name = "loadtest_copy_lock_room_test",
+    size = "small",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(["TestACopyOfMoreIssuesThanTheServerHasRoomForLocksEnds"]),
+    ],
+    data = [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    },
+    services = [],
+    tag = "failover",
+)
 
 # keep
 go_test_part(
@@ -4192,6 +4647,7 @@ go_test(
         "campaign_records_fixture_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
+        "credential_file_test.go",
         "judge_fixture_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
