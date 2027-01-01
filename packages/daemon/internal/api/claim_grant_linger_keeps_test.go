@@ -159,7 +159,11 @@ func TestAGrantGoesOnlyToTheClaimsALingerKeepsAtTheRootAndAtEachMember(t *testin
 				records.retros = []record.RunRetro{{Issue: lingerRoot, Tree: lingerRoot, Generation: tc.root.Generation, Agent: token}}
 			}
 			c := supervise.Claim{Token: token, Issue: tc.issue, Tree: lingerRoot, Role: tc.role}
-			ended, err := claimWorkEnded(t.Context(), records, nil, c)
+			issue, err := records.Issue(t.Context(), nil, c.Issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ended, err := claimWorkEnded(t.Context(), records, nil, c, issue)
 			if err != nil {
 				t.Fatalf("claimWorkEnded(%s) = %v", token, err)
 			}
