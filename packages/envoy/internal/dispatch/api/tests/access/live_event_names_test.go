@@ -48,15 +48,24 @@ func (socket eventSocket) next(t *testing.T, event namingEvent) string {
 func (socket eventSocket) through(t *testing.T, last plantedEvent) map[int64]bool {
 	t.Helper()
 	given := map[int64]bool{}
-	for !given[last.id] {
+	for id := range socket.rowsThrough(t, last) {
+		given[id] = true
+	}
+	return given
+}
+
+func (socket eventSocket) rowsThrough(t *testing.T, last plantedEvent) map[int64]string {
+	t.Helper()
+	rows := map[int64]string{}
+	for rows[last.id] == "" {
 		frame := testserver.EventFeedEvent(t, socket.SocketClient, "events")
 		id, err := strconv.ParseInt(frame.ID, 10, 64)
 		if err != nil {
 			t.Fatalf("%s gives an event with the id %q: %v", socket.reader, frame.ID, err)
 		}
-		given[id] = true
+		rows[id] = string(frame.Event)
 	}
-	return given
+	return rows
 }
 
 // TestAnOpenSocketNamesNothingOfAHiddenProject reads the planted events of TestEventListsNameNothingOfAHiddenProject from an open

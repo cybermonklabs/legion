@@ -7,7 +7,7 @@ import (
 )
 
 func (s *Server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
-	answer, err := s.ReadLegionIssue(r.Context(), r.PathValue("key"), nil)
+	answer, err := s.ReadLegionIssue(r.Context(), s.Deps.Store.Pool, r.PathValue("key"), nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
