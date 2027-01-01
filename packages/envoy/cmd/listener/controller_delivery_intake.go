@@ -187,6 +187,10 @@ func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID, 
 	switch item.DispatchDeliveryClass() {
 	case "":
 		if epoch == "" && !bus.RequiresControllerDeliveryClass(msg.Subject, item) {
+			if m.cfg.controllerDeliveryGate && isAutomaticCopy(msg.Subject, item) {
+				_, verdict := m.ordinaryNoticeAdmission(ctx, sessionID, "", controllerAutomaticCopyRefused)
+				return verdict
+			}
 			return framePasses()
 		}
 	case contracts.ControllerDeliveryDeliberate:
@@ -202,6 +206,32 @@ func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID, 
 			slog.Any("error", bus.ControllerDeliveryClassError(msg.Subject, item)))
 	}
 	return frameGivesBack()
+}
+
+const controllerAutomaticCopyRefused = "controller_automatic_copy_refused"
+
+func isAutomaticCopy(subject string, item contracts.Envelope) bool {
+	if _, feed := bus.ControllerFeedOf(item); feed || isSecretRequestWake(subject, item) {
+		return false
+	}
+	if strings.HasPrefix(subject, contracts.LegionNoticeTopicPrefix) {
+		return true
+	}
+	switch item.Source {
+	case "", "agent", "human":
+		return contracts.IsLegionDaemonSession(item.SourceSession) && strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)
+	}
+	return true
+}
+
+func isSecretRequestWake(subject string, item contracts.Envelope) bool {
+	if form, ok := contracts.PerSessionFormOf(subject); ok && form.Kind == contracts.PerSessionFormBrokerWake {
+		return true
+	}
+	var payload struct {
+		Type string `json:"type"`
+	}
+	return item.Source == "envoy" && json.Unmarshal([]byte(item.Payload), &payload) == nil && payload.Type == "secret-request"
 }
 
 func isOriginSizeNotice(sessionID string, msg bus.SessionMessage, item contracts.Envelope) bool {
