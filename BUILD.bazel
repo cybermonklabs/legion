@@ -458,6 +458,7 @@ tool_harness_test(
         "workflow_files_test",
     ],
     data = [
+        ".github/legion-cli.json",
         ".github/scripts/release_workflows_test.py",
         ".github/scripts/workflow_files_test.py",
     ] + glob([
