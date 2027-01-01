@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  The merge bot pushes a build-service staging under `automation/merge-bot-build/<staging>/<n>`, its
+  tester's prefix. It had gone under the GitHub tester's `automation/merge-bot/`, where it started a
+  run of `ci.yaml`. The store refuses a push intent under another tester's prefix or with a number
+  other than the next. A GitHub staging run that ends `stale` or `startup_failure` is now, like a
+  cancelled run, no result: the bot blames no member and pushes the same commit again. A cancelled
+  run with a job that GitHub stopped at its time limit stays failed work, and the bot stores that
+  timeout with the run's end. The first lost work stored for a push is its recovery, so a recovery
+  that stopped is finished from it, and a pod that read the push earlier does not act on the run it
+  read. The third push of a staging that ends with no result ends it, and each member's departure
+  names that end's cause, such as `workflow (startup_failure)`.
+time: 2026-12-29T15:32:07Z
+custom:
+  Issue: INFRA-7964
