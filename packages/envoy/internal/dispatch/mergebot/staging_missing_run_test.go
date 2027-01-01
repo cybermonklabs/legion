@@ -113,3 +113,34 @@ func TestStagingUnreadableRunListingDoesNotInventAStartCancel(t *testing.T) {
 		t.Fatalf("readable disappearance control did not recover: %+v", got)
 	}
 }
+
+// A push whose run listing stays unreadable before it binds a run waits while the read fails, and
+// ends the staging as stalled StagingStallAfter after it was sent. The control: at 29 minutes the
+// same failing read ends and cancels nothing.
+func TestStagingUnboundPushStallsWhileItsRunListingStaysUnreadable(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.noRuns = true
+	r.step(t)
+	s := r.first(t)
+	if len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() || s.Pushes[0].Run != 0 {
+		t.Fatalf("the push was not sent unbound: %+v", s)
+	}
+	r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: errors.New("listing unavailable")}
+	for _, row := range []struct {
+		age   string
+		stall bool
+	}{{"29 minutes", false}, {"31 minutes", true}} {
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-$2::interval where staging=$1`, s.ID, row.age); err != nil {
+			t.Fatal(err)
+		}
+		r.step(t)
+		got := r.first(t)
+		if row.stall && got.Verdict != mergebot.StagingStalled {
+			t.Fatalf("an unbound push whose run listing stayed unreadable %s after its send did not stall: %+v", row.age, got)
+		}
+		if !row.stall && (got.Verdict != "" || len(got.Cancels) != 0 || len(got.Pushes) != 1) {
+			t.Fatalf("an unreadable run listing ended or cancelled the push %s after its send: %+v", row.age, got)
+		}
+	}
+}
