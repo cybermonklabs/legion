@@ -32,12 +32,15 @@ so its time is the longest <testcase time> in its suite. A top-level test that c
 is so timed by its longest subtest, not by the wall time its parallel subtests take together.
 
 check(), which bazel/test-inventory.sh runs, compares the tree with the change base and refuses: a
-raise of a test target's size, timeout or shard_count (a deadline: tag counts for nothing); a raise
-of a --test_timeout value as written in .bazelrc or a workflow; a new or changed rc import or
---bazelrc; a new test target above 60 s; a row added to the exceptions file; and a raise of a row's
-seconds. A new row must name the row or target it replaces, which the same change removes or cuts.
-Each source has one destination, with no more seconds than the source. The row of a newly moved
-target covers its _shard_<n> parts, one for each further slow target that the change removes or cuts.
+raise of a test target's size, timeout, shard_count or limit by a deadline: tag; a raise of a
+--test_timeout value as written in .bazelrc or a workflow; a new or changed rc import or --bazelrc;
+a new test target above 60 s; a row added to the exceptions file; and a raise of a row's seconds.
+A new row must name the row or target it replaces, which the same change removes or cuts.
+Each source has one destination, with no more seconds than the source. A new target of one shard may
+instead take one shard of a target above 60 s that the change keeps, whose shard_count drops by at
+least the number of new targets that take one; the new target has its size and timeout, and no higher
+limit by a deadline: tag. The row of a newly moved target covers its _shard_<n> parts, one for each
+further slow target that the change removes or cuts.
 An added part of a family with a whole-target row at the change base needs its own moved allowance.
 Case limits always name the whole family.
 The static check also accepts the exact native Envoy refill declaration under its shared
@@ -612,8 +615,9 @@ def budgets(graph, caps, problems):
 
 
 def deadline_limits(graph, labels, problems):
-    """{label: its CI limit, or its lowest deadline: tag where that is lower} of the tests. Only an
-    existing target's tag is compared, so a change cannot raise it; a move counts the timeout alone."""
+    """{label: its CI limit, or its lowest deadline: tag where that is lower} of the tests. check()
+    compares an existing target's limit with its limit at the change base, and the limit of a new
+    target that takes a shard with its source's; any other move counts the timeout alone."""
     found = {}
     for label in labels:
         size, timeout, limit = labels[label]
@@ -752,6 +756,7 @@ def targetless_rows(graph, rows):
 
 def check(graph, base_graph, head=None, base=None):
     """The problems of the tree against the change base. base_graph None: no base to compare."""
+    from ratchet_moves import take_shard
     from size_ratchet import NATIVE_REFILL, check_native_refill, native_refill_row_problem
 
     head = head or Tree()
@@ -802,7 +807,7 @@ def check(graph, base_graph, head=None, base=None):
         if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
             problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
-    moved_from = {}
+    moved_from, taken = {}, {}
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
     for (label, case), (seconds, _) in sorted(rows.items()):
         if (label, case) in prohibited:
@@ -823,24 +828,37 @@ def check(graph, base_graph, head=None, base=None):
                 problems.append(f"{EXCEPTIONS}: {label} must be added as a shard of the existing {whole}")
                 continue
         source = sources.get((label, case))
+        shard = case == TARGET and source is not None and source[0] in now and above(now[source[0]])
         if source is None or (path_of(source[0]), source[1]) in moved:
             problems.append(f"{EXCEPTIONS}: {label} {case} is a row added after the change base; no change "
                             f"may add one (cut the {'target' if case == TARGET else 'case'} to {LIMIT} s), "
                             "except a move, whose note reads `moved from <label> <case>` once per removed row")
             continue
-        moved.add((path_of(source[0]), source[1]))
+        if not shard:
+            moved.add((path_of(source[0]), source[1]))
         if (case == WHOLE) != (source[1] == WHOLE):
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}: a row for a target's "
                             f"time ({WHOLE}) moves only from another such row")
         elif case == TARGET:
             old = before.get(source[0])
-            if old is None or not above(old) or (source[0] in now and above(now[source[0]])):
+            if old is None or not above(old):
                 problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which is no test above {LIMIT} s "
                                 "at the change base that this change removes or cuts")
             elif label in now and (SIZES.index(now[label][0]) > SIZES.index(old[0]) or now[label][2] > old[2]):
                 problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][2]} s) is above "
                                 f"{source[0]} ({old[0]}, {old[2]} s), the target it moves from")
-            elif label in shards and label not in before and (
+            elif shard and label in now and now[label][:2] != old[:2]:
+                problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][1]}) takes a shard of "
+                                f"{source[0]} ({old[0]}, {old[1]}): a test that takes a shard keeps the size and "
+                                "timeout of its source")
+            elif shard and label in deadlines and deadlines[label] > old_deadlines.get(source[0], old[2]):
+                problems.append(f"{EXCEPTIONS}: {label}: its limit of {deadlines[label]} s is above the "
+                                f"{old_deadlines.get(source[0], old[2])} s of {source[0]}, the target it takes a "
+                                "shard of")
+            elif shard and (problem := take_shard(taken, source[0], label, shards, old_shards)):
+                problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which this change keeps above "
+                                f"{LIMIT} s rather than removes or cuts, and {problem}")
+            elif not shard and label in shards and label not in before and (
                 source[0] not in now or shards.get(source[0]) == 1
             ):
                 moved_from[label] = source[0]
@@ -856,8 +874,9 @@ def check(graph, base_graph, head=None, base=None):
             problems.append(f"{label}: shard_count rose from {old} to {count}; each shard "
                             "gets the whole limit, so use no more shards than the change base")
     added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
+    takers = {label for labels in taken.values() for label in labels}
     freed = sum(above(budget) and not (label in now and above(now[label]))
-                for label, budget in before.items() if label != NATIVE_REFILL) - len(added)
+                for label, budget in before.items() if label != NATIVE_REFILL) - len(added - takers)
     for label in sorted(now.keys() - before.keys()):
         if not above(now[label]) or label in added:
             continue
