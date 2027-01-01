@@ -29,7 +29,10 @@ test("with a mouse the listbox's rows are 28 px", async ({ page }) => {
 test.describe("with a finger", () => {
   test.use({ hasTouch: true });
 
-  test("native caret, cancel and separate option and Clear taps at 390", async ({ page, browserName }) => {
+  test("native caret, cancel and separate option and Clear taps at 390", async ({
+    page,
+    browserName,
+  }) => {
     test.skip(browserName !== "chromium", "Chromium's native search cancel uses this input layout");
     await tapListbox(page, 390, false);
   });

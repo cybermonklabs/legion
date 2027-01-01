@@ -34,9 +34,7 @@
           "surface": "api"
         },
         "fields_cut": true,
-        "serves": [
-          "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10"
-        ]
+        "serves": ["dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10"]
       },
       {
         "address": "dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c",

@@ -44,7 +44,6 @@ function changed({ set = {}, unset = [] }: Refusal): string {
 }
 
 describe("the question who holds a role, from the role service to a listener", () => {
-
   for (const { name, lenient, body } of questions) {
     test(`is taken and written again: ${name}`, () => {
       const text = JSON.stringify(body);
@@ -70,7 +69,6 @@ describe("the question who holds a role, from the role service to a listener", (
 });
 
 describe("the number of a group's record on a call that is passed on", () => {
-
   for (const row of vectors.group_numbers as readonly { text: string; number?: number }[]) {
     test(`${JSON.stringify(row.text)} names ${row.number ?? "none"}`, () => {
       expect(parseRoleGroupNumber(row.text)).toBe(row.number);

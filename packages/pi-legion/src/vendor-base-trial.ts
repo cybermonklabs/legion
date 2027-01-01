@@ -277,7 +277,10 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
       if (!trial || exposure.status !== "applied") return { exposure };
       try {
         const vendor = await module(trial.module);
-        const blocks = vendor.vendorBase(input.blocks, input.model, { subagent: input.subagent, ...(input.tools ? { tools: input.tools } : {}) });
+        const blocks = vendor.vendorBase(input.blocks, input.model, {
+          subagent: input.subagent,
+          ...(input.tools ? { tools: input.tools } : {}),
+        });
         const version = vendor.VERSION;
         if (!blocks) return { exposure: { ...exposure, status: "not_applicable", version } };
         return { blocks, exposure: { ...exposure, version } };

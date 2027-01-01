@@ -127,9 +127,9 @@ describe("judge-omp command policy", () => {
         ),
       ],
     });
-    const calls = docker.calls().map((args) =>
-      args[0] === "run" ? [...args.slice(0, 2), dockerRunImage(args)] : args
-    );
+    const calls = docker
+      .calls()
+      .map((args) => (args[0] === "run" ? [...args.slice(0, 2), dockerRunImage(args)] : args));
     expect(calls).toEqual([
       ["image", "inspect", judgeImage],
       ["run", "--rm", judgeImage],
@@ -164,9 +164,8 @@ describe("judge-omp command policy", () => {
   }
 
   const [, judgeImage, judgeImageRepository, judgeDigestStart] =
-    /^judge_image=(([^\s@]+)@sha256:([0-9a-f]{8})[0-9a-f]{56})$/m.exec(
-      readFileSync(rig, "utf8")
-    ) ?? [];
+    /^judge_image=(([^\s@]+)@sha256:([0-9a-f]{8})[0-9a-f]{56})$/m.exec(readFileSync(rig, "utf8")) ??
+    [];
   if (!judgeImage || !judgeImageRepository || !judgeDigestStart) {
     throw new Error("rig.sh assigns judge_image no digest reference");
   }

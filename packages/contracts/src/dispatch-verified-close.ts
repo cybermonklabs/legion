@@ -44,7 +44,10 @@ export const VerifiedCloseRequestSchema = /* @__PURE__ */ lazySchema(
     z.object({
       request_id: z.uuid(),
       expected_revision: revision,
-      reason: z.string().refine((reason) => reason.trim().length > 0 && !reason.includes("\0")).optional(),
+      reason: z
+        .string()
+        .refine((reason) => reason.trim().length > 0 && !reason.includes("\0"))
+        .optional(),
     })
 );
 
