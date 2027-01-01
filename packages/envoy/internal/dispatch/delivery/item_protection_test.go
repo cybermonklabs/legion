@@ -1276,7 +1276,8 @@ func TestTheTitleOfAMergedPullRequestWithoutAHeadHidesItAndNeverShowsIt(t *testi
 }
 
 // A pull request keeps its number when its repository is renamed, so what Dispatch knows of it can be stored under several
-// names. A name that another repository uses since then says nothing of it.
+// names. A name that another repository uses since then says nothing of it. The function that a request asks answers as the
+// server does, and by the asked name alone it would show a pull request that a hidden issue links.
 func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1385,6 +1386,26 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	for index, item := range items {
 		pulls[index] = item.pull
 	}
+	requests := storetest.Request(t, database).Pool
+	admitted := func(sees []string) map[PullRequestKey][]string {
+		t.Helper()
+		repositories, numbers := make([]string, len(pulls)), make([]int, len(pulls))
+		for index, pull := range pulls {
+			repositories[index], numbers[index] = pull.Repo, pull.Number
+		}
+		rows, err := requests.Query(store.WithViewer(ctx, store.Viewer{Person: "reader@example.com", Sees: sees, Open: true}),
+			`select repo, number, target_project_keys from public.pull_request_items_admission($1::text[], $2::integer[]) where admitted`, repositories, numbers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := map[PullRequestKey][]string{}
+		var pull PullRequestKey
+		var targets []string
+		if _, err := pgx.ForEachRow(rows, []any{&pull.Repo, &pull.Number, &targets}, func() error { answer[pull] = targets; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return answer
+	}
 	for _, reader := range []struct{ everyProject, unfilled bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
 		everyProject, sees := reader.everyProject, []string{"PUB"}
 		if everyProject {
@@ -1406,6 +1427,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		if q.queries != 1 {
 			t.Errorf("%s: sent %d statements, want 1", who, q.queries)
 		}
+		asked := admitted(sees)
 		for index, item := range items {
 			want, targets := item.outsider, item.targets
 			if link, proven := itemProvesRead[item.name]; reader.unfilled && proven {
@@ -1421,6 +1443,9 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 			}
 			if got := uses[index]; got.GitHubItemUse != want || !slices.Equal(got.TargetProjectKeys, targets) {
 				t.Errorf("%s: a pull request %s answers %+v, want %+v for %v", who, item.name, got, want, targets)
+			}
+			if got, shown := asked[item.pull]; shown != (want == GitHubItemUse{}) || !slices.Equal(got, targets) {
+				t.Errorf("%s: the function of a request admits a pull request %s: %t for %v, want %t for %v", who, item.name, shown, got, want == GitHubItemUse{}, targets)
 			}
 		}
 		for _, head := range []struct {
@@ -1448,5 +1473,11 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 				t.Errorf("%s: %s answers %+v, %v; want %+v", who, head.name, got, err, want)
 			}
 		}
+	}
+
+	exec(`create or replace function public.pull_request_repository_names(p_repo text) returns table (name text, present boolean)
+		language sql stable as $$ select p_repo, true $$`)
+	if _, shown := admitted([]string{"PUB"})[PullRequestKey{Repo: "acme/was", Number: 7}]; !shown {
+		t.Error("control: by the asked name alone the function still hides a pull request that a hidden issue links under another name")
 	}
 }

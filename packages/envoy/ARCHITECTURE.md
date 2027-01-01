@@ -2000,6 +2000,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - Dispatch keeps what GitHub says of a repository's names (`github_repository_observations`): each rename and transfer event, and the id that GitHub answers for each name that a project uses.
   `internal/dispatch/github` holds the write and the two reads of these rows, and delivery calls them.
   The reads say which names are one repository, before the check of what the reader may see.
+  A pull request keeps its number when its repository is renamed, so it is judged under each stored name, in SQL as in Go, through `pull_request_repository_names`.
   The delivery reconcile asks for 25 of those names a pass and starts again after the last one, because a name can pass to another repository.
   The rows are evidence alone: they give nobody access and choose no present name.
   They need a table of their own: `github_repository_visibility`, the nearest one, keeps a single id for each name and overwrites it.

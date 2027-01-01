@@ -232,6 +232,10 @@ func namedRepositoryReads() []indexException {
 			reads = append(reads, indexException{table: table, function: function, reason: "it compares each repository that a hidden project names", sizeBound: bound})
 		}
 	}
+	for _, function := range []string{"pull_request_repository_names", "pull_request_item_admission", "pull_request_items_admission"} {
+		reads = append(reads, indexException{table: "github_repository_observations", function: function,
+			reason: "it finds the last id of each stored name of a repository", sizeBound: "one row per rename of a repository and one per name that a project uses"})
+	}
 	return reads
 }
 

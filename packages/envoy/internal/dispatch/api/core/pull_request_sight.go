@@ -27,15 +27,19 @@ const (
 	gitHubItemOfLink = `substring(lower(link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$')`
 
 	pullRequestIssuesSQL = `
+	with names as materialized (select name from public.pull_request_repository_names(lower($1)))
 	select number, coalesce(issue_key, ''), title, upper(head_ref) from pull_request_heads
-	where number = any($2::integer[]) and lower(repo) = lower($1)
+	where number = any($2::integer[]) and lower(repo) = any(array(select name from names))
 	union
 	select split_part(` + gitHubItemOfLink + `, '/', 4)::integer, link.issue_key, '', '' from issue_external_links link
-	where ` + gitHubItemOfLink + ` = any((select $3::text[])::text[])`
+	where ` + gitHubItemOfLink + ` = any(array(
+		select names.name || form.page || asked.number from names cross join unnest($2::integer[]) asked(number)
+		cross join (values ('/pull/'), ('/issues/'), ('.git/pull/'), ('.git/issues/')) form(page)))`
 )
 
 // PullRequestSights reads the PullRequestSight of numbers in repository, which is owner/name in any
-// letter case. A number that no row speaks of is not among them. It reads nothing, and answers none,
+// letter case. A pull request keeps its number when its repository is renamed, so a row under any stored name
+// of the repository speaks of it. A number that no row speaks of is not among them. It reads nothing, and answers none,
 // for a viewer who sees every project. The search for links gets its addresses from a subselect, so that
 // PostgreSQL plans it for a list whose length it does not know: it takes the index of the links where many
 // are stored, and reads each link once where few are. Planned for the addresses of 50 numbers, it would
@@ -45,13 +49,7 @@ func PullRequestSights(ctx context.Context, q store.Queryer, viewer model.Viewer
 		return nil, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
-	addresses := make([]string, 0, 4*len(numbers))
-	for _, number := range numbers {
-		for _, form := range []string{"/pull/", "/issues/", ".git/pull/", ".git/issues/"} {
-			addresses = append(addresses, fmt.Sprintf("%s%s%d", strings.ToLower(repository), form, number))
-		}
-	}
-	rows, err := q.Query(ctx, pullRequestIssuesSQL, repository, numbers, addresses)
+	rows, err := q.Query(ctx, pullRequestIssuesSQL, repository, numbers)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of pull requests: %w", err)
 	}

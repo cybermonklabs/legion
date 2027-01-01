@@ -33,12 +33,17 @@ func newVaultAndHub(t *testing.T) *store.Store {
 
 func requireSights(t *testing.T, database *store.Store, who string, viewer model.Viewer, numbers []int, want map[int]core.PullRequestSight) {
 	t.Helper()
-	got, err := core.PullRequestSights(t.Context(), database.Pool, viewer, "Acme/Web", numbers)
+	requireSightsIn(t, database, "Acme/Web", who, viewer, numbers, want)
+}
+
+func requireSightsIn(t *testing.T, database *store.Store, repository, who string, viewer model.Viewer, numbers []int, want map[int]core.PullRequestSight) {
+	t.Helper()
+	got, err := core.PullRequestSights(t.Context(), database.Pool, viewer, repository, numbers)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !maps.Equal(got, want) {
-		t.Errorf("to %s the pull requests are %+v, want %+v", who, got, want)
+		t.Errorf("to %s the pull requests of %s are %+v, want %+v", who, repository, got, want)
 	}
 }
 
@@ -96,4 +101,34 @@ func TestATieThatOnlyTheDeliveryRecordHasDecidesNothing(t *testing.T) {
 	requireSights(t, database, "a viewer outside VAULT, once its issue links them", outsideVault, numbers, map[int]core.PullRequestSight{
 		byIssue: {Hidden: true}, byTitle: {Hidden: true}, byBranch: {Hidden: true}, withHead: {Hidden: true},
 	})
+}
+
+// TestAPullRequestIsJudgedUnderEveryNameOfItsRepository: acme/site was renamed to acme/web. A head or a link that is
+// stored under the one name decides who sees the pull request asked for by the other, in both directions. acme/shop, which
+// shares no id with them, decides nothing. With the function that gives the names answering the asked one alone, VAULT's
+// pull requests show.
+func TestAPullRequestIsJudgedUnderEveryNameOfItsRepository(t *testing.T) {
+	t.Parallel()
+	const headOfOld, linkOfOld, headOfNew, linkOfNew, ofHub, ofAnother = 1, 2, 3, 4, 5, 6
+	database := newVaultAndHub(t)
+	apitest.SeedExec(t, database, "the rename", `insert into github_repository_observations
+		(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at)
+		values ('github_delivery', 'renamed', 9, 'Acme/Web', 'Acme/Site', 'renamed', now(), now())`)
+	apitest.SeedExec(t, database, "the stored heads", `insert into pull_request_heads (repo, number, head_sha, state, issue_key, title, head_ref)
+		select h.repo, h.number, repeat(h.number::text, 40), 'open', h.issue, 'feat: a change', 'work' from (values
+			('Acme/Site', 1, 'VAULT-1'), ('acme/web', 3, 'VAULT-1'), ('acme/site', 5, 'HUB-1'), ('acme/shop', 6, 'VAULT-1')) h(repo, number, issue)`)
+	apitest.SeedExec(t, database, "the links", `insert into issue_external_links (issue_key, url, kind) values
+		('VAULT-1', 'https://github.com/acme/site/pull/2', 'url'), ('VAULT-1', 'https://github.com/acme/web/pull/4/files', 'url')`)
+	numbers := []int{headOfOld, linkOfOld, headOfNew, linkOfNew, ofHub, ofAnother}
+	outside := map[int]core.PullRequestSight{headOfOld: {Hidden: true}, linkOfOld: {Hidden: true}, headOfNew: {Hidden: true}, linkOfNew: {Hidden: true}, ofHub: {Held: true}}
+	inside := map[int]core.PullRequestSight{headOfOld: {Held: true}, linkOfOld: {Held: true}, headOfNew: {Held: true}, linkOfNew: {Held: true}, ofHub: {Held: true}}
+	for _, repository := range []string{"Acme/Web", "acme/site"} {
+		requireSightsIn(t, database, repository, "a viewer outside VAULT", outsideVault, numbers, outside)
+		requireSightsIn(t, database, repository, "a viewer who sees both", insideVault, numbers, inside)
+	}
+
+	apitest.SeedExec(t, database, "the control", `create or replace function public.pull_request_repository_names(p_repo text)
+		returns table (name text, present boolean) language sql stable as $$ select p_repo, true $$`)
+	requireSightsIn(t, database, "acme/web", "a viewer outside VAULT, by the asked name alone", outsideVault, numbers,
+		map[int]core.PullRequestSight{headOfNew: {Hidden: true}, linkOfNew: {Hidden: true}})
 }
