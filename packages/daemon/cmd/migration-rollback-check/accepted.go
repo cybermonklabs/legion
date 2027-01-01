@@ -85,12 +85,12 @@ var acceptedMigrations = []acceptedMigration{{
 		"No release and no staging database has this migration: STAGE checked both staging databases on 2026-12-30. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
 }, {
-	version:                    20261231224941,
-	path:                       daemon + "/internal/store/migrations/20261231224941_task_fence_triggers.up.sql",
-	fileSHA256:                 "fc765628accc05a0037dcd10a7614291e5249a948c5e6144273f71945e3fbc24",
+	version:                    20270101082436,
+	path:                       daemon + "/internal/store/migrations/20270101082436_task_fence_triggers.up.sql",
+	fileSHA256:                 "ff6d9568f02c19b7df1e2d86b49f28af2f9509a8e2c93dcaf2f84ca636246ad4",
 	replayProvesNoSchemaChange: true,
 	findings: []string{
-		"SET sha256:bdbbd1adb67ef8dc15395c4bbbd03ea38ce052c5efd58237577b5d9fc65eef09",
+		"SET sha256:79778028deb7e399998b73e9a327d926623f9354431e9e988c903ec01051b4f7",
 		"DO sha256:77064bd18b5c5fac6ab77152a1fdfca5d01542981ffca0aefc25affb5c1eb47d",
 	},
 	reason: "SET LOCAL lock_timeout sets lock_timeout until the migration's transaction ends. " +

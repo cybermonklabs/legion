@@ -10,7 +10,7 @@ import (
 
 const (
 	taskImportRollbackRefusal = "LGW05"
-	taskFenceTriggersVersion  = 20261231224941
+	taskFenceTriggersVersion  = 20270101082436
 )
 
 const noPlanSeed = `
@@ -217,7 +217,7 @@ func stageTheTesterReport(t *testing.T, st *Store) {
 // with it the fence triggers of the tables of 20261228153458_task_workflow_imports and
 // 20261228153502_task_launch_custody, which carry no way back and stay recorded. Each way forward must
 // leave the schema of a fresh database: straight to this release, through the release before the task
-// import, and from a store that the release before 20261231224941_task_fence_triggers rolled forward.
+// import, and from a store that the release before 20270101082436_task_fence_triggers rolled forward.
 func TestARollbackBelowTheTreeFenceAndEachRollForwardLeaveTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := emptyStore(t)

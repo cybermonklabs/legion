@@ -41,4 +41,4 @@ If the block refuses there, PostgreSQL rolls back the whole group, with the newe
 On an allowed rollback, the full way back removes saved empty imports that hold no receipt, report or continuation.
 The next upgrade can then capture a plan the earlier release records for a reopened issue.
 
-A rollback below `20261222035058_tree_fence` also runs that migration's way back, which drops the fence triggers of these tables; the roll forward makes them again (`20261231224941_task_fence_triggers`).
+A rollback below `20261222035058_tree_fence` also runs that migration's way back, which drops the fence triggers of these tables; the roll forward makes them again (`20270101082436_task_fence_triggers`).

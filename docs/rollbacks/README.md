@@ -27,6 +27,6 @@ Add it too wherever a test builds a database of a release that never ran the ear
 The way back of `20261222035058_tree_fence` drops `legion_tree_fence()` and its triggers.
 If a new migration must keep a table and its rows across a rollback, its way back can drop the fence triggers and delete the migration's version row.
 For example, the way back of `20261228153500_task_retros` does this so the roll forward applies that migration again and restores its triggers.
-For tables from released migrations that carry no way back, `20261231224941_task_fence_triggers` restores the triggers that the roll forward would miss.
+For tables from released migrations that carry no way back, `20270101082436_task_fence_triggers` restores the triggers that the roll forward would miss.
 
 A new outbox kind takes its constant of `record.OutboxKind` in `packages/daemon/internal/record/outbox.go`, beside its lane and its decode there, and no migration: the store holds no list of the kinds.

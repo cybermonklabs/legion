@@ -1,4 +1,4 @@
--- 20261231224941_task_fence_triggers.up.sql — the fence triggers of the task workflow tables, made where they are missing.
+-- 20270101082436_task_fence_triggers.up.sql — the fence triggers of the task workflow tables, made where they are missing.
 --
 -- 20261228153458_task_workflow_imports and 20261228153502_task_launch_custody carry no way back, so a
 -- rollback keeps them recorded with their six tables, and a roll forward does not apply them again.
@@ -14,7 +14,7 @@
 -- and the daemon's restart retries the boot.
 --
 -- begin;
--- delete from schema_version where version = 20261231224941;
+-- delete from schema_version where version = 20270101082436;
 -- commit;
 set local lock_timeout = '500ms';
 

@@ -2280,7 +2280,7 @@ func TestTheShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 	if len(acceptedMigrations) == 0 {
 		t.Fatal("no compiled-in record, want the record of 20261230032324_taskway_runs_and_turn_ends")
 	}
-	replayProved := map[int]bool{20261230032324: false, 20261231224941: true}
+	replayProved := map[int]bool{20261230032324: false, 20270101082436: true}
 	for _, record := range acceptedMigrations {
 		i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
 		if i < 0 {
@@ -2378,15 +2378,15 @@ func TestTheShippedTaskFenceRecordAcceptsItsTwoFindingsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == 20261231224941 })
+	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == 20270101082436 })
 	if i < 0 {
-		t.Fatal("this commit embeds no migration 20261231224941")
+		t.Fatal("this commit embeds no migration 20270101082436")
 	}
 	sql := all[i].SQL
 	if sum := fileSum(sql); sum != fileSum(taskFenceSQL) {
-		t.Fatalf("20261231224941 has SHA-256 %s at this commit, want %s, the SHA-256 of taskFenceSQL", sum, fileSum(taskFenceSQL))
+		t.Fatalf("20270101082436 has SHA-256 %s at this commit, want %s, the SHA-256 of taskFenceSQL", sum, fileSum(taskFenceSQL))
 	}
-	shipped := slices.IndexFunc(acceptedMigrations, func(r acceptedMigration) bool { return r.version == 20261231224941 })
+	shipped := slices.IndexFunc(acceptedMigrations, func(r acceptedMigration) bool { return r.version == 20270101082436 })
 	var record acceptedMigration
 	if shipped >= 0 {
 		record = acceptedMigrations[shipped]
@@ -2402,7 +2402,7 @@ func TestTheShippedTaskFenceRecordAcceptsItsTwoFindingsOnce(t *testing.T) {
 	}
 
 	if shipped < 0 {
-		t.Fatal("no compiled-in record of 20261231224941_task_fence_triggers")
+		t.Fatal("no compiled-in record of 20270101082436_task_fence_triggers")
 	}
 	if record.path != taskFencePath || record.fileSHA256 != fileSum(sql) {
 		t.Errorf("record names %s at SHA-256 %s, want %s at %s", record.path, record.fileSHA256, taskFencePath, fileSum(sql))
@@ -2417,7 +2417,7 @@ func TestTheShippedTaskFenceRecordAcceptsItsTwoFindingsOnce(t *testing.T) {
 	for _, previous := range []string{"HEAD~2", "HEAD~1"} {
 		var out strings.Builder
 		err := check(&out, previous, "HEAD", false)
-		want := "record 20261231224941 requires PostgreSQL replay to prove that migration " + taskFencePath +
+		want := "record 20270101082436 requires PostgreSQL replay to prove that migration " + taskFencePath +
 			" changes nothing in the schema of previous release " + commitAt(t, previous)
 		if err == nil || err.Error() != want {
 			t.Errorf("check against %s with the shipped record = %v, want only the refusal %q", previous, err, want)
@@ -2565,10 +2565,10 @@ func TestARecordedPathThatIsASymlinkIsNotARegularFile(t *testing.T) {
 	}
 }
 
-// taskFenceSQL is #18058's 20261231224941_task_fence_triggers.up.sql, byte for byte
-// (SHA-256 fc765628accc05a0037dcd10a7614291e5249a948c5e6144273f71945e3fbc24): a SET and a DO
+// taskFenceSQL is #18058's 20270101082436_task_fence_triggers.up.sql, byte for byte
+// (SHA-256 ff6d9568f02c19b7df1e2d86b49f28af2f9509a8e2c93dcaf2f84ca636246ad4): a SET and a DO
 // block that the classifier refuses, neither a CREATE TRIGGER.
-const taskFenceSQL = `-- 20261231224941_task_fence_triggers.up.sql — the fence triggers of the task workflow tables, made where they are missing.
+const taskFenceSQL = `-- 20270101082436_task_fence_triggers.up.sql — the fence triggers of the task workflow tables, made where they are missing.
 --
 -- 20261228153458_task_workflow_imports and 20261228153502_task_launch_custody carry no way back, so a
 -- rollback keeps them recorded with their six tables, and a roll forward does not apply them again.
@@ -2584,7 +2584,7 @@ const taskFenceSQL = `-- 20261231224941_task_fence_triggers.up.sql — the fence
 -- and the daemon's restart retries the boot.
 --
 -- begin;
--- delete from schema_version where version = 20261231224941;
+-- delete from schema_version where version = 20270101082436;
 -- commit;
 set local lock_timeout = '500ms';
 
@@ -2621,33 +2621,33 @@ begin
 end $fence$;
 `
 
-const taskFencePath = daemon + "/internal/store/migrations/20261231224941_task_fence_triggers.up.sql"
+const taskFencePath = daemon + "/internal/store/migrations/20270101082436_task_fence_triggers.up.sql"
 
 // The findings of taskFenceSQL's two statements: each statement's kind and the SHA-256 of its text,
 // computed outside the checker. The SET's text starts at the file's first byte, header included.
 const (
-	taskFenceSetFinding = "SET sha256:bdbbd1adb67ef8dc15395c4bbbd03ea38ce052c5efd58237577b5d9fc65eef09"
+	taskFenceSetFinding = "SET sha256:79778028deb7e399998b73e9a327d926623f9354431e9e988c903ec01051b4f7"
 	taskFenceDoFinding  = "DO sha256:77064bd18b5c5fac6ab77152a1fdfca5d01542981ffca0aefc25affb5c1eb47d"
 )
 
 const taskFenceDo = "do $fence$"
 
 func taskFenceRecord(sql string, previous ...string) acceptedMigration {
-	return acceptedMigration{version: 20261231224941, path: taskFencePath, fileSHA256: fileSum(sql), previous: previous,
+	return acceptedMigration{version: 20270101082436, path: taskFencePath, fileSHA256: fileSum(sql), previous: previous,
 		findings: []string{taskFenceSetFinding, taskFenceDoFinding}, reason: "the task fence audit"}
 }
 
 // TestEachRefusedStatementPrintsItsRecordFinding runs check on #18058's task fence migration with no
 // record. Both statements refuse, and each refusal prints the finding a record lists to accept it.
 func TestEachRefusedStatementPrintsItsRecordFinding(t *testing.T) {
-	if got := fileSum(taskFenceSQL); got != "fc765628accc05a0037dcd10a7614291e5249a948c5e6144273f71945e3fbc24" {
+	if got := fileSum(taskFenceSQL); got != "ff6d9568f02c19b7df1e2d86b49f28af2f9509a8e2c93dcaf2f84ca636246ad4" {
 		t.Fatalf("taskFenceSQL has SHA-256 %s, not #18058's file", got)
 	}
 	gitRepository(t, claimsReader, map[string]string{taskFencePath: taskFenceSQL})
 	useRecords(t)
 	err := check(io.Discard, "HEAD~1", "HEAD", false)
 	for _, want := range []string{
-		"cannot classify migration statement: -- 20261231224941_task_fence_triggers.up.sql",
+		"cannot classify migration statement: -- 20270101082436_task_fence_triggers.up.sql",
 		"set local lock_timeout = '500ms';\nrecord finding: " + taskFenceSetFinding + "\n",
 		"cannot classify migration statement: " + taskFenceDo,
 		"end $fence$;\nrecord finding: " + taskFenceDoFinding,
@@ -3482,13 +3482,13 @@ func TestTheReplayRequiresTheRecordProofOfEachCandidateMigratedTemplate(t *testi
 // unnamedRelease stands for the commit of a previous release that no record names.
 const unnamedRelease = "0123456789abcdef0123456789abcdef01234567"
 
-const taskFenceVersion = 20261231224941
+const taskFenceVersion = 20270101082436
 
 func shippedTaskFenceRecord(t *testing.T) acceptedMigration {
 	t.Helper()
 	i := slices.IndexFunc(acceptedMigrations, func(r acceptedMigration) bool { return r.version == taskFenceVersion })
 	if i < 0 {
-		t.Fatal("no compiled-in record of 20261231224941_task_fence_triggers")
+		t.Fatal("no compiled-in record of 20270101082436_task_fence_triggers")
 	}
 	return acceptedMigrations[i]
 }
@@ -3499,7 +3499,7 @@ func proofAgainstUnnamedRelease(record acceptedMigration) recordProof {
 
 // previousReleaseDatabase creates a database at the schema of a release that the task fence migration
 // is new to, with the 12 fence triggers and legion_tree_fence: each migration this commit embeds below
-// 20261231224941, applied as the replay's applier applies migrations. Then it runs each of extra.
+// 20270101082436, applied as the replay's applier applies migrations. Then it runs each of extra.
 func previousReleaseDatabase(t *testing.T, extra ...string) string {
 	t.Helper()
 	all, err := migrations.All()
@@ -3601,12 +3601,12 @@ func TestTheReplayProvesTheShippedTaskFenceRecordOnAPreviousReleaseThatHasItsTri
 	if err := applyReplayMigrations(context.Background(), &out, dir); err != nil {
 		t.Fatalf("applyReplayMigrations = %v, want the record proved and both migrations applied", err)
 	}
-	want := regexp.MustCompile(`\Arecord 20261231224941: its migration changed nothing in the schema of previous release ` + unnamedRelease +
+	want := regexp.MustCompile(`\Arecord 20270101082436: its migration changed nothing in the schema of previous release ` + unnamedRelease +
 		` \([1-9][0-9]* objects read\)\n` + regexp.QuoteMeta(replayMarker) + `2\n\z`)
 	if !want.MatchString(out.String()) {
 		t.Errorf("output = %q, want a match for %q", out.String(), want)
 	}
-	if got := queryText(t, dsn, "select count(*)::text from schema_version where version in (20261231224941, 20990101000000)"); got != "2" {
+	if got := queryText(t, dsn, "select count(*)::text from schema_version where version in (20270101082436, 20990101000000)"); got != "2" {
 		t.Errorf("recorded candidate versions = %s, want 2", got)
 	}
 }
@@ -3624,7 +3624,7 @@ func TestTheReplayRefusesTheShippedTaskFenceRecordOnAPreviousReleaseThatLacksATr
 	t.Setenv("LEGION_ROLLBACK_EXPECTED", "1")
 	var out strings.Builder
 	err := applyReplayMigrations(context.Background(), &out, dir)
-	want := "record 20261231224941 does not accept migration 20261231224941_task_fence_triggers.up.sql: it changed the schema of previous release " +
+	want := "record 20270101082436 does not accept migration 20270101082436_task_fence_triggers.up.sql: it changed the schema of previous release " +
 		unnamedRelease + ":\n  added trigger public.task_take_requests.task_take_requests_tree_fence"
 	if err == nil || err.Error() != want {
 		t.Errorf("applyReplayMigrations = %v, want %q", err, want)
@@ -3635,8 +3635,8 @@ func TestTheReplayRefusesTheShippedTaskFenceRecordOnAPreviousReleaseThatLacksATr
 	if got := queryText(t, dsn, "select count(*)::text from pg_trigger where tgname = 'task_take_requests_tree_fence'"); got != "0" {
 		t.Errorf("task_take_requests_tree_fence triggers after the refusal = %s, want 0", got)
 	}
-	if got := queryText(t, dsn, "select count(*)::text from schema_version where version = 20261231224941"); got != "0" {
-		t.Errorf("recorded 20261231224941 after the refusal = %s, want 0", got)
+	if got := queryText(t, dsn, "select count(*)::text from schema_version where version = 20270101082436"); got != "0" {
+		t.Errorf("recorded 20270101082436 after the refusal = %s, want 0", got)
 	}
 }
 
@@ -3759,7 +3759,7 @@ func TestAReplayThatCannotReadThePreviousTemplateDoesNotAcceptTheRecord(t *testi
 				return nil, errors.New("probe: the catalog query failed")
 			}
 			return testdb.PlainDatabase(t, "rollback_check_unread"), candidateMigrations(t, record.version, nil, proof)
-		}, "record 20261231224941 does not accept migration 20261231224941_task_fence_triggers.up.sql: the replay could not prove that it changes nothing in the schema of previous release " +
+		}, "record 20270101082436 does not accept migration 20270101082436_task_fence_triggers.up.sql: the replay could not prove that it changes nothing in the schema of previous release " +
 			unnamedRelease + ": read the schema before the migration: probe: the catalog query failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

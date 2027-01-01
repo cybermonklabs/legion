@@ -9,7 +9,7 @@ body: |-
   recorded, the import of the architect's tree (contract entry 20261231172129). This covers
   task-form plans and text edits of an owner plan imported from an ordered-step document.
   Call it again once the import is done.
-  The new migration 20261231224941_task_fence_triggers restores the missing fence triggers on
+  The new migration 20270101082436_task_fence_triggers restores the missing fence triggers on
   six task workflow tables when the store rolls forward after a rollback below the tree fence.
 time: 2026-12-31T00:07:16Z
 custom:
