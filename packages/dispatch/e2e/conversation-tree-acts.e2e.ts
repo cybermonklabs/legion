@@ -21,7 +21,13 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
-import { FIELD_STATES, topOf, wordsPlace, writeUntilTwoLines } from "./tree-words-place";
+import {
+  FIELD_STATES,
+  topOf,
+  wordsPlace,
+  writeUntilLines,
+  writeUntilTwoLines,
+} from "./tree-words-place";
 import { asUser } from "./users";
 
 const PROJECT = "ACTS";
@@ -1278,3 +1284,101 @@ test("threads-failed-mention: a reply in an open thread says that its mention fa
   }
   await outline.close();
 });
+
+interface TextBox {
+  readonly left: number;
+  readonly lines: number;
+  readonly width: number;
+}
+
+/** Where a field's or an answer's words stand: the left edge and width of their text, and how many lines they take. */
+function textBox(words: Locator): Promise<TextBox> {
+  return words.evaluate((element) => {
+    const style = getComputedStyle(element);
+    const box = element.getBoundingClientRect();
+    const inset = (side: "Left" | "Right") =>
+      Number.parseFloat(style[`padding${side}`]) + Number.parseFloat(style[`border${side}Width`]);
+    const left = Math.round(box.left + inset("Left"));
+    const width = Math.round(box.width - inset("Left") - inset("Right"));
+    if (element instanceof HTMLTextAreaElement) {
+      const inner =
+        box.height -
+        Number.parseFloat(style.paddingTop) -
+        Number.parseFloat(style.paddingBottom) -
+        Number.parseFloat(style.borderTopWidth) -
+        Number.parseFloat(style.borderBottomWidth);
+      return { left, lines: Math.round(inner / Number.parseFloat(style.lineHeight)), width };
+    }
+    // Only the text's own boxes: a range over the element also returns each paragraph's box,
+    // whose top is not any line's.
+    const tops = new Set<number>();
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      for (const rect of range.getClientRects()) {
+        if (rect.width > 0) tops.add(Math.round(rect.top));
+      }
+    }
+    return { left, lines: tops.size, width };
+  });
+}
+
+const ANSWER_WIDTHS = [
+  { touch: true, width: 390 },
+  { touch: false, width: 800 },
+  { touch: true, width: 1024 },
+  { touch: false, width: 1440 },
+] as const;
+
+for (const { touch, width } of ANSWER_WIDTHS) {
+  test.describe(`${touch ? "with a finger" : "with a mouse"} at ${width} px, answers of several lines`, () => {
+    test.use({ hasTouch: touch, viewport: { height: 1300, width } });
+
+    // SLOW(>=2s): one page load; two answers sent, of two lines and of three.
+    test("tree-answer-lines: an answer whose words fill two or three lines of its field takes as many lines, at the field's left edge and width, and the row below moves by nothing", async ({
+      page,
+    }) => {
+      await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+      const key = await newIssue(`Answers as wide as their field at ${width} px`);
+      const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+      const sizes = [2, 3] as const;
+      const asked: string[] = [];
+      for (const lines of sizes) {
+        asked.push(
+          await ask(
+            key,
+            `dispatch://${key}/comment/${post}`,
+            `Answered in ${lines} lines?`,
+            OPTIONS
+          )
+        );
+      }
+      const later = await comment(key, `dispatch://${key}`, "A post after the questions.");
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      const below = rowOf(page, `comment/${later}`);
+      await expect(below).toBeVisible();
+      for (const [index, lines] of sizes.entries()) {
+        const id = asked[index] ?? "";
+        const question = rowOf(page, `ask/${id}`);
+        const field = question.locator("[data-ask-answer]");
+        await question.getByRole("radio", { name: "Other" }).click();
+        await expect(field).toBeFocused();
+        const words = await writeUntilLines(field, lines);
+        const typed = await textBox(field);
+        expect(typed.lines, `the field holds ${lines} lines`).toBe(lines);
+        const before = await topOf(below);
+        await field.press("Control+Enter");
+        const answer = rowOf(page, `ask/${id}/answer`).locator(".dispatch-markdown");
+        await expect(answer).toHaveText(words);
+        await expect(field).toHaveCount(0);
+        await page.waitForTimeout(300);
+        expect(
+          await textBox(answer),
+          `the answer of ${lines} lines stands as its field did`
+        ).toEqual(typed);
+        expect(await topOf(below), `the answer of ${lines} lines moved the row below`).toBe(before);
+      }
+    });
+  });
+}

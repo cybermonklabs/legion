@@ -35,6 +35,12 @@ const LABEL_PLACE: RowLabelPlace = {
   state: "flex items-center justify-end font-semibold",
 };
 
+/** While the person answers, a narrow tree draws the Answer button over the label's line. */
+const ANSWERING_PLACE: RowLabelPlace = {
+  ...LABEL_PLACE,
+  box: `${LABEL_PLACE.box} @max-[600px]/tree:invisible`,
+};
+
 const LABEL_MARKS: Readonly<Record<string, string>> = { "data-tree-label": "" };
 
 const KIND_GLYPHS: Readonly<Partial<Record<RowKind, string>>> = {
@@ -171,6 +177,28 @@ function stateRoom(kind: LineKind | RowKind, acts: boolean): ReactNode {
   );
 }
 
+const ANSWER_ROOM =
+  "invisible col-start-4 row-start-1 hidden h-0 self-start overflow-hidden pl-3 text-right text-xs @min-[600px]/tree:block";
+
+/**
+ * An answer draws no label, but where the label stands at the right it keeps the width of its
+ * question's label, drawn invisible and no higher than nothing: its words then end where its
+ * question's choices end, so the answer field and the answer it becomes are cut at the same
+ * right edge.
+ */
+function AnswerRoom(): ReactNode {
+  return (
+    <div aria-hidden className={ANSWER_ROOM} data-tree-label-room="">
+      <div className={LABEL_PLACE.line}>
+        <RoomWord glyph word={TREE_WORDS.kinds.question} />
+      </div>
+      <div className={LABEL_PLACE.state}>
+        <RowLabelStack>{stateRoom("question", false)}</RowLabelStack>
+      </div>
+    </div>
+  );
+}
+
 /**
  * The tree's label of a row or of the line being written: the kind on its first line and, under
  * it, what `children` hold (the state, or the acts while they wait for the reader), in front of
@@ -179,19 +207,23 @@ function stateRoom(kind: LineKind | RowKind, acts: boolean): ReactNode {
 function TreeLabel({
   kind,
   maySettle,
+  covered = false,
   children,
 }: {
   readonly kind: LineKind | RowKind;
   readonly maySettle: boolean;
+  /** The Answer button stands over the label's line in a narrow tree. */
+  readonly covered?: boolean;
   readonly children?: ReactNode;
 }): ReactNode {
   const room = stateRoom(kind, maySettle);
   const shown = children ?? null;
+  const place = covered ? ANSWERING_PLACE : LABEL_PLACE;
   return (
-    <RowLabelBox marks={LABEL_MARKS} place={LABEL_PLACE}>
-      <RowLabelLine kind={kindOf(kind)} place={LABEL_PLACE} />
+    <RowLabelBox marks={LABEL_MARKS} place={place}>
+      <RowLabelLine kind={kindOf(kind)} place={place} />
       {room === undefined && shown === null ? null : (
-        <RowLabelStateLine place={LABEL_PLACE}>
+        <RowLabelStateLine place={place}>
           {room === undefined ? (
             shown
           ) : (
@@ -211,19 +243,24 @@ export function TreeRowLabel({
   row,
   issueKey,
   maySettle,
+  answering = false,
   children,
 }: {
   readonly row: Row;
   readonly issueKey: string;
   readonly maySettle: boolean;
+  /** The person answers the row's question, and its Answer button stands over a narrow label. */
+  readonly answering?: boolean;
   readonly children?: ReactNode;
 }): ReactNode {
   const reader = useReader();
   const askedBack = useAskedBack(issueKey, isOpenQuestion(row) ? row.node.id : undefined);
   const state = children == null ? stateOf(row, askedBack, reader) : undefined;
-  if (kindOf(row.kind) === undefined && state === undefined && children == null) return null;
+  if (kindOf(row.kind) === undefined && state === undefined && children == null) {
+    return row.kind === "answer" ? <AnswerRoom /> : null;
+  }
   return (
-    <TreeLabel kind={row.kind} maySettle={maySettle}>
+    <TreeLabel covered={answering} kind={row.kind} maySettle={maySettle}>
       {children ?? (state === undefined ? null : <StateWord state={state} />)}
     </TreeLabel>
   );

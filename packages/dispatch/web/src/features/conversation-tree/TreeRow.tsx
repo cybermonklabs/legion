@@ -102,14 +102,31 @@ export function rowDomId(id: string): string {
 const GUIDES =
   "repeating-linear-gradient(to right, transparent 0 calc(var(--tree-step) / 2 - 1px), var(--color-page-guide) calc(var(--tree-step) / 2 - 1px) calc(var(--tree-step) / 2), transparent calc(var(--tree-step) / 2) var(--tree-step))";
 
+/** How far a row at `depth` stands in: a step for each level, up to the cap, and no more than
+ *  `most`, which is 40% of the tree's list written as the place that uses it reads it. */
+function indentAt(depth: number, most: string): string {
+  return `min(calc(var(--tree-step) * min(${depth}, var(--tree-cap))), ${most})`;
+}
+
 export function depthStyle(depth: number): CSSProperties {
-  const indent = `min(calc(var(--tree-step) * min(${depth}, var(--tree-cap))), 40%)`;
+  const indent = indentAt(depth, "40%");
   return {
     backgroundImage: depth === 0 ? undefined : GUIDES,
     backgroundRepeat: "no-repeat",
     backgroundSize: `${indent} 100%`,
     paddingLeft: `calc(${indent} + 4px)`,
   };
+}
+
+/**
+ * An open question's answer field stands one level deeper than the question, where the words of
+ * the answer it becomes will stand (styles.css). The tree's list is a container, so 40cqw is the
+ * rows' 40% there too; `--tree-answer-shift` is a length, so it is worked out here, in the list.
+ */
+function answerShift(depth: number): CSSProperties {
+  return {
+    "--tree-answer-shift": `calc(${indentAt(depth + 1, "40cqw")} - ${indentAt(depth, "40cqw")})`,
+  } as CSSProperties;
 }
 
 export const BULLET: Record<RowKind, string> = {
@@ -615,6 +632,7 @@ function TreeRowView({
           // biome-ignore lint/plugin/literal-style: the choices stand in the words' own size, as they did inside the words before the label took the corner, so a phone draws a field at 16 px and zooms nothing
           className="col-start-3 row-start-3 min-w-0 text-sm leading-prose max-xl:text-base max-xl:leading-6 max-xl:[&_.prose-sm]:text-base max-xl:[&_.prose-sm]:leading-6 @min-[600px]/tree:row-start-2"
           data-tree-choices=""
+          style={mayAnswer ? answerShift(depth) : undefined}
         >
           {mayAnswer ? (
             <TreeAnswer
@@ -629,7 +647,12 @@ function TreeRowView({
           )}
         </div>
       ) : null}
-      <TreeRowLabel issueKey={issueKey} maySettle={maySettle} row={row}>
+      <TreeRowLabel
+        answering={answerable && answering}
+        issueKey={issueKey}
+        maySettle={maySettle}
+        row={row}
+      >
         {acts}
       </TreeRowLabel>
       <div
@@ -672,12 +695,12 @@ function TreeRowView({
         {note}
       </span>
       {answerable ? (
-        // The Answer button's place: in a narrow tree at the end of the line under the words, where
-        // the kind word stands; in a wide one in the margin, on the answer field's last line. Either
-        // way the open question keeps no line of its own for it, so the question with its field is
-        // as high as the question with its answer row under it once the answer is sent.
+        // The Answer button's place, no wider and no higher than nothing, so the button hangs
+        // from it and the row keeps no line of its own for it: in a narrow tree at the end of the
+        // label's line, whose words it covers while the person answers; in a wide one under the
+        // state, on the field's last line.
         <span
-          className={`col-start-3 row-start-2 self-start justify-self-end @min-[600px]/tree:col-start-4 @min-[600px]/tree:row-start-1 @min-[600px]/tree:mb-1 @min-[600px]/tree:self-end @min-[600px]/tree:pl-3 ${answering ? "" : "invisible"}`}
+          className={`col-start-1 -col-end-1 row-start-2 flex h-0 w-0 items-center justify-end self-center justify-self-end @min-[300px]/tab:col-start-3 @min-[600px]/tree:col-start-4 @min-[600px]/tree:col-end-auto @min-[600px]/tree:mb-1 @min-[600px]/tree:items-end @min-[600px]/tree:self-end ${answering ? "" : "invisible"}`}
           ref={setActionsSlot}
           {...{ [ANSWER_ACTIONS]: row.node.id }}
         />

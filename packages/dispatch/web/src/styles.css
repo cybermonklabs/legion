@@ -48,6 +48,19 @@
   initial-value: 0px;
 }
 
+/* TreeRow's answerShift: a length, so the 40cqw in it is read in the tree's list, where it is set. */
+@property --tree-answer-shift {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+/* An open question's answer field stands where the words of its answer will stand, one level
+   deeper than the question; its choices stay under the question's words. */
+[data-conversation-tree] [data-tree-choices] [data-ask-answer-form] {
+  margin-left: var(--tree-answer-shift);
+}
+
 [data-foot-clearance="after"]::after {
   --foot-clearance: inherit;
   content: "";
@@ -596,8 +609,13 @@ html[data-issue-page-drawn] {
     inset: -9px -3px;
   }
 
-  [data-conversation-tree] :is([data-tree-words], [data-tree-fields], [data-tree-label]) {
+  [data-conversation-tree]
+    :is([data-tree-words], [data-tree-fields], [data-tree-label], [data-tree-label-room]) {
     margin-left: 8px;
+  }
+
+  [data-conversation-tree] [data-tree-choices] [data-ask-answer-form] {
+    margin-left: calc(var(--tree-answer-shift) + 8px);
   }
 
   [data-conversation-tree] li[data-selected] {
