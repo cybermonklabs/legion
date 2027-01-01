@@ -1,72 +1,53 @@
 package rerank
 
 import (
-	"bytes"
-	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
-	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/sjawhar/envoy/internal/dispatch/azurefoundry"
 )
 
 const azureRerankRoute = "/models/v1/rerank"
 
 const azureResponseBodyLimit = 1 << 20
 
-const azureDrainLimit = 64 << 10
-
 type AzureConfig struct {
 	Endpoint   string
 	Deployment string
-	Tokens     embed.TokenSource
+	Tokens     azurefoundry.TokenSource
 	HTTPClient *http.Client
 }
 
 type AzureClient struct {
-	endpoint   string
-	url        string
+	poster     *azurefoundry.Poster
 	identity   string
 	deployment string
-	tokens     embed.TokenSource
-	http       *http.Client
 }
 
 func NewAzure(cfg AzureConfig) (*AzureClient, error) {
-	endpoint, err := url.Parse(cfg.Endpoint)
-	if err != nil {
-		return nil, fmt.Errorf("rerank: azure endpoint: %w", err)
-	}
-	if !endpoint.IsAbs() || endpoint.Host == "" {
-		return nil, errors.New("rerank: azure endpoint must be an absolute URL with a host")
-	}
-	if endpoint.RawQuery != "" || endpoint.Fragment != "" {
-		return nil, errors.New("rerank: azure endpoint must carry no query or fragment: the route is appended to it")
-	}
-	if cfg.Deployment == "" {
+	switch {
+	case cfg.Deployment == "":
 		return nil, errors.New("rerank: azure needs a deployment name")
-	}
-	if cfg.Tokens == nil {
+	case cfg.Tokens == nil:
 		return nil, errors.New("rerank: azure needs a token source")
 	}
-	path := strings.TrimRight(endpoint.Path, "/")
-	target := *endpoint
-	target.Path = path + azureRerankRoute
-	target.RawPath = ""
+	poster, err := azurefoundry.New(azurefoundry.Config{
+		Name:        "rerank: azure rerank",
+		Endpoint:    cfg.Endpoint,
+		Route:       azureRerankRoute,
+		Tokens:      cfg.Tokens,
+		HTTPClient:  cfg.HTTPClient,
+		AnswerLimit: azureResponseBodyLimit,
+	})
+	if err != nil {
+		return nil, err
+	}
 	return &AzureClient{
-		endpoint:   cfg.Endpoint,
-		url:        target.String(),
-		identity:   embed.PlaceAzure + ":" + strings.ToLower(endpoint.Host) + path + "/" + cfg.Deployment,
+		poster:     poster,
+		identity:   "azure:" + poster.Host() + poster.Path() + "/" + cfg.Deployment,
 		deployment: cfg.Deployment,
-		tokens:     cfg.Tokens,
-		http:       redirects.Refused(cmp.Or(cfg.HTTPClient, http.DefaultClient)),
 	}, nil
 }
 
@@ -99,50 +80,17 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 			documents, owners = append(documents, document(in, in.Passage)), append(owners, i)
 		}
 	}
-	body, err := json.Marshal(azureRerankRequest{Model: c.deployment, Query: query, Documents: documents, TopN: len(documents)})
+	request, err := c.poster.Request(ctx, azureRerankRequest{Model: c.deployment, Query: query, Documents: documents, TopN: len(documents)})
 	if err != nil {
-		return nil, failure(FailureRequest, fmt.Errorf("rerank: encode request: %w", err))
+		return nil, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
-	if err != nil {
-		return nil, failure(FailureRequest, fmt.Errorf("rerank: azure build request: %w", err))
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "application/json")
-	token, err := c.tokens.Token(ctx)
-	if err != nil {
-		return nil, failure(FailureSignIn, fmt.Errorf("rerank: azure sign-in: %w", err))
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	response, err := c.http.Do(request)
-	if err != nil {
-		return nil, failure(FailureTransport, fmt.Errorf("rerank: azure rerank: %w", redact.CauseAt(err, c.endpoint, c.url)))
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, azureDrainLimit))
-		response.Body.Close()
-	}()
-	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, &Error{Kind: FailureHTTP, Status: response.StatusCode, err: fmt.Errorf("rerank: azure rerank: HTTP %d", response.StatusCode)}
-	}
-	limited := &io.LimitedReader{R: response.Body, N: azureResponseBodyLimit + 1}
 	var decoded azureRerankResponse
-	decoder := json.NewDecoder(limited)
-	err = decoder.Decode(&decoded)
-	if err == nil {
-		if _, next := decoder.Token(); next != io.EOF {
-			err = errors.New("bytes after the answer's JSON value")
-		}
-	}
-	if limited.N == 0 {
-		return nil, failure(FailureTooLarge, fmt.Errorf("rerank: azure answered more than %d bytes", azureResponseBodyLimit))
-	}
-	if err != nil {
-		return nil, failure(FailureDecode, fmt.Errorf("rerank: azure decode response: %w", err))
+	if _, err := c.poster.Do(request, &decoded); err != nil {
+		return nil, err
 	}
 	order, err := azureOrder(decoded, len(documents))
 	if err != nil {
-		return nil, failure(FailureAnswer, err)
+		return nil, azurefoundry.BadAnswer(err)
 	}
 	return ownerOrder(order, owners, len(inputs)), nil
 }
