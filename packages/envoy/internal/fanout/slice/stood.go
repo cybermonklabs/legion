@@ -72,7 +72,7 @@ func (c *core) markPasses(s *session, last uint64) {
 	if b := s.behind; b != nil && b.stored && !b.ending && b.mark.LogSeq <= last {
 		c.changeMark(s, func(mark native.FanoutBehind) native.FanoutBehind {
 			if mark.LogSeq <= last {
-				mark.LogSeq, mark.LogAt = last+1, 0
+				mark = c.markMoved(s, mark, last+1)
 			}
 			return mark
 		}, func(error) {})

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/proof.go b/packages/envoy/internal/fanout/slice/proof.go
 --- a/packages/envoy/internal/fanout/slice/proof.go
 +++ b/packages/envoy/internal/fanout/slice/proof.go
-@@ -144,7 +144,7 @@
+@@ -145,7 +145,7 @@
  		}
  	}
  	switch {

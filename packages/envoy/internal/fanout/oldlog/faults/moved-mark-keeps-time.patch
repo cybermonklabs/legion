@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/oldlog/session.go b/packages/envoy/internal/fanout/oldlog/session.go
 --- a/packages/envoy/internal/fanout/oldlog/session.go
 +++ b/packages/envoy/internal/fanout/oldlog/session.go
-@@ -84,7 +84,7 @@
+@@ -85,7 +85,7 @@
  
  func (s *session) markAt(logID string, seq uint64, at int64, l *list) native.FanoutBehind {
  	mark := s.mark
