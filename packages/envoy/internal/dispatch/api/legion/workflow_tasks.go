@@ -77,6 +77,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
+	s.holdProductionTasks(r.Context(), answer.TaskWorkflow)
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
@@ -307,6 +308,10 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 			}
 			return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, *definition)
 		})
+		if err == nil && changed && workflowstore.IsGeneratedProductionTask(slot.Key) {
+			// A new grant needs a check to run. An exact retry (changed false) returns its saved grant.
+			err = s.confirmProductionTake(ctx, tx, workflow.Issue, slot.Key)
+		}
 		if err == nil && tookNativePlan {
 			if !changed {
 				return nil, false, workflowstore.ErrTaskStale

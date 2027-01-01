@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -37,7 +36,8 @@ const currentRoomsStatement = `
 	       coalesce(checkpoint.ceiling, (select max(u.version) from doc_updates u where u.artifact_id = room.id), 0),
 	       coalesce(state.generation, 0),
 	       coalesce(state.owner::text, ''),
-	       coalesce(state.owner_fence, 0)
+	       coalesce(state.owner_fence, 0),
+	       coalesce((select min(u.version) from doc_updates u where u.artifact_id = room.id), 0)
 	from unnest($1::uuid[]) as room(id)
 	left join artifacts a on a.id = room.id
 	left join issues i on i.key = a.issue_key
@@ -49,6 +49,7 @@ type currentRoom struct {
 	stands  bool
 	open    bool
 	history historyHead
+	oldest  int64
 }
 
 type roomWorkKey struct {
@@ -59,6 +60,7 @@ type roomWorkKey struct {
 type roomWork struct {
 	removed bool
 	behind  bool
+	folded  bool
 	head    int64
 	read    issueRead
 }
@@ -67,6 +69,7 @@ func mergeRoomWork(waiting, next roomWork) roomWork {
 	merged := roomWork{
 		removed: waiting.removed || next.removed,
 		behind:  waiting.behind || next.behind,
+		folded:  waiting.folded || next.folded,
 		head:    max(waiting.head, next.head),
 		read:    waiting.read,
 	}
@@ -92,11 +95,8 @@ func newRoomReread(service *Service) *roomReread {
 		keeper:  newRoomKeeper(service),
 		locks:   newRoomLockWaits(service.store),
 	}
-	limit := math.MaxInt
-	if service.roomCap <= math.MaxInt-issueWorkPlaces {
-		limit = max(roomWorkLimit, service.roomCap+issueWorkPlaces)
-	}
-	r.work = roomwork.New(limit, mergeRoomWork, r.perform)
+	openAtMost := int(service.roomSlots.limit / roomHeapFixed)
+	r.work = roomwork.New(max(roomWorkLimit, openAtMost+issueWorkPlaces), mergeRoomWork, r.perform)
 	return r
 }
 
@@ -231,6 +231,9 @@ func (r *roomReread) perform(ctx context.Context, key roomWorkKey, work roomWork
 		service.noteOwnedUpdates(key.room, work.head)
 		service.catchUps.catchUpFor(ctx, key.room, catchUpSwept)
 	}
+	if work.folded {
+		service.reviseRoomCharge(ctx, key.room)
+	}
 	if work.removed {
 		service.documentRemoved(ctx, key.room)
 	}
@@ -346,11 +349,11 @@ func (s *Service) roomWorkOf(room currentRoom, started time.Time) (work roomWork
 	if !room.stands {
 		return roomWork{removed: true}, s.roomHeld(room.Room)
 	}
-	work = roomWork{behind: s.roomOff(room), head: room.history.head}
+	work = roomWork{behind: s.roomOff(room), folded: s.foldedSinceCharged(room.Room, room.oldest), head: room.history.head}
 	if read := (issueRead{open: room.open, at: started}); !s.recordStandingIssue(room.Room, read) {
 		work.read = read
 	}
-	return work, work.behind || !work.read.at.IsZero()
+	return work, work.behind || work.folded || !work.read.at.IsZero()
 }
 
 func (s *Service) recordStandingIssue(room string, read issueRead) (stands bool) {
@@ -410,7 +413,7 @@ func (s *Service) readCurrentRooms(ctx context.Context, q store.Queryer, names [
 	}
 	rooms, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (currentRoom, error) {
 		var room currentRoom
-		err := row.Scan(&room.Room, &room.stands, &room.open, &room.history.head, &room.history.generation, &room.Owner, &room.Fence)
+		err := row.Scan(&room.Room, &room.stands, &room.open, &room.history.head, &room.history.generation, &room.Owner, &room.Fence, &room.oldest)
 		return room, err
 	})
 	if err != nil {

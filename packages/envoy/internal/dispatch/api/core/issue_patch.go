@@ -523,9 +523,7 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, wr
 	call.CloseRead = read
 	if read != nil && read.Refusal == nil {
 		s.SettleIssueBeforeClose(call.Outliving, call.Key)
-		if s.AfterCloseSettlement != nil {
-			s.AfterCloseSettlement(ctx, call.Key)
-		}
+		s.Hooks.afterCloseSettlement(ctx, call.Key)
 	}
 	return nil, nil
 }
@@ -833,9 +831,7 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	if s.AfterIssueLoad != nil {
-		s.AfterIssueLoad(ctx, key)
-	}
+	s.Hooks.afterIssueLoad(ctx, key)
 	if read.parentNamed && parent == nil && before.Parent != nil && parentProvided != parentSeen(ctx, before.Parent) {
 		return IssueWriteResult{}, Errorf(apicode.ParentContended,
 			"%s changed while this request waited to lock it, so nothing was applied: read the issue and retry", key)
@@ -1108,6 +1104,14 @@ func (s *Server) PrepareIssueWrite(
 			seeds = append(seeds, descendant.Key)
 		}
 		if rankOrdersBefore, err = scope.lockRankOrders(ctx, tx, seeds, actor); err != nil {
+			return IssueWriteResult{}, err
+		}
+	}
+	if call.Close != nil {
+		// A write of the project's gated steps takes only the project's owner lock, and it changes which
+		// checks verified close counts without a new revision of the issue. The close now holds that lock
+		// (the issue is among the rank orders' seeds), so the checks it judged hold through its write.
+		if err := s.confirmVerifiedCloseInputs(ctx, tx, key, verifiedRead); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}

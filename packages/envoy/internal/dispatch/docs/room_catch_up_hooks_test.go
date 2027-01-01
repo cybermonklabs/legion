@@ -466,6 +466,102 @@ func runCatchUps(t *testing.T, service *Service) catchUpNotes {
 	return notes
 }
 
+func TestAStepThatPanicsAfterACommitLeavesTheRoomCurrentAndItsWritersFree(t *testing.T) {
+	t.Parallel()
+	for name, replaced := range map[string]bool{"a room of the write's history": false, "a room whose history was replaced": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			holdRoomsResident(t, service)
+			seedServiceText(t, service, artifactID, "First.\n")
+			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+				t.Fatalf("load the room: %v", err)
+			}
+			waitForLandedAppends(t, service, artifactID)
+			room := service.srv.GetDoc(artifactID)
+			if replaced {
+				replaceStoredHistory(t, service.store, artifactID, "First.\n")
+			}
+			var published *liveWrite
+			service.beforePublish = func(write *liveWrite) {
+				if published == nil {
+					runCatchUpLane(t, service)
+				}
+				published = write
+			}
+			write := func(find, with string, afterPublish func()) error {
+				ctx, owner := testwait.Context(t), store.IssueOwner("DOC-1")
+				tx, err := service.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					if err := store.LockOwner(ctx, tx, owner); err != nil {
+						return err
+					}
+					return store.ClaimDocument(tx, owner, artifactID)
+				})
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback(ctx)
+				joined, ledger := service.Join(ctx, tx)
+				defer ledger.Discard()
+				if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}},
+					model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+					return err
+				}
+				ledger.AfterPublish(afterPublish)
+				return ledger.Commit(ctx)
+			}
+			cause := func() (cause any) {
+				defer func() { cause = recover() }()
+				return write("First.", "First, edited.", func() {
+					awaitCatchUpLane(t, service)
+					if service.srv.GetDoc(artifactID) != room {
+						t.Error("the catch-up closed the room under the open write, so nothing here is tested")
+					}
+					panic("a step after the commit")
+				})
+			}()
+			if cause != "a step after the commit" {
+				t.Fatalf("the write ended with %v, want the step's panic", cause)
+			}
+			published.state.mu.Lock()
+			shadow := published.state.shadow
+			published.state.mu.Unlock()
+			if shadow != nil {
+				t.Error("the room keeps the write's shadow after the panic")
+			}
+			awaitCatchUpLane(t, service)
+			if stays := service.srv.GetDoc(artifactID) == room; stays == replaced {
+				t.Errorf("after the panic the room stays = %t, want %t", stays, !replaced)
+			}
+			if !replaced {
+				if text := liveMarkdownOf(t, service, artifactID); text != "First, edited.\n" {
+					t.Errorf("the room = %q after the panic, want the text that was committed", text)
+				}
+			}
+			if err := write("First, edited.", "First, edited again.", func() {}); err != nil {
+				t.Fatalf("the next write of the issue and of the document: %v", err)
+			}
+			if text := readText(t, service, artifactID); text != "First, edited again.\n" {
+				t.Errorf("the document reads %q after the next write, want its text", text)
+			}
+		})
+	}
+}
+
+func runCatchUpLane(t *testing.T, service *Service) {
+	t.Helper()
+	lane := newRoomSyncLane(roomSyncHandler{})
+	service.catchUps.attach(lane)
+	ctx, stop := context.WithCancel(poolguard.ForConcurrentWorker(context.Background()))
+	var running sync.WaitGroup
+	running.Go(func() { lane.run(ctx) })
+	testcleanup.Add(t, func() {
+		stop()
+		running.Wait()
+	})
+}
+
 func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
