@@ -2,8 +2,8 @@
 // the query-parameter structs that several subjects read. Each route states its own shape in its own
 // file (RouteDecl.Shape): what it takes, what it answers, and with which status. The OpenAPI
 // documents are reflected out of the shapes, and a RouteRow carries the same in its own Query, Body
-// and Shape columns (routes_versions.go). No handler decodes into a query-parameter struct: it reads
-// each key with `r.URL.Query().Get` or `.Has`, which differ on an absent key.
+// and Shape columns (routes_versions.go). No handler decodes into one of these query-parameter
+// structs: it reads each key with `r.URL.Query().Get` or `.Has`, which differ on an absent key.
 package core
 
 type StatusBody struct {

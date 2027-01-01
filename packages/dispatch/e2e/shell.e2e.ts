@@ -609,10 +609,10 @@ test("shared Inter, monospace and notices on each registered route", async ({ br
         for (const located of ready)
           await expect(located, route.id).toBeVisible({ timeout: 15000 });
       } else if ("redirectTo" in route) {
-        await expect.poll(() => new URL(page.url()).pathname, { message: route.id }).toBe("/");
-        await expect(
-          page.getByRole("heading", { level: 1, name: /^(Inbox|Done|Answered by you)/ })
-        ).toBeVisible();
+        const { pathname } = new URL(route.redirectTo, page.url());
+        await expect.poll(() => new URL(page.url()).pathname, { message: route.id }).toBe(pathname);
+        const name = pathname === "/agents" ? "Agents" : /^(Inbox|Done|Answered by you)/;
+        await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
       } else if (route.id === "agent-artifact") {
         await expect(page.getByRole("img", { name: "shot.png version 1" })).toBeVisible();
       } else if (route.id === "unsent-edits") {
