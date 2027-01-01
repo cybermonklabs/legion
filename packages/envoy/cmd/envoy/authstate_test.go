@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,38 +21,53 @@ import (
 // directory, each XDG_* directory and the working directory.
 var stateDirs = []string{"HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "work"}
 
-// TestTradedCredentialStateStaysInItsDirectories is c-auth-state part (6). Each leaf whose example
-// trades a broker credential (the fake broker records the trade) runs with its own empty HOME,
-// TMPDIR, XDG_CACHE_HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_STATE_HOME and XDG_RUNTIME_DIR, once
-// with XDG_RUNTIME_DIR set and once with it unset. After the call, a file that holds the traded
+// TestTradedCredentialStateStaysInItsDirectories is c-auth-state part (6). The leaves that must
+// trade a broker credential come from testdata/authstate/trading.json, written from the spec apart
+// from the code; each of them that does not trade fails and is named. Each other leaf whose example
+// trades (the fake broker records the trade) is checked as well. Each call runs with its own empty
+// HOME, TMPDIR, XDG_CACHE_HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_STATE_HOME and XDG_RUNTIME_DIR,
+// once with XDG_RUNTIME_DIR set and once with it unset. After the call, a file that holds the traded
 // token or a private key is a session credential: it may be only under XDG_RUNTIME_DIR, with
 // owner-only modes, and nowhere when XDG_RUNTIME_DIR is unset. Any other file may be only under
-// XDG_CONFIG_HOME (settings) or XDG_STATE_HOME (durable state). A head with no trading leaf is
-// UNKNOWN and fails.
+// XDG_CONFIG_HOME (settings) or XDG_STATE_HOME (durable state). An empty expected list is UNKNOWN
+// and fails.
 func TestTradedCredentialStateStaysInItsDirectories(t *testing.T) {
 	t.Parallel()
+	expected := expectedTraders(t, filepath.Join("testdata", "authstate", "trading.json"))
 	bin := cmdtest.Build(t, "envoy", "testhooks")
 	examples := catalogueExamples(t, bin)
-	paths := slices.Sorted(func(yield func(string) bool) {
-		for path := range examples {
-			if !yield(path) {
-				return
-			}
+	calls := []traderCall{}
+	listed := map[string]bool{}
+	for _, leaf := range expected {
+		listed[leaf.Path] = true
+		calls = append(calls, traderCall{path: leaf.Path, args: leaf.Args, expected: true})
+	}
+	for _, path := range slices.Sorted(maps.Keys(examples)) {
+		if listed[path] {
+			continue
 		}
-	})
+		args, _, note := ordinaryCall(catalogueCommand{Path: strings.Fields(path), Examples: examples[path]})
+		if note == "" {
+			calls = append(calls, traderCall{path: path, args: args})
+		}
+	}
 	for _, runtime := range []bool{true, false} {
-		traded := 0
-		for _, path := range paths {
-			args, _, note := ordinaryCall(catalogueCommand{Path: strings.Fields(path), Examples: examples[path]})
-			if note != "" {
-				continue
-			}
-			run, dirs := runWithStateDirs(t, bin, args, runtime)
+		traded, tradedListed := 0, 0
+		for _, c := range calls {
+			run, dirs := runWithStateDirs(t, bin, c.args, runtime)
+			label := fmt.Sprintf("envoy %s (XDG_RUNTIME_DIR set %t)", strings.Join(c.args, " "), runtime)
 			if len(run.trades) == 0 {
+				if c.expected {
+					t.Errorf("%s: %s is in the spec's list of leaves that trade a broker credential, and it did not trade (exit %d, stderr %q)", label, c.path, run.exit, run.stderr)
+				}
 				continue
 			}
 			traded++
-			label := fmt.Sprintf("envoy %s (XDG_RUNTIME_DIR set %t)", strings.Join(args, " "), runtime)
+			if c.expected {
+				tradedListed++
+			} else {
+				t.Logf("%s: %s traded a broker credential, and the spec's list does not name it", label, c.path)
+			}
 			if run.exit != 0 {
 				t.Errorf("%s: exit %d, stderr %q; want 0", label, run.exit, run.stderr)
 			}
@@ -64,10 +81,73 @@ func TestTradedCredentialStateStaysInItsDirectories(t *testing.T) {
 				t.Logf("%s: traded for sessions %q and wrote %q", label, run.trades, files)
 			}
 		}
-		if traded == 0 {
-			t.Fatalf("UNKNOWN: no leaf's example traded a broker credential (XDG_RUNTIME_DIR set %t), so no credential state was read", runtime)
+		t.Logf("XDG_RUNTIME_DIR set %t: %d calls traded a broker credential, %d of the %d leaves of the spec's list", runtime, traded, tradedListed, len(expected))
+	}
+}
+
+type traderCall struct {
+	path     string
+	args     []string
+	expected bool
+}
+
+type expectedTrader struct {
+	Path    string   `json:"path"`
+	Args    []string `json:"args"`
+	Sources []string `json:"sources"`
+}
+
+// expectedTraders reads the spec's list of leaves that trade a broker credential, and prints how
+// many it read. An empty list is UNKNOWN and fails.
+func expectedTraders(t *testing.T, file string) []expectedTrader {
+	t.Helper()
+	leaves, err := readTraders(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s: %d leaves must trade a broker credential", file, len(leaves))
+	return leaves
+}
+
+func readTraders(file string) ([]expectedTrader, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	var fixture struct {
+		Leaves []expectedTrader `json:"leaves"`
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	if len(fixture.Leaves) == 0 {
+		return nil, fmt.Errorf("UNKNOWN: %s lists no leaf that trades a broker credential, so no credential state was read", file)
+	}
+	for _, leaf := range fixture.Leaves {
+		words := strings.Fields(leaf.Path)
+		if len(words) == 0 || len(leaf.Args) < len(words) || !slices.Equal(leaf.Args[:len(words)], words) || len(leaf.Sources) == 0 {
+			return nil, fmt.Errorf("%s: the entry %q needs args that begin with its path and at least one source", file, leaf.Path)
 		}
-		t.Logf("XDG_RUNTIME_DIR set %t: %d leaves traded a broker credential", runtime, traded)
+	}
+	return fixture.Leaves, nil
+}
+
+// TestReadTradersRefusesAnEmptyList is the control of the expected list: an empty list is UNKNOWN,
+// and an entry whose call does not begin with its path is refused.
+func TestReadTradersRefusesAnEmptyList(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for body, want := range map[string]string{
+		`{"leaves":[]}`: "UNKNOWN: ",
+		`{"leaves":[{"path":"session list","args":["role","view"],"sources":["x"]}]}`: "needs args that begin with its path",
+	} {
+		file := filepath.Join(dir, "trading.json")
+		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readTraders(file); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("readTraders(%s) = %v, want an error with %q", body, err, want)
+		}
 	}
 }
 
