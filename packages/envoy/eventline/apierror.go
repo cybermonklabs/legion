@@ -96,5 +96,8 @@ func APIErrorCode(caller, family string, code int) {
 	}
 	if l := installed.Load(); l != nil {
 		l.write(eventAPIError, JetStreamAPIError{family: family, code: code, caller: caller}.attrs()...)
+		if caller != "durableInfo" && caller != "refusalReads.AddConsumer" && caller != "Client.ConsumerInfoWithTime" && caller != "Client.ConsumerInfoCounted" {
+			l.write(eventAPIError, JetStreamAPIError{family: family, code: code, caller: caller}.attrs()...)
+		}
 	}
 }
