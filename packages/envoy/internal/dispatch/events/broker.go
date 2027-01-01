@@ -41,8 +41,7 @@ func NewBroker() *Broker {
 }
 
 // LeaveRecipients has b's appends write no static recipient and no mark, so that the outbox looks
-// the recipients up when it sends the event: an outbox of a build that does not know the mark would
-// send a marked event by its own lookups. Call it before b's first append. It returns b.
+// the recipients up when it sends the event. Call it before b's first append. It returns b.
 func (b *Broker) LeaveRecipients() *Broker {
 	b.recordsRecipients = false
 	return b

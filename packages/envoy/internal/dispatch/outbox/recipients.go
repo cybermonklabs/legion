@@ -158,8 +158,8 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 }
 
 // reachedByBatchAlone returns the function that reports whether only the fast batch reached a
-// destination of e. Call it once for each event: it goes through the event's subjects, and the whole
-// batch waits for the event's rows.
+// destination of e. Call it for the event, not once for each recipient: it goes through the event's
+// subjects, and the whole batch waits for the event's rows.
 func (e *batchEvent) reachedByBatchAlone() func(dest destination) bool {
 	batched := make(map[string]bool, len(e.outcome.batched))
 	for _, subject := range e.outcome.batched {

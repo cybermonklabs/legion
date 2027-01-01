@@ -975,6 +975,7 @@ filegroup(
                 "envoy-role-service": "//packages/envoy/cmd/role-service",
             }.items()
         ])},
+        shared = True,
     )
     for name, test in ROLE_ONCE.items()
 ]
