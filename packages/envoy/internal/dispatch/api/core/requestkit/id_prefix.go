@@ -68,6 +68,13 @@ func (s *Server) ResolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 		case missing != nil:
 			s.WriteHandlerError(w, r, missing)
 		default:
+			if unknown := itemNotFound(entry, id); route.SightInSnapshot && id != "" && !unknown.none {
+				resolved := r
+				r = r.WithContext(core.WithUnknownPrefix(r.Context(), func() error {
+					resolved.SetPathValue("id", id)
+					return unknown.refusal(entry.Kind, id)
+				}))
+			}
 			handler(w, r)
 		}
 	}
@@ -166,14 +173,18 @@ func (s *Server) resolvePathValue(
 		if notFound.none {
 			return nil, nil
 		}
-		message := notFound.message
-		if message == "" {
-			message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
-		}
-		return &apicode.Refused{Code: notFound.code, Message: message}, nil
+		return notFound.refusal(kind, prefix), nil
 	}
 	set(name, whole)
 	return nil, nil
+}
+
+func (n prefixNotFound) refusal(kind, prefix string) *apicode.Refused {
+	message := n.message
+	if message == "" {
+		message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
+	}
+	return &apicode.Refused{Code: n.code, Message: message}
 }
 
 func itemNotFound(entry routing.IDRoute, prefix string) prefixNotFound {

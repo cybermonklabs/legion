@@ -25,7 +25,7 @@ func DocumentOwnerOf(pattern string) routing.DocumentOwnerKind {
 
 func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 	row := core.RouteRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight, OwnerRules: declaration.OwnerRules,
+		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight, SightInSnapshot: declaration.SightInSnapshot, OwnerRules: declaration.OwnerRules,
 		Description: declaration.Description,
 		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,

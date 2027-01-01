@@ -644,6 +644,8 @@ var SightIssueNowStatementForTest = sightIssueNowStatement
 
 var SightArtifactNowStatementForTest = sightArtifactNowStatement
 
+var SeenAskNowStatementForTest = seenAskNowStatement
+
 func SightRowKindForTest(v *sightRow) string { return v.Kind }
 
 func SightRowValueOfForTest(v sightRow) string { return v.value }

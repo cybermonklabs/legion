@@ -13,14 +13,15 @@ import (
 )
 
 type RouteDecl struct {
-	Method      string
-	Pattern     string
-	Sight       routing.SightClass
-	OwnerRules  []ownerrule.Rule
-	Description string
-	Describe    func(*Server) string
-	Handler     func(*Server, http.ResponseWriter, *http.Request)
-	Recovery    func(*Server) RecoveryRoute
+	Method          string
+	Pattern         string
+	Sight           routing.SightClass
+	SightInSnapshot bool
+	OwnerRules      []ownerrule.Rule
+	Description     string
+	Describe        func(*Server) string
+	Handler         func(*Server, http.ResponseWriter, *http.Request)
+	Recovery        func(*Server) RecoveryRoute
 
 	VariesOnAsks bool
 

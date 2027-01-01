@@ -44,7 +44,17 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 	case routing.SightPath, routing.SightProjectSettings:
 		if s.HeldByTheHiddenTargetCheck(route) {
 			// The hidden-target check outside (WithinSeenTarget) holds the row this path names to
-			return s.carryViewer(next)
+			carried := s.carryViewer(next)
+			if !route.SightInSnapshot {
+				return carried
+			}
+			return func(w http.ResponseWriter, r *http.Request) {
+				if sightQuestionOf(r.Context()) != nil {
+					next(w, r)
+					return
+				}
+				carried(w, r)
+			}
 		}
 		if _, addressed := core.SightRows[route.ProjectOf]; !addressed {
 			return func(w http.ResponseWriter, r *http.Request) {
@@ -60,6 +70,10 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 			r, viewer, resolved, err := s.RequestViewerOf(r)
 			if err != nil {
 				s.WriteAuthenticationError(w, r, err)
+				return
+			}
+			if resolved && !viewer.All && s.leavesToSnapshot(route, r.Context()) {
+				s.askInSnapshot(route, next, w, r)
 				return
 			}
 			if s.SightPassesUnread(route, r.PathValue("key"), caller, human, viewer, resolved) {

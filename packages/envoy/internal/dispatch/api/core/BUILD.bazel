@@ -348,6 +348,7 @@ go_library(
         "thread_logins.go",
         "thread_logs.go",
         "transaction_schema.go",
+        "unknown_prefix.go",
         "unread_replies.go",
         "unsubscribe_requests.go",
         "v2_asks.go",

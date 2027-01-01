@@ -13,9 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var (
-	seenAskStatement = `select a.sees from ` + askrows.Sight("$2") + ` a where a.id = $1`
-)
+var seenAskStatement = seenAskBy("$2")
+
+func seenAskBy(viewer string) string {
+	return `select a.sees from ` + askrows.Sight(viewer) + ` a where a.id = $1`
+}
 
 func ReadAskSeen(ctx context.Context, q Queryer, id string, viewer model.Viewer) (bool, bool, error) {
 	defer AuthTimeOf(ctx).Span()()

@@ -413,7 +413,24 @@ func sightArtifactBy(viewer string) string {
 var (
 	sightIssueNowStatement    = sightNow(sightIssueBy)
 	sightArtifactNowStatement = sightNow(sightArtifactBy)
+	seenAskNowStatement       = sightNow(seenAskBy)
 )
+
+var sightNowStatements = map[ProjectPathForAPI]string{
+	ProjectPathIssueForAPI: sightIssueNowStatement, ProjectPathArtifactForAPI: sightArtifactNowStatement,
+	ProjectPathAskForAPI: seenAskNowStatement,
+}
+
+// SeesNow is whether QueueSightNow reads rows of the kind.
+func SeesNow(of ProjectPathForAPI) bool {
+	_, held := sightNowStatements[of]
+	return held
+}
+
+// SightName is what the path names its row of the kind by.
+func SightName(of ProjectPathForAPI, path PathValues) string {
+	return path.PathValue(SightRows[of].value)
+}
 
 func sightNow(statement func(viewer string) string) string {
 	const viewer = `(select arg from sight_visibility)`
@@ -421,14 +438,12 @@ func sightNow(statement func(viewer string) string) string {
 		select ` + viewer + `, (` + statement(viewer) + `)`
 }
 
-// QueueSightNow queues a read of what the caller of a request may see now, whether the issue or the
-// document that its path names is there, and whether they may see it. answer is given the three once
-// the batch has run, and its error ends the batch. So a list whose first batch takes its snapshot
-// tests its owner in no round trip of its own.
+// QueueSightNow queues a read of what the caller of a request may see now, whether the issue, the
+// document or the ask that its path names is there, and whether they may see it. answer is given the
+// three once the batch has run, and its error ends the batch. So a read whose first batch takes its
+// snapshot tests that row in no round trip of its own. An id that is no uuid names no row.
 func QueueSightNow(ctx context.Context, b *pgx.Batch, of ProjectPathForAPI, path PathValues, answer func(viewer model.Viewer, found, sees bool) error) error {
-	statement, held := map[ProjectPathForAPI]string{
-		ProjectPathIssueForAPI: sightIssueNowStatement, ProjectPathArtifactForAPI: sightArtifactNowStatement,
-	}[of]
+	statement, held := sightNowStatements[of]
 	if !held {
 		return fmt.Errorf("api: no sight of row kind %d in a batch", of)
 	}
@@ -436,7 +451,15 @@ func QueueSightNow(ctx context.Context, b *pgx.Batch, of ProjectPathForAPI, path
 	if err != nil {
 		return err
 	}
-	b.Queue(statement, path.PathValue(SightRows[of].value), string(credential)).QueryRow(func(row pgx.Row) error {
+	named := new(SightName(of, path))
+	if SightRows[of].value == "id" {
+		if canonical, valid := access.CanonicalID(*named); valid {
+			*named = canonical
+		} else {
+			named = nil
+		}
+	}
+	b.Queue(statement, named, string(credential)).QueryRow(func(row pgx.Row) error {
 		var encoded []byte
 		var sees *bool
 		if err := row.Scan(&encoded, &sees); err != nil {

@@ -216,6 +216,8 @@ func TestTheServerStartsWithNoRouteWhoseCasesAreInDoubt(t *testing.T) {
 		{name: "a right beside the cases", row: faultPosts, change: func(row *core.RouteRowForTest) {
 			row.Caller = routing.Caller{Kind: routing.CallerPerson}
 		}, words: []string{"states Cases and Caller", "would hold nobody"}},
+		{name: "a reading in the snapshot beside the cases", row: faultList, change: func(row *core.RouteRowForTest) { row.SightInSnapshot = true },
+			words: []string{"states Cases and SightInSnapshot", "would hold nobody"}},
 		{name: "a case of a field that its entry never gets", row: faultList, change: func(row *core.RouteRowForTest) {
 			row.By = core.CaseChoice{Sent: []string{"issue", "agent"}, None: "all"}
 			row.Cases["agent"] = core.Case{Entry: faultEntry(http.MethodGet, "/made-up-agents-list", nil)}
