@@ -1296,9 +1296,8 @@ The four share one module, which pins their dependency versions, and one image; 
   For this answer and that of an ended `/api/v2` route, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
   `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
 
-- `/api/internal` holds the calls that only Dispatch's own programs make: the Legion daemon, the command and the launcher of its workers, the plugins' `legion` tool, the web page and the stores that hold a copy of a project's rows.
+- `/api/internal` holds the calls that only Dispatch's own programs make: the Legion daemon, the plugins' `legion` tool, the web page and the stores that hold a copy of a project's rows.
   An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.
-  The read of one report is a row of its own, since its receipt `latest` and the refusal `RUN_HAS_NO_REPORT` stay out of the public call.
   `POST /api/internal/rum/forward` alone is no row: `internal/dispatch/routes/mounted_paths.go` mounts it, as it mounts its public address, since no caller rule of a row answers an agent's token with the forward's `401 NO_IDENTITY`.
   `internal/dispatch/api/internal_mounts.go` states its programs, its callers and its refusals, from which the document describes it.
   The same handler stands at each address, so the caller rule, the sight class, the project, the Legion fence, the request key, the types and the refusals are one.
@@ -1308,12 +1307,9 @@ The four share one module, which pins their dependency versions, and one image; 
   The `Link` to the document stays the one of the address in hand, also on a kept answer.
   The row, or the facts of the mount, name each program that the call is for; the names are shown in the document and give no right.
   The index `GET /api/v2`, the public OpenAPI documents and the going catalogue leave these addresses out, and `GET /api/internal/openapi` describes them alone, each of them: `TestTheInternalCallsStandInTheirOwnDocumentAlone` compares it with every address that is served there.
-  A refusal code that only such a call answers is declared with `internalOnly` in `apicode`, and the public documents leave it out too.
   They change together with the program that calls them, so they carry no promise to another client.
-  `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListed` compares the files with what is served.
-  A call that a public one can answer belongs there.
-  The server does not start with a row whose internal address names no program, or has other path values than the row.
-  That a mount names a program is held by `TestTheInternalCallsStandInTheirOwnDocumentAlone` alone.
+  `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListedAndFew` holds their number down: a call that a public one can answer belongs there.
+  The server does not start with such an address that names no program, or whose path values are not those of its row.
 
 - A Legion worker reads its task with `GET /api/internal/agents/{session_id}/task`, which needs no issue and no launch: the proven session is the whole question, and only that session may ask it.
   A session can have several open launches, and the order in which it gets them is fixed: first the one whose text it has read and not reported, the earliest read first, then the one whose text was saved first.
