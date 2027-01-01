@@ -58,9 +58,20 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	named := readBusyTables(string(list))
 	migrations := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(m pgmigrate.Migration) bool { return m.Baseline != nil || m.Name < slices.Min(named) })
 	st := openMigratedTestStore(t, migrationBefore(t, migrations[0].Version))
-	before := readUnreadKeyColumns(t, st.Pool)
+	var compared int
+	readAndCompare := func(q readerQuerier) []string {
+		t.Helper()
+		got := readUnreadKeyColumns(t, q)
+		want := unreadColumns(readColumnCensus(t, q))
+		if !slices.Equal(got, want) {
+			t.Errorf("unread census differs from the original query at read %d: got %v, want %v", compared+1, got, want)
+		}
+		compared++
+		return got
+	}
+	before := readAndCompare(st.Pool)
 	withheld := func(q readerQuerier) (unread, fresh []string) {
-		unread = readUnreadKeyColumns(t, q)
+		unread = readAndCompare(q)
 		return unread, slices.DeleteFunc(slices.Clone(unread), func(column string) bool { return slices.Contains(before, column) })
 	}
 	controlled := false
@@ -99,6 +110,10 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 		}
 		before = unread
 	}
+	if compared != len(migrations)+3 {
+		t.Errorf("compared %d censuses, want %d", compared, len(migrations)+3)
+	}
+	t.Logf("column-rights comparison: migrations=%d censuses=%d", len(migrations), compared)
 	if !controlled {
 		t.Errorf("no migration is named %s, so the control did not run", control)
 	}
