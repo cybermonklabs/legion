@@ -102,6 +102,10 @@ func meaningVectorTestNeutral(test string) string {
 	return `(nullif(` + test + `, false) is not null)`
 }
 
+func meaningVectorTextUnchanged(kind, id, hash string) string {
+	return meaningVectorTestNeutral("not exists (select 1 from embedding_queue w where w.kind = '" + kind + "' and w.id = " + id + " and w.content_hash <> " + hash + ")")
+}
+
 func meaningVectorSourceRead(kind, model, cut string) string {
 	atCut := ""
 	if cut != "" {
@@ -111,6 +115,7 @@ func meaningVectorSourceRead(kind, model, cut string) string {
     join lateral (select e.id, e.covers from embeddings e
                    where e.kind = '` + kind + `' and e.id = v.id and e.embedding is not null and e.model = ` + model + atCut + `
                      and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + `
+                     and ` + meaningVectorTextUnchanged(kind, "e.id", "e.embedded_hash") + `
                    limit 1) e on true`
 }
 
@@ -293,11 +298,11 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
            where v.project_key` + projects + scope
 		exactSource, where := source, "true"
 		if a.cut != "" {
-			copies, exactSource = `select v.project_key, v.kind, v.id, v.model, v.covers, (v.embedding <=> $9::vector) + 0 as distance
+			copies, exactSource = `select v.project_key, v.kind, v.id, v.model, v.covers, v.embedded_hash, (v.embedding <=> $9::vector) + 0 as distance
             from embeddings v
            where v.project_key`+projects+scope+` and v.embedding is not null
              and v.embedded_at <= `+a.cut+` and `+meaningVectorTestNeutral("v.embedded_hash = v.content_hash"), `
-    cross join lateral (select v.id, v.covers) e`
+    cross join lateral (select v.id, v.covers where `+meaningVectorTextUnchanged(k.kind, "v.id", "v.embedded_hash")+`) e`
 		}
 		flag := "true"
 		if kind == meaningShortItem {
