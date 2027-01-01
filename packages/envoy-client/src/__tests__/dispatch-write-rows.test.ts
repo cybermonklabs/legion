@@ -80,7 +80,6 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) =>
       client.dryRunResult("ACME-1", {
         check: "k1",
-        role: "implementer",
         verdict: "pass",
         commit: "1".repeat(40),
         actor,
@@ -193,10 +192,9 @@ const CASES: readonly WriteRowCase[] = [
       client.recordResult("ACME-1", {
         actor,
         check: "probe",
-        role: "tester",
         verdict: "pass",
         commit: "c8".repeat(20),
-      } as Parameters<DispatchClient["recordResult"]>[1]),
+      }),
   },
   {
     method: "carryResult",

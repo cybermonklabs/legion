@@ -78,6 +78,7 @@ func (startup *startupState) prepareServices() {
 
 	broker := newBroker(boot)
 	startup.stopCount = broker.Count(startup.met, database.Pool)
+	broker.TimeDeliveries(events.NewLiveDelivery(startup.met, clock.Real()))
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
@@ -183,10 +184,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	built.GitHubConditional = gitHubConditional
 	built.AwaitPrivateListed = startup.awaitPrivateListed
-	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
-		slog.Error("dispatch: build the test models", "error", err)
-		startup.exitBoot()
-	}
+	testHookModels(&built, boot.Writing, pacer, startup.exitBoot)
 	built.MergeWindowRepos = mergeWindow
 	if boot.MergeWindowWorkerURL != "" {
 		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
@@ -316,7 +314,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.SessionMoveLegacy = boot.SessionMoveLegacy
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
-	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.MeaningVectorArms = boot.MeaningVectorArms
 	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound
@@ -324,6 +321,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SearchReranking = boot.Reranker
 	built.SearchOneKeywordList = boot.SearchOneKeywordList
 	built.SearchOneListRestricted = boot.SearchOneListRestricted
+	built.SearchLiveMean = boot.SearchLiveMean
 	built.SearchItemsWorkerRuns = true
 	appTestHooks(boot, &built)
 	built.RouteRosterTTL = boot.RouteRosterTTL

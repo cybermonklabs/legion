@@ -42,21 +42,11 @@ func EditedTargets(previous, body string, origins text.Origins, found []text.Ref
 	return targets
 }
 
-func replaceRefs(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, whole bool) ([]Target, error) {
-	replacement, err := PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt)
-	if err != nil {
-		return nil, err
-	}
-	if whole {
-		replacement = replacement.SettlingForms()
-	}
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+func writeReplacement(ctx context.Context, tx pgx.Tx, replacement Replacement) error {
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
 		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return replacement.Changed(), nil
+	})
 }
 
 type Replacement struct {
@@ -778,7 +768,8 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 
 const outgoingTargetColumns = `e.to_kind, e.to_id,
 		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
-		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch')`
+		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
+		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
 const outgoingFrom = `from graph_edges e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
@@ -806,6 +797,7 @@ func (o *outgoingTarget) destinations() []any {
 		&o.artifact.Primary,
 		&o.createdBy,
 		&o.artifact.CreatedAt,
+		&o.artifact.Retired,
 	}
 }
 

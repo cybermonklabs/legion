@@ -1229,6 +1229,15 @@ export function replyToMessageDelivery(
   );
 }
 
+export function reportHeldMessages(actor: Actor, count: number, reason?: string) {
+  return request(
+    `/api/v2/agents/${encodeURIComponent(actor.id)}`,
+    "PATCH",
+    { held_messages: { count, ...(reason === undefined ? {} : { reason }) } },
+    { actor, as: "agent", idempotencyKey: crypto.randomUUID() }
+  );
+}
+
 export function acceptAgentDelivery(messageID: string, attempt: number, actor: Actor) {
   return post(
     "/api/v1/messages/{id}/deliveries/{attempt}/accept",
