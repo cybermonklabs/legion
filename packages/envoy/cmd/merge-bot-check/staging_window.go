@@ -34,6 +34,12 @@ type stagingWindowRecord struct {
 	// StagingChecks is the deployment's own list of the checks a staging commit must pass
 	// (--staging-check); nil is the default list, from the rules.
 	StagingChecks []string `json:"staging_checks,omitempty"`
+	// Rulesets is each ruleset of the repository on its branches as GitHub listed it at the read,
+	// with the versions of its history from the one in force at the window's start on
+	// (dayRulesets): the rules in force at each verdict. Nil is not read; RulesetsError names a read
+	// that failed.
+	Rulesets      []dayRuleset `json:"rulesets"`
+	RulesetsError string       `json:"rulesets_error,omitempty"`
 }
 
 type windowPush struct {
@@ -104,6 +110,11 @@ func collectStagingWindow(ctx context.Context, c *apiClient, o options, w *stagi
 	w.Since, w.Until = since.UTC(), until.UTC()
 	if err := readWindowActivity(ctx, c, w); err != nil {
 		return err
+	}
+	// The rulesets, so that each verdict is read under the rules in force at its time. A version
+	// made at the window's end is in force at a verdict then.
+	if w.Rulesets, err = c.dayRulesets(ctx, w.Repo, w.Since, w.Until.Add(time.Second)); err != nil {
+		w.Rulesets, w.RulesetsError = nil, err.Error()
 	}
 	// The checks at each commit a run of the workflow tested, read once per commit under the rules
 	// read once for the window: the verdict of spec R21 that the journal's verdict is compared with.
@@ -439,7 +450,7 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 		if at.staging != nil {
 			add(at.staging)
 		}
-		ciRuns += checkWindowPush(&out, p, at, bot, workflow, *actions, buildStep, required, w.StagingChecks)
+		ciRuns += checkWindowPush(&out, p, at, bot, workflow, *actions, buildStep, required, w)
 	}
 	verdicts := map[string]int{}
 	for _, s := range stagings {
@@ -455,7 +466,7 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 	return out
 }
 
-func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runActor, workflow string, actions stagingConfig, buildStep string, required bool, list []string) int {
+func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runActor, workflow string, actions stagingConfig, buildStep string, required bool, w *stagingWindowRecord) int {
 	subject := fmt.Sprintf("push of %s at %s", p.branch(), stamp(p.Timestamp))
 	switch {
 	case p.Runs == nil:
@@ -479,7 +490,7 @@ func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runAct
 			continue
 		}
 		n++
-		checkWindowRun(out, p, r, at, bot, workflow, actions, buildStep, required, list)
+		checkWindowRun(out, p, r, at, bot, workflow, actions, buildStep, required, w)
 	}
 	switch {
 	case n == 0:
@@ -490,7 +501,7 @@ func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runAct
 	return n
 }
 
-func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush, bot runActor, workflow string, actions stagingConfig, buildStep string, required bool, list []string) {
+func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush, bot runActor, workflow string, actions stagingConfig, buildStep string, required bool, w *stagingWindowRecord) {
 	id, s := r.Run.ID, at.staging
 	expected, whose := p.After, "the pushed commit"
 	lost, evidence := false, false
@@ -627,16 +638,16 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		if r.Run.HeadSHA == s.SHA {
 			timedOut := cievidence.Conclusion(r.Run.Conclusion) == cievidence.ConclusionCancelled &&
 				slices.ContainsFunc(r.Jobs, func(j job) bool { return cievidence.Conclusion(j.Conclusion).IsExactTimeout() })
-			checkWindowVerdict(out, s, at.push, id, r.Checks, list, s.SHA, timedOut)
+			checkWindowVerdict(out, w, s, at.push, id, r.Checks, s.SHA, timedOut)
 		}
 	}
 }
 
 // checkWindowVerdict compares the verdict the bot's journal records for staging s with the verdict
 // of spec R21 at the commit of run id, the run of push the staging ended on: the checks of the list
-// at that commit as they stood at the journal's time of the verdict, the staging's ended_at, and,
-// where the staging pushed more than once, those of push (readListedChecks), not the run's
-// conclusion or its verdict job's. The bot gives a run's verdict only once no listed check is one
+// at that commit as they stood at the journal's time of the verdict, the staging's ended_at, under
+// the rules in force then (rulesAt), and, where the staging pushed more than once, those of push
+// (readListedChecks), not the run's conclusion or its verdict job's. The bot gives a run's verdict only once no listed check is one
 // it waits for, absent or still running (#20564 mergebot githubGroupTester.step). A passed staging
 // needs each of them to pass and one to succeed. Any other verdict a run gives (lands, leaves,
 // splits or unknown) is a failure of the group, and needs one of them to fail: one that ended with
@@ -646,7 +657,7 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 // timed_out, and the bot takes that for the failure where no listed check still runs and not each
 // passed (mergebot judgeStagingChecksRun's stored timeout). Checks that were not read, or that the
 // reading cannot tell, leave the comparison unread.
-func checkWindowVerdict(out *result, s *stagingRead, push stagingPushRead, id int64, checks *stagingChecks, list []string, sha string, timedOut bool) {
+func checkWindowVerdict(out *result, w *stagingWindowRecord, s *stagingRead, push stagingPushRead, id int64, checks *stagingChecks, sha string, timedOut bool) {
 	unread := func(reasons ...string) {
 		for _, reason := range reasons {
 			out.unread("the verdict of staging %s is unread at run %d's commit: %s", s.ID, id, reason)
@@ -663,7 +674,17 @@ func checkWindowVerdict(out *result, s *stagingRead, push stagingPushRead, id in
 			scope.since = *push.SentAt
 		}
 	}
-	listed := readListedChecks(checks, list, sha, scope)
+	if checks != nil && checks.ReadError == "" && checks.Rules != nil {
+		rules, why := w.rulesAt(checks.Rules, checks.Branch, *s.EndedAt)
+		if why != "" {
+			unread(why)
+			return
+		}
+		atVerdict := *checks
+		atVerdict.Rules = rules
+		checks = &atVerdict
+	}
+	listed := readListedChecks(checks, w.StagingChecks, sha, scope)
 	passed := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed
 	failed, noPass := listed.of(listedFailed), listed.of(listedNoPass)
 	waiting, unreadLines := listed.of(listedAbsent, listedRunning), listed.of(listedUnread)
@@ -686,6 +707,53 @@ func checkWindowVerdict(out *result, s *stagingRead, push stagingPushRead, id in
 	default:
 		out.fail("the journal records staging %s's verdict %s, but every listed check passed at run %d's commit %s", s.ID, s.Verdict, id, sha)
 	}
+}
+
+// rulesAt is the rules of the default branch branch in force at t, by the rulesets the window read:
+// read, the rules as read, where no ruleset changed after t; else the rules of the version of each
+// ruleset in force at t that applies to the branch. It gives why those rules are unread where they
+// are: the rulesets were not read, or a ruleset that stood at t has no version in force then that
+// the check can apply.
+func (w *stagingWindowRecord) rulesAt(read []branchRule, branch string, t time.Time) ([]branchRule, string) {
+	unread := func(format string, args ...any) ([]branchRule, string) {
+		return nil, fmt.Sprintf("the rules in force at %s are unread: ", stamp(t)) + fmt.Sprintf(format, args...)
+	}
+	switch {
+	case w.RulesetsError != "":
+		return unread("%s", w.RulesetsError)
+	case w.Rulesets == nil:
+		return unread("the record holds no rulesets of the repository")
+	}
+	changed := false
+	for _, rs := range w.Rulesets {
+		if rs.UpdatedAt.IsZero() {
+			return unread("ruleset %d records no time it was changed", rs.ID)
+		}
+		changed = changed || rs.UpdatedAt.After(t)
+	}
+	if !changed {
+		return read, ""
+	}
+	rules := []branchRule{}
+	for _, rs := range w.Rulesets {
+		v := rs.versionAt(t)
+		switch {
+		case v == nil && rs.CreatedAt.After(t):
+			continue
+		case v == nil:
+			return unread("ruleset %d was made at %s, and the record holds no version of it in force then", rs.ID, stamp(rs.CreatedAt))
+		case v.State == nil:
+			return unread("ruleset %d's version %d holds no state", rs.ID, v.VersionID)
+		}
+		on, err := v.State.onBranch(w.Repo, branch)
+		if err != nil {
+			return unread("ruleset %d's version %d: %v", rs.ID, v.VersionID, err)
+		}
+		if on {
+			rules = append(rules, v.State.Rules...)
+		}
+	}
+	return rules, ""
 }
 
 func windowStepConclusion(steps []runStep, name string) cievidence.Conclusion {

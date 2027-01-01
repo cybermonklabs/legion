@@ -80,7 +80,12 @@ the push that run tested, as the checks stood at the journal's time of the verdi
 `ended_at`: the newest check run of each name and App that had started by then, one not completed
 by then (with one second for the clocks) still running, and the statuses set by then. The checks
 must have been read after that time, and each check run of the list must give its start; else the
-comparison is UNKNOWN. The window reads the repository's rules once. The bot gives a run's verdict
+comparison is UNKNOWN. The list is the one the rules in force at that time give: the window
+records each ruleset of the repository with the versions of its history from the one in force at
+the window's start on, as `verdict-time` reads them. Where no ruleset changed after the verdict,
+the rules as read are those rules; else each ruleset's version in force then counts. Without the
+rulesets, or where a ruleset that stood then has no version in force then, the comparison is
+UNKNOWN. The window reads the repository's rules once. The bot gives a run's verdict
 only once it waits for no listed check, so `passed` needs every listed check to pass, and any
 verdict beside an absent or running check fails. `lands`, `leaves`, `splits` and `unknown` need a
 listed check that failed: a check that ended with no result, or a list with no success, is no

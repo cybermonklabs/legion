@@ -573,6 +573,22 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 			windowBEPArchive(t, w, *runs[id-100000].BazelBEP, s.buildOff, s.uncached)
 		case r.URL.Path == "/repos/acme/widgets":
 			_ = json.NewEncoder(w).Encode(map[string]any{"full_name": "acme/widgets", "default_branch": "main"})
+		case r.URL.Path == "/repos/acme/widgets/rulesets":
+			// The rulesets as GitHub lists them, each unchanged since before the window.
+			list := []dayRuleset{}
+			for _, rs := range fixture.Rulesets {
+				rs.Versions = nil
+				list = append(list, rs)
+			}
+			_ = json.NewEncoder(w).Encode(list)
+		case sscan(r.URL.Path, "/repos/acme/widgets/rulesets/%d", &id):
+			for _, rs := range fixture.Rulesets {
+				if rs.ID == id && len(rs.Versions) > 0 {
+					_ = json.NewEncoder(w).Encode(rs.Versions[len(rs.Versions)-1].State)
+					return
+				}
+			}
+			http.NotFound(w, r)
 		case r.URL.Path == "/repos/acme/widgets/rules/branches/main":
 			s.mu.Lock()
 			s.rulesReads++
@@ -773,6 +789,9 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 			var recorded stagingWindowRecord
 			if err := json.Unmarshal(data, &recorded); err != nil {
 				t.Fatal(err)
+			}
+			if len(recorded.Rulesets) != len(fixture.Rulesets) || len(recorded.Rulesets) == 0 || len(recorded.Rulesets[0].Versions) != 1 || recorded.Rulesets[0].Versions[0].State == nil {
+				t.Errorf("recorded rulesets %+v, want the fixture's one ruleset with its state", recorded.Rulesets)
 			}
 			if recorded.RefPrefix != "automation/merge-bot/" || recorded.Repo != "acme/widgets" || !recorded.Since.Equal(fixture.Since) || !recorded.Until.Equal(fixture.Until) {
 				t.Errorf("recorded window %s %s %s..%s", recorded.Repo, recorded.RefPrefix, recorded.Since, recorded.Until)
