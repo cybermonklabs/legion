@@ -1,26 +1,25 @@
 package mergebotstore_test
 
 import (
-	"slices"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-func TestAStackConversionIsRecordedForExactlyItsChain(t *testing.T) {
+func TestStackConversionsAnswersTheRecordedChainsOfABottomLayerInTheirOrder(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
 	ctx := t.Context()
-	const repo = "acme/widgets"
-	chain := []mergebot.Member{{Number: 7, Head: "head-7"}, {Number: 8, Head: "head-8"}, {Number: 9, Head: "head-9"}}
-	recorded := func(repo string, chain []mergebot.Member) bool {
+	layer := func(number int, head string) mergebot.Member { return mergebot.Member{Number: number, Head: head} }
+	conversions := func(repo string, bottom mergebot.Member) [][]mergebot.Member {
 		t.Helper()
-		found, err := s.StackConversionRecorded(ctx, repo, chain)
+		chains, err := s.StackConversions(ctx, repo, bottom)
 		if err != nil {
-			t.Fatalf("read whether %s records %v: %v", repo, chain, err)
+			t.Fatalf("read the stacks of %s whose bottom is %v: %v", repo, bottom, err)
 		}
-		return found
+		return chains
 	}
 	rows := func() int {
 		t.Helper()
@@ -31,63 +30,65 @@ func TestAStackConversionIsRecordedForExactlyItsChain(t *testing.T) {
 		return n
 	}
 
-	if recorded(repo, chain) {
-		t.Fatalf("%v reads recorded before any record", chain)
+	if chains := conversions("acme/widgets", layer(1, "a")); len(chains) != 0 {
+		t.Fatalf("before any record the stacks of 1@a are %v, want none", chains)
 	}
-	if err := s.RecordStackConversion(ctx, "Acme/Widgets", chain); err != nil {
-		t.Fatalf("record %v: %v", chain, err)
-	}
-	if !recorded(repo, chain) {
-		t.Fatalf("%v reads not recorded after its record", chain)
-	}
-	if !recorded("ACME/WIDGETS", chain) {
-		t.Errorf("%v reads not recorded under another case of its repository", chain)
-	}
-	ranked := slices.Clone(chain)
-	for i := range ranked {
-		ranked[i].Rank, ranked[i].Lower = mergewindow.DeliveryRank{Known: true, HasIssue: true}, 100+i
-	}
-	if !recorded(repo, ranked) {
-		t.Errorf("%v reads not recorded with other ranks and lower layers", ranked)
-	}
-
-	otherHead := slices.Clone(chain)
-	otherHead[1].Head = "head-8-rebased"
-	for _, other := range []struct {
-		name  string
+	tall := []mergebot.Member{layer(1, "a"), layer(2, "b"), layer(3, "c")}
+	short := []mergebot.Member{layer(1, "a"), layer(2, "b")}
+	moved := []mergebot.Member{layer(1, "x"), layer(2, "b")}
+	elsewhere := []mergebot.Member{layer(5, "a"), layer(6, "b")}
+	for _, record := range []struct {
 		repo  string
 		chain []mergebot.Member
 	}{
-		{"the same numbers at one other head", repo, otherHead},
-		{"another order", repo, []mergebot.Member{chain[1], chain[0], chain[2]}},
-		{"a prefix", repo, chain[:2]},
-		{"a longer chain", repo, append(slices.Clone(chain), mergebot.Member{Number: 10, Head: "head-10"})},
-		{"the heads under other numbers", repo, []mergebot.Member{{Number: 17, Head: "head-7"}, {Number: 18, Head: "head-8"}, {Number: 19, Head: "head-9"}}},
-		{"no layer", repo, nil},
-		{"another repository", "acme/gadgets", chain},
+		{"Acme/Widgets", tall},
+		{"acme/widgets", short},
+		{"acme/widgets", moved},
+		{"ACME/WIDGETS", elsewhere},
+		{"acme/gadgets", short},
 	} {
-		if recorded(other.repo, other.chain) {
-			t.Errorf("%s, %v in %s, reads recorded", other.name, other.chain, other.repo)
+		if err := s.RecordStackConversion(ctx, record.repo, record.chain); err != nil {
+			t.Fatalf("record %v in %s: %v", record.chain, record.repo, err)
 		}
 	}
 
-	for _, again := range []string{repo, "ACME/widgets"} {
-		if err := s.RecordStackConversion(ctx, again, ranked); err != nil {
-			t.Fatalf("record %v again in %s: %v", chain, again, err)
+	ranked := layer(1, "a")
+	ranked.Rank, ranked.Lower = mergewindow.DeliveryRank{Known: true, HasIssue: true}, 7
+	for _, read := range []struct {
+		name   string
+		repo   string
+		bottom mergebot.Member
+		want   [][]mergebot.Member
+	}{
+		{"1@a", "Acme/Widgets", layer(1, "a"), [][]mergebot.Member{tall, short}},
+		{"1@a with a rank and a lower layer", "acme/widgets", ranked, [][]mergebot.Member{tall, short}},
+		{"1@x", "acme/widgets", layer(1, "x"), [][]mergebot.Member{moved}},
+		{"2@b, a layer above the bottom", "acme/widgets", layer(2, "b"), nil},
+		{"5@x, a number at another head", "acme/widgets", layer(5, "x"), nil},
+		{"1@a in another repository", "ACME/gadgets", layer(1, "a"), [][]mergebot.Member{short}},
+		{"1@a in a repository with no record", "acme/other", layer(1, "a"), nil},
+	} {
+		got := conversions(read.repo, read.bottom)
+		if len(got) == 0 && len(read.want) == 0 {
+			continue
+		}
+		if !reflect.DeepEqual(got, read.want) {
+			t.Errorf("the stacks of %s in %s are %v, want %v", read.name, read.repo, got, read.want)
 		}
 	}
-	if n := rows(); n != 1 {
-		t.Fatalf("after three records of one chain the table holds %d rows, want 1", n)
+
+	if err := s.RecordStackConversion(ctx, "acme/widgets", tall); err != nil {
+		t.Fatalf("record %v again: %v", tall, err)
 	}
-	if err := s.RecordStackConversion(ctx, repo, otherHead); err != nil {
-		t.Fatalf("record %v: %v", otherHead, err)
+	if n := rows(); n != 5 {
+		t.Errorf("after a repeat record the table holds %d rows, want 5", n)
 	}
-	if n := rows(); n != 2 || !recorded(repo, otherHead) || !recorded(repo, chain) {
-		t.Fatalf("after a record of %v the table holds %d rows, and both chains read recorded = %t, %t; want 2 rows and both",
-			otherHead, n, recorded(repo, otherHead), recorded(repo, chain))
+	if got, want := conversions("acme/widgets", layer(1, "a")), [][]mergebot.Member{tall, short}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after a repeat record the stacks of 1@a are %v, want %v", got, want)
 	}
-	var stored string
-	if err := pool.QueryRow(ctx, `select repo from merge_bot_stack_conversions limit 1`).Scan(&stored); err != nil || stored != repo {
-		t.Fatalf("the stored repository is %q, %v; want %q", stored, err, repo)
+	var stored []string
+	if err := pool.QueryRow(ctx, `select array_agg(distinct repo order by repo) from merge_bot_stack_conversions`).Scan(&stored); err != nil ||
+		!reflect.DeepEqual(stored, []string{"acme/gadgets", "acme/widgets"}) {
+		t.Errorf("the stored repositories are %q, %v; want them in lower case", stored, err)
 	}
 }
