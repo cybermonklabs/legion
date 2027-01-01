@@ -7302,7 +7302,13 @@ describe("envoy OMP extension", () => {
         return responseWithRegistration(input, init, {});
       });
       const entries: unknown[] = saved
-        ? [{ type: "custom", customType: "envoy-replay-state", data: { topics: [`${short}.>`] } }]
+        ? [
+            {
+              type: "custom",
+              customType: "envoy-replay-state",
+              data: { topics: [short, `${short}.>`] },
+            },
+          ]
         : [];
       const context = sessionContext(sessionID);
       const resumed = {
@@ -7384,14 +7390,16 @@ describe("envoy OMP extension", () => {
           })
         );
       }
+      const followsAgain = savedCanonical ? competingTopics : [];
+      const rowOnly = savedCanonical ? [] : competingTopics;
+      const stillOwed = saved ? [full, `${full}.>`] : [];
+      const shortLeft = pruned ? [] : [short, `${short}.>`];
       const second = await start("resumed");
       try {
-        expect(await followedTopics(second.tools, resumed)).toEqual([inbox, ...competingTopics]);
-        expect([...held]).toEqual([...keptRow, ...competingTopics]);
+        expect(await followedTopics(second.tools, resumed)).toEqual([inbox, ...followsAgain]);
+        expect([...held]).toEqual([...keptRow, ...followsAgain]);
         expect(releases.slice(1)).toEqual(
-          pruned || firstRemoval.endsWith("succeeds")
-            ? []
-            : [saved ? [full, `${full}.>`, short, `${short}.>`] : [short, `${short}.>`]]
+          firstRemoval.endsWith("succeeds") ? [] : [[...rowOnly, ...stillOwed, ...shortLeft]]
         );
         expect(followsIn(entries)).not.toHaveProperty("unreleasedShortKeys");
       } finally {
@@ -7460,7 +7468,7 @@ describe("envoy OMP extension", () => {
     };
     await fixture.handlers.get("session_start")?.({}, resumed);
     expect(natsState.controls.has("notifications.github.sjawhar.legion.issue.91.>")).toBe(true);
-    expect(natsState.controls.has("notifications.github.sjawhar.legion.issue.91")).toBe(true);
+    expect(natsState.controls.has("notifications.github.sjawhar.legion.issue.91")).toBe(false);
 
     expect(natsState.controls.has("notifications.role.legion-controller")).toBe(false);
     expect(roleClaims).toEqual([{ session_id: "ses_omp", role: "legion-controller" }]);
@@ -14801,11 +14809,11 @@ describe("envoy OMP extension", () => {
       return h;
     };
 
-    for (const [answer, failedClaims] of [
-      ["lands", 0],
-      ["fails at first", 2],
+    for (const [when, failedClaims] of [
+      ["with its claim", 0],
+      ["with the next heartbeat's claim, where its own failed", 2],
     ] as const) {
-      test(`a session that comes back after the listener failed its release keeps launch role ${launchRole}, held as ${heldRole}, when its claim ${answer}`, async () => {
+      test(`a session that comes back after the listener failed its release of ${heldRole} releases it once more, and holds launch role ${launchRole} again ${when}`, async () => {
         const session = "ses_pod_back";
         const h = await holdInOtherSpelling(`session-role-back-${failedClaims}`, session);
         const own = [...h.manager.branch()];
@@ -14826,16 +14834,18 @@ describe("envoy OMP extension", () => {
         expect(new Set(h.claimSessions.slice(claimed))).toEqual(
           new Set([`${launchRole}@${session}`])
         );
-        expect(h.handedBack).toEqual([]);
-        expect(h.holders.get(heldRole)).toBe(session);
+        const repeated = [`notifications.role.${heldRole}@${session}`];
+        expect(h.handedBack).toEqual(repeated);
+        expect(h.holders.get(heldRole)).toBeUndefined();
+        expect(h.holders.get(launchRole)).toBe(failedClaims === 0 ? session : undefined);
 
         const reclaimed = h.claimSessions.length;
         h.tick();
         await until("the heartbeat's claim", () => h.claimSessions.length > reclaimed);
         await settle();
-        expect(h.claimSessions.slice(reclaimed)).toEqual([`${heldRole}@${session}`]);
-        expect(h.handedBack).toEqual([]);
-        expect(h.holders.get(heldRole)).toBe(session);
+        expect(h.claimSessions.slice(reclaimed)).toEqual([`${launchRole}@${session}`]);
+        expect(h.handedBack).toEqual(repeated);
+        expect(h.holders.get(launchRole)).toBe(session);
       });
     }
 
@@ -15669,9 +15679,10 @@ describe("envoy OMP extension", () => {
       const subscribing = subscribeTool.execute("", { topics: [`${kept}.>`] });
       await until("the tool's registration in flight", () => held.length === 1);
       const unsubscribing = unsubscribeTool.execute("", { topics: [kept, `${kept}.>`] });
-      await until("the unsubscribe to reach the listener", () => unsubscribed);
+      await settle();
       for (const release of held.splice(0)) release();
       await unsubscribing;
+      expect(unsubscribed).toBe(true);
       const subscribed = await subscribing;
 
       expect(subscribed.details).toMatchObject({ added: [kept, `${kept}.>`] });
@@ -25721,6 +25732,7 @@ describe("envoy OMP extension", () => {
               payload: JSON.stringify({
                 issue_key: "LEGION-1",
                 type: "subscription.removed",
+                created_at: new Date().toISOString(),
                 actor: { kind: "user", id: "alice" },
                 notify: true,
                 payload: {
@@ -27588,6 +27600,7 @@ describe("envoy OMP extension", () => {
         payload: JSON.stringify({
           issue_key: "LEGION-1",
           type: "subscription.removed",
+          created_at: new Date().toISOString(),
           actor: { kind: "user", id: "alice" },
           notify: true,
           payload: {
@@ -27636,6 +27649,7 @@ describe("envoy OMP extension", () => {
         payload: JSON.stringify({
           issue_key: "LEGION-1",
           type: "subscription.removed",
+          created_at: new Date().toISOString(),
           actor: { kind: "user", id: "alice" },
           notify: true,
           payload: { session_id: "ses_target", by: { kind: "user", id: "alice" }, topics: [topic] },
@@ -27674,6 +27688,7 @@ describe("envoy OMP extension", () => {
         payload: JSON.stringify({
           issue_key: "LEGION-1",
           type: "subscription.removed",
+          created_at: new Date().toISOString(),
           actor: by,
           notify: true,
           payload: { session_id: "ses_unnamed", by, topics: [topic] },
