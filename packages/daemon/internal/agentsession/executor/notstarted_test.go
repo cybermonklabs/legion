@@ -1,3 +1,5 @@
+//go:build linux
+
 package executor
 
 import (
@@ -5,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -30,7 +33,7 @@ func TestARefusedStartEndsTheCallAsNotStarted(t *testing.T) {
 	if err == nil {
 		t.Fatal("a Run under an epoch the log refuses started a tool")
 	}
-	if !errors.Is(err, ErrNotStarted) {
+	if !errors.Is(err, command.ErrNotStarted) {
 		t.Fatalf("the refusal answered %v; a driver keys on errors.Is(err, ErrNotStarted)", err)
 	}
 	if fileExists(r.file("refused-ran")) {

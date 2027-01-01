@@ -1,3 +1,5 @@
+//go:build linux
+
 package executor
 
 import (
@@ -7,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -79,7 +82,7 @@ func TestAPoolCannotReuseAHelperAfterTheSessionStops(t *testing.T) {
 	}
 
 	request := r.requestStop(t)
-	if _, err := r.e.EndProcesses(ctx, EndProcesses{Session: r.sid, RequestSeq: request}); err != nil {
+	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request}); err != nil {
 		t.Fatalf("EndProcesses: %v", err)
 	}
 	// The drain ends every leaf of the generation, the helper's among them, and it is ordered

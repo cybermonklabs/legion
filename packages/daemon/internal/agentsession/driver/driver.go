@@ -13,9 +13,10 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/sjawhar/envoy/clock"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
@@ -40,18 +41,18 @@ const (
 	DefaultGCPercent           = 90
 )
 
-func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.Directory {
+func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *command.Directory {
 	if timeout <= 0 {
 		timeout = DefaultExecutorCallTimeout
 	}
-	return executor.NewDirectory(log.ResolveExecutor, &http.Client{Timeout: timeout})
+	return command.NewDirectory(log.ResolveExecutor, &http.Client{Timeout: timeout})
 }
 
 type Config struct {
 	Log                                                   sessionlog.Log
 	Activity                                              func(delta int)
-	Executor                                              func(ctx context.Context, id string) (executor.Commander, error)
-	CurrentExecutor                                       func(ctx context.Context, id string) (executor.Commander, error)
+	Executor                                              func(ctx context.Context, id string) (command.Commander, error)
+	CurrentExecutor                                       func(ctx context.Context, id string) (command.Commander, error)
 	Model                                                 modelcall.Caller
 	Tracer                                                trace.Tracer
 	Clock                                                 clock.Clock

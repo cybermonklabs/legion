@@ -128,7 +128,13 @@ func readModel(vars modelreplay.Record) (s modelState, err error) {
 		s.Records[k] = str(v)
 	}
 	s.Pending, s.Acked = strSet(need(vars, protocolVar+"pending")), strSet(need(vars, protocolVar+"acked"))
-	s.StopPending = boolean(need(vars, protocolVar+"stopPending"))
+	// The committed testdata traces come from model pins that held the variable stopPending; later
+	// pins hold the set pendingStops and derive stopPending from it.
+	if v, ok := vars[protocolVar+"pendingStops"]; ok {
+		s.StopPending = len(set(v)) > 0
+	} else {
+		s.StopPending = boolean(need(vars, protocolVar+"stopPending"))
+	}
 	s.StopCount = num(need(vars, protocolVar+"stopCount"))
 	s.StopCut = num(need(vars, protocolVar+"stopCut"))
 	s.ChildrenDone = boolean(need(vars, protocolVar+"childrenDone"))

@@ -1,3 +1,5 @@
+//go:build linux
+
 package executor
 
 import (
@@ -17,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
@@ -114,7 +117,7 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 			failing, wait = time.Time{}, retryFirst
 		case e.ctx.Err() != nil:
 			return nil
-		case errors.Is(err, ErrRecordDirLost), errors.Is(err, sessionlog.ErrNoSession), errors.Is(err, sessionlog.ErrNotPlanned),
+		case errors.Is(err, command.ErrRecordDirLost), errors.Is(err, sessionlog.ErrNoSession), errors.Is(err, sessionlog.ErrNotPlanned),
 			errors.Is(err, sessionlog.ErrWriter):
 			return err
 		default:

@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -37,7 +37,7 @@ func (s *session) checkIncarnations() error {
 		byExecutor[id] = append(byExecutor[id], string(call.ID))
 	}
 	if len(fenced) != 0 {
-		if err := s.settle(executor.Reconciliation{Missing: fenced}); err != nil {
+		if err := s.settle(command.Reconciliation{Missing: fenced}); err != nil {
 			return err
 		}
 	}

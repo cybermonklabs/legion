@@ -1,3 +1,5 @@
+//go:build linux
+
 package sim
 
 import (
@@ -24,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	execcmd "github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -465,7 +468,7 @@ func (l *driverLog) AppendInput(ctx context.Context, sid uuid.UUID, actor event.
 
 type driverExec struct{ s *simDriver }
 
-func (e driverExec) Run(ctx context.Context, r executor.Run) error {
+func (e driverExec) Run(ctx context.Context, r execcmd.Run) error {
 	if err := e.s.enter(); err != nil {
 		return err
 	}
@@ -475,18 +478,18 @@ func (e driverExec) Run(ctx context.Context, r executor.Run) error {
 	})
 }
 
-func (e driverExec) Kill(ctx context.Context, k executor.Kill) error {
+func (e driverExec) Kill(ctx context.Context, k execcmd.Kill) error {
 	if err := e.s.enter(); err != nil {
 		return err
 	}
 	return e.s.w.m.serve(func(ex *executor.Executor) error { return ex.Kill(ctx, k) })
 }
 
-func (e driverExec) Reconcile(ctx context.Context, r executor.Reconcile) (executor.Reconciliation, error) {
+func (e driverExec) Reconcile(ctx context.Context, r execcmd.Reconcile) (execcmd.Reconciliation, error) {
 	if err := e.s.enter(); err != nil {
-		return executor.Reconciliation{}, err
+		return execcmd.Reconciliation{}, err
 	}
-	var rec executor.Reconciliation
+	var rec execcmd.Reconciliation
 	err := e.s.w.m.serve(func(ex *executor.Executor) error {
 		var err error
 		if rec, err = ex.Reconcile(ctx, r); err == nil {
@@ -675,11 +678,11 @@ func (w *simWorld) dup(u string) {
 
 // EndProcesses is the stop's own call on the executor: it retires the instance, kills what the
 // session left and answers each incarnation's outcome.
-func (e driverExec) EndProcesses(ctx context.Context, r executor.EndProcesses) ([]executor.IncarnationOutcome, error) {
+func (e driverExec) EndProcesses(ctx context.Context, r execcmd.EndProcesses) ([]execcmd.IncarnationOutcome, error) {
 	if err := e.s.enter(); err != nil {
 		return nil, err
 	}
-	var out []executor.IncarnationOutcome
+	var out []execcmd.IncarnationOutcome
 	err := e.s.w.m.serve(func(ex *executor.Executor) error {
 		var err error
 		out, err = ex.EndProcesses(ctx, r)
@@ -699,7 +702,7 @@ func (w *simWorld) startDriver() *simDriver {
 	w.mu.Unlock()
 	d, err := driver.New(driver.Config{
 		Log: &driverLog{Log: w.db.log, s: s}, Model: w.model.call, Owner: s.name, Clock: s.clock,
-		Executor: func(_ context.Context, id string) (executor.Commander, error) {
+		Executor: func(_ context.Context, id string) (execcmd.Commander, error) {
 			if id != "sim-executor" {
 				return nil, sessionlog.ErrNoExecutor
 			}

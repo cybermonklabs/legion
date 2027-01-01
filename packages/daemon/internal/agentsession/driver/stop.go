@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
@@ -51,12 +51,12 @@ func (s *session) endProcesses(effect core.EndProcesses) error {
 			}
 			if err == nil {
 				ctx, cancel := s.d.cfg.Clock.WithTimeout(s.ctx(), DefaultExecutorCallTimeout)
-				outcomes, callErr := ex.EndProcesses(ctx, executor.EndProcesses{Session: s.id, RequestSeq: effect.Request})
+				outcomes, callErr := ex.EndProcesses(ctx, command.EndProcesses{Session: s.id, RequestSeq: effect.Request})
 				cancel()
 				err = callErr
 				if err == nil {
 					for _, inc := range active {
-						ended := slices.ContainsFunc(outcomes, func(out executor.IncarnationOutcome) bool {
+						ended := slices.ContainsFunc(outcomes, func(out command.IncarnationOutcome) bool {
 							return out.Incarnation == inc.Incarnation && string(out.Status) == "ended"
 						})
 						if !ended {
@@ -69,11 +69,11 @@ func (s *session) endProcesses(effect core.EndProcesses) error {
 			if s.lease.isLost() || s.ctx().Err() != nil {
 				return err
 			}
-			if errors.Is(err, executor.ErrNoEvidence) {
+			if errors.Is(err, command.ErrNoEvidence) {
 				unresolved = append(unresolved, active...)
 				break
 			}
-			if errors.Is(err, sessionlog.ErrStaleReport) || errors.Is(err, sessionlog.ErrFenced) || errors.Is(err, executor.ErrStale) {
+			if errors.Is(err, sessionlog.ErrStaleReport) || errors.Is(err, sessionlog.ErrFenced) || errors.Is(err, command.ErrStale) {
 				fresh, readErr := s.log().StopStatus(s.ctx(), s.id)
 				if readErr != nil {
 					return fmt.Errorf("read stop status after stale evidence: %w", readErr)

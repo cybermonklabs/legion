@@ -1,0 +1,10 @@
+--- a/tests/models/agentstop/agentstop.qnt
++++ b/tests/models/agentstop/agentstop.qnt
+@@ -51,7 +51,6 @@ module agentstop {
+ 
+   action create(s: str): bool = all {
+     s != "P", not(created.contains(s)), created.contains(parent(s)),
+-    not(blocked(parent(s))),
+     created' = created.union(Set(s)), active' = active.union(Set(s)).union(ancestors(s)),
+     badCreate' = (badCreate or blocked(parent(s))),
+     requested' = requested, pending' = pending, holds' = holds, scope' = scope,

@@ -1,3 +1,5 @@
+//go:build linux
+
 package sim
 
 import "github.com/sjawhar/legion/daemon/internal/agentsession/event"

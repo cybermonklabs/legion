@@ -1,3 +1,5 @@
+//go:build linux
+
 package driver
 
 import (
@@ -9,26 +11,26 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type recordingKill struct {
-	executor.Commander
+	command.Commander
 	mu    sync.Mutex
-	kills []executor.Kill
+	kills []command.Kill
 	ends  int
 }
 
-func (e *recordingKill) Kill(ctx context.Context, k executor.Kill) error {
+func (e *recordingKill) Kill(ctx context.Context, k command.Kill) error {
 	e.mu.Lock()
 	e.kills = append(e.kills, k)
 	e.mu.Unlock()
 	return e.Commander.Kill(ctx, k)
 }
 
-func (e *recordingKill) EndProcesses(ctx context.Context, r executor.EndProcesses) ([]executor.IncarnationOutcome, error) {
+func (e *recordingKill) EndProcesses(ctx context.Context, r command.EndProcesses) ([]command.IncarnationOutcome, error) {
 	e.mu.Lock()
 	e.ends++
 	e.mu.Unlock()
@@ -60,8 +62,8 @@ func TestACancelSendsNoSessionWideStop(t *testing.T) {
 	}
 	rec := &recordingKill{Commander: r.exec}
 	r.start("driver", func(c *Config) {
-		c.Executor = func(context.Context, string) (executor.Commander, error) { return rec, nil }
-		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return rec, nil }
+		c.Executor = func(context.Context, string) (command.Commander, error) { return rec, nil }
+		c.CurrentExecutor = func(context.Context, string) (command.Commander, error) { return rec, nil }
 	})
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "start", "go")

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
@@ -63,7 +64,7 @@ func startExecutor(ctx context.Context, log *sessionlog.PG, cfg executor.Config,
 
 func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executor, ln net.Listener, url string, credential sessionlog.ExecutorCredential, logger *slog.Logger) (executorRegistration, error) {
 	id, incarnation, token := credential.ExecutorID, credential.Incarnation, credential.Token
-	handler, err := executor.Handler(ex, token)
+	handler, err := command.Handler(ex, token)
 	if err != nil {
 		_ = ln.Close()
 		return executorRegistration{}, err
@@ -108,7 +109,7 @@ func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executo
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		client := executor.NewClient("http://"+ln.Addr().String(), token, nil)
+		client := command.NewClient("http://"+ln.Addr().String(), token, nil)
 		tick := time.NewTicker(sessionlog.ExecutorLease / 6)
 		defer tick.Stop()
 		for lifetime.Err() == nil {
@@ -137,7 +138,7 @@ func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executo
 
 // stopExecutorCalls ends each call this incarnation still owes a stop for, and acknowledges it
 // with the registration credential the log now authenticates every report by.
-func stopExecutorCalls(ctx context.Context, log *sessionlog.PG, client executor.Commander, credential sessionlog.ExecutorCredential, logger *slog.Logger) {
+func stopExecutorCalls(ctx context.Context, log *sessionlog.PG, client command.Commander, credential sessionlog.ExecutorCredential, logger *slog.Logger) {
 	id, incarnation := credential.ExecutorID, credential.Incarnation
 	lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	stops, err := log.ExecutorStops(lookup, id, incarnation)
@@ -153,7 +154,7 @@ func stopExecutorCalls(ctx context.Context, log *sessionlog.PG, client executor.
 			return
 		}
 		attempt, cancel := context.WithTimeout(ctx, driver.DefaultExecutorCallTimeout)
-		err := client.Kill(attempt, executor.Kill{Session: stop.Session, Call: stop.Call, Epoch: stop.Epoch})
+		err := client.Kill(attempt, command.Kill{Session: stop.Session, Call: stop.Call, Epoch: stop.Epoch})
 		if err == nil {
 			err = log.FinishExecutorStop(attempt, credential, stop)
 		}

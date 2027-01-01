@@ -4,8 +4,8 @@
  	if timeout <= 0 {
  		timeout = DefaultExecutorCallTimeout
  	}
--	return executor.NewDirectory(log.ResolveExecutor, &http.Client{Timeout: timeout})
-+	return executor.NewDirectory(log.ResolveExecutor, &http.Client{})
+-	return command.NewDirectory(log.ResolveExecutor, &http.Client{Timeout: timeout})
++	return command.NewDirectory(log.ResolveExecutor, &http.Client{})
  }
  
  type Config struct {

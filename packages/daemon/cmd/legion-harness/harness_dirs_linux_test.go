@@ -21,7 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -86,9 +86,9 @@ func (r *harnessDirsRig) runThroughRegistry(t *testing.T, executorID, work strin
 		t.Fatal(err)
 	}
 	const call = "external"
-	const command = `{"command":"printf external > routed"}`
+	const args = `{"command":"printf external > routed"}`
 	plan, err := event.New(event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
-		Turn: 1, CallID: call, Name: "bash", Args: json.RawMessage(command), Placement: event.PlacementExecutor,
+		Turn: 1, CallID: call, Name: "bash", Args: json.RawMessage(args), Placement: event.PlacementExecutor,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -96,9 +96,9 @@ func (r *harnessDirsRig) runThroughRegistry(t *testing.T, executorID, work strin
 	if _, err := r.log.Write(ctx, sid, epoch, plan); err != nil {
 		t.Fatal(err)
 	}
-	client := executor.NewClient(row.URL, row.Token, nil)
-	if err := client.Run(ctx, executor.Run{Session: sid, Epoch: epoch, Call: call, Name: "bash",
-		Dir: work, Args: json.RawMessage(command), Env: map[string]string{"PATH": "/usr/bin:/bin"}}); err != nil {
+	client := command.NewClient(row.URL, row.Token, nil)
+	if err := client.Run(ctx, command.Run{Session: sid, Epoch: epoch, Call: call, Name: "bash",
+		Dir: work, Args: json.RawMessage(args), Env: map[string]string{"PATH": "/usr/bin:/bin"}}); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the second run to append the outcome", func() bool {
@@ -123,7 +123,7 @@ func (r *harnessDirsRig) runThroughRegistry(t *testing.T, executorID, work strin
 	other := canonicalHarnessTestDir(t)
 	const staleCall = "stale-workspace"
 	stale, err := event.New(event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
-		Turn: 1, CallID: staleCall, Name: "bash", Args: json.RawMessage(command), Placement: event.PlacementExecutor,
+		Turn: 1, CallID: staleCall, Name: "bash", Args: json.RawMessage(args), Placement: event.PlacementExecutor,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -131,9 +131,9 @@ func (r *harnessDirsRig) runThroughRegistry(t *testing.T, executorID, work strin
 	if _, err := r.log.Write(ctx, sid, epoch, stale); err != nil {
 		t.Fatal(err)
 	}
-	err = client.Run(ctx, executor.Run{Session: sid, Epoch: epoch, Call: staleCall, Name: "bash",
-		Dir: other, Args: json.RawMessage(command), Env: map[string]string{"PATH": "/usr/bin:/bin"}})
-	if !errors.Is(err, executor.ErrNotStarted) || !strings.Contains(err.Error(), "workspace changed") {
+	err = client.Run(ctx, command.Run{Session: sid, Epoch: epoch, Call: staleCall, Name: "bash",
+		Dir: other, Args: json.RawMessage(args), Env: map[string]string{"PATH": "/usr/bin:/bin"}})
+	if !errors.Is(err, command.ErrNotStarted) || !strings.Contains(err.Error(), "workspace changed") {
 		t.Fatalf("Run in an unclaimed directory: %v; want a refusal from the tool_started fence", err)
 	}
 	if _, err := os.Stat(filepath.Join(other, "routed")); !errors.Is(err, os.ErrNotExist) {
@@ -188,8 +188,8 @@ func TestAnExecutorThatLosesItsRecordDirExits(t *testing.T) {
 	if err := os.Remove(filepath.Join(records, ".identity")); err != nil {
 		t.Fatal(err)
 	}
-	_, err = executor.NewClient("http://"+p.addr, clientToken, nil).Reconcile(testwait.Context(t), executor.Reconcile{Session: uuid.New(), Epoch: 1})
-	if !errors.Is(err, executor.ErrRecordDirLost) {
+	_, err = command.NewClient("http://"+p.addr, clientToken, nil).Reconcile(testwait.Context(t), command.Reconcile{Session: uuid.New(), Epoch: 1})
+	if !errors.Is(err, command.ErrRecordDirLost) {
 		t.Errorf("Reconcile answered %v, want ErrRecordDirLost", err)
 	}
 	select {
@@ -349,19 +349,19 @@ func TestHarnessExecutorRegistration(t *testing.T) {
 		if _, err := r.log.Write(ctx, sid, epoch, plan); err != nil {
 			t.Fatal(err)
 		}
-		client := executor.NewClient(old.URL, old.Token, nil)
-		if err := client.Run(ctx, executor.Run{Session: sid, Epoch: epoch, Call: call, Name: "bash",
+		client := command.NewClient(old.URL, old.Token, nil)
+		if err := client.Run(ctx, command.Run{Session: sid, Epoch: epoch, Call: call, Name: "bash",
 			Dir: work, Args: json.RawMessage(args), Env: map[string]string{"PATH": "/usr/bin:/bin"}}); err != nil {
 			t.Fatal(err)
 		}
 		gate := filepath.Join(work, "go")
 		t.Cleanup(func() { _ = os.WriteFile(gate, nil, 0o600) })
-		request := executor.Reconcile{Session: sid, Epoch: epoch, Calls: []string{call}}
+		request := command.Reconcile{Session: sid, Epoch: epoch, Calls: []string{call}}
 		p.stop(t)
 		if p.err != nil {
 			t.Fatalf("first executor did not stop gracefully: %v\n%s", p.err, p.stderr())
 		}
-		if _, err := client.Reconcile(ctx, request); !errors.Is(err, executor.ErrUnreachable) {
+		if _, err := client.Reconcile(ctx, request); !errors.Is(err, command.ErrUnreachable) {
 			t.Fatalf("stopped endpoint answered %v, want unreachable", err)
 		}
 		stopped, err := r.log.ResolveExecutor(ctx, id)
@@ -379,7 +379,7 @@ func TestHarnessExecutorRegistration(t *testing.T) {
 		if err != nil || current.Incarnation == old.Incarnation {
 			t.Fatalf("registration after restart: incarnation %v, error %v; want a new incarnation", current.Incarnation, err)
 		}
-		got, err := executor.NewClient(current.URL, current.Token, nil).Reconcile(ctx, request)
+		got, err := command.NewClient(current.URL, current.Token, nil).Reconcile(ctx, request)
 		if err != nil || len(got.Live) != 1 || got.Live[0] != call || len(got.Exited)+len(got.Missing) != 0 {
 			t.Fatalf("restarted executor reconciled %+v, %v; want %s live", got, err, call)
 		}
@@ -428,8 +428,8 @@ func TestAnExecutorThatLosesItsRecordDirAnswersARequestInProgress(t *testing.T) 
 	r := newHarnessDirsRig(t)
 	records := t.TempDir()
 	p := r.start(t, "", "executor", "--executor-listen", "--executor-id", "lost-in-progress", "--executor-token-file", r.tokenFile, "--record-dir", records)
-	command := executor.Reconcile{Session: uuid.New(), Epoch: 1}
-	body, err := json.Marshal(command)
+	request := command.Reconcile{Session: uuid.New(), Epoch: 1}
+	body, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,7 +452,7 @@ func TestAnExecutorThatLosesItsRecordDirAnswersARequestInProgress(t *testing.T) 
 	if err := os.Remove(filepath.Join(records, ".identity")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := executor.NewClient("http://"+p.addr, clientToken, nil).Reconcile(testwait.Context(t), command); !errors.Is(err, executor.ErrRecordDirLost) {
+	if _, err := command.NewClient("http://"+p.addr, clientToken, nil).Reconcile(testwait.Context(t), request); !errors.Is(err, command.ErrRecordDirLost) {
 		t.Fatalf("Reconcile answered %v, want ErrRecordDirLost", err)
 	}
 	if _, err := conn.Write(body); err != nil {

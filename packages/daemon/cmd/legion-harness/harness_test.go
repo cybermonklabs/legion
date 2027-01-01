@@ -4,13 +4,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
-// The serving commands refuse bad transport and actor settings before opening the log.
-// Control: without the loopback check, a non-loopback address reaches the DSN read and fails
-// with the wrong error.
 func TestHarnessServesOnStdioOrALoopbackListenerWithCallers(t *testing.T) {
 	t.Parallel()
 	token := writeFile(t, "token", "secret\n")
@@ -18,7 +16,11 @@ func TestHarnessServesOnStdioOrALoopbackListenerWithCallers(t *testing.T) {
 	empty := writeFile(t, "empty", " \t\n")
 	missing := token + ".missing"
 	alice := "person:a@example.com=" + token
-	for _, command := range []string{"run", "gateway"} {
+	commands := []string{"gateway"}
+	if runtime.GOOS == "linux" {
+		commands = append(commands, "run")
+	}
+	for _, command := range commands {
 		cases := []struct {
 			name   string
 			flags  []string

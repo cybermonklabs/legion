@@ -1,9 +1,12 @@
+//go:build linux
+
 package executor
 
 import (
 	"errors"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -14,7 +17,7 @@ func TestEndProcessesRefusesARequestThatIsNotPending(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
-	if _, err := r.e.EndProcesses(ctx, EndProcesses{Session: r.sid, RequestSeq: 9999}); !errors.Is(err, ErrStaleStop) {
+	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: 9999}); !errors.Is(err, ErrStaleStop) {
 		t.Fatalf("EndProcesses for a request that is not pending answered %v; want ErrStaleStop", err)
 	}
 }
@@ -31,11 +34,11 @@ func TestEndProcessesRefusesWithoutGroupEvidence(t *testing.T) {
 		t.Fatalf("the tool did not run: %+v", res)
 	}
 	request := r.requestStop(t)
-	_, err := r.e.EndProcesses(ctx, EndProcesses{Session: r.sid, RequestSeq: request})
+	_, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request})
 	switch {
 	case err == nil:
 		t.Fatal("an executor with no delegated cgroup reported evidence it cannot collect")
-	case errors.Is(err, ErrNoEvidence) && errors.Is(err, ErrSharedCgroup):
+	case errors.Is(err, command.ErrNoEvidence) && errors.Is(err, ErrSharedCgroup):
 	default:
 		t.Fatalf("EndProcesses answered %v; want ErrNoEvidence wrapping ErrSharedCgroup", err)
 	}
@@ -53,7 +56,7 @@ func TestEndProcessesNeverAnswersAnEmptyListForOwedEvidence(t *testing.T) {
 		t.Fatalf("the tool did not run: %+v", res)
 	}
 	request := r.requestStop(t)
-	outcomes, err := r.e.EndProcesses(ctx, EndProcesses{Session: r.sid, RequestSeq: request})
+	outcomes, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request})
 	if err == nil && len(outcomes) == 0 {
 		t.Fatal("EndProcesses answered an empty list while an incarnation owes evidence")
 	}

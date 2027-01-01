@@ -11,7 +11,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/event",
-        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/executor/command",
         "//packages/daemon/internal/agentsession/filetool",
         "//packages/daemon/internal/agentsession/toolargs",
         "//packages/envoy/agentloop",

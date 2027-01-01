@@ -1,3 +1,5 @@
+//go:build linux
+
 package executor
 
 import (
@@ -12,7 +14,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -140,7 +144,7 @@ func TestAGroupOnlyExecutorTellsEachSessionOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		run := Run{Session: sid, Call: call, Epoch: r.epoch, Name: "sh", Dir: r.work, Args: args, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
+		run := command.Run{Session: sid, Call: call, Epoch: r.epoch, Name: "sh", Dir: r.work, Args: args, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
 		if err := r.e.Run(testwait.Context(t), run); err != nil {
 			t.Fatal(err)
 		}
@@ -158,7 +162,7 @@ func TestAGroupOnlyExecutorTellsEachSessionOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := testwait.Context(t)
-	if err := r.e.Run(ctx, Run{Session: dup, Call: "lost", Epoch: r.epoch, Name: "sh", Dir: r.work, Args: lostArgs,
+	if err := r.e.Run(ctx, command.Run{Session: dup, Call: "lost", Epoch: r.epoch, Name: "sh", Dir: r.work, Args: lostArgs,
 		Env: map[string]string{"PATH": "/usr/bin:/bin"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -227,10 +231,10 @@ func TestFileRunRequiresModelReplySequence(t *testing.T) {
 	r := newRig(t)
 	const call = "missing-reply"
 	r.log.plan(t, r.sid, call)
-	run := Run{Session: r.sid, Epoch: r.epoch, Call: call, Name: "write", Dir: r.work,
+	run := command.Run{Session: r.sid, Epoch: r.epoch, Call: call, Name: "write", Dir: r.work,
 		Args: []byte(`{"path":"should-not-exist","content":"x"}`)}
 	err := r.e.Run(testwait.Context(t), run)
-	if !errors.Is(err, ErrNotStarted) || !strings.Contains(err.Error(), "model reply sequence") {
+	if !errors.Is(err, command.ErrNotStarted) || !strings.Contains(err.Error(), "model reply sequence") {
 		t.Fatalf("file run without a reply: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(r.work, "should-not-exist")); !errors.Is(err, os.ErrNotExist) {

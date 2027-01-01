@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -269,7 +269,7 @@ func (s *session) ctx() context.Context { return s.lease.ctx }
 func (s *session) log() sessionlog.Log { return s.d.cfg.Log }
 
 func (s *session) isLost(err error) bool {
-	return errors.Is(err, sessionlog.ErrFenced) || errors.Is(err, executor.ErrStale) ||
+	return errors.Is(err, sessionlog.ErrFenced) || errors.Is(err, command.ErrStale) ||
 		(s.lease.isLost() && errors.Is(err, context.Canceled))
 }
 
@@ -443,12 +443,12 @@ func (s *session) newWindowHead() event.WindowHead {
 	return snapshot
 }
 
-func (s *session) reconcile() (executor.Reconciliation, error) {
+func (s *session) reconcile() (command.Reconciliation, error) {
 	byExecutor := map[string][]string{}
 	if s.workspace != nil {
 		byExecutor[s.workspace.ExecutorID] = []string{}
 	}
-	var out executor.Reconciliation
+	var out command.Reconciliation
 	ctx, cancel := s.d.cfg.Clock.WithTimeout(s.ctx(), DefaultExecutorCallTimeout)
 	defer cancel()
 	for _, c := range s.state.Calls {
@@ -505,23 +505,23 @@ func (s *session) reconcile() (executor.Reconciliation, error) {
 	return out, nil
 }
 
-func (s *session) reconcileOnce(id string, calls []string) (executor.Reconciliation, error) {
+func (s *session) reconcileOnce(id string, calls []string) (command.Reconciliation, error) {
 	ctx, cancel := s.d.cfg.Clock.WithTimeout(s.ctx(), DefaultExecutorCallTimeout)
 	defer cancel()
 	return s.reconcileWith(ctx, id, calls)
 }
 
-func (s *session) reconcileWith(ctx context.Context, id string, calls []string) (executor.Reconciliation, error) {
+func (s *session) reconcileWith(ctx context.Context, id string, calls []string) (command.Reconciliation, error) {
 	ex, err := s.d.cfg.CurrentExecutor(ctx, id)
 	if errors.Is(err, sessionlog.ErrNoExecutor) {
-		return executor.Reconciliation{Missing: calls}, nil
+		return command.Reconciliation{Missing: calls}, nil
 	}
 	if err != nil {
-		return executor.Reconciliation{}, err
+		return command.Reconciliation{}, err
 	}
-	result, err := ex.Reconcile(ctx, executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: calls})
-	if errors.Is(err, executor.ErrRecordDirLost) {
-		return executor.Reconciliation{Missing: calls}, nil
+	result, err := ex.Reconcile(ctx, command.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: calls})
+	if errors.Is(err, command.ErrRecordDirLost) {
+		return command.Reconciliation{Missing: calls}, nil
 	}
 	return result, err
 }

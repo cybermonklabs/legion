@@ -13,6 +13,8 @@ _AGENTSESSION_PARTS = {
     "inductive-executor": ["cpu:2"],
     "inductive-faults": ["cpu:2"],
     "inductive-crash": ["cpu:2"],
+    "inductive-stop": ["cpu:2"],
+    "inductive-launch": ["cpu:2"],
     "inductive-log": ["cpu:2"],
     "inductive-start": ["cpu:2"],
     "witness-one": ["cpu:2"],
@@ -155,6 +157,15 @@ def agentsession_targets(catalog_reads):
     )
 
     native.exports_files(
-        ["agentsession/agentsession.qnt", "agentsession/protocol.qnt"],
+        [
+            "agentsession/agentsession.qnt",
+            "agentsession/protocol.qnt",
+            "agentsession/protocol_state.qnt",
+            "agentsession/protocol_gateway.qnt",
+            "agentsession/protocol_driver.qnt",
+            "agentsession/protocol_executor.qnt",
+            "agentsession/protocol_stop.qnt",
+            "agentsession/protocol_reaper.qnt",
+        ],
         visibility = ["//packages/daemon/internal/agentsession/sim:__pkg__"],
     )

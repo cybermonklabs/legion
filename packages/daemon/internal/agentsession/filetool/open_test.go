@@ -12,6 +12,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func writeTestFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOpenVerifiedTakesOnlyTheRegularFileItSaw(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

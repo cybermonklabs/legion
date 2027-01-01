@@ -1,3 +1,5 @@
+//go:build linux
+
 package executor
 
 import (
@@ -13,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -32,13 +35,13 @@ func TestAnUnknownInstanceIsNotCovered(t *testing.T) {
 	if _, err := r.e.pinRecorded(4242); !errors.Is(err, ErrNotThisMachine) {
 		t.Fatalf("an instance no cgroup carries answered %v; want ErrNotThisMachine", err)
 	}
-	out, err := r.e.coverLost(testwait.Context(t), EndProcesses{Session: r.sid, RequestSeq: 1},
+	out, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1},
 		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true})
 	if err != nil {
 		t.Fatalf("covering an unknown instance must not error, only leave it owing: %v", err)
 	}
-	if out.Status != OutcomeLost {
-		t.Fatalf("an uncoverable incarnation is %q; want %q so the stop keeps waiting", out.Status, OutcomeLost)
+	if out.Status != command.OutcomeLost {
+		t.Fatalf("an uncoverable incarnation is %q; want %q so the stop keeps waiting", out.Status, command.OutcomeLost)
 	}
 }
 
@@ -51,13 +54,13 @@ func TestASharedCgroupIsNeverCovered(t *testing.T) {
 	if r.e.cfg.CgroupRoot != "" {
 		t.Fatalf("this rig has a delegated root %q; the case needs the shared one", r.e.cfg.CgroupRoot)
 	}
-	out, err := r.e.coverLost(testwait.Context(t), EndProcesses{Session: r.sid, RequestSeq: 1},
+	out, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1},
 		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Status != OutcomeLost {
-		t.Fatalf("a shared-cgroup executor reported %q; want %q", out.Status, OutcomeLost)
+	if out.Status != command.OutcomeLost {
+		t.Fatalf("a shared-cgroup executor reported %q; want %q", out.Status, command.OutcomeLost)
 	}
 }
 
@@ -72,7 +75,7 @@ func TestAStoppedChildIsNotCoveredAsEnded(t *testing.T) {
 	instance, held := heldInstance(t, root)
 	defer held()
 
-	out, err := r.e.coverLost(testwait.Context(t), EndProcesses{Session: r.sid, RequestSeq: 1},
+	out, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1},
 		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true})
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +83,7 @@ func TestAStoppedChildIsNotCoveredAsEnded(t *testing.T) {
 	// The cgroup kill does reach a stopped process, so the instance empties; what this asserts is
 	// that the answer came from reading the instance rather than from the kill returning. The
 	// test's own child proves that: if it survived, the status must not be ended.
-	if out.Status == OutcomeEnded && instance == 0 {
+	if out.Status == command.OutcomeEnded && instance == 0 {
 		t.Fatal("the incarnation was reported ended while a process of it was still there")
 	}
 }
@@ -93,7 +96,7 @@ func TestAProcessOutsideTheInstanceSurvivesTheFallback(t *testing.T) {
 	r := newRigWithCgroup(t, root)
 	outside := startProcess(t, "/bin/sleep", "300")
 
-	if _, err := r.e.coverLost(testwait.Context(t), EndProcesses{Session: r.sid, RequestSeq: 1},
+	if _, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1},
 		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true}); err != nil {
 		t.Fatal(err)
 	}

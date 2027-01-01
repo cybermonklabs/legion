@@ -1,3 +1,5 @@
+//go:build linux
+
 package driver
 
 import (
@@ -34,7 +36,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
@@ -307,13 +309,13 @@ func (l *wakeTestLog) Wake(ctx context.Context) (<-chan sessionlog.Notice, error
 }
 
 type immediateResults struct {
-	executor.Commander
+	command.Commander
 	log  sessionlog.Log
 	left int
 	from int64
 }
 
-func (e *immediateResults) Run(ctx context.Context, run executor.Run) error {
+func (e *immediateResults) Run(ctx context.Context, run command.Run) error {
 	if err := e.Commander.Run(ctx, run); err != nil || e.left == 0 {
 		return err
 	}
@@ -368,7 +370,7 @@ func TestTheDriverReadsNoEmptyRangeForItsOwnCommits(t *testing.T) {
 	d, _ := r.start("driver", func(c *Config) {
 		c.Log = l
 		ex := &immediateResults{Commander: r.exec, log: r.log, left: 9, from: 1}
-		c.Executor = func(context.Context, string) (executor.Commander, error) { return ex, nil }
+		c.Executor = func(context.Context, string) (command.Commander, error) { return ex, nil }
 		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
 			switch v := e.(type) {
 			case core.Input:
@@ -490,11 +492,11 @@ func TestHungExecutorDoesNotBlockTheLoop(t *testing.T) {
 				}
 				return calls(toolCall{"call", "bash", `{"command":"sleep 300"}`}), nil
 			}
-			real, err := executor.Handler(r.exec, "token")
+			real, err := command.Handler(r.exec, "token")
 			if err != nil {
 				t.Fatal(err)
 			}
-			hung := make(chan executor.Reconcile, 1)
+			hung := make(chan command.Reconcile, 1)
 			disconnected := make(chan struct{})
 			var hangs atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -504,7 +506,7 @@ func TestHungExecutorDoesNotBlockTheLoop(t *testing.T) {
 				}
 				if req.URL.Path == "/reconcile" {
 					body, err := io.ReadAll(req.Body)
-					var rec executor.Reconcile
+					var rec command.Reconcile
 					if err == nil {
 						err = json.Unmarshal(body, &rec)
 					}
@@ -568,11 +570,11 @@ func TestHungExecutorDoesNotBlockTheLoop(t *testing.T) {
 }
 
 type countedReconcile struct {
-	executor.Commander
+	command.Commander
 	open atomic.Int32
 }
 
-func (c *countedReconcile) Reconcile(ctx context.Context, r executor.Reconcile) (executor.Reconciliation, error) {
+func (c *countedReconcile) Reconcile(ctx context.Context, r command.Reconcile) (command.Reconciliation, error) {
 	if len(r.Calls) != 0 {
 		c.open.Add(1)
 	}
@@ -583,30 +585,30 @@ type unreachableExecutor struct {
 	runs atomic.Int32
 }
 
-func (e *unreachableExecutor) Run(context.Context, executor.Run) error {
+func (e *unreachableExecutor) Run(context.Context, command.Run) error {
 	e.runs.Add(1)
-	return fmt.Errorf("run: %w", executor.ErrUnreachable)
+	return fmt.Errorf("run: %w", command.ErrUnreachable)
 }
 
-func (*unreachableExecutor) Kill(context.Context, executor.Kill) error {
-	return fmt.Errorf("kill: %w", executor.ErrUnreachable)
+func (*unreachableExecutor) Kill(context.Context, command.Kill) error {
+	return fmt.Errorf("kill: %w", command.ErrUnreachable)
 }
 
-func (*unreachableExecutor) Reconcile(context.Context, executor.Reconcile) (executor.Reconciliation, error) {
-	return executor.Reconciliation{}, fmt.Errorf("reconcile: %w", executor.ErrUnreachable)
+func (*unreachableExecutor) Reconcile(context.Context, command.Reconcile) (command.Reconciliation, error) {
+	return command.Reconciliation{}, fmt.Errorf("reconcile: %w", command.ErrUnreachable)
 }
 
-func (*unreachableExecutor) EndProcesses(context.Context, executor.EndProcesses) ([]executor.IncarnationOutcome, error) {
-	return nil, fmt.Errorf("end processes: %w", executor.ErrUnreachable)
+func (*unreachableExecutor) EndProcesses(context.Context, command.EndProcesses) ([]command.IncarnationOutcome, error) {
+	return nil, fmt.Errorf("end processes: %w", command.ErrUnreachable)
 }
 
-func rotatingDirectory(t *testing.T, c executor.Commander) (*executor.Directory, *atomic.Bool, *atomic.Int32) {
+func rotatingDirectory(t *testing.T, c command.Commander) (*command.Directory, *atomic.Bool, *atomic.Int32) {
 	t.Helper()
-	one, err := executor.Handler(c, "one")
+	one, err := command.Handler(c, "one")
 	if err != nil {
 		t.Fatal(err)
 	}
-	two, err := executor.Handler(c, "two")
+	two, err := command.Handler(c, "two")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -623,7 +625,7 @@ func rotatingDirectory(t *testing.T, c executor.Commander) (*executor.Directory,
 		one.ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
-	d := executor.NewDirectory(func(_ context.Context, id string) (sessionlog.Executor, error) {
+	d := command.NewDirectory(func(_ context.Context, id string) (sessionlog.Executor, error) {
 		if id != "driver-test" {
 			return sessionlog.Executor{}, sessionlog.ErrNoExecutor
 		}
@@ -656,8 +658,8 @@ func TestAfterARefusedRunTheDriverReconcilesWithTheCurrentExecutor(t *testing.T)
 				if name == "token" {
 					c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
 				} else {
-					c.Executor = func(context.Context, string) (executor.Commander, error) { return unreachable, nil }
-					c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return current, nil }
+					c.Executor = func(context.Context, string) (command.Commander, error) { return unreachable, nil }
+					c.CurrentExecutor = func(context.Context, string) (command.Commander, error) { return current, nil }
 				}
 			})
 			sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
@@ -703,11 +705,11 @@ func (l *incarnationReads) ExecutorIncarnations(ctx context.Context, ids []strin
 }
 
 type observedRunReply struct {
-	executor.Commander
+	command.Commander
 	reply chan<- error
 }
 
-func (o observedRunReply) Run(ctx context.Context, run executor.Run) error {
+func (o observedRunReply) Run(ctx context.Context, run command.Run) error {
 	err := o.Commander.Run(ctx, run)
 	select {
 	case o.reply <- err:
@@ -736,7 +738,7 @@ func startCallAcrossRenewals(t *testing.T, r *rig, hideRegistration bool, endpoi
 		c.Log = reads
 		endpoints(c)
 		resolve := c.Executor
-		c.Executor = func(ctx context.Context, id string) (executor.Commander, error) {
+		c.Executor = func(ctx context.Context, id string) (command.Commander, error) {
 			ex, err := resolve(ctx, id)
 			if err != nil {
 				return nil, err
@@ -823,7 +825,7 @@ func TestARenewalReconcilesCallsOfARestartedExecutor(t *testing.T) {
 	current := &countedReconcile{Commander: r.exec}
 	var replacement atomic.Pointer[countedReconcile]
 	_, sid, started, reads := startCallAcrossRenewals(t, r, false, func(c *Config) {
-		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) {
+		c.CurrentExecutor = func(context.Context, string) (command.Commander, error) {
 			if next := replacement.Load(); next != nil {
 				return next, nil
 			}
@@ -850,7 +852,7 @@ func TestARestartAtTheSameAddressIsReconciledOnce(t *testing.T) {
 	r := newRig(t, rigOptions{deferRegistration: true})
 	current := &countedReconcile{Commander: r.exec}
 	const token = "token"
-	handler, err := executor.Handler(current, token)
+	handler, err := command.Handler(current, token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -858,7 +860,7 @@ func TestARestartAtTheSameAddressIsReconciledOnce(t *testing.T) {
 	t.Cleanup(server.Close)
 	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: server.URL, Token: token}
 	r.registerExecutor(reg.URL, reg.Token)
-	dir := executor.NewDirectory(r.log.ResolveExecutor, server.Client())
+	dir := command.NewDirectory(r.log.ResolveExecutor, server.Client())
 	_, sid, _, reads := startCallAcrossRenewals(t, r, false, func(c *Config) {
 		c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
 	})
@@ -884,7 +886,7 @@ func TestARenewalSettlesCallsOfARemovedExecutor(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	var absent atomic.Int32
 	d, sid, started, _ := startCallAcrossRenewals(t, r, false, func(c *Config) {
-		c.CurrentExecutor = func(ctx context.Context, id string) (executor.Commander, error) {
+		c.CurrentExecutor = func(ctx context.Context, id string) (command.Commander, error) {
 			_, err := r.log.ResolveExecutor(ctx, id)
 			if errors.Is(err, sessionlog.ErrNoExecutor) {
 				absent.Add(1)
@@ -908,20 +910,20 @@ func TestARenewalSettlesCallsOfARemovedExecutor(t *testing.T) {
 }
 
 type failOpenReconcile struct {
-	executor.Commander
+	command.Commander
 	reads     *incarnationReads
 	attempts  atomic.Int32
 	renewedAt [3]atomic.Int32
 }
 
-func (c *failOpenReconcile) Reconcile(ctx context.Context, req executor.Reconcile) (executor.Reconciliation, error) {
+func (c *failOpenReconcile) Reconcile(ctx context.Context, req command.Reconcile) (command.Reconciliation, error) {
 	if len(req.Calls) > 0 {
 		n := c.attempts.Add(1)
 		if n <= int32(len(c.renewedAt)) {
 			c.renewedAt[n-1].Store(c.reads.count.Load())
 		}
 		if n <= 2 {
-			return executor.Reconciliation{}, executor.ErrUnreachable
+			return command.Reconciliation{}, command.ErrUnreachable
 		}
 	}
 	return c.Commander.Reconcile(ctx, req)
@@ -932,7 +934,7 @@ func TestAFailedReconcileIsTriedAgainAtTheNextRenewal(t *testing.T) {
 	var replacement atomic.Pointer[failOpenReconcile]
 	original := r.exec
 	_, sid, started, reads := startCallAcrossRenewals(t, r, false, func(c *Config) {
-		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) {
+		c.CurrentExecutor = func(context.Context, string) (command.Commander, error) {
 			if next := replacement.Load(); next != nil {
 				return next, nil
 			}
@@ -957,7 +959,7 @@ func TestAnUnregisteredExecutorIsNotReconciledOnEveryRenewal(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	current := &countedReconcile{Commander: r.exec}
 	_, sid, _, reads := startCallAcrossRenewals(t, r, true, func(c *Config) {
-		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return current, nil }
+		c.CurrentExecutor = func(context.Context, string) (command.Commander, error) { return current, nil }
 	})
 	testwait.Eventually(t, "three registry reads including resume", func() bool {
 		return reads.count.Load() >= 3
@@ -989,7 +991,7 @@ func TestARenewalSettlementErrorStopsTheSession(t *testing.T) {
 	fault := &refusedSettlement{}
 	d, sid, started, _ := startCallAcrossRenewals(t, r, false, func(c *Config) {
 		fault.Log, c.Log = c.Log, fault
-		c.CurrentExecutor = func(ctx context.Context, id string) (executor.Commander, error) {
+		c.CurrentExecutor = func(ctx context.Context, id string) (command.Commander, error) {
 			_, err := r.log.ResolveExecutor(ctx, id)
 			return r.exec, err
 		}
@@ -1008,23 +1010,23 @@ func TestARenewalSettlementErrorStopsTheSession(t *testing.T) {
 }
 
 type refusingReconcile struct {
-	executor.Commander
-	reached chan<- executor.Reconcile
+	command.Commander
+	reached chan<- command.Reconcile
 	release <-chan struct{}
 }
 
-func (e refusingReconcile) Reconcile(ctx context.Context, req executor.Reconcile) (executor.Reconciliation, error) {
+func (e refusingReconcile) Reconcile(ctx context.Context, req command.Reconcile) (command.Reconciliation, error) {
 	select {
 	case e.reached <- req:
 	case <-ctx.Done():
-		return executor.Reconciliation{}, ctx.Err()
+		return command.Reconciliation{}, ctx.Err()
 	}
 	select {
 	case <-e.release:
 	case <-ctx.Done():
-		return executor.Reconciliation{}, ctx.Err()
+		return command.Reconciliation{}, ctx.Err()
 	}
-	return executor.Reconciliation{}, errors.New("executor rejected reconciliation")
+	return command.Reconciliation{}, errors.New("executor rejected reconciliation")
 }
 
 func TestARejectedAcquireReconcileCannotBlockTheTurn(t *testing.T) {
@@ -1032,10 +1034,10 @@ func TestARejectedAcquireReconcileCannotBlockTheTurn(t *testing.T) {
 	r.agent("coder", "You code.")
 	r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("done"), nil }
 	clk := clocktest.New(time.Now())
-	reached, release := make(chan executor.Reconcile, 1), make(chan struct{})
+	reached, release := make(chan command.Reconcile, 1), make(chan struct{})
 	d, _ := r.start("driver", func(c *Config) {
 		c.Clock = clk
-		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) {
+		c.CurrentExecutor = func(context.Context, string) (command.Commander, error) {
 			return refusingReconcile{Commander: r.exec, reached: reached, release: release}, nil
 		}
 	})
@@ -1091,11 +1093,11 @@ func TestARejectedAcquireReconcileCannotBlockTheTurn(t *testing.T) {
 }
 
 type failedKill struct {
-	executor.Commander
+	command.Commander
 	calls atomic.Int32
 }
 
-func (e *failedKill) Kill(context.Context, executor.Kill) error {
+func (e *failedKill) Kill(context.Context, command.Kill) error {
 	e.calls.Add(1)
 	return errors.New("the executor could not signal the process group")
 }
@@ -1106,7 +1108,7 @@ func TestAnUnconfirmedKillIsRetriedAndEndsTheTurn(t *testing.T) {
 			r := newRig(t, rigOptions{})
 			broken := &failedKill{Commander: r.exec}
 			_, sid, started, _ := startCallAcrossRenewals(t, r, true, func(c *Config) {
-				c.Executor = func(context.Context, string) (executor.Commander, error) { return broken, nil }
+				c.Executor = func(context.Context, string) (command.Commander, error) { return broken, nil }
 			})
 			ev := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel"})
 			if stopSession {
@@ -1130,7 +1132,7 @@ func TestAnUnconfirmedKillIsRetriedAndEndsTheTurn(t *testing.T) {
 func TestAnExpiredExecutorSettlesItsStartedCalls(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	_, sid, started, _ := startCallAcrossRenewals(t, r, false, func(c *Config) {
-		c.CurrentExecutor = func(ctx context.Context, id string) (executor.Commander, error) {
+		c.CurrentExecutor = func(ctx context.Context, id string) (command.Commander, error) {
 			_, err := r.log.ResolveExecutor(ctx, id)
 			return r.exec, err
 		}
@@ -1321,7 +1323,7 @@ func TestRunDropsExpiredForgottenRecords(t *testing.T) {
 	fake := clocktest.New(time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC))
 	d, err := New(Config{
 		Log:      &wakeTestLog{lease: time.Minute, wakes: make(chan sessionlog.Notice)},
-		Executor: func(context.Context, string) (executor.Commander, error) { return nil, sessionlog.ErrNoExecutor },
+		Executor: func(context.Context, string) (command.Commander, error) { return nil, sessionlog.ErrNoExecutor },
 		Owner:    "driver",
 		Agents:   func(string) ([]byte, string, error) { return nil, "", errors.New("no agents") },
 		Clock:    fake,
@@ -1510,7 +1512,7 @@ func TestAPausedDriverWritesNothingAndTheNextDriverAttachesItsTool(t *testing.T)
 	defer resumeNext()
 	observed := &observedRuns{Commander: r.exec}
 	r.start("next", func(c *Config) {
-		c.Executor = func(context.Context, string) (executor.Commander, error) { return observed, nil }
+		c.Executor = func(context.Context, string) (command.Commander, error) { return observed, nil }
 		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
 			switch e := e.(type) {
 			case core.Recovered:
@@ -1629,7 +1631,7 @@ type notStarting struct{ log *sessionlog.PG }
 
 const notStartedNote = "the tool did not run: its executor ended before it released the tool"
 
-func (n notStarting) Run(ctx context.Context, run executor.Run) error {
+func (n notStarting) Run(ctx context.Context, run command.Run) error {
 	ev, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{
 		CallID: run.Call, Status: event.StatusNotStarted, Result: event.TextResult(notStartedNote, true)})
 	if err != nil {
@@ -1639,14 +1641,14 @@ func (n notStarting) Run(ctx context.Context, run executor.Run) error {
 	return err
 }
 
-func (notStarting) Kill(context.Context, executor.Kill) error { return nil }
+func (notStarting) Kill(context.Context, command.Kill) error { return nil }
 
-func (notStarting) Reconcile(context.Context, executor.Reconcile) (executor.Reconciliation, error) {
-	return executor.Reconciliation{}, nil
+func (notStarting) Reconcile(context.Context, command.Reconcile) (command.Reconciliation, error) {
+	return command.Reconciliation{}, nil
 }
 
-func (notStarting) EndProcesses(context.Context, executor.EndProcesses) ([]executor.IncarnationOutcome, error) {
-	return nil, executor.ErrNoEvidence
+func (notStarting) EndProcesses(context.Context, command.EndProcesses) ([]command.IncarnationOutcome, error) {
+	return nil, command.ErrNoEvidence
 }
 
 // A call its executor killed while it was starting ends not_started: the core closes the call, the
@@ -1663,7 +1665,7 @@ func TestANotStartedCallEndsItsTurn(t *testing.T) {
 		return calls(toolCall{"call_1", "bash", `{"command":"printf never"}`}), nil
 	}
 	r.start("driver", func(c *Config) {
-		c.Executor = func(context.Context, string) (executor.Commander, error) { return notStarting{r.log}, nil }
+		c.Executor = func(context.Context, string) (command.Commander, error) { return notStarting{r.log}, nil }
 	})
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "run it")
@@ -1694,13 +1696,13 @@ func TestANotStartedCallEndsItsTurn(t *testing.T) {
 // ran by writing the authoritative not_started result through its own door, and returns the
 // refusal to the driver.
 type refusingToStart struct {
-	executor.Commander
+	command.Commander
 	log   *sessionlog.PG
 	mu    sync.Mutex
 	asked []string
 }
 
-func (r *refusingToStart) Run(ctx context.Context, run executor.Run) error {
+func (r *refusingToStart) Run(ctx context.Context, run command.Run) error {
 	ev, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{
 		CallID: run.Call, Status: event.StatusNotStarted, Result: event.TextResult(refusedStartNote, true)})
 	if err != nil {
@@ -1709,14 +1711,14 @@ func (r *refusingToStart) Run(ctx context.Context, run executor.Run) error {
 	if _, err := r.log.AppendResult(ctx, run.Session, ev); err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: the log refused this generation", executor.ErrNotStarted)
+	return fmt.Errorf("%w: the log refused this generation", command.ErrNotStarted)
 }
 
-func (r *refusingToStart) Reconcile(_ context.Context, rec executor.Reconcile) (executor.Reconciliation, error) {
+func (r *refusingToStart) Reconcile(_ context.Context, rec command.Reconcile) (command.Reconciliation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.asked = append(r.asked, rec.Calls...)
-	return executor.Reconciliation{}, nil
+	return command.Reconciliation{}, nil
 }
 
 // askedAbout reports whether any Reconcile named the call. The driver prefixes a model's call
@@ -1745,8 +1747,8 @@ func TestADefinitiveRefusalDoesNotClaimTheToolMayHaveRun(t *testing.T) {
 	}
 	refusing := &refusingToStart{Commander: rig.exec, log: rig.log}
 	rig.start("driver", func(c *Config) {
-		c.Executor = func(context.Context, string) (executor.Commander, error) { return refusing, nil }
-		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return refusing, nil }
+		c.Executor = func(context.Context, string) (command.Commander, error) { return refusing, nil }
+		c.CurrentExecutor = func(context.Context, string) (command.Commander, error) { return refusing, nil }
 	})
 	sid := rig.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: rig.ws})
 	rig.send(sid, "d1", "run it")
@@ -1768,19 +1770,19 @@ func TestADefinitiveRefusalDoesNotClaimTheToolMayHaveRun(t *testing.T) {
 // typedRefusal records whether a refusal reached the driver as executor.ErrNotStarted, which is
 // what tells the driver no process ran. Over HTTP the sentinel has to survive the wire.
 type typedRefusal struct {
-	executor.Commander
+	command.Commander
 	mu     sync.Mutex
 	errs   []error
 	missed []string
 }
 
-func (c *typedRefusal) Run(ctx context.Context, run executor.Run) error {
+func (c *typedRefusal) Run(ctx context.Context, run command.Run) error {
 	err := c.Commander.Run(ctx, run)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err != nil {
 		c.errs = append(c.errs, err)
-		if !errors.Is(err, executor.ErrNotStarted) {
+		if !errors.Is(err, command.ErrNotStarted) {
 			c.missed = append(c.missed, err.Error())
 		}
 	}
@@ -1814,9 +1816,9 @@ func TestAPreReleaseRejectionLeavesOneNotStartedResult(t *testing.T) {
 				}
 				return calls(toolCall{"call", "bash", `{"command":"touch ran"}`}), nil
 			}
-			commander := executor.Commander(r.exec)
+			commander := command.Commander(r.exec)
 			if split {
-				handler, err := executor.Handler(r.exec, "token")
+				handler, err := command.Handler(r.exec, "token")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1827,12 +1829,12 @@ func TestAPreReleaseRejectionLeavesOneNotStartedResult(t *testing.T) {
 				server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
 				server.Start()
 				t.Cleanup(server.Close)
-				commander = executor.NewClient(server.URL, "token", server.Client())
+				commander = command.NewClient(server.URL, "token", server.Client())
 			}
 			seen := &typedRefusal{Commander: commander}
 			r.start("driver", func(c *Config) {
-				c.Executor = func(context.Context, string) (executor.Commander, error) { return seen, nil }
-				c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return seen, nil }
+				c.Executor = func(context.Context, string) (command.Commander, error) { return seen, nil }
+				c.CurrentExecutor = func(context.Context, string) (command.Commander, error) { return seen, nil }
 			})
 			sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 			r.send(sid, "d1", "run it")
@@ -1964,7 +1966,7 @@ func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 	r.start("paused", func(c *Config) {
 		pausedClock(c)
 		resolve := c.Executor
-		c.Executor = func(ctx context.Context, id string) (executor.Commander, error) {
+		c.Executor = func(ctx context.Context, id string) (command.Commander, error) {
 			ex, err := resolve(ctx, id)
 			if err != nil {
 				return nil, err
@@ -2007,7 +2009,7 @@ func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 	observed := &observedRuns{Commander: r.exec}
 	r.start("next", func(c *Config) {
 		resolve := c.Executor
-		c.Executor = func(ctx context.Context, id string) (executor.Commander, error) {
+		c.Executor = func(ctx context.Context, id string) (command.Commander, error) {
 			ex, err := resolve(ctx, id)
 			if err != nil || ex != observed.Commander {
 				return ex, err
@@ -2043,11 +2045,11 @@ func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 }
 
 type observedRuns struct {
-	executor.Commander
+	command.Commander
 	runs atomic.Int32
 }
 
-func (o *observedRuns) Run(ctx context.Context, run executor.Run) error {
+func (o *observedRuns) Run(ctx context.Context, run command.Run) error {
 	o.runs.Add(1)
 	return o.Commander.Run(ctx, run)
 }
@@ -4517,7 +4519,7 @@ func TestReplyActsOnlyAfterCommit(t *testing.T) {
 	ex := &auditReplyExecutor{Commander: r.exec, log: r.log}
 	r.start("reply-audit", func(c *Config) {
 		c.Log = log
-		c.Executor = func(context.Context, string) (executor.Commander, error) { return ex, nil }
+		c.Executor = func(context.Context, string) (command.Commander, error) { return ex, nil }
 		pausedClock(c)
 	})
 	r.send(sid, "reply-audit", "run the command")
@@ -4546,13 +4548,13 @@ func TestReplyActsOnlyAfterCommit(t *testing.T) {
 }
 
 type auditReplyExecutor struct {
-	executor.Commander
+	command.Commander
 	log   sessionlog.Log
 	runs  atomic.Int32
 	early atomic.Bool
 }
 
-func (e *auditReplyExecutor) Run(ctx context.Context, run executor.Run) error {
+func (e *auditReplyExecutor) Run(ctx context.Context, run command.Run) error {
 	evs, err := e.log.Range(ctx, run.Session, 1, 1<<63-1)
 	if err != nil {
 		return err

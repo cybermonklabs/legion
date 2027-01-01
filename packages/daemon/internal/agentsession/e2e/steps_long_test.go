@@ -183,7 +183,7 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int, share float6
 			Turn: 1, CallID: call, Name: "bash", Args: json.RawMessage(args), Placement: event.PlacementExecutor, DeadlineMS: 300_000,
 		})
 		add(event.KindToolStarted, event.AuthorExecutor, 1, nil, event.ToolStarted{
-			CallID: call, ExecutorID: ws.ExecutorID, WorkspaceDir: ws.Dir, ExecutorIncarnation: incarnation, PID: 1, PGID: 1,
+			CallID: call, ExecutorID: ws.ExecutorID, WorkspaceDir: ws.Dir, ExecutorIncarnation: incarnation, Generation: 1, PID: 1, PGID: 1,
 		})
 		add(event.KindToolResult, event.AuthorExecutor, 1, nil, event.ToolResult{
 			CallID: call, Status: event.StatusOK, Result: event.TextResult(output, false), OutputRef: &event.OutputRef{From: 0, To: 1}, ExitCode: new(int),

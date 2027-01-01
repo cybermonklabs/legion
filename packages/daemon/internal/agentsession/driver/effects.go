@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -77,7 +77,7 @@ func (d *Driver) stopToolScopes(ctx context.Context, sid uuid.UUID, epoch int64)
 		callCtx, cancel := d.cfg.Clock.WithTimeout(ctx, DefaultExecutorCallTimeout)
 		ex, err := d.cfg.CurrentExecutor(callCtx, id)
 		if err == nil {
-			err = ex.Kill(callCtx, executor.Kill{Session: sid, Epoch: epoch, All: true})
+			err = ex.Kill(callCtx, command.Kill{Session: sid, Epoch: epoch, All: true})
 		}
 		cancel()
 		if err != nil {
@@ -210,11 +210,11 @@ func (s *session) runTool(call core.CallID) error {
 	}
 	switch {
 	case runErr == nil, errors.Is(runErr, sessionlog.ErrCancelled), errors.Is(runErr, sessionlog.ErrStarted),
-		errors.Is(runErr, sessionlog.ErrResultExists), errors.Is(runErr, executor.ErrHasRecord):
+		errors.Is(runErr, sessionlog.ErrResultExists), errors.Is(runErr, command.ErrHasRecord):
 		return s.catchUp()
 	case s.isLost(runErr), s.ctx().Err() != nil:
 		return runErr
-	case errors.Is(runErr, executor.ErrNotStarted):
+	case errors.Is(runErr, command.ErrNotStarted):
 		return s.write(event.KindToolResult, event.ToolResult{CallID: string(call), Status: event.StatusError,
 			Result: event.TextResult(runErr.Error(), true)})
 	}
@@ -244,7 +244,7 @@ func (s *session) afterFailedRun(call core.CallID, runErr error) error {
 	return s.settle(rec)
 }
 
-func (s *session) settle(rec executor.Reconciliation) error {
+func (s *session) settle(rec command.Reconciliation) error {
 	if err := s.catchUp(); err != nil {
 		return err
 	}
@@ -379,8 +379,8 @@ func (s *session) killTool(call core.CallID) error {
 	if !ok {
 		return nil
 	}
-	kill := executor.Kill{Session: s.id, Call: string(call), Epoch: s.lease.epoch}
-	attempt := func(lookup func(context.Context, string) (executor.Commander, error)) error {
+	kill := command.Kill{Session: s.id, Call: string(call), Epoch: s.lease.epoch}
+	attempt := func(lookup func(context.Context, string) (command.Commander, error)) error {
 		ctx, cancel := s.d.cfg.Clock.WithTimeout(s.ctx(), DefaultExecutorCallTimeout)
 		defer cancel()
 		ex, err := lookup(ctx, id)
@@ -405,7 +405,7 @@ func (s *session) killTool(call core.CallID) error {
 		if s.callStatus(call) != core.Started {
 			return nil
 		}
-		var rec executor.Reconciliation
+		var rec command.Reconciliation
 		rec, err = s.reconcileOnce(id, []string{string(call)})
 		if err == nil {
 			return s.settle(rec)

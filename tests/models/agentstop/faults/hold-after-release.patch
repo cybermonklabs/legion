@@ -1,0 +1,11 @@
+--- a/tests/models/agentstop/agentstop.qnt
++++ b/tests/models/agentstop/agentstop.qnt
+@@ -82,7 +82,7 @@ module agentstop {
+     created.contains(s), not(working.contains(s)),
+     not(waiting.contains(s)),
+     waiting' = waiting.union(Set(s)),
+-    holds' = holds.set(s, holds.get(s).union(stoppingOrigins(s))),
++    holds' = holds.set(s, holds.get(s).union(if (holdReadSet.contains(s)) holdRead.get(s) else stoppingOrigins(s))),
+     created' = created, active' = active.union(Set(s)).union(ancestors(s)), requested' = requested, pending' = pending, scope' = scope,
+     completed' = completed, acknowledged' = acknowledged, treeAtRequest' = treeAtRequest, delegated' = delegated, acknowledgedRequest' = acknowledgedRequest,
+     holdRead' = holdRead, holdReadSet' = holdReadSet,

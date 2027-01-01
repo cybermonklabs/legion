@@ -1,3 +1,5 @@
+//go:build linux
+
 package driver
 
 import (
@@ -16,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -356,7 +358,7 @@ func testAutomaticCompactionStop(t *testing.T, split bool) {
 		if !split {
 			return
 		}
-		handler, err := executor.Handler(r.exec, "token")
+		handler, err := command.Handler(r.exec, "token")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -367,9 +369,9 @@ func testAutomaticCompactionStop(t *testing.T, split bool) {
 		server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
 		server.Start()
 		t.Cleanup(server.Close)
-		client := executor.NewClient(server.URL, "token", server.Client())
-		c.Executor = func(context.Context, string) (executor.Commander, error) { return client, nil }
-		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return client, nil }
+		client := command.NewClient(server.URL, "token", server.Client())
+		c.Executor = func(context.Context, string) (command.Commander, error) { return client, nil }
+		c.CurrentExecutor = func(context.Context, string) (command.Commander, error) { return client, nil }
 	})
 	testwait.Receive(t, "the automatic summary call", started)
 	manual := mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "manual-during-summary", Method: event.MethodSoft})

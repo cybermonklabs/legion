@@ -1,3 +1,5 @@
+//go:build linux
+
 package executor
 
 import (
@@ -6,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -38,7 +41,7 @@ func TestAStopCompletesOnTheEvidenceTheExecutorAppends(t *testing.T) {
 	}
 
 	request := r.requestStop(t)
-	outcomes, err := r.e.EndProcesses(ctx, EndProcesses{Session: r.sid, RequestSeq: request})
+	outcomes, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request})
 	if err != nil {
 		t.Fatalf("EndProcesses: %v", err)
 	}
@@ -46,8 +49,8 @@ func TestAStopCompletesOnTheEvidenceTheExecutorAppends(t *testing.T) {
 		t.Fatal("EndProcesses answered no outcome for an incarnation that owed evidence")
 	}
 	for _, outcome := range outcomes {
-		if outcome.Status != OutcomeEnded {
-			t.Fatalf("incarnation %s ended as %q; want %q", outcome.Incarnation, outcome.Status, OutcomeEnded)
+		if outcome.Status != command.OutcomeEnded {
+			t.Fatalf("incarnation %s ended as %q; want %q", outcome.Incarnation, outcome.Status, command.OutcomeEnded)
 		}
 	}
 
@@ -81,7 +84,7 @@ func TestAStopDoesNotCompleteWithoutTheEvidence(t *testing.T) {
 	request := r.requestStop(t)
 
 	// This executor has no delegated subtree, so it refuses rather than reporting ended.
-	if _, err := r.e.EndProcesses(ctx, EndProcesses{Session: r.sid, RequestSeq: request}); !errors.Is(err, ErrNoEvidence) {
+	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request}); !errors.Is(err, command.ErrNoEvidence) {
 		t.Fatalf("EndProcesses answered %v; want ErrNoEvidence", err)
 	}
 	err := r.completeStop(t, request)

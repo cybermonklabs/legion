@@ -1,3 +1,5 @@
+//go:build linux
+
 package executor
 
 import (
@@ -8,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -42,8 +45,8 @@ var ErrNotThisMachine = errors.New("executor: no cgroup here carries that incarn
 // coverLost makes the session_cgroup evidence for one lost incarnation, or leaves it owing. It
 // answers the outcome the caller reports and never an error for a case that simply stays pending:
 // an incarnation this executor cannot cover is the log's to keep waiting on.
-func (e *Executor) coverLost(ctx context.Context, r EndProcesses, wait sessionlog.EvidenceWait) (IncarnationOutcome, error) {
-	out := IncarnationOutcome{Incarnation: wait.Incarnation.Incarnation, Status: OutcomeLost}
+func (e *Executor) coverLost(ctx context.Context, r command.EndProcesses, wait sessionlog.EvidenceWait) (command.IncarnationOutcome, error) {
+	out := command.IncarnationOutcome{Incarnation: wait.Incarnation.Incarnation, Status: command.OutcomeLost}
 	if e.cfg.CgroupRoot == "" {
 		// This executor has no delegated subtree, so every session it serves sits in the cgroup
 		// it is itself in. There is nothing here it may retire or kill.
@@ -71,7 +74,7 @@ func (e *Executor) coverLost(ctx context.Context, r EndProcesses, wait sessionlo
 			return out, nil
 		}
 	}
-	out.Status = OutcomeEnded
+	out.Status = command.OutcomeEnded
 	return out, nil
 }
 
@@ -95,7 +98,7 @@ func recordedInstances(head sessionlog.Head, wait sessionlog.EvidenceWait) []uin
 	return out
 }
 
-func (e *Executor) coverInstance(ctx context.Context, r EndProcesses, reporter sessionlog.ExecutorCredential, wait sessionlog.EvidenceWait, instance uint64) error {
+func (e *Executor) coverInstance(ctx context.Context, r command.EndProcesses, reporter sessionlog.ExecutorCredential, wait sessionlog.EvidenceWait, instance uint64) error {
 	pinned, err := e.pinRecorded(instance)
 	if err != nil {
 		return err

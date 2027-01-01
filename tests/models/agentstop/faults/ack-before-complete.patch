@@ -1,0 +1,12 @@
+--- a/tests/models/agentstop/agentstop.qnt
++++ b/tests/models/agentstop/agentstop.qnt
+@@ -73,7 +73,8 @@ module agentstop {
+       pending' = SESSIONS.mapBy(s => if (tree.contains(s)) pending.get(s).union(Set(asks.get(s))) else pending.get(s)),
+       holds' = SESSIONS.mapBy(s => if (tree.contains(s)) holds.get(s).union(Set(origin(r))) else holds.get(s)),
+     },
+-    created' = created, active' = active, completed' = completed, acknowledged' = acknowledged, acknowledgedRequest' = acknowledgedRequest,
++    created' = created, active' = active, completed' = completed,
++    acknowledged' = acknowledged.set(r, active.filter(s => below(s, origin(r)) and s != origin(r))), acknowledgedRequest' = acknowledgedRequest,
+     holdRead' = holdRead, holdReadSet' = holdReadSet,
+     keepWork,
+   }

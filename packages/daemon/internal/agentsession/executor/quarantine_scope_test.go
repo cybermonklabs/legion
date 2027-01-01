@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -121,7 +122,7 @@ func TestQuarantineReconciliationEndsARetainedNamespace(t *testing.T) {
 	if err != nil || len(stops) != 1 || stops[0] != want {
 		t.Fatalf("quarantine did not persist the stop of a completed call: %+v, %v", stops, err)
 	}
-	if _, err := r.e.Reconcile(ctx, Reconcile{Session: r.sid, Epoch: h.Epoch}); err != nil {
+	if _, err := r.e.Reconcile(ctx, command.Reconcile{Session: r.sid, Epoch: h.Epoch}); err != nil {
 		t.Fatal(err)
 	}
 	if ready, err := unix.Poll(poll, 2000); err != nil || ready != 1 {
@@ -275,7 +276,7 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 			t.Fatalf("no durable stop to deliver: %v, %v", stops, err)
 		}
 		for _, stop := range stops {
-			if err := r.e.Kill(ctx, Kill{Session: stop.Session, Call: stop.Call, Epoch: stop.Epoch}); err != nil {
+			if err := r.e.Kill(ctx, command.Kill{Session: stop.Session, Call: stop.Call, Epoch: stop.Epoch}); err != nil {
 				t.Fatal(err)
 			}
 			credential := sessionlog.ExecutorCredential{ExecutorID: r.e.cfg.ID, Incarnation: inc, Token: "test"}
@@ -297,7 +298,7 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 			t.Fatalf("executor shutdown stopped a tool boundary: %v", err)
 		}
 		r.e = r.open()
-		got, err := r.e.Reconcile(ctx, Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"running", "server"}})
+		got, err := r.e.Reconcile(ctx, command.Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"running", "server"}})
 		if err != nil || !slices.Equal(got.Live, []string{"running"}) || !slices.Equal(got.Exited, []string{"server"}) {
 			t.Fatalf("restart did not recover both records: %+v, %v", got, err)
 		}
@@ -325,7 +326,7 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 		r.e = r.open()
 		// The restarted executor is what ends them, and it adopts the incarnation that owes the
 		// evidence rather than declaring it lost.
-		outcomes, err := r.e.EndProcesses(ctx, EndProcesses{Session: r.sid, RequestSeq: request})
+		outcomes, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request})
 		if err != nil {
 			t.Fatalf("the restarted executor could not end the closed session: %v", err)
 		}
@@ -345,7 +346,7 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 	oldEpoch := r.epoch
 	r.epoch++
 	r.log.lease(t, r.sid, r.epoch)
-	if err := r.e.Kill(ctx, Kill{Session: r.sid, Epoch: oldEpoch, All: true}); !errors.Is(err, ErrStale) {
+	if err := r.e.Kill(ctx, command.Kill{Session: r.sid, Epoch: oldEpoch, All: true}); !errors.Is(err, command.ErrStale) {
 		t.Fatalf("the old driver obtained a session-wide stop after losing its lease: %v", err)
 	}
 	if err := errors.Join(replies(retainedAddr), replies(runningAddr)); err != nil {
@@ -367,7 +368,7 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 	// and appends the evidence, and only then may the driver complete it. Writing the completion
 	// directly, as this case used to, says a session closed without anything having ended.
 	request := r.requestStop(t)
-	if _, err := r.e.EndProcesses(ctx, EndProcesses{Session: r.sid, RequestSeq: request}); err != nil {
+	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request}); err != nil {
 		t.Fatalf("the executor could not end the closed session: %v", err)
 	}
 	drainStops()

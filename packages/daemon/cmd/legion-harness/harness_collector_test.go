@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
@@ -50,7 +50,7 @@ roles:
 		debug.SetGCPercent(before)
 		debug.SetMemoryLimit(math.MaxInt64)
 		f := driverFlags{routeFlags: routeFlags{modelsFile: models, agentsDir: t.TempDir()}, memoryBudget: budgetMiB}
-		lookup := func(context.Context, string) (executor.Commander, error) { return nil, nil }
+		lookup := func(context.Context, string) (command.Commander, error) { return nil, nil }
 		cfg, err := f.config(leaseLog{}, lookup, lookup, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)

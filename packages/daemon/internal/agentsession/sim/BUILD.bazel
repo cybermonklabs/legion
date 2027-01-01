@@ -12,6 +12,12 @@ QUINT_MAIN = "//tests/models:agentsession/agentsession.qnt"
 QUINT_INPUTS = [
     QUINT_MAIN,
     "//tests/models:agentsession/protocol.qnt",
+    "//tests/models:agentsession/protocol_state.qnt",
+    "//tests/models:agentsession/protocol_gateway.qnt",
+    "//tests/models:agentsession/protocol_driver.qnt",
+    "//tests/models:agentsession/protocol_executor.qnt",
+    "//tests/models:agentsession/protocol_stop.qnt",
+    "//tests/models:agentsession/protocol_reaper.qnt",
 ]
 
 # keep
@@ -137,6 +143,7 @@ go_test(
         "//packages/daemon/internal/agentsession/driver",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/executor/command",
         "//packages/daemon/internal/agentsession/filetool",
         "//packages/daemon/internal/agentsession/gateway",
         "//packages/daemon/internal/agentsession/sessionlog",

@@ -1,3 +1,5 @@
+//go:build linux
+
 package executor
 
 import (
@@ -8,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -24,7 +27,7 @@ import (
 //     for another instance, generation or request, can never be relabelled as this one.
 //   - An incarnation whose evidence this executor cannot collect is reported as owing it, never
 //     as settled. The outcomes are a progress report; only the durable evidence settles a stop.
-func (e *Executor) endProcesses(ctx context.Context, r EndProcesses) ([]IncarnationOutcome, error) {
+func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses) ([]command.IncarnationOutcome, error) {
 	reporter, err := e.credential()
 	if err != nil {
 		return nil, err
@@ -44,7 +47,7 @@ func (e *Executor) endProcesses(ctx context.Context, r EndProcesses) ([]Incarnat
 	}
 
 	gen := e.openGenerationOf(r.Session)
-	outcomes := make([]IncarnationOutcome, 0, len(owed))
+	outcomes := make([]command.IncarnationOutcome, 0, len(owed))
 	for _, wait := range owed {
 		outcome, err := e.endOne(ctx, reporter, r, gen, wait)
 		if err != nil {
@@ -56,8 +59,8 @@ func (e *Executor) endProcesses(ctx context.Context, r EndProcesses) ([]Incarnat
 }
 
 // endOne ends and reports one incarnation's processes.
-func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCredential, r EndProcesses, gen *generation, wait sessionlog.EvidenceWait) (IncarnationOutcome, error) {
-	out := IncarnationOutcome{Incarnation: wait.Incarnation.Incarnation, Status: OutcomeUnknown}
+func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCredential, r command.EndProcesses, gen *generation, wait sessionlog.EvidenceWait) (command.IncarnationOutcome, error) {
+	out := command.IncarnationOutcome{Incarnation: wait.Incarnation.Incarnation, Status: command.OutcomeUnknown}
 
 	// An incarnation this process does not hold is not automatically lost. Its reaper outlives
 	// the executor that started it and keeps its own socket, so this executor tries to adopt it
@@ -78,7 +81,7 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 	if gen.scope != scopeDelegated {
 		// Without a delegated subtree there is no group to kill or to read empty, and the cgroup
 		// this executor sits in is not this session's. The incarnation still owes evidence.
-		return out, fmt.Errorf("%w: %w", ErrNoEvidence, ErrSharedCgroup)
+		return out, fmt.Errorf("%w: %w", command.ErrNoEvidence, ErrSharedCgroup)
 	}
 
 	// The challenge binds this reading to this instance, generation and request. It is taken
@@ -93,13 +96,13 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 	// fixed: an emptiness established while a new call could still be launched would prove
 	// nothing about the moment after it.
 	if err := gen.launcher.Seal(); err != nil {
-		return out, fmt.Errorf("%w: seal this generation's admission: %w", ErrNoEvidence, err)
+		return out, fmt.Errorf("%w: seal this generation's admission: %w", command.ErrNoEvidence, err)
 	}
 	// The kill goes through the reaper, which holds the pinned descriptors of the call leaves.
 	// It never ends the session instance itself: the reaper is inside that instance, and a
 	// reaper killed by its own kill could not report what it saw.
 	if err := gen.launcher.Kill(); err != nil {
-		return out, fmt.Errorf("%w: ask the reaper to end its calls: %w", ErrNoEvidence, err)
+		return out, fmt.Errorf("%w: ask the reaper to end its calls: %w", command.ErrNoEvidence, err)
 	}
 	// The emptiness is read by the reaper under the challenge, and the reaper keeps its first
 	// answer for that drain. After a crash the same answer is replayed rather than a fresh
@@ -112,7 +115,7 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 		InstanceID: drain.CgroupID,
 	}, gen.number, r.RequestSeq)
 	if err != nil {
-		return out, fmt.Errorf("%w: the reaper's challenged observation: %w", ErrNoEvidence, err)
+		return out, fmt.Errorf("%w: the reaper's challenged observation: %w", command.ErrNoEvidence, err)
 	}
 	if !seen.Empty {
 		// The kernel still reports the cgroup populated. That is not evidence that the processes
@@ -134,7 +137,7 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 	if _, err := e.cfg.Log.AppendEvidence(ctx, r.Session, reporter, ended); err != nil {
 		return out, fmt.Errorf("executor: append the evidence that %s's processes ended: %w", wait.Incarnation.Incarnation, err)
 	}
-	out.Status = OutcomeEnded
+	out.Status = command.OutcomeEnded
 	return out, nil
 }
 
@@ -142,7 +145,7 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 // the process that owns the instance and is answered the same way on every retry.
 func (g *generation) report(c reaper.Challenge, generation, requestSeq int64) (reaper.Observation, error) {
 	if g.instance == nil {
-		return reaper.Observation{}, ErrNoEvidence
+		return reaper.Observation{}, command.ErrNoEvidence
 	}
 	return g.instance.Observe(c, generation, requestSeq)
 }

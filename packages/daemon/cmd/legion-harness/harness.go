@@ -27,9 +27,16 @@ func registerHarnessCommand(newCommand func(stdout, stderr io.Writer) *cobra.Com
 	harnessCommands = append(harnessCommands, newCommand)
 }
 
+type socketForm struct {
+	usage    string
+	endpoint func(listen, configPath string, hasCallers bool) (socket string, local bool, err error)
+	serve    func(ctx context.Context, g *gateway.Gateway, path string) error
+}
+
+var localSocket socketForm
+
 func init() {
 	registerHarnessCommand(newHarnessGatewayCommand)
-	registerHarnessCommand(newHarnessSetupHostCommand)
 }
 
 func newHarnessRoot(stdout, stderr io.Writer) *cobra.Command {
@@ -67,15 +74,11 @@ func (f *harnessFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database (never the agent-session database), reached directly, not through a transaction pooler, since the harness LISTENs")
 	cmd.Flags().BoolVar(&f.stdio, "stdio", false, "serve one ACP connection on stdin and stdout until stdin closes; needs --stdio-actor")
 	cmd.Flags().StringVar(&f.stdioActor, "stdio-actor", "", "the person or service using --stdio (person:<lowercase-email> or service:<name>)")
-	cmd.Flags().StringVar(&f.listen, "listen", "", "serve ACP connections on this loopback address (127.0.0.1:<port> or [::1]:<port>), which needs --caller; or, as the host's service, on unix:"+hostSocket+", which names each connection by its peer")
+	cmd.Flags().StringVar(&f.listen, "listen", "", "serve ACP connections on this loopback address (127.0.0.1:<port> or [::1]:<port>), which needs --caller"+localSocket.usage)
 	cmd.Flags().StringArrayVar(&f.callerFlags, "caller", nil, "ACTOR=FILE for a person or service using --listen; repeat for each caller, with a distinct token in each file")
 	cmd.Flags().StringArrayVar(&f.operators, "operator", nil, "a lowercase email address allowed to act on any session; repeat for each operator")
 	cmd.Flags().StringVar(&f.agent, "agent", "", "the agent definition of a session whose session/new names none")
 	cmd.Flags().StringVar(&f.executorID, "executor-id", "", "the executor whose directory a session/new's cwd is, when it names no workspace")
-	// Only run serves the host socket, the one place pod evidence is read.
-	if cmd.Name() == "run" {
-		cmd.Flags().StringVar(&f.podNamespace, "pod-namespace", "", "the Kubernetes namespace whose pod deletions this service records, when it holds cluster credentials and a fencer login")
-	}
 }
 
 type gatewayEndpoint struct {
@@ -87,7 +90,12 @@ type gatewayEndpoint struct {
 
 func (f harnessFlags) check() (gatewayEndpoint, error) {
 	hasCallers := len(f.callerFlags) != 0 || len(f.callers) != 0
-	socket, local, err := hostSocketListen(f.listen, f.configPath, hasCallers)
+	var socket string
+	var local bool
+	var err error
+	if localSocket.endpoint != nil {
+		socket, local, err = localSocket.endpoint(f.listen, f.configPath, hasCallers)
+	}
 	switch {
 	case f.dsnFile == "":
 		return gatewayEndpoint{}, errors.New("--postgres-dsn-file names no file")
@@ -261,7 +269,7 @@ func serveGateway(ctx context.Context, g *gateway.Gateway, endpoint gatewayEndpo
 	var err error
 	switch {
 	case endpoint.socket != "":
-		err = listenHostSocket(ctx, g, endpoint.socket)
+		err = localSocket.serve(ctx, g, endpoint.socket)
 	case endpoint.address == "":
 		err = g.ServeStdio(ctx, stdin, stdout)
 	default:

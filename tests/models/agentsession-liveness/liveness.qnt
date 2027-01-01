@@ -46,7 +46,7 @@ module liveness {
     failures < 3,
     failures' = failures + 1,
     reason' = if (failures == 2) "session resume failed" else reason,
-    P::keepGw, P::keepLease, P::keepDrivers, P::keepEx, P::keepLog, P::keepCrashes, P::keepGhost,
+    P::keepGw, P::keepLease, P::keepDrivers, P::keepEx, P::keepLog, P::keepCrashes, P::keepGhost, P::keepSeq,
   }
   action retryResume = all { failures > 0, failedResume }
   // After the executor dies, the orphan wrapper eventually sees the closed gate.
@@ -58,7 +58,7 @@ module liveness {
   }
   action stutter = all {
     keepSupervision,
-    P::keepGw, P::keepLease, P::keepDrivers, P::keepEx, P::keepLog, P::keepCrashes, P::keepGhost,
+    P::keepGw, P::keepLease, P::keepDrivers, P::keepEx, P::keepLog, P::keepCrashes, P::keepGhost, P::keepSeq,
   }
   action step = any { advance, clientCancel, protocolFault, failedResume, stutter }
 
@@ -71,7 +71,20 @@ module liveness {
     P::startCancelled, P::results, P::statuses, P::unreachableSettled, P::maxEpoch,
     P::unfenced, P::checkpointed, P::coveredReplies, P::coveredResults, P::crashes,
     P::reconciledAt, P::starts, P::startedAfterOutcome, P::startedAfterNewer, P::startedAfterCancel,
-    P::dupSeen, failures, reason,
+    P::dupSeen,
+    (P::pendingStops, P::stopCount, P::stopCut, P::childrenDone, P::completing),
+    (P::waitingInputs, P::stopInputs, P::settlingInputs, P::settledInputs, P::consumedInputs, P::retryNeeded),
+    (P::refusedBefore, P::completedAfterRefusal, P::stoppedOnce, P::continuedAfterCompletion, P::badTurnAfterCut),
+    (P::stopCancelledTurns, P::completedWithFence, P::fenceClosedCalls, P::oldReportRedelivered),
+    (P::sentAttempts, P::pendingAttempts, P::modelCharges, P::badModelAfterStop),
+    (P::currentInc, P::gen, P::reaperAlive, P::lastStart, P::usedGenerations, P::lost),
+    (P::reportsSent, P::reportsDelivered, P::fenced, P::callInc, P::callGeneration, P::callInstance, P::physicalLive),
+    (P::instance, P::retired, P::retirements),
+    (P::cgroupKilled, P::cgroupEmpty, P::cgroupSent, P::cgroupAccepted, P::badStopComplete, P::badRetiredStart),
+    (P::reservedLaunch, P::claimedLaunch, P::closedLaunch, P::dupLaunch, P::badLaunch, P::badDrain, P::drainIssued),
+    (P::lastReserve, P::drainCovers, P::settledThrough, P::settledBasis, P::pendingDeath),
+    (P::rowSeq, P::genStarts),
+    failures, reason,
   )
   // At the finite lease bound, a healthy session still has a driver. Production lease epochs do
   // not stop at two. This excludes outages that outlast every available driver, not tool losses.

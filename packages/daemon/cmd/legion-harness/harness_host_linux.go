@@ -23,6 +23,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
+func init() {
+	localSocket = socketForm{
+		usage:    "; or, as the host's service, on unix:" + hostSocket + ", which names each connection by its peer",
+		endpoint: hostSocketListen,
+		serve:    listenHostSocket,
+	}
+}
+
 // hostExecutorBinaries names the helper and the reaper the host service runs: the versioned ones
 // setup-host installed where only root may write (D30). A --toolwrap or --toolreap of the caller's
 // own choice is refused, since the service would then run a program a user could replace.

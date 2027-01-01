@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package executor runs a harness session's tools beside its workspace. It writes tool_started
 // fenced by the epoch of the driver's Run before any tool runs, runs each tool under toolwrap (a
 // supervisor that outlives the executor) in a process group of its own, and appends the tool's
@@ -49,6 +51,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
@@ -87,18 +90,6 @@ type Log interface {
 	AppendEvidence(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event) (int64, error)
 }
 
-// Program runs a call: exactly one of Argv (looked up on the session's PATH) and File
-// (a built-in file tool) is set. Stdin supplies its input.
-type Program struct {
-	Argv  []string
-	File  string
-	Stdin []byte
-}
-
-// Resolver turns a call's tool name and arguments into the process that runs it. An error means
-// the call cannot run here: nothing starts and nothing is written.
-type Resolver func(name string, args json.RawMessage) (Program, error)
-
 // Config is an executor's setting.
 type Config struct {
 	ID string
@@ -119,7 +110,7 @@ type Config struct {
 	Reaper               string
 	User                 *toolwrap.Identity
 	EnableToolNamespaces bool
-	Resolve              Resolver
+	Resolve              command.Resolver
 	Log                  Log
 	Start                procgroup.Starter
 	Grace                time.Duration
@@ -129,91 +120,13 @@ type Config struct {
 	Activity             func(delta int)
 }
 
-// Run is the driver's command to run one planned call under the epoch of its lease. Deadline 0
-// sets none; Env is the tool process's whole environment.
-type Run struct {
-	Session   uuid.UUID         `json:"session"`
-	Call      string            `json:"call"`
-	Reply     int64             `json:"reply"`
-	Epoch     int64             `json:"epoch"`
-	Name      string            `json:"name"`
-	Args      json.RawMessage   `json:"args,omitempty"`
-	Dir       string            `json:"dir"`
-	Deadline  time.Duration     `json:"deadline"`
-	Env       map[string]string `json:"env,omitempty"`
-	SecretEnv []string          `json:"secret_env,omitempty"`
-	ToolUser  string            `json:"tool_user,omitempty"`
-}
-
-// EndProcesses asks the executor to end every process of a session's incarnation(s) for the
-// given stop request. The executor validates the exact pending request, pins each covered
-// instance, retires and reports evidence, and answers the outcome per incarnation.
-type EndProcesses struct {
-	Session    uuid.UUID `json:"session"`
-	RequestSeq int64     `json:"request_seq"`
-}
-
-// OutcomeStatus is an incarnation's answer to EndProcesses.
-type OutcomeStatus string
-
-const (
-	OutcomeEnded   OutcomeStatus = "ended"
-	OutcomeLost    OutcomeStatus = "lost"
-	OutcomeUnknown OutcomeStatus = "unknown"
-)
-
-// IncarnationOutcome is one incarnation's result from EndProcesses.
-type IncarnationOutcome struct {
-	Incarnation uuid.UUID     `json:"incarnation"`
-	Status      OutcomeStatus `json:"status"`
-}
-
-// Kill stops the named call, or every call in the session when All is set.
-type Kill struct {
-	Session uuid.UUID `json:"session"`
-	Call    string    `json:"call"`
-	Epoch   int64     `json:"epoch"`
-	All     bool      `json:"all,omitempty"`
-}
-
-// Reconcile asks where each of a session's unfinished calls stands.
-type Reconcile struct {
-	Session uuid.UUID `json:"session"`
-	Epoch   int64     `json:"epoch"`
-	Calls   []string  `json:"calls"`
-}
-
-// Reconciliation sorts the calls of a Reconcile as the core's Recovered takes them: Live calls
-// run still and their results will come, Exited calls ended and their results are in the log or
-// on their way, and Missing calls have no record, so the driver shows them as may-have-run.
-type Reconciliation struct {
-	Live    []string `json:"live"`
-	Exited  []string `json:"exited"`
-	Missing []string `json:"missing"`
-}
+var _ command.Commander = (*Executor)(nil)
 
 var (
-	// ErrStale is a command whose epoch is older than the newest this executor has seen for the
-	// session: a driver that lost its lease.
-	ErrStale = errors.New("executor: the epoch is older than the newest this executor has seen for the session")
-	// ErrHasRecord is a Run of a call this executor already has a record of.
-	ErrHasRecord = errors.New("executor: the call already has a record")
 	// ErrDirHeld means another executor holds the record or output directory.
 	ErrDirHeld = errors.New("executor: another executor holds the directory")
-	// ErrRecordDirLost means the records were removed, replaced or could not be read; the executor
-	// must restart.
-	ErrRecordDirLost = errors.New("executor: the record directory was removed, replaced or damaged; restart the executor")
 	// ErrLiveTools means a retired executor's records name a live supervisor.
 	ErrLiveTools = errors.New("executor: a record of the directory names a live toolwrap")
-	// ErrNoEvidence means this executor cannot collect the evidence a stop request needs. An
-	// empty outcome list would read as "no incarnation owes evidence" and settle a stop whose
-	// processes were never examined, so the refusal is explicit.
-	ErrNoEvidence = errors.New("executor: this executor cannot collect process evidence for the stop request")
-	// ErrStaleGeneration is the log refusing to open this executor's generation, because the
-	// previous one is neither lost nor discharged. It arrives before the reaper is bound and so
-	// before any tool can fork: no process of this generation exists, and none ever did. The
-	// driver settles the call as not started and claims no evidence for the generation.
-	ErrStaleGeneration = errors.New("executor: the log refused this generation; the previous one is neither lost nor discharged")
 )
 
 const (
@@ -450,7 +363,7 @@ func (e *Executor) lose(reason string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.lostErr == nil {
-		e.lostErr = fmt.Errorf("%w: %s: %s", ErrRecordDirLost, e.cfg.Dir, reason)
+		e.lostErr = fmt.Errorf("%w: %s: %s", command.ErrRecordDirLost, e.cfg.Dir, reason)
 		close(e.lost)
 		e.cancel()
 	}
@@ -593,7 +506,7 @@ func (e *Executor) observe(s *session, sid uuid.UUID, epoch int64) error {
 		s.loaded = true
 	}
 	if epoch < s.newest {
-		return fmt.Errorf("%w: epoch %d, newest %d", ErrStale, epoch, s.newest)
+		return fmt.Errorf("%w: epoch %d, newest %d", command.ErrStale, epoch, s.newest)
 	}
 	if epoch == s.newest {
 		return nil
@@ -615,14 +528,11 @@ func (e *Executor) observe(s *session, sid uuid.UUID, epoch int64) error {
 // BindRegistration installs this process's registry incarnation before serving commands.
 func (e *Executor) BindRegistration(incarnation uuid.UUID) { e.incarnation = incarnation.String() }
 
-// ErrNotStarted means the held child could not run and the executor did not release it.
-var ErrNotStarted = errors.New("executor: the tool did not start")
-
 // Run starts a planned call: a starting record, toolwrap with the tool held at its gate, the
 // fenced tool_started, and only then the tool. If the fenced write fails, the tool never runs and
 // the record goes. Run returns once the tool runs; its output and result reach the log as it
 // goes.
-func (e *Executor) Run(ctx context.Context, r Run) error {
+func (e *Executor) Run(ctx context.Context, r command.Run) error {
 	if err := e.ctx.Err(); err != nil {
 		if cause := e.Err(); cause != nil {
 			return cause
@@ -648,7 +558,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	if rec, err := toolwrap.ReadRecord(path); err != nil {
 		return err
 	} else if rec != nil {
-		return fmt.Errorf("%w: %s is %s", ErrHasRecord, r.Call, rec.State)
+		return fmt.Errorf("%w: %s is %s", command.ErrHasRecord, r.Call, rec.State)
 	}
 	prog, err := e.cfg.Resolve(r.Name, r.Args)
 	if err != nil {
@@ -658,10 +568,10 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		return fmt.Errorf("executor: tool %s must resolve to exactly one of argv or a file tool", r.Name)
 	}
 	if prog.File != "" && r.Reply <= 0 {
-		return fmt.Errorf("%w: file tool %s needs a positive model reply sequence", ErrNotStarted, r.Name)
+		return fmt.Errorf("%w: file tool %s needs a positive model reply sequence", command.ErrNotStarted, r.Name)
 	}
 	if !filepath.IsAbs(r.Dir) || filepath.Clean(r.Dir) != r.Dir {
-		return fmt.Errorf("%w: workspace directory %q is not an absolute, clean path", ErrNotStarted, r.Dir)
+		return fmt.Errorf("%w: workspace directory %q is not an absolute, clean path", command.ErrNotStarted, r.Dir)
 	}
 	spec := toolwrap.Spec{
 		Session: r.Session, Call: r.Call, Reply: r.Reply, Epoch: r.Epoch, Record: path,
@@ -735,7 +645,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		if resErr := e.writeNotStarted(ctx, r.Session, r.Call, err); resErr != nil {
 			e.cfg.Logf("executor: record that %s did not start: %v", r.Call, resErr)
 		}
-		return fmt.Errorf("%w: tool_started for %s, so the tool did not run: %w", ErrNotStarted, r.Call, err)
+		return fmt.Errorf("%w: tool_started for %s, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
 	}
 	if err := sup.release(); err != nil {
 		sup.abort(e.cfg.Grace)
@@ -964,7 +874,7 @@ func (s *supervisor) release() error {
 // Kill ends a running call's process group, for a cancel: through its toolwrap, which records the
 // call as cancelled, or, where toolwrap is gone, by itself. A call with no running process is
 // left as it is.
-func (e *Executor) Kill(ctx context.Context, k Kill) error {
+func (e *Executor) Kill(ctx context.Context, k command.Kill) error {
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)
 		defer e.cfg.Activity(-1)
@@ -988,7 +898,7 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("%w: epoch %d cannot stop the session", ErrStale, k.Epoch)
+			return fmt.Errorf("%w: epoch %d cannot stop the session", command.ErrStale, k.Epoch)
 		}
 	}
 	if err := e.observe(s, k.Session, k.Epoch); err != nil {
@@ -1089,12 +999,12 @@ func (e *Executor) killStarting(sid uuid.UUID, call string, rec *toolwrap.Record
 // exited call to its result. A starting record is live while its toolwrap lives, and missing
 // once no toolwrap of it is left, when the record is dropped. A running record whose toolwrap and
 // tool are both gone with no exit recorded is exited, as a call whose end is unknown.
-func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, error) {
+func (e *Executor) Reconcile(ctx context.Context, r command.Reconcile) (command.Reconciliation, error) {
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)
 		defer e.cfg.Activity(-1)
 	}
-	out := Reconciliation{Live: []string{}, Exited: []string{}, Missing: []string{}}
+	out := command.Reconciliation{Live: []string{}, Exited: []string{}, Missing: []string{}}
 	s := e.session(r.Session)
 	defer s.unlock()
 	if err := e.checkIdentity(); err != nil {
@@ -1168,7 +1078,7 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 // The outcomes are a progress report, never evidence: a stop settles only on the durable
 // evidence appended here, so an incarnation whose processes could not be examined is reported as
 // still owing evidence rather than as ended.
-func (e *Executor) EndProcesses(ctx context.Context, r EndProcesses) ([]IncarnationOutcome, error) {
+func (e *Executor) EndProcesses(ctx context.Context, r command.EndProcesses) ([]command.IncarnationOutcome, error) {
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)
 		defer e.cfg.Activity(-1)

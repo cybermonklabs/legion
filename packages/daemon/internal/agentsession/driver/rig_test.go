@@ -1,3 +1,5 @@
+//go:build linux
+
 package driver
 
 import (
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -330,7 +333,7 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 	ex := r.exec
 	cfg := Config{
 		Log: r.log, Model: r.model.call, Owner: owner,
-		Executor: func(_ context.Context, id string) (executor.Commander, error) {
+		Executor: func(_ context.Context, id string) (command.Commander, error) {
 			if id != "driver-test" {
 				return nil, sessionlog.ErrNoExecutor
 			}
@@ -513,15 +516,6 @@ func turnEnded(turn int) func(event.Event) bool {
 	}
 }
 
-func mustEvent(t *testing.T, k event.Kind, author event.Author, body any) event.Event {
-	t.Helper()
-	ev, err := event.New(k, author, body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ev
-}
-
 func decode[T any](t *testing.T, ev event.Event) T {
 	t.Helper()
 	v, err := event.Decode[T](ev.Body)
@@ -621,10 +615,6 @@ func (r request) userText() string {
 	return b.String()
 }
 
-func say(text string) agentloop.CallResult {
-	return agentloop.CallResult{Step: agentloop.Step{Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: text}}, Finish: "stop"}}
-}
-
 type toolCall struct{ id, name, args string }
 
 func calls(cs ...toolCall) agentloop.CallResult {
@@ -674,15 +664,3 @@ func (l *liveRecord) Committed(e event.Event) {
 }
 
 func (l *liveRecord) Wait(uuid.UUID, int, time.Time, string) {}
-func text(items []event.Item) string {
-	var b strings.Builder
-	for _, item := range items {
-		if item.Type != event.ItemMessage || item.Role != event.RoleAssistant {
-			continue
-		}
-		for _, p := range item.Content {
-			b.WriteString(p.Text + p.Refusal)
-		}
-	}
-	return b.String()
-}

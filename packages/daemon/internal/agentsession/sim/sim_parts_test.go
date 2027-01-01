@@ -1,4 +1,4 @@
-//go:build simparts
+//go:build linux && simparts
 
 package sim
 

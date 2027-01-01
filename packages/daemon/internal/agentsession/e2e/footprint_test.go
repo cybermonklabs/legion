@@ -1113,7 +1113,7 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64,
 			select id_copy, id_copy, depth, agent, agent_digest, jsonb_build_object('executor_id', $3::text, 'dir', $4::text), tools, env, lease_epoch,
 			 head_seq, checkpoint_seq, owner, ancestors, definition_origin, definition_digest
 			from sessions cross join unnest($2::uuid[]) as copy(id_copy)
-			where id = $1 and parent_id is null and not unfinished and lease_owner is null and state = 'open'`,
+			where id = $1 and parent_id is null and not unfinished and lease_owner is null and cardinality(stop_pending) = 0`,
 			[]any{source, copies, id, dir}, 1},
 		{"events", `insert into events (session_id, seq, kind, at, author, epoch, body, raw, actor, actor_via)
 			select id_copy, seq, kind, at, author, epoch, body, raw, actor, actor_via

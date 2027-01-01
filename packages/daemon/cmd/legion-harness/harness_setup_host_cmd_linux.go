@@ -19,6 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cli"
 )
 
+func init() {
+	registerHarnessCommand(newHarnessSetupHostCommand)
+}
+
 func newHarnessSetupHostCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "setup-host",

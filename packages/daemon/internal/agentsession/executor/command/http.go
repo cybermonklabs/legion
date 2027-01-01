@@ -1,4 +1,4 @@
-package executor
+package command
 
 import (
 	"bytes"
@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
-// Commander is the executor protocol the driver calls: an *Executor in one process, a *Client
-// when the executor runs in another.
+// Commander is the executor protocol the driver calls: an *executor.Executor in one process, a
+// *Client when the executor runs in another.
 type Commander interface {
 	Run(ctx context.Context, r Run) error
 	Kill(ctx context.Context, k Kill) error
@@ -24,10 +24,7 @@ type Commander interface {
 	EndProcesses(ctx context.Context, r EndProcesses) ([]IncarnationOutcome, error)
 }
 
-var (
-	_ Commander = (*Executor)(nil)
-	_ Commander = (*Client)(nil)
-)
+var _ Commander = (*Client)(nil)
 
 // ErrUnauthorized is a request to an executor's Handler without its bearer token.
 var ErrUnauthorized = errors.New("executor: the request carries no valid bearer token")

@@ -1,3 +1,5 @@
+//go:build linux
+
 package executor
 
 import (
@@ -8,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
@@ -58,7 +61,7 @@ var ErrNoFork = errors.New("executor: nothing was cloned, so this call did not r
 //
 // An ambiguous outcome returns the cause unwrapped by ErrNotStarted, so a driver reconciles
 // rather than settling.
-func (e *Executor) refuseStart(ctx context.Context, r Run, output string, cause error) error {
+func (e *Executor) refuseStart(ctx context.Context, r command.Run, output string, cause error) error {
 	e.removeCall(r.Session, r.Call, output)
 	if !definitiveRefusal(cause) {
 		return fmt.Errorf("executor: %s could not be admitted, and whether anything forked is unknown: %w", r.Call, cause)
@@ -69,7 +72,7 @@ func (e *Executor) refuseStart(ctx context.Context, r Run, output string, cause 
 		e.cfg.Logf("executor: record that %s did not start: %v", r.Call, err)
 		return fmt.Errorf("executor: %s was refused but its result could not be recorded: %w", r.Call, errors.Join(cause, err))
 	}
-	return fmt.Errorf("%w: %s was refused before anything forked: %w", ErrNotStarted, r.Call, cause)
+	return fmt.Errorf("%w: %s was refused before anything forked: %w", command.ErrNotStarted, r.Call, cause)
 }
 
 // definitiveRefusal says whether the log answered a refusal that proves nothing forked. Anything
@@ -88,7 +91,7 @@ func definitiveRefusal(err error) bool {
 	case errors.Is(err, ErrNoReaperLaunch), errors.Is(err, ErrNoFork):
 		// This executor decided not to fork, before asking anything. Nothing can have forked.
 		return true
-	case errors.Is(err, ErrStaleGeneration), errors.Is(err, sessionlog.ErrStaleGeneration),
+	case errors.Is(err, command.ErrStaleGeneration), errors.Is(err, sessionlog.ErrStaleGeneration),
 		errors.Is(err, sessionlog.ErrFenced), errors.Is(err, sessionlog.ErrHeld),
 		errors.Is(err, sessionlog.ErrNotPlanned), errors.Is(err, sessionlog.ErrResultExists),
 		errors.Is(err, sessionlog.ErrNoSession), errors.Is(err, sessionlog.ErrForbidden),

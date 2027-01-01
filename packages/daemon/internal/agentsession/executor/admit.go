@@ -1,3 +1,5 @@
+//go:build linux
+
 package executor
 
 import (
@@ -11,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -183,7 +186,7 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 			_ = instance.Close()
 		}
 		if errors.Is(err, sessionlog.ErrStaleGeneration) {
-			return nil, fmt.Errorf("%w: %w", ErrStaleGeneration, err)
+			return nil, fmt.Errorf("%w: %w", command.ErrStaleGeneration, err)
 		}
 		return nil, err
 	}
@@ -271,7 +274,7 @@ func (e *Executor) admitLaunch(ctx context.Context, session uuid.UUID, epoch int
 	}
 	if _, err := e.cfg.Log.ReserveToolAttempt(ctx, session, reporter, epoch, request); err != nil {
 		if errors.Is(err, sessionlog.ErrStaleGeneration) {
-			return uuid.Nil, uuid.Nil, fmt.Errorf("%w: %w", ErrStaleGeneration, err)
+			return uuid.Nil, uuid.Nil, fmt.Errorf("%w: %w", command.ErrStaleGeneration, err)
 		}
 		return uuid.Nil, uuid.Nil, err
 	}

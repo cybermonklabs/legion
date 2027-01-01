@@ -1,3 +1,5 @@
+//go:build linux
+
 package sim
 
 import (
@@ -29,6 +31,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	execcmd "github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -276,11 +279,11 @@ func (a toolArgs) token(name string) string {
 	return name
 }
 
-func (tl *tools) resolve(name string, args json.RawMessage) (executor.Program, error) {
+func (tl *tools) resolve(name string, args json.RawMessage) (execcmd.Program, error) {
 	var a toolArgs
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &a); err != nil {
-			return executor.Program{}, err
+			return execcmd.Program{}, err
 		}
 	}
 	token := a.token(name)
@@ -300,7 +303,7 @@ printf 'held %%s\n' "$!" >> "$SIM_DESCENDANTS"
 	script := fmt.Sprintf(`printf '%%s %%s\n' "$1" "$$" >> %s
 printf '%%s\n' "$1" >> %s
 %swhile [ ! -e %s/"$1" ]; do sleep 0.01; done`, shellQuote(tl.pids), shellQuote(tl.journal), spawn, shellQuote(tl.release))
-	return executor.Program{Argv: []string{"sh", "-c", script, "sh", token}}, nil
+	return execcmd.Program{Argv: []string{"sh", "-c", script, "sh", token}}, nil
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -482,6 +485,17 @@ type machine struct {
 
 	mu sync.RWMutex
 	ex *executor.Executor
+	// incarnations is every executor incarnation this machine registered, in creation order. The
+	// replay numbers a launch row's incarnation by it, as the model numbers its own.
+	incarnations []uuid.UUID
+}
+
+// incarnationIndex is an incarnation's 1-based place in creation order, 0 if this machine never
+// registered it.
+func (m *machine) incarnationIndex(id uuid.UUID) int64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return int64(slices.Index(m.incarnations, id) + 1)
 }
 
 var errNoExecutor = errors.New("sim: no executor serves the machine")
@@ -599,6 +613,7 @@ func (m *machine) start() {
 	ex.BindRegistration(incarnation)
 	m.mu.Lock()
 	m.ex = ex
+	m.incarnations = append(m.incarnations, incarnation)
 	m.mu.Unlock()
 }
 
