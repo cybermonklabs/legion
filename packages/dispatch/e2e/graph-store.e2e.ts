@@ -102,7 +102,7 @@ function presentedSchemas(page: Page, artifact: string): string[] {
 function schemaReads(page: Page): string[] {
   const reads: string[] = [];
   page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/api/v2/block-schema") {
+    if (new URL(request.url()).pathname === "/api/v2/schema") {
       reads.push(request.url());
     }
   });
