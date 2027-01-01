@@ -665,6 +665,26 @@ func TestCurlIgnoresItsCallersOpenSSLConfigurationAndPreload(t *testing.T) {
 
 func (w wrapper) printing(t *testing.T) wrapper {
 	t.Helper()
+	return w.loading(t, func(loader string) string {
+		return `#!/bin/sh
+if [ "$4 $5" = "-q -s" ]; then
+    exec ` + loader + ` "$@"
+fi
+l=$2
+c=$3
+shift 3
+printf '%s\0' "$@"
+for a do
+    case $a in
+        /dev/fd/*) ` + loader + ` --library-path "$l" "$c" -q -s "file://$a" ;;
+    esac
+done
+`
+	})
+}
+
+func (w wrapper) loading(t *testing.T, shim func(loader string) string) wrapper {
+	t.Helper()
 	real, err := filepath.EvalSymlinks(w.path)
 	if err != nil {
 		t.Fatal(err)
@@ -686,20 +706,7 @@ func (w wrapper) printing(t *testing.T) wrapper {
 	path := filepath.Join(root, "curl", "curl")
 	for name, data := range map[string]string{
 		path: string(script),
-		filepath.Join(root, "pkg", "musl", "lib", filepath.Base(loaders[0])): `#!/bin/sh
-if [ "$4 $5" = "-q -s" ]; then
-    exec '` + strings.ReplaceAll(loaders[0], "'", `'\''`) + `' "$@"
-fi
-l=$2
-c=$3
-shift 3
-printf '%s\0' "$@"
-for a do
-    case $a in
-        /dev/fd/*) '` + strings.ReplaceAll(loaders[0], "'", `'\''`) + `' --library-path "$l" "$c" -q -s "file://$a" ;;
-    esac
-done
-`,
+		filepath.Join(root, "pkg", "musl", "lib", filepath.Base(loaders[0])): shim("'" + strings.ReplaceAll(loaders[0], "'", `'\''`) + "'"),
 	} {
 		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 			t.Fatal(err)
@@ -1100,7 +1107,7 @@ func (w wrapper) gated(t *testing.T, gate string, stdin *os.File, env []string, 
 	return result{code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}
 }
 
-func holding(t *testing.T, dir, text string) []string {
+func leftover(t *testing.T, dir, mark, planted string) []string {
 	t.Helper()
 	var found []string
 	entries, err := os.ReadDir(dir)
@@ -1108,7 +1115,11 @@ func holding(t *testing.T, dir, text string) []string {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if data, err := os.ReadFile(filepath.Join(dir, e.Name())); err == nil && strings.Contains(string(data), text) {
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatalf("the test cannot read %s in the wrapper's TMPDIR: %v", e.Name(), err)
+		}
+		if strings.Contains(string(data), mark) || len(data) != 0 && string(data) != planted {
 			found = append(found, e.Name())
 		}
 	}
@@ -1121,28 +1132,43 @@ func TestCurlWrapperGivesCurlOnlyTheBytesItChecked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := t.TempDir()
+	realLs, err := exec.LookPath("ls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, lsBin := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "rm"), []byte(fakeRm), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(lsBin, "ls"), []byte("#!/bin/sh\n'"+strings.ReplaceAll(realLs, "'", `'\''`)+"' \"$@\"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	failing := w.loading(t, func(loader string) string {
+		return `#!/bin/sh
+case $9 in
+    c@/dev/fd/*) ` + loader + ` "$@"; exit 1 ;;
+esac
+exec ` + loader + ` "$@"
+`
+	})
 	t.Parallel()
-	const secret = "Bearer dummy"
-	header := "header = \"Authorization: " + secret + "\"\n"
+	header := "header = \"Authorization: Bearer dummy\"\n"
+	const replacement = "insecure\n"
 	for _, c := range []struct {
 		name, message string
 		code          int
-		run           func(t *testing.T, a authority, dir, tmp string) result
+		run           func(t *testing.T, a authority, dir, tmp, mark string) result
 	}{
 		{
 			"standard input that grows after the wrapper read it, named again by -K -", "names it a second time", 2,
-			func(t *testing.T, a authority, dir, tmp string) result {
-				input := writeFile(t, "input", "# safe\n")
+			func(t *testing.T, a authority, dir, tmp, mark string) result {
+				input := writeFile(t, "input", mark+"\n")
 				in, err := os.Open(input)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer in.Close()
-				return w.gated(t, fifo(t, dir), in, nil, func(int) {
+				return w.gated(t, fifo(t, dir), in, []string{"TMPDIR=" + tmp}, func(int) {
 					f, err := os.OpenFile(input, os.O_APPEND|os.O_WRONLY, 0)
 					if err != nil {
 						t.Error(err)
@@ -1155,28 +1181,48 @@ func TestCurlWrapperGivesCurlOnlyTheBytesItChecked(t *testing.T) {
 		},
 		{
 			"a file put at the name of the wrapper's file while it reads the next config", "the wrapper cannot create", 2,
-			func(t *testing.T, a authority, dir, tmp string) result {
+			func(t *testing.T, a authority, dir, tmp, mark string) result {
 				return w.gated(t, fifo(t, dir), nil, []string{"TMPDIR=" + tmp}, func(pid int) {
-					replacement := writeFile(t, "replacement", "insecure\n")
-					if err := os.Rename(replacement, filepath.Join(tmp, fmt.Sprintf("curl-wrapper.%d.3.0", pid))); err != nil {
+					planted := writeFile(t, "replacement", replacement)
+					if err := os.Rename(planted, filepath.Join(tmp, fmt.Sprintf("curl-wrapper.%d.3.0", pid))); err != nil {
 						t.Error(err)
 					}
-				}, curlArguments("-K", writeFile(t, "input", "# safe\n"), "--config", filepath.Join(dir, "gate"), a.url)...)
+				}, curlArguments("-K", writeFile(t, "input", mark+"\n"), "--config", filepath.Join(dir, "gate"), a.url)...)
 			},
 		},
 		{"an rm that fails", "could not remove", 2, removing(w, bin, realRm, "fail", header)},
 		{"an rm that gives the file another name", "with no other name", 2, removing(w, bin, realRm, "link", header)},
 		{"an rm that lets the file's owner write it", "readable by its owner alone", 2, removing(w, bin, realRm, "chmod", header)},
 		{
+			"an ls that fails after it shows the file", "ls did not show", 2,
+			func(t *testing.T, a authority, _, tmp, mark string) result {
+				env := []string{"TMPDIR=" + tmp, "PATH=" + lsBin + ":" + os.Getenv("PATH")}
+				return w.runInput(t, env, mark+"\n"+header, curlArguments("-K", "-", "--cacert", a.certificate, a.url)...)
+			},
+		},
+		{
+			"a pinned curl that fails after it reads back an empty config", "did not read back", 2,
+			func(t *testing.T, a authority, _, tmp, _ string) result {
+				return failing.runInput(t, []string{"TMPDIR=" + tmp}, "", curlArguments("-K", "-", "--cacert", a.certificate, a.url)...)
+			},
+		},
+		{
+			"a pinned curl that fails after it reads back a config", "did not read back", 2,
+			func(t *testing.T, a authority, _, tmp, mark string) result {
+				return failing.runInput(t, []string{"TMPDIR=" + tmp}, mark+"\n"+header, curlArguments("-K", "-", "--cacert", a.certificate, a.url)...)
+			},
+		},
+		{
 			"a TMPDIR that does not exist", "the wrapper cannot create", 2,
-			func(t *testing.T, a authority, dir, tmp string) result {
-				return w.runInput(t, []string{"TMPDIR=" + filepath.Join(tmp, "absent")}, header, curlArguments("-K", "-", a.url)...)
+			func(t *testing.T, a authority, dir, tmp, mark string) result {
+				return w.runInput(t, []string{"TMPDIR=" + filepath.Join(tmp, "absent")}, mark+"\n"+header, curlArguments("-K", "-", a.url)...)
 			},
 		},
 		{
 			"a config on standard input and in a file", "", 60,
-			func(t *testing.T, a authority, dir, tmp string) result {
-				return w.runInput(t, []string{"TMPDIR=" + tmp}, header, curlArguments("-K", "-", "-K", writeFile(t, "config", header), a.url)...)
+			func(t *testing.T, a authority, dir, tmp, mark string) result {
+				config := mark + "\n" + header
+				return w.runInput(t, []string{"TMPDIR=" + tmp}, config, curlArguments("-K", "-", "-K", writeFile(t, "config", config), a.url)...)
 			},
 		},
 	} {
@@ -1188,12 +1234,13 @@ func TestCurlWrapperGivesCurlOnlyTheBytesItChecked(t *testing.T) {
 				serve(rw, r)
 			})
 			dir, tmp := t.TempDir(), t.TempDir()
-			got := c.run(t, a, dir, tmp)
+			mark := "# the config of " + t.Name()
+			got := c.run(t, a, dir, tmp, mark)
 			if got.code != c.code || !strings.Contains(got.stderr, c.message) || (c.code == 2 && !strings.Contains(got.stderr, "curl wrapper: ")) || requests.Load() != 0 {
 				t.Fatalf("curl exited %d and the server answered %d requests, want %d with %q and none:\n%s", got.code, requests.Load(), c.code, c.message, got.stderr)
 			}
-			if held := holding(t, tmp, secret); len(held) != 0 {
-				t.Fatalf("the wrapper left %q in TMPDIR, which hold the config's bytes", held)
+			if left := leftover(t, tmp, mark, replacement); len(left) != 0 {
+				t.Fatalf("the wrapper left %q in TMPDIR, which hold the config's bytes or others that the test did not put there", left)
 			}
 		})
 	}
@@ -1208,9 +1255,9 @@ func fifo(t *testing.T, dir string) string {
 	return gate
 }
 
-func removing(w wrapper, bin, realRm, action, header string) func(t *testing.T, a authority, dir, tmp string) result {
-	return func(t *testing.T, a authority, _, tmp string) result {
+func removing(w wrapper, bin, realRm, action, header string) func(t *testing.T, a authority, dir, tmp, mark string) result {
+	return func(t *testing.T, a authority, _, tmp, mark string) result {
 		env := []string{"TMPDIR=" + tmp, "PATH=" + bin + ":" + os.Getenv("PATH"), "CURLWRAPPER_RM=" + action, "CURLWRAPPER_REAL_RM=" + realRm}
-		return w.runInput(t, env, header, curlArguments("-K", "-", a.url)...)
+		return w.runInput(t, env, mark+"\n"+header, curlArguments("-K", "-", a.url)...)
 	}
 }

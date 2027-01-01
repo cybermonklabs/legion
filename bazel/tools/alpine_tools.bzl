@@ -254,11 +254,12 @@ exec "$p/musl/lib/ld-musl-{arch}.so.1" --library-path "{library_path}" "$p/{prog
 _CURL_WRAPPER = r"""#!/bin/sh
 # {program} of Alpine {release}, run by the repository's musl loader with its own libraries.
 # This shell assigns no variable but those it exports for curl. A subshell reads the arguments and,
-# with the pinned curl, each config file they name once. It writes the bytes it checked to a file
-# of its own, which this shell opens and removes before curl starts, so curl parses those bytes and
-# no other reader shares its position in them. The subshell prints the commands that start curl,
-# which this shell evaluates; after the wrapper's own changes to the environment, they check that
-# each variable that --variable %name imports still holds the value this shell's caller gave it.
+# with the pinned curl, each config file they name once, and prints the commands that start curl.
+# This shell evaluates them: for each config it creates a new file, removes its name, checks through
+# its descriptor that only its owner may read it and it has no other name, writes the checked bytes
+# to it, reopens it read-only for curl and compares it, and exits 2 where a step fails. After the
+# wrapper's own changes to the environment, it checks that each variable that --variable %name
+# imports still holds the value its caller gave it.
 eval "$(
     nl='
 '
@@ -471,12 +472,12 @@ eval "$(
         opens="${{opens}}umask 377$nl{{ set -C; command exec $fd>$name; }} 2>/dev/null || {{ printf '%s\n' $quoted >&2; exit 2; }}${{nl}}set +C${{nl}}umask $mask$nl"
         quote "$m the wrapper could not remove $t, the name of the file that passes curl the config"
         opens="$opens$rm -f -- $name || {{ printf '%s\n' $quoted >&2; exit 2; }}$nl"
-        quote "$m $t is not a new file of the wrapper's own, readable by its owner alone and with no other name"
-        opens="$opens( IFS=' '; set -f; set -- \$($ls -nLd /dev/fd/$fd 2>/dev/null); [ \"\${{1%[.+]}}\" = -r-------- ] && [ \"\$2\" = 0 ] ) || {{ printf '%s\n' $quoted >&2; exit 2; }}$nl"
+        quote "$m ls did not show that $t is a new file of the wrapper's own, readable by its owner alone and with no other name"
+        opens="$opens( IFS=' '; set -f; s=\$($ls -nLd /dev/fd/$fd 2>/dev/null) || exit 1; set -- \$s; [ \"\${{1%[.+]}}\" = -r-------- ] && [ \"\$2\" = 0 ] ) || {{ printf '%s\n' $quoted >&2; exit 2; }}$nl"
         quote "$m the wrapper could not write the config it checked to its own file"
         opens="${{opens}}printf '%s' $data >&$fd && command exec $fd</dev/fd/$fd || {{ printf '%s\n' $quoted >&2; exit 2; }}$nl"
-        quote "$m the file that passes curl the config does not hold the bytes the wrapper checked"
-        opens="$opens[ \"\$($reader --variable c@/dev/fd/$fd --expand-write-out '{{{{c:url}}}}' file:///dev/null 2>/dev/null)\" = $want ] || {{ printf '%s\n' $quoted >&2; exit 2; }}$nl"
+        quote "$m the pinned curl did not read back, from the file that passes curl the config, the bytes the wrapper checked"
+        opens="$opens( c=\$($reader --variable c@/dev/fd/$fd --expand-write-out '{{{{c:url}}}}' file:///dev/null 2>/dev/null) || exit 1; [ \"\$c\" = $want ] ) || {{ printf '%s\n' $quoted >&2; exit 2; }}$nl"
         path=/dev/fd/$fd
     }}
     variable() {{
