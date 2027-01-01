@@ -373,7 +373,7 @@ func TestAProgramThatIgnoresTheCancelIsEndedAndTheNextRunGoesOnOnce(t *testing.T
 
 const (
 	words    = wasCancelled + ", because one call in it did not end: the tool call `make deploy` (Bash)"
-	workOn   = "Go on with your work where it stopped."
+	workOn   = "Go on with your work where it broke off."
 	wasCut   = "A turn of yours was interrupted"
 	question = "A question."
 )
