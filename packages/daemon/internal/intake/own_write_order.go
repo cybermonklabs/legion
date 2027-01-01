@@ -122,7 +122,7 @@ func SettleOwnWrites(ctx context.Context, pool *store.Pool, key string, from int
 			}
 			first := firstIssueFactAfter(log, row.ReadingSeq)
 			switch {
-			case first != nil && first.Seq <= next && ownStatusEvent(*first, row.Status):
+			case first != nil && first.Seq <= next && OwnStatusEvent(*first, row.Status):
 				continue
 			case first == nil && last <= row.ReadingSeq:
 				continue
@@ -144,6 +144,8 @@ func firstIssueFactAfter(log []DispatchIssue, seq int64) *DispatchIssue {
 	return nil
 }
 
-func ownStatusEvent(event DispatchIssue, status string) bool {
+// OwnStatusEvent reports whether event is the daemon's own write of the issue to status: an event
+// whose actor is the daemon's session alone, with no person, session or requester named.
+func OwnStatusEvent(event DispatchIssue, status string) bool {
 	return event.DaemonActor && event.PersonActor == "" && event.ActorSession == "" && event.Requester == "" && event.Status == status
 }

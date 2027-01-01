@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -57,18 +59,23 @@ func TestAHandoverEndsAtAWalkTheGrantRefusesWhileItsHolderReadFailed(t *testing.
 	const (
 		role   = "kept-handover-denied-unresolved"
 		holder = "ses_kept_handover_denied_unresolved"
+		sender = "ses_kept_handover_denied_sender"
 	)
-	harness := newListenerDeliveryHarnessOn(t, deniedGrantClientWith(t, []bus.ConnectOption{
-		bus.WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0))),
-	}, bus.KeptRoleCursorSubject(role)))
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00")
-	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
+	server, uri := testnats.StartConfig(t, listenerGrantConfig(), []string{"-js"}, false)
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, asListenerUser(t, uri),
+		bus.WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0)))))
+	if _, err := keepRoleMessage(harness.config, role, listenerCopy(role, sender, "the kept message"), bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	claimRoleBeyondTheSessionCache(t, harness, holder, role)
 	var reads atomic.Int32
+	holderRead, refused := make(chan struct{}), make(chan struct{})
+	letRead := sync.OnceFunc(func() { close(refused) })
+	t.Cleanup(letRead)
 	faultSessionReads(t, nil, harness.sessions, func(string) error {
 		if reads.Add(1) == 1 {
+			close(holderRead)
+			<-refused
 			return errors.New("the session bucket's read did not answer")
 		}
 		return nil
@@ -81,6 +88,11 @@ func TestAHandoverEndsAtAWalkTheGrantRefusesWhileItsHolderReadFailed(t *testing.
 	defer cancel()
 	pastItsHour := func() time.Time { return time.Now().Add(2 * roleKeepWindow) }
 	ended := startDrain(ctx, cfg, role, pastItsHour)
+	testwait.Receive(t, "the handover to read the holder's session", holderRead)
+	if err := server.Reload(t, listenerGrantConfig("$JS.API.STREAM.INFO."+bus.Stream)); err != nil {
+		t.Fatalf("leave the stream's reads out of the grant: %v", err)
+	}
+	letRead()
 
 	end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended)
 	if end.paused {

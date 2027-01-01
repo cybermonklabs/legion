@@ -18,22 +18,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-func authorSearch(text, author string) core.SearchParametersForTest {
+func authorSearch(text, author string) searchkit.SearchParametersForTest {
 	parameters := conditionSearch(text)
-	(*core.SearchParametersAuthorForTest(&parameters)) = author
+	(*searchkit.SearchParametersAuthorForTest(&parameters)) = author
 	return parameters
 }
 
-func authorOnItsPath(parameters core.SearchParametersForTest, path core.SearchBM25PathForTest, author string) core.SearchParametersForTest {
-	if path == core.SearchBM25AuthorForTest {
-		(*core.SearchParametersAuthorForTest(&parameters)) = author
+func authorOnItsPath(parameters searchkit.SearchParametersForTest, path searchkit.SearchBM25PathForTest, author string) searchkit.SearchParametersForTest {
+	if path == searchkit.SearchBM25AuthorForTest {
+		(*searchkit.SearchParametersAuthorForTest(&parameters)) = author
 	}
 	return parameters
 }
@@ -47,8 +48,8 @@ func authorIndexMissing(t testing.TB) store.SearchIndexSet {
 	return store.SearchIndexSet(1) << at
 }
 
-func authorReadAt(parameters core.SearchParametersForTest, depths core.SearchBM25DepthsForTest) string {
-	read, _ := core.SearchBM25ReadSQLForTest(core.SearchOneProjectForTest, core.SearchSinceForTest, core.SearchKindsCandidateKindsForTest((*core.SearchParametersKindsForTest(&parameters))), 0, core.SearchBM25AuthorForTest, depths)
+func authorReadAt(parameters searchkit.SearchParametersForTest, depths searchkit.SearchBM25DepthsForTest) string {
+	read, _ := searchkit.SearchBM25ReadSQLForTest(searchkit.SearchOneProjectForTest, searchkit.SearchSinceForTest, searchkit.SearchKindsCandidateKindsForTest((*searchkit.SearchParametersKindsForTest(&parameters))), 0, searchkit.SearchBM25AuthorForTest, depths)
 	return read
 }
 
@@ -66,20 +67,20 @@ func requireAuthorBody(tb testing.TB, name string, plan json.RawMessage, kind st
 			if !counts {
 				answered += node.Loops
 			}
-		case node.Type == "Index Scan" && node.Index == core.SearchBM25KindIndexForTest(kind) && strings.Contains(node.OrderBy, "<@>"):
+		case node.Type == "Index Scan" && node.Index == searchkit.SearchBM25KindIndexForTest(kind) && strings.Contains(node.OrderBy, "<@>"):
 			scanned += node.Loops
 		}
 	}
 	if (answered > 0) != fromAuthor || (scanned > 0) == fromAuthor {
 		tb.Errorf("%s: the author's rows of %s answered %v times and the ordered scan of %s ran %v times; want the author's rows to answer: %t, and the scan otherwise:\n%s",
-			name, kind, answered, core.SearchBM25KindIndexForTest(kind), scanned, fromAuthor, explaintest.Outline(tb, plan))
+			name, kind, answered, searchkit.SearchBM25KindIndexForTest(kind), scanned, fromAuthor, explaintest.Outline(tb, plan))
 	}
 }
 
-func requireSameCandidates(t *testing.T, name string, got, want core.SearchBM25ReadForTest) {
+func requireSameCandidates(t *testing.T, name string, got, want searchkit.SearchBM25ReadForTest) {
 	t.Helper()
-	if !slices.Equal(core.SearchBM25ReadListsForTest(&got), core.SearchBM25ReadListsForTest(&want)) || !slices.Equal(core.SearchBM25ReadKindsForTest(&got), core.SearchBM25ReadKindsForTest(&want)) || !slices.Equal(core.SearchBM25ReadIdsForTest(&got), core.SearchBM25ReadIdsForTest(&want)) {
-		t.Errorf("%s answers %v %v %v, want the narrow read's %v %v %v", name, core.SearchBM25ReadListsForTest(&got), core.SearchBM25ReadKindsForTest(&got), core.SearchBM25ReadIdsForTest(&got), core.SearchBM25ReadListsForTest(&want), core.SearchBM25ReadKindsForTest(&want), core.SearchBM25ReadIdsForTest(&want))
+	if !slices.Equal(searchkit.SearchBM25ReadListsForTest(&got), searchkit.SearchBM25ReadListsForTest(&want)) || !slices.Equal(searchkit.SearchBM25ReadKindsForTest(&got), searchkit.SearchBM25ReadKindsForTest(&want)) || !slices.Equal(searchkit.SearchBM25ReadIdsForTest(&got), searchkit.SearchBM25ReadIdsForTest(&want)) {
+		t.Errorf("%s answers %v %v %v, want the narrow read's %v %v %v", name, searchkit.SearchBM25ReadListsForTest(&got), searchkit.SearchBM25ReadKindsForTest(&got), searchkit.SearchBM25ReadIdsForTest(&got), searchkit.SearchBM25ReadListsForTest(&want), searchkit.SearchBM25ReadKindsForTest(&want), searchkit.SearchBM25ReadIdsForTest(&want))
 	}
 }
 
@@ -95,33 +96,33 @@ func TestAnAuthorsMatchesAreReadFromTheAuthorsItemsUpToTheCutoff(t *testing.T) {
 	writeConditionDecoys(t, w, 20)
 	apitest.DrainSearchItems(t, ctx, w.database)
 	parameters := authorSearch("lantern keeper", "bob")
-	if path := testserver.SearchPathOf(t, w.database, parameters); path != core.SearchBM25AuthorForTest {
+	if path := testserver.SearchPathOf(t, w.database, parameters); path != searchkit.SearchBM25AuthorForTest {
 		t.Fatalf("a search by an author reads on path %s, want author", path)
 	}
 	var ranked []string
 	for _, id := range bm25CommentTextOrder(t, ctx, w.database, "lantern keeper", strong, medium, weak) {
 		ranked = append(ranked, "comment "+id)
 	}
-	narrow := bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
+	narrow := bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, searchkit.SearchBM25NarrowForTest), searchkit.SearchBM25NarrowForTest, parameters)
 	for _, row := range []struct {
 		name       string
-		depths     core.SearchBM25DepthsForTest
+		depths     searchkit.SearchBM25DepthsForTest
 		fromAuthor bool
 	}{
-		{"production's depths", core.SearchBM25ProductionDepthsForTest, true},
-		{"as many matches as the cutoff", withCutoff(core.SearchBM25ProductionDepthsForTest, 3), true},
-		{"one match past the cutoff", withCutoff(core.SearchBM25ProductionDepthsForTest, 2), false},
+		{"production's depths", searchkit.SearchBM25ProductionDepthsForTest, true},
+		{"as many matches as the cutoff", withCutoff(searchkit.SearchBM25ProductionDepthsForTest, 3), true},
+		{"one match past the cutoff", withCutoff(searchkit.SearchBM25ProductionDepthsForTest, 2), false},
 	} {
 		read := authorReadAt(parameters, row.depths)
-		plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, core.SearchBM25AuthorForTest, parameters)
+		plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, searchkit.SearchBM25AuthorForTest, parameters)
 		requireAuthorBody(t, row.name, plan, "comment", row.fromAuthor)
-		got := bm25ReadAnswerOf(t, ctx, w.database, read, core.SearchBM25AuthorForTest, parameters)
+		got := bm25ReadAnswerOf(t, ctx, w.database, read, searchkit.SearchBM25AuthorForTest, parameters)
 		requireSameCandidates(t, row.name, got, narrow)
 		if body := bm25BodyList(got); !slices.Equal(body, ranked) {
 			t.Errorf("%s: the body list is %v, want bob's three matches by their text scores %v", row.name, body, ranked)
 		}
 	}
-	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
+	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, searchkit.SearchBM25NarrowForTest), searchkit.SearchBM25NarrowForTest, parameters)
 	explaintest.RequireControlFails(t, "the narrow read of the same search", "the control",
 		"a read that answered from the author's items from one that scanned the kind's index in score order",
 		plan, func(tb testing.TB) { requireAuthorBody(tb, "the control", plan, "comment", true) })
@@ -133,23 +134,23 @@ func TestAnAuthorsItemsAreReadOnlyWhereTheCountSaysTheyCanAnswer(t *testing.T) {
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	for _, row := range []struct {
 		name    string
-		kinds   core.SearchKindsForTest
+		kinds   searchkit.SearchKindsForTest
 		matched int64
 		want    bool
 	}{
 		{"one kind, as many matches as the cutoff", comments, contracts.SearchKindDepth, true},
 		{"one kind, one match past the cutoff", comments, contracts.SearchKindDepth + 1, false},
 		{"every kind, one match past the cutoff", 0, contracts.SearchKindDepth + 1, true},
-		{"every kind, as many matches as the count's cap", 0, core.SearchTotalCapForTest, true},
-		{"every kind, a count that ended at its cap", 0, core.SearchTotalCapForTest + 1, false},
+		{"every kind, as many matches as the count's cap", 0, searchkit.SearchTotalCapForTest, true},
+		{"every kind, a count that ended at its cap", 0, searchkit.SearchTotalCapForTest + 1, false},
 	} {
 		parameters := authorSearch("lantern keeper", "bob")
-		(*core.SearchParametersKindsForTest(&parameters)) = row.kinds
-		if got := core.SearchParametersReadsAuthorItemsForTest(parameters, &row.matched); got != row.want {
+		(*searchkit.SearchParametersKindsForTest(&parameters)) = row.kinds
+		if got := searchkit.SearchParametersReadsAuthorItemsForTest(parameters, &row.matched); got != row.want {
 			t.Errorf("%s: %d matches read the author's items: %t, want %t", row.name, row.matched, got, row.want)
 		}
 	}
-	if core.SearchParametersReadsAuthorItemsForTest(authorSearch("lantern keeper", "bob"), nil) {
+	if searchkit.SearchParametersReadsAuthorItemsForTest(authorSearch("lantern keeper", "bob"), nil) {
 		t.Error("a search whose matches were not counted reads the author's items")
 	}
 }
@@ -168,13 +169,13 @@ func TestTheAuthorReadAnswersTheNarrowReadsCandidates(t *testing.T) {
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	for _, author := range []string{"", "alice", "bob", "nobody"} {
 		for _, text := range []string{"lantern keeper", "lantern", conditionPhrase, "keeper -lit", "the -ferry", "the"} {
-			for _, kinds := range []core.SearchKindsForTest{0, comments} {
+			for _, kinds := range []searchkit.SearchKindsForTest{0, comments} {
 				for _, cutoff := range []int{contracts.SearchKindDepth, 2} {
 					parameters := authorSearch(text, author)
-					(*core.SearchParametersKindsForTest(&parameters)) = kinds
-					got := bm25ReadAnswerOf(t, ctx, w.database, authorReadAt(parameters, withCutoff(core.SearchBM25ProductionDepthsForTest, cutoff)), core.SearchBM25AuthorForTest, parameters)
-					want := bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
-					if text == "lantern keeper" && author == "bob" && len(core.SearchBM25ReadIdsForTest(&want)) == 0 {
+					(*searchkit.SearchParametersKindsForTest(&parameters)) = kinds
+					got := bm25ReadAnswerOf(t, ctx, w.database, authorReadAt(parameters, withCutoff(searchkit.SearchBM25ProductionDepthsForTest, cutoff)), searchkit.SearchBM25AuthorForTest, parameters)
+					want := bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, searchkit.SearchBM25NarrowForTest), searchkit.SearchBM25NarrowForTest, parameters)
+					if text == "lantern keeper" && author == "bob" && len(searchkit.SearchBM25ReadIdsForTest(&want)) == 0 {
 						t.Fatal("the narrow read finds nothing of bob's, so this test compares nothing")
 					}
 					requireSameCandidates(t, "the author read of "+text+" by "+author, got, want)
@@ -184,7 +185,7 @@ func TestTheAuthorReadAnswersTheNarrowReadsCandidates(t *testing.T) {
 	}
 }
 
-func bm25ScoredRows(t *testing.T, ctx context.Context, database *store.Store, read string, path core.SearchBM25PathForTest, parameters core.SearchParametersForTest) []string {
+func bm25ScoredRows(t *testing.T, ctx context.Context, database *store.Store, read string, path searchkit.SearchBM25PathForTest, parameters searchkit.SearchParametersForTest) []string {
 	t.Helper()
 	const columns = "select list, kind, id, written_at\n"
 	if strings.Count(read, columns) != 1 {
@@ -196,16 +197,16 @@ func bm25ScoredRows(t *testing.T, ctx context.Context, database *store.Store, re
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := core.ReadSearchEngineForTest(ctx, tx, (*core.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
-		t.Fatalf("read %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
+		t.Fatalf("read %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
-	if _, err := tx.Exec(ctx, core.SearchBM25ReadPlanSettingsForTest); err != nil {
+	if _, err := tx.Exec(ctx, searchkit.SearchBM25ReadPlanSettingsForTest); err != nil {
 		t.Fatal(err)
 	}
-	_, names := core.SearchParametersBm25ReadForTest(parameters, path)
+	_, names := searchkit.SearchParametersBm25ReadForTest(parameters, path)
 	scored := strings.Replace(read, columns, "select concat_ws(' ', list, kind, id, first, second)\n", 1)
-	rows, err := tx.Query(ctx, scored, core.SearchBM25ReadArgumentsForTest(parameters, engine, names)...)
+	rows, err := tx.Query(ctx, scored, searchkit.SearchBM25ReadArgumentsForTest(parameters, engine, names)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,35 +226,35 @@ func TestAnAuthorsHiddenMatchesMoveNoReadAndNoScore(t *testing.T) {
 		apitest.SearchComment(t, f.Handler, "VAULT-1", "alice", conditionMatch(at%5+1))
 	}
 	apitest.DrainSearchItems(t, ctx, f.Database)
-	(*core.SearchParametersTextForTest(&parameters)), (*core.SearchParametersAuthorForTest(&parameters)) = "lantern keeper", "alice"
-	(*core.SearchParametersKindsForTest(&parameters)), _ = search.ParseSearchKindsForTest([]string{"comment"})
+	(*searchkit.SearchParametersTextForTest(&parameters)), (*searchkit.SearchParametersAuthorForTest(&parameters)) = "lantern keeper", "alice"
+	(*searchkit.SearchParametersKindsForTest(&parameters)), _ = search.ParseSearchKindsForTest([]string{"comment"})
 	everything := parameters
-	(*core.SearchParametersViewerForTest(&everything)) = apitest.EveryProjectViewer
-	if path := testserver.SearchPathOf(t, f.Database, everything); path != core.SearchBM25NarrowForTest {
+	(*searchkit.SearchParametersViewerForTest(&everything)) = apitest.EveryProjectViewer
+	if path := testserver.SearchPathOf(t, f.Database, everything); path != searchkit.SearchBM25NarrowForTest {
 		t.Fatalf("a reader of every project reads alice's %d matches on path %s, want narrow, or her hidden matches cross no cutoff", contracts.SearchKindDepth+3, path)
 	}
 	counted := presentCountedRead(t, ctx, f.Database, parameters)
-	if core.SearchBM25ReadPathForTest(&counted) != core.SearchBM25AuthorForTest.String() || (*core.SearchBM25ReadMatchedForTest(&counted)) == nil || *(*core.SearchBM25ReadMatchedForTest(&counted)) != 2 {
-		t.Errorf("bob's search by alice reads on path %s and counts %v, want path author and the two comments he may read", core.SearchBM25ReadPathForTest(&counted), (*core.SearchBM25ReadMatchedForTest(&counted)))
+	if searchkit.SearchBM25ReadPathForTest(&counted) != searchkit.SearchBM25AuthorForTest.String() || (*searchkit.SearchBM25ReadMatchedForTest(&counted)) == nil || *(*searchkit.SearchBM25ReadMatchedForTest(&counted)) != 2 {
+		t.Errorf("bob's search by alice reads on path %s and counts %v, want path author and the two comments he may read", searchkit.SearchBM25ReadPathForTest(&counted), (*searchkit.SearchBM25ReadMatchedForTest(&counted)))
 	}
-	read := authorReadAt(parameters, core.SearchBM25ProductionDepthsForTest)
-	plan := testserver.ExplainBM25Read(t, ctx, f.Database, "explain (analyze, format json) ", read, core.SearchBM25AuthorForTest, parameters)
+	read := authorReadAt(parameters, searchkit.SearchBM25ProductionDepthsForTest)
+	plan := testserver.ExplainBM25Read(t, ctx, f.Database, "explain (analyze, format json) ", read, searchkit.SearchBM25AuthorForTest, parameters)
 	requireAuthorBody(t, "bob's read past alice's hidden matches", plan, "comment", true)
 	requireOpenNotVault(t, "bob's read", bm25BodyList(counted), open, vault)
 
-	scanned := bm25ScoredRows(t, ctx, f.Database, testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
+	scanned := bm25ScoredRows(t, ctx, f.Database, testserver.Bm25ReadOn(parameters, searchkit.SearchBM25NarrowForTest), searchkit.SearchBM25NarrowForTest, parameters)
 	for _, row := range []struct {
 		name   string
 		cutoff int
 	}{{"answered from alice's rows", contracts.SearchKindDepth}, {"answered by the ordered scan", 1}} {
-		got := bm25ScoredRows(t, ctx, f.Database, authorReadAt(parameters, withCutoff(core.SearchBM25ProductionDepthsForTest, row.cutoff)), core.SearchBM25AuthorForTest, parameters)
+		got := bm25ScoredRows(t, ctx, f.Database, authorReadAt(parameters, withCutoff(searchkit.SearchBM25ProductionDepthsForTest, row.cutoff)), searchkit.SearchBM25AuthorForTest, parameters)
 		if !slices.Equal(got, scanned) {
 			t.Errorf("bob's read %s is %v, want the narrow read's rows, order and scores %v", row.name, got, scanned)
 		}
 	}
 
 	without := bm25ReadWithoutOwnerFilter(t, read)
-	controlPlan := testserver.ExplainBM25Read(t, ctx, f.Database, "explain (analyze, format json) ", without, core.SearchBM25AuthorForTest, parameters)
+	controlPlan := testserver.ExplainBM25Read(t, ctx, f.Database, "explain (analyze, format json) ", without, searchkit.SearchBM25AuthorForTest, parameters)
 	explaintest.RequireControlFails(t, "bob's read past alice's hidden matches without its owner filter", "the control",
 		"a read that hidden matches leave on the author's rows from one that they move to the ordered scan",
 		controlPlan, func(tb testing.TB) { requireAuthorBody(tb, "the control", controlPlan, "comment", true) })
@@ -300,18 +301,18 @@ func TestAnAuthorsCountReadsTheAuthorsItemsAndNotEveryHit(t *testing.T) {
 		t.Fatal(err)
 	}
 	apitest.DrainThenAnalyze(t, ctx, database, "vacuum analyze search_items")
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Author: "bob", Limit: core.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Author: "bob", Limit: searchkit.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-	if counted := presentCountedRead(t, ctx, database, parameters); (*core.SearchBM25ReadMatchedForTest(&counted)) == nil || *(*core.SearchBM25ReadMatchedForTest(&counted)) != theirs {
-		t.Fatalf("the count of bob's matches is %v, want %d", (*core.SearchBM25ReadMatchedForTest(&counted)), theirs)
+	if counted := presentCountedRead(t, ctx, database, parameters); (*searchkit.SearchBM25ReadMatchedForTest(&counted)) == nil || *(*searchkit.SearchBM25ReadMatchedForTest(&counted)) != theirs {
+		t.Fatalf("the count of bob's matches is %v, want %d", (*searchkit.SearchBM25ReadMatchedForTest(&counted)), theirs)
 	}
-	engine, err := core.ReadSearchEngineForTest(ctx, database.Pool, (*core.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngineForTest(ctx, database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	explain := func() json.RawMessage {
-		settings, _ := core.SearchParametersCountScanForTest(parameters)
-		return explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, core.SearchParametersBm25CountForTest(parameters), settings, core.SearchBM25CountArgumentsForTest(parameters, engine)...)
+		settings, _ := searchkit.SearchParametersCountScanForTest(parameters)
+		return explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, searchkit.SearchParametersBm25CountForTest(parameters), settings, searchkit.SearchBM25CountArgumentsForTest(parameters, engine)...)
 	}
 	requireCountReads(t, "the count of bob's matches", explain(), theirs)
 
@@ -351,11 +352,11 @@ func TestAnAuthorSearchIsAsBeforeWhileTheAuthorIndexIsMissing(t *testing.T) {
 		}
 	}
 	parameters := authorSearch("lantern keeper", "bob")
-	(*core.SearchParametersMissingIndexesForTest(&parameters)) = authorIndexMissing(t)
-	if path := testserver.SearchPathOf(t, w.database, parameters); path != core.SearchBM25NarrowForTest {
+	(*searchkit.SearchParametersMissingIndexesForTest(&parameters)) = authorIndexMissing(t)
+	if path := testserver.SearchPathOf(t, w.database, parameters); path != searchkit.SearchBM25NarrowForTest {
 		t.Errorf("without %s the search reads on path %s, want narrow", store.SearchAuthorIndex, path)
 	}
-	if settings, reset := core.SearchParametersCountScanForTest(parameters); len(settings) != 0 || len(reset) != 0 {
+	if settings, reset := searchkit.SearchParametersCountScanForTest(parameters); len(settings) != 0 || len(reset) != 0 {
 		t.Errorf("without %s the count runs under %v, want no setting", store.SearchAuthorIndex, settings)
 	}
 }
@@ -401,15 +402,15 @@ func TestAnAuthorsCountInEveryFormAsksForTheAuthorAlone(t *testing.T) {
 	t.Parallel()
 	const asked = "s.author->>'id' = $"
 	cut := time.Now()
-	for set := range core.SearchKindsForTest(len((*core.SearchStatementsByKindsForTest))) {
+	for set := range searchkit.SearchKindsForTest(len((*searchkit.SearchStatementsByKindsForTest))) {
 		for _, projects := range [][]string{nil, {"HARBOUR", "PILOT"}} {
 			for _, until := range []*time.Time{nil, &cut} {
 				parameters := authorSearch("lantern keeper", "bob")
-				(*core.SearchParametersKindsForTest(&parameters)) = set
-				(*core.SearchParametersProjectsForTest(&parameters)) = projects
-				(*core.SearchParametersUntilForTest(&parameters)) = until
-				count := core.SearchParametersBm25CountForTest(parameters)
-				filters, alone := strings.Count(count, asked), strings.Count(count, core.SearchNobodysItemForTest)
+				(*searchkit.SearchParametersKindsForTest(&parameters)) = set
+				(*searchkit.SearchParametersProjectsForTest(&parameters)) = projects
+				(*searchkit.SearchParametersUntilForTest(&parameters)) = until
+				count := searchkit.SearchParametersBm25CountForTest(parameters)
+				filters, alone := strings.Count(count, asked), strings.Count(count, searchkit.SearchNobodysItemForTest)
 				if filters == 0 || alone != filters {
 					t.Errorf("set %d of kinds, projects %v, until a time %t: %d of the count's %d author filters ask for the author alone, want all of at least one; the others also pass a search with no author, so no index by author serves them",
 						set, projects, until != nil, alone, filters)
@@ -424,16 +425,16 @@ func TestNoSearchOfACommonWordScansAllOfAnAuthorsItems(t *testing.T) {
 	t.Parallel()
 	database := newCountWorld(t)
 	ctx := context.Background()
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Author: "bob", Limit: core.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Author: "bob", Limit: searchkit.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-	engine, err := core.ReadSearchEngineForTest(ctx, database.Pool, (*core.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngineForTest(ctx, database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, _ := core.SearchParametersCountScanForTest(parameters)
-	count := core.SearchParametersBm25CountForTest(parameters)
-	requireAuthorBitmapUnlikeControl(t, "the count", database, settings, count, settings, strings.ReplaceAll(count, core.SearchNobodysItemForTest, ""),
-		core.SearchBM25CountArgumentsForTest(parameters, engine)...)
+	settings, _ := searchkit.SearchParametersCountScanForTest(parameters)
+	count := searchkit.SearchParametersBm25CountForTest(parameters)
+	requireAuthorBitmapUnlikeControl(t, "the count", database, settings, count, settings, strings.ReplaceAll(count, searchkit.SearchNobodysItemForTest, ""),
+		searchkit.SearchBM25CountArgumentsForTest(parameters, engine)...)
 
 	var source string
 	var configured []string
@@ -457,6 +458,7 @@ func TestNoSearchOfACommonWordScansAllOfAnAuthorsItems(t *testing.T) {
 		name, value, _ := strings.Cut(setting, "=")
 		settings = append(settings, "set local "+name+" = "+store.QuoteLiteral(value))
 	}
+	settings = append(settings, "set local random_page_cost = 1")
 	requireAuthorBitmapUnlikeControl(t, "search_author_words", database, settings, statement, append(slices.Clone(settings), "set local enable_indexscan = on"), statement,
 		"bob", "issue", "'orreri'")
 }
@@ -480,7 +482,7 @@ func TestAnAuthorsCountPutsTheReadsSettingsBack(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			parameters := authorSearch("lantern keeper", "bob")
-			(*core.SearchParametersBuiltinForTest(&parameters)) = tt.builtin
+			(*searchkit.SearchParametersBuiltinForTest(&parameters)) = tt.builtin
 			ctx := t.Context()
 			tx, err := api.ServerBeginKeywordReadForTest(w.served, ctx, parameters, time.Minute)
 			if err != nil {
@@ -506,18 +508,18 @@ func TestAnAuthorsCountPutsTheReadsSettingsBack(t *testing.T) {
 				return names
 			}
 			before := read()
-			engine, err := core.ReadSearchEngineForTest(ctx, tx, (*core.SearchParametersTextForTest(&parameters)))
+			engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
 			if err != nil {
 				t.Fatal(err)
 			}
-			matched, err := core.CountAuthorFirstForTest(ctx, tx, parameters, engine, time.Now().Add(time.Minute))
+			matched, err := searchkit.CountAuthorFirstForTest(ctx, tx, parameters, engine, time.Now().Add(time.Minute))
 			if err != nil || matched == nil || *matched != 1 {
 				t.Fatalf("the count of bob's matches is %v, %v; want his one comment", matched, err)
 			}
 			if left := changed(before, read()); len(left) > 0 {
 				t.Errorf("after the count the read runs with other values of %v than before it", left)
 			}
-			settings, _ := core.SearchParametersCountScanForTest(parameters)
+			settings, _ := searchkit.SearchParametersCountScanForTest(parameters)
 			for _, setting := range settings {
 				if _, err := tx.Exec(ctx, setting); err != nil {
 					t.Fatalf("%s: %v", setting, err)

@@ -13,18 +13,6 @@
   },
   {
     "Package": "cmd/listener",
-    "Function": "createListenerDurable",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "durableReceiver.prepare reads the durable again before creating it after a lost answer",
-    "Kind": "write",
-    "OnLoss": "reads-back",
-    "Holds": "none",
-    "Test": "cmd/listener.TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers",
-    "Source": "main"
-  },
-  {
-    "Package": "cmd/listener",
     "Function": "durableInfo",
     "Helper": "bus.namedRequests",
     "Calls": 1,
@@ -358,6 +346,18 @@
     "Holds": "none",
     "Test": "cmd/listener.TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect",
     "Source": "main"
+  },
+  {
+    "Package": "internal/bus",
+    "Function": "Client.CreateConsumer",
+    "Helper": "requestConfirmed",
+    "Calls": 1,
+    "RecoversIn": "dispatch/delivery addDurable under finishTakeOver.retryHeld, which waits for Reconnected before repeating the same-config create; cmd/listener.createListenerDurable under durableReceiver.prepare, which reads the durable again before it creates it after a lost answer",
+    "Kind": "write-twice-safe",
+    "OnLoss": "sends-again",
+    "Holds": "none",
+    "Test": "internal/dispatch/delivery.TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying; cmd/listener.TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers",
+    "Source": "INFRA-10477"
   },
   {
     "Package": "internal/bus",
@@ -849,18 +849,6 @@
     "OnLoss": "reads-back",
     "Holds": "none",
     "Test": "internal/cistore.TestAWriteLostWithItsConnectionWaitsForReconnectAndRetries",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/dispatch/delivery",
-    "Function": "addDurable",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "finishTakeOver.retryHeld; waits for Reconnected before repeating the same-config create",
-    "Kind": "write-twice-safe",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "internal/dispatch/delivery.TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying",
     "Source": "INFRA-8447"
   },
   {

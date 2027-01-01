@@ -35,12 +35,8 @@ import (
 // and a credential with a keeper, which only Dial takes.
 type ConnectOption interface{ apply(*connectOpts) }
 
-// DialOption is a ConnectOption that Dial honours: WithProcessCredential, WithCredential,
-// WithConnectInBackground, WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect,
-// WithWriteDeadline, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock,
-// WithReconnectWait, WithRedialWait, WithRefusedSubscriptions, WithConnectionChanges, and First and
-// After of a StartTries. Dial's name and environment are its parameters, so WithName and
-// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// DialOption is a ConnectOption that Dial honours too. Dial's name and environment are its parameters, so
+// WithName and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
@@ -58,6 +54,7 @@ type connectOpts struct {
 	streamMaxBytes              int64
 	streamMessageTTL            bool
 	interestRetention           bool
+	keptSearchesInTurn          bool
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
@@ -236,6 +233,14 @@ func WithKeptBuckets(buckets ...string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
 }
 
+// WithKeptSearchesInTurn makes the client send one NextKeptOfAnyRole at a time, which is how
+// NextKeptMessage and a walk of the kept messages read: nats-server holds every publish back while it
+// searches. NextStoredMessage takes no turn. A caller waits for its turn as long as its context lasts,
+// so it does not fit reads that share a short deadline.
+func WithKeptSearchesInTurn() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.keptSearchesInTurn = true })
+}
+
 func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.environment = lookup })
 }
@@ -314,8 +319,8 @@ func WithStreamMessageReads() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMessageReads = true })
 }
 
-func WithPublishRefusalsUnlogged() ConnectOption {
-	return clientOption(func(o *connectOpts) { o.publishRefusalsUnlogged = true })
+func WithPublishRefusalsUnlogged() DialOption {
+	return func(o *connectOpts) { o.publishRefusalsUnlogged = true }
 }
 
 func withLossAtOnce() ConnectOption {
@@ -410,8 +415,9 @@ type Client struct {
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
 	sessionConsumers            atomic.Pointer[SessionConsumers]
-	deleteFinished              atomic.Pointer[func(sessionID string)]
+	deleteFinished              atomic.Pointer[func(sessionID string, owed uint64)]
 	closeSettleBound            time.Duration
+	keptSearch                  chan struct{}
 	mu                          sync.Mutex
 
 	eventWork         sync.WaitGroup
@@ -501,7 +507,7 @@ type Client struct {
 	storedReads             storedReadGate
 	finishedTakeovers       finishedTakeovers
 	subjectGuard            JetStreamAPI
-	acknowledgedSends       atomic.Pointer[func(time.Duration)]
+	acknowledgedSends       atomic.Pointer[func(AcknowledgedSend)]
 	batchVersionMu          sync.Mutex
 	batchVersionLife        <-chan struct{}
 	batchVersion            string
@@ -596,6 +602,9 @@ func prepareDial(ctx context.Context, name string, urls []string, environment fu
 		return nil, err
 	}
 	settings := opts.connectionSettings(credential)
+	if opts.publishRefusalsUnlogged {
+		settings = allOf(settings, unloggedPublishRefusals(func(*nats.Conn, error) {}))
+	}
 	lines := newCallbackLines(opts.logger, name)
 	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil, firstRound: opts.firstRound}
 	dial := func(first nats.Option) (*nats.Conn, error) {
@@ -766,6 +775,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		operatorMade:                operatorMade,
 		logger:                      opts.logger,
 		messageIDKey:                opts.messageIDKey,
+	}
+	if opts.keptSearchesInTurn {
+		c.keptSearch = make(chan struct{}, 1)
 	}
 	c.subjectGuard = JetStreamAPI{Requests: c.APIRequester(), Unreadable: opts.unreadable.counter}
 	if opts.publishRefusalsUnlogged {
@@ -965,7 +977,7 @@ func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, ti
 	js, err := jetStreamOn(conn, 0, nats.MaxWait(timeout))
 	if err == nil {
 		var subjects []string
-		reads := c.readsOwnRefusals(conn, requestsUnder(ctx, js))
+		reads := c.readsOwnRefusals(conn, requestsUnder(withDefiniteWait(ctx, timeout), js))
 		if subjects, err = readStreamSubjects(reads); err == nil {
 			c.keepSubjects(started, subjects)
 			return true
@@ -1482,7 +1494,6 @@ func (c *Client) ReleaseFailed(subject string) { c.releaseFailed(jetStreamSubscr
 func (c *Client) ReleaseFailedCore(subject string) { c.releaseFailed(coreSubscription, subject) }
 
 func (c *Client) releaseFailed(transport subscriptionTransport, subject string) {
-	c.beforeFailedReleaseForTest()
 	c.subscriptionsMu.Lock()
 	subscription := c.slotLocked(transport, subject)
 	c.awaitBindLocked(subscription)
@@ -1722,8 +1733,7 @@ func (c *Client) resendRefusedCore(subscription *recoverableSubscription) error 
 	c.subscriptionsMu.Lock()
 	if subscription.active == sub {
 		if c.Conn == conn && reconnectsOf(conn) == reconnects {
-			late, _ := heard.find(conn, refusesSubscription(attempt.refusedBy))
-			subscription.refused = late != nil
+			subscription.refused = heard.refused(conn, attempt.refusedBy) != nil
 		}
 	}
 	c.subscriptionsMu.Unlock()
@@ -1763,6 +1773,9 @@ func (c *Client) sendCore(registration recoverableSubscription, heard *errorWatc
 	ctx, cancel := context.WithTimeout(context.Background(), coreSendAnswerWait)
 	defer cancel()
 	refusal = heard.subscriptionRefusal(ctx, conn, reconnects, registration.refusedBy)
+	if errors.Is(refusal, context.DeadlineExceeded) {
+		refusal = fmt.Errorf("the server's answer was not clear within %s: %w", coreSendAnswerWait, refusal)
+	}
 	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
 		c.releaseAttempt(conn, sub)
 		return nil, nil, errSendSuperseded
@@ -2327,9 +2340,15 @@ const (
 	maxBytesExceeded    = "maximum bytes exceeded"
 )
 
-func streamFull(err error) error {
+// IsStreamFull reports whether JetStream refused a write because the stream reached its byte limit.
+func IsStreamFull(err error) bool {
 	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded {
+	return errors.Is(err, ErrStreamFull) ||
+		errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded
+}
+
+func streamFull(err error) error {
+	if IsStreamFull(err) && !errors.Is(err, ErrStreamFull) {
 		return fmt.Errorf("%w: %w", ErrStreamFull, err)
 	}
 	return err
@@ -2337,11 +2356,12 @@ func streamFull(err error) error {
 
 var ErrDuplicateInProcess = errors.New("a publish under the same message id is still in process")
 
-const jsStreamDuplicateMessageConflict = 10158
+// StreamDuplicateInProcess is the server's code for ErrDuplicateInProcess.
+const StreamDuplicateInProcess = 10158
 
 func duplicateInProcess(err error) error {
 	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamDuplicateMessageConflict {
+	if errors.As(err, &apiErr) && apiErr.ErrorCode == StreamDuplicateInProcess {
 		return fmt.Errorf("%w: %w", ErrDuplicateInProcess, err)
 	}
 	return err
@@ -2401,10 +2421,13 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 	return ack.Duplicate, err
 }
 
+// StoredAck is a stream's acknowledgement of a publish. Bytes is what the message adds to a file
+// stream's size, its subject and headers included; PublishStoredAck and its kin set it.
 type StoredAck struct {
 	Sequence        uint64
 	Duplicate       bool
 	Resent          bool
+	Bytes           int
 	copiedFileBytes int
 }
 
@@ -2478,7 +2501,27 @@ func (c *Client) publishStoredEnvelopeAs(ctx context.Context, subject string, it
 	if err := c.fitForward(msg, item, originDropped); err != nil {
 		return StoredAck{}, err
 	}
-	return c.sendStoredWithin(ctx, msg, room)
+	ack, err := c.sendStoredWithin(ctx, msg, room)
+	if err == nil {
+		ack.Bytes = storedBytes(msg)
+	}
+	return ack, err
+}
+
+func storedBytes(msg *nats.Msg) int { return 34 + len(msg.Subject) + MessageBytes(msg) }
+
+// StoredEnvelopeBytes is what item, stored on subject under msgID, adds to a file stream's size: the
+// Bytes of its StoredAck, for a caller that counts it before it is published.
+func (c *Client) StoredEnvelopeBytes(subject string, item contracts.Envelope, msgID string) (int, error) {
+	header, err := c.envelopeHeader(subject, item, msgID, nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return 0, err
+	}
+	return storedBytes(&nats.Msg{Subject: subject, Data: data, Header: header}), nil
 }
 
 func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
@@ -2514,18 +2557,13 @@ func (c *Client) publishJetStreamAs(ctx context.Context, subject string, item co
 	}
 	ack, err := c.sendStoredWithin(ctx, msg, 0)
 	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
-		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
+		ack.copiedFileBytes = storedBytes(msg)
 	}
 	return ack, err
 }
 
 var ErrUnacknowledged = errors.New("the stream did not acknowledge the publish, so it may hold the message")
 
-// storedBeside reports whether err, the outcome of a stored publish that a refusal made uncertain, says
-// that the stream may hold the message for another reason than the refusal: the send also ended
-// without its answer at a timeout or the loss of its connection (endedBesideUncertain). A definite
-// refusal of the publish's second send then answers the first one maybe stored (ErrUnacknowledged), not
-// denied.
 func storedBeside(err error) bool {
 	ended := endedBesideUncertain(err)
 	return ended != nil && sendUnanswered(ended)
@@ -2690,6 +2728,8 @@ func expectLastSubjectSequence(expected uint64) nats.Header {
 	return nats.Header{nats.ExpectedLastSubjSeqHdr: []string{strconv.FormatUint(expected, 10)}}
 }
 
+// PublishRetained stores data on subject under the logical id msgID, which takes the same storage id
+// as an envelope's: of a hand-off and a session's copy published under one id, the stream stores the first.
 func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
@@ -2700,7 +2740,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("retained", msgID)))
+	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID(messageStorageKind, msgID)))
 }
 
 func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
@@ -2914,7 +2954,9 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 
 // PendingForward is a forward on its way to the stream, whose acknowledgement Wait reads. A refusal of
 // the forward's subject on its connection while it waits makes its outcome uncertain; a forward that is
-// safe to send twice (sendsSafelyTwice) then gets its definite answer from a connection of its own.
+// safe to send twice (sendsSafelyTwice) then gets its definite answer from a connection of its own. A
+// loss of the connection that ends the wait first keeps the uncertain outcome beside
+// ErrRequestLostWithConnection.
 type PendingForward struct {
 	client      *Client
 	msg         *nats.Msg
@@ -2938,6 +2980,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	}
 	bounded, stop := f.watch.bound(deadlineCtx)
 	defer stop()
+	f.client.forwardWaitBoundForTest(bounded)
 	replyCtx, stopHearing := context.WithCancel(bounded)
 	defer stopHearing()
 	go func() {
@@ -2949,14 +2992,14 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	}()
 	for {
 		response, err := f.replies.NextMsgWithContext(replyCtx)
-		if err != nil {
+		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
 			if heard := f.sent.uncertain(); heard != nil && bounded.Err() == nil {
 				if response, err = readyReply(f.replies); response == nil && err == nil {
 					return f.definitely(deadlineCtx, heard)
 				}
 			} else if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
 				if response, err = readyReply(f.replies); response == nil && err == nil {
-					return StoredAck{}, named
+					return StoredAck{}, outcomeBeside(f.sent, named)
 				}
 			} else if deadlineCtx.Err() != nil || errors.Is(err, nats.ErrTimeout) {
 				break
@@ -2992,9 +3035,6 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	return StoredAck{}, ErrForwardNotStored
 }
 
-// definitely is the outcome of a forward that heard a refusal of its subject and has no answer: a
-// forward that is safe to send twice goes out again on a connection of its own (answeredDefinitely),
-// and the rest stay uncertain.
 func (f *PendingForward) definitely(ctx context.Context, heard error) (StoredAck, error) {
 	if !sendsSafelyTwice(f.msg) {
 		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, heard)

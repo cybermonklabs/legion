@@ -265,17 +265,8 @@ func (m *sessionDelivery) filterUnconfirmed(sessionID string) {
 
 func rowMovedUnder(newest, wrote uint64) bool { return newest > wrote }
 
-type topicsReader func(ctx context.Context, registry *store.Registry, sessionID string) ([]string, uint64, error)
-
 func storedTopics(ctx context.Context, registry *store.Registry, sessionID string) ([]string, uint64, error) {
-	return rowTopics(registry.RefreshAt(ctx, sessionID))
-}
-
-func leaderTopics(ctx context.Context, registry *store.Registry, sessionID string) ([]string, uint64, error) {
-	return rowTopics(registry.RefreshAtLeader(ctx, sessionID))
-}
-
-func rowTopics(row store.Interest, revision uint64, err error) ([]string, uint64, error) {
+	row, revision, err := registry.RefreshAt(ctx, sessionID)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return nil, revision, errInterestRowAbsent
@@ -396,6 +387,7 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 		return 0, filterWriteNotMade, err
 	}
 	err = m.consumers.UpdateFilter(ctx, sessionID, filter)
+	m.looks.calls(sessionID)
 	if m.afterFilterUpdate != nil {
 		m.afterFilterUpdate()
 	}
@@ -441,13 +433,11 @@ func consumerCallAnswered(err error) bool {
 	return errors.As(err, &api) ||
 		errors.Is(err, bus.ErrConsumerNotGranted) ||
 		errors.Is(err, bus.ErrOldStreamEnd) ||
+		errors.Is(err, bus.ErrPlaceUnknown) ||
 		errors.Is(err, bus.ErrSessionConsumerNotFound) ||
 		errors.Is(err, bus.ErrNoSessionConsumerName)
 }
 
-// unanswered reports whether err leaves a consumer call without its answer: the connection was lost or
-// reconnecting, or a refusal of its subject that can be another send's made it uncertain
-// (bus.ErrPublishUncertain), so the server may have applied it.
 func unanswered(err error) bool {
 	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection) || errors.Is(err, bus.ErrPublishUncertain)
 }

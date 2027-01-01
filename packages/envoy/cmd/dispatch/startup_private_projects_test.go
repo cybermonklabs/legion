@@ -301,9 +301,6 @@ func TestARoomsProcessFollowsPrivateProjectsWithoutNotifications(t *testing.T) {
 	if _, err := restored.database.Pool.Exec(t.Context(), `update projects set owner = $1 where key = 'ONE'`, privateStartOwner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := restored.database.Pool.Exec(t.Context(), `drop trigger events_notify on events; drop trigger search_items_queue_notify on search_items_queue`); err != nil {
-		t.Fatal(err)
-	}
 	process := startDispatchProcessWith(t, databaseURLOf(t, restored.database), dispatchOptions{
 		NATSURL: restored.nats, SkipProvision: true,
 		Env: map[string]string{"DISPATCH_ADMINS": privateStartAdmin, "DISPATCH_ROLES": roomsRole.String()},
@@ -430,7 +427,7 @@ func TestAStartStoppedDuringTheComparisonServesNothing(t *testing.T) {
 			if err := process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
 				t.Fatalf("stop Dispatch: %v", err)
 			}
-			<-process.Exited
+			process.WaitExit(t, "SIGTERM")
 			for _, want := range []lineWant{comparedLine, notComparedLine} {
 				if lines := process.linesMatching(want); len(lines) != 0 {
 					t.Fatalf("control: the stop came after the wait:\n%s", rawLines(lines))

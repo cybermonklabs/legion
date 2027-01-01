@@ -119,7 +119,13 @@ test("Agents draws exactly its shared controls after a machine pick", async () =
       /^box-1\b/u
     );
     expect(screen.getByTestId("address")).toHaveTextContent("?machine=box-1");
-    expectRoster(root, "Agents page", ["chip", "control-row", "panel-trigger", "search-box"]);
+    expectRoster(root, "Agents page", [
+      "chip",
+      "control-row",
+      "display-menu",
+      "panel-trigger",
+      "search-box",
+    ]);
   } finally {
     cleanup();
     restoreLayout();

@@ -1,12 +1,12 @@
 --- a/packages/envoy/internal/bus/denials.go
 +++ b/packages/envoy/internal/bus/denials.go
-@@ -637,6 +637,9 @@ func answeredDefinitely[T any](ctx context.Context, owner *Client, value T, err
+@@ -578,6 +578,9 @@ func definiteRepeat[T any](ctx context.Context, owner *Client, err error, repeat
  	}
- 	answer, definite := definiteCall(ctx, owner, repeat)
- 	if errors.Is(definite, errNoDefiniteAnswer) {
+ 	answer, verdict := definiteCall(ctx, owner, repeat)
+ 	if errors.Is(verdict, errNoDefiniteAnswer) {
 +		if uncertain, ok := errors.AsType[*publishUncertain](err); ok {
-+			return value, deniedPublishError(uncertain.subject, uncertain.violation)
++			return none, true, deniedPublishError(uncertain.subject, uncertain.violation)
 +		}
- 		return value, err
+ 		return none, false, nil
  	}
- 	if errors.Is(definite, ErrPublishDenied) {
+ 	if errors.Is(verdict, ErrPublishDenied) {

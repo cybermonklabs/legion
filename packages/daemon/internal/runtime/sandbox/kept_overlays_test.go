@@ -451,7 +451,7 @@ func TestABuiltPodsRoleIsToldEveryEntry(t *testing.T) {
 		}))
 		loc := g.spawn(controllerSpec(t))
 		start := lastStart(t, g, controllerToken)
-		if got, want := startEnv(start)["PI_CONFIG_FILES"], strings.Join([]string{sharedOverlay, projectOverlay, controllerOverlay}, ":"); got != want {
+		if got, want := configuredWorkerOverlays(t, startEnv(start)["PI_CONFIG_FILES"], start.Generation), strings.Join([]string{sharedOverlay, projectOverlay, controllerOverlay}, ":"); got != want {
 			t.Errorf("the controller's first generation in the pod its launch built is told PI_CONFIG_FILES = %q, want exactly %q", got, want)
 		}
 		record := overlayRecordOf(t, g, loc.Sandbox.Name)

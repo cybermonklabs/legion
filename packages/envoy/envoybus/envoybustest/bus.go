@@ -45,6 +45,7 @@ type (
 	MessageTooLargeError    = bus.MessageTooLargeError
 	RefusedOutcome          = bus.RefusedOutcome
 	ReplyPath               = bus.ReplyPath
+	ReplyPathState          = bus.ReplyPathState
 	ReplyPathStatus         = bus.ReplyPathStatus
 	KeptCopyKind            = bus.KeptCopyKind
 )
@@ -68,6 +69,7 @@ const (
 	PublishDedupePrefix           = bus.PublishDedupePrefix
 	KeptCopyDispatchDelivery      = bus.KeptCopyDispatchDelivery
 	KeptExpiredSubjectPrefix      = bus.KeptExpiredSubjectPrefix
+	KeptKeepForHeader             = bus.KeptKeepForHeader
 	KeptKeepKeyHeader             = bus.KeptKeepKeyHeader
 	MessageIDKeyFileEnvVar        = bus.MessageIDKeyFileEnvVar
 	NotificationTopicPrefix       = bus.NotificationTopicPrefix
@@ -77,6 +79,9 @@ const (
 	ReplyRefused                  = bus.ReplyRefused
 	ConnLockWait                  = bus.ConnLockWait
 	RequestTimeout                = bus.RequestTimeout
+	ConnectionProbeHeader         = bus.ConnectionProbeHeader
+	RelayReplyDone                = bus.RelayReplyDone
+	Stream                        = bus.Stream
 	RepairBucketsCreate           = bus.RepairBucketsCreate
 )
 
@@ -134,6 +139,10 @@ func WithName(name string) ConnectOption {
 
 func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
 	return bus.WithEnvironment(lookup)
+}
+
+func WithInboxPrefix(prefix string) DialOption {
+	return bus.WithInboxPrefix(prefix)
 }
 
 func WithReplicas(n int) ConnectOption {
@@ -246,6 +255,10 @@ func MsgIDKey(item contracts.Envelope) bus.MsgKey {
 
 func ForwardMsgID(key string, subject string) string {
 	return bus.ForwardMsgID(key, subject)
+}
+
+func DeliverSubject(sessionID string) string {
+	return bus.DeliverSubject(sessionID)
 }
 
 func StoredMsgID(item contracts.Envelope) string {

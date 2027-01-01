@@ -67,25 +67,7 @@ func refusedPublish(t *testing.T, conn *nats.Conn) {
 
 func slowConsumer(t *testing.T, conn *nats.Conn) {
 	t.Helper()
-	subject := conn.NewInbox()
-	sub, err := conn.SubscribeSync(subject)
-	if err != nil {
-		t.Fatalf("subscribe the slow consumer: %v", err)
-	}
-	if err := sub.SetPendingLimits(1, -1); err != nil {
-		t.Fatalf("limit the slow consumer: %v", err)
-	}
-	for range 3 {
-		if err := conn.Publish(subject, nil); err != nil {
-			t.Fatalf("publish past the slow consumer's limit: %v", err)
-		}
-	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush past the slow consumer's limit: %v", err)
-	}
-	if last := conn.LastError(); !errors.Is(last, nats.ErrSlowConsumer) {
-		t.Fatalf("the connection's last error is %v, want the slow consumer's", last)
-	}
+	testnats.SlowConsumer(t, conn)
 }
 
 func brokenHeaders(t *testing.T, conn *nats.Conn) {
@@ -277,6 +259,11 @@ func TestAResentCoreSubscriptionKeepsTheMarkOfARefusalHandledAfterItsJudgement(t
 	}
 	testwait.Eventually(t, "the client to mark the refused core subscription", func() bool { return !client.CoreSubOK(hiddenSubject) })
 	slowConsumer(t, conn)
+	testwait.Eventually(t, "the callback of the slow consumer's error to end", func() bool {
+		client.subscriptionsMu.Lock()
+		defer client.subscriptionsMu.Unlock()
+		return errors.Is(client.coreAnswers[conn], nats.ErrSlowConsumer)
+	})
 	release, handled := holdErrors(t, conn)
 
 	ids, resent := make(chan uint64, 1), make(chan error, 1)
@@ -300,11 +287,7 @@ func TestAResentCoreSubscriptionKeepsTheMarkOfARefusalHandledAfterItsJudgement(t
 	})
 	release()
 	testwait.Eventually(t, "the refusal's callback to wait for the subscriptions' lock with the client's lock held", func() bool {
-		if client.mu.TryLock() {
-			client.mu.Unlock()
-			return false
-		}
-		return true
+		return len(goroutinetest.ParkedIn("sync.", fmt.Sprintf(".(*Client).markRefused(%p", client))) > 0
 	})
 	settle()
 	if err := testwait.Receive(t, "the resend to end", resent); err != nil {
@@ -452,10 +435,16 @@ type publishAnswer struct {
 	Err error
 }
 
+const storedPublishID = "hidden-refusal"
+
+func (p *storedPublisher) item() contracts.Envelope {
+	return contracts.Envelope{EventID: "evt_hidden_refusal", Topic: p.subject}
+}
+
 func (p *storedPublisher) publish(t *testing.T) <-chan publishAnswer {
 	ctx, answered := testwait.Context(t), make(chan publishAnswer, 1)
 	go func() {
-		ack, err := p.client.PublishStoredAck(ctx, p.subject, contracts.Envelope{EventID: "evt_hidden_refusal", Topic: p.subject}, "hidden-refusal")
+		ack, err := p.client.PublishStoredAck(ctx, p.subject, p.item(), storedPublishID)
 		answered <- publishAnswer{Ack: ack, Err: err}
 	}()
 	return answered
@@ -474,8 +463,6 @@ func drawRefusal(t *testing.T, conn *nats.Conn, subject string) {
 	}
 }
 
-// refusalOfSubject reports whether err is the server's refusal of a publish to subject, as nats.go
-// reports it.
 func refusalOfSubject(err error, subject string) bool {
 	refused, ok := publishRefusalOf(err)
 	return ok && refused == subject
@@ -550,15 +537,14 @@ func TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish(t *testing.
 			held := p.hold.Hold(p.subject)
 			answered := p.publish(t)
 			testwait.Receive(t, "the hold to withhold the stream's acknowledgement", held.Withheld())
-			// The hold keeps the first send's acknowledgement and no later one.
 			p.hold.Release()
 			handleReconnect()
 			older.handle(t)
-			// The client handled the older refusal while the publish was open, and nothing on the shared
-			// connection tells it from the publish's own. So the publish sends again as the one publish of
-			// a connection of its own, which the grant takes, and the stream answers with the copy it
-			// stored: the older refusal answers nothing.
-			want := StoredAck{Sequence: 1, Duplicate: true}
+			size, err := p.client.StoredEnvelopeBytes(p.subject, p.item(), storedPublishID)
+			if err != nil {
+				t.Fatalf("measure the published message: %v", err)
+			}
+			want := StoredAck{Sequence: 1, Duplicate: true, Bytes: size}
 			if got := testwait.Receive(t, "the stored publish's definite answer", answered); got.Err != nil || got.Ack != want {
 				t.Fatalf("the publish that heard an older refusal = %+v, %v, want %+v and no error", got.Ack, got.Err, want)
 			}
@@ -650,9 +636,6 @@ func TestARefusedStoredPublishAfterASlowConsumerGetsItsDefiniteRefusal(t *testin
 	t.Parallel()
 	p := startRefusedStoredPublisher(t, "", WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0))))
 	slowConsumer(t, p.client.Connection())
-	// Nothing on the shared connection tells the publish's refusal from an earlier one, so the publish
-	// sends again as the one publish of a connection of its own, whose refusal is its own: it ends
-	// denied at once, though its limit runs on a clock that stands still. So does the next one.
 	requireDenied(t, p.publishRefused(t))
 	requireDenied(t, p.publishRefused(t))
 }
@@ -666,5 +649,61 @@ func TestAClientRefusesTheOptionThatHidesRefusedSubscriptions(t *testing.T) {
 	}
 	if !errors.Is(err, errRefusalsNeedDial) {
 		t.Fatalf("a client that hides refused subscriptions from itself connects: %v, want %v", err, errRefusalsNeedDial)
+	}
+}
+
+func TestARoleSendIsNotAloneWhileAPublishLeftBehindCanStillGoOut(t *testing.T) {
+	t.Parallel()
+	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+	requester, err := ConnectEndpointRequester(t.Name(), []string{hold.URL()}, func(string) (string, bool) { return "", false }, "_INBOX_left")
+	if err != nil {
+		t.Fatalf("connect the requester: %v", err)
+	}
+	t.Cleanup(requester.Close)
+	t.Cleanup(func() {
+		hold.Release()
+		hold.Restore()
+	})
+	if err := requester.AwaitReplies(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the replies: %v", err)
+	}
+	conn := requester.readReplies().probed.conn
+	stalled := hold.FreezeWrite(t, conn)
+	stalled.Thaw()
+	if err, _ := stalled.Ended(t); err != nil {
+		t.Fatalf("the publishes that shrank the send buffer ended with %v", err)
+	}
+	watch, err := requester.awaitConfirmed(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("wait for the requester's confirmed connection: %v", err)
+	}
+	hold.Freeze()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	request := &nats.Msg{Subject: hiddenSubject, Reply: "_INBOX_left.stalled", Data: []byte(strings.Repeat("s", int(conn.MaxPayload())))}
+	var doubt atomic.Pointer[error]
+	if _, err := requester.requestOnItsReply(ctx, watch, request, nil, &doubt); err == nil {
+		t.Fatal("the request whose write stalled answered, want it ended at its deadline")
+	}
+	requester.sends.mu.Lock()
+	begun := requester.sends.begun
+	requester.sends.mu.Unlock()
+	if begun != 1 {
+		t.Fatalf("the stalled request began %d sends, want 1: it ended before its publish, so the row held no publish left behind", begun)
+	}
+	testnats.RequireLockHeld(t, conn)
+	requester.sends.end(requester.sends.begin(), true)
+	if requester.sends.end(requester.sends.begin(), true) {
+		t.Fatal("a send was alone after another send's verdict while the stalled request's publish, left behind, could still go out")
+	}
+	hold.Restore()
+	testwait.Eventually(t, "the publish left behind to go out", func() bool {
+		requester.sends.mu.Lock()
+		defer requester.sends.mu.Unlock()
+		return requester.sends.onTheWay == 0
+	})
+	requester.sends.end(requester.sends.begin(), true)
+	if !requester.sends.end(requester.sends.begin(), true) {
+		t.Fatal("a send after a verdict read once the publish left behind went out was not alone")
 	}
 }

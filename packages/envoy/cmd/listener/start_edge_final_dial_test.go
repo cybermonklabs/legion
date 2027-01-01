@@ -14,11 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The first server takes the nkey but denies the stream read. The later dials reach a server
-// without nkey support. The prior grant refusal stays in the diagnostic, but must not turn the
-// final dial error into a grant retry. The start rule ends the process on that error
-// (connectListener), so the test runs this test binary again as the edge listener's start, with a
-// credential wait of shortCredentialWait, and reads that child's exit and lines.
+// The first server takes the nkey but denies the stream read. The first try's three connections
+// reach it: the start's, and the two the bus opens with the client's servers to give each refused
+// read its definite answer, the client's read of the stream's subjects (readDeployedSubjects) and
+// the edge's read of the stream. The later dials reach a server without nkey support. The prior
+// grant refusal stays in the diagnostic, but must not turn the final dial error into a grant retry.
+// The start rule ends the process on that error (connectListener), so the test runs this test
+// binary again as the edge listener's start, with a credential wait of shortCredentialWait, and
+// reads that child's exit and lines.
 func TestAnEdgeListenerEndsOnAnUnsupportedNkeyAfterAGrantRefusal(t *testing.T) {
 	t.Parallel()
 	const childURL = "ENVOY_TEST_EDGE_FINAL_DIAL_URL"
@@ -35,7 +38,7 @@ func TestAnEdgeListenerEndsOnAnUnsupportedNkeyAfterAGrantRefusal(t *testing.T) {
 		return nkeyAuthorization(t, fallback, nkeyUserDenied(public, streamInfoSubject))
 	})
 	_, noUsers := testnats.Start(t)
-	forwarder := startRotatingForwarder(t, append([]string{rig.uri}, slices.Repeat([]string{noUsers}, 32)...))
+	forwarder := startRotatingForwarder(t, append(slices.Repeat([]string{rig.uri}, 3), slices.Repeat([]string{noUsers}, 32)...))
 	cmd := exec.Command(os.Args[0], "-test.run=^TestAnEdgeListenerEndsOnAnUnsupportedNkeyAfterAGrantRefusal$", "-test.timeout=1m")
 	cmd.Env = append(os.Environ(), childURL+"="+forwarder.url(), childSeed+"="+rig.seed)
 	child := cmdtest.Start(t, "the edge listener's start", cmd)

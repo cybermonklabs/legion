@@ -142,9 +142,7 @@ func createListenerDurable(ctx context.Context, client *bus.Client, consumer str
 	}
 	config := listenerDurableConfig(client, consumer)
 	config.DeliverPolicy = nats.DeliverNewPolicy
-	info, err := client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
-	eventline.APIError("createListenerDurable", "CONSUMER.CREATE", err)
-	return info, err
+	return client.CreateConsumer(ctx, bus.Stream, config)
 }
 
 func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {

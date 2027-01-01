@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -14,14 +15,18 @@ import (
 // EveryTopic is what a program may follow.
 const EveryTopic = "notifications.>"
 
-// Rights is what the rights let a session get, in the form of the list rules. No rights say whom the session works
-// for, so each session counts as one of a limited member.
+// Rights is what the rights let a session get, in the form of the list rules. Only a full member's session gets the
+// mail of public projects that the rights do not name.
 func Rights(session string, scope native.CanonicalScope) mailrules.ListRights {
-	reader := visible.ReaderOf(session, scope, visible.LimitedMember)
+	reader := visible.ReaderOf(session, scope)
 	if !reader.ScopeOpensMail {
 		return mailrules.ListRights{}
 	}
-	return mailrules.ListRights{Projects: reader.Projects, Others: 1}
+	rights := mailrules.ListRights{Projects: reader.Projects, Others: 1}
+	if reader.Member == visible.FullMember {
+		rights.Others = 2
+	}
+	return rights
 }
 
 // Judge returns one verdict for each topic of named, in their order. allowed holds the patterns of what the caller
@@ -47,12 +52,16 @@ func factsOf(topic, session string, scope native.CanonicalScope, allowed []strin
 	return mailrules.TopicFacts{
 		Session:                session,
 		Allowed:                allowed,
+		Member:                 scope.Member,
 		ProjectAccess:          accessTo(others, private),
 		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),
 		ReachesNoProject:       namesNone || len(others) > 0,
 		ReachesPrivateProjects: namesNone,
+		NotStored:              !slices.ContainsFunc(storedSubjects, func(stored string) bool { return bus.SubjectsOverlap(topic, stored) }),
 	}
 }
+
+var storedSubjects = bus.StreamCapturableSubjects()
 
 func accessTo(others []string, private visible.PrivateList) string {
 	switch {

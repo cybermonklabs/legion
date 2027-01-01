@@ -190,6 +190,8 @@ func updateClone(ctx context.Context, run Runner, request Request, workspace Wor
 const (
 	TaskRepositoryVariable    = "LEGION_TASK_REPOSITORY"
 	TaskDefaultBranchVariable = "LEGION_TASK_REPOSITORY_DEFAULT_BRANCH"
+	TaskWorktreeNameVariable  = "LEGION_TASK_WORKTREE_NAME"
+	TaskWorktreeHeadVariable  = "LEGION_TASK_WORKTREE_REVISION"
 )
 
 // A pod can start several roles for the same outside repository. Hold the existing working
@@ -562,7 +564,7 @@ func (r taskRestoreRunner) Run(ctx context.Context, command Command) (Result, er
 	result, err := r.Runner.Run(ctx, command)
 	result.Stdout = r.credential.scrub(result.Stdout)
 	result.Stderr = r.credential.scrub(result.Stderr)
-	if err == nil && result.ExitCode != 0 && gitOriginFailure(result.Stderr) {
+	if err == nil && result.ExitCode != 0 && gitOriginFailure(result) {
 		err = OutsideVolume(errors.New(strings.TrimSpace(result.Stderr)))
 	}
 	return result, err
@@ -588,6 +590,20 @@ func ProvisionTaskAt(ctx context.Context, run Runner, issue Workspace, name, rev
 	return provisionTaskCopy(ctx, ctx, run, issue, name, log, taskCheckout{
 		revision: revision, locker: locker, origin: origin, existingOnly: revision == "",
 	})
+}
+
+// ProvisionPodTaskAt opens an assigned task copy with the issue pod's Git credential helper.
+func ProvisionPodTaskAt(ctx context.Context, run Runner, dir, defaultBranch, name, revision string, gitOrigin GitOrigin, log func(string)) (Workspace, error) {
+	issue, err := layoutWorkspace(dir)
+	if err != nil {
+		return Workspace{}, &TaskCheckoutUnavailable{Revision: revision, Err: err}
+	}
+	issue.DefaultBranch = defaultBranch
+	if gitOrigin.Base != "" && gitOrigin.CAFile == "" {
+		gitOrigin.CAFile, _ = keptOriginCA(issue.Clone)
+	}
+	origin := originWithHelper(gitOrigin.URL(issue.Repo), GitHubCredentialHelper).Trusting(gitOrigin)
+	return ProvisionTaskAt(ctx, run, issue, name, revision, log, nil, origin)
 }
 
 type taskCheckout struct {

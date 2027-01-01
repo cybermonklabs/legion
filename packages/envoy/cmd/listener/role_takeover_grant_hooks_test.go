@@ -33,7 +33,6 @@ func TestTheAskAtTheBackoffBoundaryReachesTheServerPastALateRefusalReport(t *tes
 	if err != nil {
 		t.Fatalf("hold an earlier refusal of the probe's subject: %v", err)
 	}
-	// A failed row still releases the held report, so the client's error handler does not stay blocked.
 	t.Cleanup(func() { _ = deliver() })
 	var deliveredFirst atomic.Bool
 	restore := m.consumers.BeforePublishForTest(func() {
