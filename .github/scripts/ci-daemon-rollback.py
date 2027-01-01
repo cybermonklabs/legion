@@ -552,6 +552,7 @@ def replay_roots(tree):
     REPLAY_PACKAGES in tree."""
     packages = []
     for line in read_text(os.path.join(tree, REPLAY_PACKAGES)).split("\n"):
+        line = line.strip()
         if not line or line.startswith("#"):
             continue
         if not REPLAY_PACKAGE_LINE.fullmatch(line):
