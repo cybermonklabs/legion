@@ -3918,6 +3918,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where that look finds nobody, the claim goes softly first, since one that names no epoch and is held up on its way would take the role from a session that has got it meanwhile.
   Only the refusal of that soft claim without a name shows that a session which the caller may not see has the role, and then one claim by force goes without an epoch, in that moment or not at all.
   It does not go again by itself: the role is looked at first, and a soft claim follows.
+  Once a refusal of the soft claim has named another holder, the wish goes on as a soft one, and no claim by force follows.
   A claim serves only the wish of the host that it was made for: once the host gave the role up or asked for it in another way, it does not go again, and a late `held` counts only if the host still wants the role.
   After an epoch has ended no answer that names it makes a hold, and what the host has handled goes out under the next epoch.
   Nothing is owed any more once the role has gone to somebody else, or once a release of it was answered `done` and the host does not want it again; rights that do not reach the role's project for a time end nothing of it.
@@ -4005,6 +4006,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A sign-in takes the place of each older call that is none, so the answer to such a call changes nothing; it still names the list that an end of the session has to name, and a wait that it names still holds.
   A live copy of a log that the session has left starts no sign-in by itself, since such copies still arrive after a restore: the page of the read that it asks for has to name another log than the session's, or a heartbeat that went out since.
   A page decides on a log only behind such a copy, whichever old log the copy named: while two copies of the service name two logs, each page would else bring a sign-in, and each sign-in a page.
+
+- A session of `nativeclient` names in its lists the sessions that it replaced, and the service alone says what becomes of their mail (`replaced.go`).
+  A `start` names every one that the host knows, or has no `replaces`: the service takes the names for all, so a part of them would cost the others their unread mail after a restore of its records.
+  Where only some lack an answer, they follow in a list of their own once the `start` is `stored`, and one that is told to try again goes again in that way, which is no new sign-in.
+  A session that replaced none says so with an empty `replaces`, since the service asks for the names at every heartbeat until a `start` has them.
+  While a name has no answer, the session's own mail waits, because the mail of a replaced session comes before it, for a minute at most from the first `start` that was `stored`.
 
 - A list of a session of `nativeclient` that others always overtake goes again at once after the first `changed` and then with growing pauses.
   The count and its pause belong to what those lists carried: they end once all of it is stored or nothing is left to send, not at a sign-in that is stored in between, else two programs with different rights would store against each other without a pause.
@@ -4423,13 +4430,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Some maintenance sessions keep an exact name for other processes to compare: a step of the search index compaction, an index build's session and the meaning vector prewarm pass's reading transactions (in `internal/dispatch/store`: `search_index_compaction.go`, `index_builds.go`, `background_give_way.go` and `maintenance_identity.go`).
   If such a process freezes inside a transaction, only the session's idle limit of 15 seconds ends it.
   None of them locks a row that the outbox needs, so the first batch does not wait for them.
-  When a process takes a lapsed hold, it finds the replaced holder's transactions in the same database and under the same login, and ends only the sessions that wait for their client inside a transaction begun before the lapse (`internal/dispatch/outbox/replaced_sessions.go`).
+
+- When a process takes a lapsed hold, it finds the replaced holder's transactions in the same database and under the same login, and ends only the sessions that wait for their client inside a transaction begun before the lapse (`internal/dispatch/outbox/replaced_sessions.go`).
   A process that froze inside a transaction keeps its locks, and the first batch would wait on them.
-  The client can owe a statement or have stopped reading an answer (`pg_stat_activity.wait_event_type = 'Client'`); a statement at work, such as an index build or a VACUUM, goes on.
+  The client can owe a statement (`wait_event_type` is `Client`, or `pg_stat_activity.state` is `idle in transaction` or `idle in transaction (aborted)` and the backend waits for nothing) or have stopped reading an answer (an `active` statement whose `wait_event_type` is `Client`, such as `ClientWrite`); every other session, such as an index build or a VACUUM at work or a statement that waits for a lock, counts as at work and goes on.
+  The state tells an idle transaction for the moment that its backend wakes to handle a signal, such as those that another session's `DROP DATABASE` or catalog changes send, since its `wait_event_type` is empty then.
+  `pg_stat_activity` reads `state` from a copy that it takes once in the look's statement, and the wait event live as it reads each row, so a backend whose copy says idle but which already waits for something else, such as a lock or a sleep, counts as at work.
+  A backend whose copy says idle in a transaction is ended if it starts a statement after that copy, also one that its client sent before it froze, and is busy with no wait when the look reads its row.
   A freed lock can pass to another transaction of the frozen process, so the ending waits until each ended backend is gone, pauses for 50 milliseconds and looks again.
   After its last ending it looks again only while one of that process's transactions is at work, and at most 10 times, which takes about half a second: a transaction that got a freed lock usually waits for its client again by then, and an index build would hold up the first batch for nothing.
   The database's clock gives both times (`duty_holds.expires_at` and `pg_stat_activity.xact_start`), and a process that froze as the holder began all of its open transactions before the lapse.
-  A process that lost its hold without freezing can lose a transaction from before the lapse if it waits for its client at that moment, and that operation then fails.
+  A process that lost its hold without freezing can lose a transaction from before the lapse if it waits for its client at that moment, or if its backend, idle in a transaction in the look's copy, starts a statement and is busy with no wait when the look reads its row, and that operation then fails.
   It keeps each transaction that it began after the lapse, even in a session that it opened before.
   A transaction that only holds a lock for work outside Postgres learns of that loss from its rollback alone, so such a caller returns the rollback's error and the work is done again (`writeUnderHeadLock`, `internal/dispatch/cireconcile/pass.go`).
   The statement that ends them also requires this take's own live row in `duty_holds`, so a process that has lost the hold ends nothing.
@@ -4467,6 +4478,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Such a write notifies `dispatch_block_index_owed` in its transaction, so the pass starts at the commit; the tick every 30 seconds finds what a lost notice left.
   While the index stands behind the newest version, coverage, an issue's decisions, an approval request's answer and the issue tree name the document in `index_owed`, a reference's target carries `index_owed` beside its name, and a recorded result counts for a check only by the words of the stored version.
   The pass that completes such an index appends `references.published`, also where it has no link to publish, and an open page then reads those answers again.
+
+- The server writes the search windows of a document in batches too, by rules of their own (`writeSourceWindows` in `internal/dispatch/docs/window_source.go`).
+  Each batch writes or deletes at most 2,000 windows in a commit of its own under the owner's lock, and every write comes before the first delete, so a search between two batches still finds the text that stands.
+  The document stays owed its windows (`windows_owed_at` in its `document_block_versions` row) until the last batch.
+  No batch looks again at what an earlier one wrote, so each one also writes that row, and a pass that finds the row written by another one stops and leaves the document owed.
 
 - A bullet or ordered list keeps its row of the block index where only its marker changed (`HoldsBlockText` in `internal/dispatch/refs/blocks.go`), since the renderer alternates the markers of lists that follow one another, so one new list changes those of every list below it.
   So the stored `text_sha256` of a list can be the sum of its text with the other marker, and a reader that finds a block by that sum compares through `HoldsBlockText` or `FirstMarkerSum`.

@@ -167,7 +167,11 @@ func (w *sightWalk) documents(writer sightCaller) {
 		} else {
 			ask("the parent's approval of the visible issue", post, v+"/issues/{key}/parent-approvals", on+"/parent-approvals", map[string]any{"spec_version": 1})
 		}
-		planned := w.send(sightCaller{login: "alice"}, sightWrite{step: "a plan", method: post, path: "/api/v1/issues/" + visible + "/artifacts", body: map[string]any{"name": "plan.md", "content": "# Plan\n\nThe plan for " + short + "." + cite + "\n"}})
+		uploads := "/api/v1/issues/" + visible + "/artifacts"
+		planned := w.send(sightCaller{login: "alice"}, sightWrite{step: "a plan", method: post, path: uploads, body: map[string]any{
+			"name": "plan.md", "content": "# Plan\n\nThe plan for " + short + "." + cite + "\n",
+			"precondition": apitest.UploadBaseNamed(w.t, w.f.Rig.Handler, uploads, "plan.md"),
+		}})
 		if plan := sightMadeAt(planned, "artifact", "id"); plan != "" {
 			settled(plan)
 			var version int

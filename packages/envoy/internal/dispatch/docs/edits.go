@@ -567,6 +567,8 @@ func (e *ErrInvalidPrecondition) Error() string {
 
 var ErrPreconditionUnavailable = errors.New("an upload repairing a document outside the Proof schema must name no token, since such a document has none")
 
+var ErrPreconditionRequired = errors.New("an upload replacing a document must name the token of the version it replaces")
+
 type ErrPreconditionFailed struct {
 	CurrentDocument string
 	Mismatches      []model.EditPreconditionMismatch
@@ -1167,13 +1169,6 @@ type batchRemoval struct {
 
 type operationValidator func(*batchTree, model.EditOp) error
 
-// stillWorking is called between two steps of work that computes inside a write's transaction. Postgres ends a session that
-// sits idle in a transaction (store.IdleTransactionTimeout), and cannot tell a server that computes from a frozen one. So once
-// stillWorkingEvery has passed since its first call or since it last did so, it lets the transaction sit idle as a document's
-// load does, from then to its end: each later step has that time, also one that calls nothing. So the first call comes after
-// the waits for the document, which have limits of their own and leave the 15 seconds in place. The computing has no limit of
-// its own and may outlast its session, because it writes to a copy that is stored only by the commit. Once a statement failed,
-// every call answers its error, so no caller goes on without the transaction.
 type stillWorking func() error
 
 const stillWorkingEvery = time.Second
