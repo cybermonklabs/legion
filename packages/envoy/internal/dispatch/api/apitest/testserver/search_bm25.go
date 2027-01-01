@@ -81,7 +81,7 @@ func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.Server
 		return arguments
 	}
 	queue := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, arms, searchkit.MeaningVectorReadProjectsForTest(parameters),
-		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), identity, nil)
+		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), identity)
 	if err := searchkit.MeaningQueueJoinForTest(queue, ctx, tx, vector); err != nil {
 		t.Fatalf("run the meaning queue of %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
