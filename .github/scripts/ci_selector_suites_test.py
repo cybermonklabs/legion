@@ -108,8 +108,6 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
                                  **tables):
             for base, head in itertools.product(BASES, HEADS):
                 required = [NAME, *base.tests] if named and base.split else base.tests
-                if macro:
-                    required = [test for test in required if test == NAME or base.split]
                 wanted = all(keeps(test, base, head, named) for test in required)
                 if named and (head.split or not macro):
                     wanted = wanted and (head.split and set(head.tests) == head.small or NAME in head.small)

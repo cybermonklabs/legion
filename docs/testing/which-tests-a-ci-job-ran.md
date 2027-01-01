@@ -19,7 +19,9 @@ The check fails if the package list is empty or either command fails.
 Remove a label from `KNOWN_FAILURES` with its repair.
 To take one of the checks that the selector adds to every pull request out while it fails on `main`, follow `CONTRIBUTING.md`.
 The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
-Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
+One change of that kind passes for a test that `RELATED_TESTS` does not name: its label `<name>` becomes the `test_suite` of exactly its parts, `<name>_shard_1` to `<name>_shard_<N>`, and each part is a small, non-manual test.
+`CONTRIBUTING.md` says when it passes for a test that `RELATED_TESTS` names.
+Otherwise, keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
 The check reports removed or renamed tests without blocking the change, except for the tests that `RELATED_TESTS` names and the Gazelle and architecture notes tests described below.
 `CONTRIBUTING.md` says how to remove or rename a test in `RELATED_TESTS`.
 When a change selects a test that `RELATED_TESTS` names (`CONTRIBUTING.md` says which changes select them), the check also fails if the change removes that test's package, unless `DEMOTION_EXCEPTIONS` names that test, or if Bazel does not list that test as a small, non-manual test.

@@ -17,7 +17,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a change to `//packages/contracts:api_documents` or a file of it, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
   If no test holds them, the selection fails.
-  A change to a file below `packages/envoy/internal/dispatch/store/migrations` also selects `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test`, which runs the previous release of Dispatch's server on the schema that the migrations make.
+  A change to a file below `packages/envoy/internal/dispatch/store/migrations` also selects `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test`, which runs the previous release of Dispatch's server on the schema that the migrations make, and `//packages/envoy/internal/dispatch/api/tests/issues:source_guards_test`, which reads the SQL of each migration.
   A change in `packages/daemon/internal/core/agentsession` or a package below it also selects `step_agentsession_test` and `step_agentsession_fixed_seed_test` of `//packages/daemon/internal/core/agentsession/lean`, which compare the Go step with its Lean model.
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   A change in `packages/contracts`, `packages/envoy/internal/contracts` or `packages/envoy/steprecord`, or in `packages/daemon`, `packages/envoy/dispatchwire` or a package below one of them, also selects `//packages/daemon/internal/dispatch:api_document_test`.
@@ -42,12 +42,15 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It selects the write-fence model, `//packages/envoy/internal/dispatch/legion/fencemodel:formal_model_dispatch_fence`, for changes to its implementation, model or configuration.
   It selects the issue key census part, `//packages/envoy/internal/dispatch/api/tests/issues:issue_key_census_test`, for a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, to the census package, or to a package that the comparison base's `packages/envoy/internal/dispatch/api/testdata/issue_key_census_inputs.txt` names.
   That part's check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name (`REQUIRED_CASES` in `packages/envoy/internal/dispatch/api/tests/parts.bzl`), and the package's medium `issues_test`, which `Full CI` runs, keeps that test as well.
+  For a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, it also selects the twelve parts of the sight walk, `sight_walk_1_test` to `sight_walk_12_test` of `//packages/envoy/internal/dispatch/api/tests/access`, which check that no route of Dispatch shows a caller what it may not see.
   A change to a guide that `is_guide` in that `ci-required.py` accepts selects `//scripts:bun_test_semantic_line_breaks_guides`.
   A change to `packages/envoy/natsgrant` selects `//packages/envoy/infra/core:core_test` and `//packages/envoy/infra/gcp:gcp_test` with its shards 2 to 4.
   A change to the root Bazel package or to `bazel/tools` selects `//packages/daemon:worker_omp_pin_test`.
   A change to the sources in `packages/dispatch/web/src` or `packages/proof-editor/src`, or to a root file that `DESIGN_CONFIGS` names, selects the design check, `//scripts:check_biome_design`.
   A change to a file that `DESIGN_CONFIGS` names, at the root or in those sources, or to `bun.lock`, `MODULE.bazel`, `scripts/package.json`, `scripts/check-biome-design.sh` or a `.grit` file in `scripts/biome-design`, selects the check's own test, `//scripts:check_biome_design_test`.
   For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
+  A change to the daemon's store, `packages/daemon/internal/store`, or to its migrations, `packages/daemon/internal/store/migrations`, selects `//packages/daemon/cmd/legion-store-check:legion-store-check_test`, which refuses a migration that it would apply to a store with data when its `reviewed.json` does not list it with the sha256 of its SQL, as `store.Migrations` gives it, without the lines that begin with `--`.
+  When the selector selects a test by name, in the list above or because the test reads a changed file in the graph below, it also selects each shard of that test, `<name>_shard_<n>`, that Bazel lists as a small, non-manual test at the tested commit.
   The selection fails if a change that selects one of these tests removes its package, unless `DEMOTION_EXCEPTIONS` names that test, or if Bazel does not list a selected one as a small, non-manual test.
   It also fails if a change to the package of one of them drops that test, or if a change selects the census part and the census package does not exist.
   Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
@@ -66,7 +69,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The key holds each path of the tree with its mode, and the content of the Bazel files, the Go module files, the files that the module files, a module extension or a repository rule name, and `ci-required.py`.
   The graph also records the files that repository rules read, and it serves a commit with its key only where those files match; a Go file that only `@legion_vet_tags` read matches where `bazel/go/vet_tag_matrix.py` reads the same build constraint in it.
   A push to `main` whose inputs a kept graph has starts no Bazel, and keeps that graph under its own key.
-  The selection restores the graph of its comparison base, or else the newest graph of the base's inputs; when none serves the base, it asks Bazel, which takes about two minutes.
+  The selection restores the graph of its comparison base, or else the newest graph of the base's inputs, or else the newest graph of `main`.
+  From a graph of another commit it makes the base's: Bazel reads only the packages of the graph whose `BUILD` file or list of files differs between the two commits, those that load what a repository rule makes of the tree's directories, and those that they bring into the graph.
+  Where the two commits differ in `ci-required.py`, in a `.bzl` file that the graph loads or in a file that Bazel reads outside the packages, it asks Bazel for the whole graph, which takes about two minutes.
+  It does the same where the kept graph is damaged, or where Bazel's answer fails or lacks a package or a target that it should hold.
 
 - `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal.
   The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.
@@ -171,8 +177,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   An unchanged row for a removed target or a Go case that no longer runs warns instead of failing.
   A new Bazel target or Go case cannot inherit a budget from a stale row of the same name.
   Where `<name>` is the `test_suite` of exactly its parts `<name>_shard_1` to `<name>_shard_<N>`, the row of `<name>` is that of `<name>_shard_1`, which can have no row of its own; each other part keeps its own row, if it has one.
-  In the change that turns the test `<name>` into that suite, the other parts must be exactly those that the comparison base has beside `<name>`.
-  A part that is a test both at the comparison base and in the tree must belong to the same name in both: to `<name>`, where that is a test beside it or the `test_suite` of exactly its parts, or else to itself.
+  A change that makes the test `<name>` that suite, or the suite the test, holds the first part to the limits that it had under the other name.
   The case rows of `<name>`, in `bazel/test-case-exceptions.tsv`, hold for each of the parts.
   When moving an exception, name the removed base row in the fifth column, `from`.
   Only one replacement may use that row.

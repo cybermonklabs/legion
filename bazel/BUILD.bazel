@@ -102,6 +102,26 @@ harness_test(
 )
 
 harness_test(
+    name = "ratchet_moves_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "ratchet_moves_test",
+    ],
+    data = [
+        "bazel_patterns.py",
+        "ratchet_moves.py",
+        "ratchet_moves_test.py",
+        "size_ratchet.py",
+        "slow_tests.py",
+        "//bazel/casecap:go_census.py",
+        "//bazel/casecap:graph.py",
+        "//bazel/casecap:stale.py",
+    ],
+)
+
+harness_test(
     name = "size_ratchet_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
