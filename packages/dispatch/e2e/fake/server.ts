@@ -1,6 +1,9 @@
 import { STATUS_CODES } from "node:http";
 import {
+  DISPATCH_LOGIN_CHANGED,
+  DISPATCH_LOGIN_HEADER,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
+  IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
@@ -23,11 +26,19 @@ import {
   offContract,
   readDocument,
 } from "./contract";
-import { type Ask, type Endpoint, isJsonObject, respond, segmentOf, taken } from "./endpoint";
+import {
+  type Ask,
+  type Endpoint,
+  isJsonObject,
+  respond,
+  segmentOf,
+  segmentsOf,
+  taken,
+} from "./endpoint";
 import { FAKE_TOKEN_HEADER } from "./launch";
 import { answerTo } from "./live";
-import { keyedRequest, keyOf, RequestKeys, storedAnswer } from "./request-keys";
-import { person, type World } from "./world";
+import { fingerprint, keyOf, mountedRoute, RequestKeys, storedAnswer } from "./request-keys";
+import { canonicalLogin, person, type World } from "./world";
 
 export interface FakeOptions {
   readonly endpoints: readonly Endpoint[];
@@ -443,28 +454,59 @@ export function startFake(options: FakeOptions): Fake {
     return listed(201);
   }
 
-  function keyedClaim(
+  function loginChange(request: Request): string | undefined {
+    const pressed = request.headers.get(DISPATCH_LOGIN_HEADER);
+    if (pressed === null) return undefined;
+    const login = pressed.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+    const caller = canonicalLogin(worldOf(request).signedInAs.login);
+    if (login !== "" && canonicalLogin(login) === caller) return undefined;
+    return `this write was pressed by ${JSON.stringify(login)} and its request is not signed in as them: nothing ran; it goes only as the person who pressed it`;
+  }
+
+  function checkedWrite(
     request: Request,
     path: string,
     url: URL,
     body: Buffer | null
   ):
     | Response
-    | { readonly echo: Record<string, string>; settle(kept: Sending | undefined): void }
+    | {
+        readonly echo: Record<string, string>;
+        settle(kept: Sending | undefined, landed: boolean): void;
+      }
     | undefined {
-    const sent = request.headers.get(IDEMPOTENCY_KEY_HEADER);
-    if (sent === null || !keyedRequest(request.method, contractPathOf(path))) return undefined;
-    const key = keyOf(sent);
-    if (key === undefined) {
+    if (Object.hasOwn(SAFE_METHODS, request.method)) return undefined;
+    const route = mountedRoute(request.method, contractPathOf(path));
+    if (route === undefined) return undefined;
+    const changed = loginChange(request);
+    if (changed !== undefined) {
+      return send(request, path, refusalFor(path, DISPATCH_LOGIN_CHANGED, changed, 409));
+    }
+    const sent = route.keyed ? request.headers.get(IDEMPOTENCY_KEY_HEADER) : null;
+    const key = sent === null ? undefined : keyOf(sent, route.keyAsSent);
+    if (sent !== null && key === undefined) {
       const error = `${IDEMPOTENCY_KEY_HEADER} must be sent once, as 1 to ${IDEMPOTENCY_KEY_MAX} letters, digits, '.', '_', ':' or '-', bare or in double quotes`;
       return send(request, path, refusalFor(path, IDEMPOTENCY_KEY_INVALID, error, 400));
     }
-    const echo = { [IDEMPOTENCY_KEY_HEADER]: sent };
-    const digest = `${request.method} ${url.pathname}${url.search}\n${body?.toString("base64") ?? ""}`;
-    const claim = keys.claim(worldOf(request).signedInAs.login, key, digest);
+    if (route.bodyLimit !== undefined && (body?.length ?? 0) > route.bodyLimit) {
+      const error = `request body exceeds ${route.bodyLimit} bytes`;
+      return send(request, path, refusalFor(path, "REQUEST_TOO_LARGE", error, 413));
+    }
+    if (sent === null || key === undefined) return undefined;
+    const echo = { [IDEMPOTENCY_KEY_HEADER]: key.echo };
+    const digest = fingerprint(
+      request.method,
+      route,
+      url.search,
+      request.headers.get("content-type") ?? "",
+      body
+    );
+    const owner = canonicalLogin(worldOf(request).signedInAs.login);
+    const decoded = segmentsOf(path).join("/");
+    const claim = keys.claim(owner, key.logical, digest, request.method, decoded);
     switch (claim.kind) {
       case "reused": {
-        const error = `${IDEMPOTENCY_KEY_HEADER} "${key}" was already used for a different request; this request was not run: a changed request needs a new key`;
+        const error = `${IDEMPOTENCY_KEY_HEADER} "${key.logical}" was already used for a different request; this request was not run: a changed request needs a new key`;
         return send(
           request,
           path,
@@ -472,7 +514,7 @@ export function startFake(options: FakeOptions): Fake {
         );
       }
       case "in flight": {
-        const error = `the first request under ${IDEMPOTENCY_KEY_HEADER} "${key}" is still running; this one was not run: ask again under the same key`;
+        const error = `the first request under ${IDEMPOTENCY_KEY_HEADER} "${key.logical}" is still running; this one was not run: ask again under the same key`;
         return send(
           request,
           path,
@@ -480,6 +522,14 @@ export function startFake(options: FakeOptions): Fake {
             ...echo,
             "retry-after": "1",
           })
+        );
+      }
+      case "committed": {
+        const error = `the write under ${IDEMPOTENCY_KEY_HEADER} ${JSON.stringify(sent)} (${claim.method} ${claim.path}) landed, but Dispatch lost its answer, so it is not run again and has no answer to replay: read what it wrote`;
+        return send(
+          request,
+          path,
+          withHeaders(refusalFor(path, IDEMPOTENCY_KEY_COMMITTED, error, 409), echo)
         );
       }
       case "replay":
@@ -533,10 +583,16 @@ export function startFake(options: FakeOptions): Fake {
       const body = Object.hasOwn(SAFE_METHODS, request.method)
         ? null
         : Buffer.from(await request.arrayBuffer());
-      const keyed = keyedClaim(request, path, url, body);
-      if (keyed instanceof Response) return keyed;
-      const echo = keyed?.echo ?? {};
+      const write = checkedWrite(request, path, url, body);
+      if (write instanceof Response) return write;
+      const echo = write?.echo ?? {};
       let kept: Sending | undefined;
+      let landed = false;
+      const keep = (sending: Sending): Response => {
+        const response = send(request, path, withHeaders(sending, echo));
+        kept = sending;
+        return response;
+      };
       try {
         const rule = rules.for({ method: request.method, path });
         if (rule !== undefined) {
@@ -547,8 +603,7 @@ export function startFake(options: FakeOptions): Fake {
           }
           if (rule.refuse !== null) {
             const { code, error, status } = rule.refuse;
-            kept = refusalFor(path, code, error, status);
-            return send(request, path, withHeaders(kept, echo));
+            return keep(refusalFor(path, code, error, status));
           }
         }
         if (request.method === "GET" && url.pathname === "/auth/_dev/signin") {
@@ -572,11 +627,15 @@ export function startFake(options: FakeOptions): Fake {
           const own = withHeaders(refusalFor(path, "FAKE_UNANSWERED", name, 501), echo);
           return written(own, request.method === "HEAD").response;
         }
-        kept = answer;
-        return send(request, path, withHeaders(answer, echo));
+        landed = !Object.hasOwn(SAFE_METHODS, request.method);
+        return keep(answer);
       } finally {
-        keyed?.settle(kept);
+        write?.settle(kept, landed);
       }
+    },
+    error(error) {
+      log(`fake: failed to answer: ${error.message}`);
+      return refusal("FAKE_FAILED", `the fake failed to answer: ${error.message}`, 500);
     },
     hostname,
     port: options.port ?? 0,

@@ -14,7 +14,7 @@ import {
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
-import type { AskThread, ThreadReply, World } from "../world";
+import { type AskThread, canonicalLogin, type ThreadReply, type World } from "../world";
 import { agentStates } from "./agents";
 
 function tree(text: string) {
@@ -27,12 +27,6 @@ function actor(who: Actor): Actor {
 
 function answeredAt(thread: AskThread): string {
   return new Date(Date.parse(thread.at) + 500).toISOString();
-}
-
-function canonicalLogin(value: string): string {
-  return value
-    .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
-    .replace(/[A-Z]/gu, (letter) => letter.toLowerCase());
 }
 
 function isOwnWrite(author: Actor, login: string): boolean {

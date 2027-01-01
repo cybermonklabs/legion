@@ -1,6 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
+import { JSON_REQUEST_MAX_BYTES } from "@legion/contracts/dispatch-api-constants";
 
 import { ruleOf } from "./answer-rules";
+import { answers, type Endpoint } from "./endpoint";
+import { mediaTypeKey, mountedRoute, OWN_BODY_LIMITS, V1_UNKEYED_WRITES } from "./request-keys";
+import type { Scenario } from "./scenarios/scenario";
 import { shellScenario } from "./scenarios/shell";
 import { type Fake, type FakeOptions, startFake } from "./server";
 
@@ -555,6 +559,301 @@ test("a malformed key is refused before any rule or handler runs", async () => {
   expect(slept).toEqual([]);
   const thread = await read<{ replies: { body: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
   expect(thread.replies.map((given) => given.body)).not.toContain("x");
+});
+
+function post(
+  running: Fake,
+  path: string,
+  body: string,
+  headers: Record<string, string> = {}
+): Promise<Response> {
+  return fetch(`${running.url}${path}`, {
+    body,
+    headers: { "content-type": "application/json", origin: running.url, ...headers },
+    method: "POST",
+  });
+}
+
+async function leaseReplies(running: Fake): Promise<string[]> {
+  const thread = await read<{ replies: { body: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
+  return thread.replies.map((given) => given.body);
+}
+
+test("a write pressed by another login is refused 409 LOGIN_CHANGED before its rule and its key, and the corrected write runs under that key", async () => {
+  const { sleep, slept } = noting();
+  const running = fake(shellScenario(), { sleep });
+  await rule(running, { delay_ms: 1, method: "POST", path: "/api/v1/issues/{key}/comments" });
+  const body = JSON.stringify({ ask_id: LEASE_ASK, body: "Pressed by alice." });
+  const pressed = (login: string) =>
+    post(running, REPLY_PATH, body, { "dispatch-login": login, "idempotency-key": "pressed-1" });
+
+  const bob = await pressed("bob");
+  const blank = await pressed("");
+  const alice = await pressed(" Alice ");
+
+  expect(bob.status).toBe(409);
+  expect(bob.headers.get("idempotency-key")).toBeNull();
+  expect(await bob.json()).toEqual({
+    code: "LOGIN_CHANGED",
+    error:
+      'this write was pressed by "bob" and its request is not signed in as them: nothing ran; it goes only as the person who pressed it',
+  });
+  expect(blank.status).toBe(409);
+  expect(alice.status).toBe(201);
+  expect(alice.headers.get("idempotency-key")).toBe("pressed-1");
+  expect(alice.headers.get("idempotency-replayed")).toBeNull();
+  expect(slept).toEqual([1]);
+  expect((await leaseReplies(running)).filter((text) => text === "Pressed by alice.")).toHaveLength(
+    1
+  );
+  expect(await report(running)).toMatchObject({ checked: 4, offContract: [] });
+});
+
+test("a body over Dispatch's JSON limit is refused 413 before its rule and its key, and a body at the limit runs under that key", async () => {
+  const { sleep, slept } = noting();
+  const running = fake(shellScenario(), { sleep });
+  await rule(running, { delay_ms: 1, method: "POST", path: "/api/v1/issues/{key}/comments" });
+  const frame = JSON.stringify({ ask_id: LEASE_ASK, body: "" }).length;
+  const sized = (bytes: number) =>
+    JSON.stringify({ ask_id: LEASE_ASK, body: "x".repeat(bytes - frame) });
+
+  const over = await post(running, REPLY_PATH, sized(JSON_REQUEST_MAX_BYTES + 1), {
+    "idempotency-key": "large-1",
+  });
+  const within = await post(running, REPLY_PATH, sized(JSON_REQUEST_MAX_BYTES), {
+    "idempotency-key": "large-1",
+  });
+
+  expect(over.status).toBe(413);
+  expect(over.headers.get("idempotency-key")).toBeNull();
+  expect(await over.json()).toEqual({
+    code: "REQUEST_TOO_LARGE",
+    error: `request body exceeds ${JSON_REQUEST_MAX_BYTES} bytes`,
+  });
+  expect(within.status).toBe(201);
+  expect(within.headers.get("idempotency-replayed")).toBeNull();
+  expect(slept).toEqual([1]);
+  expect(await report(running)).toMatchObject({ checked: 2, offContract: [] });
+});
+
+test("a key is read only on a route Dispatch keys: elsewhere even a malformed key is ignored", async () => {
+  const running = fake();
+  const refuse = { code: "EXAMPLE", error: "the handler ran", status: 400 };
+  const routes = [
+    ["POST", "/api/v2/me/capability-checks"],
+    ["POST", "/api/v1/delivery-rank"],
+    ["POST", "/api/v1/not-a-route"],
+    ["PUT", "/api/v2/settings/new-issue"],
+    ["POST", "/api/v2/issues"],
+  ] as const;
+  const answered: Record<string, unknown> = {};
+  for (const [method, path] of routes) {
+    await rule(running, { method, path, refuse });
+    const answer = await fetch(`${running.url}${path}`, {
+      body: "{}",
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": "two words",
+        origin: running.url,
+      },
+      method,
+    });
+    answered[`${method} ${path}`] = {
+      body: await answer.json(),
+      echo: answer.headers.get("idempotency-key"),
+      status: answer.status,
+    };
+  }
+
+  const ran = { body: expect.objectContaining({ code: "EXAMPLE" }), echo: null, status: 400 };
+  const refused = {
+    body: expect.objectContaining({ code: "KEY_INVALID" }),
+    echo: null,
+    status: 400,
+  };
+  expect(answered).toEqual({
+    "POST /api/v1/delivery-rank": ran,
+    "POST /api/v1/not-a-route": ran,
+    "POST /api/v2/issues": refused,
+    "POST /api/v2/me/capability-checks": ran,
+    "PUT /api/v2/settings/new-issue": refused,
+  });
+});
+
+test("a v1 key is echoed as Dispatch reads it, and a v2 key as it was sent", async () => {
+  const running = fake();
+  const body = JSON.stringify({ ask_id: LEASE_ASK, body: "Quoted key." });
+  await rule(running, {
+    method: "POST",
+    path: "/api/v2/issues",
+    refuse: { code: "EXAMPLE", error: "kept", status: 400 },
+  });
+
+  const quoted = await post(running, REPLY_PATH, body, { "idempotency-key": '"quoted-1"' });
+  const bare = await post(running, REPLY_PATH, body, { "idempotency-key": "quoted-1" });
+  const v2Quoted = await post(running, "/api/v2/issues", "{}", { "idempotency-key": '"v2-1"' });
+  const v2Bare = await post(running, "/api/v2/issues", "{}", { "idempotency-key": "v2-1" });
+
+  expect(quoted.status).toBe(201);
+  expect(quoted.headers.get("idempotency-key")).toBe("quoted-1");
+  expect(bare.headers.get("idempotency-key")).toBe("quoted-1");
+  expect(bare.headers.get("idempotency-replayed")).toBe("?1");
+  expect(v2Quoted.headers.get("idempotency-key")).toBe('"v2-1"');
+  expect(v2Bare.headers.get("idempotency-key")).toBe("v2-1");
+  expect(v2Bare.headers.get("idempotency-replayed")).toBe("?1");
+});
+
+test("an equivalent escaped path and media type replay the first reply, and a changed media type is a changed request", async () => {
+  const running = fake();
+  const body = JSON.stringify({ ask_id: LEASE_ASK, body: "Equivalent." });
+  const sent = (path: string, contentType: string, key = "same-1") =>
+    post(running, path, body, { "content-type": contentType, "idempotency-key": key });
+
+  const first = await sent(REPLY_PATH, "application/json");
+  const escaped = await sent("/api/v1/issues/CORE%2D12/comments", "application/json");
+  const cased = await sent(REPLY_PATH, "Application/JSON");
+  const charset = await sent(REPLY_PATH, "application/json; charset=utf-8");
+  const spaced = await sent(REPLY_PATH, "application/json; charset=utf-8", "same-2");
+  const unspaced = await sent(REPLY_PATH, "application/json;charset=utf-8", "same-2");
+
+  expect(first.status).toBe(201);
+  const { id } = (await first.json()) as { id: string };
+  for (const repeat of [escaped, cased, unspaced]) {
+    expect(repeat.status).toBe(201);
+    expect(repeat.headers.get("idempotency-replayed")).toBe("?1");
+  }
+  expect(await escaped.json()).toMatchObject({ id });
+  expect(charset.status).toBe(422);
+  expect(await charset.json()).toMatchObject({ code: "KEY_REUSED" });
+  expect(spaced.status).toBe(201);
+  expect((await leaseReplies(running)).filter((text) => text === "Equivalent.")).toHaveLength(2);
+});
+
+test("a query is compared by name, with each name's values in their order", async () => {
+  const running = fake();
+  await rule(running, {
+    method: "POST",
+    path: REPLY_PATH,
+    refuse: { code: "EXAMPLE", error: "kept", status: 400 },
+  });
+  const body = JSON.stringify({ ask_id: LEASE_ASK, body: "Query." });
+  const sent = (query: string) =>
+    post(running, `${REPLY_PATH}?${query}`, body, { "idempotency-key": "query-1" });
+
+  const first = await sent("b=2&a=1&a=0");
+  const sorted = await sent("a=1&a=0&b=2");
+  const escaped = await sent("%61=1&a=0&b=%32&c=%zz");
+  const swapped = await sent("a=0&a=1&b=2");
+
+  expect(first.status).toBe(400);
+  expect(sorted.headers.get("idempotency-replayed")).toBe("?1");
+  expect(escaped.headers.get("idempotency-replayed")).toBe("?1");
+  expect(swapped.status).toBe(422);
+});
+
+test("a media type is normalized as Go's mime package writes it", () => {
+  expect(
+    [
+      "",
+      "Application/JSON",
+      "application/json ; charset = utf-8",
+      'Multipart/Form-Data; Boundary=abc; charset="utf-8"',
+      'application/json; b="a b"; a=1',
+      'application/json; charset="utf\\-8"',
+      "application/json;;",
+      " text/plain ; ",
+      "text/plain; a=1; A=2",
+      "text/",
+    ].map(mediaTypeKey)
+  ).toEqual([
+    "",
+    "application/json",
+    "application/json; charset=utf-8",
+    "multipart/form-data; charset=utf-8",
+    'application/json; a=1; b="a b"',
+    'application/json; charset="utf\\\\-8"',
+    "application/json;;",
+    "text/plain",
+    "text/plain; a=1; A=2",
+    "text/",
+  ]);
+});
+
+test("each route the key and body-limit tables name is a route of Dispatch's contract", () => {
+  const named = [...Object.keys(V1_UNKEYED_WRITES), ...Object.keys(OWN_BODY_LIMITS)];
+  const unmounted = named.filter((name) => {
+    const [method = "", pattern = ""] = name.split(" ");
+    return mountedRoute(method, pattern)?.name !== name;
+  });
+  expect(named.length).toBeGreaterThan(0);
+  expect(unmounted).toEqual([]);
+});
+
+function scenarioWith(endpoint: Endpoint): Scenario {
+  const scenario = shellScenario();
+  return { ...scenario, endpoints: [endpoint, ...scenario.endpoints] };
+}
+
+test("an answer the fake cannot write is not kept: the write that landed keeps its outcome, and a repeat is told so", async () => {
+  let calls = 0;
+  const running = fake(
+    scenarioWith({
+      answer: () => {
+        calls += 1;
+        const cyclic: Record<string, unknown> = {};
+        cyclic.self = cyclic;
+        return answers(cyclic, 201);
+      },
+      method: "POST",
+      path: "/api/v1/issues/{key}/comments",
+    })
+  );
+  const body = JSON.stringify({ ask_id: LEASE_ASK, body: "Lost answer." });
+  const sent = () => post(running, REPLY_PATH, body, { "idempotency-key": "lost-1" });
+
+  const first = await sent();
+  const again = await sent();
+
+  expect(first.status).toBe(500);
+  expect(await first.json()).toMatchObject({ code: "FAKE_FAILED" });
+  expect(again.status).toBe(409);
+  expect(again.headers.get("idempotency-key")).toBe("lost-1");
+  expect(await again.json()).toEqual({
+    code: "KEY_COMMITTED",
+    error:
+      'the write under Idempotency-Key "lost-1" (POST /api/v1/issues/CORE-12/comments) landed, but Dispatch lost its answer, so it is not run again and has no answer to replay: read what it wrote',
+  });
+  expect(calls).toBe(1);
+});
+
+test("a handler that throws releases its key, so the same request runs again", async () => {
+  let calls = 0;
+  const running = fake(
+    scenarioWith({
+      answer: () => {
+        calls += 1;
+        if (calls === 1) throw new Error("the first run fails");
+        return answers({ ran: calls }, 201);
+      },
+      method: "POST",
+      path: "/api/v1/issues/{key}/comments",
+    })
+  );
+  const body = JSON.stringify({ ask_id: LEASE_ASK, body: "Thrown." });
+  const sent = () => post(running, REPLY_PATH, body, { "idempotency-key": "thrown-1" });
+
+  const first = await sent();
+  const again = await sent();
+
+  expect(first.status).toBe(500);
+  expect(await first.json()).toEqual({
+    code: "FAKE_FAILED",
+    error: "the fake failed to answer: the first run fails",
+  });
+  expect(again.status).toBe(201);
+  expect(again.headers.get("idempotency-replayed")).toBeNull();
+  expect(await again.json()).toEqual({ ran: 2 });
+  expect(calls).toBe(2);
 });
 
 test("a reply the fake cannot place is unanswered, not invented", async () => {

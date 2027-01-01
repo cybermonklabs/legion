@@ -5,6 +5,7 @@ import { Ajv2020 } from "ajv/dist/2020";
 import { segmentOf } from "./endpoint";
 
 export interface OpenApiOperation {
+  parameters?: readonly { readonly in?: string; readonly name?: string }[];
   requestBody?: unknown;
   responses?: Record<string, { content?: Record<string, { schema?: unknown } | undefined> }>;
 }
