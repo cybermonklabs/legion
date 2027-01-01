@@ -494,3 +494,26 @@ func ControllerProject(ctx context.Context, db store.Queryer, token string) (pro
 	}
 	return project, true, nil
 }
+
+// HeldRoleProject reads whether token is a Legion role that Dispatch holds, and the Dispatch project it is a role of. A project
+// controller's token (legion-<project>-controller) is held where a project's daemon reports its project part, and is that
+// project's (ControllerProject). A workflow token (legion-<project>-<issue>-<role>) is its issue's project's, and is held where
+// Dispatch holds that issue, where its project part is the token that the project's daemon reports if the project names a
+// daemon (ClaimRecord's DaemonToken), and where its role is one of Legion's six or one the daemon recorded a claim of on the
+// issue. Any other token is no Legion role, and reads as not held, with no project.
+func HeldRoleProject(ctx context.Context, db store.Queryer, token string) (project string, held bool, err error) {
+	if part, controller := legionclaim.CutControllerToken(token); controller {
+		return ControllerProject(ctx, db, part)
+	}
+	part, issue, role, workflow := legionclaim.CutClaimToken(token)
+	if !workflow {
+		return "", false, nil
+	}
+	record, err := ReadClaimRecord(ctx, db, issue, role)
+	if err != nil {
+		return "", false, err
+	}
+	project, _ = contracts.IssueProject(issue)
+	return project, record.IssueHeld && (!record.DaemonNamed || record.DaemonToken == part) &&
+		(record.Claimed || slices.Contains(legionclaim.Roles, role)), nil
+}

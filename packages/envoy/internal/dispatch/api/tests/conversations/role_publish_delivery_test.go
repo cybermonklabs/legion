@@ -96,7 +96,7 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 	t.Parallel()
 	for _, tc := range []struct {
 		name                                              string
-		role                                              string
+		role, roleProject                                 string
 		notAnswering                                      bool
 		publishAnswer                                     int32
 		wantState, wantSession, wantFailure, wantEnvelope string
@@ -106,7 +106,7 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-",
 		},
 		{
-			name: "the listener kept it for a role of another project than the issue", role: "legion-infra-infra-7347-reviewer",
+			name: "the listener kept it for a role Dispatch holds of another project than the issue", roleProject: "INFRA",
 			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-",
 		},
 		{
@@ -133,7 +133,12 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			listener.PublishAnswer.Store(tc.publishAnswer)
 			handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unheld role", "before")
-			roleTarget := "role:" + tc.role
+			role := tc.role
+			if tc.roleProject != "" {
+				role = "legion-" + strings.ToLower(tc.roleProject) + "-" +
+					strings.ToLower(apitest.CreateInteractionIssue(t, handler, tc.roleProject, "The role's issue", "before").Key) + "-reviewer"
+			}
+			roleTarget := "role:" + role
 			envelopeLike := func(envelope *string) bool {
 				if tc.wantEnvelope == "" {
 					return envelope == nil
@@ -177,7 +182,7 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 				{key: model.CommentMentionIdempotencyKey(comment.ID, roleTarget, "btw", 1), expectsReply: "required", mode: "btw", postKind: "comment", postID: comment.ID},
 			} {
 				got := published[i]
-				if got["topic"] != subjectnamestest.RoleTopic(tc.role) || got["keep"] != true || got["source"] != "dispatch" ||
+				if got["topic"] != subjectnamestest.RoleTopic(role) || got["keep"] != true || got["source"] != "dispatch" ||
 					got["idempotency_key"] != want.key || got["expects_reply"] != want.expectsReply {
 					t.Fatalf("publish %d = %#v, want it on the role's topic, kept, from dispatch, under %q expecting %q",
 						i, got, want.key, want.expectsReply)

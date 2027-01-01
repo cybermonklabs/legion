@@ -199,9 +199,10 @@ func (rig *roleSendRig) retry(t *testing.T, post listenerwire.DispatchPost) {
 func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
 	t.Parallel()
 	rig := newRoleSendRig(t)
+	planner := "legion-infra-" + strings.ToLower(apitest.CreateInteractionIssue(t, rig.handler, "INFRA", "The role's issue", "before").Key) + "-planner"
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		for _, named := range []struct{ role, topic string }{
-			{"legion-infra-infra-9-planner", "notifications.role.INFRA.legion-infra-infra-9-planner"},
+			{planner, "notifications.role.INFRA." + planner},
 			{"lead-reviewer", "notifications.role._.lead-reviewer"},
 		} {
 			t.Run(kind+", "+named.role, func(t *testing.T) {

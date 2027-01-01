@@ -44,7 +44,7 @@ type ResolvedMention struct {
 	title            string
 	attemptSessionID string
 	redirect         *handoffRedirect[ResolvedMention]
-	// reachHeld carries deliveryTarget.reachHeld: the writer rule of a Legion role gave this
+	// reachHeld carries deliveryTarget.reachHeld: Dispatch's own checks of a Legion role gave this
 	// ResolveError, so no path sends this post to the role.
 	reachHeld bool
 	// namesExactly has the attempt name this session, or none, in place of the one it named before.
@@ -139,8 +139,9 @@ func (d PreparedDelivery) sendLimitPassed() bool {
 func (s *Server) PrepareDeliveryAudience(ctx context.Context, d ResolvedDelivery) (PreparedDelivery, SendOutcome) {
 	target := d.target
 	// The role service takes a post whose target did not resolve, because it keeps what is for a
-	// role nobody holds. It does not take one the writer rule refused: that post reaches nobody of
-	// the role, and a read of that rule that did not answer leaves the attempt to the next pass.
+	// role nobody holds. It does not take one Dispatch's own checks of a Legion role refused (the
+	// writer rule, or a role that is no Legion role Dispatch holds): that post reaches nobody of the
+	// role, and a read of those checks that did not answer leaves the attempt to the next pass.
 	if target.ResolveError != "" && (!d.throughRoleService || target.reachHeld) {
 		return PreparedDelivery{}, SendOutcome{failure: target.ResolveError}
 	}
@@ -501,15 +502,16 @@ func (s *Server) MentionResolutionFor(
 	if pending.ResolveError != nil {
 		resumed.ResolveError = *pending.ResolveError
 	}
-	// A stored failure carries no mark of why it was given, and the writer rule's refusal reads
-	// like the role's own no-holder answer, so the rule is asked again for a role whose attempt
-	// resumes with a failure and no session: an attempt that is resumed after its resolution was
-	// written and its send never recorded would otherwise reach the role service unmarked.
+	// A stored failure carries no mark of why it was given, and Dispatch's own refusals of a Legion
+	// role read like the role's own no-holder answer, so each check is asked again for a role whose
+	// attempt resumes with a failure and no session: an attempt that is resumed after its
+	// resolution was written and its send never recorded would otherwise reach the role service
+	// unmarked.
 	if pending.SessionID == nil && resumed.ResolveError != "" {
-		refused, denied, err := s.pinnedRoleRefusal(ctx, writer, target.Target)
+		refused, denied, err := s.resumedRoleRefusal(ctx, writer, target.Target)
 		switch {
 		case err != nil:
-			slog.Warn("dispatch: a read the writer rule of a Legion role needs failed as an attempt resumed; the attempt is left to the next pass",
+			slog.Warn("dispatch: a read a check of a Legion role needs failed as an attempt resumed; the attempt is left to the next pass",
 				"target", target.Target, "writer", writer.Author.ID, "error", err)
 			failure := storeReadPrefix + err.Error()
 			return ResolvedMention{Target: target.Target, Delivery: pending.Delivery, ResolveError: failure, reachHeld: true}, &failure
