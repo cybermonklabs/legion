@@ -252,7 +252,7 @@ export function HeaderLabels({
               countPlaceOf(element.getBoundingClientRect(), counter) === frameCountPlace
             );
           });
-        if (shown >= frameFit.shown && countStays) return;
+        if (shown >= 0 || countStays) return;
         rereadingOwed = true;
         frameFit = null;
         flushSync(() => setFit(null));
