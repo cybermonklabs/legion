@@ -44,6 +44,7 @@ var calloutIdentities = map[string][]string{
 	natsgrant.KindDispatchListener: {reviewed.IdentityDispatchListener},
 	natsgrant.KindEdgeListener:     {reviewed.IdentityEdgeListener},
 	natsgrant.KindDaemon:           {reviewed.IdentityDaemon},
+	natsgrant.KindOperator:         {reviewed.IdentityOperator},
 	natsgrant.KindTopology:         {reviewed.IdentityTopology},
 }
 

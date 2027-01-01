@@ -1,9 +1,9 @@
 diff --git a/packages/envoy/natsgrant/natsgrant.go b/packages/envoy/natsgrant/natsgrant.go
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -770,7 +770,7 @@
+@@ -737,7 +737,7 @@
  	grant := publishing(listenerGrant(machineID), dispatchLane)
- 	unused := slices.Concat(Refusals(machineID), LastSeen())
+ 	unused := append(Refusals(machineID), jsAPI+"STREAM.CREATE."+kvStream+bus.LastSeenBucket)
  	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
 -	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
 +	for _, bucket := range []string{bus.CIStateBucket, bus.DPoPProofBucket} {

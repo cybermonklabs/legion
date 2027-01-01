@@ -8,13 +8,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/topology"
 )
 
 const intakeCIPendingStream = "ENVOY_INTAKE_CI_PENDING"
 
-var interestRetentionExceptions = []string{cievidence.RevisionsStream, topology.IntakeDeliveriesStream, intakeCIPendingStream}
+var interestRetentionExceptions = []string{topology.LeftoverStream, topology.IntakeDeliveriesStream, intakeCIPendingStream}
 
 func interestRetentionFaults(stores []topology.Store) []string {
 	var found []string
@@ -42,7 +41,7 @@ func TestOnlyTheDeclaredInterestStreamsHaveInterestRetention(t *testing.T) {
 		t.Fatalf("the rows break the retention rule: %v", found)
 	}
 	withExceptions := topology.Declared()
-	for _, name := range []string{cievidence.RevisionsStream, intakeCIPendingStream} {
+	for _, name := range []string{topology.LeftoverStream, intakeCIPendingStream} {
 		withExceptions = append(withExceptions, topology.Store{Stream: &nats.StreamConfig{Name: name, Retention: nats.InterestPolicy}})
 	}
 	if found := interestRetentionFaults(withExceptions); len(found) > 0 {

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -267,18 +266,6 @@ func (h *kindHub) killContainer(t *testing.T, i int, before kindServer) {
 	})
 }
 
-func kindCertificate(t *testing.T) (map[string][]byte, *tls.Config) {
-	t.Helper()
-	dir, only := websocketTLS(t)
-	files := map[string][]byte{}
-	for _, name := range []string{"tls.crt", "tls.key"} {
-		text, err := os.ReadFile(filepath.Join(dir, name))
-		require.NoError(t, err)
-		files[name] = text
-	}
-	return files, only
-}
-
 func (h *kindHub) presents(t *testing.T, i int, only *tls.Config) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), kindAttempt)
@@ -407,11 +394,11 @@ func TestHubFileOnKubernetes(t *testing.T) {
 	})
 
 	step("a renewed certificate reaches each server by the reloader", func(t *testing.T) {
-		first, onlyFirst := kindCertificate(t)
-		renewed, onlyRenewed := kindCertificate(t)
+		first, onlyFirst := websocketTLSSecret(t)
+		renewed, onlyRenewed := websocketTLSSecret(t)
 		secrets := h.client.CoreV1().Secrets(h.namespace)
 		held, err := secrets.Create(t.Context(), &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: kindTLSSecret}, Type: corev1.SecretTypeTLS, Data: first,
+			ObjectMeta: metav1.ObjectMeta{Name: kindTLSSecret}, Type: corev1.SecretTypeTLS, StringData: first,
 		}, metav1.CreateOptions{})
 		require.NoError(t, err)
 		args := fileB()
@@ -430,7 +417,7 @@ func TestHubFileOnKubernetes(t *testing.T) {
 			}
 		}
 		present("the first certificate", onlyFirst)
-		held.Data = renewed
+		held.StringData = renewed
 		_, err = secrets.Update(t.Context(), held, metav1.UpdateOptions{})
 		require.NoError(t, err)
 		present("the renewed certificate", onlyRenewed)

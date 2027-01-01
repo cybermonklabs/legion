@@ -31,7 +31,7 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--set <set>] [--stores <names>] [--max-store-bytes <bytes>] [--admit-wait <duration>] [--owed-report <namespace>/<name>] [--webhook-intake]
        envoy-infra topology list --json [--set <set>] [--webhook-intake]
   apply makes missing stores and their declared consumers, and updates toward the declared
-    settings while messages flow, without deleting anything. It lowers no limit but the byte
+    settings while messages flow, without deleting any of them. It lowers no limit but the byte
     limit of a stream that holds no message, where the stream's row allows that. After it lowers
     one, it tries a raise that the hub refuses for want of room again for up to 5 seconds. It reads
     each store before it changes it and again after, and a setting the hub then holds other than
@@ -53,7 +53,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
-  None of them reads, reports or changes a stream the table does not declare. Each store apply
+  None of them reads, reports or changes a stream the table does not declare, but for the leftover
+    stream below. Each store apply
     makes or updates carries the table's version and the digest of its inputs in its metadata.
     The one input is the session bucket's age, which each reads from ENVOY_SESSION_MAX_AGE, a
     positive Go duration, or the table's own 2h0m0s where it is unset or blank.
@@ -106,6 +107,12 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     one that a later run names no more. Where the hub has no such stream, apply says so on standard
     error and is not failed by it. check prints each named lane that the stream lacks as a difference.
     Set it only once the hub's login level denies these lanes to every login but their writers.
+  Where a run takes ENVOY_NOTIFICATIONS, it also looks for the stream ENVOY_CI_REVISIONS, a leftover of
+    earlier releases. apply deletes it if it was never used, and prints a line that says so or why it
+    stays: a message was once stored in it, a program waits on its consumer dispatch-ci-revisions, or
+    it has another consumer. check prints a line while it stands. Neither is failed by it, nor by an
+    auth service of an earlier release that refuses these calls: then one line on standard error says
+    so.
   --webhook-intake includes KV_envoy_webhook_handled, the bucket for the webhook repeat guard. Without
     it, each command leaves that row out.
     It adds the bucket's 25 GiB byte limit plus Raft room to list's fileStore. The bucket belongs on
@@ -408,6 +415,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 		return 1
 	}
 	nameStrays(held.work, held, *set, others, program, stdout, stderr)
+	clearLeftover(held.work, held, stores, false, program, stdout, stderr)
 	passes := passes
 	if owedReportName != "" {
 		report, err := readOwedReport(os.Getenv(owedEnv))

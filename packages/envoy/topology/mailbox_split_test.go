@@ -36,7 +36,7 @@ func TestTheMailboxLimitCoversTheFirstTenthOfTheSessions(t *testing.T) {
 func TestNoRowCapturesTheControlRecordsOrAFamilyThatNobodyWrites(t *testing.T) {
 	t.Parallel()
 	for _, row := range topology.Declared() {
-		if row.Name() == topology.ControlStream {
+		if row.Name() == "ENVOY_CONTROL" {
 			t.Errorf("the table declares %s", row.Name())
 		}
 		for _, capture := range row.Config().Subjects {
@@ -52,7 +52,7 @@ func TestNoRowCapturesTheControlRecordsOrAFamilyThatNobodyWrites(t *testing.T) {
 			}
 		}
 	}
-	if slices.ContainsFunc(topology.Retired(), func(stream topology.RetiredStream) bool { return stream.Name == topology.ControlStream }) {
-		t.Errorf("the table keeps room for %s", topology.ControlStream)
+	if slices.ContainsFunc(topology.Retired(), func(stream topology.RetiredStream) bool { return stream.Name == "ENVOY_CONTROL" }) {
+		t.Error("the table keeps room for ENVOY_CONTROL")
 	}
 }

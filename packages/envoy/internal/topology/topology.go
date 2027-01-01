@@ -139,6 +139,8 @@ type heldConfig struct {
 	stored  storedState
 	cluster *jetstream.ClusterInfo
 	now     time.Time
+	// waiting is how many pulls a consumer holds.
+	waiting int
 }
 
 func (h heldConfig) fromSettledLeader() bool {
@@ -146,8 +148,10 @@ func (h heldConfig) fromSettledLeader() bool {
 }
 
 type storedState struct {
-	Messages uint64 `json:"messages"`
-	Bytes    uint64 `json:"bytes"`
+	Messages  uint64 `json:"messages"`
+	Bytes     uint64 `json:"bytes"`
+	LastSeq   uint64 `json:"last_seq"`
+	Consumers int    `json:"consumer_count"`
 }
 
 type UnansweredRead struct {
@@ -170,6 +174,7 @@ func readConfig(ctx context.Context, conn Requester, subject string, missing uin
 		State   storedState            `json:"state"`
 		Cluster *jetstream.ClusterInfo `json:"cluster"`
 		Now     time.Time              `json:"ts"`
+		Waiting int                    `json:"num_waiting"`
 	}
 	err := request(bounded, conn, subject, nil, &answer)
 	code := answerCode(err)
@@ -185,7 +190,7 @@ func readConfig(ctx context.Context, conn Requester, subject string, missing uin
 	if answer.Config == nil {
 		return heldConfig{}, false, code, fmt.Errorf("the answer on %s holds no config", subject)
 	}
-	return heldConfig{config: answer.Config, stored: answer.State, cluster: answer.Cluster, now: answer.Now}, true, code, nil
+	return heldConfig{config: answer.Config, stored: answer.State, cluster: answer.Cluster, now: answer.Now, waiting: answer.Waiting}, true, code, nil
 }
 
 func legacyConfig[C any](held rawConfig) (C, error) {

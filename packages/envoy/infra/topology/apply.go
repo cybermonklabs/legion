@@ -81,6 +81,7 @@ func (a applyRun) run(ctx context.Context) int {
 	}
 	if code == 0 {
 		nameStrays(a.wait.held.work, a.wait.held, a.set, a.others, a.program, a.stdout, a.stderr)
+		clearLeftover(a.wait.held.work, a.wait.held, a.wait.stores, true, a.program, a.stdout, a.stderr)
 	}
 	return code
 }

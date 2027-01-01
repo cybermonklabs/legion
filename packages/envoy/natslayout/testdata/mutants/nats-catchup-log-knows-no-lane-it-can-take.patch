@@ -3,8 +3,8 @@
 # must fail: TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt/a-lane-the-log-can-take
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -110,7 +110,7 @@
- 	captures[topology.ControlStream] = slices.Clone(topology.ControlSubjects)
+@@ -106,7 +106,7 @@
+ 	}
  	for _, s := range topology.Declared() {
  		if s.Stream != nil {
 -			captures[s.Name()] = slices.Clone(s.Config().Subjects)

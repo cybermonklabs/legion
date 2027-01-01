@@ -189,7 +189,7 @@ func mailboxRefusesOtherFamilies(t *testing.T, h *hub) {
 	if n := h.streamInfo(t, topology.Stream).State.Msgs; n != 0 {
 		t.Fatalf("notifications stored %d removed-family messages", n)
 	}
-	if _, err := h.admin.StreamInfo(topology.ControlStream, nats.Context(testwait.Context(t))); !errors.Is(err, nats.ErrStreamNotFound) {
+	if _, err := h.admin.StreamInfo("ENVOY_CONTROL", nats.Context(testwait.Context(t))); !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatalf("ENVOY_CONTROL exists or could not be judged: %v", err)
 	}
 }

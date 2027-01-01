@@ -60,6 +60,7 @@ const (
 	RuleCatchupSessionImport   Rule = "catchup-session-import"
 	RuleCatchupSessionPublish  Rule = "catchup-session-publish"
 	RuleCatchupOperatorPublish Rule = "catchup-operator-publish"
+	RuleCatchupMoveEndPublish  Rule = "catchup-move-end-publish"
 	RuleCatchupLiveExport      Rule = "catchup-live-export"
 	RuleLeaseWatchCrossing     Rule = "lease-watch-crossing"
 	RuleFanoutCrossing         Rule = "fanout-crossing"
@@ -68,7 +69,6 @@ const (
 	RuleClosedListCaptured     Rule = "closed-list-captured"
 	RuleClosedListCrossed      Rule = "closed-list-crossed"
 	RuleExportDestination      Rule = "export-destination"
-	RuleControlDirectGet       Rule = "control-direct-get"
 	RuleServiceRelay           Rule = "service-relay"
 	RuleNamePlaceholder        Rule = "name-placeholder"
 )
@@ -101,24 +101,20 @@ func (r Refusal) Error() string {
 	return text
 }
 
-// StaticAuthService is the kind, in Input.StaticKinds, of the static user as which the auth service signs in.
-const StaticAuthService = "auth-service"
-
 // Grants are the grants of a step's occupants.
 type Grants map[natslayout.Occupant]natsgrant.Permissions
 
 // Input is what Check judges: the step's layout, the grants of its occupants, the writer sets each
 // planned cut leaves (judged at the containment step in place of Grants for each occupant they
 // name, but a static user that Grants holds, whose grant is the one the hub renders), the subjects
-// each stream captures or can take by its name, and the kind, as natsgrant names it, of each static
-// user whose grant a kind's builder makes, by the user's name, where a rule reads that kind. The auth
-// service's own user has the kind StaticAuthService there.
+// each stream captures or can take by its name, and the name of the static user as which the auth
+// service signs in.
 type Input struct {
-	Layout      natslayout.Layout
-	Grants      Grants
-	CutWriters  Grants
-	Captures    map[string][]string
-	StaticKinds map[string]string
+	Layout          natslayout.Layout
+	Grants          Grants
+	CutWriters      Grants
+	Captures        map[string][]string
+	AuthServiceUser string
 
 	rows *reviewedRows
 }
@@ -158,11 +154,11 @@ func CutWriters(step natslayout.Step) Grants {
 
 // InputFor is l's input with grants: the captures of the notification stream (its carried subjects
 // and the two envoy lanes, which it can take), each bucket (its keys), each topology stream (its
-// subjects), the intake receiver's delivery stream (its subjects) and object store (its chunks and
-// metadata) and the control store (controlCaptures) that l places, and no other subject, the
-// notification stream's hold barrier, the roles' mailboxes and catch-up's requests among them. At StepNative each store's
-// captures are the ones that reviewed writes for it. The input also holds the writer sets each planned
-// cut leaves at l's step. It names no static user's kind, which the render sets.
+// subjects), and the intake receiver's delivery stream (its subjects) and object store (its chunks
+// and metadata) that l places, and no other subject, the notification stream's hold barrier, the
+// roles' mailboxes and catch-up's requests among them. At StepNative each store's captures are the
+// ones that reviewed writes for it. The input also holds the writer sets each planned cut leaves at
+// l's step. It names no static user's kind, which the render sets.
 func InputFor(l natslayout.Layout, grants Grants) Input {
 	declared := map[string]topology.Store{}
 	for _, s := range topology.Declared() {
@@ -193,8 +189,6 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 				in.Captures[stream] = slices.Clone(store.Config().Subjects)
 			case intake[stream] != nil:
 				in.Captures[stream] = slices.Clone(intake[stream])
-			case stream == topology.ControlStream:
-				in.Captures[stream] = controlCaptures()
 			}
 		}
 	}
@@ -206,10 +200,6 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 		}
 	}
 	return in
-}
-
-func controlCaptures() []string {
-	return slices.Clone(topology.ControlSubjects)
 }
 
 func intakeCaptures() map[string][]string {
@@ -492,6 +482,8 @@ func identities(o natslayout.Occupant) []string {
 		return []string{reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox}
 	case heldOperator(o):
 		return []string{reviewed.IdentityHeldOperator}
+	case o.Kind == natsgrant.KindOperator && o.User == natscred.ServiceUser:
+		return []string{reviewed.IdentityOperator}
 	case o.Kind == natsgrant.KindOperator:
 		return nil
 	}

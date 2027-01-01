@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natsversion"
@@ -121,9 +123,13 @@ func (b *startBackoff) take(class startClass) time.Duration { return b.waits[cla
 func (b *startBackoff) wait(d time.Duration) { _ = b.clock.Sleep(context.Background(), d) }
 
 func (b *startBackoff) sleep(logger *logging.Logger, class startClass, level slog.Level, line string, err error, attrs ...slog.Attr) {
+	b.wait(b.log(logger, class, level, line, err, attrs...))
+}
+
+func (b *startBackoff) log(logger *logging.Logger, class startClass, level slog.Level, line string, err error, attrs ...slog.Attr) time.Duration {
 	wait := b.take(class)
 	logger.LogEvent(level, line, slices.Concat(attrs, []slog.Attr{slog.String("error", err.Error()), slog.String("retry_in", wait.String())})...)
-	b.wait(wait)
+	return wait
 }
 
 func (b *startBackoff) clusterLevel(code int) slog.Level {
@@ -188,37 +194,42 @@ func (s *startStep) waitOut(backoff *startBackoff, err error) (stop bool) {
 			return true
 		}
 	}
+	backoff.wait(s.logFailure(backoff, err))
+	return false
+}
+
+func (s *startStep) logFailure(backoff *startBackoff, err error) time.Duration {
 	failure := s.classify(err)
 	switch failure.class {
-	case classCredentialRefused:
-		s.ends(err)
 	case classClusterState:
 		attrs := slices.Concat(s.what, []slog.Attr{s.copies, slog.Int("code", failure.code)})
-		backoff.sleep(s.logger, classClusterState, backoff.clusterLevel(failure.code), clusterStateLine, err, attrs...)
+		return backoff.log(s.logger, classClusterState, backoff.clusterLevel(failure.code), clusterStateLine, err, attrs...)
 	case classGrantRefused:
 		s.admit()
 		attrs := slices.Concat(failure.refused, []slog.Attr{slog.String("subject", refusedSubject(failure.violation))})
-		backoff.sleep(s.logger, classGrantRefused, slog.LevelError, s.grantLine, failure.violation, attrs...)
+		return backoff.log(s.logger, classGrantRefused, slog.LevelError, s.grantLine, failure.violation, attrs...)
 	case classConnectionLimit:
-		backoff.sleep(s.logger, classConnectionLimit, slog.LevelError, s.limit.msg, err, s.limit.attrs...)
-	case classUnreachable:
-		s.logger.Warn(s.unreachable.msg, slices.Concat(s.unreachable.attrs,
-			[]slog.Attr{slog.String("error", err.Error()), slog.String("retry_in", startRetry.String())})...)
-		backoff.wait(startRetry)
+		return backoff.log(s.logger, classConnectionLimit, slog.LevelError, s.limit.msg, err, s.limit.attrs...)
 	case classAccountState:
 		s.admit()
 		attrs := slices.Concat(s.what, []slog.Attr{slog.Int("code", failure.code)})
-		backoff.sleep(s.logger, classAccountState, slog.LevelError, s.accountLine, err, attrs...)
+		return backoff.log(s.logger, classAccountState, slog.LevelError, s.accountLine, err, attrs...)
 	case classSubjectsOverlap:
 		s.admit()
-		backoff.sleep(s.logger, classSubjectsOverlap, slog.LevelError, s.overlap.msg, err, s.overlap.attrs...)
-	default:
-		if s.other.msg == "" {
+		return backoff.log(s.logger, classSubjectsOverlap, slog.LevelError, s.overlap.msg, err, s.overlap.attrs...)
+	case classOther:
+		if s.other.msg != "" {
+			return backoff.log(s.logger, classOther, slog.LevelError, s.other.msg, err, s.other.attrs...)
+		}
+		fallthrough
+	case classCredentialRefused:
+		if s.ends != nil {
 			s.ends(err)
 		}
-		backoff.sleep(s.logger, classOther, slog.LevelError, s.other.msg, err, s.other.attrs...)
 	}
-	return false
+	s.logger.Warn(s.unreachable.msg, slices.Concat(s.unreachable.attrs,
+		[]slog.Attr{slog.String("error", err.Error()), slog.String("retry_in", startRetry.String())})...)
+	return startRetry
 }
 
 func (s *startStep) admit() {
@@ -276,6 +287,7 @@ const (
 	listenerStateCredentialRefusedLine = "listener state bucket connection's credential refused at start; trying again"
 	listenerStateEndedLine             = "listener state bucket connection failed"
 	listenerStateNotMadeLine           = "listener state bucket missing, and this process makes no store; retrying until it exists"
+	listenerStateRefusedLine           = "listener state bucket refused by the NATS grant; delivering without a lease and retrying"
 )
 
 const natsReleaseRefusedLine = "nats-server release below the listener's floor; retrying"
@@ -507,9 +519,10 @@ func (c *leaseConn) end() {
 	c.conn.Close()
 }
 
-func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger, start *natsStart, unreadable, storeFull *metrics.Counter) *lease {
-	opened := &leaseConn{}
-	return runStartStep(deliveryLeaseStep(replicas, logger, start, &opened.stepConn), func() (*lease, error) {
+func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger, start *natsStart, unreadable, storeFull *metrics.Counter) (*lease, *leaseBucketOpen) {
+	open := &leaseBucketOpen{conn: &leaseConn{}, urls: urls, replicas: replicas, instance: instance, unreadable: unreadable, storeFull: storeFull}
+	opened := open.conn
+	l := runStartStep(deliveryLeaseStep(replicas, logger, start, &opened.stepConn), func() (*lease, error) {
 		if opened.conn != nil && opened.conn.IsClosed() {
 			opened.conn = nil
 		}
@@ -530,18 +543,12 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 		if err != nil {
 			return nil, err
 		}
-		reopen := func(ctx context.Context) (bus.KeyValue, error) {
-			conn, err := opened.reconnected(func() (*nats.Conn, error) { return dialLease(ctx, urls, instance, os.LookupEnv) })
-			if err != nil {
-				return bus.KeyValue{}, err
-			}
-			return openListenerState(ctx, conn, replicas, listenerStateRequestWait)
-		}
-		l := newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger, reopen)
+		l := newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger, open.open)
 		l.disconnect = opened.end
 		l.unreadable, l.storeFull = unreadable, storeFull
 		return l, nil
 	})
+	return l, open
 }
 
 func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, opened *stepConn) startStep {
@@ -559,7 +566,6 @@ func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, o
 		}
 		logger.Error("listener lease unavailable: the NATS user lacks the grant for KV bucket "+bus.ListenerStateBucket+"; delivering without a lease",
 			bucket, slog.String("grant", listenerGrant), slog.String("error", err.Error()))
-		opened.close()
 		return hookStop
 	}
 	credentialWait := func(backoff *startBackoff, err error) hookAnswer {
@@ -604,6 +610,82 @@ func dialLease(ctx context.Context, urls []string, instance string, environment 
 		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
 	}
 	return bus.DialContext(ctx, "envoy-listener-lease "+instance, urls, environment, options...)
+}
+
+type leaseBucketOpen struct {
+	conn     *leaseConn
+	urls     []string
+	replicas int
+	instance string
+	// unreadable and storeFull are the counters of each lease that is opened here.
+	unreadable, storeFull *metrics.Counter
+}
+
+func leaseBucketOpener(conn *nats.Conn, urls []string, replicas int, instance string) *leaseBucketOpen {
+	return &leaseBucketOpen{conn: &leaseConn{stepConn: stepConn{conn: conn}}, urls: urls, replicas: replicas, instance: instance}
+}
+
+func (o *leaseBucketOpen) open(ctx context.Context) (bus.KeyValue, error) {
+	conn, err := o.conn.reconnected(func() (*nats.Conn, error) { return dialLease(ctx, o.urls, o.instance, os.LookupEnv) })
+	if err != nil {
+		return bus.KeyValue{}, err
+	}
+	return openListenerState(ctx, conn, o.replicas, listenerStateRequestWait)
+}
+
+func joinDeliveryLease(ctx context.Context, open *leaseBucketOpen, replicas int, machineID, instance string, logger *logging.Logger) *lease {
+	step := leaseJoinStep(replicas, logger)
+	backoff := newStartBackoff(clock.Real())
+	backoff.waits[classGrantRefused] = newRefusedBackoff(2 * refusedRetryFirst)
+	wait := refusedRetryFirst
+	for clock.Real().Sleep(ctx, wait) == nil {
+		kv, err := open.open(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err == nil {
+			logger.Info("listener state bucket opened: joining the machine's delivery lease", slog.String("bucket", bus.ListenerStateBucket))
+			joined := newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger, open.open)
+			joined.disconnect = open.conn.end
+			joined.unreadable, joined.storeFull = open.unreadable, open.storeFull
+			return joined
+		}
+		wait = step.logFailure(backoff, err)
+	}
+	return nil
+}
+
+func startLeaseJoin(receiver *durableReceiver, open *leaseBucketOpen, client *bus.Client, podLease *atomic.Pointer[lease], joining *dedupe.Joining, replicas int, machineID, instance string, logger *logging.Logger) {
+	receiver.startJoin(func(ctx context.Context) *lease {
+		joined := joinDeliveryLease(ctx, open, replicas, machineID, instance, logger)
+		if joined == nil {
+			return nil
+		}
+		podLease.Store(joined)
+		client.KeepBucket(bus.ListenerStateBucket)
+		joining.Join(leaseLedger(joined, machineID, deliveryHandlingLimit))
+		joined.Contend(ctx, receiver.receiveUp)
+		joined.Start(context.Background(), receiver.receiveUp)
+		return joined
+	})
+}
+
+func leaseJoinStep(replicas int, logger *logging.Logger) startStep {
+	bucket := slog.String("bucket", bus.ListenerStateBucket)
+	return startStep{
+		logger:       logger,
+		what:         []slog.Attr{bucket},
+		clusterState: bus.ClusterStateAnswer,
+		copies:       replicasSetting(replicas),
+		grantRefusal: func(err error) (error, []slog.Attr) {
+			if !errors.Is(err, errListenerStateRefused) {
+				return nil, nil
+			}
+			return err, []slog.Attr{bucket, slog.String("grant", listenerGrant)}
+		},
+		grantLine:   listenerStateRefusedLine,
+		unreachable: startLine{msg: listenerStateOpenFailedLine, attrs: []slog.Attr{bucket}},
+	}
 }
 
 func openStartConnection[T any](logger *logging.Logger, start *natsStart, failedLine, endedLine, refusedLine string, open func() (T, error)) T {

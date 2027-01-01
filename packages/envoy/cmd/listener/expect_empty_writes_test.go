@@ -333,7 +333,7 @@ func TestTheOpenedLeaseCountsAnUnreadableRecordOnTheListenersCounter(t *testing.
 
 	met := metrics.New()
 	counter := bus.RegisterUnreadableSubjects(met, leaseUnreadableSeries()...)
-	l := openDeliveryLease(t.Context(), []string{reads.URL()}, 1, leaseTestMachine, "pod-a", logging.NewWithWriter(leaseTestMachine, io.Discard), newNATSStart(listenerCredentialWait), counter, nil)
+	l, _ := openDeliveryLease(t.Context(), []string{reads.URL()}, 1, leaseTestMachine, "pod-a", logging.NewWithWriter(leaseTestMachine, io.Discard), newNATSStart(listenerCredentialWait), counter, nil)
 	if l == nil {
 		t.Fatal("the open ended without a lease")
 	}

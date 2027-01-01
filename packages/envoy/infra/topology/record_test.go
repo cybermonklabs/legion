@@ -187,7 +187,7 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 	digest := hex.EncodeToString(pin[:])
 	runID := command.NewRunID()
 	owed := []reconcile.Change{
-		{Stream: topology.ControlStream, Owed: "its byte limit waits", Owing: reconcile.OwedUnresolved},
+		{Stream: "ENVOY_CONTROL", Owed: "its byte limit waits", Owing: reconcile.OwedUnresolved},
 		{Stream: topology.MeasureStream, Field: "max_bytes", From: "2097152", To: "1048576", Owed: "never lowered", Owing: reconcile.OwedSmaller},
 		{Stream: topology.Stream, Held: true},
 		{Stream: topology.Stream, Field: "subjects", From: "absent", To: `"notifications.envoy.notice.>"`, Owed: "the lane key", Owing: reconcile.OwedLane},
@@ -199,7 +199,7 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 		&reconcile.Refusal{Difference: reconcile.Difference{Stream: topology.Stream, Consumer: "fanout-log-0"}, Reason: "held"},
 		&reconcile.RoomRefusal{Stream: topology.CIEventsStream, Changes: []reconcile.Change{{Stream: topology.CIEventsStream, Field: "max_bytes", From: "1", To: "2"}},
 			Err: &reconcile.APIError{Code: 500, ErrCode: 10047, Description: "insufficient storage resources available"}},
-		&reconcile.RoomRefusal{Stream: topology.ControlStream, Create: true,
+		&reconcile.RoomRefusal{Stream: "ENVOY_CONTROL", Create: true,
 			Err: &reconcile.APIError{Code: 400, ErrCode: 10005, Description: "no suitable peers for placement, insufficient storage"}},
 		&reconcile.MissingStore{Stream: "KV_" + topology.InterestBucket, Bucket: topology.InterestBucket},
 		&reconcile.MissingStore{Stream: topology.MailboxStream},

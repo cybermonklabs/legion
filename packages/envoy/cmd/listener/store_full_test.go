@@ -395,7 +395,7 @@ func TestALeaseWriteThatTheFullBucketRefusesIsCounted(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	client, met := setupPublishTestClientOn(t, url), metrics.New()
-	l := openDeliveryLease(t.Context(), []string{url}, 1, leaseTestMachine, "pod-a", logging.NewWithWriter(leaseTestMachine, io.Discard), newNATSStart(listenerCredentialWait), nil, bus.RegisterStoreFullRefusals(met))
+	l, _ := openDeliveryLease(t.Context(), []string{url}, 1, leaseTestMachine, "pod-a", logging.NewWithWriter(leaseTestMachine, io.Discard), newNATSStart(listenerCredentialWait), nil, bus.RegisterStoreFullRefusals(met))
 	if l == nil {
 		t.Fatal("the open ended without a lease")
 	}

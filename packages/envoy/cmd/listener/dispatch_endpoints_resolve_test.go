@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
 )
 
 const steerPayload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`
@@ -1057,6 +1058,44 @@ func TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn(t *t
 			requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, agent)
 		})
 	}
+}
+
+func TestTheResolveFindsASessionOnTheNewPath(t *testing.T) {
+	t.Parallel()
+	const running, agent = "ses_resolve_runs_there", "ses_resolve_agent_there"
+	rig := newEndpointsRig(t)
+	rig.readsListEntries(t)
+	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-205", "implementer"))
+	for _, sessionID := range []string{running, agent} {
+		rig.putListEntry(t, sessionID, "INFRA", nil)
+	}
+	at := native.Presence{SessionID: running, ClientInstanceID: "process-1", Title: "an agent at work", Capabilities: []string{"steer"}}
+	if _, err := presence.Write(testwait.Context(t), rig.harness.client.Conn, running, at); err != nil {
+		t.Fatalf("write the presence of %s: %v", running, err)
+	}
+	rig.serve(t)
+	for _, row := range []struct {
+		sessionID, connection string
+		want                  map[string]any
+	}{
+		{running, sessionStateConnected, map[string]any{"state": string(session.Live), "title": at.Title, "capabilities": at.Capabilities, "from_record": false}},
+		{agent, sessionStateStopped, map[string]any{"state": listenerwire.ResolvedStopped, "title": "", "capabilities": []string{}, "from_record": true}},
+	} {
+		got := rig.resolve(t, map[string]any{"read_only": listenerwire.ResolveReadSend, "session_id": row.sessionID, "project": nil})
+		read, _ := got["session"].(map[string]any)
+		for field := range read {
+			if _, named := row.want[field]; !named {
+				delete(read, field)
+			}
+		}
+		requireSameJSON(t, "the read of "+row.sessionID, read, row.want)
+		item := dispatchItem(row.sessionID)
+		item.Payload = steerPayload
+		rig.requireOutcome(t, "the send to "+row.sessionID, resolveRequest(item, row.sessionID), row.connection)
+		rig.requireHandoffs(t, row.sessionID, 0)
+	}
+	rig.requireOneWake(t, agent, "the words of this message")
+	requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, running)
 }
 
 func TestAReadOnlyResolveActsOnNothing(t *testing.T) {

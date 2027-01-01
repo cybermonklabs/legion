@@ -488,9 +488,10 @@ func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 
 // No answer of the auth service whose broker's BROKER_NATS_STREAMS_OPERATOR_MADE is on can make,
 // change or remove a stream, or a consumer of ENVOY_CI_EVENTS, but the topology service's, which
-// keeps the create and update of its table's streams, the create of that stream's declared consumer
-// and nothing else: a session's and every other service kind's grant holds no publish entry that
-// reaches a stream create, update, delete or restore, by nats-server's own reading of two subjects
+// keeps the create and update of its table's streams, the create of that stream's declared consumer,
+// the delete of the leftover stream and nothing else: a session's and every other service kind's
+// grant holds no publish entry that reaches a stream create, update, delete or restore, by
+// nats-server's own reading of two subjects
 // (server.SubjectsCollide), except that the two audit drills keep the delete of audit/drill, a
 // stream that cannot exist. A create or an update carries a configuration of the caller's choosing,
 // and a source or a republish in it reads every stream of the account. The operator's answer is
@@ -552,7 +553,7 @@ func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 		}
 	}
 	reader := "topology/" + topologyAccount + ": $JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci"
-	kept := []string{reader, reader + ".>"}
+	kept := []string{reader, reader + ".>", "topology/" + topologyAccount + ": $JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS"}
 	for _, store := range topology.Declared() {
 		for _, verb := range []string{"CREATE", "UPDATE"} {
 			kept = append(kept, "topology/"+topologyAccount+": $JS.API.STREAM."+verb+"."+store.Name())

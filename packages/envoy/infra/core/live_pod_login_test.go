@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -52,6 +53,9 @@ func podLiteral(pattern string) string {
 	}
 	return strings.Join(tokens, ".")
 }
+
+var podLedger = regexp.MustCompile("^" + regexp.QuoteMeta(testnats.KVSubject(bus.ListenerStateBucket, bus.ListenerLedgerPrefix(bus.ListenerDurable(rigListener)))) +
+	`[0-9a-f]{32}\.` + regexp.QuoteMeta(bus.SessionKeyToken(podSession)) + "$")
 
 // podTable is the topology table. A row whose byte limit its owners still owe takes one here: Apply makes no
 // store without a limit, and the login must land nothing on it either.
@@ -266,7 +270,12 @@ func (h *podHub) stored(t *testing.T) map[string]string {
 			lease := testnats.KVSubject(bus.ListenerStateBucket, bus.ListenerLeaseKey(rigListener))
 			require.Contains(t, info.State.Subjects, lease, "the lease that the listener renews by itself")
 			delete(info.State.Subjects, lease)
-			wholes[store.Name()] = fmt.Sprintf("%v beside the listener's own lease, ", info.State.Subjects)
+			for subject := range info.State.Subjects {
+				if podLedger.MatchString(subject) {
+					delete(info.State.Subjects, subject)
+				}
+			}
+			wholes[store.Name()] = fmt.Sprintf("%v beside the listener's own lease and its own ledger for the session, ", info.State.Subjects)
 			continue
 		}
 		if store.Name() == "KV_"+native.PresenceBucket {

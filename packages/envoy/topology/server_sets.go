@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -60,7 +59,7 @@ func ServersOf(stream string) (ServerSet, error) {
 		CIReceiptsStream,
 		IntakeDeliveriesStream,
 		MeasureStream,
-		cievidence.RevisionsStream,
+		LeftoverStream,
 		"KV_" + CIEvidenceBucket,
 		"KV_" + CIStateBucket,
 		"KV_" + InterestBucket,

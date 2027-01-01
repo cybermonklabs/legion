@@ -1,8 +1,8 @@
+import type { UserState } from "@legion/contracts";
 import { Checkbox, Count } from "@legion/design/ui";
 import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
-import type { UserState } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { ClaimChip } from "../../components/list/holder";
 import { LabelsGroup } from "../../components/list/labels";

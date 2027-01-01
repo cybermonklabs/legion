@@ -79,7 +79,7 @@ type ClusteredNatsHubSettings struct {
 	ClientNamespaces                            []string
 	MonitorNamespaces                           []string
 	MetricsNamespaces                           []string
-	AuthConf                                    string
+	AuthConf, RecoveryConfTemplate              string
 	PodAnnotations                              map[string]string
 	PodSelector                                 map[string]string
 	Tailnet                                     *ClusteredHubTailnetSettings
@@ -116,9 +116,10 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory, GoMemLimit: s.size.goMemLimit,
 		StorageClassName: s.storageClassName, PriorityClassName: s.priorityClassName,
 		ClientNamespaces: s.clientNamespaces, MonitorNamespaces: s.monitorNamespaces, MetricsNamespaces: s.metricsNamespaces,
-		AuthConf:       s.authConf,
-		PodAnnotations: s.podAnnotations,
-		PodSelector:    clusteredHubSelector(s.name),
+		AuthConf:             s.authConf,
+		RecoveryConfTemplate: s.recoveryConfTemplate,
+		PodAnnotations:       s.podAnnotations,
+		PodSelector:          clusteredHubSelector(s.name),
 	}
 	if t := s.tailnet; t != nil {
 		settings.Tailnet = &ClusteredHubTailnetSettings{
@@ -212,6 +213,8 @@ func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []s
 }
 
 var RefuseClusteredHubSecret = refuseClusteredHubSecret
+
+const ClusteredHubStartScript = clusteredHubStartScript
 
 var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
 
@@ -350,6 +353,11 @@ func DispatchListenerEnvError(hostname, url string) error {
 
 func ResolveEventStore(args *EventStoreArgs) error {
 	_, err := newEventStoreSettings(args)
+	return err
+}
+
+func ResolveFanout(args *FanoutArgs) error {
+	_, err := newFanoutSettings(args)
 	return err
 }
 

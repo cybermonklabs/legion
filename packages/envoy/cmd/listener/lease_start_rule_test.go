@@ -54,7 +54,7 @@ func leaseStartChild(t *testing.T, wait time.Duration) bool {
 	}
 	logger := logging.NewWithWriter(leaseTestMachine, os.Stderr)
 	start := newNATSStart(wait)
-	if l := openDeliveryLease(context.Background(), []string{uri}, 1, leaseTestMachine, "pod-child", logger, start, nil, nil); l != nil {
+	if l, _ := openDeliveryLease(context.Background(), []string{uri}, 1, leaseTestMachine, "pod-child", logger, start, nil, nil); l != nil {
 		fmt.Printf("lease opened, credential still refused: %t\n", start.refusal.Load() != nil)
 	}
 	return true

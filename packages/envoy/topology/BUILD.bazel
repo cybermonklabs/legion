@@ -8,11 +8,11 @@ go_library(
     srcs = [
         "catchup_names.go",
         "catchup_old_mail.go",
-        "control_names.go",
         "fanout_names.go",
         "fanout_readers.go",
         "intake.go",
         "lacking_servers.go",
+        "leftovers.go",
         "mailboxes.go",
         "message_ids.go",
         "request_info.go",

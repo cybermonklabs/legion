@@ -1,10 +1,6 @@
 package topology
 
-import (
-	"slices"
-
-	"github.com/sjawhar/envoy/cievidence"
-)
+import "slices"
 
 // RetiredStream is a stream the table declared once, which no build reads or writes any more. A hub
 // can still hold it, so each server's file store keeps room for it, while no apply and no check
@@ -20,10 +16,10 @@ type RetiredStream struct {
 }
 
 var retired = []RetiredStream{{
-	Name:      cievidence.RevisionsStream,
+	Name:      LeftoverStream,
 	MaxBytes:  48_424 << 20,
 	Replicas:  Replicas,
-	Consumers: []string{cievidence.DispatchDurable},
+	Consumers: []string{LeftoverStreamReader},
 	Source:    "cybermonklabs/legion#12616 took its row off the table; dispatch://INFRA-7052/spec, \"s-revisions\", keeps the name here until its held delete is recorded on every stack that held it",
 }}
 

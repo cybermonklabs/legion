@@ -105,6 +105,7 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 				"tailnetEnvoyUrl":   awaitAny(t, h.TailnetEnvoyUrl),
 				"accounts":          awaitAny(t, h.Accounts),
 				"fileConfigMapName": awaitAny(t, h.FileConfigMapName),
+				"chartValuesHash":   awaitAny(t, h.ChartValuesHash),
 			}
 		})
 		require.NoError(t, err)
@@ -123,6 +124,7 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 			"tailnetEnvoyUrl":   (*string)(nil),
 			"accounts":          "none",
 			"fileConfigMapName": "envoy-nats-config",
+			"chartValuesHash":   (*string)(nil),
 		}
 		if tailnet {
 			want["tailnetNatsUrl"] = pulumi.StringRef("nats://envoy-hub.example-tailnet.ts.net:4222")

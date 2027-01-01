@@ -143,7 +143,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, "0s", transfers.MaxAge)
 	require.Equal(t, int64(1<<30), transfers.MaxBytes)
 	for _, store := range listed.Stores {
-		require.NotEqual(t, topology.ControlStream, store.Name, "the control store has no row")
+		require.NotEqual(t, "ENVOY_CONTROL", store.Name, "the control store has no row")
 	}
 }
 

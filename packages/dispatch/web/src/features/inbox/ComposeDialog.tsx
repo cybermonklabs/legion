@@ -1,3 +1,5 @@
+import type { Agent, Comment, CommentDelivery, Message, MessageDelivery } from "@legion/contracts";
+import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
 import { Button, innermostModal } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,22 +11,12 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
-import type {
-  Agent,
-  BroadcastCreated,
-  Comment,
-  CommentDelivery,
-  Message,
-  MessageDelivery,
-} from "../../api/types";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
-import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
   secondaryButtonBorder,
@@ -74,10 +66,11 @@ import {
 } from "../refs/draft-party-reader";
 import { partyMention } from "../refs/party-mention";
 import { commentQuery } from "../refs/reference-target";
-import { AppDialog } from "../shell/AppDialog";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
-import { signedInLogin, useWriteSelection, useWrites } from "../writes/write-store";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { signedInLogin } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
   SAME_ADDRESS_SEND_WORDS,
@@ -651,8 +644,7 @@ export function ComposeDialog({
       restoreFocusTo={restoreFocusTo}
       width="2xl"
     >
-      {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
-      <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>New message</h2>
+      <AppDialogTitle>New message</AppDialogTitle>
       {sent !== null ? (
         <SentOutcomes
           doneRef={doneRef}
@@ -731,11 +723,11 @@ export function ComposeDialog({
               }}
             />
           ) : null}
-          <div className="flex justify-end">
+          <AppDialogActions>
             <Button onClick={closeOrAsk} pending={sending}>
               Cancel
             </Button>
-          </div>
+          </AppDialogActions>
         </div>
       )}
     </AppDialog>
