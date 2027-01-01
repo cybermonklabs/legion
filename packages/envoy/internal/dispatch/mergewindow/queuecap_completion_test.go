@@ -381,8 +381,8 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 // A draft whose state at its head is unread may be ready, and a ready pull request takes a place
 // under the queue cap, so the replay counts such a draft among the pull requests that may fill the
 // cap's places. Window: #21, ready, and #22, a draft above it whose state is unread, are a stack on
-// main; #11's state is unread; #12 is a draft whose state is unread; and #1, which a request for
-// changes keeps from ready, conflicts with #21. With three places, where #11 and #22 both read
+// main; #11's state is unread; #12 is a draft whose state is unread; and #1, which a failed
+// required check keeps from ready, conflicts with #21. With three places, where #11 and #22 both read
 // ready, #11 and the stack take every place first, and #1 waits for the cap, so #1 is Not judged on
 // both facts. Control: with five places, a place stays for #1 in every outcome, and #1 is Free.
 func TestTheQueueCapCountsADraftWhoseStateIsUnread(t *testing.T) {
@@ -397,7 +397,7 @@ func TestTheQueueCapCountsADraftWhoseStateIsUnread(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			c := capSample{stack: []capReadiness{capChangesRequested}, other: []capReadiness{capStateUnread, capDraftStateUnread},
+			c := capSample{stack: []capReadiness{capCheckNotPassed}, other: []capReadiness{capStateUnread, capDraftStateUnread},
 				stackRank: []int{14}, rank: []int{45, 8}, lower: capReady, upper: capDraftStateUnread, lowerRank: 58, upperRank: 36,
 				limit: row.limit, edges: conflictEdges("h1", "h21")}
 			_, v := verdictOf(t, capEvaluate(c.snapshot(nil), c.edges, make(mergewindow.Answers)).Heads, 1)

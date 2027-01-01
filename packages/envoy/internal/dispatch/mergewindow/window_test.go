@@ -2732,8 +2732,11 @@ func checkThree(t *testing.T, e mergewindow.Evaluation, want mergewindow.Verdict
 	if v.Kind != want {
 		t.Fatalf("#3 = kind %d on %q, title %q; want kind %d", v.Kind, v.Unread, h.Title, want)
 	}
-	if c := admissionOf(t, e, 3); c.Kind != want {
-		t.Fatalf("#3's admission = kind %d (%q); want kind %d, as its verdict", c.Kind, c.Reason, want)
+	switch k := slices.IndexFunc(e.Admissions, func(c mergewindow.Admission) bool { return c.Number == 3 }); {
+	case k < 0 && want != mergewindow.NotJudged:
+		t.Fatalf("no admission for #3 in %+v", e.Admissions)
+	case k >= 0 && e.Admissions[k].Kind != want:
+		t.Fatalf("#3's admission = kind %d (%q); want kind %d, as its verdict", e.Admissions[k].Kind, e.Admissions[k].Reason, want)
 	}
 	if want != mergewindow.NotJudged {
 		return
@@ -3160,8 +3163,8 @@ func TestTheReplayTriesTheStacksTheLayersBelowLeave(t *testing.T) {
 //     ready, #3 takes the place beside #2 and #1 waits, so #1 is Not judged: #3 a draft as last
 //     read; #3 open as last read and read in stack 8 with no layer below it; #3 a draft as last
 //     read in stack 8 with no layer below it, which takes no place as read now;
-//   - cap 4, room for all; #1 at rank 20, the bottom layer of stack 7 on main, has a request for
-//     changes; #2 at rank 10, the layer above it, is ready; #3 at rank 40 is ready at #1's head, and
+//   - cap 4, room for all; #1 at rank 20, the bottom layer of stack 7 on main, has a failed
+//     required check; #2 at rank 10, the layer above it, is ready; #3 at rank 40 is ready at #1's head, and
 //     its change conflicts with that of #4 at rank 30, a draft as last read whose state is unread.
 //     Where #4's state reads ready, #4 holds #3, so it holds #1's head, and #2 waits for its layer.
 //
@@ -3210,7 +3213,7 @@ func TestTheReplayTriesThePeerFactsThatHoldTheSubjectInNoOutcome(t *testing.T) {
 		{"a draft at the queued head with no layer below it, its state unread", queuedHead(draft, noLayerBelow(8))},
 		{"a peer that may hold a pull request at a lower layer's head", func() (mergewindow.Snapshot, []edge, []int) {
 			s := window(
-				pull(1, issueAt("ACME", 20), layerOf(7, "main"), changesRequested),
+				pull(1, issueAt("ACME", 20), layerOf(7, "main"), failedChecks),
 				pull(2, issueAt("ACME", 10), layerOf(7, "b1")),
 				pull(3, issueAt("ACME", 40), atHead("h1")),
 				pull(4, issueAt("ACME", 30), draft, stateUnread),

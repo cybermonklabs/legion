@@ -1434,8 +1434,8 @@ func TestAWaitForTheCapTriesNoQueuePlaceOfAPullRequestOnItsWayIn(t *testing.T) {
 
 // TestAReplayTriesOutsideTheQueueAPullRequestOnItsWayInAtTheHeadOfALayerOfTheRun: under cap 3, #1
 // with no Dispatch issue is the bottom of stack 7, and its queue place is unread with no recorded
-// entry, so it is on its way into the queue. #2 at rank 30, based on #1's branch with changes
-// requested, shares h2 with #21 at rank 30, and #12 is at rank 40. Where #2 reads in stack 7 and #1
+// entry, so it is on its way into the queue. #2 at rank 30, based on #1's branch with a failed
+// required check, shares h2 with #21 at rank 30, and #12 is at rank 40. Where #2 reads in stack 7 and #1
 // outside the queue, #1 takes its place only at its rank, below #12, and h2 comes after its layer
 // #1, so #21 waits for the cap; where #1 reads in the queue, #21 is Free. So while #1's queue place
 // is unread, #21 is Not judged on it, and the cap frees no place for it. Rows: #2's stack unread; #2
@@ -1463,7 +1463,7 @@ func TestAReplayTriesOutsideTheQueueAPullRequestOnItsWayInAtTheHeadOfALayerOfThe
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := capped(3, row.entries, pull(1, noIssue, layerOf(7, "main"), row.one),
-				pull(2, issueAt("ACME", 30), layerOf(7, "b1"), changesRequested, row.two),
+				pull(2, issueAt("ACME", 30), layerOf(7, "b1"), failedChecks, row.two),
 				pull(21, issueAt("ACME", 30), atHead(headOf(2))),
 				pull(12, issueAt("ACME", 40)))
 			e := evaluate(s)

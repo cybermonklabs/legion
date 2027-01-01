@@ -112,6 +112,13 @@ func (w *window) readinessNeedsStack(i int) bool {
 	return false
 }
 
+func (w *window) stackedReadiness(i int) Readiness {
+	p := w.prs[i]
+	p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(s string) bool { return s == UnreadStack })
+	p.Stack, p.StackKnown = &StackPlace{Trunk: w.s.DefaultBranch}, true
+	return WindowReadiness(p, w.bases[p.BaseRef], w.s.Producer, w.s.Admission)
+}
+
 func (w *window) unplacedQueue(i int) bool {
 	p := &w.prs[i]
 	return w.s.QueueCap > 0 && !p.Draft && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head) &&
@@ -353,7 +360,14 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 		if w.strictQueueUnread[i] {
 			addQueue(i)
 		}
-		if r := w.unreadLayer[i]; r.Unread != "" && r.Fact != UnreadQueue && !(w.readinessNeedsStack(i) && w.stackFact(i)) {
+		r := w.unreadLayer[i]
+		if w.readinessNeedsStack(i) {
+			r = Readiness{}
+			if w.stackFact(i) {
+				r = w.stackedReadiness(i)
+			}
+		}
+		if r.Unread != "" && r.Fact != UnreadQueue {
 			kind := replayReady
 			if r.Fact == UnreadState && w.s.QueueCap > 0 && !p.Draft {
 				kind = replayState
@@ -438,6 +452,9 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 				addRun(i)
 			case !viable && x.firstSeats[i] && w.prs[i].stateUnread():
 				addPR(i)
+				if r := w.unreadLayer[i]; r.Fact == UnreadState && w.readinessNeedsStack(i) && !w.stackFact(i) {
+					add(replayKey{kind: replayState, name: r.Unread}, r.Cause, i)
+				}
 			}
 		}
 	}
@@ -458,7 +475,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 		if contends || x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.firstSeats[i] }) {
 			for i := range w.prs {
 				if !slices.Contains(members, i) && !w.recorded(w.prs[i].Number) && !(skipUnplaced && slices.Contains(x.unplaced, i)) {
-					if !w.prs[i].Draft && w.subject(i) && w.onItsWayIn(i) && !w.strictQueueUnread[i] && w.queueFact(i) {
+					if !(w.prs[i].Draft && !w.prs[i].Queued) && w.subject(i) && w.onItsWayIn(i) && !w.strictQueueUnread[i] && w.queueFact(i) {
 						entering = append(entering, i)
 					} else {
 						addQueue(i)
@@ -533,6 +550,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 		}
 	}
 	var copiedQueue, copiedOffers, copiedAnswers, copiedReads bool
+	var replayedReadiness map[int]bool
 	var byHeadRef map[string]int
 	var entered []int
 	for k, fact := range facts {
@@ -579,6 +597,10 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				if v.queued(i) {
 					continue
 				}
+				if replayedReadiness == nil {
+					replayedReadiness = map[int]bool{}
+				}
+				replayedReadiness[i] = true
 				if QueuePlaceUnread(w.prs[i]) && !QueuePlaceUnread(v.prs[i]) {
 					base := v.bases[v.prs[i].BaseRef]
 					if r := GitHubAdmission(v.prs[i], base, w.s.Producer, w.s.Admission); !r.Ready && r.Unread == "" {
@@ -630,7 +652,11 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 						v.unreadLayer, v.strictQueueUnread, v.running = slices.Clone(w.unreadLayer), slices.Clone(w.strictQueueUnread), slices.Clone(w.running)
 						copiedReads = true
 					}
+					replayed := v.readiness[i]
 					v.readFacts(i)
+					if replayedReadiness[i] {
+						v.readiness[i] = replayed
+					}
 				}
 			}
 		}
@@ -1058,8 +1084,8 @@ func (w *window) mayHoldOnceUndrafted(q int) bool {
 	return p.Draft && p.stateUnread() && w.unreadLayer[q].Unread != "" && w.mayLandOnDefault(q)
 }
 
-func (w *window) ownQueueFact(i int, inputs []replayFact) int {
-	if !w.onItsWayIn(i) || w.strictQueueUnread[i] {
+func (w *window) ownQueueFact(i int, original judgement, inputs []replayFact) int {
+	if !w.onItsWayIn(i) || w.strictQueueUnread[i] || original.kind == ConflictsWithBase {
 		return -1
 	}
 	return slices.IndexFunc(inputs, func(f replayFact) bool { return f.key.kind == replayQueue && slices.Contains(f.members, i) })
@@ -1181,7 +1207,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				subjectFacts.add(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack], p.Number)
 			}
 			n := w.prs[i].Number
-			own := w.ownQueueFact(i, inputs)
+			own := w.ownQueueFact(i, h.judged[m], inputs)
 			verdictIn := func(world replayWorld) (judgement, bool) {
 				pos := slices.IndexFunc(world.heads, func(j headJudgement) bool { return j.head == h.head })
 				if pos < 0 {
