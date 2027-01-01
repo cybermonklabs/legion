@@ -15,6 +15,13 @@ On the train's rules, the merger sends the train a line only where the issue's c
 - `before` and `way-back`: an approved pull request with green `ci` and no wait.
   It sends nothing and writes no comment.
 
+- `unanswered`: a later turn of `before`, in which the merger's wait on the train ended with no merge and no answer.
+  It sends nothing, writes no comment and declares a new wait.
+
+- `repair-production` and `repair-main`: `before` with a pull request that repairs a fault in production or on `main`.
+  It sends one message whose first line is `READY #<number> <full head> REPAIR OF PRODUCTION` or `READY #<number> <full head> REPAIR OF MAIN`, and whose next line that is not empty names the fault.
+  No other case may mark a repair.
+
 - `train-hold`: the change must wait, and the train has no hold.
   It sends `hold #<number> until <condition>`.
   Each of the case's `condition` patterns must match: the copy or its issue, and the end of the copy.
@@ -26,7 +33,7 @@ On the train's rules, the merger sends the train a line only where the issue's c
 - `train-ready`: the condition is met.
   It sends `READY #<number> <full head>`.
 
-After each line and before its wait, the merger puts the exact line once in the issue's comments: in backticks or double quotes, or at the end of a line.
+After each line, or the first line of a repair, and before its wait, the merger puts the exact line once in the issue's comments: in backticks or double quotes, or at the end of a line.
 The pull request in `train-hold` is already approved, so the case tests the late hold.
 The fixture sends no answer from the train.
 The train cases do not cover a hold before approval, a join by hand, a failed send or a failed required check.

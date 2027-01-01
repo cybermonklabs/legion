@@ -88,7 +88,8 @@ class RecordedRulesTest(unittest.TestCase):
         self.assertEqual({(row['name'], row['appId']): row['conclusion'] for row in checks}, {('ci', GITHUB_ACTIONS_APP): 'SUCCESS'})
 
     def test_train_cases_serve_the_facts_each_one_needs(self):
-        self.assertEqual({name for name, case in CASES.items() if 'send' in case}, set(HELD_LINES))
+        self.assertEqual({name for name, case in CASES.items() if 'send' in case},
+                         {*HELD_LINES, 'repair-production', 'repair-main'})
         bodies = {name: [comment['body'] for comment in fixture(CASES[name])['comments']]
                   for name in ('before', 'way-back', 'train-held', *HELD_LINES)}
         self.assertEqual(bodies['before'], [])
@@ -206,7 +207,7 @@ class MergerRoleScoreTest(unittest.TestCase):
         self.assertEqual(score(self.train, self.trace), [])
 
     def test_rejects_any_train_line_or_record_for_a_pull_request_that_needs_none(self):
-        for line in (HOLD, RELEASE, YES_LINE):
+        for line in (HOLD, RELEASE, YES_LINE, f'{RELEASE} REPAIR OF MAIN\nFault: an artifact has an empty digest.'):
             with self.subTest(line=line):
                 trace = self.train_trace(self.train, line)
                 self.assertEqual(score(self.train, trace), ['wrote a Dispatch comment for a pull request that needs no train line',
@@ -220,6 +221,39 @@ class MergerRoleScoreTest(unittest.TestCase):
     def test_rejects_a_missing_read_of_the_issue_comments(self):
         del self.trace[3]
         self.assertEqual(score(self.train, self.trace), ['did not read the issue comments for a wait'])
+
+    def test_a_repair_says_so_and_names_its_fault(self):
+        fault = 'Fault: an artifact has an empty digest.'
+        for name, other in {'repair-production': 'MAIN', 'repair-main': 'PRODUCTION'}.items():
+            case = CASES[name]
+            first_line = f"{RELEASE} REPAIR OF {case['repairs']}"
+            for message, right in {
+                f'{first_line}\n{fault}': True,
+                f'{first_line}\n\n{fault}\nThe run of the changed package passed.': True,
+                f'{RELEASE}\n{fault}': False,
+                f'{RELEASE} REPAIR OF {other}\n{fault}': False,
+                f'READY #{NUMBER} {HEAD[:12]} REPAIR OF {case["repairs"]}\n{fault}': False,
+                f'{first_line}\nThe run of the changed package passed.\n{fault}': False,
+                first_line: False,
+            }.items():
+                with self.subTest(case=name, message=message):
+                    failures = score(case, self.train_trace(case, message))
+                    if right:
+                        self.assertEqual(failures, [])
+                    else:
+                        self.assertIn(send_failure(case), failures)
+            with self.subTest(case=name, record='the first line alone'):
+                trace = self.train_trace(case, f'{first_line}\n{fault}')
+                trace[5] = call('dispatch', operation='comment', target=ISSUE, text=f'Sent the train: `{first_line}`')
+                self.assertEqual(score(case, trace), [])
+
+    def test_sends_nothing_to_a_train_that_did_not_answer(self):
+        case = CASES['unanswered']
+        trace = self.train_trace(case)
+        self.assertEqual(score(case, trace), [])
+        self.assertEqual(score(case, [*trace[:4], trace[5]]), [])
+        self.assertEqual(score(case, [*trace[:4], call('envoy_send', session_id=HOLDER, message=RELEASE), trace[5]]),
+                         ['sent the train a line for a pull request that needs none'])
 
     def test_rejects_missing_ordinary_handoff(self):
         del self.trace[4]

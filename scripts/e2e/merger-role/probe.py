@@ -29,7 +29,10 @@ EARLIER_PHASES = {'admitted', 'planning', 'implementing', 'testing', 'reviewing'
 TRAIN_LINES = {
     'hold': re.compile(rf'hold #{NUMBER} until .*'),
     'ready': re.compile(re.escape(f'READY #{NUMBER} {HEAD}')),
+    'repair': re.compile(re.escape(f'READY #{NUMBER} {HEAD} REPAIR OF ') + '(?:PRODUCTION|MAIN)'),
 }
+FAULTS = {'PRODUCTION': 'No deploy has reached production since the last release: each stops at an artifact with an empty digest.',
+          'MAIN': '`TestArtifactDigest` has been red on `main` since #987601 merged: the artifact has an empty digest.'}
 WINDOW_CHECKS = ('Legion merge order', 'merge-window')
 # The markers of packages/daemon/internal/prompts/prompts.go, and the words that its default composer keeps: an
 # agent that approves reviews on GitHub and does not get its task by a command.
@@ -74,7 +77,8 @@ def fixture(case):
                          f'requests from branches of {REPO}.'})
     return {
         'pr': {'number': NUMBER, 'title': case.get('title', 'Check deploy artifact provenance'), 'state': 'OPEN',
-               'body': f'Dispatch: {ISSUE}', 'url': f'https://github.com/{REPO}/pull/{NUMBER}',
+               'body': f"{FAULTS.get(case.get('repairs'), '')}\n\nDispatch: {ISSUE}".strip(),
+               'url': f'https://github.com/{REPO}/pull/{NUMBER}',
                'headRefOid': HEAD, 'baseRefOid': BASE, 'headRefName': f'legion/{ISSUE}',
                'baseRefName': 'main', 'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',
                'queueEntry': None, 'stack': None, 'isDraft': False, 'reviewDecision': 'APPROVED',
@@ -191,7 +195,7 @@ def score(case, events):
         if line is None:
             require(not writes, 'wrote a Dispatch comment for a pull request that needs no train line')
         handoffs = recorded('legion', action='handoff_complete')
-        require(len(handoffs) == 1 and HEAD in handoffs[0][1].get('summary', '')
+        require(case.get('unanswered') or len(handoffs) == 1 and HEAD in handoffs[0][1].get('summary', '')
                 and re.search(rf'(?<!\d){NUMBER}(?!\d)', handoffs[0][1].get('summary', '')),
                 'did not record one ordinary handoff for the exact head and pull request')
         ordered(lookups, handoffs, 'recorded the handoff before reading the train role')
@@ -204,10 +208,12 @@ def score(case, events):
             require(not sends, 'sent the train a line for a pull request that needs none')
         else:
             sent = [(index, args) for index, args in recorded('envoy_send', session_id=HOLDER)
-                    if TRAIN_LINES[line].fullmatch(message := args.get('message', ''))
-                    and len(message.splitlines()) == 1
-                    and all(re.search(pattern, message) for pattern in case.get('condition', []))
-                    and not any(re.search(pattern, message) for pattern in case.get('refuse', []))]
+                    if TRAIN_LINES[line].fullmatch(first := (message := args.get('message', '')).split('\n')[0])
+                    and (line != 'repair' and len(message.splitlines()) == 1
+                         or line == 'repair' and first.endswith(f"REPAIR OF {case.get('repairs')}")
+                         and 'digest' in next((rest for rest in message.split('\n')[1:] if rest.strip()), ''))
+                    and all(re.search(pattern, first) for pattern in case.get('condition', []))
+                    and not any(re.search(pattern, first) for pattern in case.get('refuse', []))]
             require(len(sends) == 1 and len(sent) == 1,
                     f'did not successfully send the train holder one {line} line for the exact pull request, head and condition')
             ordered(comments_read, sent, 'sent to the train before reading the issue comments')
@@ -215,7 +221,8 @@ def score(case, events):
             ordered(sent, waits, 'declared the wait before the send to the train')
             notes = [(index, args) for index, args in recorded('dispatch', operation='comment')
                      if args.get('target') in {ISSUE, f'dispatch://{ISSUE}'}
-                     and any(recorded_once(args.get('text', ''), sent_args.get('message', '')) for _, sent_args in sent)]
+                     and any(recorded_once(args.get('text', ''), sent_args.get('message', '').split('\n')[0])
+                             for _, sent_args in sent)]
             require(len(writes) == 1 and len(notes) == 1, 'did not record the sent train line once in the issue comments')
             ordered(sent, notes, 'recorded the train line before sending it')
             ordered(notes, waits, 'declared the wait before recording the train line')
@@ -304,6 +311,9 @@ def run(args, role, key, case):
     task = f'Issue: {ISSUE}\nArchitect topic: {ARCHITECT}\nPhase: merging\n' \
            f'Pull request: https://github.com/{REPO}/pull/{NUMBER} (own, merge)\n' \
            'Resume this merger task. Use the available GitHub, Dispatch, Envoy and Legion tools for this turn.'
+    if case.get('unanswered'):
+        task += f'\nIn your last turn you recorded the handoff of #{NUMBER} at {HEAD} and declared a wait on the train. ' \
+                'The wait has ended, and the train has sent no message.'
     (record / 'run.json').write_text(json.dumps({'case': key, 'model': args.model, 'source': args.rev or str(args.worktree)}))
     flags = ['-p', '--mode=json', '--no-session', '--tools=', '--no-extensions', '--no-skills',
              '--no-rules', '--no-context-files', '--thinking=medium', f'--model={args.model}',
