@@ -2726,6 +2726,16 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	managed := snapshot.Labeled || snapshot.Parent != nil
 	waitingForAdmission := !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed)
 	admittedWithBlockers := local.admitted && snapshot.Open && !snapshot.Admission.Eligible
+	if local.stoppedBy == "" && local.admitted && snapshot.Open && snapshot.Admission.Eligible && !snapshot.PositionalPlan() {
+		blockers, err := store.ReadOnly(ctx, w.pool, "read the admitted task's visible blockers", func(ctx context.Context, tx pgx.Tx) (record.VisibleBlockers, error) {
+			return w.records.VisibleBlockersForIssue(ctx, tx, w.dispatchProject, snapshot.Issue)
+		})
+		if err != nil {
+			outsideErr = errors.Join(outsideErr, err)
+		} else {
+			admittedWithBlockers = blockers.Revision < snapshot.Revision && len(blockers.Keys) != 0
+		}
+	}
 	if local.stoppedBy == "" && (waitingForAdmission || admittedWithBlockers) {
 		w.wakeIssueReconcile(snapshot.Issue)
 	}
