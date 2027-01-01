@@ -918,12 +918,18 @@ func TestAnotherListenerServesOnWhileTheSideIsNotKnown(t *testing.T) {
 	t.Parallel()
 	const session = "ses_other_listener"
 	whileTheSideIsNotKnown(t, func(t *testing.T, begin func(*moveRecords, string)) {
+		began := time.Now()
+		var steps []string
+		step := func(what string) {
+			steps = append(steps, fmt.Sprintf("%s %s", what, time.Since(began).Round(time.Millisecond)))
+		}
 		serves := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 		records := followMoves(t, serves.sessionConsumerRig)
 		serves.relays.setOwned(endlessTerm())
 		standIn := startSessionStandIn(t, serves.url, session, answerDone)
 		serves.subscribe(t, consumerRegistration(session, "epoch-1"))
 		serves.noneThroughMarker(t, standIn, session)
+		step("first marker")
 		created := serves.created(t, session)
 		begin(records, session)
 
@@ -935,10 +941,27 @@ func TestAnotherListenerServesOnWhileTheSideIsNotKnown(t *testing.T) {
 			starts.subscribe(t, consumerRegistration(session, "epoch-1"))
 		}
 		serves.noneThroughMarker(t, standIn, session)
+		step("second marker")
 
 		serves.relays.clearOwned(nil)
 		starts.relays.setOwned(endlessTerm())
-		starts.noneThroughMarker(t, standIn, session)
+		step("owned")
+		marker, seq := starts.storeEvent(t, contracts.LegacyAgentSubject(session))
+		step(fmt.Sprintf("stored %d", seq))
+		for len(standIn.frames) == 0 && time.Since(began) < 5*time.Second {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if len(standIn.frames) == 0 {
+			info, err := starts.consumers.Info(testwait.Context(t), session)
+			t.Logf("SLOW consumer %+v (%v)", info, err)
+		}
+		standIn.noneBefore(t, marker)
+		step("third marker")
+		if time.Since(began) > 5*time.Second {
+			t.Logf("SLOW steps %v", steps)
+			t.Logf("SLOW first listener:\n%s", serves.harness.logs.String())
+			t.Logf("SLOW second listener:\n%s", starts.harness.logs.String())
+		}
 		starts.requireSameConsumer(t, session, created)
 	})
 }

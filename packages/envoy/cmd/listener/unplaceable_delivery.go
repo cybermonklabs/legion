@@ -224,7 +224,7 @@ func decidedOnNewPath(cfg listenerDeliveryHandlerConfig, message deliveryMessage
 
 func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
 	scope, verdict := message.scope(sessionID), framePasses()
-	asksLogin := scope.copied.Login != "" || errors.Is(scope.text.EventErr, frameprojects.ErrProtectedProjectsUnread)
+	asksLogin := errors.Is(scope.text.EventErr, frameprojects.ErrProtectedProjectsUnread)
 	if cfg.private != nil || asksLogin || visible.HasPrivateName(scope.subject, scope.origin) {
 		verdict = cfg.private.handOffVerdict(scope)
 	}

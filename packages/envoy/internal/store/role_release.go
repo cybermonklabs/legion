@@ -141,7 +141,7 @@ func (r *Registry) releaseEach(ctx context.Context, sessionID string, roles []st
 		if errors.Is(err, errRoleEffectSuperseded) {
 			superseded = append(superseded, role)
 		} else if err != nil {
-			return releasedInPart(len(stands) != 0, release.failedAt(role, err))
+			return releasedInPart(len(stands) != 0, err)
 		}
 		stands[role] = still
 		return nil
@@ -404,7 +404,7 @@ func (r *Registry) releaseScannedClaims(ctx context.Context, sessionID string, w
 		if errors.Is(err, errRoleEffectSuperseded) {
 			superseded = append(superseded, role)
 		} else if err != nil {
-			return nil, nil, releasedInPart(begun, release.failedAt(role, err))
+			return nil, nil, releasedInPart(begun, err)
 		}
 		begun = begun || err == nil && release.frees(claim, sessionID)
 		tried = append(tried, role)
