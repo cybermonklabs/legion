@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -22,16 +21,7 @@ const (
 	catchupRequestsStream     = "ENVOY_CATCHUP_REQUESTS"
 	catchupRequestsDurable    = "envoy-catchup"
 	catchupRetirementsDurable = "catchup-retirements"
-	catchupOldMailDurable     = "catchup-old-mail"
 )
-
-func catchupTopicDurables() []string {
-	names := make([]string, 12)
-	for index := range names {
-		names[index] = "catchup-topic-" + strconv.Itoa(index+1)
-	}
-	return names
-}
 
 type consumerFamily uint8
 
@@ -44,6 +34,8 @@ const (
 	consumerClickHouse
 	consumerOSSVFind
 	consumerCatchup
+	consumerCatchupTopic
+	consumerCatchupOldMail
 	consumerRetention
 	consumerListener
 	consumerDaemon
@@ -107,6 +99,7 @@ const (
 	ownerOSSVFindConsumers
 	ownerTopology
 	ownerFanout
+	ownerCatchupStore
 	ownerSessionWatch
 )
 
@@ -164,6 +157,13 @@ func TopologyOwner() ConsumerOwner {
 // FanoutOwner is the login that alone sets fan-out's readers back and pulls from them.
 func FanoutOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerFanout}
+}
+
+// CatchupStoreOwner owns the twelve pull durables with which catch-up looks through its topics: it makes and deletes
+// them. Of the reader of old mail, which the topology step makes, it owns the reset and the next copies. It acknowledges
+// nothing.
+func CatchupStoreOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerCatchupStore}
 }
 
 func SessionWatchOwner() ConsumerOwner {
@@ -240,7 +240,7 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc := &ProtectedConsumers{
 		projects:           slices.Clone(projects),
 		listenerMachineIDs: slices.Clone(listenerMachineIDs),
-		names:              make([]protectedConsumer, 0, 72+2*len(listenerMachineIDs)+25*len(projects)),
+		names:              make([]protectedConsumer, 0, 88+2*len(listenerMachineIDs)+25*len(projects)),
 	}
 	for _, name := range DispatchDurables() {
 		pc.addPair(name, consumerDispatch, "")
@@ -255,11 +255,11 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc.add(OSSVFindDurable, consumerOSSVFind, "", 0)
 	pc.add(SessionWatchDurable, consumerSessionWatch, "", 0)
 	pc.add(catchupRetirementsDurable, consumerCatchup, "", 0)
-	for _, name := range catchupTopicDurables() {
-		pc.add(name, consumerCatchup, "", 0)
+	for _, name := range topology.CatchupTopicDurables() {
+		pc.add(name, consumerCatchupTopic, "", 0)
 	}
 	pc.addOn(catchupRequestsStream, catchupRequestsDurable, consumerCatchup, "", 0)
-	pc.addOn(native.MailboxStream, catchupOldMailDurable, consumerCatchup, "", 0)
+	pc.addOn(native.MailboxStream, topology.CatchupOldMailDurable, consumerCatchupOldMail, "", 0)
 	for generation := 1; generation <= protectedRetentionCeiling; generation++ {
 		name := bus.RetentionDurableName(generation)
 		pc.add(name, consumerRetention, "", generation)
@@ -376,11 +376,19 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 			return consumerCreate
 		}
 	case ownerTopology:
-		if name.family == consumerProvisioned || name.family == consumerFanout {
+		switch name.family {
+		case consumerProvisioned, consumerFanout, consumerCatchupOldMail:
 			return consumerCreate
 		}
 	case ownerFanout:
 		if name.family == consumerFanout {
+			return consumerReset | consumerPull
+		}
+	case ownerCatchupStore:
+		switch name.family {
+		case consumerCatchupTopic:
+			return consumerCreate | consumerPull | consumerDelete
+		case consumerCatchupOldMail:
 			return consumerReset | consumerPull
 		}
 	case ownerSessionWatch:
