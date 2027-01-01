@@ -24,16 +24,20 @@ import (
 )
 
 func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceDocument, flow equivalenceFlow, ids flowIDs) {
+	started := time.Now()
 	defer func() {
+		cleanupStarted := time.Now()
 		for _, side := range sides {
 			side.cleanUp(t, ids)
 		}
+		t.Logf("docs margin cleanup wall=%v", time.Since(cleanupStarted))
 	}()
 	if !inParallel(t, "set up", sides, func(t *testing.T, _ int, side *equivalenceSide) {
 		side.setUp(t, document, flow, ids)
 	}) {
 		t.FailNow()
 	}
+	setupDone := time.Now()
 	if flow.corrupt != nil {
 		if err := flow.corrupt(context.Background(), sides[0].database, ids.artifact); err != nil {
 			t.Fatal(err)
@@ -44,14 +48,18 @@ func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceD
 	if other := storedHistory(t, sides[1].database, ids.artifact); !slices.EqualFunc(history, other, historyRow.equal) {
 		t.Fatalf("the two sides start the flow from different stored histories (%d and %d rows)", len(history), len(other))
 	}
+	historyDone := time.Now()
 	var observed [2]flowObservation
 	inParallel(t, "run", sides, func(t *testing.T, index int, side *equivalenceSide) {
 		observed[index] = side.run(t, document, flow, ids, history)
 	})
+	runDone := time.Now()
 	compareObservations(t, document, observed[0], observed[1])
 	for index, side := range sides {
 		observed[index].checkFlow(t, document, side.name, flow)
 	}
+	t.Logf("docs margin pair setup=%v history=%v run=%v compare=%v",
+		setupDone.Sub(started), historyDone.Sub(setupDone), runDone.Sub(historyDone), time.Since(runDone))
 }
 
 func inParallel(t *testing.T, name string, sides [2]*equivalenceSide, run func(*testing.T, int, *equivalenceSide)) bool {
@@ -202,6 +210,7 @@ type rowEffect struct {
 
 func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, flow equivalenceFlow, ids flowIDs, history []historyRow) flowObservation {
 	t.Helper()
+	started := time.Now()
 	ctx := context.Background()
 	var observed flowObservation
 	if side.classes == nil {
@@ -219,7 +228,9 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	joined, ledger := side.service.Join(ctx, tx)
 	defer ledger.Discard()
 	r := &flowRun{t: t, side: side, document: document, ids: ids, ctx: joined, tx: tx, ledger: ledger, observed: &observed}
+	joinedAt := time.Now()
 	flowErr := flow.run(r)
+	flowDone := time.Now()
 	observed.Err = flowErr
 	write := joinedLiveWrite(joined, ids.artifact)
 	observed.Write = observeWrite(write)
@@ -247,7 +258,9 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 		waitForLandedAppends(t, side.service, ids.artifact)
 	}
 
+	commitDone := time.Now()
 	observed.Rows = side.rowEffects(t, document, ids.artifact, versions, client, history)
+	rowsDone := time.Now()
 	observed.Anchors = side.anchors(t, ids)
 	if markdown, token, err := side.service.TextWithToken(ctx, ids.artifact); err != nil {
 		observed.Text = "error: " + err.Error()
@@ -268,6 +281,7 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 			class.origin, class.found, class.contentChanged, class.durable, class.credited))
 	}
 
+	readsDone := time.Now()
 	if resident {
 		kept, fresh := keptAndFreshRendering(t, side.service, ids.artifact)
 		if kept != fresh {
@@ -275,6 +289,9 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 		}
 		observed.Rendering = kept
 	}
+	t.Logf("docs margin side join=%v flow=%v commit=%v rows=%v reads=%v render=%v",
+		joinedAt.Sub(started), flowDone.Sub(joinedAt), commitDone.Sub(flowDone),
+		rowsDone.Sub(commitDone), readsDone.Sub(rowsDone), time.Since(readsDone))
 	return observed
 }
 

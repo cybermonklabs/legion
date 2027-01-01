@@ -458,6 +458,7 @@ type execer interface {
 
 func (side *equivalenceSide) setUp(t *testing.T, document *equivalenceDocument, flow equivalenceFlow, ids flowIDs) {
 	t.Helper()
+	started := time.Now()
 	ctx := context.Background()
 	pool := side.database.Pool
 	for _, statement := range []struct {
@@ -502,14 +503,20 @@ func (side *equivalenceSide) setUp(t *testing.T, document *equivalenceDocument, 
 			t.Fatalf("insert seeded comment %s: %v", anchor.id, err)
 		}
 	}
+	fixtureDone := time.Now()
 	if flow.corrupt != nil {
+		t.Logf("docs margin fixture store=%v cold=true", fixtureDone.Sub(started))
 		return
 	}
 	if err := side.service.warmLiveDocument(ctx, ids.artifact); err != nil {
 		t.Fatalf("load the flow's room: %v", err)
 	}
+	loadDone := time.Now()
 	side.applyBrowserEdit(t, ids.artifact, document.edit, browserEditor)
+	peerDone := time.Now()
 	waitForLandedAppends(t, side.service, ids.artifact)
+	t.Logf("docs margin fixture store=%v load=%v peer=%v durable=%v cold=false",
+		fixtureDone.Sub(started), loadDone.Sub(fixtureDone), peerDone.Sub(loadDone), time.Since(peerDone))
 }
 
 func insertComment(ctx context.Context, db execer, ids flowIDs, id string, replyTo *string, author model.Actor, body string, anchor *model.Anchor, suggestion *model.Suggestion, resolvedBy *model.Actor, resolvedAt *time.Time, createdAt time.Time) error {
