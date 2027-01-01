@@ -642,7 +642,8 @@ func TestAV2IssueReadAtACutHidesAPrivateProjectsIssues(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	const seen = apitest.BrokerTestProject
-	hiddenParent := rig.Issue(t, apitest.PrivateTestProject, "The concealed parent", map[string]any{"priority": 1})
+	goal := apitest.CreateTestPriority(t, rig.Handler, map[string]any{"title": "A goal of the private parent"}, apitest.BrokerTestPerson).ID
+	hiddenParent := rig.Issue(t, apitest.PrivateTestProject, "The concealed parent", map[string]any{"priority": 1, "advances": []string{goal}})
 	hiddenBlocker := rig.Issue(t, apitest.PrivateTestProject, "The concealed blocker", nil)
 	shown := rig.Issue(t, seen, "An issue under a private one", map[string]any{"parent": hiddenParent, "blocked_by": []string{hiddenBlocker}})
 	rig.Issue(t, apitest.PrivateTestProject, "The concealed child", map[string]any{"parent": shown})
@@ -674,9 +675,13 @@ func TestAV2IssueReadAtACutHidesAPrivateProjectsIssues(t *testing.T) {
 		if !strings.Contains(whole, hiddenParent) || !strings.Contains(whole, hiddenBlocker) {
 			t.Fatalf("GET %s by a member at a cut %s names no private issue: %s", list, when, whole)
 		}
+		byGoal := "/api/v2/issues?advances=" + goal
+		if _, advancing := read(at(byGoal), apitest.BrokerTestPerson); !slices.Contains(pageOf(t, advancing).keys(), shown) {
+			t.Fatalf("GET %s by a member at a cut %s lists %v, want %s, which has the goal from its private parent", byGoal, when, pageOf(t, advancing).keys(), shown)
+		}
 		for _, target := range []string{
 			list, "/api/v2/issues?ref=" + hiddenParent, "/api/v2/issues?key=" + hiddenParent, "/api/v2/issues?parent=" + hiddenParent, "/api/v2/issues?priority=1",
-			"/api/v2/projects/" + seen + "/issues",
+			byGoal, byGoal + "&own=true", "/api/v2/projects/" + seen + "/issues",
 		} {
 			present, now := read(target, apitest.UnlistedPerson)
 			past, then := read(at(target), apitest.UnlistedPerson)

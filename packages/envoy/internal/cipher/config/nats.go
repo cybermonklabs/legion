@@ -136,6 +136,10 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	if err != nil {
 		return NATSCallout{}, err
 	}
+	pathsLetIn, err := loadNATSPathsLetIn(getenv)
+	if err != nil {
+		return NATSCallout{}, err
+	}
 	serverNames, err := parseNATSServerNames(getenv(NATSServerNamesVariable), services)
 	if err != nil {
 		return NATSCallout{}, err
@@ -154,6 +158,7 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		ServerNames:      serverNames,
 		ServiceTokenFile: tokenFile,
 		SessionPaths:     sessionPaths,
+		PathsLetIn:       pathsLetIn,
 	}
 	if settings.URLs, err = parseHubURLs("BROKER_NATS_URLS", getenv("BROKER_NATS_URLS"), "BROKER_NATS_SEED_FILE"); err != nil {
 		return NATSCallout{}, err
@@ -172,6 +177,9 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	}
 	if settings.URLs == nil {
 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
+	}
+	if err := refuseNativeLetInNowhere(settings); err != nil {
+		return NATSCallout{}, err
 	}
 	list := func(raw string) []string {
 		return strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
