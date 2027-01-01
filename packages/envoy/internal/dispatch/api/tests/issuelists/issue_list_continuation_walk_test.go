@@ -66,6 +66,7 @@ func newContinuedWalks(t *testing.T) *continuedWalks {
 		t.Fatalf("seed Scale(120): %v", err)
 	}
 	roster.Set(walkLiveSession, continuationLiveRole)
+	apitest.SeedSession(t, rig.Database, walkLiveSession, corpus.LargestProject)
 	w := &continuedWalks{
 		database: rig.Database, handler: rig.Handler, project: corpus.LargestProject,
 		reader: issuelistseed.Login(1), writer: issuelistseed.Login(0),

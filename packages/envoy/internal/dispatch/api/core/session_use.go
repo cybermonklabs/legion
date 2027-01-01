@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -64,7 +65,7 @@ func namedSessionUse(caller model.Actor, session string) store.SessionUse {
 	return use
 }
 
-func (s *Server) writeAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
+func (s *Server) WriteAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
 	NoteActorSession(r, session, supplied)
 	return s.recordNamedSession(r.Context(), caller, session)
 }
@@ -130,6 +131,9 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, who
 	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
 	settled, err := s.writeSessionUseBriefly(ctx, use)
 	if err != nil {
+		if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
+			return err
+		}
 		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
 			reason := missedRecordReason(err)
 			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
@@ -153,7 +157,7 @@ func missedRecordReason(err error) string {
 	switch {
 	case state.Is(pgerrcode.LockNotAvailable, pgerrcode.DeadlockDetected):
 		return "lock"
-	case state.Is(pgerrcode.QueryCanceled, "25P04"), errors.Is(err, context.DeadlineExceeded):
+	case state.Is(pgerrcode.QueryCanceled, store.TransactionTimeout), errors.Is(err, context.DeadlineExceeded):
 		return "time"
 	}
 	return "error"
@@ -189,10 +193,13 @@ func (s *Server) writeSessionUseBriefly(ctx context.Context, use store.SessionUs
 func (s *Server) writeSessionUseBounded(ctx context.Context, use store.SessionUse) (bool, error) {
 	ctx, cancel := BoundedTransaction(ctx)
 	defer cancel()
-	tx, err := s.Begin(ctx)
 	settled := false
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err == nil {
-		settled, err = s.writeSessionUse(ctx, tx, use)
+		defer tx.Rollback(ctx)
+		if err = limitToTransactionBound(ctx, tx); err == nil {
+			settled, err = s.writeSessionUse(ctx, tx, use)
+		}
 	}
 	if stoppedBeforeCommit(ctx, err) {
 		return false, Errorf(apicode.TransactionTimeout,

@@ -9,7 +9,7 @@ This package has no `AGENTS.md`.
 
 - Listener access: the client of the listener's `/v1` contracts, the role reads, and the NATS connection options every session plugin dials with.
 
-- Inbound delivery: the envelope renderer, divided into named steps (the envelope read, the Dispatch frame, the event card, its record and the bounded encoding), the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, durable host records and the topic policy the hosts share.
+- Inbound delivery: the envelope renderer, divided into named steps (the envelope read, the Dispatch frame, the event card, its record and the bounded encoding), the session end of the listener's consumer relay, the delivery ledger, durable host records and the topic policy the hosts share.
   A host keeps for itself only how it shows a card, warns and persists, but the Oh My Pi plugin holds more of the records than that (below).
   The Oh My Pi, Claude Code and Codex plugins keep durable host records (`src/host/`).
   A Claude Code session keeps none where its Envoy id is not the id of its transcript, or where it runs beside a Legion bridge that is older than the plugin; there it answers a repeat from the delivery ledger.

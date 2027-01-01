@@ -77,9 +77,6 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "LensFinding.text",
   "LensFindingRead.text",
   "LensInvoked.verdict",
-  "LensKindRead.words",
-  "LensKindSourceRead.reference",
-  "LensKindSourceRead.standard",
   "LensRead.verdict",
   "LensReadKind.words",
   "MessageReplyResult.body",
@@ -156,6 +153,9 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "IssueTreeAnswer.selected",
   "IssueTreeAnswer.text",
   "IssueTreeNode.text",
+  "LensKindRead.words",
+  "LensKindSourceRead.reference",
+  "LensKindSourceRead.standard",
   "MeInboxAsk.question",
   "MessageReadV2.body",
   "MessageThreadLogItemV2.body",
@@ -195,7 +195,7 @@ const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {
   title: ["rows"],
   value: ["constraints"],
   verdict: ["lens", "lenses"],
-  words: ["kind", "lens_kinds"],
+  words: ["kind"],
 };
 
 interface OpenApiDocument {
@@ -214,13 +214,10 @@ function readDocument(file: string): OpenApiDocument {
 }
 
 interface Contract {
-  /** The id each Ajv instance below holds the document under. */
   readonly id: keyof typeof TREE_PAIRS;
-  /** Every path under this prefix is a route of `document`. */
   readonly prefix: string;
   readonly document: OpenApiDocument;
   readonly routes: readonly { readonly route: string; readonly segments: readonly string[] }[];
-  /** The `$ref` of each schema in `document` that is an event with its display trees. */
   readonly eventRefs: ReadonlySet<string>;
 }
 
@@ -783,9 +780,6 @@ function checkContract(har: Har, file: string): void {
       `${where}: the operation declares no ${status} and no default`
     ).toBeDefined();
     if (declared[code]?.content?.["application/json"]?.schema === undefined) continue;
-    // The page dropped this request before it was answered (`status` -1), or the browser never
-    // read the body, so the recording holds no answer to check: the layout rows, which read their
-    // answers, refuse the second below.
     if (entry.response.status <= 0 || bodyUnread(entry)) continue;
     const body = entry.response.content.text ?? "";
     const mime = entry.response.content.mimeType ?? "";

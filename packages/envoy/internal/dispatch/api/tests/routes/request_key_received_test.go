@@ -15,7 +15,8 @@ import (
 	"testing/iotest"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -211,7 +212,7 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 }
 
 // An upload the keyed layer answers before reading it whole has the rest of its body read and
-// discarded outside the count (drainBeforeAnswer), so its count ends with that answer rather than
+// discarded outside the count (DrainBeforeAnswer), so its count ends with that answer rather than
 // stand at what the layer had read while the rest still arrives. Here the layer cannot spool the
 // body past the megabyte it holds in memory, and the ask made while the rest arrives is answered
 // 404.
@@ -239,7 +240,7 @@ func TestAKeyedUploadAnsweredBeforeItsBodyIsReadWholeIsNoLongerCounted(t *testin
 		handler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	part := api.KeyedBodyInMemoryForTest + 512<<10
+	part := requestkit.KeyedBodyInMemoryForTest + 512<<10
 	if _, err := writer.Write(whole[:part]); err != nil {
 		t.Fatal(err)
 	}

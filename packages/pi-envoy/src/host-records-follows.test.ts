@@ -1495,7 +1495,7 @@ describe("a change of what is followed while the records do not answer", () => {
       const journal = new ConfirmedJournal(
         shownByEarlierBuild(sessionMail("history"), Date.now() - 2 * HOUR)
       );
-      journal.failReads(() => true);
+      journal.fail(new Error("the journal's store did not answer"));
       const host = await bootRecordedHost("records-shut", journal);
       expect(await host.follow(TOPIC)).toEqual(NOT_SAVED);
       expect(await host.unfollow(TOPIC)).toEqual(NOT_SAVED);

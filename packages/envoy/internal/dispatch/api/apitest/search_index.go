@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -396,7 +396,7 @@ func RequireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.Raw
 		if read.Relation != "search_items" || read.Node.Type == "Bitmap Heap Scan" {
 			continue
 		}
-		if read.Node.Type == "Bitmap Index Scan" && read.Node.Index == core.SearchBM25CountIndexForTest {
+		if read.Node.Type == "Bitmap Index Scan" && read.Node.Index == searchkit.SearchBM25CountIndexForTest {
 			probes++
 			continue
 		}
@@ -407,7 +407,7 @@ func RequireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.Raw
 	}
 	if probes == 0 || len(others) > 0 {
 		t.Errorf("%s reads search_items by %d probes of %s and %d other reads %v, want its rows read by those probes alone:\n%s",
-			what, probes, core.SearchBM25CountIndexForTest, len(others), others, explaintest.Outline(t, plan))
+			what, probes, searchkit.SearchBM25CountIndexForTest, len(others), others, explaintest.Outline(t, plan))
 	}
 }
 
