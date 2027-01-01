@@ -1092,10 +1092,10 @@ tests:
 
   # The first look at a start failed, and then the hub said that it has no role service.
   - name: 'envoy_role_group_stopped: a first look that fails on a hub without a role service'
-    interval: 30s
+    interval: 1m
     input_series:
       - series: 'envoy_listener_role_group_stopped{group="group.rest",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
-        values: '1 0x14'
+        values: '1 0x7'
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_role_group_stopped, exp_alerts: []}
       - {eval_time: 30s, alertname: envoy_role_group_stopped, exp_alerts: []}
