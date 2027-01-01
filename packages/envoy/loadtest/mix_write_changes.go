@@ -259,7 +259,6 @@ func (l *mixWeighedLoad) answers(ctx context.Context) (mixKindDraw, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the day's answers: %w", err)
 	}
-	pool := l.pools.targets[mixAnswerRoute]
 	var kinds mixKindDraw
 	var name string
 	var n int64
@@ -267,9 +266,6 @@ func (l *mixWeighedLoad) answers(ctx context.Context) (mixKindDraw, error) {
 		kind := &mixWeighedKind{name: name, day: n, byPerson: name == mixKindApproval || name == mixKindChanges}
 		kind.spec.fit = map[string]func(mixTarget) bool{mixKindOption: mixAsksOption, mixKindText: mixAsksQuestion,
 			mixKindApproval: mixAsksApproval, mixKindChanges: mixAsksApproval}[name]
-		if pool == nil || !slices.ContainsFunc(pool.held, kind.spec.fit) {
-			kind.notSent = mixNoTargetHeld
-		}
 		answered := name
 		kind.write = func(d *mixDrawer, r *rand.Rand, in mixBodyIn, t mixTarget) any {
 			body := map[string]any{"expected_edited_at": nil, "text": in.marker}

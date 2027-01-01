@@ -84,41 +84,56 @@ func mixSearchRecordsRead(size int, page url.Values) *mixItemRead {
 	}
 }
 
-func loadMixReadItems(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
+func mixItemReadsOf(p *mixPools, s *mixSetup) []mixListRead {
 	p.itemQueries = map[string][]string{}
-	made := map[*mixItemRead][]string{}
+	var reads []mixListRead
+	mountsOf := map[*mixItemRead][]string{}
 	for _, e := range s.entries {
 		mount := e.Method + " " + e.Route
-		if read := mixItemReads[mount]; read != nil {
-			queries, ok := made[read]
-			if !ok {
-				done := s.listing("the queries of " + mount)
-				var err error
-				if queries, err = read.load(ctx, conn, s); err != nil {
-					return fmt.Errorf("%s for %s: %w", read.names, mount, err)
-				}
-				done(len(queries))
-				made[read] = queries
-			}
-			p.itemQueries[mount] = queries
+		read := mixItemReads[mount]
+		if read == nil {
+			continue
 		}
-		var err error
-		if entryCorrelationOf(e.Method, e.Route) == correlateForwardMerge && p.forwardMerges == nil {
+		mountsOf[read] = append(mountsOf[read], mount)
+		if len(mountsOf[read]) > 1 {
+			continue
+		}
+		name := "the queries of " + mount
+		reads = append(reads, mixListRead{name, func(ctx context.Context, conn *pgx.Conn) (func(), error) {
+			done := s.listing(name)
+			queries, err := read.load(ctx, conn, s)
+			if err != nil {
+				return nil, fmt.Errorf("%s for %s: %w", read.names, mount, err)
+			}
+			done(len(queries))
+			return func() {
+				for _, mount := range mountsOf[read] {
+					p.itemQueries[mount] = queries
+				}
+			}, nil
+		}})
+	}
+	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return entryCorrelationOf(e.Method, e.Route) == correlateForwardMerge }) {
+		reads = append(reads, mixListRead{"the forward merges", func(ctx context.Context, conn *pgx.Conn) (_ func(), err error) {
 			done := s.listing("the forward merges")
 			if p.forwardMerges, err = loadMixForwardMerges(ctx, conn); err != nil {
-				return fmt.Errorf("the approved and later heads of pull requests: %w", err)
+				return nil, fmt.Errorf("the approved and later heads of pull requests: %w", err)
 			}
 			done(len(p.forwardMerges))
-		}
-		if namesALogin(e) && p.commenters == nil {
+			return nil, nil
+		}})
+	}
+	if slices.ContainsFunc(s.entries, namesALogin) {
+		reads = append(reads, mixListRead{"the people with a comment", func(ctx context.Context, conn *pgx.Conn) (_ func(), err error) {
 			done := s.listing("the people with a comment")
 			if p.commenters, err = loadMixCommenters(ctx, conn, s); err != nil {
-				return fmt.Errorf("the people with a comment: %w", err)
+				return nil, fmt.Errorf("the people with a comment: %w", err)
 			}
 			done(len(p.commenters))
-		}
+			return nil, nil
+		}})
 	}
-	return nil
+	return reads
 }
 
 func namesALogin(e *mixEntry) bool { return slices.Contains(routeHoles(e.Route), "login") }

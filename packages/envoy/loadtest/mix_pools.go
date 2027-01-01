@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type mixSourceRef struct {
@@ -130,24 +131,89 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{},
 		docRoutes: map[string]mixSources{}, docSlugs: map[string]map[string]mixSources{},
 		phases: map[string][]string{}, handoffs: map[string][]string{}, owned: map[string]map[string]string{}, targets: map[string]*mixTargetPool{}, closes: s.pools.closes, personClaims: s.pools.personClaims, read: true}
-	conn, err := pgx.Connect(ctx, pgURL)
+	if err := loadMixListBasis(ctx, pgURL, &p, s); err != nil {
+		return p, fmt.Errorf("mix pools: %w", err)
+	}
+	var edits *mixEditPlan
+	reads := []mixListRead{
+		{mixShortLists, func(ctx context.Context, conn *pgx.Conn) (func(), error) {
+			return nil, loadMixShortLists(ctx, conn, &p, s)
+		}},
+		{"the documents to edit", func(ctx context.Context, conn *pgx.Conn) (_ func(), err error) {
+			edits, err = readMixEditPlan(ctx, conn, &p, s)
+			return nil, err
+		}},
+	}
+	if s.plans(correlateBlock) {
+		reads = append(reads, mixListRead{"the document blocks", func(ctx context.Context, conn *pgx.Conn) (_ func(), err error) {
+			done := s.listing("the document blocks")
+			if p.blockPairs, err = loadMixPairs(ctx, conn, mixStandingBlocks); err != nil {
+				return nil, fmt.Errorf("document blocks: %w", err)
+			}
+			done(len(p.blockPairs))
+			return nil, nil
+		}})
+	}
+	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return e.Method+" "+e.Route == mixSpecRoute }) {
+		reads = append(reads, mixListRead{"the issues' specs", func(ctx context.Context, conn *pgx.Conn) (func(), error) {
+			if err := loadMixSpecs(ctx, conn, &p, s); err != nil {
+				return nil, fmt.Errorf("the issues' specs: %w", err)
+			}
+			if err := loadMixForcedCreates(ctx, conn, &p, s); err != nil {
+				return nil, fmt.Errorf("the creates' share of force: %w", err)
+			}
+			return nil, nil
+		}})
+	}
+	weights := &mixWriteWeights{kinds: map[string]mixKindDraw{}}
+	reads = slices.Concat(reads, mixTargetReads(&p, s), weights.reads(&p, s), mixItemReadsOf(&p, s))
+	if err := readMixLists(ctx, pgURL, reads); err != nil {
+		return p, fmt.Errorf("mix pools: %w", err)
+	}
+	for _, login := range p.people {
+		if dispatchtext.IsPersonLogin(login) {
+			weights.people = append(weights.people, login)
+		}
+	}
+	p.weights = weights
+	if edits != nil {
+		if err := edits.schedule(&p, s, s.acceptedPerSecond(mixDocumentEditRoute)); err != nil {
+			return p, fmt.Errorf("mix pools: %w", err)
+		}
+		p.edits = edits
+	}
+	return p, nil
+}
+
+func (s *mixSetup) plans(correlation mixCorrelation) bool {
+	return slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return e.correlation == correlation })
+}
+
+// loadMixListBasis reads what the text and the limits of the lists are made of.
+func loadMixListBasis(ctx context.Context, pgURL string, p *mixPools, s *mixSetup) error {
+	conn, err := openMixListSession(ctx, pgURL)
 	if err != nil {
-		return p, fmt.Errorf("mix pools: %w", err)
+		return err
 	}
-	defer func() { _ = conn.Close(context.Background()) }()
-	if _, err := conn.Exec(ctx, `set work_mem = '2GB'; set max_parallel_workers_per_gather = 8`); err != nil {
-		return p, fmt.Errorf("mix pools: the list session's memory: %w", err)
-	}
+	defer closeMixListSession(conn)
 	if s.listText, err = readMixListText(ctx, conn); err != nil {
-		return p, fmt.Errorf("mix pools: %w", err)
+		return err
 	}
 	if credential := s.credentials[accesslog.KindToken]; credential != nil {
 		hash := sha256.Sum256([]byte(credential.token))
 		if err := conn.QueryRow(ctx, `select coalesce((select owner from public.agent_tokens
 			where token_hash = $1 and revoked_at is null and expires_at > now() and 'person' = any(scopes)), '')`, hash[:]).Scan(&p.personalOwner); err != nil {
-			return p, fmt.Errorf("mix pools: the personal token's owner: %w", err)
+			return fmt.Errorf("the personal token's owner: %w", err)
 		}
 	}
+	return nil
+}
+
+const mixShortLists = "the short lists"
+
+// loadMixShortLists reads, one after the other, the lists that take less time together than the longest list alone.
+func loadMixShortLists(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
+	var err error
 	strs := func(q string, args ...any) ([]string, error) {
 		rows, err := conn.Query(ctx, s.listText.of(q), args...)
 		if err != nil {
@@ -158,8 +224,8 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	for _, table := range mixPlannedIDPools(s) {
 		done := s.listing("the ids of " + table.pool())
 		if s.seeded() {
-			if err := loadMixSeedIDs(ctx, conn, &p, s, table); err != nil {
-				return p, fmt.Errorf("mix pools: the seed's ids of %s: %w", table.pool(), err)
+			if err := loadMixSeedIDs(ctx, conn, p, s, table); err != nil {
+				return fmt.Errorf("the seed's ids of %s: %w", table.pool(), err)
 			}
 			done(len(p.ids[table.pool()]))
 			continue
@@ -170,7 +236,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		}
 		ids, err := strs(`select `+table.Column+`::text from public.`+table.Table+where+` order by md5(`+table.Column+`::text) limit $1`, mixPoolLimit)
 		if err != nil {
-			return p, fmt.Errorf("mix pools: the ids of %s: %w", table.pool(), err)
+			return fmt.Errorf("the ids of %s: %w", table.pool(), err)
 		}
 		p.ids[table.pool()] = ids
 		done(len(ids))
@@ -179,7 +245,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		done := s.listing("the documents' counts of deletes")
 		rows, err := conn.Query(ctx, `select artifact_id::text, delete_count from public.artifact_deletions where delete_count > 0`)
 		if err != nil {
-			return p, fmt.Errorf("mix pools: the documents' counts of deletes: %w", err)
+			return fmt.Errorf("the documents' counts of deletes: %w", err)
 		}
 		p.deletes = map[string]int64{}
 		var id string
@@ -188,14 +254,14 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			p.deletes[id] = count
 			return nil
 		}); err != nil {
-			return p, fmt.Errorf("mix pools: the documents' counts of deletes: %w", err)
+			return fmt.Errorf("the documents' counts of deletes: %w", err)
 		}
 		done(len(p.deletes))
 	}
 	done := s.listing("the issues' titles")
 	titles, err := strs(`select title from public.issues order by md5(key) limit 2000`)
 	if err != nil {
-		return p, fmt.Errorf("mix pools: the issues' titles: %w", err)
+		return fmt.Errorf("the issues' titles: %w", err)
 	}
 	done(len(titles))
 	p.words = mixWords(titles)
@@ -209,12 +275,12 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			}
 		}
 		if err != nil {
-			return p, fmt.Errorf("mix pools: search text: %w", err)
+			return fmt.Errorf("search text: %w", err)
 		}
 	}
 	done = s.listing("the people with an inbox")
 	if p.people, err = loadMixPeople(ctx, conn, s.opt.rngSeed); err != nil {
-		return p, fmt.Errorf("mix pools: %w", err)
+		return err
 	}
 	done(len(p.people))
 	var keys []string
@@ -226,7 +292,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			done := s.listing("the question sources of " + src.Table)
 			rows, err := conn.Query(ctx, `select issue_key, id::text from public.`+src.Table+` where issue_key = any($1)`, keys)
 			if err != nil {
-				return p, fmt.Errorf("mix pools: the question sources of %s: %w", src.Table, err)
+				return fmt.Errorf("the question sources of %s: %w", src.Table, err)
 			}
 			var key, id string
 			tag, err := pgx.ForEachRow(rows, []any{&key, &id}, func() error {
@@ -234,59 +300,35 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 				return nil
 			})
 			if err != nil {
-				return p, fmt.Errorf("mix pools: the question sources of %s: %w", src.Table, err)
+				return fmt.Errorf("the question sources of %s: %w", src.Table, err)
 			}
 			done(int(tag.RowsAffected()))
 		}
 	}
 	issueDocKeys, projectDocKeys, phaseKeys := docRouteKeys(s.replayRoutes())
-	if err := loadMixDocs(ctx, conn, &p, s, issueDocKeys, false); err != nil {
-		return p, fmt.Errorf("mix pools: issue documents: %w", err)
+	if err := loadMixDocs(ctx, conn, p, s, issueDocKeys, false); err != nil {
+		return fmt.Errorf("issue documents: %w", err)
 	}
-	if err := loadMixDocs(ctx, conn, &p, s, projectDocKeys, true); err != nil {
-		return p, fmt.Errorf("mix pools: project documents: %w", err)
+	if err := loadMixDocs(ctx, conn, p, s, projectDocKeys, true); err != nil {
+		return fmt.Errorf("project documents: %w", err)
 	}
 	if s.seeded() && len(phaseKeys) > 0 {
 		if phaseKeys, err = strs(`select distinct issue_key from public.handoffs where `+mixSourceIssue("issue_key", 1)+` order by issue_key`, s.spans); err != nil {
-			return p, fmt.Errorf("mix pools: the seed's issues with a handoff: %w", err)
+			return fmt.Errorf("the seed's issues with a handoff: %w", err)
 		}
 	}
 	if len(phaseKeys) > 0 {
 		done := s.listing("the handoff phases")
-		if err := loadMixPhases(ctx, conn, &p, phaseKeys); err != nil {
-			return p, fmt.Errorf("mix pools: handoff phases: %w", err)
+		if err := loadMixPhases(ctx, conn, p, phaseKeys); err != nil {
+			return fmt.Errorf("handoff phases: %w", err)
 		}
 		done(len(p.phases))
 	}
-	planned := map[mixCorrelation]bool{}
-	for _, e := range s.entries {
-		planned[e.correlation] = true
-	}
-	if planned[correlateBlock] {
-		done := s.listing("the document blocks")
-		if p.blockPairs, err = loadMixPairs(ctx, conn, mixStandingBlocks); err != nil {
-			return p, fmt.Errorf("mix pools: document blocks: %w", err)
-		}
-		done(len(p.blockPairs))
-	}
-	for _, e := range s.entries {
-		mount := e.Method + " " + e.Route
-		if e.correlation != correlateVersion || p.targets[mount] != nil {
-			continue
-		}
-		pool, err := loadMixTargetPool(ctx, conn, &p, s, e, mixVersionSpec, holeSpread(e.source.Keys, mixVersionSpec.hole).Distinct)
-		if err != nil {
-			return p, fmt.Errorf("mix pools: document versions: %w", err)
-		}
-		if pool != nil {
-			p.targets[mount] = pool
-		}
-	}
-	if planned[correlateRepo] || plannedQuery(s, drawRepo) {
+	if s.plans(correlateRepo) || plannedQuery(s, drawRepo) {
 		done := s.listing("the repositories")
 		repoStrs, err := strs(`select repo from (select repo from public.spec_sources union select repo from public.deploys) r limit $1`, mixDocPairLimit)
 		if err != nil {
-			return p, fmt.Errorf("mix pools: repositories: %w", err)
+			return fmt.Errorf("repositories: %w", err)
 		}
 		done(len(repoStrs))
 		for _, rp := range repoStrs {
@@ -300,12 +342,12 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		done := s.listing("the uploads of " + mixUploadsWords[of])
 		form, err := versionForm(ctx, conn)
 		if err != nil {
-			return p, fmt.Errorf("mix pools: the uploads of %s: %w", mixUploadsWords[of], err)
+			return fmt.Errorf("the uploads of %s: %w", mixUploadsWords[of], err)
 		}
 		rows, err := conn.Query(ctx, `select v.size, coalesce(v.mime, '') from public.artifact_versions v where v.size is not null and not `+form.IsDocument("v")+` and v.created_at >= $1 and v.created_at < $2 limit $3`,
 			from, to, mixPoolLimit)
 		if err != nil {
-			return p, fmt.Errorf("mix pools: the uploads of %s: %w", mixUploadsWords[of], err)
+			return fmt.Errorf("the uploads of %s: %w", mixUploadsWords[of], err)
 		}
 		var size int
 		var declared string
@@ -313,14 +355,14 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			p.uploadSizes, p.uploadWords = append(p.uploadSizes, size), append(p.uploadWords, mixTextType(declared))
 			return nil
 		}); err != nil {
-			return p, fmt.Errorf("mix pools: the uploads of %s: %w", mixUploadsWords[of], err)
+			return fmt.Errorf("the uploads of %s: %w", mixUploadsWords[of], err)
 		}
 		done(len(p.uploadSizes))
 	}
 	for _, owned := range mixPlannedOwnedPools(s) {
 		done := s.listing("the rows of " + owned.table.pool())
-		if err := loadMixOwned(ctx, conn, &p, owned, s.spans); err != nil {
-			return p, fmt.Errorf("mix pools: the rows of %s: %w", owned.table.pool(), err)
+		if err := loadMixOwned(ctx, conn, p, owned, s.spans); err != nil {
+			return fmt.Errorf("the rows of %s: %w", owned.table.pool(), err)
 		}
 		done(len(p.owned[owned.table.pool()]))
 	}
@@ -328,7 +370,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		done := s.listing("the open issues")
 		open, err := strs(`select i.key from public.issues i where i.closed_at is null and ` + mixSharedTokenIssue + ` order by md5(i.key)`)
 		if err != nil {
-			return p, fmt.Errorf("mix pools: the open issues: %w", err)
+			return fmt.Errorf("the open issues: %w", err)
 		}
 		done(len(open))
 		p.openIssues, p.openSources = map[string]bool{}, map[string][]string{}
@@ -342,7 +384,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	if s.oneProject != nil {
 		done := s.listing("the open issues of the one project")
 		if p.board, err = loadMixBoardIssues(ctx, conn, s.listText, s.oneProject.Project); err != nil {
-			return p, fmt.Errorf("mix pools: the open issues of the project %s: %w", s.oneProject.Project, err)
+			return fmt.Errorf("the open issues of the project %s: %w", s.oneProject.Project, err)
 		}
 		done(len(p.board.open))
 		p.board = mixBoardIssues{open: p.closes.without(p.board.open), neighbours: p.closes.without(p.board.neighbours)}
@@ -353,7 +395,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		done := s.listing("the visible issues")
 		visible, err := strs(`select i.key from public.issues i where ` + mixSharedTokenIssue)
 		if err != nil {
-			return p, fmt.Errorf("mix pools: the visible issues: %w", err)
+			return fmt.Errorf("the visible issues: %w", err)
 		}
 		done(len(visible))
 		p.visibleIssues = make(map[string]bool, len(visible))
@@ -361,60 +403,40 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			p.visibleIssues[key] = true
 		}
 	}
-	if err := loadMixTargets(ctx, conn, &p, s); err != nil {
-		return p, fmt.Errorf("mix pools: the writes' targets: %w", err)
-	}
-	if err := loadMixWriteWeights(ctx, conn, &p, s); err != nil {
-		return p, fmt.Errorf("mix pools: the weights of the writes: %w", err)
-	}
-	if err := loadMixEditPlan(ctx, conn, &p, s); err != nil {
-		return p, fmt.Errorf("mix pools: %w", err)
-	}
-	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return e.Method+" "+e.Route == mixSpecRoute }) {
-		if err := loadMixSpecs(ctx, conn, &p, s); err != nil {
-			return p, fmt.Errorf("mix pools: the issues' specs: %w", err)
-		}
-		if err := loadMixForcedCreates(ctx, conn, &p, s); err != nil {
-			return p, fmt.Errorf("mix pools: the creates' share of force: %w", err)
-		}
-	}
 	switch keys := queryKeys(s, drawHandoffIDs); {
 	case s.seeded() && plannedQuery(s, drawHandoffIDs):
 		done := s.listing("the handoffs of the seed's issues")
-		if err := loadMixHandoffs(ctx, conn, &p, mixSourceIssue("issue_key", 1), s.spans); err != nil {
-			return p, fmt.Errorf("mix pools: handoffs of the seed's issues: %w", err)
+		if err := loadMixHandoffs(ctx, conn, p, mixSourceIssue("issue_key", 1), s.spans); err != nil {
+			return fmt.Errorf("handoffs of the seed's issues: %w", err)
 		}
 		done(len(p.handoffs))
 	case len(keys) > 0:
 		done := s.listing("the handoffs")
-		if err := loadMixHandoffs(ctx, conn, &p, `issue_key = any($1)`, keys); err != nil {
-			return p, fmt.Errorf("mix pools: handoffs: %w", err)
+		if err := loadMixHandoffs(ctx, conn, p, `issue_key = any($1)`, keys); err != nil {
+			return fmt.Errorf("handoffs: %w", err)
 		}
 		done(len(p.handoffs))
 	}
 	if plannedQuery(s, drawFromVersion) {
 		done := s.listing("the documents of two versions")
 		if p.changePairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, max(number)::text from public.artifact_versions group by artifact_id having max(number) >= 2 order by md5(artifact_id::text) limit $1`); err != nil {
-			return p, fmt.Errorf("mix pools: documents of two versions: %w", err)
+			return fmt.Errorf("documents of two versions: %w", err)
 		}
 		done(len(p.changePairs))
 	}
 	if plannedQuery(s, drawRepo) {
 		done := s.listing("the deployed repositories")
 		if p.deployRepos, err = strs(`select distinct repo from public.deploys order by repo limit $1`, mixDocPairLimit); err != nil {
-			return p, fmt.Errorf("mix pools: deployed repositories: %w", err)
+			return fmt.Errorf("deployed repositories: %w", err)
 		}
 		done(len(p.deployRepos))
 	}
 	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return e.Method+" "+e.Route == "POST /api/v1/deploys" }) {
-		if err := loadMixDeploys(ctx, conn, &p, s); err != nil {
-			return p, fmt.Errorf("mix pools: deployed programs: %w", err)
+		if err := loadMixDeploys(ctx, conn, p, s); err != nil {
+			return fmt.Errorf("deployed programs: %w", err)
 		}
 	}
-	if err := loadMixReadItems(ctx, conn, &p, s); err != nil {
-		return p, fmt.Errorf("mix pools: %w", err)
-	}
-	return p, nil
+	return nil
 }
 
 const mixPeopleStream = 0x70656f706c65
