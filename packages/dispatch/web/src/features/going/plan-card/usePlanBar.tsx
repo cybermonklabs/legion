@@ -1443,7 +1443,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           return made.id;
         }
         const now = shownNow.current;
-        const changed = ended.run !== undefined && phaseOf(ended.run).phase === "result";
+        const changed =
+          ended.run !== undefined &&
+          (phaseOf(ended.run).phase === "result" ||
+            (ended.run.plan?.rows ?? []).some(
+              (row) => row.state === "approved" || row.state === "unknown"
+            ));
         if (changed && mounted.current && now?.ticket === ticket && now.stopped) {
           ticket.cancelled = false;
           if (input.login !== undefined) {
