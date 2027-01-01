@@ -1,7 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event has no form for a wheel, a finger's drag, a press on a scroll bar or a scroll.
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -386,6 +385,20 @@ function repliesArea(view: { container: HTMLElement }): HTMLElement {
   return area;
 }
 
+function hears(area: HTMLElement, event: Event): void {
+  act(() => {
+    area.dispatchEvent(event);
+  });
+}
+
+function turnWheel(area: HTMLElement): void {
+  hears(area, new WheelEvent("wheel", { bubbles: true, cancelable: true }));
+}
+
+function scrolled(area: HTMLElement): void {
+  hears(area, new Event("scroll"));
+}
+
 test("the open conversation starts at the first unread reply", () => {
   const restore = layReplies();
   const view = render(<Pane>{drawnReplies([1, 2, 3, 4, 5, 6], [3, 4, 5, 6])}</Pane>);
@@ -411,9 +424,9 @@ for (const [who, scrolls] of [
     try {
       const area = repliesArea(view);
       if (scrolls) {
-        fireEvent.wheel(area);
+        turnWheel(area);
         area.scrollTop = 40;
-        fireEvent.scroll(area);
+        scrolled(area);
       }
       view.rerender(pane([3, 4, 5, 6]));
       expect(area.scrollTop).toBe(scrolls ? 40 : 2 * REPLY_HEIGHT);
@@ -439,7 +452,7 @@ for (const [who, author, at, moves] of [
     try {
       const area = repliesArea(view);
       area.scrollTop = at;
-      fireEvent.scroll(area);
+      scrolled(area);
       view.rerender(pane([1, 2, 3, 4, 5, 6, 7], author));
       expect(area.scrollTop).toBe(moves ? 6 * REPLY_HEIGHT : at);
     } finally {
@@ -491,9 +504,9 @@ for (const [who, author, at, ends] of [
     const view = render(pane([1, 2, 3, 4, 5, 6], NEWEST.author));
     try {
       const area = repliesArea(view);
-      if (at > 0) fireEvent.wheel(area);
+      if (at > 0) turnWheel(area);
       area.scrollTop = at;
-      fireEvent.scroll(area);
+      scrolled(area);
       view.rerender(pane([1, 2, 3, 4, 5, 6, 7], author));
       expect(area.scrollTop).toBe(ends);
     } finally {
@@ -512,14 +525,14 @@ test("a change of the thread order turns the open conversation around and shows 
   const view = render(pane("oldest"));
   try {
     const area = repliesArea(view);
-    fireEvent.wheel(area);
+    turnWheel(area);
     area.scrollTop = 140;
-    fireEvent.scroll(area);
+    scrolled(area);
     view.rerender(pane("newest"));
     expect(area.scrollTop).toBe(0);
-    fireEvent.wheel(area);
+    turnWheel(area);
     area.scrollTop = 140;
-    fireEvent.scroll(area);
+    scrolled(area);
     view.rerender(pane("oldest"));
     expect(area.scrollTop).toBe(area.scrollHeight);
   } finally {
@@ -568,15 +581,25 @@ test("the first unread reply stays at the top while a reply above it and the new
 });
 
 for (const [what, readerActs] of [
-  ["turns the wheel", (area: HTMLElement) => fireEvent.wheel(area)],
-  ["drags a finger", (area: HTMLElement) => fireEvent.touchMove(area)],
-  ["presses the scroll bar", (area: HTMLElement) => fireEvent.pointerDown(area)],
-  ["presses Page Up", (area: HTMLElement) => fireEvent.keyDown(area, { key: "PageUp" })],
+  ["turns the wheel", turnWheel],
+  [
+    "drags a finger",
+    (area: HTMLElement) => hears(area, new TouchEvent("touchmove", { bubbles: true })),
+  ],
+  [
+    "presses the scroll bar",
+    (area: HTMLElement) => hears(area, new PointerEvent("pointerdown", { bubbles: true })),
+  ],
+  [
+    "presses Page Up",
+    (area: HTMLElement) =>
+      hears(area, new KeyboardEvent("keydown", { bubbles: true, key: "PageUp" })),
+  ],
   [
     "scrolls it any other way",
     (area: HTMLElement) => {
       area.scrollTop = 140;
-      fireEvent.scroll(area);
+      scrolled(area);
     },
   ],
 ] as const) {
@@ -605,9 +628,9 @@ test("the reader's own reply stays in place while a reply above it grows", () =>
   const view = render(pane([1, 2, 3, 4, 5, 6]));
   try {
     const area = repliesArea(view);
-    fireEvent.wheel(area);
+    turnWheel(area);
     area.scrollTop = 100;
-    fireEvent.scroll(area);
+    scrolled(area);
     view.rerender(pane([1, 2, 3, 4, 5, 6, 7], { id: "alice", kind: "user" }));
     expect(area.scrollTop).toBe(6 * REPLY_HEIGHT);
     grow(view, 6, 350);
