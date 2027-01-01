@@ -1053,7 +1053,9 @@ test.each(["/?agent=session-1", "/?show=done"])(
     try {
       await screen.findByRole("link", { name: /Secret request.*DEMO_API_KEY/s });
       await waitFor(() =>
-        expect(queryClient.getQueryData(credentialWaitingCountQuery().queryKey)).toBe(1)
+        expect(
+          queryClient.getQueryData<number | null>(credentialWaitingCountQuery().queryKey)
+        ).toBe(1)
       );
       expect(screen.queryByRole("button", { name: /^Blocked on you\b/ })).not.toBeInTheDocument();
       expect(mocks.getCredentialOldestWaiting).not.toHaveBeenCalled();
