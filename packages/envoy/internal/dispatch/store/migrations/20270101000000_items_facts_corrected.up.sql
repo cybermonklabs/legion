@@ -4,11 +4,13 @@
 -- pgmigrate:statement-timeout 3h
 --
 -- The guards of 20270101000100 refuse a row that differs from the graph. So this file corrects the spelling
--- that a server of the release before can leave wrong, and it stops where only that release can write what
--- is missing:
+-- of a fact that a server of the release before can leave wrong, and it stops at what it cannot correct:
 -- - a message that its background copy has not made a comment yet. moved_posts_copy records that copy,
 --   and a database without the table has no such copy.
 -- - a comment without a node, which its background work writes.
+-- - a node of a comment, a question or a message in another spelling. The row names its node by a foreign
+--   key, so a new spelling of the node alone would be refused.
+-- - a follow of a question whose id is no uuid, because no row can have that id.
 -- It also stops at an address that is too long for a fact, and gives its length alone, because the
 -- address of a document is a path.
 --
@@ -16,11 +18,13 @@
 -- that it reads.
 --
 -- It looks at every comment and every question, which can outlast the limit of a statement, and locks only
--- the nodes and the facts that it corrects.
+-- the facts that it corrects.
 do $$
 declare
   copied boolean := true;
   without_node bigint;
+  misspelled bigint;
+  of_no_question bigint;
   first_ids text;
   too_long text;
 begin
@@ -32,12 +36,23 @@ begin
       using errcode = 'object_not_in_prerequisite_state';
   end if;
 
-  update public.graph_nodes set id = id::uuid::text
-  where kind in ('ask', 'comment', 'message') and id = any (array(
-    select node.id from public.graph_nodes node
-    where node.kind in ('ask', 'comment', 'message')
-      and node.id <> case when pg_input_is_valid(node.id, 'uuid') then node.id::uuid::text else node.id end
-  ));
+  select count(*), array_to_string((array_agg(node.kind || ' ' || node.id order by node.kind, node.id))[:20], ', ') into misspelled, first_ids
+  from public.graph_nodes node
+  where node.kind in ('ask', 'comment', 'message')
+    and node.id <> case when pg_input_is_valid(node.id, 'uuid') then node.id::uuid::text else node.id end;
+  if misspelled > 0 then
+    raise exception 'items_follow_graph: nodes in another spelling than their rows: %, the first by kind and id: %', misspelled, first_ids
+      using errcode = 'check_violation';
+  end if;
+
+  select count(distinct fact.from_id), array_to_string((array_agg(distinct fact.from_id order by fact.from_id))[:20], ', ') into of_no_question, first_ids
+  from public.graph_tuples fact
+  where fact.from_kind = 'ask' and fact.kind = 'followed_by' and not pg_input_is_valid(fact.from_id, 'uuid');
+  if of_no_question > 0 then
+    raise exception 'items_follow_graph: followed questions whose id is no uuid: %, the first by id: %', of_no_question, first_ids
+      using errcode = 'check_violation';
+  end if;
+
   update public.graph_tuples set from_id = from_id::uuid::text
   where seq = any (array(
     select fact.seq from public.graph_tuples fact

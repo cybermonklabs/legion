@@ -288,6 +288,24 @@ func TestAHandWrittenRowGetsANodeUnlessItsStatementNamesOne(t *testing.T) {
 	}
 }
 
+func TestADocumentMovedByHandTakesItsItemsAlong(t *testing.T) {
+	t.Parallel()
+	database := openHandWritten(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		with document as (insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ('HAND-1', 'HAND', 'before', 'before.md', 'doc', '{"kind":"user","id":"alice"}') returning id)
+		insert into comments (id, issue_key, author, body, anchor)
+		select $1, 'HAND-1', '{"kind":"user","id":"alice"}', 'Here.', jsonb_build_object('artifact_id', id) from document`, handID); err != nil {
+		t.Fatalf("insert a document and a comment that quotes it: %v", err)
+	}
+	facts.ExecItems(t, database.Pool, `update artifacts set slug = 'after' where slug = 'before'`)
+	var quoted string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select to_id from graph_tuples where from_kind = 'comment' and from_id = $1 and kind = 'anchored_to'`, handID).Scan(&quoted); err != nil || quoted != "HAND-1/after" {
+		t.Errorf("the comment quotes %q, %v, want HAND-1/after", quoted, err)
+	}
+}
+
 func TestAHandWrittenRowsTriggerAddsNothingToARowOfTheServer(t *testing.T) {
 	t.Parallel()
 	database := openHandWritten(t)

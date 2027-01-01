@@ -38,6 +38,7 @@ const (
 const (
 	factsDocument        = "70000000-0000-4000-8000-00000000000a"
 	factsOtherDocument   = "70000000-0000-4000-8000-00000000000b"
+	factsMovedDocument   = "70000000-0000-4000-8000-00000000000c"
 	factsComment         = "80000000-0000-4000-8000-000000000001"
 	factsDocumentComment = "80000000-0000-4000-8000-000000000002"
 	factsDirectPost      = "80000000-0000-4000-8000-000000000003"
@@ -119,6 +120,17 @@ func commentRowSQL(id, authorAndTime string) string {
 
 func askRowSQL(id, authorAndTime string) string {
 	return `insert into asks (id, artifact_id, question, author, created_at) values ('` + id + `', '` + factsDocument + `', 'q', ` + authorAndTime + `);`
+}
+
+const (
+	movedDocumentRowSQL  = `insert into artifacts (id, issue_key, project_key, slug, name, kind, ref_key, created_by) values ('` + factsMovedDocument + `', 'BAR-1', 'BAR', 'c', 'c.md', 'doc', 'BAR-1/c', '{}');`
+	moveDocumentSQL      = `update artifacts set slug = 'moved' where id = '` + factsMovedDocument + `';`
+	renumberDocumentSQL  = `update artifacts set id = '70000000-0000-4000-8000-00000000000d' where id = '` + factsMovedDocument + `';`
+	newQuotingCommentSQL = `insert into comments (id, issue_key, body, anchor, author, created_at) values ('` + factsNewComment + `', 'BAR-1', 'b', '{"artifact_id":"` + factsMovedDocument + `"}', ` + authorAndTimeGiven + `);`
+)
+
+func quotingCommentSQL() string {
+	return itemNodeSQL("comment", factsNewComment) + documentFactSQL("comment", factsNewComment, "anchored_to", "BAR-1/c", true) + newQuotingCommentSQL
 }
 
 // seedItems stores a comment and a question that quote a document, in the spelling of capital letters,
@@ -315,6 +327,32 @@ func TestOneSourceFactsRefuseAnItemWhereOneSideChangesAlone(t *testing.T) {
 			refusals = append(refusals, refusal{document.name + ", " + change.name, change.write, document.constraint, document.id})
 		}
 	}
+	for _, item := range []struct{ name, kind, id, relation, row, constraint string }{
+		{"that a comment quotes", "comment", factsNewComment, "anchored_to", newQuotingCommentSQL, factsCommentGuard},
+		{"of a comment", "comment", factsNewComment, "owned_by", strings.Replace(commentRowSQL(factsNewComment, authorAndTimeGiven), factsDocument, factsMovedDocument, 1), factsCommentGuard},
+		{"that a question quotes", "ask", factsNewAsk, "anchored_to", `insert into asks (id, issue_key, question, anchor, author, created_at) values ('` + factsNewAsk + `', 'BAR-1', 'q', '{"artifact_id":"` + factsMovedDocument + `"}', ` + authorAndTimeGiven + `);`, factsAskGuard},
+		{"of a question", "ask", factsNewAsk, "owned_by", strings.Replace(askRowSQL(factsNewAsk, authorAndTimeGiven), factsDocument, factsMovedDocument, 1), factsAskGuard},
+		{"of a question's block", "ask", factsNewAsk, "part_of", `insert into asks (id, issue_key, question, block_id, block_artifact_id, author, created_at) values ('` + factsNewAsk + `', 'BAR-1', 'q', 'q9', '` + factsMovedDocument + `', ` + authorAndTimeGiven + `);`, factsAskGuard},
+	} {
+		stored := movedDocumentRowSQL + itemNodeSQL(item.kind, item.id) + documentFactSQL(item.kind, item.id, item.relation, "BAR-1/c", true) + item.row + `set constraints all immediate; set constraints all deferred;`
+		refusals = append(refusals, refusal{"another address of the document " + item.name, stored + moveDocumentSQL, item.constraint, item.id})
+		if item.relation == "anchored_to" {
+			refusals = append(refusals, refusal{"another id of the document " + item.name, stored + renumberDocumentSQL, item.constraint, item.id})
+			refusals = append(refusals, refusal{"the document " + item.name + " removed", stored + `delete from artifacts where id = '` + factsMovedDocument + `'`, item.constraint, item.id})
+		}
+	}
+	const noDocument = "00000000-0000-0000-0000-000000000000"
+	refusals = append(refusals, refusal{"a document at an address that a comment names without one", movedDocumentRowSQL + itemNodeSQL("comment", factsNewComment) +
+		documentFactSQL("comment", factsNewComment, "anchored_to", "BAR-1/moved", true) + strings.Replace(newQuotingCommentSQL, factsMovedDocument, noDocument, 1) +
+		`set constraints all immediate; set constraints all deferred;` + moveDocumentSQL, factsCommentGuard, factsNewComment})
+	endsQuote := documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/a", false)
+	for _, quoted := range []struct{ name, write string }{
+		{"another document", endsQuote + documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/b", true)},
+		{"a second document", documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/b", true)},
+		{"an address without a document", endsQuote + documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/gone", true)},
+	} {
+		refusals = append(refusals, refusal{quoted.name + " that a question in a block quotes in the graph alone", quoted.write, factsAskGuard, factsBlockAsk})
+	}
 	for _, test := range refusals {
 		t.Run(test.name, func(t *testing.T) {
 			before := itemsOf(t, database)
@@ -363,13 +401,23 @@ func TestOneSourceFactsPassWhereBothSidesAgree(t *testing.T) {
 		{"a post of a direct conversation that says no author and no time gets both from its node",
 			itemNodeSQL("comment", factsNewComment) + `insert into comments (id, direct_session_id, body, author, created_at) values ('` + factsNewComment + `', 's1', 'b', null, null)`,
 			`select concat_ws(' ', author ->> 'id', created_at = '` + factsAskedAt + `') from comments where id = '` + factsNewComment + `'`, `s1 t`},
-		{"a question's block moved to another document with its fact",
+		{"a question's block moved to another document with its facts",
 			`update asks set block_artifact_id = '` + factsOtherDocument + `' where id = '` + factsBlockAsk + `';` +
-				documentFactSQL("ask", factsBlockAsk, "part_of", "BAR-1/a", false) + documentFactSQL("ask", factsBlockAsk, "part_of", "BAR-1/b", true),
+				documentFactSQL("ask", factsBlockAsk, "part_of", "BAR-1/a", false) + documentFactSQL("ask", factsBlockAsk, "part_of", "BAR-1/b", true) +
+				documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/a", false) + documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/b", true),
 			`select block_artifact_id::text from asks where id = '` + factsBlockAsk + `'`, factsOtherDocument},
-		{"a question in a block that quotes nothing, whatever the graph says that it quotes",
-			documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/b", true),
+		{"a question in a block that quotes nothing in the graph either",
+			documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/a", false),
 			`select count(*)::text from asks where anchor is null`, `1`},
+		{"another address of a document that no item names", movedDocumentRowSQL + moveDocumentSQL,
+			`select ref_key from artifacts where id = '` + factsMovedDocument + `'`, `BAR-1/moved`},
+		{"another address of a document with the facts of its items",
+			`update artifacts set slug = 'moved' where id = '` + factsDocument + `'; update graph_tuples set to_id = 'BAR-1/moved' where to_kind = 'artifact' and to_id = 'BAR-1/a'`,
+			`select ref_key from artifacts where id = '` + factsDocument + `'`, `BAR-1/moved`},
+		{"another id of a document that no item names", movedDocumentRowSQL + renumberDocumentSQL,
+			`select ref_key from artifacts where id = '70000000-0000-4000-8000-00000000000d'`, `BAR-1/c`},
+		{"a document removed that no item names", movedDocumentRowSQL + `delete from artifacts where id = '` + factsMovedDocument + `'`,
+			`select count(*)::text from artifacts`, `2`},
 		{"the anchors of a comment and of a question in the usual spelling",
 			`update comments set anchor = jsonb_set(anchor, '{artifact_id}', '"` + factsDocument + `"') where id = '` + factsComment + `';
 			update asks set anchor = jsonb_set(anchor, '{artifact_id}', '"` + factsDocument + `"') where id = '` + factsAsk + `'`,
@@ -439,7 +487,7 @@ func TestOneSourceFactsStartNoFunctionForAnotherItem(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-		for _, guard := range []string{"graph_nodes_interaction_guard", "graph_tuples_interaction_guard", "graph_nodes_item_guard", "graph_tuples_item_guard", "comments_guard", "asks_guard"} {
+		for _, guard := range []string{"graph_nodes_interaction_guard", "graph_tuples_interaction_guard", "graph_nodes_item_guard", "graph_tuples_item_guard", "artifacts_item_guard", "comments_guard", "asks_guard"} {
 			if _, err := tx.Exec(t.Context(), `create or replace function `+guard+`() returns trigger language plpgsql as $$ begin raise exception '`+started+`'; end $$`); err != nil {
 				t.Fatalf("replace %s: %v", guard, err)
 			}
@@ -478,6 +526,10 @@ func TestOneSourceFactsStartNoFunctionForAnotherItem(t *testing.T) {
 			update graph_nodes set project_key = 'ELSE', owner = 'person:alice@example.com', parties = '{person:alice@example.com}' where kind in ('ask', 'comment');
 			update graph_tuples set project_key = 'ELSE', owner = 'person:alice@example.com' where from_kind in ('ask', 'comment')`, false},
 		{"the state of a comment's and a question's node", `update graph_nodes set state = 'gone', attributes = '{"x":1}' where kind in ('ask', 'comment')`, false},
+		{"a save of a document", `update artifacts set name = 'z', last_seq = last_seq + 1, project_key = project_key, slug = slug`, false},
+		{"another address of a document", `update artifacts set slug = 'moved' where id = '` + factsDocument + `'`, true},
+		{"another id of a document", movedDocumentRowSQL + renumberDocumentSQL, true},
+		{"a removed document", movedDocumentRowSQL + `delete from artifacts where id = '` + factsMovedDocument + `'`, true},
 		{"the author of a comment", `update comments set author = '{}'`, true},
 		{"the time of a question", `update asks set created_at = now()`, true},
 		{"the document of a question", documentFactSQL("ask", factsAsk, "owned_by", "BAR-1/a", true), true},
@@ -525,6 +577,49 @@ func TestOneSourceFactsReadTheFactsOfOneItemAlone(t *testing.T) {
 	}
 	if read := factsRead() - before; read == 0 || read > comments*readForEach {
 		t.Errorf("the guard read %d facts for %d new comments on one document, want at least one and at most %d for each", read, comments, readForEach)
+	}
+}
+
+// TestOneSourceFactsHoldWhereADocumentChangesBesideANewComment has a comment that only quotes the
+// document: one that belongs to it already locks its row by the foreign key.
+func TestOneSourceFactsHoldWhereADocumentChangesBesideANewComment(t *testing.T) {
+	t.Parallel()
+	for _, change := range []struct{ name, write string }{
+		{"another address", moveDocumentSQL}, {"the document removed", `delete from artifacts where id = '` + factsMovedDocument + `';`},
+	} {
+		for _, order := range []struct {
+			name   string
+			writes [2]string
+		}{
+			{"the comment is judged first", [2]string{quotingCommentSQL(), change.write}},
+			{"the document is judged first", [2]string{change.write, quotingCommentSQL()}},
+		} {
+			t.Run(change.name+", "+order.name, func(t *testing.T) {
+				t.Parallel()
+				database := openTestStore(t)
+				seedCommandBar(t, database)
+				seedItems(t, database)
+				execFixture(t, t.Context(), database, "seed a document that no item names", movedDocumentRowSQL)
+				ctx := context.WithoutCancel(t.Context())
+				writers := [2]*factsWriter{openFactsWriter(t, database, `select 1`), openFactsWriter(t, database, `select 1`)}
+				for i, writer := range writers {
+					writer.untilItEndsOrWaits(t, database, func() error {
+						_, err := writer.tx.Exec(ctx, order.writes[i]+`set constraints all immediate`)
+						return err
+					})
+				}
+				for _, writer := range writers {
+					<-writer.ended
+					if writer.err == nil {
+						writer.err = writer.tx.Commit(ctx)
+					}
+				}
+				if writers[0].err != nil {
+					t.Fatalf("the first writer answered %v, want it to commit", writers[0].err)
+				}
+				requireGuardRefused(t, writers[1].err, factsCommentGuard, factsNewComment)
+			})
+		}
 	}
 }
 
@@ -850,6 +945,12 @@ func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
 			{rowWriter, `update graph_nodes set attributes = attributes || '{"conversation":"` + factsOther + `"}' where id = '` + factsRun + `';` + conversationFactSQL(factsRun, factsOther)},
 			{graphWriter, conversationFactSQL(factsRun, factsRun)}, {graphWriter, commit},
 			{rowWriter, `update going_runs set conversation_id = '` + factsOther + `' where id = '` + factsRun + `'`}, {rowWriter, commit},
+		}},
+		{"a comment quotes a document whose address changes", movedDocumentRowSQL, []step{
+			{rowWriter, quotingCommentSQL()}, {graphWriter, moveDocumentSQL}, {rowWriter, commit}, {graphWriter, commit},
+		}},
+		{"a comment quotes a document that is removed", movedDocumentRowSQL, []step{
+			{rowWriter, quotingCommentSQL()}, {graphWriter, `delete from artifacts where id = '` + factsMovedDocument + `'`}, {rowWriter, commit}, {graphWriter, commit},
 		}},
 		{"each removes one of two equal facts about a comment", documentFactSQL("comment", factsComment, "anchored_to", "BAR-1/a", true), []step{
 			{rowWriter, removeOneOfTwo("min", "comment", factsComment, "anchored_to")}, {graphWriter, removeOneOfTwo("max", "comment", factsComment, "anchored_to")},

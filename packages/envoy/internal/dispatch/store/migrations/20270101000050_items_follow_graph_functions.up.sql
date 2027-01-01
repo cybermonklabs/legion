@@ -17,7 +17,14 @@
 --   no document, it would take one of them and read every fact about the document for each comment.
 -- - anchor_artifact_id is the one part of the column anchor that the graph states.
 -- - For a question in a block that quotes nothing, the server states the block's document as the quoted
---   one too. There, and only there, the guard does not compare the quoted document.
+--   one too. So there the guard takes that document for none, and refuses every other one.
+-- - Every address is looked up in artifacts, so a changed id, a changed address and a removal of a document
+--   start the guard of each item whose facts name the old or the new address. The index by the far end of a fact finds them, and
+--   from_kind || '' keeps PostgreSQL from the indexes by the item.
+-- - The guard of an item locks the rows of the documents that its facts name before it compares. So it
+--   waits for a transaction that changes the id or the address of such a document or removes it, and that
+--   transaction waits for it: of the two, the second sees what the first left. Only a change of id or of
+--   ref_key, which unique indexes hold, and a removal wait for the lock, and no save of a document does.
 -- - A word that is no id can stand in the anchor of a question in a block. An index casts every other
 --   anchor, so there the cast cannot fail.
 --
@@ -112,6 +119,13 @@ begin
       using errcode = 'object_not_in_prerequisite_state', constraint = guard;
   end if;
   perform pg_advisory_xact_lock(hashtextextended(item_kind || ':' || item, 0));
+  perform 1 from public.artifacts document
+  where document.ref_key = any (array(
+    select fact.to_id from public.graph_tuples fact
+    where fact.from_kind = item_kind and fact.from_id = item::text and fact.to_kind || '' = 'artifact'
+      and fact.kind in ('anchored_to', 'owned_by', 'part_of')
+  ))
+  order by document.id for key share;
 end
 $$;
 revoke all on function public.item_copies_lock(text, uuid) from public;
@@ -166,7 +180,7 @@ begin
     raise exception 'asks_follow_graph: question % has no node', ask
       using errcode = 'check_violation', table = 'asks', constraint = 'asks_follow_graph';
   end if;
-  if held.anchor is null and held.block_artifact_id is not null then
+  if held.anchor is null and copies.anchor = held.block_artifact_id::text then
     copies.anchor := null;
   end if;
   if (held.author, held.created_at, held.artifact_id, held.block_artifact_id, held.anchor)
@@ -239,6 +253,34 @@ end
 $$;
 revoke all on function public.graph_tuples_item_guard() from public;
 
+create function public.artifacts_item_guard() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  addresses text[] := array[old.ref_key];
+  isolation text := current_setting('transaction_isolation');
+  item record;
+begin
+  if isolation <> 'read committed' then
+    raise exception 'artifacts_follow_graph: a document that gets another id or address or is removed requires READ COMMITTED isolation (got %): under a fixed snapshot the guard would miss a fact that another transaction committed', isolation
+      using errcode = 'object_not_in_prerequisite_state', table = 'artifacts', constraint = 'artifacts_follow_graph';
+  end if;
+  if tg_op = 'UPDATE' then
+    addresses := addresses || new.ref_key;
+  end if;
+  for item in
+    select distinct fact.from_kind, fact.from_id
+    from public.graph_tuples fact
+    where fact.to_kind = 'artifact' and fact.to_id = any (addresses)
+      and fact.kind in ('anchored_to', 'owned_by', 'part_of') and fact.from_kind || '' in ('ask', 'comment')
+    order by fact.from_kind, fact.from_id
+  loop
+    perform public.item_guard(item.from_kind, item.from_id);
+  end loop;
+  return null;
+end
+$$;
+revoke all on function public.artifacts_item_guard() from public;
+
 create function public.graph_truncate_refused() returns trigger
 language plpgsql set search_path = pg_catalog as $$
 begin
@@ -300,7 +342,7 @@ select asked.id, fact.to_id, fact.at
 from public.asks asked
 cross join lateral (select asked.id::text as id offset 0) node
 join public.graph_tuples fact on fact.from_id = any (array[node.id])
-join lateral (select fact.from_id::uuid as id offset 0) named on named.id = asked.id
+join lateral (select case when pg_input_is_valid(fact.from_id, 'uuid') then fact.from_id::uuid end as id offset 0) named on named.id = asked.id
 where fact.from_kind = 'ask' and fact.kind = 'followed_by' and fact.to_kind = 'session' and fact.asserted
   and fact.seq = (
     select newest.seq

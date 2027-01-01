@@ -13,6 +13,7 @@ import (
 )
 
 var ownerRunFunctions = []string{
+	"artifacts_item_guard",
 	"ask_guard",
 	"asks_fill",
 	"asks_guard",
