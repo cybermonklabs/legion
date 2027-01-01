@@ -84,7 +84,7 @@ func crashTaken(ctx context.Context, message *pubsub.PubsubMessage, events Event
 		return true
 	}
 	uid := entry.attribute("ate.actor.uid")
-	if entry.attribute("ate.actor.state") != CrashedState || uid == "" {
+	if uid == "" {
 		return true
 	}
 	err = events.ActorCrashed(ctx, uid, entry.attribute("ate.actor.operation.name"), entry.Timestamp)
