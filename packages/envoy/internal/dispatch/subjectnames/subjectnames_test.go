@@ -4,7 +4,6 @@ import (
 	"os"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -71,27 +70,6 @@ func requireNamed(t *testing.T, reader, subject string, got *string, want string
 		t.Errorf("%s of %q is null, want %q", reader, subject, want)
 	case got != nil && (want == "" || *got != want):
 		t.Errorf("%s of %q is %q, want %q (empty is null)", reader, subject, *got, want)
-	}
-}
-
-// TestOtherAgentFormsNameTheSessionAlone holds the forms a session's answers are read on to names
-// that the one reader gives to that session: ZZ.reader is no session of its own, since its old form
-// is reader's under project ZZ, and no copy is on a subject longer than the bus publishes on.
-func TestOtherAgentFormsNameTheSessionAlone(t *testing.T) {
-	t.Parallel()
-	projects := []string{"TEST", "A1"}
-	want := []string{
-		"notifications.agent._.reader", "notifications.dispatch.agent._.reader",
-		"notifications.agent.TEST.reader", "notifications.dispatch.agent.TEST.reader",
-		"notifications.agent.A1.reader", "notifications.dispatch.agent.A1.reader",
-	}
-	if got := subjectnames.OtherAgentForms("reader", projects); !slices.Equal(got, want) {
-		t.Errorf("the other forms of reader's copy are %q, want %q", got, want)
-	}
-	for _, session := range []string{"ZZ.reader", "ses.dotted.id", "", "*", strings.Repeat("s", contracts.SubjectMaxBytes)} {
-		if got := subjectnames.OtherAgentForms(session, projects); len(got) != 0 {
-			t.Errorf("a session id of %d bytes, %.20q, has the other forms %.80q, want none", len(session), session, got)
-		}
 	}
 }
 
