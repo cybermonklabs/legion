@@ -236,7 +236,7 @@ Each concern goes through one module (paths under `web/src/`):
   A focus set by script on a control or in another field ends nothing.
   A modal dialog over the document has its own keys, also those that press a button in it, and the hold goes on when they have closed it, since the press that opened it, as on a picture or a comment's highlight, went into a text that takes none, or it opened by itself.
   A press of the pointer in a layer of the page's own, as in the comments sheet, ends the hold like one beside the document.
-  The browser's own dialog (`features/refs/picture-lightbox.ts`) has no scope in the keymap, so there the keys reach the browser alone and no listener of the page.
+  A press in a modal layer that holds nothing to press, as on a picture at full size (`features/refs/PictureViewer.tsx`), only closes that layer, so the hold goes on.
   Tab alone is typing, as it is in the editor (`packages/proof-editor/ARCHITECTURE.md`), so it is held too.
   A held key reaches no listener and no focused control, going down or coming up, and a field that a script has focused takes no text, paste or composition either.
   The browser keeps its own shortcuts with Ctrl or Cmd and the F keys, but for those that move or delete in a text and those that the page or the editor binds.

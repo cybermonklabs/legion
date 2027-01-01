@@ -315,13 +315,13 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
         .mockImplementation(async () => store.decisions)
     );
     void client.invalidateQueries({ queryKey: ["decisions", KEY] });
-    const item = screen.getByTestId(`dashboard-item-decision-${blockId}`);
+    const item = screen.getByTestId(`dashboard-item-decision-${decision.node.id}`);
     await userEvent.setup().click(within(item).getByRole("button", { name: "Keep" }));
     await act(async () => {
       read.resolve(stillWaiting);
     });
     await expectCount(before.length - 1);
-    expect(screen.queryByTestId(`dashboard-item-decision-${blockId}`)).toBeNull();
+    expect(screen.queryByTestId(`dashboard-item-decision-${decision.node.id}`)).toBeNull();
     expect(mismatches).toEqual([]);
   } finally {
     view.unmount();
@@ -954,7 +954,7 @@ test("a decision the next decisions read answers unchanged at another place keep
     words: "Chosen so a thread with two unread replies is one item.",
   });
   store.decisions = structuredClone({ ...store.decisions, entries: [...entries, gone] });
-  const testId = (entry: DecisionEntry) => `dashboard-item-decision-${decisionBlockId(entry)}`;
+  const testId = (entry: DecisionEntry) => `dashboard-item-decision-${entry.node.id}`;
   const oldWords = "Chosen so the first screen holds the newest five.";
   const newWords = "Chosen so the first screen holds the five newest items.";
   const unchangedWords = "Chosen so the count and the list agree.";

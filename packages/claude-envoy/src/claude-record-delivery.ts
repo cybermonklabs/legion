@@ -107,7 +107,7 @@ import type {
 } from "./envoy-channel-server"
 import { passedOver } from "./held-elsewhere"
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
-import { ModRequestGoneError } from "./mod-link"
+import { ModRequestUnansweredError } from "./mod-link"
 import { type MessageEnd, SHOW_TIMEOUT_MS } from "./mod-session"
 import type { SessionIdentity } from "./session-identity"
 import { StartupDeferral } from "./startup-deferral"
@@ -1186,8 +1186,9 @@ export function createClaudeRecordDelivery(
 
       const mayRun = async (first: string | undefined): Promise<boolean> =>
         entry !== undefined &&
-        first !== undefined &&
-        !(await entry.withdrawnInputs.promise).includes(first)
+        (first === undefined
+          ? runtime.mayBeRepeat(identity)
+          : !(await entry.withdrawnInputs.promise).includes(first))
 
       const tell = (
         delivery: DispatchDelivery,
@@ -1354,7 +1355,9 @@ export function createClaudeRecordDelivery(
         if (entry === undefined || candidate === undefined) return outcome
         if (
           !isBridged &&
-          (givenBefore !== undefined || (await runtime.find(identity)) !== undefined)
+          (givenBefore !== undefined ||
+            runtime.mayBeRepeat(identity) ||
+            (await runtime.find(identity)) !== undefined)
         ) {
           tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
           return outcome
@@ -1458,7 +1461,7 @@ export function createClaudeRecordDelivery(
         try {
           return await giveCard(admit)
         } catch (error) {
-          if (error instanceof ModRequestGoneError) runtime.mayHaveShown(identity)
+          if (error instanceof ModRequestUnansweredError) runtime.mayHaveShown(identity)
           throw error
         }
       }

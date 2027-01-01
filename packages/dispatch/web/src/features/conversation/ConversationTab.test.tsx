@@ -115,7 +115,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { seedUnread } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ConversationTab } from "./ConversationTab";
 import { conversationCommentsQuery } from "./conversation-comments";
 import { duplicateText, retryGuidance } from "./delivery";

@@ -170,6 +170,17 @@ func (s *edgeScope) hidesConfirmed(ctx context.Context, sessions *session.Sessio
 	return !shown, nil
 }
 
+func (s *edgeScope) hidesRecipient(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, err error, away nativeRecipient) (bool, error) {
+	if s != nil && away.entry.SessionID != "" {
+		return !s.shows(away.entry), nil
+	}
+	hidden, confErr := s.hidesConfirmed(ctx, sessions, sessionID, entry, err)
+	if hidden && away.path == pathNotKnown {
+		return false, away.err
+	}
+	return hidden, confErr
+}
+
 func (s *edgeScope) roles(roles []string) []string {
 	if s == nil {
 		return roles

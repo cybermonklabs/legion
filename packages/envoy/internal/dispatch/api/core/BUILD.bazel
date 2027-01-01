@@ -23,6 +23,7 @@ go_library(
         "actor_origins.go",
         "agent_artifacts.go",
         "agent_conversation_roots.go",
+        "agent_interrupts.go",
         "agent_pods.go",
         "agent_states_seen.go",
         "agent_stream.go",

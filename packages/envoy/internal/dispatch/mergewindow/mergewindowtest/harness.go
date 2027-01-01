@@ -145,6 +145,7 @@ type GitHub struct {
 	servePulls                                     bool
 	pullReads                                      []PullRead
 	pullGates                                      map[int]chan struct{}
+	refusedPullState                               map[int]bool
 	queueFailures                                  int
 	queuePullsHidden, staleSearch                  bool
 	checkCreateFault                               *CheckCreateFault
@@ -447,6 +448,16 @@ func (g *GitHub) ServePullReads() {
 
 // Edit changes pull request n as the fake answers it, as a change on GitHub that sends no event.
 func (g *GitHub) Edit(n int, change func(*Pull)) { g.update(n, change) }
+
+// RefusePullState makes GitHub refuse the GraphQL state of pull request n until cleared.
+func (g *GitHub) RefusePullState(n int, refuse bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.refusedPullState == nil {
+		g.refusedPullState = make(map[int]bool)
+	}
+	g.refusedPullState[n] = refuse
+}
 
 // HoldPullReads holds each REST read of pull request n, once the fake has recorded it
 // (PullReads), until release is called or the read's request ends.
@@ -2011,6 +2022,11 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	g.graphQLQueries = append(g.graphQLQueries, body.Query)
 	data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 	var errs []any
+	refuse := func(path ...any) {
+		errs = append(errs, map[string]any{
+			"type": "FORBIDDEN", "message": "Resource not accessible by integration", "path": path,
+		})
+	}
 	switch {
 	case strings.Contains(body.Query, "mergeQueue"):
 		if g.queueFailures > 0 {
@@ -2038,6 +2054,10 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		end := min(start+100, len(pulls))
 		nodes := make([]any, end-start)
 		for i, p := range pulls[start:end] {
+			if g.refusedPullState[p.Number] {
+				refuse("repository", "pullRequests", "nodes", i)
+				continue
+			}
 			nodes[i] = g.node(p, body.Query)
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo,
@@ -2058,6 +2078,11 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			alias := fmt.Sprintf("p%d", i)
+			if g.refusedPullState[int(n)] {
+				repository[alias] = nil
+				refuse("repository", alias)
+				continue
+			}
 			if p, found := g.pulls[int(n)]; found {
 				repository[alias] = g.node(p, body.Query)
 				continue

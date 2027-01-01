@@ -714,7 +714,7 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 // TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames holds the board's listing to the parent filter of
 // Dispatch's GET /api/v2/issues, the route the daemon's client lists through: the handler trims the parent
 // (packages/envoy/internal/dispatch/api/issues/v2_issues.go) and keeps an issue when the query names no parent or when
-// the issue's parent_key is that parent's key (issueListParentFilterV2 in issues/issue_list_v2.go). So ListChildren
+// the issue's parent_key is that parent's key (issueListParentFilterV2 in issues/lists/issue_list_v2.go). So ListChildren
 // answers the parent's direct children, with or without the Legion label, and no grandchild; a listing that names
 // no parent answers every issue as before.
 func TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames(t *testing.T) {

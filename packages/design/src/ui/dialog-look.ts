@@ -23,10 +23,18 @@ const WIDE_WIDTHS: Record<DialogWidth, string> = {
   "2xl": "xl:max-w-2xl",
 };
 
-export type DialogPlacement = "center" | "top" | "top-card" | "left" | "right" | "bottom" | "full";
+export type DialogPlacement =
+  | "center"
+  | "top"
+  | "top-card"
+  | "left"
+  | "right"
+  | "bottom"
+  | "full"
+  | "picture";
 const PLACEMENTS: Record<
   DialogPlacement,
-  { box: string; padding?: string; widths?: Readonly<Record<DialogWidth, string>> }
+  { box: string; clear?: true; padding?: string; widths?: Readonly<Record<DialogWidth, string>> }
 > = {
   center: {
     box: "max-h-dvh border left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 -translate-y-1/2 rounded-lg shadow-lg",
@@ -50,13 +58,18 @@ const PLACEMENTS: Record<
   },
   bottom: { box: "max-h-dvh border inset-x-0 bottom-0 rounded-t-lg shadow-lg" },
   full: { box: "inset-0 flex flex-col", padding: "" },
+  picture: {
+    box: "inset-0 flex cursor-zoom-out items-center justify-center",
+    clear: true,
+  },
 };
 
-export type DialogBackdrop = 40 | 50;
+export type DialogBackdrop = 40 | 50 | 80;
 const BACKDROPS: Record<DialogBackdrop | "default", string> = {
   default: "bg-text/25 dark:bg-bg/50",
   40: "bg-backdrop/40",
   50: "bg-backdrop/50",
+  80: "bg-backdrop/80",
 };
 
 export function dialogBackdropLook(backdrop: DialogBackdrop | undefined): string {
@@ -76,6 +89,7 @@ export function dialogLook({
   placement = "center",
   width = "md",
 }: DialogLook): string {
-  const { box, padding = "p-4", widths } = PLACEMENTS[placement];
-  return `fixed ${MODAL_LAYER} ${box} ${widths?.[width] ?? ""} overflow-y-auto border-border bg-surface text-text ${padded ? padding : ""}`;
+  const { box, clear, padding = "p-4", widths } = PLACEMENTS[placement];
+  const surface = clear ? "" : "border-border bg-surface text-text";
+  return `fixed ${MODAL_LAYER} ${box} ${widths?.[width] ?? ""} overflow-y-auto ${surface} ${padded ? padding : ""}`;
 }

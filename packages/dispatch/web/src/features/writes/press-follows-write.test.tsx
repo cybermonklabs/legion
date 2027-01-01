@@ -21,7 +21,8 @@ import {
 import { heldPress } from "../../components/held-press";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { useKeyedWrite } from "./useKeyedWrite";
-import { plainWrite, pressStillReaders, writesOf } from "./write-store";
+import { writesOf } from "./useWrites";
+import { plainWrite, pressStillReaders } from "./write-store";
 
 function drawn(ui: ReactNode) {
   const client = signedInClient();

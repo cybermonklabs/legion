@@ -19,6 +19,7 @@ import {
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
 import { versionPath } from "./file-kinds";
 import { gotoIssue } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
 import { viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { pastePicture } from "./sends";
@@ -536,6 +537,62 @@ test("a long-named picture in a comment draws, its link to a long-named document
     await link.click({ position: lastLine });
     await expect(page).toHaveURL(path);
     await expect(documentEditor(page)).toContainText("The long-named design.");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a picture is uploaded, and its comment's row is opened with the page's list of keys after it.
+test("a picture open at full size keeps the page's keys from the page behind it, and Escape gives the focus back to the picture's link", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Full-size pictures" });
+  const alice = await asUser(browser, "alice");
+  await withIssuePage(alice, "alice");
+  try {
+    const page = await alice.newPage();
+    const upload = await page.request.post(`/api/v1/issues/${issue.key}/artifacts`, {
+      headers: { Origin: dashboardOrigin },
+      multipart: {
+        file: {
+          buffer: Buffer.from(ONE_PIXEL_PNG, "base64"),
+          mimeType: "image/png",
+          name: "shot.png",
+        },
+        name: "shot.png",
+      },
+    });
+    expect(upload.status(), await upload.text()).toBeLessThan(300);
+    const { slug } = ((await upload.json()) as ArtifactUploadResponse).artifact;
+    const src = `/api/v1/issues/${issue.key}/artifacts/${slug}/versions/1`;
+    const comment = await createComment(issue.key, {
+      body: `![shot.png](dispatch://${issue.key}/artifact/${slug}@v1)`,
+    });
+
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    const shot = page
+      .locator(`[data-node-row][data-node-id="${comment.id}"]`)
+      .getByRole("img", { name: "shot.png" });
+    await expectDrawn(shot, src);
+    const keys = page.getByRole("dialog", { includeHidden: true, name: "Keyboard shortcuts" });
+
+    await shot.click();
+    const lightbox = await expectFullSize(page, "shot.png", src);
+    await expect(lightbox).toHaveAttribute("aria-modal", "true");
+    expect(
+      await lightbox.evaluate((dialog) => dialog.contains(document.activeElement)),
+      "the focus is in the open picture"
+    ).toBe(true);
+    await page.keyboard.press("?");
+    await expect(keys).toHaveCount(0);
+    await expect(lightbox).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(lightbox).toHaveCount(0);
+    await expect(shot.locator("xpath=ancestor::a[1]")).toBeFocused();
+    await page.keyboard.press("?");
+    await expect(keys).toBeVisible();
   } finally {
     await alice.close();
   }
