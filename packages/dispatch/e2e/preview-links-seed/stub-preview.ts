@@ -16,10 +16,12 @@ export let made = 0;
 export const held: {
   edges: unknown[];
   blocks: Record<string, number>;
+  projects: string[];
   specs: Record<string, string>;
 } = {
   blocks: {},
   edges: [],
+  projects: ["ACME"],
   specs: {},
 };
 
@@ -47,8 +49,17 @@ function start(): void {
         path: `${url.pathname}${url.search}`,
       });
       made += 1;
-      if (request.method === "GET" && url.pathname === "/api/v1/projects") {
-        return Response.json([{ key: "ACME", name: "Stand-in ACME" }]);
+      if (request.method === "GET" && url.pathname === "/api/v2/projects") {
+        const limit = Number(url.searchParams.get("limit") ?? 50);
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        return Response.json({
+          items: held.projects
+            .slice(offset, offset + limit)
+            .map((key) => ({ key, name: `Stand-in ${key}` })),
+          limit,
+          offset,
+          total: held.projects.length,
+        });
       }
       if (request.method === "GET" && url.pathname === "/api/v1/references") {
         return Response.json({ edges: held.edges, node: { id: url.searchParams.get("to") } });
@@ -112,5 +123,6 @@ function forget(): void {
   seen.length = 0;
   held.edges = [];
   held.blocks = {};
+  held.projects = ["ACME"];
   held.specs = {};
 }

@@ -1,3 +1,4 @@
+import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import type { GraphEdge } from "../../web/src/api/types";
 import { issueProject } from "../../web/src/lib/issue-key";
 import {
@@ -87,6 +88,18 @@ export class Preview {
       throw new Refused(`${method} ${route.split("?")[0]}: ${response.status} ${code}`.trimEnd());
     }
     return text === "" ? undefined : JSON.parse(text);
+  }
+
+  async projects(): Promise<string[]> {
+    const rows = await everyRow(
+      async ({ limit, offset }) =>
+        (await this.request("GET", `/api/v2/projects?limit=${limit}&offset=${offset}`)) as ListPage<{
+          readonly key: string;
+        }>,
+      ({ key }) => key,
+      "the preview's list of projects kept changing while it was read"
+    );
+    return rows.map(({ key }) => key);
   }
 
   async references(key: string): Promise<GraphEdge[]> {
@@ -478,15 +491,7 @@ export async function topUpSpec(
 }
 
 export async function ensureProjects(preview: Preview, projects: readonly string[]): Promise<void> {
-  const answer = await preview.send("GET", "projects");
-  if (!Array.isArray(answer)) throw new Error("the preview's project list holds no projects");
-  const held = new Set(
-    answer.flatMap((row: unknown) =>
-      typeof row === "object" && row !== null && "key" in row && typeof row.key === "string"
-        ? [row.key]
-        : []
-    )
-  );
+  const held = new Set(await preview.projects());
   for (const project of projects) {
     if (project === "-" || held.has(project)) continue;
     await preview.send("POST", "projects", { key: project, name: `Stand-in ${project}` });
