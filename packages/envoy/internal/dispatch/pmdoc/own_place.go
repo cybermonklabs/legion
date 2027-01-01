@@ -456,17 +456,13 @@ func (o otherRows) hold(part markedPart) bool {
 }
 
 func (f *PlaceFinder) isOfAnotherRow(row PlaceRow, place quotedPlace, parts []markedPart) bool {
-	text := row.Quote
-	if place.parts != nil {
-		text = joinedParts(place.parts)
-	}
 	return slices.ContainsFunc(f.rows[row.Mark], func(other PlaceRow) bool {
 		blocks := f.spans[other.BlockID]
 		if len(blocks) == 0 {
-			return text == other.Quote && text != row.Quote
+			return place.text == other.Quote && place.text != row.Quote
 		}
 		if other.BlockID == row.BlockID || len(blocks) != 1 || !withinOne(place.Range, []Range{blocks[0].Content}) ||
-			!strings.Contains(text, other.Quote) || (text == row.Quote && other.Quote != row.Quote) {
+			!strings.Contains(place.text, other.Quote) || (place.text == row.Quote && other.Quote != row.Quote) {
 			return false
 		}
 		return !slices.ContainsFunc(parts, func(part markedPart) bool {
@@ -595,12 +591,13 @@ func markedParts(runs []MarkFound) []markedPart {
 type quotedPlace struct {
 	Range
 	parts []markedPart
+	text  string
 	attrs MarkAttrs
 	exact bool
 }
 
-func quotedParts(parts []markedPart, exact bool) quotedPlace {
-	return quotedPlace{Range: Range{From: parts[0].From, To: parts[len(parts)-1].To}, parts: parts, exact: exact}
+func quotedParts(parts []markedPart, text, quote string) quotedPlace {
+	return quotedPlace{Range: Range{From: parts[0].From, To: parts[len(parts)-1].To}, parts: parts, text: text, exact: text == quote}
 }
 
 func (f *PlaceFinder) quotedPlaces(row PlaceRow, runs []MarkFound, parts []markedPart) ([]quotedPlace, error) {
@@ -612,7 +609,7 @@ func (f *PlaceFinder) quotedPlaces(row PlaceRow, runs []MarkFound, parts []marke
 		if joinedParts(parts[from:to]) != row.Quote || !f.inSeveralCells(parts[from:to]) {
 			continue
 		}
-		quoted = append(quoted, quotedParts(parts[from:to], true))
+		quoted = append(quoted, quotedParts(parts[from:to], row.Quote, row.Quote))
 		for index := from; index < to; index++ {
 			taken[index] = true
 		}
@@ -626,7 +623,7 @@ func (f *PlaceFinder) quotedPlaces(row PlaceRow, runs []MarkFound, parts []marke
 			to++
 		}
 		for _, group := range groupsContaining(parts[from:to], row.Quote) {
-			quoted = append(quoted, quotedParts(parts[start+group.from:start+group.to], group.text == row.Quote))
+			quoted = append(quoted, quotedParts(parts[start+group.from:start+group.to], group.text, row.Quote))
 			for index := group.from; index < group.to; index++ {
 				taken[start+index] = true
 			}
@@ -652,7 +649,7 @@ func (f *PlaceFinder) quotedPlaces(row PlaceRow, runs []MarkFound, parts []marke
 		if run.Range.From <= stretch.From && stretch.To <= run.Range.To {
 			continue
 		}
-		quoted = append(quoted, quotedPlace{Range: stretch.Range, attrs: run.Attrs})
+		quoted = append(quoted, quotedPlace{Range: stretch.Range, text: row.Quote, attrs: run.Attrs})
 	}
 	return quoted, nil
 }
