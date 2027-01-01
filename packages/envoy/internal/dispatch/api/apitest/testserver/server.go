@@ -439,8 +439,10 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.Relay && options.Notices == nil
 	var notices *apitest.NoticeHub
+	var relayWake <-chan struct{}
 	if relaying {
 		notices = apitest.NewNoticeHub(database)
+		relayWake = notices.Hub.Wake(events.EventsChannel)
 	}
 	deps.Notices = options.Notices
 	deliveryTestDeps(options.DeliveryTestOptions, &deps)
@@ -484,7 +486,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		if publisher == nil {
 			publisher = &apitest.RecordingOutboxPublisher{}
 		}
-		RunRelayBesideUntil(served, publisher, atEnd)
+		runRelayOnWake(served, publisher, relayWake, atEnd)
 	}
 	if options.Serve != nil {
 		return options.Serve(served), database, deps, served
@@ -781,7 +783,7 @@ func EnsureRelayBeside(t *testing.T, database *store.Store) {
 	beside := servers[len(servers)-1]
 	beside.Relaying.Store(true)
 	quietServers.Unlock()
-	RunRelayBesideUntil(beside.Served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
+	RunRelayBesideUntil(t, beside.Served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
 		testcleanup.Add(t, func() {
 			stop()
 			beside.Relaying.Store(false)

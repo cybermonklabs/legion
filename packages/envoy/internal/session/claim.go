@@ -1,5 +1,7 @@
 package session
 
+import "time"
+
 func stampClaim(sessionID string, cur SessionEntry, found bool, next SessionEntry, now int64) SessionEntry {
 	ended := next.NarrowedUntil
 	next.UpdatedAt, next.CredentialAt, next.NarrowedUntil = now, now, 0
@@ -8,6 +10,13 @@ func stampClaim(sessionID string, cur SessionEntry, found bool, next SessionEntr
 		if cur.NarrowedUntil != ended {
 			next.NarrowedUntil = cur.NarrowedUntil
 		}
+	}
+	if !found || next.Delivery != DeliveryConsumer {
+		return next
+	}
+	if promised := cur.PromisedStart(); promised > 0 && promised < next.ConsumerStart {
+		next.ConsumerStart, next.ConsumerCreatedAt = promised, time.Time{}
+		next.MarkConsumerUnconfirmed()
 	}
 	return next
 }

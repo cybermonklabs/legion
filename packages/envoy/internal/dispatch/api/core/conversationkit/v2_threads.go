@@ -46,8 +46,8 @@ func UnanchoredCommentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held, err := HeldV2(r.Context(), s.Database(), id, what, exists, more...)
+func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error) bool {
+	held, err := HeldV2(r.Context(), s.Database(), id, what, exists)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false

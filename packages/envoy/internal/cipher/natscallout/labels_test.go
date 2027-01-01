@@ -155,10 +155,6 @@ func signInsOfEachKind(t testing.TB) (map[string]*session, []labelledRight) {
 		{"a pane", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Records.Registration = "pane.person@example.com", `["pane","Example-Machine","Example-Pane"]`
 		}, [][2]string{{"registration", `["pane","Example-Machine","Example-Pane"]`}, {"person", "pane.person@example.com"}}},
-		{"an actor", func(answer *oauthwire.Introspection) {
-			answer.Person, answer.ActorUID, answer.Owner = "actor.person@example.com", "actor-uid-1", "example-owner"
-			answer.Records.Binding = "Binding-1"
-		}, [][2]string{{"binding", "Binding-1"}, {"person", "actor.person@example.com"}}},
 		{"a workflow", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Service = "", "example/repo/.github/workflows/Build.yaml@refs/heads/main"
 			answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopeNamed, []string{"ACME"}
@@ -183,9 +179,6 @@ func servicesOfEachKind(t *testing.T) ([]config.NATSService, map[string]identity
 	callers := map[string]identity.Caller{}
 	var rights []labelledRight
 	for _, kind := range config.NATSServiceKinds() {
-		if kind == config.NATSSessionWatch {
-			continue
-		}
 		entry := config.NATSService{
 			Kind: kind, MachineID: "example-machine", AllProjects: true,
 			Account: inCluster("system:serviceaccount:example-ns:Example-" + string(kind)),
@@ -216,9 +209,6 @@ func connectingAs(user, password string) func(t *testing.T, url string) (*nats.C
 	}
 }
 
-// Each connection the auth service admits carries the labels of the records behind its right: a
-// session's, ClickHouse's reader's and each service kind's that a hub with no layout step admits,
-// which is every kind but the session watch (TestASessionWatchServiceIsAnsweredWithTheWatchGrantAndNothingBroader).
 func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 	t.Parallel()
 	sessions, rights := signInsOfEachKind(t)

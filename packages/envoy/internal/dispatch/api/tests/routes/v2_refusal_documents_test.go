@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 // TestTheV2GuardHoldsAProblemFormRoutesRefusalToItsDocument: the guard the test binary puts around
@@ -36,7 +36,7 @@ func TestTheV2GuardHoldsAProblemFormRoutesRefusalToItsDocument(t *testing.T) {
 	}
 	problem, plain := routes[index], routes[index]
 	problem.Pattern = "/api/v2/refusal-guard-probe"
-	plain.Pattern, plain.OfINFRA979, plain.Query = "/api/v2/refusal-guard-probe-plain", true, nil
+	plain.Pattern, plain.Undecoded, plain.Query = "/api/v2/refusal-guard-probe-plain", true, nil
 	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{problem}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func TestTheV2GuardHoldsAProblemFormRoutesRefusalToItsDocument(t *testing.T) {
 	const malformed = `{"code":"INTERNAL","error":"the probe's malformed problem"}`
 	answer := func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("body") == "malformed" {
-			w.Header().Set("Content-Type", apirefusal.ProblemContentType)
+			w.Header().Set("Content-Type", refusalform.ProblemContentType)
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(malformed))
 			return

@@ -406,6 +406,7 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 				blocks[id] = row
 			}
 		}
+		d.blocks.numberHeld(blocks)
 	}
 	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed, partial: index.partial}
 	return nil
@@ -671,6 +672,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 	if err != nil {
 		return QuestionCitations{}, err
 	}
+	b.numberHeld(held)
 	links, heldLinks, err := b.planBlockRefs(ctx, q, index, record.Writer)
 	if err != nil {
 		return QuestionCitations{}, fmt.Errorf("plan the links of the blocks of %s citing a question its settlement opened: %w", artifactID, err)

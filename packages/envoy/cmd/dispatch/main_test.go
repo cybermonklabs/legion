@@ -43,7 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -1836,29 +1835,6 @@ func dispatchCopyRefusal() error {
 	return nil
 }
 
-func TestWriteBlockIDBackfillReportKeepsDocumentStatus(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		label, detail string
-		report        docs.BlockIDBackfill
-		success       bool
-	}{
-		{"skipped", "service stopping", docs.BlockIDBackfill{ArtifactID: "artifact-1", Skipped: "service stopping"}, true},
-		{"error", "persist update", docs.BlockIDBackfill{ArtifactID: "artifact-2", Err: errors.New("persist update")}, false},
-	} {
-		t.Run(row.label, func(t *testing.T) {
-			var out bytes.Buffer
-			if got := writeBlockIDBackfillReport(&out, row.report); got != row.success {
-				t.Errorf("report success = %t, want %t", got, row.success)
-			}
-			fields := strings.Fields(out.String())
-			if len(fields) < 3 || fields[0] != row.report.ArtifactID || fields[1] != row.label || !strings.Contains(out.String(), row.detail) {
-				t.Errorf("report = %q, want %s marked %s with reason %q", out.String(), row.report.ArtifactID, row.label, row.detail)
-			}
-		})
-	}
-}
-
 func requireReportCounts(t *testing.T, output string, want map[string]int) {
 	t.Helper()
 	got := map[string]int{}
@@ -1879,13 +1855,6 @@ func requireReportCounts(t *testing.T, output string, want map[string]int) {
 	if !maps.Equal(got, want) {
 		t.Errorf("report counts = %v, want %v", got, want)
 	}
-}
-
-func TestWriteAnchorBlockBackfillReport(t *testing.T) {
-	t.Parallel()
-	var output bytes.Buffer
-	writeAnchorBlockBackfillReport(&output, docs.AnchorBlockBackfill{Comments: 3, Skipped: 1})
-	requireReportCounts(t, output.String(), map[string]int{"comments": 3, "skipped": 1})
 }
 
 func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {

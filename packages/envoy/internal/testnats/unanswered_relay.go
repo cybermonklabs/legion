@@ -105,6 +105,7 @@ type UnansweredRelay struct {
 	release                   <-chan struct{}
 	writes                    sync.Mutex
 	shift                     func(time.Time) time.Time
+	shiftsBuckets             bool
 	answersAhead              time.Duration
 	delivered                 func(seq uint64, stored time.Time) time.Time
 	overcounts                bool

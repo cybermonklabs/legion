@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -47,8 +45,6 @@ func seedDocumentToRead(t *testing.T, database *store.Store) {
 			)
 			insert into artifact_versions (artifact_id, number, markdown, doc_update_version) select id, 1, $2, 1 from document`,
 			[]any{crdt.EncodeStateAsUpdateV1(doc, nil), markdown}},
-		{`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			values ('artifact', 'DOC-1/notes', 'moved_to', 'lens', 'a-lens', now(), '{"kind":"user","id":"alice"}', 0, true)`, nil},
 	} {
 		if _, err := database.Pool.Exec(context.Background(), seed.statement, seed.args...); err != nil {
 			t.Fatalf("seed %q: %v", seed.statement, err)
@@ -70,30 +66,22 @@ func TestTheReadLoginRunsEachCommandThatOnlyReads(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	risks := filepath.Join(t.TempDir(), "risks.tsv")
-	if err := os.WriteFile(risks, []byte("0\tnone\tNo check covers it.\n"), 0o600); err != nil {
-		t.Fatalf("write the map of risks: %v", err)
-	}
-	for _, command := range []struct{ line, ownerReads string }{
-		{"stored-order", ""},
-		{"census --store --sizing", ""},
-		{"census --issue-lists", ""},
-		{"issue-records", ""},
-		{"delivery-audit comments --from 2026-10-01T00:00:00Z --to 2026-10-02T00:00:00Z", ""},
-		{"graph-copies", ""},
-		{"restore-answered-asks --project DOC --dry-run", ""},
-		{"convert-decisions --project DOC --dry-run", ""},
-		{"premortem-convert --issue DOC-1 --artifact notes --prevented-by " + risks + " --dry-run", "is already converted into the pre-mortem lens"},
+	for _, command := range []string{
+		"stored-order",
+		"census --store --sizing",
+		"census --issue-lists",
+		"issue-records",
+		"delivery-audit comments --from 2026-10-01T00:00:00Z --to 2026-10-02T00:00:00Z",
+		"graph-copies",
+		"restore-answered-asks --project DOC --dry-run",
+		"convert-decisions --project DOC --dry-run",
 	} {
-		arguments := strings.Fields(command.line)
+		arguments := strings.Fields(command)
 		want, ofOwner := runDispatchCommand(t, binary, database.Pool.Config().ConnString(), arguments...)
 		got, ofReader := runDispatchCommand(t, binary, login.String(), arguments...)
-		if !strings.Contains(ofOwner, command.ownerReads) {
-			t.Errorf("%s told the owner, who was to read %q:\n%s", command.line, command.ownerReads, ofOwner)
-		}
 		if got != want || strings.Contains(ofReader, "permission denied") {
 			t.Errorf("%s exits %d for a login that holds dispatch_reader alone and %d for the owner; it told the login:\n%s\nand the owner:\n%s",
-				command.line, got, want, ofReader, ofOwner)
+				command, got, want, ofReader, ofOwner)
 		}
 	}
 }

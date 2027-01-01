@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -596,6 +598,7 @@ func TestARowWithoutItsSourceIsNotFinished4(t *testing.T) {
 func requireRowsWithoutTheirSource(t *testing.T, part int) {
 	t.Helper()
 	database := openTestStore(t)
+	changeRow(t, database, `delete from key_fills`)
 	trial := openSourceTrial(t, database)
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		for _, row := range storedBeforehand() {
