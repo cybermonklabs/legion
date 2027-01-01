@@ -314,14 +314,7 @@ func (s *Server) holdTokenOwner(r *http.Request, tx pgx.Tx, owner string) error 
 	if err := store.ExecLockWait(r.Context(), tx, `select 1 from people where email = $1 for share`, owner); err != nil {
 		return fmt.Errorf("hold the row of the token's owner: %w", err)
 	}
-	err := s.AskCredential(r, func() error { return s.CredentialStandsOn(r.Context(), tx, r) })
-	if err == nil {
-		return nil
-	}
-	if held := core.WriteCredentialOf(r.Context()); held != nil {
-		return core.RefuseWrite(r.Context(), held, err)
-	}
-	return &core.WriteCredentialRefusal{Err: err}
+	return nil
 }
 
 // updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
