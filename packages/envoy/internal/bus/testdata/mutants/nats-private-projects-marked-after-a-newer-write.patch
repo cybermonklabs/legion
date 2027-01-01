@@ -3,9 +3,9 @@
 # must fail: TestAKeyWrittenDuringTheComparisonIsNotWrittenAgain/the_deletion_of_a_public_project
 --- a/packages/envoy/internal/bus/private_projects_writer.go
 +++ b/packages/envoy/internal/bus/private_projects_writer.go
-@@ -283,7 +283,7 @@
+@@ -296,7 +296,7 @@
  			} else {
- 				pass.Overtaken = true
+ 				pass.Overtaken, pass.Lost = true, append(pass.Lost, project)
  			}
 -			complete = complete && unnumbered && says.public()
 +			complete = complete && says.public()
