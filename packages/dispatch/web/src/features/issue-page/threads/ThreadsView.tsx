@@ -44,11 +44,15 @@ export function ThreadsView({
   const lists = useThreadLists(issue);
   const [newThread, setNewThread] = useState(false);
   const [drawnRecord, setDrawnRecord] = useState(record);
+  const [lastOpened, setLastOpened] = useState(record);
   const [placing, setPlacing] = useState(record);
   if (drawnRecord !== record) {
     setDrawnRecord(record);
     setPlacing(record);
-    if (record !== undefined) setNewThread(false);
+    if (record !== undefined) {
+      setLastOpened(record);
+      setNewThread(false);
+    }
   }
   const [sent, setSent] = useState<Message>();
   const listPath = buildIssuePath({ key: issue.key, kind: "threads" });
@@ -97,12 +101,11 @@ export function ThreadsView({
     enabled: marking && human,
   });
   const list = useRef<HTMLDivElement>(null);
-  const closed = useRef<string>(undefined);
+  const newThreadButton = useRef<HTMLButtonElement>(null);
+  const lastOpenedLink = useRef<HTMLAnchorElement>(null);
+  const closed = useRef<RefObject<HTMLElement | null>>(undefined);
   const close = () => {
-    closed.current =
-      record === undefined
-        ? "[data-opens-new-thread]"
-        : `[data-thread-row="${CSS.escape(record)}"] a`;
+    closed.current = record === undefined ? newThreadButton : lastOpenedLink;
     setNewThread(false);
     if (record !== undefined) navigate(listPath);
   };
@@ -112,7 +115,7 @@ export function ThreadsView({
     closed.current = undefined;
     const drawn = list.current;
     if (drawn === null || !focusLost()) return;
-    const landing = drawn.querySelector<HTMLElement>(opener) ?? firstFocusableIn(drawn, () => true);
+    const landing = opener.current ?? firstFocusableIn(drawn, () => true);
     if (landing !== undefined) landWhole(landing);
   });
   useKeymap("issue", [
@@ -200,7 +203,10 @@ export function ThreadsView({
         >
           <ThreadList
             issue={issue}
+            lastOpened={lastOpened}
+            lastOpenedLink={lastOpenedLink}
             lists={lists}
+            newThread={newThreadButton}
             onNewThread={() => {
               setNewThread(true);
               if (record !== undefined) navigate(listPath);

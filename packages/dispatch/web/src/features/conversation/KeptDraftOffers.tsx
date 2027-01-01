@@ -34,19 +34,15 @@ interface OfferPress {
   readonly press: () => void;
 }
 
-function handingOn({ label, press }: OfferPress) {
-  return { label, press: heldPress(false, () => press()).onClick };
-}
-
 export function DraftOffer({
   body,
-  drop: dropped,
+  drop,
   landing,
   lead,
   left,
   note,
   replacement = "",
-  take: taken,
+  take,
 }: {
   readonly body: string;
   readonly drop: OfferPress;
@@ -58,8 +54,8 @@ export function DraftOffer({
   readonly take?: OfferPress;
 }): ReactNode {
   const free = landing !== undefined;
-  const drop = free ? dropped : handingOn(dropped);
-  const take = free || taken === undefined ? taken : handingOn(taken);
+  const pressed = ({ press }: OfferPress) =>
+    free ? press : heldPress(false, () => press()).onClick;
   return (
     <div className="space-y-2" ref={left} {...(free ? focusGoesTo(landing) : {})}>
       <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
@@ -85,13 +81,13 @@ export function DraftOffer({
       <div className="flex flex-wrap gap-3">
         {take === undefined ? null : (
           <div className="flex items-center any-pointer-coarse:min-h-11">
-            <Button onClick={take.press} variant="link" wrap>
+            <Button onClick={pressed(take)} variant="link" wrap>
               {take.label}
             </Button>
           </div>
         )}
         <div className="flex items-center any-pointer-coarse:min-h-11">
-          <Button data-acts-at-once="" onClick={drop.press} variant="link-danger" wrap>
+          <Button data-acts-at-once="" onClick={pressed(drop)} variant="link-danger" wrap>
             {drop.label}
           </Button>
         </div>

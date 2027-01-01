@@ -17,13 +17,14 @@ class Rig {
   readonly #random: () => number;
   #at: number | undefined;
   #seen: string[] = [];
+  #reads: number[] = [];
 
   constructor(random: () => number = () => 0) {
     this.#random = random;
   }
 
   on(event: HeartbeatEvent): this {
-    const { heartbeat, send, regular, tell, at } = heartbeatStep(
+    const { heartbeat, send, regular, readRoleMail, tell, at } = heartbeatStep(
       this.state,
       event,
       this.now,
@@ -32,6 +33,7 @@ class Rig {
     this.state = heartbeat;
     this.#at = at;
     for (const notice of tell) this.#seen.push(notice.kind);
+    if (readRoleMail) this.#reads.push(this.now / SECOND);
     if (send === undefined) return this;
     const what = send.end ? "end" : "beat";
     this.#seen.push(`${this.now / SECOND} ${what}${regular ? " regular" : ""}`);
@@ -57,6 +59,10 @@ class Rig {
 
   since(): string[] {
     return this.#seen.splice(0);
+  }
+
+  reads(): number[] {
+    return this.#reads.splice(0);
   }
 }
 
@@ -253,6 +259,47 @@ describe("the session's heartbeat", () => {
     const rig = new Rig().on({ kind: "up" }).wait(SECOND);
     rig.on({ kind: "answer", beat: 1, answer: STANDS });
     expect(rig.state.since).toBe(0);
+  });
+
+  for (const [what, first] of [
+    ["none was answered", undefined],
+    ["one was refused", { result: "refused", code: "bad_request" }],
+    ["one did not fit", { result: "unfit", field: "directory" }],
+  ] as const) {
+    test(`rule 14: ${what}, one stands whose answer comes after the next has gone out, and the reads without a push end`, () => {
+      const twoAreOut = () => {
+        const rig = new Rig().answering(first).on({ kind: "up" });
+        rig.wait(130 * SECOND).answering(undefined);
+        expect(rig.reads()).toHaveLength(first === undefined ? 1 : 2);
+        rig.on({ kind: "beat-by", at: rig.now }).on({ kind: "beat-by", at: rig.now }).since();
+        return { rig, beat: rig.state.beats - 1 };
+      };
+      const { rig, beat } = twoAreOut();
+      rig.on({ kind: "answer", beat, answer: STANDS });
+      expect(rig.since()).toEqual(first === undefined ? ["presence-answers"] : []);
+      expect(rig.wait(2 * MINUTE - 1).reads()).toEqual([]);
+      expect(rig.wait(1).reads()).toEqual([250]);
+      expect(rig.since().filter((what) => !what.includes("beat"))).toEqual(["presence-silent"]);
+
+      const refused = twoAreOut();
+      const answer = { result: "refused", code: "bad_request" } as const;
+      refused.rig.on({ kind: "answer", beat: refused.beat + 1, answer });
+      refused.rig.on({ kind: "answer", beat: refused.beat, answer: STANDS });
+      expect(refused.rig.wait(90 * SECOND).reads()).toHaveLength(1);
+    });
+  }
+
+  test("rule 14: an answer to the heartbeat before the last ends the silence for 10 seconds, and no longer", () => {
+    const answeredAfter = (ms: number) => {
+      const rig = new Rig().on({ kind: "up" }).wait(130 * SECOND);
+      rig.on({ kind: "beat-by", at: rig.now }).wait(3 * SECOND);
+      rig.on({ kind: "beat-by", at: rig.now }).since();
+      rig.wait(ms - 3 * SECOND);
+      return rig.on({ kind: "answer", beat: rig.state.beats - 1, answer: STANDS }).since();
+    };
+    expect(answeredAfter(10 * SECOND - 1)).toEqual(["presence-answers"]);
+    expect(answeredAfter(10 * SECOND)).toEqual([]);
+    expect(answeredAfter(14 * SECOND)).toEqual([]);
   });
 
   test("E1: after the end only the end goes, again until it is confirmed", () => {

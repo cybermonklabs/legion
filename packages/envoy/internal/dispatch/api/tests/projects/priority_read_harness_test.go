@@ -266,21 +266,21 @@ func (p prioritiesStatementPlan) buffers() float64 { return p.hit + p.read }
 func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStatement) prioritiesStatementPlan {
 	t.Helper()
 	ctx := context.Background()
-	connection, err := s.store.Pool.Acquire(ctx)
+	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("take the connection of %s: %v", s.plan.called, err)
+		t.Fatalf("begin on the connection of %s: %v", s.plan.called, err)
 	}
-	defer connection.Release()
-	if _, err := connection.Exec(ctx, "prepare priorities_read_statement as "+statement.Sql); err != nil {
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "prepare priorities_read_statement as "+statement.Sql); err != nil {
 		t.Fatalf("prepare %s: %v", statement.name, err)
 	}
 	defer func() {
-		if _, err := connection.Exec(ctx, "deallocate priorities_read_statement"); err != nil {
+		if _, err := tx.Exec(ctx, "deallocate priorities_read_statement"); err != nil {
 			t.Errorf("deallocate %s: %v", statement.name, err)
 		}
 	}()
 	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (analyze, buffers, format json) execute priorities_read_statement"+issuestest.SpeedLiterals(t, statement.Arguments)).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) execute priorities_read_statement"+issuestest.SpeedLiterals(t, statement.Arguments)).Scan(&raw); err != nil {
 		t.Fatalf("explain %s under %s: %v", statement.name, s.plan.called, err)
 	}
 	var plans []struct {
