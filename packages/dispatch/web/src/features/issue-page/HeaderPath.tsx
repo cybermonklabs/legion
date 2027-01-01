@@ -65,7 +65,7 @@ export function HeaderPath({
   const { drawn, folded } = foldAncestors(ancestors, open);
   return (
     <div
-      className={`flex min-w-0 flex-nowrap items-center gap-x-1 text-xs max-[761px]:flex-wrap font-medium ${pageQuietText}`}
+      className={`flex min-w-0 flex-nowrap items-center gap-x-1 text-xs font-medium ${pageQuietText}`}
       data-testid="issue-path"
     >
       <span className="shrink-0 max-[761px]:hidden" {...authorText}>
