@@ -413,7 +413,8 @@ function goOver(
   };
 }
 
-/** @internal A refused message holds no number that a page has gone over since: what that page has shown there counts. */
+/** @internal A refused message holds no number that a page has gone over since, and none that a page gave to another entry of the
+ * log: what that page has shown there counts. */
 export const leavePassedNumbers = (
   state: Mailbox,
   isRefused: (id: string) => boolean
@@ -421,6 +422,11 @@ export const leavePassedNumbers = (
   ...state,
   dropped: state.dropped.filter(
     ({ id, isGoneOver }) => !(isGoneOver && id !== undefined && isRefused(id))
+  ),
+  passed: state.passed.map((one) =>
+    one.entry !== undefined && one.message_id !== undefined && isRefused(one.message_id)
+      ? placeOf(one)
+      : one
   ),
 });
 
@@ -438,7 +444,10 @@ const reaches = (seq: bigint, lowest: bigint | undefined): boolean =>
 
 const passedOver = (state: Mailbox): readonly Dropped[] =>
   state.dropped.filter(
-    ({ id, store, seq }) => store === state.store && seq <= state.number.seq && !isPassed(state, id)
+    ({ id, store, seq }) =>
+      store === state.store &&
+      seq <= state.number.seq &&
+      (!isPassed(state, id) || isOverOther(state, store, id, seq))
   );
 
 const reachOf = (state: Mailbox): bigint =>
@@ -597,7 +606,7 @@ export function takePage(
   const isOther = state.store !== undefined && state.store !== page.mailbox_id;
   const isLate = after.moment <= state.readsFrom || (isOther && after.isFirst === true);
   if (isLate) {
-    const isDoubted = state.doubted.has(after.moment);
+    const isDoubted = !isOther && state.doubted.has(after.moment);
     const copies = isDoubted ? freshCopies(ended, page, keep) : [];
     const words = page.copies.map((copy) => (copies.includes(copy) ? { seq: copy.seq } : copy));
     const lost = newGaps(renewGaps(ended, page), page).flatMap(
@@ -925,8 +934,14 @@ export function isSafe(
   if (reaches(candidate.seq, lowestDropped(state))) return false;
   if (state.passed.some((one) => one.seq <= candidate.seq && isUnfinished(state, one)))
     return false;
+  const answered = state.answered?.seq ?? -1n;
   for (const open of row)
-    if (open.store === state.store && open.spot.seq <= candidate.seq && !isReplaced(state, open))
+    if (
+      open.store === state.store &&
+      open.spot.seq > answered &&
+      open.spot.seq <= candidate.seq &&
+      !isReplaced(state, open)
+    )
       return false;
   for (const unfinished of refusals.values())
     if (unfinished.store === state.store && unfinished.spot.seq <= candidate.seq) return false;

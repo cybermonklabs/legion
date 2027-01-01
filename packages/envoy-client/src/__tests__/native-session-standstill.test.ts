@@ -117,7 +117,7 @@ test.each([
   }
 );
 
-test("rule 12: the answer to an older try of a sign-in begins the silence anew, though the service has called the newest one wrong", () => {
+test("rule 12: the answer to an older try of a sign-in leaves the silence of the mail as it is, also where the service has called the newest one wrong", () => {
   const rig = beat(idle(), { ...known(), log_id: "l2" });
   const older = rig.last("list");
   answerTo(rig.advance(5_000), rig.last("list"), { refusal: { code: "bad_request" } });
@@ -126,10 +126,10 @@ test("rule 12: the answer to an older try of a sign-in begins the silence anew, 
     result: { status: "changed", context_id: "c", list: other },
   });
   saveAll(rig);
-  rig.advance(95_000 + 2 * MINUTE - 1);
+  rig.advance(2 * MINUTE - 1);
   expect(silentSince(rig)).toEqual([]);
-  rig.advance(95_000 + 2 * MINUTE);
-  expect(silentSince(rig)).toEqual([95_000]);
+  rig.advance(2 * MINUTE);
+  expect(silentSince(rig)).toEqual([0]);
 });
 
 test("rule 12: a receipt that is answered with a lower place begins the silence anew, though the service has called the newest one wrong", () => {

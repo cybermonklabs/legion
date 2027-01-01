@@ -26,6 +26,10 @@
       "test": "an end of the mark that no write has begun waits behind that save"
     },
     {
+      "id": "221",
+      "test": "rule 12: the page of an older read begins the silence anew, though the newest one is called wrong"
+    },
+    {
       "id": "274",
       "test": "rule 11: list_too_large to an older try of a replaced list ends its newer try too, so the sign-in goes at once"
     }
@@ -1670,14 +1674,6 @@
       "status": "found",
       "statement": "calls: a list that another program has overtaken again goes later than its pause",
       "order": "time passes"
-    },
-    {
-      "id": "221",
-      "depth": 5,
-      "start": "a change beside the sign-in that takes its place",
-      "status": "found",
-      "statement": "silence: the host hears of a standstill, and nothing has stood still for two minutes",
-      "order": "time passes → list is refused as malformed → list is answered late → list gets its late answer → time passes"
     },
     {
       "id": "222",

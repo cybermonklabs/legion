@@ -485,6 +485,7 @@ function watch(turn: Turn): void {
         { what: "handled-before", since: turn.state.awaitsHandled ? mailHeldSince : Infinity },
         { what: "unknown", since: turn.state.unknownSince ?? Infinity },
         { what: "connection", since: turn.state.offSince ?? Infinity },
+        { what: "answer", since: mailHeldSince },
         { what: "host", since: hostSince(turn.state.row) ?? Infinity },
       ].filter(isRunning),
       progress: mailbox.pagedFrom + turn.state.quietBeats,
