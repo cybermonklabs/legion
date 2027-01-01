@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -13,7 +14,7 @@ import (
 // cause was to be finalized.
 var ErrBuildCauseSuperseded = errors.New("a later push of the staging follows the run whose cause was to be finalized")
 
-const pinnedBaseStall = "for 30 minutes after the first run's result, the base builds that its comparison read stayed unreadable or no longer gave the failures that it left out, so no cause could keep the failures that the base already has"
+const pinnedBaseStall = "for 30 minutes after the run's result, the base builds that the first run's comparison read stayed unreadable or no longer gave the failures that it left out, so no cause could keep the failures that the base already has"
 
 var errPinnedBaseLost = errors.New(pinnedBaseStall)
 
@@ -67,25 +68,42 @@ func (t *BuildTester) pinnedBaseFiles(ctx context.Context, s Staging, refs []Bui
 	return base, baseBuild, nil
 }
 
-func secondRunCause(cause Cause, first []BuildEvent) Cause {
+func secondRunCause(cause Cause, first []BuildEvent, comparison *BuildEvent) Cause {
 	if verdict, _ := cause.Verdict(); verdict != CauseLeaves {
 		return cause
 	}
-	read, _ := replayResult(first)
-	var failed []string
-	for _, job := range read.Failures.Jobs {
-		failed = append(failed, job.Failed...)
+	var omitted []OmittedTarget
+	if comparison != nil {
+		omitted = comparison.BaseComparison.Omitted
 	}
-	for _, target := range cause.Targets {
-		if len(target.Members) != 1 || slices.Contains(failed, target.Label) {
-			continue
+	read, _ := replayResult(first)
+	confirmed := map[string]bool{}
+	for _, job := range read.Failures.Jobs {
+		for _, label := range job.Failed {
+			if !slices.ContainsFunc(omitted, func(o OmittedTarget) bool { return o.Job == job.Name && o.Label == label }) {
+				confirmed[label] = true
+			}
 		}
-		why := fmt.Sprintf("%s failed first in the second run, so that one failure proves no cause", target.Label)
+	}
+	cause.Targets = slices.Clone(cause.Targets)
+	var once []string
+	proven := false
+	for i, target := range cause.Targets {
+		switch {
+		case len(target.Members) != 1:
+		case confirmed[target.Label]:
+			proven = true
+		default:
+			once = append(once, target.Label)
+			cause.Targets[i].Members = nil
+		}
+	}
+	if len(once) > 0 && !proven {
+		why := fmt.Sprintf("%s failed first in the second run, so that one failure proves no cause", strings.Join(once, ", "))
 		if cause.Unknown != "" {
 			why = cause.Unknown + "; " + why
 		}
 		cause.Unknown, cause.UnknownJobsOnly = why, false
-		break
 	}
 	return cause
 }
@@ -122,7 +140,11 @@ func (t *BuildTester) firstCause(ctx context.Context, reads CauseReads, s Stagin
 	if read.Failures.hasFailureRecords() {
 		var err error
 		if comparison != nil {
-			if base, baseBuild, err = t.pinnedBaseFiles(ctx, s, comparison.BaseComparison.BaseBuilds, resultAge(read, dbNow)); err != nil {
+			refs := comparison.BaseComparison.BaseBuilds
+			if comparison.Base != nil && !slices.Contains(refs, *comparison.Base) {
+				refs = append(slices.Clone(refs), *comparison.Base)
+			}
+			if base, baseBuild, err = t.pinnedBaseFiles(ctx, s, refs, resultAge(read, dbNow)); err != nil {
 				return Cause{}, SecondRunPlan{}, err
 			}
 		} else if base, baseBuild, err = t.buildBaseFiles(ctx, s); err != nil {
@@ -154,7 +176,7 @@ func (t *BuildTester) firstCause(ctx context.Context, reads CauseReads, s Stagin
 		cause = runCause(read, changes, base)
 	}
 	if push.NamedOf > 0 {
-		cause = secondRunCause(cause, first)
+		cause = secondRunCause(cause, first, comparison)
 	}
 	return t.journalCause(ctx, s, push, plan, BuildEvent{Cause: &cause, Base: baseBuild, At: dbNow})
 }

@@ -165,7 +165,7 @@ func (job FailedJob) failedTests() []string {
 		return slices.DeleteFunc(slices.Clone(job.Failed), func(label string) bool { return !slices.Contains(job.Tests, label) })
 	}
 	var tests []string
-	if file := job.Evidence.File; file != nil {
+	if file := job.Evidence.File; file != nil && !file.TargetsOnly {
 		for _, target := range file.Targets {
 			if failedTestAttempt(target.Status) {
 				tests = append(tests, target.Label)
