@@ -467,6 +467,14 @@ func (a *answer) searchWordsOffered() []searchWords {
 	return offered
 }
 
+func searchOptions(words []searchWords) map[string]string {
+	options := make(map[string]string, len(words))
+	for _, each := range words {
+		options[each.id] = each.words
+	}
+	return options
+}
+
 type outsideState struct {
 	Request     string   `json:"request"`
 	ThisIssue   string   `json:"this_issue,omitempty"`
@@ -517,11 +525,7 @@ func (a *answer) outsideQuestions(things []githubThing, pages []string, words []
 		askWebSearch: noul("Does `request` need what the public web says, outside Dispatch and GitHub, such as the documentation or a release of a library, a product or a service, a standard, news, or another public fact? Answer no when it asks about the issues, projects, asks, documents, people, agents or work in Dispatch (`dispatch_projects` names the projects of Dispatch), or when `items` already answer it."),
 	}
 	if len(words) > 1 {
-		options := map[string]string{}
-		for _, each := range words {
-			options[each.id] = each.words
-		}
-		questions[pickSearch] = choice(options, "Which words, searched on the web, best find what `request` needs from the web? Choose the shortest that still say what to find.")
+		questions[pickSearch] = choice(searchOptions(words), "Which words, searched on the web, best find what `request` needs from the web? Choose the shortest that still say what to find.")
 	}
 	if len(things) > 0 {
 		questions[askGitHub] = noul("Does `request` ask what GitHub shows of a pull request, an issue, a commit, a file, a review, a check or a repository in `github`, such as what a pull request changes, its state, its reviews or its checks, or the releases or open pull requests of a repository? Answer no when it asks only about the Dispatch issue that tracks the work.")
@@ -832,7 +836,7 @@ func githubNoise(key string) bool {
 
 func (a *answer) generalSearchWords() string {
 	offered := a.searchWordsOffered()
-	if at := slices.IndexFunc(offered, func(s searchWords) bool { return s.id == "earlier" }); at >= 0 {
+	if at := slices.IndexFunc(offered, func(s searchWords) bool { return s.id == a.look.search }); at >= 0 {
 		return offered[at].words
 	}
 	return offered[0].words

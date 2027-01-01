@@ -351,8 +351,48 @@ func TestAGeneralQuestionOfAFactThatChangesSearchesTheWebBeforeTheWriter(t *test
 	if !strings.Contains(run.inputs[0], "https://db.example/pg18") {
 		t.Errorf("the writer was not given the search's result:\n%s", run.inputs[0])
 	}
-	if len(run.decided) == 0 || !slices.Contains(run.decided[0], aspectWeb) {
-		t.Errorf("the first decision asked %v, want the web among its questions", run.decided)
+	if len(run.decided) == 0 || !slices.Contains(run.decided[0], aspectWeb) || slices.Contains(run.decided[0], pickSearch) {
+		t.Errorf("the first decision asked %v, want the web among its questions and no choice of words with no earlier turn", run.decided)
+	}
+}
+
+// TestAGeneralSearchSendsAnEarlierTurnOnlyWhenTheFirstDecisionChoosesIt: the words a general
+// question searches the web with hold an earlier turn of the conversation only when the first
+// decision, in the same call that asks of the web, chose them; an earlier turn the decision did not
+// choose, such as a question about private work, never reaches the search service.
+func TestAGeneralSearchSendsAnEarlierTurnOnlyWhenTheFirstDecisionChoosesIt(t *testing.T) {
+	const private = "what is the budget of the BLUEFIN acquisition"
+	alone := ferryRun("PostgreSQL 18 is the newest major release, per [its announcement](1).")
+	alone.yes = map[string]bool{aspectGeneral: true, aspectWeb: true}
+	alone.outside = map[string]string{"web_search and when was it released?": releaseResults}
+	askOn(t, alone, Request{Words: "and when was it released?"})
+	for _, c := range []struct {
+		name, words, earlier, picked, want string
+		unanswered                         bool
+	}{
+		{name: "an unrelated earlier turn", words: "search the web: what is the latest major release of PostgreSQL", earlier: private, picked: "request",
+			want: "search the web: what is the latest major release of PostgreSQL"},
+		{name: "a follow-up", words: "and when was it released?", earlier: "what is the latest major release of PostgreSQL", picked: "earlier",
+			want: "what is the latest major release of PostgreSQL and when was it released?"},
+		{name: "no answer from the decision", words: "and when was it released?", earlier: private, unanswered: true,
+			want: "and when was it released?"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := ferryRun("PostgreSQL 18 is the newest major release, per [its announcement](1).")
+			run.yes = map[string]bool{aspectGeneral: true, aspectWeb: true}
+			run.picks = map[string]string{pickSearch: c.picked}
+			if c.unanswered {
+				run.unanswered = map[string]bool{pickSearch: true}
+			}
+			run.outside = map[string]string{"web_search " + c.want: releaseResults}
+			askOn(t, run, Request{Words: c.words, Earlier: []Turn{{Words: c.earlier, Answer: "An answer."}}})
+			if want := []OutsideRead{{Kind: OutsideWebSearch, Query: c.want}}; !slices.Equal(run.went, want) {
+				t.Fatalf("the outside reads were %+v, want one search for %q", run.went, c.want)
+			}
+			if len(run.decided) != len(alone.decided) || !slices.Contains(run.decided[0], pickSearch) || !slices.Contains(run.decided[0], aspectWeb) {
+				t.Errorf("the decisions asked %v, want the words chosen beside the web in the first, and as many as with no earlier turn: %v", run.decided, alone.decided)
+			}
+		})
 	}
 }
 
