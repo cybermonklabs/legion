@@ -25,15 +25,18 @@ type Withdrawn struct {
 }
 
 // CheckEdits compares each migration of base with head's file of its version. Head may leave out a
-// file that its newest baseline covers, and an older baseline of whose files that one covers all.
+// file whose identity and text its newest baseline covers, and an older baseline of whose files that
+// one covers all.
 func CheckEdits(store string, base, head []Migration, withdrawn ...Withdrawn) *EditCheck {
 	byVersion := make(map[int]Migration, len(head))
 	for _, migration := range head {
 		byVersion[migration.Version] = migration
 	}
-	covered := map[int]bool{}
+	covered := map[int]Covered{}
 	if newest, ok := NewestBaseline(head); ok {
-		covered = newest.Baseline.versions()
+		for _, c := range newest.Baseline.Covers {
+			covered[c.Version] = c
+		}
 	}
 	check := &EditCheck{Store: store, Compared: len(base)}
 	taken := make(map[int]Identity, len(withdrawn))
@@ -100,11 +103,12 @@ func CheckEdits(store string, base, head []Migration, withdrawn ...Withdrawn) *E
 	return check
 }
 
-func covers(covered map[int]bool, file Migration) bool {
+func covers(covered map[int]Covered, file Migration) bool {
 	if file.Baseline == nil {
-		return covered[file.Version]
+		c, ok := covered[file.Version]
+		return ok && c.Identity == file.RecordedIdentity() && file.acceptsText(c.Applied)
 	}
-	return !slices.ContainsFunc(file.Baseline.Covers, func(c Covered) bool { return !covered[c.Version] })
+	return !slices.ContainsFunc(file.Baseline.Covers, func(c Covered) bool { return covered[c.Version].Identity != c.Identity })
 }
 
 func chainLine(base Migration, i int) Identity {
