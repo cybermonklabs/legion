@@ -30,10 +30,8 @@ func (s *Server) RelatedOtherProjects(
 	if leg != nil {
 		leg.reading.Store(true)
 	}
-	if s.BeforeCrossProjectRead != nil {
-		if err := s.BeforeCrossProjectRead(ctx); err != nil {
-			return nil, err
-		}
+	if err := s.Hooks.beforeCrossProjectRead(ctx); err != nil {
+		return nil, err
 	}
 	fill := s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, false)
 	tx, err := s.BeginMeaningScan(ctx)

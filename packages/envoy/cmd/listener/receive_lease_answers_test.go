@@ -143,6 +143,58 @@ func TestAPodKilledWhileItWaitsOutABindingLeavesTheWaitToTheNextPod(t *testing.T
 	}
 }
 
+// NATS answers a drain before its consumer stops counting as push-bound. Another subscription on the
+// stopping pod's delivery subject, ended by the first read after the release, makes that gap certain.
+func TestACleanStopReadsAgainWhileTheServerStillCountsItsBinding(t *testing.T) {
+	const machineID = "late-unbound"
+	consumer := bus.ListenerDurable(machineID)
+	uri := testnats.URL(t)
+	putLeaseRecord(t, uri, machineID, `{"holder":"dead","boot":"dead","acquisition_id":"dead-take","subscribed":true}`)
+	_, dead := bindAsAHolder(t, uri, machineID, func(*natsgo.Msg) {})
+	handle, _ := recordingHandler()
+	first := startReceiverRigTakingAnExpiredRecord(t, uri, machineID, "first", handle, testReceiveTiming(), patientLeaseTiming())
+	first.awaitState(t, receiveActive, 10*time.Second)
+	first.awaitRecord(t, "subscribed beside the lost node's binding", func(record leaseRecord) bool { return record.StaleBinding && record.Subscribed })
+	if err := dead.Unsubscribe(); err != nil {
+		t.Fatalf("end the lost node's binding: %v", err)
+	}
+
+	info, err := first.client.JS().ConsumerInfo(bus.Stream, consumer)
+	if err != nil {
+		t.Fatalf("read the durable's delivery subject: %v", err)
+	}
+	watcher := testnats.Connect(t, uri)
+	t.Cleanup(watcher.Close)
+	late, err := watcher.SubscribeSync(info.Config.DeliverSubject)
+	if err != nil {
+		t.Fatalf("subscribe beside the stopping pod: %v", err)
+	}
+	var readsAfterRelease atomic.Int32
+	if _, err := watcher.Subscribe("$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, func(*natsgo.Msg) {
+		entry, err := first.lease.bucket().Get(first.lease.key)
+		if err != nil {
+			return
+		}
+		if record, err := decodeLeaseRecord(entry.Value()); err != nil || !record.Released {
+			return
+		}
+		if readsAfterRelease.Add(1) == 1 {
+			_ = late.Unsubscribe()
+		}
+	}); err != nil {
+		t.Fatalf("watch the reads of the durable: %v", err)
+	}
+	if err := watcher.Flush(); err != nil {
+		t.Fatalf("flush the watcher's subscriptions: %v", err)
+	}
+
+	stopReceiver(first)
+	requireDrainedRecord(t, first)
+	if readsAfterRelease.Load() == 0 {
+		t.Fatal("control: the stop never read the durable after its release")
+	}
+}
+
 func requireDrainedRecord(t *testing.T, rig *receiverRig) {
 	t.Helper()
 	rig.awaitRecord(t, "released with no binding evidence", func(record leaseRecord) bool {

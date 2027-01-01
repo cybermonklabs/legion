@@ -2,6 +2,7 @@ package nativeclient
 
 import (
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -33,9 +34,10 @@ const (
 //
 // Epoch and HeldSince are of the present hold. Reason says why the role gets no mail, and Since when that came
 // to hold. LastCall is the role's last call that ended, LastAnswer the result that it was answered, "none" or
-// "unreadable", and LastAt when. NextTry is when the next call goes, the zero time for none. WithHost is how
-// many items the host has, Unconfirmed how many answers of the host the service has not confirmed, and
-// NewerFormat how many messages wait for a newer release.
+// "unreadable", and LastAt when. NextTry is when the next call goes by what the session knows at that moment, the
+// zero time for none: a heartbeat can bring a look at the holder before it, and the call then waits for that
+// look's answer. WithHost is how many items the host has, Unconfirmed how many answers of the host the service has
+// not confirmed, and NewerFormat how many messages wait for a newer release.
 type RoleStatus struct {
 	Role        Role
 	Held        bool
@@ -53,33 +55,135 @@ type RoleStatus struct {
 }
 
 type stillness struct {
-	service bool
-	key     string
-	at      time.Time
-	host    bool
-	next    time.Time
+	service  bool
+	answered bool
+	key      string
+	at       time.Time
+	host     bool
+	next     time.Time
 }
 
-func (h *holder) unanswered(now time.Time) (oldest *call) {
-	look := func(c *call) {
-		if c != nil && c.why == atHeartbeat && now.Sub(c.since) < h.s.times.Repeat {
-			return
+type silence struct {
+	since, unheard time.Time
+	isNamed        bool
+}
+
+func (h *holder) noteTry(key string, now time.Time) {
+	s := h.silences[key]
+	if s.since.IsZero() {
+		s.since = now
+	}
+	if s.unheard.IsZero() {
+		s.unheard = now
+	}
+	h.silences[key] = s
+}
+
+func (h *holder) noteNone(verb, key string, now time.Time) {
+	h.lastCall = lastCall{verb: verb, answer: "none", at: now}
+	if s, is := h.silences[key]; is {
+		s.isNamed = false
+		h.silences[key] = s
+	}
+}
+
+func (h *holder) noteAnswer(key, result string, now time.Time) {
+	h.lastCall.answer = result
+	if result == native.RoleEndResultUnavailable {
+		since := h.silences[key].since
+		if since.IsZero() {
+			since = now
 		}
-		if c != nil && !c.since.IsZero() && (oldest == nil || c.since.Before(oldest.since)) {
-			oldest = c
+		h.silences[key] = silence{since: since, isNamed: true}
+		return
+	}
+	if key == native.RoleCallVerbCatchup && result != native.RoleCatchupResultPage {
+		h.silences[key] = silence{since: h.silences[key].since}
+		return
+	}
+	h.endSilence(key, now)
+	h.movedAt = now
+}
+
+func (h *holder) endSilence(key string, now time.Time) {
+	until := h.pauses[key]
+	if slices.Contains(leaseVerbs, key) {
+		until = h.lease.waitUntil(key)
+	}
+	if s := h.silences[key]; until.After(now) && !s.since.IsZero() {
+		h.silences[key] = silence{since: s.since, isNamed: true}
+		return
+	}
+	delete(h.silences, key)
+}
+
+func (h *holder) endSilences(isLost bool, now time.Time) {
+	l := &h.lease
+	isNew, isWanted := l.known.order == l.orders, l.isWanted() && !l.isBarred()
+	if isLost || isWanted != h.isActive {
+		h.isActive, h.anewAt = isWanted, now
+		if isLost || !isWanted {
+			h.still.key, h.still.service = "", h.still.service && h.movedAt.After(h.still.at)
 		}
 	}
-	look(h.asking)
-	look(h.reading)
-	if h.held {
-		for _, c := range h.ends {
-			look(c)
+	if l.heard.kind != heardHeld {
+		h.endSilence(native.RoleCallVerbCatchup, now)
+	}
+	if !isWanted || isNew && (l.known.who == leaseOurs || l.known.who == leaseTwin) {
+		h.endSilence(native.RoleCallVerbClaim, now)
+	}
+	if isNew && l.known.who == leaseOurs || isLost && !isWanted || l.rights.order == l.orders && !l.isForcing() && !l.isAsking() {
+		h.endSilence(native.RoleCallVerbRead, now)
+	}
+	if !h.isBusy(now, native.RoleCallVerbRelease) {
+		h.endSilence(native.RoleCallVerbRelease, now)
+	}
+}
+
+type wait struct {
+	silence
+	verb, key string
+	next      time.Time
+	isUnheard bool
+}
+
+func (h *holder) longest(now, due time.Time) (oldest wait) {
+	look := func(verb, key string, next time.Time) {
+		if s := h.silences[key]; !s.since.IsZero() && (oldest.since.IsZero() || s.since.Before(oldest.since)) {
+			oldest = wait{silence: s, verb: verb, key: key, next: next}
+		}
+	}
+	for _, turn := range h.lease.turns(now, h.mail()) {
+		if verb := turn.call.verb; turn.is {
+			look(verb, verb, due)
+		}
+	}
+	for _, c := range h.calls() {
+		if c != h.oldRead {
+			look(c.verb, c.key, h.due(c))
 		}
 	}
 	return oldest
 }
 
-func (h *holder) watch(now time.Time) {
+func (h *holder) isUnheld() bool {
+	l := &h.lease
+	return l.isWanted() && !l.isBarred() && l.epoch() == 0
+}
+
+func (h *holder) unheard(now time.Time) (w wait) {
+	const claim, read = native.RoleCallVerbClaim, native.RoleCallVerbRead
+	if h.link == nil || h.unheardAt.IsZero() {
+		return w
+	}
+	w = wait{silence: silence{since: h.unheardAt, isNamed: h.lease.waitUntil(claim).After(now)}, verb: claim, key: claim, isUnheard: true}
+	if h.lease.isForcing() && h.lease.waitUntil(read).After(now) {
+		w.verb, w.key, w.isNamed = read, read, true
+	}
+	return w
+}
+
+func (h *holder) watch(now, due time.Time) {
 	limit := h.s.times.Still
 	h.still.next = time.Time{}
 	over := func(since time.Time) bool {
@@ -95,41 +199,50 @@ func (h *holder) watch(now time.Time) {
 		return true
 	}
 
-	var since time.Time
-	var key string
-	waitsFor := "a connection"
+	const catchup = native.RoleCallVerbCatchup
+	var w, oldest wait
 	noRights := h.link == nil && h.offline.IsZero()
-	c := h.unanswered(now)
-	if noRights {
-		c = nil
+	if !noRights {
+		w = h.longest(now, due)
+		waits := []wait{w, h.unheard(now)}
+		if h.lease.heard.kind == heardHeld {
+			waits = append(waits, wait{silence: h.silences[catchup], verb: catchup, key: catchup})
+		}
+		for _, x := range waits {
+			if !x.since.IsZero() && (oldest.since.IsZero() || x.since.Before(oldest.since)) {
+				oldest = x
+			}
+		}
 	}
-	paused := c != nil && c.paused
+	since, waitsFor := oldest.since, "an answer to "+oldest.verb
+	unheard := h.silences[oldest.key].unheard
+	isAnswered := unheard.IsZero() || now.Sub(unheard) < h.s.times.Repeat
 	switch {
-	case c != nil:
-		since, key, waitsFor = c.since, c.key, "an answer to "+c.verb
-		if waits := h.waitsForAConnection(); !waits.IsZero() && waits.Before(since) && !h.movedAt.After(waits) {
-			since = waits
-		}
-		if paused {
-			waitsFor = "a pause that the service named for " + c.verb
-		}
-	case h.lacksAConnection():
-		since = h.waitsForAConnection()
+	case oldest.isNamed:
+		waitsFor = "a pause that the service named for " + oldest.verb
+	case oldest.key == catchup && isAnswered:
+		waitsFor = "an answer with a page of its mail"
+	case oldest.isUnheard:
+		waitsFor = "a claim that the service grants"
+	case since.IsZero():
+		waitsFor = "a connection"
 	}
-	if mail := h.silent[native.RoleCallVerbCatchup]; !mail.IsZero() && !noRights && (since.IsZero() || mail.Before(since)) {
-		since, key, waitsFor = mail, native.RoleCallVerbCatchup, "an answer to "+native.RoleCallVerbCatchup
+	switch waits := h.waitsForAConnection(); {
+	case noRights, waits.IsZero():
+	case since.IsZero() && h.lacksAConnection(), waits.Before(since) && !h.movedAt.After(waits):
+		since, isAnswered = waits, false
 	}
-	still := over(since)
-	if h.still.service && (!h.movedAt.After(h.still.at) || !h.silent[h.still.key].IsZero()) {
-		still = true
-	}
+	since = h.sinceAnew(since)
+	_, isSilent := h.silences[h.still.key]
+	isSilent = isSilent && (h.still.key == native.RoleCallVerbCatchup || slices.Contains(leaseVerbs, h.still.key))
+	still := over(since) || h.still.service && (isSilent || !h.movedAt.After(h.still.at))
 	if still != h.still.service && !noRights {
-		h.still.service, h.still.key, h.still.at = still, key, now
+		h.still.service, h.still.answered, h.still.key, h.still.at = still, still && isAnswered, oldest.key, now
 		switch {
 		case !still:
 			h.log().Info("the role is answered again")
 			h.row.say(Word{Kind: WordMoves, Role: h.role})
-		case paused:
+		case h.still.answered:
 			h.log().Warn("the role stands still", "waits_for", waitsFor, "since", since)
 		default:
 			h.log().Error("the role stands still", "waits_for", waitsFor, "since", since)
@@ -137,6 +250,10 @@ func (h *holder) watch(now time.Time) {
 		if still {
 			h.row.say(Word{Kind: WordStill, Role: h.role, Since: since})
 		}
+	}
+	if unheard := h.sinceAnew(h.silences[h.still.key].unheard); h.still.answered && over(unheard) {
+		h.still.answered = false
+		h.log().Error("the role stands still", "waits_for", waitsFor, "since", unheard)
 	}
 	asked := h.row.oldest()
 	if still := over(asked); still != h.still.host {
@@ -151,60 +268,68 @@ func (h *holder) watch(now time.Time) {
 			h.log().Info("the role moves again")
 		}
 	}
-	h.report(now, c, paused, asked)
+	h.report(now, w, due, asked)
 }
 
 func (h *holder) lacksAConnection() bool {
-	return h.link == nil && (h.wanted && !h.forbidden || h.releasing != 0)
+	return h.link == nil && (h.lease.isWanted() && !h.lease.isBarred() || h.isBusy(h.now(), native.RoleCallVerbRelease))
+}
+
+func (h *holder) sinceAnew(at time.Time) time.Time {
+	if at.IsZero() {
+		return at
+	}
+	return later(at, h.anewAt)
 }
 
 func (h *holder) waitsForAConnection() time.Time {
-	if h.wantedAt.After(h.offline) && !h.offline.IsZero() {
-		return h.wantedAt
+	if h.wished.After(h.offline) && !h.offline.IsZero() {
+		return h.wished
 	}
 	return h.offline
 }
 
-func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
+func (h *holder) report(now time.Time, w wait, due, asked time.Time) {
 	s := RoleStatus{
-		Role: h.role, Held: h.held, Epoch: h.epoch, HeldSince: h.heldSince, Reason: ReasonNothing,
+		Role: h.role, Reason: ReasonNothing,
 		LastCall: h.lastCall.verb, LastAnswer: h.lastCall.answer, LastAt: h.lastCall.at,
 		WithHost: h.row.opened(), Unconfirmed: len(h.ends), NewerFormat: len(h.newer),
 	}
-	if !h.held {
-		s.Epoch, s.HeldSince = 0, time.Time{}
+	if s.Epoch = h.lease.epoch(); s.Epoch != 0 {
+		s.Held, s.HeldSince = true, h.lease.known.at
 	}
+	waits := !w.since.IsZero() && (w.verb != native.RoleCallVerbRead || now.Sub(w.since) >= h.s.times.Repeat)
 	switch {
-	case h.link == nil && h.offline.IsZero() && (h.wanted || h.releasing != 0):
+	case h.offline.IsZero() && h.lacksAConnection():
 		s.Reason = ReasonNoRights
-	case h.forbidden && !h.held:
+	case h.lease.isBarred() && !s.Held:
 		s.Reason = ReasonNotAllowed
-	case h.pending:
+	case h.lease.heard.kind == heardPending:
 		s.Reason = ReasonPending
-	case paused:
-		s.Reason, s.Since = ReasonPause, c.since
-	case c != nil && (c.tries > 1 || h.link == nil):
-		s.Reason, s.Since = ReasonNoAnswer, c.since
+	case waits && w.isNamed:
+		s.Reason, s.Since = ReasonPause, w.since
+	case waits && (h.link == nil || now.Sub(w.since) >= h.s.times.Repeat):
+		s.Reason, s.Since = ReasonNoAnswer, w.since
 	case h.lacksAConnection():
 		s.Reason, s.Since = ReasonNoAnswer, h.waitsForAConnection()
-	case !h.held && c == nil:
+	case !s.Held && !waits:
 		s.Reason = ReasonNotHeld
 	case !asked.IsZero() || h.row.holds():
 		s.Reason = ReasonHost
 		if !asked.IsZero() {
 			s.Since = asked
 		}
-	case c != nil:
-		s.Reason, s.Since = ReasonNoAnswer, c.since
+	case waits:
+		s.Reason, s.Since = ReasonNoAnswer, w.since
 	case len(h.newer) > 0:
 		s.Reason = ReasonNewerFormat
 	}
 	switch {
 	case h.link == nil:
-	case c != nil:
-		s.NextTry = h.due(c)
-	case h.claimDue && h.wanted:
-		s.NextTry = h.claimAt
+	case waits:
+		s.NextTry = w.next
+	default:
+		s.NextTry = due
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()

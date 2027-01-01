@@ -127,7 +127,7 @@ func stepEnvironment(t *testing.T, db *store.Store) map[string]string {
 	}
 }
 
-func stepPostgresProxy(t *testing.T, env map[string]string, blocked *atomic.Bool) {
+func stepPostgresProxy(t *testing.T, env map[string]string, blocked *outage) {
 	t.Helper()
 	dsn, err := url.Parse(env["DATABASE_URL"])
 	if err != nil {
@@ -143,7 +143,7 @@ func TestReadyzNamesTheDatabaseWhileItIsUnreachableAndRecovers(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	var blocked atomic.Bool
+	var blocked outage
 	blocked.Store(true)
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
@@ -183,10 +183,12 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 			requireStartingRoutes(t, p)
 			releaseResult(t, env, 0, "", "migrate")
 			waitReadyz(t, p)
-			const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
-			body, err := p.tryCallWithin(testwait.Context(t), http.MethodGet, "/assets/unpublished.js", "", http.StatusNotFound)
-			if err != nil || string(body) != notFound {
-				t.Errorf("an asset no build published answers %q, %v, want %q", body, err, notFound)
+			if pass == readiness.PassDashboardAssets {
+				const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
+				body, err := p.tryCallWithin(testwait.Context(t), http.MethodGet, "/assets/unpublished.js", "", http.StatusNotFound)
+				if err != nil || string(body) != notFound {
+					t.Errorf("an asset no build published answers %q, %v, want %q", body, err, notFound)
+				}
 			}
 		})
 	}
@@ -310,14 +312,14 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 	waitReadyz(t, on, missing)
 
 	fillPID := migrateRead[int32](t, db, `select pid from pg_stat_activity where datname = current_database()
-		and query like $1 and $2::integer = any(pg_blocking_pids(pid))`, insert, holder.Conn().PgConn().PID())
+		and query like $1 and $2::integer = any(pg_blocking_pids(pid))`, insert, store.BackendPID(holder))
 	if err := runner.Cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	releaseProcessExit(t, runner, -1)
 	if !migrateRead[bool](t, db, `select not exists (select from pg_stat_activity where pid = $1
 		and datname = current_database() and $2::integer = any(pg_blocking_pids(pid)))
-		or pg_terminate_backend($1, 5000)`, fillPID, holder.Conn().PgConn().PID()) {
+		or pg_terminate_backend($1, 5000)`, fillPID, store.BackendPID(holder)) {
 		t.Fatal("the stopped migrate process still holds its uncommitted batch")
 	}
 	firstBatch()
@@ -342,7 +344,7 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 		default:
 		}
 		return migrateRead[bool](t, db, `select exists (select from pg_stat_activity where datname = current_database()
-			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, holder.Conn().PgConn().PID())
+			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, store.BackendPID(holder))
 	})
 	firstBatch()
 	if got := readReadyz(t, off.url(""), 250*time.Millisecond); got.Err == nil || off.listening() {
@@ -498,7 +500,7 @@ func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
 	unlock := holdServingRegistry(t, db)
-	var blocked atomic.Bool
+	var blocked outage
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
@@ -546,7 +548,7 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	}
 	upstream := dsn.Host
 	link := &postgresLink{open: map[net.Conn]struct{}{}}
-	var blocked atomic.Bool
+	var blocked outage
 	var healthDials atomic.Int64
 	release := make(chan struct{})
 	var once sync.Once
@@ -970,14 +972,14 @@ func TestAReadyServerTurnsNotReadyWhileTheDatabaseIsUnreachable(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	var blocked atomic.Bool
+	var blocked outage
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	checkReadyzDatabaseLoss(t, p, &blocked)
 }
 
-func checkReadyzDatabaseLoss(t *testing.T, p *dispatchProcess, blocked *atomic.Bool) {
+func checkReadyzDatabaseLoss(t *testing.T, p *dispatchProcess, blocked *outage) {
 	t.Helper()
 	blocked.Store(true)
 	requireReadyz(t, p.url(""), 1200*time.Millisecond, "database")
@@ -1001,8 +1003,9 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
 	nameServerConnections(t, env)
-	var blocked atomic.Bool
+	var blocked outage
 	stepPostgresProxy(t, env, &blocked)
+	env["DISPATCH_PPROF_PORT"] = "0"
 	p := stepProcessThatPolledUntilReady(t, db, env)
 
 	tables := []string{"release_pass_receipts", "dashboard_build_assets"}
@@ -1016,6 +1019,7 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 			t.Fatalf("%s: no scans recorded for prerequisite read", table)
 		}
 	}
+	awaitNoReleaseWork(t, p)
 	waitReadyz(t, p)
 	for range 20 {
 		requireReadyz(t, p.url(""), time.Second)

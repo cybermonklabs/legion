@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A message that the listener stores just after its grant was widened is no longer dropped because of
+  a refusal that the NATS server sent before that message. After a slow consumer or a refused login on
+  the connection, the first message that the server really refuses is reported as not acknowledged
+  once its time has run out. The next one ends at once with the refusal, as before.
+
+  A refused subscription no longer counts as accepted when another error of the connection hides its
+  refusal. A refused publish beside the listener's role lane subscription no longer keeps the lane
+  from opening or moves its subscription to another queue group.
+
+  An older refusal on the same connection no longer makes the listener treat its read of the stream's
+  subjects as refused.
+time: 2026-12-30T22:04:45Z
+custom:
+    Issue: INFRA-8633

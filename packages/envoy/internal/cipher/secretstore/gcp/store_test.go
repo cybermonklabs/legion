@@ -196,6 +196,14 @@ func TestGCPDescribeAndRead(t *testing.T) {
 		if !errors.Is(err, secretstore.ErrValueNotText) || errors.Is(err, secretstore.ErrNotFound) || !strings.Contains(err.Error(), "non-empty UTF-8") || strings.Contains(err.Error(), "\xff") {
 			t.Fatalf("Read(%s) = %v; want ErrValueNotText, naming the rule and never the bytes", name, err)
 		}
+		_, _, err = store.ReadVersion(ctx, fakePrefix+name, "1", secretstore.ReadOptions{})
+		if !errors.Is(err, secretstore.ErrValueNotText) {
+			t.Errorf("ReadVersion(%s, 1) = %v; want ErrValueNotText for the listed version", name, err)
+		}
+		_, _, err = store.ReadVersion(ctx, fakePrefix+name, "2", secretstore.ReadOptions{})
+		if err == nil || errors.Is(err, secretstore.ErrValueNotText) || !strings.Contains(err.Error(), "differs from the listed version") {
+			t.Errorf("ReadVersion(%s, 2) = %v; want a stale version error even for an unreadable payload", name, err)
+		}
 	}
 }
 

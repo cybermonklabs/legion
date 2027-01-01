@@ -319,7 +319,10 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
 		return false
 	}
-	if w.HeldRetro(a) || w.HeldProductionCheck(a) || retainedOutside && IsGeneratedRetro(a) {
+	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
+		return w.retroMayLaunch(a)
+	}
+	if w.HeldProductionCheck(a) {
 		return true
 	}
 	if !w.Open && !retainedOutside {
@@ -329,7 +332,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 		return w.Plan == nil || a.LatestLaunch() != nil
 	}
 	slot, task := w.MatchTask(a.TaskKey)
-	if task == nil || task.TaskKey() != a.TaskKey || w.nextChangeHeld && w.FixesDefect(slot) != "" {
+	if task == nil || task.TaskKey() != a.TaskKey || w.heldForNextChange(slot) {
 		return false
 	}
 	dependencies, ready := w.DependencyInputs(*task)
@@ -394,13 +397,18 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		_, selected := w.MatchTask(slot.Key)
 		return selected != nil && selected.Testing() && !selected.ProducesWork()
 	}
+	// Run again on the same inputs, the test would read the same closed pull requests and wait for ever.
+	if a.Decision == report.TaskStale && sameAttemptInputs(inputs, a.Inputs) && w.testReadsClosedPulls(a) {
+		return false
+	}
 	// A waiting decision settles only while its inputs stand (SettleReviewChecks), or as an
 	// unreleased member of an open failure round, which waits for it (FinishFailureRounds). Past
-	// both it can never settle, so it no longer holds the slot.
+	// both it can never settle, so it no longer holds the slot. A changed check also releases it to
+	// run again.
 	member := slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
 		return slices.Contains(round.Members, a.ID) && !slices.Contains(round.Released, a.ID)
 	})
-	return !a.Delivered && (a.Decision != report.TaskWaiting || !w.InputsCurrent(a) && !member)
+	return !a.Delivered && (a.Decision != report.TaskWaiting || w.changedCheckAwaitsRun(a) || !w.InputsCurrent(a) && !member)
 }
 
 func sameAttemptInputs(expected, saved []AttemptInput) bool {

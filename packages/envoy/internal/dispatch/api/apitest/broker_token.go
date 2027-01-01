@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -163,10 +164,37 @@ func BrokerRequest(t *testing.T, method, path string, body any, authorization, d
 	return request
 }
 
+type stubBrokerDeadlineExceeded struct{}
+
+func (stubBrokerDeadlineExceeded) Error() string {
+	return "the test binary is out of time for broker introspection"
+}
+
+func (stubBrokerDeadlineExceeded) Timeout() bool { return true }
+
+func (stubBrokerDeadlineExceeded) Unwrap() error { return context.DeadlineExceeded }
+
+func stubBrokerArm(t testing.TB) ciphertoken.WaitArm {
+	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		deadline, bounded := testwait.GiveUpAt(t)
+		if !bounded {
+			return context.WithCancel(ctx)
+		}
+		if own := time.Now().Add(bound); own.After(deadline) {
+			deadline = own
+		}
+		return context.WithDeadlineCause(ctx, deadline, stubBrokerDeadlineExceeded{})
+	}
+}
+
 func StubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
+	return StubBrokerTokensAt(t, broker.Server.URL, options...)
+}
+
+func StubBrokerTokensAt(t *testing.T, brokerURL string, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
 	return func(database *store.Store) *ciphertoken.Verifier {
 		opts := ciphertoken.Options{
-			BrokerURL:         broker.Server.URL,
+			BrokerURL:         brokerURL,
 			Account:           ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", AccountTokenFile(t, CredentialTestAccountToken)),
 			Origins:           []string{TestServerURL},
 			Replay:            dpopreplay.NewPatientDPoPProofsForTest(database.Pool),
@@ -174,7 +202,7 @@ func StubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			ServesReadOnly:    true,
 			ServesResults:     true,
 			ServesApproveOnly: true,
-			WaitArm:           testwait.BoundArm(t),
+			WaitArm:           stubBrokerArm(t),
 			ServesDeploys:     true,
 		}
 		for _, option := range options {
@@ -192,6 +220,17 @@ type WhoamiAnswer struct {
 	Kind           string   `json:"kind"`
 	Login          string   `json:"login"`
 	Owner          *string  `json:"owner"`
+	Service        *string  `json:"service"`
+	Session        *string  `json:"session"`
+	Project        *string  `json:"project"`
+	Scopes         []string `json:"scopes"`
+	ProjectScope   *string  `json:"project_scope"`
+	SignInRequired *bool    `json:"sign_in_required"`
+}
+
+type MeAnswer struct {
+	Kind           string   `json:"kind"`
+	Person         *string  `json:"person"`
 	Service        *string  `json:"service"`
 	Session        *string  `json:"session"`
 	Project        *string  `json:"project"`

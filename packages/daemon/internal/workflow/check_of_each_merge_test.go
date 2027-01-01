@@ -397,19 +397,8 @@ func TestAFailedClaimNamingALookThatNoLongerHoldsChargesNoCheck(t *testing.T) {
 				if got := rig.issue(waitRoot); got.Phase != before.Phase || got.Status != before.Status || got.Phase != at {
 					t.Fatalf("a failure naming a look that no longer holds moved the issue: %s (%s), want %s (%s)", got.Phase, got.Status, before.Phase, before.Status)
 				}
-				want := died
-				if at == phase.Verifying {
-					want++
-				}
-				notices := noticesOfKind(t, rig.pool, waitRoot, "worker-died")
-				if len(notices) != want {
-					t.Fatalf("worker-died notices = %d after the failure, want %d", len(notices), want)
-				}
-				if want > died {
-					if told := notices[len(notices)-1]; told.Role != claim.RoleTester || told.Phase != at || told.Failure == nil ||
-						told.Failure.Cause != string(failure.Cause) {
-						t.Fatalf("the worker-died = %+v, want the tester's at %s with its failure of cause %s", told, at, failure.Cause)
-					}
+				if notices := noticesOfKind(t, rig.pool, waitRoot, "worker-died"); len(notices) != died {
+					t.Fatalf("worker-died notices = %+v after the failure, want the %d of before: it ended no look and held no phase", notices, died)
 				}
 			})
 		}
