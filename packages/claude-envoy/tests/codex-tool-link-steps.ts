@@ -1,14 +1,18 @@
 import * as ffi from "bun:ffi"
 import * as fsSync from "node:fs"
 import * as fs from "node:fs/promises"
-import { basename } from "node:path"
+import { basename, dirname, join } from "node:path"
 
 const [step, act] = (process.env["CODEX_TOOL_LINK_STEP"] ?? "").split(":")
-const refusal = new Int32Array([Number(process.env["CODEX_TOOL_LINK_REFUSE"] || 0)])
+const every = process.env["CODEX_TOOL_LINK_REFUSE"] || ""
+const once = process.env["CODEX_TOOL_LINK_REFUSE_ONCE"] || ""
+const refusal = new Int32Array([Number(every || once || 0)])
 let failOpen = process.env["CODEX_TOOL_LINK_OPEN_FAILS"] === "EMFILE"
+let forcedName = process.env["CODEX_TOOL_LINK_NAME"] || ""
+const opened = new Map<number, string>()
 let locks = 0
 let done = false
-let refused = false
+let refusedOnce = false
 let refusing = false
 
 function reached(name: string, detail: string): void {
@@ -33,14 +37,15 @@ function withSteps(path: string, symbols: ffi.Symbols) {
   const errno = ["__errno_location", "__error"].find((name) => name in library.symbols)
   const located = errno === undefined ? undefined : library.symbols[errno]
   const stepped = (fd: number, operation: number): number => {
-    if (locks === 0) reached("locking", String(fd))
-    refusing = refusal[0] !== 0 && !refused
+    const tools = basename(opened.get(fd) ?? "").startsWith("codex-envoy-tools-")
+    if (tools && locks === 0) reached("locking", String(fd))
+    refusing = every !== "" || (once !== "" && tools && !refusedOnce)
     if (refusing) {
-      refused = true
+      refusedOnce = true
       return -1
     }
     const result = flock(fd, operation)
-    if (result === 0) {
+    if (result === 0 && tools) {
       locks += 1
       reached(locks === 1 ? "locked" : "sweeping", String(fd))
     }
@@ -61,7 +66,12 @@ Bun.plugin({
       exports: {
         ...fs,
         async mkdtemp(prefix: string, options?: Parameters<typeof fs.mkdtemp>[1]) {
-          const made = await fs.mkdtemp(prefix, options)
+          let made: string
+          if (forcedName !== "" && basename(prefix) === "codex-envoy-tools-") {
+            made = join(dirname(prefix), forcedName)
+            forcedName = ""
+            await fs.mkdir(made, { mode: 0o700 })
+          } else made = String(await fs.mkdtemp(prefix, options))
           if (basename(prefix).startsWith("codex-envoy")) reached("made", String(made))
           return made
         },
@@ -84,7 +94,9 @@ Bun.plugin({
               syscall: "open",
             })
           }
-          return fsSync.openSync(path, flags, mode)
+          const fd = fsSync.openSync(path, flags, mode)
+          opened.set(fd, String(path))
+          return fd
         },
       },
     }))

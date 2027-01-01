@@ -1,6 +1,7 @@
 import { dlopen, FFIType, read as ffiRead } from "bun:ffi"
 import { constants } from "node:os"
 
+export const LOCK_SH = 1
 export const LOCK_EX = 2
 export const LOCK_NB = 4
 
@@ -39,7 +40,7 @@ export function lockCalls(): LockCalls {
 }
 
 export function wouldBlock(errno: number): boolean {
-  return errno === 11 || (process.platform === "darwin" && errno === 35)
+  return errno === constants.errno.EWOULDBLOCK || errno === constants.errno.EAGAIN
 }
 
 const REFUSED = new Set([

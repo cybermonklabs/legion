@@ -4,13 +4,17 @@ body: |-
   socket directory in the temporary directory as `codex-envoy-tools-XXXXXX`, and holds a lock on it
   while it runs. Once such a server serves, it removes each `codex-envoy-tools-*` directory in its
   temporary directory whose lock it can take, so a killed server's directory is removed by a later
-  sweep that succeeds in the same lock domain. A lock holds only among processes on one kernel, so a
-  temporary directory shared across sandboxes or hosts, such as one bind mount in two gVisor sandboxes
-  or an NFS export, is not supported: earlier versions leak directories there, and this sweep can
-  remove a live server's socket there. Where the file system refuses the lock, the server serves from
-  a `codex-envoy-XXXXXX` directory, which no sweep removes, and removes it when it closes. The sweep
-  leaves the `codex-envoy-XXXXXX` directories of earlier versions as they are. A plugin state file
-  whose write fails, such as the tool server's endpoint, no longer leaves its staged copy beside it.
+  sweep that succeeds in the same filesystem lock domain. Two independent mounts of one directory are
+  separate lock domains, even in one gVisor sandbox, and so are sandboxes or hosts that share a
+  directory, such as through NFS. A temporary directory that spans lock domains is not supported:
+  earlier versions leak directories there, and this sweep can remove a live server's socket there.
+  Where the file system refuses the lock, the server makes no `codex-envoy-tools-*` directory and
+  serves from a `codex-envoy-XXXXXX` directory, which no sweep removes, not even one that runs at the
+  same time, and removes it when it closes; a killed server leaves it, as earlier versions do. The
+  sweep leaves the `codex-envoy-XXXXXX` directories of earlier versions as they are. When a plugin
+  state file's write fails, such as the tool server's endpoint, the plugin now tries to remove the
+  staged copy it made beside it, and a state write whose staged name another write holds fails and
+  leaves that copy alone.
 time: 2027-01-01T14:36:06Z
 custom:
   Issue: INFRA-8090

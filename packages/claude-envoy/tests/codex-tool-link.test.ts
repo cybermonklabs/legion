@@ -13,12 +13,13 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { createConnection } from "node:net"
 import { constants as osConstants } from "node:os"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import type { Readable, Writable } from "node:stream"
 import { captureEnvironment } from "@legion/test-fixtures/environment"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
@@ -190,8 +191,12 @@ async function killedAt(sockets: string, step: string): Promise<void> {
   expect(owner.signalCode).toBe("SIGKILL")
 }
 
-async function pausedAt(sockets: string, step: string): Promise<Started> {
-  const paused = start(sockets, { step: `${step}:pause` })
+async function pausedAt(
+  sockets: string,
+  step: string,
+  faults: Record<string, string> = {},
+): Promise<Started> {
+  const paused = start(sockets, { step: `${step}:pause`, faults })
   await until(
     `the owner to pause at ${step}`,
     () =>
@@ -467,6 +472,68 @@ for (const refusal of ["EOPNOTSUPP", "ENOTSUP", "ENOLCK", "EINVAL", "EBADF"] as 
     expect(socketDirectories(sockets)).toEqual([])
   })
 }
+
+test("an owner whose every lock is refused makes no directory a sweep looks at", async () => {
+  const sockets = makeSockets()
+  const refused = await pausedAt(sockets, "made", {
+    CODEX_TOOL_LINK_REFUSE: String(osConstants.errno.ENOLCK),
+  })
+  expect(refused.output()).toMatch(/^made \S+\/codex-envoy-[A-Za-z0-9]{6}\n/)
+  refused.owner.stdin.write("\n")
+  const live = await servedBy(refused)
+  expect(socketDirectories(sockets)).toEqual([basename(dirname(live.socket))])
+  expect(await closed(live.owner)).toBe(0)
+  expect(socketDirectories(sockets)).toEqual([])
+})
+
+test.skipIf(!onLinux)(
+  "an owner refused the lock on its new directory once leaves that directory where it is, to the sweep that holds it, and serves from one no sweep takes",
+  async () => {
+    const sockets = makeSockets()
+    const racing = await pausedAt(sockets, "made", {
+      CODEX_TOOL_LINK_REFUSE_ONCE: String(osConstants.errno.ENOLCK),
+    })
+    const [made] = socketDirectories(sockets)
+    const candidate = join(sockets, `${made}`)
+    const inode = statSync(candidate).ino
+    const release = hold(candidate)
+    racing.owner.stdin.write("\n")
+    const live = await servedBy(racing)
+    expect(statSync(candidate, { throwIfNoEntry: false })?.ino).toBe(inode)
+    expect(readdirSync(candidate)).toEqual([])
+    expect(basename(dirname(live.socket))).toMatch(/^codex-envoy-[A-Za-z0-9]{6}$/)
+    release()
+    await swept(sockets)
+    expect(existsSync(candidate)).toBe(false)
+    expect(await connects(live.socket)).toBe("connected")
+    expect(await closed(live.owner)).toBe(0)
+    expect(socketDirectories(sockets)).toEqual([])
+  },
+)
+
+test("an owner refused the lock on its new directory once keeps off the live directory another owner made under that name after a sweep removed it", async () => {
+  const sockets = makeSockets()
+  const racing = await pausedAt(sockets, "made", {
+    CODEX_TOOL_LINK_REFUSE_ONCE: String(osConstants.errno.ENOLCK),
+  })
+  const [made] = socketDirectories(sockets)
+  await swept(sockets)
+  expect(existsSync(join(sockets, `${made}`))).toBe(false)
+  const other = await servedBy(start(sockets, { faults: { CODEX_TOOL_LINK_NAME: `${made}` } }))
+  expect(other.socket).toBe(join(sockets, `${made}`, "tools.sock"))
+  racing.owner.stdin.write("\n")
+  await until(
+    "the refused owner to serve or end",
+    () => racing.output().includes("served ") || racing.owner.exitCode !== null,
+  )
+  expect(await connects(other.socket)).toBe("connected")
+  const live = await servedBy(racing)
+  expect(basename(dirname(live.socket))).toMatch(/^codex-envoy-[A-Za-z0-9]{6}$/)
+  expect(await connects(live.socket)).toBe("connected")
+  expect(await closed(live.owner)).toBe(0)
+  expect(await closed(other.owner)).toBe(0)
+  expect(socketDirectories(sockets)).toEqual([])
+})
 
 test("an owner that cannot open its new directory leaves it to the next owner's sweep", async () => {
   const sockets = makeSockets()

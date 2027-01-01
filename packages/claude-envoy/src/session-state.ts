@@ -1,14 +1,27 @@
 import { readFileSync, renameSync } from "node:fs"
-import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
+import { type FileHandle, mkdir, open, readdir, rename, rm, stat, utimes } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { configuredValue } from "./claude-session"
 
-export async function writeAtomicStateFile(file: string, contents: string): Promise<void> {
+async function reservedStage(file: string): Promise<{ temporary: string; staged: FileHandle }> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 })
   const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
+  return { temporary, staged: await open(temporary, "wx", 0o600) }
+}
+
+async function filled(staged: FileHandle, contents: string): Promise<void> {
   try {
-    await writeFile(temporary, contents, { mode: 0o600 })
+    await staged.writeFile(contents)
+  } finally {
+    await staged.close()
+  }
+}
+
+export async function writeAtomicStateFile(file: string, contents: string): Promise<void> {
+  const { temporary, staged } = await reservedStage(file)
+  try {
+    await filled(staged, contents)
     await rename(temporary, file)
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => undefined)
@@ -27,11 +40,10 @@ export async function withStagedStateFile(
   contents: string,
   use: (place: () => undefined) => void | Promise<void>,
 ): Promise<void> {
-  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-  const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
+  const { temporary, staged } = await reservedStage(file)
   let placed = false
   try {
-    await writeFile(temporary, contents, { mode: 0o600 })
+    await filled(staged, contents)
     await use(() => {
       renameSync(temporary, file)
       placed = true

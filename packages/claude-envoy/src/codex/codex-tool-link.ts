@@ -1,10 +1,10 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs"
-import { mkdtemp, readdir, readFile, rename, rm } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { LOCK_EX, LOCK_NB, lockCalls, locksRefused, wouldBlock } from "../advisory-lock"
+import { LOCK_EX, LOCK_NB, LOCK_SH, lockCalls, locksRefused, wouldBlock } from "../advisory-lock"
 import { writeAtomicStateFile } from "../session-state"
 import { type CodexServerEntry, currentOwner } from "./codex-owner"
 import { threadIdShape } from "./codex-thread-id"
@@ -24,6 +24,7 @@ const SOCKET_DIRECTORY = /^codex-envoy-tools-[A-Za-z0-9]{6}$/
 const SOCKET = "tools.sock"
 const DIRECTORY =
   constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+const PARENT = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NONBLOCK
 
 function endpoint(directory: string, owner: CodexServerEntry): string {
   return join(directory, `${owner.seq}.${owner.pid}.socket`)
@@ -49,36 +50,34 @@ function lockedDirectory(directory: string): number | "refused" | undefined {
   }
 }
 
-async function unsweptDirectory(parent: string, path: string): Promise<string | undefined> {
-  const unswept = await mkdtemp(join(parent, UNSWEPT_DIRECTORY_PREFIX))
+function locksHold(parent: string): boolean {
+  const fd = openSync(parent, PARENT)
   try {
-    await rename(path, unswept)
-    return unswept
-  } catch (error) {
-    await rm(unswept, { recursive: true, force: true })
-    if (hasErrnoCode(error, "ENOENT")) return undefined
-    throw error
+    const system = lockCalls()
+    return system.flock(fd, LOCK_SH | LOCK_NB) === 0 || !locksRefused(system.errno())
+  } finally {
+    closeSync(fd)
   }
 }
 
 async function heldSocketDirectory(
   parent: string,
 ): Promise<{ path: string; lock: number | undefined }> {
-  for (;;) {
-    const path = await mkdtemp(join(parent, SOCKET_DIRECTORY_PREFIX))
-    let lock: number | "refused" | undefined
-    try {
-      lock = lockedDirectory(path)
-    } catch (error) {
-      if (hasErrnoCode(error, "ENOENT")) continue
-      throw error
-    }
-    if (typeof lock === "number") return { path, lock }
-    if (lock === "refused") {
-      const unswept = await unsweptDirectory(parent, path)
-      if (unswept !== undefined) return { path: unswept, lock: undefined }
+  if (locksHold(parent)) {
+    for (;;) {
+      const path = await mkdtemp(join(parent, SOCKET_DIRECTORY_PREFIX))
+      let lock: number | "refused" | undefined
+      try {
+        lock = lockedDirectory(path)
+      } catch (error) {
+        if (hasErrnoCode(error, "ENOENT")) continue
+        throw error
+      }
+      if (typeof lock === "number") return { path, lock }
+      if (lock === "refused") break
     }
   }
+  return { path: await mkdtemp(join(parent, UNSWEPT_DIRECTORY_PREFIX)), lock: undefined }
 }
 
 async function removeUnheldSocketDirectories(parent: string): Promise<void> {
