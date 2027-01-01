@@ -1615,11 +1615,16 @@ func (r *stepRecordsRig) newSession(name string) string {
 func (c *stepClaimant) ready(generation uint64) {
 	t := c.r.t
 	t.Helper()
-	if status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Generation: generation,
-	}, false); status != http.StatusNoContent {
+	if status, body := c.requestReady(generation); status != http.StatusNoContent {
 		t.Fatalf("ready %s = %d %s, want 204", c.token, status, body)
 	}
+}
+
+func (c *stepClaimant) requestReady(generation uint64) (int, []byte) {
+	c.r.t.Helper()
+	return c.r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Generation: generation,
+	}, false)
 }
 
 func (c *stepClaimant) count(provider, model string) {

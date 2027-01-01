@@ -608,11 +608,14 @@ func (r *tasksRig) attach() {
 		}
 		switch {
 		case !ok || r.ended[token]:
+			if !r.joinTaskAgent(spec, agent, &secret) {
+				continue
+			}
 			if ok {
 				delete(r.ended, token)
 				c.closeConn()
 			}
-			r.joinTaskAgent(spec, agent, &secret)
+			r.claims[token] = agent
 		case restartsReviewer(calls, c, spec):
 			c.attachLaunch(spec, agent.session, &secret)
 		default:
@@ -648,6 +651,7 @@ func resumedSession(spec runtime.SpawnSpec) string {
 func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	c := r.newTaskAgent(spec)
 	r.joinTaskAgent(spec, c, nil)
+	r.claims[spec.Claim] = c
 	return c
 }
 
@@ -666,7 +670,7 @@ func (r *tasksRig) newTaskAgent(spec runtime.SpawnSpec) *stepClaimant {
 	return c
 }
 
-func (r *tasksRig) joinTaskAgent(spec runtime.SpawnSpec, c *stepClaimant, registered *string) {
+func (r *tasksRig) joinTaskAgent(spec runtime.SpawnSpec, c *stepClaimant, registered *string) bool {
 	r.t.Helper()
 	r.built.mu.Lock()
 	address := r.built.address
@@ -680,8 +684,27 @@ func (r *tasksRig) joinTaskAgent(spec runtime.SpawnSpec, c *stepClaimant, regist
 	}
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
-	c.ready(spec.Generation)
-	r.claims[spec.Claim] = c
+	status, body := c.requestReady(spec.Generation)
+	if status == http.StatusNoContent {
+		return true
+	}
+	if registered != nil && (status == http.StatusForbidden || status == http.StatusConflict) && r.taskAgentStopped(spec, c.session) {
+		c.closeConn()
+		return false
+	}
+	r.t.Fatalf("ready %s = %d %s, want 204", c.token, status, body)
+	return false
+}
+
+func (r *tasksRig) taskAgentStopped(spec runtime.SpawnSpec, session string) bool {
+	r.t.Helper()
+	held, found, err := r.st.ReadClaim(r.t.Context(), spec.Claim)
+	if err != nil {
+		r.t.Fatalf("read the claim after readiness was refused for %s: %v", spec.Claim, err)
+	}
+	return found && held.State == supervise.StateQueued && held.Generation == spec.Generation && held.Session == session &&
+		bytes.Equal(held.BootTokenHash, supervise.HashBootToken(spec.BootToken)) && !held.ProcessEndedAt().IsZero() &&
+		held.EndCause.Kind == supervise.EndRequested && held.EndCause.Generation == spec.Generation
 }
 
 func (r *tasksRig) keepSessionFile(issue, session string) {
