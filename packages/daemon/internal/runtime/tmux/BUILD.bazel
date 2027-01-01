@@ -46,6 +46,7 @@ go_library(
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
@@ -133,6 +134,7 @@ go_test(
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
     services = ["postgres"],  # keep
+    shards = 1,  # keep
     tags = ["x86_64"],  # keep
     tools = [
         "claude",
@@ -155,11 +157,13 @@ go_test(
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/modelfake",
+        "//packages/daemon/internal/omprpc",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
+        "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
         "//packages/daemon/internal/runtime/runtimetest",
@@ -171,6 +175,7 @@ go_test(
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testfifo",
         "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",

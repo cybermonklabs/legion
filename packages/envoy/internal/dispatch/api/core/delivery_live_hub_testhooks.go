@@ -41,7 +41,7 @@ func (g *generationTestHooks) beforeHear() (ended func()) {
 }
 
 // catchUpNow returns once a catch-up that began after the call has ended. It asks inside the put,
-// so that no hearing takes the test's channel without the change that makes it catch up.
+// so that no hearing takes the test's channel without the read of the events that makes it catch up.
 func (h *DeliveryHub) catchUpNow() {
 	h.mu.Lock()
 	g := h.generation
@@ -51,8 +51,8 @@ func (h *DeliveryHub) catchUpNow() {
 	}
 	var done <-chan struct{}
 	g.inbox.put(func(heard *hubHeard) {
-		heard.changes = true
-		done = g.ask()
+		heard.events = true
+		done = g.hooks.ask()
 	})
 	select {
 	case <-done:

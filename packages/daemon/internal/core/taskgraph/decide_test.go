@@ -38,6 +38,27 @@ func TestTaskEffectsRespectIssueStopAndLocalAdmission(t *testing.T) {
 	}
 }
 
+func TestSelectDefaultOnlyForAnAdmittedIssueWithoutAPlan(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		issue Issue
+		want  []Action
+	}{
+		{name: "no plan", issue: Issue{Runnable: true, Admitted: true}, want: []Action{{Kind: SelectDefault}}},
+		{name: "custom plan", issue: Issue{Runnable: true, Admitted: true, Selected: true,
+			Slots: []Slot{{Key: "build", Role: "implementer", Ready: true}, {Key: "check", Role: "checker"}}},
+			want: []Action{{Kind: Launch, Task: "build"}}},
+		{name: "admission pending", issue: Issue{Runnable: true}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := Decide(row.issue); !reflect.DeepEqual(got, row.want) {
+				t.Fatalf("the task decisions are %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
 func TestDefaultGraphLeavesAcceptanceBehindBothChecks(t *testing.T) {
 	t.Parallel()
 	tasks := DefaultGraph([]Role{
@@ -66,6 +87,15 @@ func TestAnOwnerAloneDefaultAssignsBothTasksToTheArchitect(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("owner-alone tasks = %+v, want the architect's implementation and acceptance", got)
+	}
+}
+
+func TestAnOwnerAloneDefaultForAnOpeningPullRequestIsTheArchitectsAcceptanceOfIt(t *testing.T) {
+	t.Parallel()
+	got := DefaultGraph([]Role{{Name: "reviewer", Type: "review"}}, true, true)
+	want := []Task{{ID: "acceptance", Role: Role{Name: "acceptance", Agent: "owner"}, MergeOpeningPull: true}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("owner-alone tasks for an opening pull request = %+v, want the architect's acceptance, which merges it", got)
 	}
 }
 
@@ -101,6 +131,43 @@ func TestAHeldRetroKeepsAnOrdinaryCloseAndReleasesACancelledGrant(t *testing.T) 
 	issue.Closed, issue.Runnable, issue.Admitted, issue.Selected = false, true, true, true
 	if got := Decide(issue); !reflect.DeepEqual(got, want) {
 		t.Fatalf("reopened issue's decisions = %+v, want %+v for the still-selected cancelled grant", got, want)
+	}
+}
+
+// TestARetroAfterTheCloseKeepsItsWorkersSlotAndStartsNothingOnIt: a closed issue keeps its slot whose claim works
+// an open retro after the close, and starts nothing on it, also when Dispatch readies its launch. A stop, a cancel
+// or a release under way releases it, and the retro's end, which clears the flag, releases it.
+func TestARetroAfterTheCloseKeepsItsWorkersSlotAndStartsNothingOnIt(t *testing.T) {
+	t.Parallel()
+	worker := Slot{Key: "test", Role: "tester", TeamRun: "ours", Attempt: "t", RetroWorker: true}
+	with := func(slot Slot, change func(*Slot)) Slot {
+		change(&slot)
+		return slot
+	}
+	closed := Issue{Closed: true, Selected: true, TeamRun: "ours"}
+	release := []Action{{Kind: Release, Task: "test", Attempt: "t"}}
+	for _, tc := range []struct {
+		name  string
+		issue Issue
+		slots []Slot
+		want  []Action
+	}{
+		{"the retro's worker is kept", closed, []Slot{worker}, nil},
+		{"a readied launch of the retro's worker does not start", closed, []Slot{with(worker, func(s *Slot) { s.LaunchReady, s.Ready = true, true })}, nil},
+		{"the retro's end releases its worker", closed, []Slot{with(worker, func(s *Slot) { s.RetroWorker = false })}, release},
+		{"a stop releases the retro's worker", Issue{Closed: true, Stopped: true, Selected: true, TeamRun: "ours"}, []Slot{worker}, release},
+		{"a cancel releases the retro's worker", closed, []Slot{with(worker, func(s *Slot) { s.Cancelled = true })}, release},
+		{"a release under way releases the retro's worker", closed, []Slot{with(worker, func(s *Slot) { s.Releasing = true })}, release},
+		{"another team's slot is not ours to keep or release", closed, []Slot{with(worker, func(s *Slot) { s.TeamRun = "theirs" })}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := tc.issue
+			issue.Slots = tc.slots
+			if got := Decide(issue); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("decisions = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 

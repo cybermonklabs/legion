@@ -12,6 +12,10 @@ import (
 
 var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
 
+var dispatchListenerDeny = append(slices.Clone(listenerDeny[1:]), "notifications.envoy.resume.>",
+	"notifications.dispatch.*", "notifications.dispatch.*.*", "notifications.dispatch.*.*.*.>", "notifications.dispatch.engine.>",
+	"notifications.dispatch.issue.>", "notifications.dispatch.document.>", "notifications.dispatch.project.>", "notifications.dispatch.record.>", "notifications.dispatch.server.>")
+
 func publishes(grant natsgrant.Permissions, subject string) bool {
 	matches := func(patterns []string) bool {
 		return slices.ContainsFunc(patterns, func(pattern string) bool { return bus.SubjectContains(pattern, subject) })
@@ -104,11 +108,11 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		}{
 			"Listener":            {natsgrant.Listener(id, storeWords), listenerDeny, ci},
 			"ListenerHost":        {natsgrant.ListenerHost(id, storeWords), listenerDeny, ci},
-			"Host":                {natsgrant.Host(id), append(slices.Clone(listenerDeny), "notifications.legion.*.wake", "private.*.notifications.legion.*.wake"), ci},
+			"Host":                {natsgrant.Host(id), append(slices.Clone(listenerDeny), "notifications.legion.*.wake", "private.*.notifications.legion.*.wake", "private.*.notifications.legion.wake"), ci},
 			"WebhookListener":     {natsgrant.WebhookListener(id, storeWords), []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, ci},
 			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id, storeWords), []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, ci},
 			"Dispatch":            {natsgrant.Dispatch(id, storeWords), []string{"notifications.envoy.resume.>"}, nil},
-			"DispatchListener":    {natsgrant.DispatchListener(id, storeWords), append(slices.Clone(listenerDeny), "notifications.envoy.resume.>"), ci},
+			"DispatchListener":    {natsgrant.DispatchListener(id, storeWords), dispatchListenerDeny, ci},
 			"Edge":                {edge, listenerDeny, nil},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
@@ -128,6 +132,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
+		"SessionWatch()":      natsgrant.SessionWatch(),
 	} {
 		require.Empty(t, grant.PublishDeny, "%s publish deny", name)
 		require.Empty(t, grant.SubscribeDeny, "%s subscribe deny", name)
@@ -141,7 +146,7 @@ func TestADenyIsTheCallersToChange(t *testing.T) {
 	require.NotEmpty(t, host.SubscribeDeny, "Host holds no subscribe deny to edit")
 	host.PublishDeny[0] = "edited"
 	host.SubscribeDeny[0] = "edited"
-	require.Equal(t, append(slices.Clone(listenerDeny), "notifications.legion.*.wake", "private.*.notifications.legion.*.wake"), natsgrant.Host(id).PublishDeny)
+	require.Equal(t, append(slices.Clone(listenerDeny), "notifications.legion.*.wake", "private.*.notifications.legion.*.wake", "private.*.notifications.legion.wake"), natsgrant.Host(id).PublishDeny)
 	require.Equal(t, []string{"notifications.ci.>"}, natsgrant.Host(id).SubscribeDeny)
 	require.Equal(t, []string{"notifications.ci.>"}, natsgrant.ListenerHost(id, storeWords).SubscribeDeny)
 	dispatch := natsgrant.Dispatch(id, storeWords)

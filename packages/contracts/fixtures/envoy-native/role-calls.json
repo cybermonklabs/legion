@@ -1336,7 +1336,7 @@
       "name": "an empty kind",
       "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"\"}}",
       "refused": true,
-      "reason": "kind is not a refusal reason"
+      "reason": "kind is not one lowercase word of at most 64 bytes"
     },
     {
       "name": "a refused agent input with no case",

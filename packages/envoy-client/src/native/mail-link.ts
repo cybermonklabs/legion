@@ -54,7 +54,7 @@ export interface MailLinkOptions extends MailLinkEvents {
   readonly process: string;
   readonly presence: () => FittedPresence;
   readonly written: (capabilities: readonly string[]) => void;
-  readonly pathChange?: () => bigint | undefined;
+  readonly pathChange?: (() => bigint | undefined) | undefined;
 }
 
 export class MailLink {
@@ -117,7 +117,7 @@ export class MailLink {
     return this.#calls.request({
       verb: call.verb,
       encode: (id) => sessionCallBody(call, id, presence, this.#options.pathChange?.()),
-      decode: (body) => sessionCallAnswer(call.verb, body),
+      decode: (body) => sessionCallAnswer(call.verb, body, this.#options.warn),
       answer,
       malformed,
       authority: this.#authority,
@@ -230,7 +230,7 @@ export class MailLink {
       if (this.#refused.has(refused)) return;
       this.#refused.add(refused);
     }
-    this.#options.warn(`the role connection has an error: ${natsFailureReason(error)}`);
+    this.#options.warn(`the connection has an error: ${natsFailureReason(error)}`);
   }
 }
 

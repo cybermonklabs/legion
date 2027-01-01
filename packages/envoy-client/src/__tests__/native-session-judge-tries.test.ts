@@ -84,7 +84,7 @@ test("a definite answer to one try of a list from before a sign-in was owed ends
   for (const isDefinite of [true, false]) {
     const b = reads([]);
     const first = b.send(change);
-    b.now += 6_250;
+    b.now += 12_500;
     b.send(change);
     namesOtherLog(b);
     if (isDefinite) b.answer(first, { status: "no_list", last_write: null });
@@ -128,6 +128,25 @@ test("the pause after an answer of no use outlasts the page of an older try that
     b.answer(first, page([copy(1)], "mailbox-2"));
     b.judge.live("mailbox-1", 2n, ID(8));
     expect(rests(b).includes(late)).toBe(!isDropped);
+  }
+});
+
+test("a page to an older try of a read that has its page ends the pause that another try's answer of no use began, and no answer of no use does", () => {
+  const early = "calls: one_at_a_time (mail)";
+  for (const isPage of [true, false]) {
+    const b = reads([]);
+    b.judge.connects(b.now);
+    const tries = [0, 6_250, 12_500].map((ms) => {
+      b.now += ms;
+      return b.send(read);
+    });
+    const [oldest = 0, older = 0, newest = 0] = tries;
+    b.answer(older, page());
+    saysNothing(b, newest);
+    if (isPage) b.answer(oldest, page());
+    else saysNothing(b, oldest);
+    b.send(read);
+    expect(b.judge.faults.includes(early)).toBe(!isPage);
   }
 });
 

@@ -48,9 +48,7 @@ body: |-
   The search's transaction exports its snapshot as its first statement, and each helper connection
   that runs the arms imports it, so both halves read the same data. Where the arms reach the
   search's bound, the search ends there and answers by keyword, marked meaning_timeout. A search
-  that ends while its arms run cancels them. The boot refuses DISPATCH_SEARCH_HEDGE_AFTER beside
-  DISPATCH_MEANING_VECTOR_ARMS=on, since the hedge's keyword read would repeat the search's on
-  another connection.
+  that ends while its arms run cancels them.
 
   A deleted copy's graph entry stays dead until a vacuum's index pass or a rebuild of the graph. A
   dense group of dead entries with no live member among them, as a hidden owner's copies are, traps

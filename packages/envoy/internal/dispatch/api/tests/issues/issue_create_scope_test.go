@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -12,8 +13,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -102,6 +104,13 @@ func requireCredentialCreates(t *testing.T, rig *testserver.BrokerTokenRig, on b
 					testserver.AwaitBackgroundWrites(t, rig.Served)
 					if on && len(row.scopes) == 0 {
 						testserver.RequireIssueCreateRefused(t, rig.Database, response, before)
+						return
+					}
+					if strings.HasPrefix(row.session, core.LegionDaemonSessionPrefixForTest) {
+						apitest.RequireRefused(t, response, http.StatusForbidden, apicode.ActorSessionMismatch.V1Name())
+						if after := apitest.IssueCreateRowCounts(t, rig.Database); !maps.Equal(after, before) {
+							t.Errorf("the refused create changed the rows from %v to %v", before, after)
+						}
 						return
 					}
 					if response.Code != http.StatusCreated {
@@ -204,7 +213,7 @@ func TestPersonalTokenAPIsMintIssueCreateOnlyWhenNamed(t *testing.T) {
 				if response.Code != http.StatusCreated {
 					t.Fatalf("%s mint %q: status %d, want %d", prefix, scopes, response.Code, http.StatusCreated)
 				}
-				minted := apitest.DecodeTokenAnswer[core.CreateAgentTokenResponseForTest](t, response)
+				minted := apitest.DecodeTokenAnswer[access.CreateAgentTokenResponseForTest](t, response)
 				if minted.Token == "" || !slices.Equal(minted.Scopes, want) {
 					t.Fatalf("mint answered token present=%t scopes=%q, want %q", minted.Token != "", minted.Scopes, want)
 				}
@@ -234,7 +243,7 @@ func TestPersonalTokenAPIsRemoveAndRestoreIssueCreate(t *testing.T) {
 			if response.Code != http.StatusCreated {
 				t.Fatalf("mint creator: status %d, want %d", response.Code, http.StatusCreated)
 			}
-			minted := apitest.DecodeTokenAnswer[core.CreateAgentTokenResponseForTest](t, response)
+			minted := apitest.DecodeTokenAnswer[access.CreateAgentTokenResponseForTest](t, response)
 			for step, scopes := range [][]string{
 				{model.ScopeIssueCreate}, {}, {model.ScopeIssueCreate},
 			} {
@@ -313,7 +322,7 @@ func TestPersonalTokenAPIsRefuseReadBesideIssueCreateBeforeStorage(t *testing.T)
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint reader: status %d, want %d", minted.Code, http.StatusCreated)
 	}
-	reader := apitest.DecodeTokenAnswer[core.CreateAgentTokenResponseForTest](t, minted).ID
+	reader := apitest.DecodeTokenAnswer[access.CreateAgentTokenResponseForTest](t, minted).ID
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		path := prefix + "/me/agent-tokens"
 		for _, attempt := range []struct {
@@ -369,8 +378,8 @@ func TestPersonalIssueCreateTokensKeepAuthorityBoundaries(t *testing.T) {
 			t.Fatalf("mint boundary tokens: creator status %d; reader status %d; want both %d",
 				creatorResponse.Code, readerResponse.Code, http.StatusCreated)
 		}
-		creator := apitest.DecodeTokenAnswer[core.CreateAgentTokenResponseForTest](t, creatorResponse).Token
-		reader := apitest.DecodeTokenAnswer[core.CreateAgentTokenResponseForTest](t, readerResponse).Token
+		creator := apitest.DecodeTokenAnswer[access.CreateAgentTokenResponseForTest](t, creatorResponse).Token
+		reader := apitest.DecodeTokenAnswer[access.CreateAgentTokenResponseForTest](t, readerResponse).Token
 		body := map[string]any{
 			"project": apitest.BrokerTestProject, "title": "Scope boundaries " + prefix, "priority": 0,
 			"actor": apitest.SessionActor(),
@@ -432,7 +441,7 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 	sharedPublic := testserver.NewBrokerCaller(t)
 	const sharedPublicToken = "shared-public-spoofed-issue-create"
 	sharedPublicAnswer := apitest.LiveNamedToken(sharedPublic.Jkt)
-	sharedPublicAnswer.Session, sharedPublicAnswer.Projects, sharedPublicAnswer.Scope = "ses_shared_pub", nil, ciphertoken.ScopeIssueCreate
+	sharedPublicAnswer.Session, sharedPublicAnswer.Projects, sharedPublicAnswer.Scope = "ses_shared_pub", nil, cipheroauth.ScopeIssueCreate
 	rig.Broker.Says(sharedPublicToken, sharedPublicAnswer)
 
 	spoofedBoth := testserver.NewBrokerCaller(t)
@@ -440,7 +449,7 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 	spoofedBothAnswer := apitest.LiveNamedToken(spoofedBoth.Jkt)
 	spoofedBothAnswer.Session = core.LegionDaemonSessionPrefixForTest + projectA
 	spoofedBothAnswer.Projects = []string{projectA}
-	spoofedBothAnswer.Scope = ciphertoken.ScopeLegionStatus + " " + ciphertoken.ScopeIssueCreate
+	spoofedBothAnswer.Scope = cipheroauth.ScopeLegionStatus + " " + cipheroauth.ScopeIssueCreate
 	rig.Broker.Says(spoofedBothToken, spoofedBothAnswer)
 
 	t.Run("controller A whoami reports project and issue-create scope alone", func(t *testing.T) {
@@ -613,8 +622,8 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		if whoamiResp.Code != http.StatusOK {
 			t.Fatalf("whoami: %d %s", whoamiResp.Code, whoamiResp.Body.String())
 		}
-		if got := apitest.DecodeBody[apitest.WhoamiAnswer](t, whoamiResp); slices.Contains(got.Scopes, model.ScopeIssueCreate) {
-			t.Errorf("spoofed combined token whoami scopes = %q, must not hold issue-create beside legion-status", got.Scopes)
+		if got := apitest.DecodeBody[apitest.WhoamiAnswer](t, whoamiResp); len(got.Scopes) != 0 {
+			t.Errorf("spoofed combined token whoami scopes = %q, want neither issue-create nor legion-status", got.Scopes)
 		}
 		serial++
 		rig.RequireCreateRefused(t, func() *http.Request {

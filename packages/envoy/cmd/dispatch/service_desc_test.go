@@ -19,7 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const wantServiceDescLink = `</api/v2/openapi>; rel="service-desc"`
+var testSettingsTaken = len(refusedTestSettings(testSettingNames)) == 0
+
+const (
+	wantServiceDescLink         = `</api/v2/openapi>; rel="service-desc"`
+	wantInternalServiceDescLink = `</api/internal/openapi>; rel="service-desc"`
+)
 
 func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 	t.Parallel()
@@ -38,7 +43,7 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 		return routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: devSignInOrigin})
 	}
 	serve := func(inner http.Handler) http.Handler {
-		return dispatchHandler(inner, metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+		return dispatchHandler(inner, metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 	}
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	t.Cleanup(client.CloseIdleConnections)
@@ -108,6 +113,8 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 	}{
 		{"index", http.MethodGet, "/api/v2", http.StatusOK, ""},
 		{"no-route", http.MethodGet, "/api/v2/no-such-route", http.StatusNotFound, "NO_ROUTE"},
+		{"internal document", http.MethodGet, "/api/internal/openapi", http.StatusOK, ""},
+		{"internal no-route", http.MethodGet, "/api/internal/no-such-call", http.StatusNotFound, "NO_ROUTE"},
 		{"ORIGIN_REFUSED", http.MethodPost, "/api/v2/issues", http.StatusForbidden, "ORIGIN_REFUSED"},
 		{"HOST_MISMATCH", http.MethodGet, "/api/v2", http.StatusMisdirectedRequest, "HOST_MISMATCH"},
 		{"QUERY_KEY_UNKNOWN", http.MethodGet, "/api/v2?typo=1", http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
@@ -131,6 +138,10 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 			}
 			answer := send(t, req)
 			answer.require(t, row.status, row.code)
+			if strings.HasPrefix(row.path, "/api/internal/") {
+				answer.requireLinkTo(t, wantInternalServiceDescLink)
+				return
+			}
 			answer.requireLink(t)
 		})
 	}
@@ -296,6 +307,11 @@ func (answer serviceDescReply) require(t *testing.T, status int, code string) {
 
 func (answer serviceDescReply) requireLink(t *testing.T) {
 	t.Helper()
+	answer.requireLinkTo(t, wantServiceDescLink)
+}
+
+func (answer serviceDescReply) requireLinkTo(t *testing.T, want string) {
+	t.Helper()
 	links := answer.header.Values("Link")
 	count := 0
 	for _, link := range links {
@@ -303,8 +319,8 @@ func (answer serviceDescReply) requireLink(t *testing.T) {
 			count++
 		}
 	}
-	if count != 1 || !slices.Contains(links, wantServiceDescLink) {
-		t.Errorf("%s answered %d with Link %q, want exactly one %q", answer.request, answer.status, links, wantServiceDescLink)
+	if count != 1 || !slices.Contains(links, want) {
+		t.Errorf("%s answered %d with Link %q, want exactly one %q", answer.request, answer.status, links, want)
 	}
 }
 

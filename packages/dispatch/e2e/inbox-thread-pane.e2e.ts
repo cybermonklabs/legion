@@ -22,7 +22,9 @@ import {
   putAgentState,
   replyToMessageDelivery,
 } from "./api";
-import { inboxPane } from "./inbox-pane";
+import { readsDocument } from "./document-reads";
+import { drawer } from "./inbox-drawer";
+import { inboxPane, selectRow as openRow, readingView } from "./inbox-pane";
 import { inboxAt, restingColumn } from "./inbox-pane-scroll";
 import { seedOpenPage } from "./inbox-reading-pane";
 import {
@@ -34,6 +36,7 @@ import {
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { openInboxDrawer } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -195,6 +198,194 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
   }
 });
 
+const LONG_SECTION = [
+  "# Mirror runbook",
+  "",
+  `## ${SECTION_HEADING}`,
+  "",
+  ...Array.from({ length: 60 }, (_, index) => [
+    `Window note ${index + 1}: the replay budget is three attempts per lease.`,
+    "",
+  ]).flat(),
+  ANCHORED_LINE,
+  "",
+  ...RUNBOOK_NOTES,
+].join("\n");
+
+for (const { height, width } of [
+  { height: 900, width: 1440 },
+  { height: 844, width: 390 },
+]) {
+  // SLOW(>=2s): a document with a long section and a comment with a reply is seeded, then opened.
+  test(`at ${width} px a comment on words far down a long section opens with the comment in sight and its quoted words right above it`, async ({
+    browser,
+  }) => {
+    const { blockId, markId, root } = await seedAnchoredThread(LONG_SECTION);
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height, width });
+      await holdReadMarks(page);
+      await page.goto("/");
+      await openRow(page, replyRowId(root.id));
+      const column = (width >= 1024 ? inboxPane(page) : readingView(page)).getByTestId(
+        "inbox-pane-scroller"
+      );
+      await expect(
+        column
+          .locator(`[data-dispatch-thread-anchor="${blockId}"] [data-inbox-thread-turn]`)
+          .first()
+      ).toContainText("How far back does a cold start replay?");
+      await expect
+        .poll(() =>
+          column.evaluate(
+            (scroller, { block, mark }) => {
+              const box = scroller.getBoundingClientRect();
+              const head = scroller.querySelector("[data-pane-head-line]");
+              const top = Math.max(box.top, head?.getBoundingClientRect().bottom ?? box.top);
+              const turn = scroller.querySelector(
+                `[data-dispatch-thread-anchor="${block}"] [data-inbox-thread-turn]`
+              );
+              const words = [...scroller.querySelectorAll(`[data-id="${mark}"]`)].map((span) =>
+                span.getBoundingClientRect()
+              );
+              if (turn === null || words.length === 0) return "the comment or its words not drawn";
+              const comment = turn.getBoundingClientRect();
+              const wordsTop = Math.min(...words.map((line) => line.top));
+              const wordsBottom = Math.max(...words.map((line) => line.bottom));
+              return [
+                comment.top >= top - 1 && comment.bottom <= box.bottom + 1
+                  ? "the comment in sight"
+                  : `the comment from ${Math.round(comment.top - top)} px under the top to ${Math.round(comment.bottom - box.bottom)} px past the bottom`,
+                wordsTop >= top - 1 && wordsBottom <= comment.top + 1
+                  ? "its quoted words above it in sight"
+                  : `its quoted words ${Math.round(wordsTop - top)} px under the top, the comment ${Math.round(comment.top - top)} px`,
+              ].join(", ");
+            },
+            { block: blockId ?? "", mark: markId ?? "" }
+          )
+        )
+        .toBe("the comment in sight, its quoted words above it in sight");
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+const DIAGRAM_STEP = "Ledger --> Mirror";
+
+// SLOW(>=2s): a document that draws a diagram is opened at two comments, from two pages each.
+test("a document opened at a comment draws its diagram and shows the comment's words, in the Inbox and on an issue's Threads tab @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: [
+      "# Mirror runbook",
+      "",
+      "```mermaid",
+      "graph TD",
+      `  ${DIAGRAM_STEP}`,
+      "```",
+      "",
+      `## ${SECTION_HEADING}`,
+      "",
+      ANCHORED_LINE,
+      "",
+      ...WINDOW_NOTES,
+    ].join("\n"),
+    title: "Mirror cold start",
+  });
+  const roots = [];
+  for (const quote of [ANCHOR_QUOTE, DIAGRAM_STEP]) {
+    const root = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote },
+      body: `Does "${quote}" hold?`,
+    });
+    await createComment(issue.key, { body: ANCHORED_REPLY, reply_to: root.id }, asSession());
+    roots.push(root);
+  }
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await holdReadMarks(page);
+    for (const { anchor, id } of roots) {
+      for (const address of [
+        inboxAt(replyRowId(id)),
+        `/issues/${issue.key}/threads/${id}?threads=1`,
+      ]) {
+        await page.goto(address);
+        const pane = inboxPane(page);
+        await expect(
+          pane.getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+        ).toBeVisible();
+        const block = pane.locator(
+          `[data-dispatch-thread-anchor="${anchor?.block_id}"] > [data-block-id="${anchor?.block_id}"]`
+        );
+        await expect(block).toBeVisible();
+        await expect(
+          block.locator("xpath=following-sibling::*[1]").locator("[data-inbox-thread-body]")
+        ).toContainText(ANCHORED_REPLY);
+        await restingColumn(page);
+        await expect(
+          pane.locator(`[data-id="${anchor?.mark_id}"] .dispatch-mark-active`).first()
+        ).toBeInViewport();
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a document that draws a diagram is opened at two comments of its source, one after the other.
+test("choosing another comment on the source of a diagram opens the source the reader closed @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const quotes = ["Ledger", "Mirror"];
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `# Runbook\n\n\`\`\`mermaid\ngraph TD\n  ${DIAGRAM_STEP}\n\`\`\``,
+    title: "Mirror cold start",
+  });
+  const roots = [];
+  for (const quote of quotes) {
+    const root = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote },
+      body: `What does "${quote}" keep?`,
+    });
+    await createComment(issue.key, { body: ANCHORED_REPLY, reply_to: root.id }, asSession());
+    roots.push(root);
+  }
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await holdReadMarks(page);
+    await page.goto("/");
+    const pane = inboxPane(page);
+    const source = pane.locator("summary", { hasText: "Mermaid source" });
+    for (const { anchor, id } of roots) {
+      await selectRow(page, replyRowId(id));
+      const words = pane.locator(`[data-id="${anchor?.mark_id}"] .dispatch-mark-active`).first();
+      await expect(
+        pane.getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+      ).toBeVisible();
+      await restingColumn(page);
+      await expect(words).toBeVisible();
+      await expect(words).toBeInViewport();
+      await source.click();
+      await expect(words).toBeHidden();
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 test("an anchored comment has one level-two heading with its subject while its document is read and once the document is drawn", async ({
   browser,
 }) => {
@@ -206,7 +397,7 @@ test("an anchored comment has one level-two heading with its subject while its d
     await holdReadMarks(page);
     const released = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === `/api/v1/artifacts/${artifactId}`,
+      (url) => readsDocument(url, artifactId),
       async (route) => {
         await released.promise;
         await route.fallback();
@@ -394,6 +585,52 @@ test("r puts the caret in the reply box of a thread in a document and of a decis
         ).toBeFocused();
       }
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seed a thread of six replies and open it in the drawer.
+test("by touch at 1280 px, in the drawer, a tap on the lower edge of the fold of earlier replies opens the fold and does not press Mark read under it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+  const root = await createComment(issue.key, { body: "How far back does a replay go?" });
+  let last = root;
+  for (let index = 1; index <= 6; index += 1) {
+    last = await createComment(
+      issue.key,
+      { body: `Reply ${index} about the replay budget.`, reply_to: root.id },
+      asSession()
+    );
+  }
+  await markThreadRead(root.id, last.created_at);
+
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto("/settings");
+    await openInboxDrawer(page);
+    const card = drawer(page).locator("[data-inbox-thread-card]");
+    await card.getByRole("button", { name: /^Thread order/ }).tap();
+    const fold = card.getByRole("button", { name: "Show 4 earlier replies" });
+    const markRead = card.getByRole("button", { exact: true, name: "Mark read" });
+    await markRead.scrollIntoViewIfNeeded();
+    const foldBox = await fold.boundingBox();
+    const markBox = await markRead.boundingBox();
+    if (foldBox === null || markBox === null) throw new Error("the fold or Mark read has no box");
+    expect(markBox.y, "Mark read stands under the fold").toBeGreaterThan(foldBox.y);
+    const x = markBox.x + markBox.width / 2;
+    expect(x, "the tap is over Mark read").toBeLessThan(foldBox.x + foldBox.width);
+    await page.touchscreen.tap(x, foldBox.y + foldBox.height - 2);
+    await expect(
+      card.getByRole("button", { name: "Show fewer replies" }),
+      "the tap opened the fold"
+    ).toHaveAttribute("aria-expanded", "true");
   } finally {
     await alice.close();
   }

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -106,11 +107,11 @@ func (records subscriberRecords) Reads() []subscriberRead {
 		{"GET v2 issue of another stored project", http.MethodGet, issue("v2", subscriberRecordsDiffering), "GET /api/v2/issues/{key}/subscribers"},
 		{"GET v1 document", http.MethodGet, document("v1"), ""},
 		{"GET v2 document", http.MethodGet, document("v2"), "GET /api/v2/artifacts/{id}/subscribers"},
-		{"DELETE v1 issue: an exact topic", http.MethodDelete, issue("v1", records.issue) + "/legacy-exact", ""},
+		{"DELETE v2 issue: an exact topic", http.MethodDelete, issue("v2", records.issue) + "/legacy-exact", "DELETE /api/v2/issues/{key}/subscribers/{session_id}"},
 		{"DELETE v2 issue: notifications.dispatch.> alone", http.MethodDelete, issue("v2", records.issue) + "/dispatch-wide", "DELETE /api/v2/issues/{key}/subscribers/{session_id}"},
 		{"DELETE v2 document: no matching topic", http.MethodDelete, document("v2") + "/other-issue", "DELETE /api/v2/artifacts/{id}/subscribers/{session_id}"},
 		{"DELETE v2 issue: every issue of the project alone", http.MethodDelete, issue("v2", records.issue) + "/project-wide", "DELETE /api/v2/issues/{key}/subscribers/{session_id}"},
-		{"DELETE v1 issue of another stored project", http.MethodDelete, issue("v1", subscriberRecordsDiffering) + "/differing-project", ""},
+		{"DELETE v2 issue of another stored project", http.MethodDelete, issue("v2", subscriberRecordsDiffering) + "/differing-project", "DELETE /api/v2/issues/{key}/subscribers/{session_id}"},
 		{"DELETE v2 document: an exact topic", http.MethodDelete, document("v2") + "/document-exact", "DELETE /api/v2/artifacts/{id}/subscribers/{session_id}"},
 	}
 }
@@ -251,7 +252,7 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 		}
 		if response.Code == http.StatusAccepted {
 			apitest.RequestNamedBy(t, subscribers.name, response)
-		} else if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); refusal.Code == "" || refusal.Error == "" {
+		} else if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code == "" || refusal.Error == "" {
 			t.Errorf("%s (%s) is refused with %+v, want a code and its words", subscribers.name, subscribers.target, refusal)
 		}
 	}
@@ -280,10 +281,10 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 			if target != crowded {
 				contract.Hold(t, issueList, response)
 			}
-			var answered []core.SubscriberForTest
+			var answered []conversationkit.SubscriberForTest
 			if target == crowded {
-				answered = apitest.DecodeBody[[]core.SubscriberForTest](t, response)
-			} else if onePage := apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response); onePage.Total != crowd {
+				answered = apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response)
+			} else if onePage := apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, response); onePage.Total != crowd {
 				t.Errorf("GET %s answers a total of %d, want %d", target, onePage.Total, crowd)
 			} else {
 				answered = onePage.Items
@@ -308,12 +309,12 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 		case response.Code != http.StatusOK:
 			t.Errorf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 		case version == "v1":
-			if rows := apitest.DecodeBody[[]core.SubscriberForTest](t, response); len(rows) != 0 || response.Body.String() != "[]\n" {
+			if rows := apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response); len(rows) != 0 || response.Body.String() != "[]\n" {
 				t.Errorf("GET %s answers %q, want []", target, response.Body.String())
 			}
 		default:
 			contract.Hold(t, issueList, response)
-			if onePage := apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response); len(onePage.Items) != 0 || onePage.Total != 0 {
+			if onePage := apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, response); len(onePage.Items) != 0 || onePage.Total != 0 {
 				t.Errorf("GET %s answers %+v, want no item", target, onePage)
 			}
 		}

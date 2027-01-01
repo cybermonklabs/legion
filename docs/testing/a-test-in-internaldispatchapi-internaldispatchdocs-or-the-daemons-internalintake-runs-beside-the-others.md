@@ -1,7 +1,7 @@
 # A test in `internal/dispatch/api`, `internal/dispatch/docs` or the daemon's `internal/intake` runs beside the others
 
 Each test package of `packages/envoy/internal/dispatch/api` (`tests/<subject>`), `packages/envoy/internal/dispatch/docs` and `packages/daemon/internal/intake` holds to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other).
-Each `TestMain` limits how many tests run at once: 8 in each of the API's test packages, 6 in docs, and 8 in each of `intake_test`'s two Bazel shards.
+Each `TestMain` limits how many tests run at once: 8 in each of the API's test packages, 6 in docs, and 8 in each of the two Bazel shards of `intake_test_shard_1` (`shard_count = 2`).
 Each intake shard starts its own PostgreSQL server and pool of eight NATS servers.
 Each test already has a database and a server or document service of its own (`storetest.Open`;
 in intake `testpg.Clone` and a NATS server of `testnats`' pool, one per test that holds one), so run alone it spends most of its time waiting on Postgres while the machine's other cores sit idle.

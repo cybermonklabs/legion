@@ -44,6 +44,37 @@ for (const ending of ["close", "end"] as const) {
   });
 }
 
+test("RD7: a put-off message comes again from memory where the page of a new reading hides it", async () => {
+  const b = new Bench();
+  b.hold = "session";
+  const mail = openSessionMail(b.opening());
+  await b.run(250);
+  b.store(1);
+  await b.run(500);
+  b.break();
+  await b.run(500);
+  b.comeBack();
+  await b.run(3_000);
+  b.store(2);
+  b.store(3);
+  await b.run(3_000);
+  b.answer("m2", "not-now");
+  b.answer("m1", "not-now");
+  b.answer("m3", "handled");
+  b.service.hide(SESSION, 2n, true);
+  await b.run(4_900);
+  expect(b.seen).toEqual(["m1", "m2", "m3"]);
+  await b.run(1_000);
+  expect(b.seen).toEqual(["m1", "m2", "m3", "m1", "m2"]);
+  b.answer("m1", "handled");
+  await b.run(60_000);
+  expect(b.service.place(SESSION).seq).toBe(1n);
+  b.answer("m2", "handled");
+  await b.run(1_000);
+  expect(b.service.place(SESSION).seq).toBe(3n);
+  await mail.close(0);
+});
+
 test("an unsaved list retries after five seconds without blocking mail", async () => {
   const b = new Bench();
   b.save = async () => {
@@ -196,6 +227,34 @@ test("end transfers handled ids above unanswered receipts, not open copies", asy
   expect(ends[0]?.at).toBe(presence[0]?.at);
   expect((ends[0]?.at ?? Infinity) - b.startedAt).toBeLessThanOrEqual(3300);
 });
+
+for (const ending of ["close", "end"] as const)
+  test(`rule 14: ${ending} waits for a role's open message before either end, and no heartbeat goes between them`, async () => {
+    const b = new Bench();
+    b.hold = "role";
+    b.start(true);
+    await b.run(100);
+    b.roles.store("for the role");
+    await b.run(85_000);
+    expect(b.open.has("for the role")).toBe(true);
+    const from = b.clock.now();
+    void b.mail[ending](20_000);
+    await b.run(8_000);
+    b.answer("for the role", "handled");
+    await b.run(2_000);
+    const sent = b.sent.flatMap(({ at, subject, data }) => {
+      const [, , , verb] = subject.split(".");
+      if (at < from) return [];
+      if (verb === "heartbeat")
+        return ["end" in decodeHeartbeatRequest(data, SESSION) ? "presence ends" : "heartbeat"];
+      return verb === "list" && "end" in decodeSessionListRequest(data) ? ["list ends"] : [];
+    });
+    expect(sent).toEqual([
+      "heartbeat",
+      ...(ending === "end" ? ["list ends"] : []),
+      "presence ends",
+    ]);
+  });
 
 test("stopping inside give starts no later buffered message", async () => {
   const b = new Bench();

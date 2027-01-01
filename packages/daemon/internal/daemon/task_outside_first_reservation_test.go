@@ -809,11 +809,19 @@ func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T)
 // opens the task it released, once.
 func TestAnOutsideTaskReleasedOnAClosedSourceOpensOnceTheSourceOpens(t *testing.T) {
 	t.Parallel()
+	t.Run("closed at the snapshot", func(t *testing.T) { checkOutsideTaskReopensAfterSourceClose(t, false) })
+	t.Run("closed between the snapshot and the open", func(t *testing.T) { checkOutsideTaskReopensAfterSourceClose(t, true) })
+}
+
+func checkOutsideTaskReopensAfterSourceClose(t *testing.T, closesDuringRelease bool) {
+	t.Helper()
 	ctx := t.Context()
 	st, take := newOutsideBeforeReservation(t)
 	var sourceOpen atomic.Bool
+	sourceOpen.Store(closesDuringRelease)
 	var closed atomic.Pointer[dispatch.TaskRelease]
 	var opens atomic.Int32
+	var refusals atomic.Int32
 	snapshot := func() dispatch.WorkflowSnapshot {
 		source := outsideBeforeReservationSnapshot(take, true)
 		source.Open = sourceOpen.Load()
@@ -839,11 +847,14 @@ func TestAnOutsideTaskReleasedOnAClosedSourceOpensOnceTheSourceOpens(t *testing.
 				return
 			}
 			at := time.Now()
-			closed.CompareAndSwap(nil, &dispatch.TaskRelease{Task: take.Task, ReleaseID: request.ReleaseID, ClosedAt: &at,
-				Launches: []dispatch.TaskLaunchEnd{}, ScopeEndCensus: true})
+			if closed.CompareAndSwap(nil, &dispatch.TaskRelease{Task: take.Task, ReleaseID: request.ReleaseID, ClosedAt: &at,
+				Launches: []dispatch.TaskLaunchEnd{}, ScopeEndCensus: true}) {
+				sourceOpen.Store(false)
+			}
 			writeOutsideTaskTestJSON(t, w, closed.Load())
 		case "POST " + path + "open":
 			if !sourceOpen.Load() {
+				refusals.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusConflict)
 				_ = json.NewEncoder(w).Encode(map[string]string{"code": dispatch.IssueClosedCode, "error": "the issue is closed"})
@@ -859,22 +870,56 @@ func TestAnOutsideTaskReleasedOnAClosedSourceOpensOnceTheSourceOpens(t *testing.
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
-		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
-	work.taskIssues = &taskIssueQueue{client: client, work: work}
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now, life: ctx}
+	reopened := make(chan struct{})
+	applied := make(chan error, 1)
+	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot) error {
+		err := work.applyOutsideTasks(ctx, current, client, nil)
+		applied <- err
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue.ready = reopened
+	work.taskIssues = queue
 	if err := work.releaseExecutingTeamTasks(ctx, record.OutboxRow{Issue: custodyTestIssue}, true); err != nil || closed.Load() == nil || opens.Load() != 0 {
 		t.Fatalf("the team's stop on a closed source = %v, closed %v, %d opens; want the close and no open", err, closed.Load(), opens.Load())
+	}
+	var wantRefusals int32
+	if closesDuringRelease {
+		wantRefusals = 1
+	}
+	if got := refusals.Load(); got != wantRefusals {
+		t.Fatalf("Dispatch refused %d opens while closed, want %d", got, wantRefusals)
+	}
+	queue.mu.Lock()
+	queued := queue.issues[take.Issue] != nil
+	queue.mu.Unlock()
+	if !queued {
+		t.Fatal("the release did not queue a reread of its outside source")
 	}
 	if sources, err := st.UnreleasedOutsideTaskSources(ctx, custodyTestIssue, take.TeamRun); err != nil || len(sources) != 0 {
 		t.Fatalf("the team still owes a release to %v (%v) after its end was proved", sources, err)
 	}
-	if err := work.applyOutsideTasks(ctx, snapshot(), client); err != nil || opens.Load() != 0 {
+	if err := work.applyOutsideTasks(ctx, snapshot(), client, nil); err != nil || opens.Load() != 0 {
 		t.Fatalf("a read of the closed source = %v with %d opens, want none", err, opens.Load())
 	}
 	sourceOpen.Store(true)
-	for _, read := range []string{"the first read of the open source", "a second read"} {
-		if err := work.applyOutsideTasks(ctx, snapshot(), client); err != nil {
-			t.Fatalf("%s: %v", read, err)
+	close(reopened)
+	select {
+	case err := <-applied:
+		if err != nil {
+			t.Fatalf("the queued read of the reopened source failed: %v", err)
 		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the queued read did not reconcile the reopened source")
+	}
+	if opens.Load() != 1 {
+		t.Fatalf("the queued read made %d opens of the released task, want 1", opens.Load())
+	}
+	if err := work.applyOutsideTasks(ctx, snapshot(), client, nil); err != nil {
+		t.Fatalf("a second read of the open source: %v", err)
 	}
 	if opens.Load() != 1 {
 		t.Fatalf("the open source's task the stopped team released has %d opens, want 1", opens.Load())

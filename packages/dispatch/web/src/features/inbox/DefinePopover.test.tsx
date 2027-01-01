@@ -1,14 +1,14 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import type { ArtifactText } from "@legion/contracts";
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
-import type { ArtifactText, Definition } from "../../api/types";
 import * as loader from "../../components/panel-parts-loader";
 import { resetPanelParts } from "../../components/panel-parts-store";
 import * as rum from "../../lib/rum";
@@ -203,6 +203,21 @@ test("a scroll of the page moves the popover with the words while they are in vi
     window.dispatchEvent(new Event("scroll"));
   });
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("the popover opens at the words where they stand when it opens, not where they stood when the menu found them", async () => {
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
+  );
+  giveTheWindowASize();
+  const range = {
+    commonAncestorContainer: document.body,
+    getBoundingClientRect: () => new DOMRect(200, 300, 80, 20),
+  } as unknown as Range;
+  renderPopover({ range, rect: new DOMRect(40, 40, 80, 20) });
+  const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
+  expect(await within(dialog).findByText("A timed claim on a shard.")).toBeTruthy();
+  expect(await placed(dialog)).toEqual([200, 326]);
 });
 
 test("an open popover takes no focus and adds no stop to the way Tab goes through the page", async () => {

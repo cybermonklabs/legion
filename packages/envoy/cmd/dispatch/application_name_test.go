@@ -121,7 +121,7 @@ func TestDispatchChildApplicationNameHonorsFinalWithoutAndEmptyDatabaseURL(t *te
 		without []string
 		want    string
 	}{
-		{"without removes identity before gate", map[string]string{"DISPATCH_TEST_APPLICATION_NAME": "hidden-identity", "DISPATCH_TEST_HOOKS": ""}, []string{"DISPATCH_TEST_APPLICATION_NAME", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}, ""},
+		{"without removes identity before gate", map[string]string{"DISPATCH_TEST_APPLICATION_NAME": "hidden-identity"}, append(hookSettingNames(), "DISPATCH_TEST_APPLICATION_NAME"), ""},
 		{"present empty database URL wins", map[string]string{"DATABASE_URL": "", "DISPATCH_TEST_APPLICATION_NAME": "hidden-identity"}, nil, "DATABASE_URL"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -167,7 +167,6 @@ func TestMigrateChildrenSelectApplicationName(t *testing.T) {
 				options.Env[name] = value
 			}
 			const application = "dispatch-migrate-child-identity"
-			options.Env["DISPATCH_TEST_HOOKS"] = "1"
 			command := releaseCommand(t, namedApplication(options.Env, application), row.args...)
 			command.Dir = options.Dir
 			process := cmdtest.Start(t, row.name, command)

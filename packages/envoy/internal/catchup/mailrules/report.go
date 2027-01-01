@@ -15,8 +15,9 @@ type ReportReason struct {
 	DirectMail *bool
 }
 
-// ReportFacts keeps unread inputs distinct from negative facts.
+// ReportFacts keeps unread inputs distinct from negative facts. An age that was not read is nil.
 // LogID is the present log; SessionLogID is the identity in the session's behind mark.
+// Move is the change that led the session away, and MovingChange the one of the open move, 0 while it has none.
 type ReportFacts struct {
 	Now                  int64
 	LogID                string
@@ -39,23 +40,22 @@ type ReportFacts struct {
 	MoveUnknown          bool
 	Move                 uint64
 	MoveSince            int64
+	MovingChange         uint64
 	FanoutKnown          bool
 	FanoutPassed         uint64
 	LogLast              uint64
 	FanoutWrittenAt      int64
 	FanoutStopped        bool
 	FanoutWhy            string
-	FanoutLagMS          int64
+	FanoutLagMS          *int64
 	SessionBehindKnown   bool
 	SessionBehind        bool
 	SessionLogID         string
 	SessionFrom          uint64
-	SessionLagMS         int64
+	SessionLagMS         *int64
 	SessionSince         int64
-	NewestKnown          bool
 	NewestNotThere       bool
 	NewestSeq            uint64
-	NextKnown            bool
 	NextSeq              uint64
 	RightUnread          bool
 	CopyUnread           bool
@@ -72,14 +72,10 @@ type ReportFacts struct {
 	ProgramsKnown        bool
 	ProgramRunning       bool
 	MailProgramRunning   bool
-	ConnectionKnown      bool
 	NoConnectionEnd      bool
-	PlaceKnown           bool
 	PlaceWrong           bool
 	WrongPlaceSession    string
-	BuildKnown           bool
 	BuildRefused         bool
-	SettingsKnown        bool
 	StoreSettings        bool
 	OwnMailWaits         bool
 	OwnMailWaitsFor      string
@@ -117,10 +113,10 @@ func ReportReasons(f ReportFacts) []ReportReason {
 		out = append(out, ReportReason{Code: "old_path", Change: &v})
 	}
 	if f.MoveKnown && f.Moving {
-		v, c := f.MoveSince, f.Move
+		v, c := f.MoveSince, f.MovingChange
 		out = append(out, ReportReason{Code: "moving", Since: &v, Change: &c})
 	}
-	if f.MoveKnown && f.MoveUnknown {
+	if f.MoveUnknown {
 		add("move_unknown")
 	}
 	var entry *ListEntry
@@ -144,31 +140,31 @@ func ReportReasons(f ReportFacts) []ReportReason {
 		v := f.FanoutWrittenAt
 		out = append(out, ReportReason{Code: "fanout_still", Since: &v, Why: f.FanoutWhy})
 	}
-	if f.FanoutKnown && f.FanoutLagMS > 60000 {
+	if f.FanoutKnown && f.FanoutLagMS != nil && *f.FanoutLagMS > 60000 {
 		add("fanout_behind")
 	}
 	if f.SessionBehindKnown && f.SessionBehind {
 		since := f.SessionSince
 		reason := ReportReason{Code: "session_behind", Since: &since}
 		if f.LogID != "" && f.SessionLogID == f.LogID {
-			v, lag := f.SessionFrom, f.SessionLagMS
-			reason.LogSeq, reason.LagMS = &v, &lag
+			v := f.SessionFrom
+			reason.LogSeq, reason.LagMS = &v, f.SessionLagMS
 		}
 		out = append(out, reason)
 	}
-	if f.NewestKnown && f.NewestNotThere {
+	if f.NewestNotThere {
 		v := f.NewestSeq
 		out = append(out, ReportReason{Code: "newest_not_there", Seq: &v})
 	}
-	if f.NextKnown && f.RightUnread {
+	if f.RightUnread {
 		v := f.NextSeq
 		out = append(out, ReportReason{Code: "right_unread", Seq: &v})
 	}
-	if f.NextKnown && f.CopyUnread && f.Now-f.CopyUnreadSince < 600000 {
+	if f.CopyUnread && f.Now-f.CopyUnreadSince < 600000 {
 		v, since := f.NextSeq, f.CopyUnreadSince
 		out = append(out, ReportReason{Code: "copy_unread", Seq: &v, Since: &since})
 	}
-	if f.NextKnown && f.CopyTooYoung {
+	if f.CopyTooYoung {
 		v := f.NextSeq
 		out = append(out, ReportReason{Code: "copy_too_young", Seq: &v})
 	}
@@ -178,10 +174,10 @@ func ReportReasons(f ReportFacts) []ReportReason {
 	if f.ProgramsKnown && f.ProgramRunning && !f.MailProgramRunning {
 		add("no_mail_program")
 	}
-	if f.ConnectionKnown && f.NoConnectionEnd {
+	if f.NoConnectionEnd {
 		add("no_connection_end")
 	}
-	if f.NextKnown && f.OldMail {
+	if f.OldMail {
 		v := f.NextSeq
 		out = append(out, ReportReason{Code: "old_mail", Seq: &v})
 		if f.ReaderKnown && (!f.ReaderRunning || !f.ConsumerPresent) {
@@ -215,13 +211,13 @@ func ReportReasons(f ReportFacts) []ReportReason {
 		since := f.LookSince
 		out = append(out, ReportReason{Code: "look_open", Session: f.LookSession, Since: &since})
 	}
-	if f.PlaceKnown && f.PlaceWrong {
+	if f.PlaceWrong {
 		out = append(out, ReportReason{Code: "place_wrong", Session: f.WrongPlaceSession})
 	}
-	if f.BuildKnown && f.BuildRefused {
+	if f.BuildRefused {
 		add("build_refused")
 	}
-	if f.SettingsKnown && f.StoreSettings {
+	if f.StoreSettings {
 		add("store_settings")
 	}
 	return out

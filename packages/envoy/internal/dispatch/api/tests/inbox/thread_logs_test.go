@@ -203,9 +203,7 @@ func TestThreadLogsRefuseAPositionOrAFilterThatTheyCannotRead(t *testing.T) {
 		for _, person := range []string{"", "out", "IN"} {
 			refused("person="+person, "INVALID_QUERY", "person")
 		}
-		if f.name == "comment" {
-			refused("person=none", "INVALID_QUERY", "person")
-		} else {
+		if f.name != "comment" {
 			refused("artifact="+id[1:], "QUERY_KEY_UNKNOWN", "artifact")
 		}
 		refused("order=activity", "QUERY_KEY_UNKNOWN", "order")

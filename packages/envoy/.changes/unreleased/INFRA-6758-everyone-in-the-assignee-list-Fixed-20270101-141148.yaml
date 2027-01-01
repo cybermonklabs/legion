@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The Inbox's Assignee list now always starts with Everyone. Choosing it over your own list or
+  over chosen people lists everyone's items and puts assignee=everyone in the address, as Clear
+  assignee does. Before, the row showed only once Everyone was already chosen, and pressing it went
+  back to your own list.
+time: 2027-01-01T14:11:48Z
+custom:
+    Issue: INFRA-6758

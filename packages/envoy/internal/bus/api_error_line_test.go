@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log, and the read with none sets os.Stderr.
@@ -90,6 +91,11 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 	if _, err := admin.UpdateStream(&info.Config); err != nil {
 		t.Fatalf("give the stream interest retention: %v", err)
 	}
+	const bucket = "api_error_lines"
+	counted, err := EnsureKeyValue(ctx, conn, admin, &nats.KeyValueConfig{Bucket: bucket, History: 3, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
 	const absent = 4242
 	kv, err := EnsureKeyValue(ctx, client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: "api_error_line", Storage: nats.MemoryStorage})
 	if err != nil {
@@ -143,9 +149,35 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 			want: eventlinetest.APIError{Family: "STREAM.INFO", Caller: "StreamEpochFromLeader", Code: 10059},
 		},
 		{
+			name: "the list of the records of moves, whose bucket does not exist",
+			read: func() error {
+				_, err := ListSubjects(ctx, TransferReads(client), "KV_"+native.TransfersBucket, "$KV."+native.TransfersBucket+".>")
+				return err
+			},
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.INFO", Caller: "wholeListRequests.RequestWithContext", Code: 10059},
+		},
+		{
 			name: "the retention durable, which does not exist",
 			read: expiryStream,
 			want: eventlinetest.APIError{Family: "CONSUMER.INFO", Caller: "Client.keptToMaxAge", Code: 10014},
+		},
+		{
+			name:    "the newest value of a key that has none",
+			read:    func() error { _, err := counted.valueFromLeader(ctx, "absent", 0); return err },
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "KeyValue.askLeader", Code: 10037},
+		},
+		{
+			name: "the count of a key's values, with the bucket deleted", prepare: func() error { return admin.DeleteStream("KV_" + bucket) },
+			read: func() error {
+				var asks LeaderAsks
+				asks.unanswered.Store(true)
+				_, _, err := counted.valuesListed(asks.Share(ctx), "absent")
+				return err
+			},
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.INFO", Caller: "KeyValue.subjectsPageAt", Code: 10059},
 		},
 		{
 			name: "the stream's settings, with the stream deleted", prepare: func() error { return admin.DeleteStream(Stream) },
@@ -165,71 +197,6 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 			}
 			if got, want := lines.APIErrors(t), []eventlinetest.APIError{row.want}; !slices.Equal(got, want) {
 				t.Fatalf("the read wrote the API error lines %+v, want %+v", got, want)
-			}
-		})
-	}
-}
-
-//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestAReadOfThePrivacyAnswerWritesOneLineForEachErrorAnswer(t *testing.T) {
-	const misdirected = "envoy.test.privacy.list"
-	url := testnats.URL(t)
-	relay := testnats.StartUnansweredRelayOn(t, url, jsAPI("STREAM.INFO", privacyAnswerStream))
-	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithKeepClock(clocktest.Held()), WithStreamSubjectsRefresh(time.Hour))...)
-	if err != nil {
-		t.Fatalf("connect the stream's owner through the relay: %v", err)
-	}
-	t.Cleanup(func() { closeClient(t, client) })
-	admin := testnats.Connect(t, url)
-	testnats.RespondOn(t, admin, misdirected, `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`)
-	adminJS, err := admin.JetStream()
-	if err != nil {
-		t.Fatalf("open the admin's JetStream: %v", err)
-	}
-	for _, row := range []struct {
-		name    string
-		prepare func() error
-		refusal error
-		want    []eventlinetest.APIError
-	}{
-		{
-			name: "no bucket",
-			want: []eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "readPrivacyAnswerOnce", Code: 10059}},
-		},
-		{
-			name: "a bucket without the answer",
-			prepare: func() error {
-				_, err := adminJS.CreateKeyValue(&nats.KeyValueConfig{Bucket: PrivacyAnswerBucket, Storage: nats.MemoryStorage})
-				return err
-			},
-			want: []eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "readPrivacyAnswerOnce", Code: 10037}},
-		},
-		{
-			name: "a bucket without the answer, whose list is refused",
-			prepare: func() error {
-				relay.Misdirect(0, 1, misdirected)
-				return nil
-			},
-			refusal: nats.ErrStreamNotFound,
-			want: []eventlinetest.APIError{
-				{Family: "STREAM.MSG.GET", Caller: "readPrivacyAnswerOnce", Code: 10037},
-				{Family: "STREAM.INFO", Caller: "wholeListRequests.RequestWithContext", Code: 10059},
-			},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if row.prepare != nil {
-				if err := row.prepare(); err != nil {
-					t.Fatalf("prepare the read: %v", err)
-				}
-			}
-			lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
-			entry, err := ReadPrivacyAnswer(testwait.Context(t), client)
-			if !errors.Is(err, row.refusal) || entry.Kind != LeaderAbsent || entry.Revision != 0 {
-				t.Fatalf("the read answered %+v, %v; want no entry and the error %v", entry, err, row.refusal)
-			}
-			if got := lines.APIErrors(t); !slices.Equal(got, row.want) {
-				t.Fatalf("the read wrote the API error lines %+v, want %+v", got, row.want)
 			}
 		})
 	}

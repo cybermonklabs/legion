@@ -53,10 +53,8 @@ func (p partitionedProject) passBesideTheOwedJob(t *testing.T) {
 
 func (p partitionedProject) recordFirstTry(t *testing.T) (recorded bool) {
 	t.Helper()
-	if err := p.db.meaningVectorStep(t.Context(), func(tx pgx.Tx) (err error) {
-		recorded, err = recordMeaningGraphFirstTry(t.Context(), tx, p.key, p.partition, p.graph(MeaningGraphKinds[0]))
-		return err
-	}); err != nil {
+	recorded, err := p.db.recordMeaningGraphFirstTry(t.Context(), p.key, p.partition, p.graph(MeaningGraphKinds[0]))
+	if err != nil {
 		t.Fatal(err)
 	}
 	return recorded
@@ -202,6 +200,24 @@ func TestAFirstTryLeftByAnEarlierReleasesDropHoldsTheKeyUntilTheNextPass(t *test
 	p.holdsKey(t, "after the next pass", false)
 }
 
+func TestAFirstTryThatGetsNoConnectionDoesNotCallItsProjectBusy(t *testing.T) {
+	t.Parallel()
+	p, free := partitionAwaitingItsGraph(t)
+	free()
+	stat := p.db.Pool.Stat()
+	for range stat.MaxConns() - stat.AcquiredConns() {
+		held, err := p.db.Pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Release()
+	}
+	recorded, err := p.db.recordMeaningGraphFirstTry(t.Context(), p.key, p.partition, p.graph(MeaningGraphKinds[0]))
+	if recorded || !errors.Is(err, errFirstTryNoConnection) {
+		t.Fatalf("the first try beside a full pool = %t, %v, want %v", recorded, err, errFirstTryNoConnection)
+	}
+}
+
 func TestAFirstTryAsksWhetherItsProjectIsHiddenUnderTheOwnerLock(t *testing.T) {
 	t.Parallel()
 	t.Run("hidden after the pass read it", func(t *testing.T) {
@@ -224,13 +240,16 @@ func TestAFirstTryAsksWhetherItsProjectIsHiddenUnderTheOwnerLock(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if recorded, err := recordMeaningGraphFirstTry(ctx, tx, p.key, p.partition, p.graph(MeaningGraphKinds[0])); err != nil || !recorded {
+		if err := LockOwner(ctx, tx, ProjectOwner(p.key)); err != nil {
+			t.Fatal(err)
+		}
+		if recorded, err := recordMeaningGraphFirstTryInTx(ctx, tx, p.key, p.partition, p.graph(MeaningGraphKinds[0])); err != nil || !recorded {
 			t.Fatalf("record the first try: %t, %v", recorded, err)
 		}
 		switched := make(chan error, 1)
 		go func() { switched <- p.switchUnderItsLock(ctx, "private", 1, "preparing") }()
 		testwait.Until(t, "the switch to wait for the first try", func() (int, bool) {
-			return p.waitingFor(t, int(tx.Conn().PgConn().PID()))
+			return p.waitingFor(t, int(BackendPID(tx)))
 		})
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
@@ -252,7 +271,10 @@ func TestAFirstTryAsksWhetherItsProjectIsHiddenUnderTheOwnerLock(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-		if _, err := lockMeaningVectorPartition(t.Context(), tx, "OTHER", ProjectOwner("OTHER")); err != nil {
+		if err := LockOwner(t.Context(), tx, ProjectOwner("OTHER")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lockMeaningVectorPartition(t.Context(), tx, "OTHER"); err != nil {
 			t.Fatal(err)
 		}
 		p.heldTurns(t)
@@ -340,6 +362,38 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 		}
 		requireBuilt(t, p.db, "the pass after the write", graphsOf(p.partition))
 	})
+	type pass struct {
+		built []string
+		err   error
+	}
+	startPass := func(t *testing.T, db *Store) <-chan pass {
+		passed := make(chan pass, 1)
+		go func() {
+			built, err := db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{})
+			passed <- pass{built, err}
+		}()
+		return passed
+	}
+	t.Run("a write of this process holds the project", func(t *testing.T) {
+		t.Parallel()
+		p, free := partitionAwaitingItsGraph(t)
+		free()
+		holder, release := p.holdInTurn(t)
+		endStatementSnapshot(t, holder)
+		passed := startPass(t, p.db)
+		waiting := testwait.Until(t, "the pass to wait for the project in memory, or to end", func() (int, bool) {
+			waiting := p.db.Pool.WritersInMemoryForTest()
+			return waiting, waiting == 1 || len(passed) > 0
+		})
+		if waiting != 1 {
+			t.Errorf("%d steps wait in memory for the project, want the first try", waiting)
+		}
+		got := testwait.Receive(t, "the pass beside a write of this process", passed)
+		requireGraphs(t, "the pass beside a write of this process", got.built, got.err, graphsOf("meaning_vectors_p_labl"))
+		p.requireNoFirstTries(t)
+		release()
+		requireBuilt(t, p.db, "the pass after the write", graphsOf(p.partition))
+	})
 	t.Run("the project is hidden while its row waits", func(t *testing.T) {
 		t.Parallel()
 		p, free := partitionAwaitingItsGraph(t)
@@ -356,17 +410,9 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 			t.Fatal(err)
 		}
 		endStatementSnapshot(t, tx)
-		type pass struct {
-			built []string
-			err   error
-		}
-		passed := make(chan pass, 1)
-		go func() {
-			built, err := p.db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{})
-			passed <- pass{built, err}
-		}()
+		passed := startPass(t, p.db)
 		testwait.Until(t, "the pass to wait for the project's owner", func() (int, bool) {
-			return p.waitingFor(t, int(tx.Conn().PgConn().PID()))
+			return p.waitingFor(t, int(BackendPID(tx)))
 		})
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)

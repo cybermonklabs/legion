@@ -3,6 +3,7 @@ package asks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -74,9 +75,18 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 	if len(ids) == 0 {
 		return beside.Give
 	}
-	events.QueueOpenedEventIDs(ctx, b, ids, beside.Opened)
+	refused := r.queueAsOwner(ctx, b, store.OwnerReadsAskOpenings, func(b *pgx.Batch) error {
+		events.QueueOpenedEventIDs(ctx, b, ids, beside.Opened)
+		return nil
+	})
+	give := func(asks []*Ask) error {
+		if refused != nil {
+			return refused
+		}
+		return beside.Give(asks)
+	}
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		return beside.Give
+		return give
 	}
 	if hangs >= reworded {
 		beside.Reworded = map[string]model.TextRewrite{}
@@ -85,10 +95,11 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 	if planned {
 		store.QueueLocalSetting(b, "plan_cache_mode", "force_generic_plan")
 	}
-	var refused error
 	if hangs >= mentioned {
 		beside.Mentions = make(map[string]int, len(ids))
-		refused = refs.QueueAskBacklinkCounts(ctx, b, who, ids, beside.Mentions)
+		refused = errors.Join(refused, r.queueAsOwner(ctx, b, store.OwnerCountsAskMentions, func(b *pgx.Batch) error {
+			return refs.QueueAskBacklinkCounts(ctx, b, who, ids, beside.Mentions)
+		}))
 	}
 	if hangs >= parted {
 		beside.Parts = refs.QueueAskPartRows(b, ids)
@@ -96,12 +107,16 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 	if planned {
 		store.QueueLocalSetting(b, "plan_cache_mode", "auto")
 	}
-	return func(asks []*Ask) error {
-		if refused != nil {
-			return refused
-		}
-		return beside.Give(asks)
+	return give
+}
+
+func (r *Reads) queueAsOwner(ctx context.Context, b *pgx.Batch, rule store.OwnerRule, queue func(b *pgx.Batch) error) error {
+	if !store.RunsAsRequest(r.tx) {
+		return queue(b)
 	}
+	var refused error
+	err := store.QueueReadAsOwner(ctx, r.tx, b, rule, func(b *pgx.Batch) { refused = queue(b) })
+	return errors.Join(err, refused)
 }
 
 func distinctIDs(asks []*Ask) []string {
@@ -198,8 +213,9 @@ func (r *Reads) rewordingOf(row rewordingRow) (*model.TextRewrite, error) {
 			}
 			rewritten = &model.TextRewrite{
 				State: model.RewriteRewritten, By: record.By, At: row.editedAt.UTC(), Instructions: record.Reason,
-				Reason:   r.Kept(record.Kept),
-				Original: model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple},
+				Reason:       r.Kept(record.Kept),
+				Original:     model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple},
+				BlockReceipt: record.BlockReceipt,
 			}
 			if record.Original != nil {
 				rewritten.Original = *record.Original

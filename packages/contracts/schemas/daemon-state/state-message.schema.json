@@ -382,6 +382,9 @@
         "keep_volume": {
           "type": "boolean"
         },
+        "keep_volume_limit": {
+          "type": "integer"
+        },
         "metadata": {
           "$ref": "#/definitions/ApiMetadataSettings"
         },
@@ -738,6 +741,12 @@
           },
           "type": "array"
         },
+        "native_nats_urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "nats_urls": {
           "items": {
             "type": "string"
@@ -779,9 +788,6 @@
         },
         "port": {
           "type": "integer"
-        },
-        "private_name_rules_file": {
-          "type": "string"
         },
         "probe_interval_seconds": {
           "type": "integer"

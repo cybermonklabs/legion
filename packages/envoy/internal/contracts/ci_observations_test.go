@@ -403,6 +403,120 @@ func TestAStatusIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 	}
 }
 
+func TestAWorkflowRunEndsAtItsLastUpdateOnceItsStatusIsCompleted(t *testing.T) {
+	t.Parallel()
+	const updated = "2026-11-19T15:08:00Z"
+	for status, want := range map[string]string{"completed": updated, "in_progress": "", "queued": "", "": ""} {
+		run := map[string]any{"id": 701, "head_sha": "abcdef1234567890", "check_suite_id": 501, "event": "pull_request",
+			"run_attempt": 2, "run_started_at": "2026-11-19T15:05:00Z", "updated_at": updated, "status": status}
+		delivered := GithubSuiteEventObservations("workflow_run", map[string]any{"action": "completed", "workflow_run": run})
+		read, ok := GithubWorkflowRunObservation("example-org", "example-repo", run)
+		if len(delivered) != 1 || !ok || delivered[0].RunEndedAt != want || read.RunEndedAt != want {
+			t.Errorf("a run with status %q ended at %+v by its message and at %q by a read, want %q", status, delivered, read.RunEndedAt, want)
+		}
+	}
+}
+
+func TestAPostedRunIsKnownByItsWholeLink(t *testing.T) {
+	t.Parallel()
+	for url, want := range map[string]bool{
+		"https://github.com/acme/widgets/runs/150":               true,
+		"https://github.com/acme/runs/runs/150":                  true,
+		"https://github.com/runs/widgets/runs/150":               true,
+		"https://github.com/acme/widgets/actions/runs/9/job/150": false,
+		"https://github.com/acme/runs/actions/runs/9/job/150":    false,
+		"https://github.com/runs/9/actions/runs/9/job/150":       false,
+		"https://github.com/acme/widgets/runs/150/attempts/2":    false,
+		"https://github.com/acme/widgets/runs/":                  false,
+		"https://github.com//widgets/runs/150":                   false,
+		"https://example.com/acme/widgets/runs/150":              false,
+		"": false,
+	} {
+		if got := GithubPostedRunURL(url); got != want {
+			t.Errorf("%q is the page of a posted run: %t, want %t", url, got, want)
+		}
+	}
+}
+
+func TestAJobIsKnownByTheLinkThatNamesIt(t *testing.T) {
+	t.Parallel()
+	for url, want := range map[string]bool{
+		"https://github.com/acme/widgets/actions/runs/9/job/150":            true,
+		"https://github.com/acme/widgets/actions/runs/9/job/151":            false,
+		"https://github.com/acme/widgets/actions/runs/9/job/1500":           false,
+		"https://github.com/acme/widgets/actions/runs/9/attempts/2/job/150": false,
+		"https://github.com/acme/widgets/runs/150":                          false,
+		"https://example.com/acme/widgets/actions/runs/9/job/150":           false,
+		"": false,
+	} {
+		if got := GithubJobRunURL(url, 150); got != want {
+			t.Errorf("%q is the page of job 150: %t, want %t", url, got, want)
+		}
+	}
+}
+
+func TestWorkflowNamesSurviveWebhookAndReadNormalization(t *testing.T) {
+	t.Parallel()
+	run := map[string]any{
+		"id": 701, "name": "run fallback", "head_sha": "abcdef1234567890",
+		"check_suite_id": 501, "event": "pull_request", "path": ".github/workflows/experiment-tests.yaml",
+		"run_attempt": 1,
+	}
+	for _, tc := range []struct {
+		name     string
+		workflow map[string]any
+		want     string
+	}{
+		{"workflow name wins", map[string]any{"name": "experiment-tests"}, "experiment-tests"},
+		{"run name fallback", nil, "run fallback"},
+		{"empty workflow fallback", map[string]any{"name": ""}, "run fallback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := GithubSuiteEventObservations("workflow_run", map[string]any{"workflow_run": run, "workflow": tc.workflow})
+			if len(got) != 1 || got[0].Name != tc.want || got[0].RunID != "701" {
+				t.Fatalf("workflow delivery = %+v, want %q and run 701", got, tc.want)
+			}
+		})
+	}
+	got, ok := GithubWorkflowRunObservation("example-org", "example-repo", run)
+	if !ok || got.Name != "run fallback" || got.RunID != "701" {
+		t.Fatalf("workflow read = %+v, %t", got, ok)
+	}
+	delete(run, "name")
+	got, ok = GithubWorkflowRunObservation("example-org", "example-repo", run)
+	if !ok || got.Name != "" {
+		t.Fatalf("unnamed workflow read invented a name: %+v, %t", got, ok)
+	}
+}
+
+func TestASuitesRunCountTellsZeroFromNone(t *testing.T) {
+	t.Parallel()
+	suite := func(edit func(map[string]any)) map[string]any {
+		object := map[string]any{"id": float64(501), "head_sha": "abcdef1234567890", "status": "completed", "app": map[string]any{"id": float64(15368)}}
+		edit(object)
+		return object
+	}
+	for _, tc := range []struct {
+		name  string
+		given any
+		runs  int
+		none  bool
+	}{
+		{"three", float64(3), 3, false}, {"zero", float64(0), 0, true}, {"null", nil, 0, false}, {"negative", float64(-1), 0, false},
+		{"a fraction", 1.5, 0, false}, {"text that is no number", "many", 0, false}, {"past an int32", float64(1 << 40), 1<<31 - 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := GithubCIObservation("check_suite", suite(func(o map[string]any) { o["latest_check_runs_count"] = tc.given }), "example-org", "example-repo", "42")
+			if !ok || got.SuiteLatestRuns != tc.runs || got.SuiteNoRuns != tc.none {
+				t.Fatalf("count %v reads as %d runs, none %t, want %d, %t", tc.given, got.SuiteLatestRuns, got.SuiteNoRuns, tc.runs, tc.none)
+			}
+		})
+	}
+	if got, ok := GithubCIObservation("check_suite", suite(func(map[string]any) {}), "example-org", "example-repo", "42"); !ok || got.SuiteLatestRuns != 0 || got.SuiteNoRuns {
+		t.Fatalf("a suite with no count reads as %+v, want its runs unknown", got)
+	}
+}
+
 func TestAnIDThatIsNoNumberIsNamedWithoutItsText(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, id, want string }{

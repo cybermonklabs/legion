@@ -1,0 +1,14 @@
+# nats-loss-count-that-comes-back: a count that could not be read when a decision began is left out at its verdict, so a loss that came in between takes nothing from it.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestADecisionIsMadeAnewWhenALossOvertakesIt/the_person_becomes_limited_before_the_counts_can_be_read_again
+--- a/packages/envoy/internal/cipher/projectaccess/counts.go
++++ b/packages/envoy/internal/cipher/projectaccess/counts.go
+@@ -141,7 +141,7 @@
+ 			l.expected[name] = true
+ 		}
+ 	}
+-	return slices.ContainsFunc(names, func(name accesscount.Name) bool { return l.asked[name] && before[name] != now[name] })
++	return slices.ContainsFunc(names, func(name accesscount.Name) bool { return l.asked[name] && before[name] != uncounted && before[name] != now[name] })
+ }
+ 
+ // orUncounted answers the count of each of names in read, or uncounted for each where the read failed.

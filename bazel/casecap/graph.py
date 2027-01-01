@@ -173,7 +173,7 @@ def compare(head, before, defaults, problems, *, base_tests=None):
         if (
             base_tests is not None
             and label in defaults
-            and source[0] not in base_tests
+            and not runs_of(source[0]) & base_tests
             and row.cap > DEFAULT
         ):
             problems.append(
@@ -243,6 +243,11 @@ def route(graph, public):
     return chain
 
 
+def runs_of(label):
+    """The targets that show a test of this name runs: itself, or its first part where it is split."""
+    return {label, f"{label}_shard_1"}
+
+
 def case_owners(graph):
     capped = {
         label for label in graph.tests() if "go-case-cap" in graph.values(label, "tags")
@@ -250,7 +255,7 @@ def case_owners(graph):
     return {
         label: match[1]
         for label in capped
-        if (match := re.fullmatch(r"(.+)_shard_[0-9]+", label)) and match[1] in capped
+        if (match := re.fullmatch(r"(.+)_shard_[0-9]+", label)) and capped & runs_of(match[1])
     }
 
 
@@ -437,9 +442,9 @@ def transitive_readers(graph, file):
     while pending:
         for reader in graph.dependents.get(pending.pop(), ()):
             rule = graph.rules.get(reader)
-            # These providers read source sets, export archives or the Go executable
-            # itself, not the supplying rule's default runfiles.
-            if rule and rule.kind in ("go_srcs", "go_export_data", "rig_binaries"):
+            # These providers read source sets or the Go executable itself, not the
+            # supplying rule's default runfiles.
+            if rule and rule.kind in ("go_srcs", "rig_binaries"):
                 continue
             if reader not in reached:
                 reached.add(reader)

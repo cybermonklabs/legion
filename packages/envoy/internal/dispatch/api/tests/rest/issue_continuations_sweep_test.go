@@ -10,11 +10,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -103,7 +104,7 @@ func TestTheMaintenancePassDeletesTheExpiredContinuationAndKeepsTheLiveOne(t *te
 	expired := seedIssueContinuations(t, database, 1, "-1 second")
 	live := seedIssueContinuations(t, database, 1, "15 minutes")
 	requireIssueContinuationsLeft(t, database, "before the pass", slices.Concat(expired, live), nil)
-	api.MaintenancePassForTest(t.Context(), database.Pool)
+	usecases.MaintenancePassForTest(t.Context(), database.Pool)
 	requireIssueContinuationsLeft(t, database, "after one pass", live, expired)
 }
 
@@ -115,12 +116,12 @@ func TestTheMaintenancePassDeletesTheExpiredContinuationAndKeepsTheLiveOne(t *te
 func TestOnePassOfTheContinuationSweepDeletesAtMostOneThousandOldestFirst(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	expired := seedIssueContinuations(t, database, issues.IssueContinuationSweepLimitForTest+1, "-1 second")
+	expired := seedIssueContinuations(t, database, lists.IssueContinuationSweepLimitForTest+1, "-1 second")
 	live := seedIssueContinuations(t, database, 1, "15 minutes")
-	last := expired[issues.IssueContinuationSweepLimitForTest:]
-	api.MaintenancePassForTest(t.Context(), database.Pool)
-	requireIssueContinuationsLeft(t, database, "after the first pass", slices.Concat(last, live), expired[:issues.IssueContinuationSweepLimitForTest])
-	api.MaintenancePassForTest(t.Context(), database.Pool)
+	last := expired[lists.IssueContinuationSweepLimitForTest:]
+	usecases.MaintenancePassForTest(t.Context(), database.Pool)
+	requireIssueContinuationsLeft(t, database, "after the first pass", slices.Concat(last, live), expired[:lists.IssueContinuationSweepLimitForTest])
+	usecases.MaintenancePassForTest(t.Context(), database.Pool)
 	requireIssueContinuationsLeft(t, database, "after the second pass", live, expired)
 }
 
@@ -135,10 +136,10 @@ func TestAFailedContinuationSweepStillLetsTheNextSweepRun(t *testing.T) {
 	records := apitest.SeedSearchRecords(t, database, apitest.SeededSearchRecord{CallerID: "alice"}, apitest.SeededSearchRecord{CallerID: "alice"})
 	apitest.AgeSearchRecord(t, database, records[0], "90 days 1 second")
 	apitest.SeedExec(t, database, "issue_continuations renamed away", `alter table issue_continuations rename to issue_continuations_away`)
-	if err := issues.SweepIssueContinuationsForTest(t.Context(), database.Pool); err == nil {
+	if err := lists.SweepIssueContinuationsForTest(t.Context(), database.Pool); err == nil {
 		t.Fatal("the continuation sweep answered no error with issue_continuations renamed away, so no pass here runs past its failure")
 	}
-	api.MaintenancePassForTest(t.Context(), database.Pool)
+	usecases.MaintenancePassForTest(t.Context(), database.Pool)
 	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, records[1:]) {
 		t.Fatalf("after a pass whose continuation sweep failed the records %v are left, want the one inside its 90 days alone, %s", left, records[1])
 	}
@@ -183,9 +184,9 @@ func TestTheContinuationSweepStopsWithItsPassAndLogsOnlyAFailure(t *testing.T) {
 			pool := storetest.Traced(t, database.Pool, trace, nil)
 			process, shutDown := context.WithCancel(t.Context())
 			defer shutDown()
-			pass, stop := core.WithSweepCutoffForTest(process, ticks, api.MaintenanceSweepInterval)
+			pass, stop := core.WithSweepCutoffForTest(process, ticks, usecases.MaintenanceSweepInterval)
 			defer stop()
-			end := func() { ticks.Advance(api.MaintenanceSweepInterval) }
+			end := func() { ticks.Advance(usecases.MaintenanceSweepInterval) }
 			if c.shutdown {
 				end = shutDown
 			}
@@ -194,9 +195,9 @@ func TestTheContinuationSweepStopsWithItsPassAndLogsOnlyAFailure(t *testing.T) {
 			}
 			logged := apitest.CaptureLog(t)
 			if c.during {
-				stopTheDeleteThatWaitsOnARow(t, database, expired[0], end, func() { api.MaintenancePassForTest(pass, pool) })
+				stopTheDeleteThatWaitsOnARow(t, database, expired[0], end, func() { usecases.MaintenancePassForTest(pass, pool) })
 			} else {
-				api.MaintenancePassForTest(pass, pool)
+				usecases.MaintenancePassForTest(pass, pool)
 			}
 			if deletes != c.deletes {
 				t.Errorf("the pass started %d deletes of the continuations, want %d", deletes, c.deletes)
@@ -217,7 +218,7 @@ func TestTheContinuationSweepStopsWithItsPassAndLogsOnlyAFailure(t *testing.T) {
 				return
 			}
 			requireIssueContinuationsLeft(t, database, "after the stopped pass", expired, nil)
-			api.MaintenancePassForTest(t.Context(), database.Pool)
+			usecases.MaintenancePassForTest(t.Context(), database.Pool)
 			requireIssueContinuationsLeft(t, database, "after the next pass", nil, expired)
 		})
 	}

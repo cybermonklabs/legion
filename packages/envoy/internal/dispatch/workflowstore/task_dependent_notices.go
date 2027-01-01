@@ -163,7 +163,7 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 		if !previous.current || previous.failed || w.byAttempt[a.ID].decision != report.TaskFail || a.Report == nil {
 			continue
 		}
-		targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
+		targets, valid := w.reportFailureTargets(a)
 		if !valid {
 			continue
 		}
@@ -182,7 +182,13 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 			continue
 		}
 		failed[input.ID] = true
-		changes = append(changes, taskNoticeChange{input: input, commit: failure.Head, receipt: input.Report.ID, change: "failed", check: failure.Check, fix: failure.Fix})
+		// The notice names the fix as active only while it is current: a release can release a fix
+		// in the same write that started it (SettleHeldCI), and the next take then runs it.
+		fix := failure.Fix
+		if attempt := w.Attempt(fix); attempt == nil || !attempt.Current {
+			fix = ""
+		}
+		changes = append(changes, taskNoticeChange{input: input, commit: failure.Head, receipt: input.Report.ID, change: "failed", check: failure.Check, fix: fix})
 	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
@@ -236,7 +242,7 @@ func (w *TaskWorkflow) UnresolvedCIFixFailures(run, receipt string) []TaskCIFail
 			continue
 		}
 		source := w.Attempt(failure.Source)
-		if source == nil || source.ID != fix.Previous || source.TaskKey != fix.TaskKey {
+		if source == nil || source.TaskKey != fix.TaskKey {
 			continue
 		}
 		pull := w.ReportedPull(source)
@@ -257,19 +263,25 @@ func (w *TaskWorkflow) UnresolvedCIFixFailures(run, receipt string) []TaskCIFail
 	return unresolved
 }
 
-// ActiveCIFixTargets returns the running repairs already holding the exact accepted finding.
+// ActiveCIFixTargets returns the running repairs already holding the exact accepted finding. The
+// checks decide a tester's report, but a tester that states a failure still sends its finding to
+// the fix, whatever the checks decide and before they decide.
 func (w *TaskWorkflow) ActiveCIFixTargets(attempt, receipt string) []*TaskAttempt {
 	a := w.Attempt(attempt)
-	if a == nil || a.Report == nil || a.Report.ID != receipt || w.byAttempt[a.ID].decision != report.TaskFail {
+	if a == nil || a.Report == nil || a.Report.ID != receipt {
 		return nil
 	}
-	targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
+	stated := PlanTask(a.Definition).Testing() && a.Report.Verdict == "fail"
+	if w.byAttempt[a.ID].decision != report.TaskFail && !stated {
+		return nil
+	}
+	targets, valid := w.reportFailureTargets(a)
 	if !valid {
 		return nil
 	}
 	var fixes []*TaskAttempt
 	for _, round := range w.FailureRounds {
-		if !slices.Contains(round.Members, attempt) || !slices.Contains(round.Reports, receipt) {
+		if !slices.Contains(round.Members, attempt) || !slices.Contains(round.Reports, receipt) && !stated {
 			continue
 		}
 		for _, failure := range w.CIFailures {

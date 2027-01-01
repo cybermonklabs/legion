@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
@@ -178,6 +179,46 @@ func TestAFeedCopyIsForwardedToTheControllerRoleHolder(t *testing.T) {
 	}
 }
 
+func TestAMarkedFeedGoesByItsRowAndAnUnmarkedOneByTheLookupEachToTheControllerOnce(t *testing.T) {
+	t.Parallel()
+	for _, written := range []struct {
+		name   string
+		marked bool
+	}{
+		{"its write recorded its row", true},
+		{"its write recorded none", false},
+	} {
+		t.Run(written.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleRig(t)
+			seedProject(t, rig.database)
+			rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+			rig.silent(t, feedTopic)
+			recv := rig.receiver(t, feedHolder)
+			if written.marked {
+				rig.broker.RecordRecipients()
+			}
+			event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
+			row := storetest.RecipientRow{Kind: model.RecipientKindRole, Addressee: feedRole, Reason: model.RecipientReasonController, Place: 1, AtCommit: written.marked}
+			if written.marked {
+				if got := storetest.ReadRecipientRows(t, rig.database, []int64{event.ID})[event.ID]; !slices.Equal(got, []storetest.RecipientRow{row}) {
+					t.Fatalf("the feed's write recorded the rows %+v, want its project's controller role alone, %+v", got, row)
+				}
+			}
+
+			outbox := holding(t, rig.deps())
+			outbox.scan(t.Context(), unfenced{})
+			outbox.scan(t.Context(), unfenced{})
+
+			item := requireOneFeedForward(t, rig, recv, event)
+			requireFeedFrame(t, item, event, contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID))
+			if got := storetest.ReadRecipientRows(t, rig.database, []int64{event.ID})[event.ID]; !slices.Equal(got, []storetest.RecipientRow{row}) {
+				t.Errorf("the sent feed has the rows %+v, want %+v", got, row)
+			}
+		})
+	}
+}
+
 func TestAFeedCopyWaitsInDispatchWhileNoSessionHoldsTheRole(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -293,7 +334,6 @@ func TestAFeedCopyReachesNoOwnerTopicRouteOrFollower(t *testing.T) {
 	outbox.scan(t.Context(), unfenced{})
 	controlKey := fmt.Sprintf("dispatch-%d", control.ID)
 	subjects := []string{
-		"notifications.dispatch.issue.TT-1.ask.answered",
 		"notifications.dispatch.issue.TT.TT-1.ask.answered",
 		contracts.LegacyAgentSubject(route),
 		contracts.LegacyAgentSubject(follower),
@@ -311,7 +351,7 @@ func TestAFeedCopyReachesNoOwnerTopicRouteOrFollower(t *testing.T) {
 	outbox.scan(t.Context(), unfenced{})
 
 	requireOneFeedForward(t, rig, recv, event)
-	for _, subject := range subjects[2:] {
+	for _, subject := range subjects[1:] {
 		if want := envoybustest.ForwardMsgID(controlKey, subject); !slices.Equal(storedMsgIDs(t, rig.conn, subject), []string{want}) {
 			t.Errorf("%s did not store only the ordinary answer %s", subject, controlKey)
 		}
@@ -476,9 +516,9 @@ func TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents(t *testing.T) 
 	appendEvents(t, rig.database, rig.broker, writes...)
 	outbox := holding(t, rig.deps())
 	outbox.scan(t.Context(), unfenced{})
-	if _, err := rig.database.Pool.Exec(t.Context(), `update events
+	if _, err := rig.database.Pool.Exec(t.Context(), `update event_delivery_state
 		set next_attempt_at = now() + interval '1 hour'
-		where project_key = 'TT' and type = 'controller.feed' and published_at is null`); err != nil {
+		where published_at is null and id in (select id from events where project_key = 'TT' and type = 'controller.feed')`); err != nil {
 		t.Fatalf("hold back the first window of controller feeds: %v", err)
 	}
 	writes = append(writes, model.Event{

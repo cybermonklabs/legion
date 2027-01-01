@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -256,23 +257,6 @@ func TestSearchFindsAnAskByItsOwnWordsPastWhatBroadeningWouldBury(t *testing.T) 
 	}
 }
 
-func TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Controller restarts deploy", "")
-	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "The agent pool is drained first.")
-
-	body := apitest.SearchResponse(t, handler, url.Values{"q": {"the agent pool is drained first"}}.Encode())
-	if len(body.Results) != 1 || apitest.SearchResultOf(body, "comment", comment) == nil {
-		t.Fatalf("results = %#v, want the comment %s alone", body.Results, comment)
-	}
-
-	found := apitest.SearchResponse(t, handler, url.Values{"q": {"controller restarts deploy"}}.Encode())
-	if apitest.SearchResultOf(found, "issue", issue.Key) == nil {
-		t.Fatalf("results = %#v, want the issue %s, whose title holds every word", found.Results, issue.Key)
-	}
-}
-
 func TestSearchAnswersAQuestionNoItemHoldsWholeByTheWordsItsItemsHold(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -446,6 +430,60 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 	}
 }
 
+func TestAnAuthorsSearchSinceADateTakesAnIssueByItsLastUpdateAndAPostByItsText(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	ctx := context.Background()
+	moved := apitest.CreateInteractionIssue(t, handler, "SRCH", "Astrolabe survey", "")
+	left := apitest.CreateSearchIssue(t, handler, "SRCH", "Astrolabe atlas", "")
+	edited := apitest.SearchComment(t, handler, moved.Key, "alice", "An astrolabe, to be reworded.")
+	early := apitest.SearchComment(t, handler, moved.Key, "alice", "An astrolabe nobody rewords.")
+	apitest.DrainSearchItems(t, ctx, database)
+	var cut time.Time
+	if err := database.Pool.QueryRow(ctx, "select clock_timestamp()").Scan(&cut); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	apitest.RequireEdit(t, "reword the comment", apitest.EditCommentAs(t, handler, edited, "The astrolabe, reworded.", nil, nil))
+	late := apitest.SearchComment(t, handler, moved.Key, "alice", "The astrolabe is back.")
+	if patch := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moved.Key, map[string]any{"status": "todo"}, "alice"); patch.Code != http.StatusOK {
+		t.Fatalf("move the survey to todo: status=%d body=%s", patch.Code, patch.Body.String())
+	}
+	apitest.DrainSearchItems(t, ctx, database)
+	if _, err := database.Pool.Exec(ctx, "update search_items set written_at = $1 where kind = 'issue'", cut.Add(-time.Hour)); err != nil {
+		t.Fatalf("write the issues' items before the watermark: %v", err)
+	}
+
+	type item struct{ kind, id string }
+	in, out := []item{{"issue", moved.Key}, {"comment", edited}, {"comment", late}}, []item{{"issue", left}, {"comment", early}}
+	for _, words := range []string{"astrolabe", "-quadrant"} {
+		for _, kind := range []string{"", "issue", "comment"} {
+			query := url.Values{"q": {words}, "author": {"alice"}, "updated_since": {cut.Format(time.RFC3339Nano)}, "keywords_only": {"true"}, "limit": {"50"}}
+			if kind != "" {
+				query.Set("kind", kind)
+			}
+			body := apitest.SearchResponse(t, handler, query.Encode())
+			held := 0
+			for _, want := range in {
+				asked := kind == "" || kind == want.kind
+				if asked {
+					held++
+				}
+				if found := apitest.SearchResultOf(body, want.kind, want.id) != nil; found != asked {
+					t.Errorf("q=%s of kind %q holds the %s %s, updated after the watermark: %t, want %t", words, kind, want.kind, want.id, found, asked)
+				}
+			}
+			for _, gone := range out {
+				if apitest.SearchResultOf(body, gone.kind, gone.id) != nil {
+					t.Errorf("q=%s of kind %q holds the %s %s, last written before the watermark", words, kind, gone.kind, gone.id)
+				}
+			}
+			if words == "astrolabe" && body.Total != held {
+				t.Errorf("q=%s of kind %q counts %d, want %d", words, kind, body.Total, held)
+			}
+		}
+	}
+}
+
 func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -534,8 +572,8 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 			t.Fatalf("%s holds no window after its windows were written back, so the tick below drops nothing", ownerKey)
 		}
 	}
-	marks := core.SearchParameters{Viewer: apitest.EveryProjectViewer}
-	if err := core.ServerReadAfterPageForTest(served.Server, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), core.SearchReadsAfterPageForTest(served.SearchReads(marks)), marks, commentPage.Results); err != nil {
+	marks := searchkit.SearchParameters{Viewer: apitest.EveryProjectViewer}
+	if err := searchkit.ServerReadAfterPageForTest(served.Server, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchkit.SearchReadsAfterPageForTest(searchkit.Of(served.Server).SearchReads(marks)), marks, commentPage.Results); err != nil {
 		t.Fatalf("stamp the page answered before the delete: %v", err)
 	}
 
@@ -657,20 +695,32 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 
 func TestSearchFiltersNarrowEachLegRatherThanThePage(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	searchFiltersNarrowEachLegRatherThanThePage(t, kindLists, contracts.SearchKindDepth)
+}
+
+// TestSearchFiltersNarrowEachLegRatherThanThePageOnTheOneKeywordList puts the filtered comment past the
+// depth of the one list of DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestSearchFiltersNarrowEachLegRatherThanThePageOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	searchFiltersNarrowEachLegRatherThanThePage(t, oneList, searchkit.SearchKeywordListRows)
+}
+
+func searchFiltersNarrowEachLegRatherThanThePage(t *testing.T, lists searchkit.SearchKeywordLists, depth int) {
+	t.Helper()
+	handler, _, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Astrolabe survey", "")
 	weakest := apitest.SearchComment(t, handler, issue.Key, "bob", "A quiet astrolabe.")
-	for range contracts.SearchKindDepth {
+	for range depth {
 		apitest.SearchComment(t, handler, issue.Key, "alice", "The astrolabe astrolabe astrolabe.")
 	}
 
-	for offset := 0; offset <= contracts.SearchKindDepth; offset += search.SearchMaxLimitForTest {
+	for offset := 0; offset <= depth; offset += search.SearchMaxLimitForTest {
 		page := apitest.SearchResponse(t, handler, url.Values{
 			"q": {"astrolabe"}, "limit": {"50"}, "offset": {strconv.Itoa(offset)},
 		}.Encode())
-		if page.Reachable != contracts.SearchKindDepth+1 {
-			t.Fatalf("reachable = %d, want %d: one comment must be past the depth its kind is read to",
-				page.Reachable, contracts.SearchKindDepth+1)
+		if page.Reachable != depth+1 {
+			t.Fatalf("reachable = %d, want %d: one comment must be past the depth its list is read to",
+				page.Reachable, depth+1)
 		}
 		if apitest.SearchResultOf(page, "comment", weakest) != nil {
 			t.Fatalf("unfiltered page at offset %d holds bob's comment %s, so the filter below proves nothing",

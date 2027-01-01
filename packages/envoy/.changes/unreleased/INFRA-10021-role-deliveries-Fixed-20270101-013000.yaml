@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a project is private, and for a limited member at any time, a delivery to a role of a project that its reader may not see reads as kept for whoever holds the role next, whatever became of it. This holds for the answer of the write, its recipients, later reads and the events of a comment or a message. Dispatch leaves the events that tell what became of such a delivery out of the event log, the live view and a session's mail, and an issue's event list gives an `event.withheld` row for each. It writes no comment about such a delivery that ended undelivered. The session that the delivery reached reads its own. The post itself is delivered as before.
+time: 2027-01-01T01:30:00Z
+custom:
+  Issue: INFRA-10021

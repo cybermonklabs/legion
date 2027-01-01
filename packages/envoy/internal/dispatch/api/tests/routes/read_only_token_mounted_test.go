@@ -12,7 +12,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -85,7 +86,8 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass3(t *testing.T) {
 	walkReadOnlyTokens(t)
 }
 
-// walkReadOnlyTokens sends the tokens of tokensOfEveryRow to every row. The answer follows from the
+// walkReadOnlyTokens sends the tokens of tokensOfEveryRow to every row, and for a route with cases to
+// each case at the route's address, since each entry has its own class and caller rule. The answer follows from the
 // token's scopes and cut and from the row's class and caller rule, so each other token is sent to
 // one row of each answer and kind of caller, and to the rows that answer who the caller is. The
 // parts take the requests in turn, so each request is sent by exactly one of them.
@@ -107,11 +109,11 @@ func walkReadOnlyTokens(t *testing.T) {
 	requests := 0
 	for at, token := range tokens {
 		met := map[string]bool{}
-		for _, route := range table {
+		for _, route := range core.RoutesAndEntries(table) {
 			name := route.Method + " " + route.Pattern
 			want := readOnlyAnswer(route, token)
 			class := fmt.Sprintf("%q by the caller rule %v", want, route.Caller.Kind)
-			namesTheCaller := name == access.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest
+			namesTheCaller := name == access.AsOfCallerRowForTest || name == requestkit.AsOfCallerV2RowForTest
 			if met[class] && !everyRow[token.Name] && !namesTheCaller && name != apitest.IntrospectionDocument {
 				continue
 			}
@@ -120,7 +122,7 @@ func walkReadOnlyTokens(t *testing.T) {
 			if requests%len(parts) != part {
 				continue
 			}
-			response := rig.Serve(token.Probe(t, caller, route))
+			response := rig.Serve(token.Probe(t, caller, table, route))
 			switch want {
 			case "":
 				refusal, rule := apitest.GateRefusalOf(response), core.CallerRuleRefusalCodeForTest(route.Caller)

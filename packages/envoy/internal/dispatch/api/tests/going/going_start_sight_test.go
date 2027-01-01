@@ -34,13 +34,14 @@ func TestAStartAboutAHiddenNameAnswersAsAboutOneThatNobodyMade(t *testing.T) {
 		name, path      string
 		about           func(name string) map[string]any
 		theirs, missing string
+		public          string
 		alsoHidden      string
 		code            string
 	}{
-		{"a run in a project", apitest.CommandBarRuns, run("project"), apitest.PrivateTestProject, nobodys, "", "PROJECT_NOT_FOUND"},
-		{"a run about an issue", apitest.CommandBarRuns, run("issue"), w.hiddenIssue, nobodys + "-1", apitest.PrivateTestProject + "-999", "ISSUE_NOT_FOUND"},
+		{"a run in a project", apitest.CommandBarRuns, run("project"), apitest.PrivateTestProject, nobodys, apitest.BrokerTestProject, "", "PROJECT_NOT_FOUND"},
+		{"a run about an issue", apitest.CommandBarRuns, run("issue"), w.hiddenIssue, nobodys + "-1", w.openIssue, apitest.PrivateTestProject + "-999", "ISSUE_NOT_FOUND"},
 		{"a question of a project", goingQuestions, func(name string) map[string]any { return map[string]any{"words": "What is due?", "project": name} },
-			apitest.PrivateTestProject, nobodys, "", "PROJECT_NOT_FOUND"},
+			apitest.PrivateTestProject, nobodys, apitest.BrokerTestProject, "", "PROJECT_NOT_FOUND"},
 	}
 	ask := func(caller goingCaller, at int, name string) string {
 		t.Helper()
@@ -71,7 +72,8 @@ func TestAStartAboutAHiddenNameAnswersAsAboutOneThatNobodyMade(t *testing.T) {
 			}
 		}
 	}
-	requireAlike := func(when string, callers []goingCaller) {
+	// requireAlike holds each start about a name that nobody made to its refusal, and one about each hidden name to the same.
+	requireAlike := func(when string, callers []goingCaller, hiddenOf func(at int) []string) {
 		t.Helper()
 		before := recorded()
 		for at, start := range starts {
@@ -80,10 +82,7 @@ func TestAStartAboutAHiddenNameAnswersAsAboutOneThatNobodyMade(t *testing.T) {
 				if !strings.HasPrefix(missing, "404 ") || strings.Count(missing, `"`+start.code+`"`) != 2 {
 					t.Errorf("%s, %s starts %s that nobody made: %s, want 404 %s", when, caller.name, start.name, missing, start.code)
 				}
-				for _, name := range []string{start.theirs, start.alsoHidden} {
-					if name == "" {
-						continue
-					}
+				for _, name := range hiddenOf(at) {
 					if hidden := ask(caller, at, name); hidden != missing {
 						t.Errorf("%s, %s starts %s that is hidden, %s: %s, and one that nobody made: %s", when, caller.name, start.name, name, hidden, missing)
 					}
@@ -95,14 +94,31 @@ func TestAStartAboutAHiddenNameAnswersAsAboutOneThatNobodyMade(t *testing.T) {
 		}
 	}
 	missing, theirs := func(at int) string { return starts[at].missing }, func(at int) string { return starts[at].theirs }
+	public, none := func(at int) string { return starts[at].public }, func(int) []string { return nil }
+	hidden := func(at int) []string {
+		return slices.DeleteFunc([]string{starts[at].theirs, starts[at].alsoHidden}, func(name string) bool { return name == "" })
+	}
 	sees, others := []goingCaller{w.member, w.hidden}, []goingCaller{w.open, w.unlisted, w.outsider, outsiders}
 
 	requireStarts("while every project is public", slices.Concat(sees, others), missing)
 	w.rig.MakePrivate(t)
-	requireAlike("once a project is private", others)
+	requireAlike("once a project is private", others, hidden)
+	requireAlike("once a project is private", sees, none)
 	requireStarts("once a project is private", sees, theirs)
+	requireStarts("once a project is private", slices.Concat(sees, others), public)
 	w.takeTheMemberOff(t)
-	requireAlike("once the member left the project", sees)
+	requireAlike("once the member left the project", sees, hidden)
+	requireStarts("once the member left the project", append(slices.Clone(others), w.member), public)
+	// The token that lists the project they left starts there too, and loses only its run's answer (MissesListedProjectClause).
+	for at, start := range starts {
+		want := taken
+		if start.path == apitest.CommandBarRuns {
+			want = "201, then 404"
+		}
+		if got := ask(w.hidden, at, start.public); got != want {
+			t.Errorf("once the member left the project, %s starts %s, %s: %s, want %s", w.hidden.name, start.name, start.public, got, want)
+		}
+	}
 }
 
 // Every statement of the request counts, since what a start asks about its name isn't all about runs.

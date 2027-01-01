@@ -1,9 +1,10 @@
+import type { HandoffSummary } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
-import { Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import type { Artifact, HandoffSummary } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
+import { KEEPS_DETAILS_ATTRIBUTE } from "../../hooks/useCloseOnLink";
 import {
   pageHairBg,
   pageKindTag,
@@ -21,14 +22,11 @@ import {
 import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
-import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
-import { KEEPS_DETAILS_ATTRIBUTE } from "../margin/Margin";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
-import { buildReferencePath, documentRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -51,13 +49,13 @@ import { CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { useThreadsOpen } from "./threads-open";
 
-const ENTRY = `ml-1 border-l-2 pt-1 pb-1.5 pl-3.5 text-xs leading-[18px] ${pageLineBorder} ${pageMutedText}`;
+const ENTRY = `ml-1 border-l-2 pt-1 pb-2 pl-3 text-xs ${pageLineBorder} ${pageMutedText}`;
 
-const TIME = `mr-1.5 ${pageQuietText}`;
+const TIME = `mr-2 ${pageQuietText}`;
 
 const AUTHOR = `font-semibold ${pageInkText}`;
 
-const WORDS = `mt-0.5 min-w-0 text-sm leading-5 [overflow-wrap:anywhere] ${pageKindTag.issue}`;
+const WORDS = `mt-1 min-w-0 text-sm [overflow-wrap:anywhere] ${pageKindTag.issue}`;
 
 export function runKeys(
   days: readonly HistoryDay[],
@@ -112,7 +110,7 @@ export function Entry({
     return (
       <li
         aria-label={CONTROL_LABELS.history_unread}
-        className={`my-1 flex items-center gap-3 text-xs leading-[18px] font-semibold ${pageInkText}`}
+        className={`my-1 flex items-center gap-3 text-xs font-semibold ${pageInkText}`}
         {...pageChrome}
       >
         <span className={`h-px flex-1 ${pageHairBg}`} />
@@ -196,17 +194,13 @@ export function Entry({
         <span className="min-w-40 flex-1 break-words" data-node-words="">
           {head}
           {}
-          {entry.event.type === "artifact.created" ||
-          entry.event.type === "artifact.renamed" ||
-          entry.event.type === "artifact.restored" ? (
-            <DocumentLine artifact={entry.event.payload.artifact} description={entry.description} />
-          ) : entry.event.type === "comment.delivery" ? (
-            <MentionDeliveryLine
+          {entry.block === undefined ? (
+            <ActivityLine
               description={entry.description}
-              reached={entry.event.payload.session_id}
+              event={entry.event}
+              issueKey={issueKey}
+              linkClassName={`dispatch-inline-link ${ROW_LINK} ${pageInkText}`}
             />
-          ) : entry.block === undefined ? (
-            <ActivityLine description={entry.description} event={entry.event} issueKey={issueKey} />
           ) : (
             <BlockLine block={entry.block} description={entry.description} />
           )}
@@ -274,7 +268,7 @@ export function Entry({
     >
       <Turn issueKey={issueKey} marked={item === entry.root.id} turn={entry.root} />
       {entry.replies.length === 0 ? null : (
-        <ol className="ml-3.5 flex min-w-0 flex-col">
+        <ol className="ml-3 flex min-w-0 flex-col">
           {entry.replies.map((reply) => (
             <li key={reply.id}>
               <Turn issueKey={issueKey} marked={item === reply.id} turn={reply} />
@@ -417,7 +411,7 @@ export function TimeValue({ at }: { at: string | null }): ReactNode {
 
 function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
   return (
-    <dl className="flex min-w-0 flex-col gap-0.5 text-xs leading-[18px]">
+    <dl className="flex min-w-0 flex-col gap-1 text-xs">
       <RunField field="task" label={CONTROL_LABELS.steps_task}>
         <span className="font-semibold" {...authorText}>
           {task}
@@ -466,65 +460,6 @@ function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
         </RunField>
       ) : null}
     </dl>
-  );
-}
-
-function DocumentLine({
-  artifact,
-  description,
-}: {
-  artifact: Pick<
-    Artifact,
-    "issue_key" | "kind" | "name" | "primary" | "project" | "session_id" | "slug"
-  >;
-  description: readonly SentencePart[];
-}): ReactNode {
-  const name = artifact.name;
-  const linked = description.findIndex((part) => typeof part === "string" && part.includes(name));
-  return (
-    <span>
-      <SentenceParts parts={description}>
-        {(part, index) => {
-          if (index !== linked) return part;
-          const at = part.lastIndexOf(name);
-          return (
-            <>
-              {part.slice(0, at)}
-              <Link
-                className={`dispatch-inline-link ${ROW_LINK} ${pageInkText}`}
-                to={buildReferencePath(documentRoute(artifact))}
-              >
-                {name}
-              </Link>
-              {part.slice(at + name.length)}
-            </>
-          );
-        }}
-      </SentenceParts>
-    </span>
-  );
-}
-
-function MentionDeliveryLine({
-  description,
-  reached,
-}: {
-  description: readonly SentencePart[];
-  reached: string | null;
-}): ReactNode {
-  return (
-    <span>
-      {description.map((part, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
-        <Fragment key={index}>
-          {typeof part === "object" && "sessionId" in part ? (
-            <DeliveryRecipient reached={reached} recipient={part} />
-          ) : (
-            <SentenceParts parts={[part]} />
-          )}
-        </Fragment>
-      ))}
-    </span>
   );
 }
 

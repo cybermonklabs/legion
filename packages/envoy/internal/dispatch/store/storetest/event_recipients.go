@@ -1,6 +1,8 @@
 package storetest
 
 import (
+	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -65,16 +67,66 @@ func WaitPastTheCatchUpMargin(t testing.TB, database *store.Store, at time.Time)
 // row's own PersonWords and AtCommit are not read.
 func MarkWithRows(t testing.TB, database *store.Store, eventID int64, personWordsTypesSQL string, rows []RecipientRow) {
 	t.Helper()
+	if err := markWithRows(t.Context(), database.Pool, eventID, personWordsTypesSQL, rows, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// SettleWithRows writes eventID's mark and rows as MarkWithRows does, but as an outbox records them
+// after the commit, under the event's row lock.
+func SettleWithRows(t testing.TB, database *store.Store, eventID int64, personWordsTypesSQL string, rows []RecipientRow) {
+	t.Helper()
+	if err := SettleRowsIn(t.Context(), database.Pool, eventID, personWordsTypesSQL, rows); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// SettleRowsIn is SettleWithRows on db, for a test's callback, which runs on another goroutine. A
+// transaction holds the event's row lock until it ends.
+func SettleRowsIn(ctx context.Context, db batchSender, eventID int64, personWordsTypesSQL string, rows []RecipientRow) error {
+	return markWithRows(ctx, db, eventID, personWordsTypesSQL, rows, false)
+}
+
+// ForgetRecipients deletes the marks and the event_recipients rows of ids, as if no write had
+// recorded them. It clears a row's comment_id first, since the trigger event_recipients_kept keeps
+// a row that has one. The marks and the rows go in one transaction, because an outbox sends a
+// marked event with no rows to nobody.
+func ForgetRecipients(t testing.TB, database *store.Store, ids ...int64) {
+	t.Helper()
 	batch := &pgx.Batch{}
+	for _, statement := range []string{
+		`delete from event_recipients_written where event_id = any($1::bigint[])`,
+		`update event_recipients set comment_id = null where event_id = any($1::bigint[])`,
+		`delete from event_recipients where event_id = any($1::bigint[])`,
+	} {
+		batch.Queue(statement, ids)
+	}
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		return tx.SendBatch(t.Context(), batch).Close()
+	}); err != nil {
+		t.Fatalf("forget the recipients of events %v: %v", ids, err)
+	}
+}
+
+type batchSender interface {
+	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+}
+
+func markWithRows(ctx context.Context, db batchSender, eventID int64, personWordsTypesSQL string, rows []RecipientRow, atCommit bool) error {
+	batch := &pgx.Batch{}
+	if !atCommit {
+		batch.Queue(`select from events where id = $1 for no key update`, eventID)
+	}
 	batch.Queue(`insert into event_recipients_written (event_id) values ($1)`, eventID)
 	for _, row := range rows {
 		batch.Queue(`
-			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
-			select id, $2, $3, $4, $5, actor->>'kind' = 'user' and type in `+personWordsTypesSQL+`, true, created_at, $6
+			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, first_try_unknown, follows_thread)
+			select id, $2, $3, $4, $5, actor->>'kind' = 'user' and type in `+personWordsTypesSQL+`, $7, created_at, false, $6
 			from events where id = $1
-		`, eventID, row.Kind, row.Addressee, row.Reason, row.Place, row.FollowsThread)
+		`, eventID, row.Kind, row.Addressee, row.Reason, row.Place, row.FollowsThread, atCommit)
 	}
-	if err := database.Pool.SendBatch(t.Context(), batch).Close(); err != nil {
-		t.Fatalf("write the mark and the rows of event %d: %v", eventID, err)
+	if err := db.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("write the mark and the rows of event %d: %w", eventID, err)
 	}
+	return nil
 }

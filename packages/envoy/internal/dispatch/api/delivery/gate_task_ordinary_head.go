@@ -50,9 +50,10 @@ import (
 // Under the lock (returnTaskHead) only stored rows are compared with what those reads were made
 // from. held is true when a decision is left open: GitHub's branch head is not the recorded base,
 // or a stored row moved between the reads and the lock. A base move owes the issue only when it
-// has a non-attesting input (check_states_owe_merge_basis), so the caller leaves a retry mark for
+// has a stored task input (check_states_owe_merge_basis), so the caller leaves a retry mark for
 // a held decision.
 func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string) (held bool, err error) {
+	ctx = g.S.Deps.WorkflowContext(ctx)
 	type candidate struct {
 		repo, head, base, branch string
 		number                   int

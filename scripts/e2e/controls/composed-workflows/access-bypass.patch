@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
 +++ b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
-@@ -50,7 +50,7 @@
+@@ -51,7 +51,7 @@
  		return authority, err
  	}
  	repository := workflow.TaskSourceRepository(task)

@@ -5,7 +5,7 @@ description: |
   Check whether a capable engineer can execute it as written and whether it serves the goal
   and every requirement. Reject only for a blocker with evidence. Change nothing.
 # @review is the deployment's `review` model role. The daemon refuses to start unless the operator
-# configures a model for this agent (docs/kubernetes/operator-configuration.md, "Operator configuration").
+# configures a model for this agent.
 model: ["@review"]
 # bash lets the agent check live state. Follow this prompt's read-only rule:
 # Oh My Pi cannot restrict bash to read-only commands for this agent.
@@ -80,7 +80,7 @@ When the caller asks for architecture review alone, check items 9 and 10 and the
    Report a blocking defect that you notice elsewhere, but do not search for one.
    Keep each earlier blocker the revision does not close.
    Treat a blocker as closed when the decider settles it, even without a plan revision.
-   Use the caller's brief to identify the decider: the issue's architect or the owner above the sub-owner for their part.
+   Use the caller's brief to identify the decider: the issue's architect or, for a part of a plan, the agent that gave out that part.
 3. **Identify a round with no progress.** A repair round makes no progress if it closes no earlier blocker and finds no unreported blocker.
    In each repeated blocker's entry, explain why it survived the repair.
    Tell the author to change how they address the cause before starting another round.

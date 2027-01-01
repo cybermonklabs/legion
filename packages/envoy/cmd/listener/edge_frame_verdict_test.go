@@ -315,26 +315,46 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 	rules := newRulesBothWays(t, session)
 	own := contracts.LegacyAgentSubject(session)
 	const form, noProject = "notifications.dispatch.agent.PRIV." + session, "notifications.dispatch.agent._." + session
-	const small = "a person's message in the session's own conversation" + textLeftOut
-	withoutText := replacedIn(t, small, payloadOf(t, dispatchFrame(t, small)), `"target":"session:`+payloadSession+`"`, `"target":"session:`+session+`"`, 1)
+	toSession := func(name string) string {
+		return replacedIn(t, name, payloadOf(t, dispatchFrame(t, name)), `"target":"session:`+payloadSession+`"`, `"target":"session:`+session+`"`, 1)
+	}
+	withoutText := toSession("a person's message in the session's own conversation" + textLeftOut)
+	withShortText := toSession("the small copy of a person's short message, which keeps its text")
 	event := func(topic, fields string) []byte {
 		payload := `{"type":"comment.created","issue_key":"PRIV-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1","body":"one","Body":"two"}}`
 		return []byte(`{"topic":"` + topic + `","source":"dispatch",` + fields + `"payload":` + mustJSONString(t, payload) + `}`)
 	}
 	announcement := []byte(`{"topic":"` + contracts.DispatchServerStartedSubject + `","source":"dispatch","payload":` +
 		mustJSONString(t, `{"commit":"abc123","started_at":"2026-12-21T00:00:00Z"}`) + `}`)
+	direct := marshalListenerEnvelope(t, personsMessage(t, session, "", own))
 	for _, row := range []struct {
 		name, subject string
 		data          []byte
 		private       string
 		edge, shared  frameVerdict
 	}{
-		{"a person's direct message to its own session", own, marshalListenerEnvelope(t, personsMessage(t, session, "", own)), "PUB", framePasses(), framePasses()},
+		{"a person's direct message to its own session", own, direct, "PUB", framePasses(), framePasses()},
+		{"a person's direct message that a project outside the rights protects", own, protectedBy(t, direct, `["PRIV","PUB"]`), "PUB",
+			frameDrops(withheldProjectNotHeld), frameDrops(withheldPrivateProject)},
+		{"a person's direct message whose list of protecting projects cannot be read", own, protectedBy(t, direct, `"PRIV"`), "PUB",
+			frameDrops(withheldFrameUnread), frameDrops(withheldFrameUnread)},
+		{"a person's direct message that asks the login for a project that it does not name", own, protectedBy(t, direct, `["login:INFRA"]`), "PUB",
+			frameDrops(withheldProjectNotHeld), frameDrops(withheldPrivateProject)},
+		{"a person's direct message for no login", own, protectedBy(t, direct, `["login:"]`), "PUB",
+			frameDrops(withheldProjectNotHeld), frameDrops(withheldPrivateProject)},
+		{"a person's direct message that a project outside the rights protects, and that asks for the login", own, protectedBy(t, direct, `["PUB","login:PRIV"]`), "PUB",
+			frameDrops(withheldProjectNotHeld), frameDrops(withheldPrivateProject)},
+		{"a person's direct message that asks the login in no known form", own, protectedBy(t, direct, `["login:priv"]`), "PUB",
+			frameDrops(withheldFrameUnread), frameDrops(withheldFrameUnread)},
 		{"a person's direct message on its session's own form under a held project", form, marshalListenerEnvelope(t, personsMessage(t, session, "", form)), "PUB", framePasses(), framePasses()},
 		{"a person's direct message to its own session, its text left out", own,
 			withPayload(t, marshalListenerEnvelope(t, personsMessage(t, session, "", own)), withoutText), "PUB", framePasses(), framePasses()},
 		{"a person's direct message on its session's own form under no project, its text left out", noProject,
 			withPayload(t, marshalListenerEnvelope(t, personsMessage(t, session, "", contracts.AgentSubject(contracts.NoProject, session))), withoutText), "PUB", framePasses(), framePasses()},
+		{"the small copy of a person's short direct message to its own session", own,
+			withPayload(t, marshalListenerEnvelope(t, personsMessage(t, session, "", own)), withShortText), "PUB", framePasses(), framePasses()},
+		{"the small copy of a person's short direct message on its session's own form under no project", noProject,
+			withPayload(t, marshalListenerEnvelope(t, personsMessage(t, session, "", contracts.AgentSubject(contracts.NoProject, session))), withShortText), "PUB", framePasses(), framePasses()},
 		{"Dispatch's announcement of its start", contracts.DispatchServerStartedSubject, announcement, "PUB", frameDrops(withheldDispatchProjectUnread), framePasses()},
 		{"an event with an unreadable role, for a reader of every private project", own, event(own, `"role":"PRIV.a","Role":"PRIV.b",`), "PRIV",
 			frameDrops(withheldAmbiguousKey), framePasses()},
@@ -349,10 +369,20 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 			}
 		})
 	}
+	record := privateRecordMessage(t, "PRIV")
+	for list, want := range map[string]frameAction{`["login:INFRA,PRIV"]`: framePass, `["login:INFRA"]`: frameDrop, `["login:"]`: frameDrop} {
+		data := protectedBy(t, record.Data, list)
+		shared := (&sessionRelays{sessions: rules.sessions, private: listedCopy("PRIV")}).privateWithholds(session, bus.SessionMessage{Subject: record.Subject, Data: data})
+		if edge := rules.edge(t, nil, []string{"PRIV"}, record.Subject, data); edge.action != want || shared.action != want {
+			t.Errorf("a private record with the list %s is judged {action %d, reason %q} by an edge listener and {action %d, reason %q} by a shared one, want action %d",
+				list, edge.action, edge.reason, shared.action, shared.reason, want)
+		}
+	}
 	const otherIssue = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 	if verdict := edgeFrameVerdict(nil, []string{"PRIV"}, storedScope(session, otherIssue, event(otherIssue, ""))); verdict != frameDrops(withheldAmbiguousKey) {
 		t.Errorf("an event that cannot be cut, on the subject of a project its reader lacks, is judged {action %d, reason %q}, want reason %q", verdict.action, verdict.reason, withheldAmbiguousKey)
 	}
+	public := dispatchEventFrame(t, "INFRA", "issue.updated", map[string]any{"title": "public"}, own, "")
 	for _, row := range []struct {
 		name   string
 		list   *privateProjects
@@ -368,6 +398,26 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), frameGivesBack()},
 		{"unread project facts when every private project is named", listedCopy("PRIV"), session,
 			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), framePasses()},
+		{"a protecting project in the rights", listedCopy("PRIV"), session, protectedBy(t, direct, `["PRIV"]`), framePasses()},
+		{"a protecting project outside the rights", listedCopy("PUB"), session, protectedBy(t, direct, `["PRIV","PUB"]`), frameDrops(withheldPrivateProject)},
+		{"a protecting project without a private list", newPrivateProjects(nil, logging.New("test")), session, protectedBy(t, direct, `["PUB"]`), frameGivesBack()},
+		{"an unreadable list of protecting projects with a private project outside the rights", listedCopy("PUB"), session, protectedBy(t, direct, `"PRIV"`), frameDrops(withheldFrameUnread)},
+		{"an unreadable list of protecting projects when every private project is named", listedCopy("PRIV"), session, protectedBy(t, direct, `"PRIV"`), frameDrops(withheldFrameUnread)},
+		{"an unreadable list of protecting projects while no project is private", listedCopy(), session, protectedBy(t, direct, `"PRIV"`), frameDrops(withheldFrameUnread)},
+		{"an unreadable list of protecting projects without a private list", newPrivateProjects(nil, logging.New("test")), session, protectedBy(t, direct, `"PRIV"`), frameDrops(withheldFrameUnread)},
+		{"the login names the project while no project is private", listedCopy(), session, protectedBy(t, direct, `["login:PRIV"]`), framePasses()},
+		{"the login names another project while no project is private", listedCopy(), session, protectedBy(t, direct, `["login:INFRA"]`), frameDrops(withheldPrivateProject)},
+		{"the login names one of two projects", listedCopy(), session, protectedBy(t, direct, `["login:INFRA,PRIV"]`), framePasses()},
+		{"the login names the project on a listener that reads no private list", nil, session, protectedBy(t, direct, `["login:PRIV"]`), framePasses()},
+		{"the login names another project on a listener that reads no private list", nil, session, protectedBy(t, direct, `["login:INFRA"]`), frameDrops(withheldPrivateProject)},
+		{"a message for no login on a listener that reads no private list", nil, session, protectedBy(t, direct, `["login:"]`), frameDrops(withheldPrivateProject)},
+		{"the login names the project without a private list", newPrivateProjects(nil, logging.New("test")), session, protectedBy(t, direct, `["login:PRIV"]`), framePasses()},
+		{"the login names another project without a private list", newPrivateProjects(nil, logging.New("test")), session, protectedBy(t, direct, `["login:INFRA"]`), frameDrops(withheldPrivateProject)},
+		{"a message that asks for no login while the login is not known", listedCopy(), "ses_unknown", public, framePasses()},
+		{"a login that is not known", listedCopy(), "ses_unknown", protectedBy(t, public, `["login:PRIV"]`), frameGivesBack()},
+		{"a message for no login while the login is not known", listedCopy(), "ses_unknown", protectedBy(t, public, `["login:"]`), frameDrops(withheldPrivateProject)},
+		{"the login names the project while a project outside the rights protects the message too", listedCopy("PUB"), session, protectedBy(t, direct, `["PUB","login:PRIV"]`), frameDrops(withheldPrivateProject)},
+		{"a login entry in no known form while no project is private", listedCopy(), session, protectedBy(t, direct, `["login:priv"]`), frameDrops(withheldFrameUnread)},
 		{"a reference whose project cannot yet be judged", newPrivateProjects(nil, logging.New("test")), session,
 			dispatchEventFrame(t, "PRIV", "issue.updated", map[string]any{"blocked_by": []string{"PUB-2"}}, own, ""), frameGivesBack()},
 		{"a reference that can be cut", listedCopy("PUB"), session,
@@ -746,34 +796,6 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 					tc.subject, tc.data[:min(len(tc.data), 200)], verdict.action, verdict.reason, verdict.answered, tc.want.action, tc.want.reason, tc.want.answered)
 			}
 		})
-	}
-}
-
-func TestEdgeFrameVerdictReadsTheMergeStateFormsRepositoryFromItsSeventhAndEighthTokens(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		subject     string
-		owner, name string
-		ok          bool
-	}{
-		{"notifications.github._._.merge_state.ses_v.acme.pub.1", "acme", "pub", true},
-		{"notifications.github._._.merge_state.ci.acme.widgets.7", "acme", "widgets", true},
-		{"notifications.github._._.merge_state.stream.acme.widgets.7", "acme", "widgets", true},
-		{"notifications.github._._.merge_state.pr.acme.widgets.7", "acme", "widgets", true},
-		{"notifications.github._._.merge_state.*.acme.pub.1", "acme", "pub", true},
-		{"notifications.github._._.merge_state.ses_v.acme", "", "", false},
-		{"notifications.github._._.merge_state.ses_v", "", "", false},
-		{"notifications.github._._.merge_state.ses_v.*.pub.1", "", "", false},
-		{"notifications.github._._.merge_state.>", "", "", false},
-		{"notifications.github._._.>", "", "", false},
-		{"notifications.github._._.pr.1", "", "", false},
-		{"notifications.github.acme.pub.pr.1", "acme", "pub", true},
-		{"notifications.github.acme._.push.branch.main", "acme", "_", true},
-	} {
-		owner, name, ok := githubSubjectRepository(tc.subject)
-		if owner != tc.owner || name != tc.name || ok != tc.ok {
-			t.Errorf("githubSubjectRepository(%q) = %q, %q, %t, want %q, %q, %t", tc.subject, owner, name, ok, tc.owner, tc.name, tc.ok)
-		}
 	}
 }
 

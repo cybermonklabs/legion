@@ -11,9 +11,9 @@ func (h *DeliveryHub) followAccess(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-h.Server.AccessWake:
-			h.note(deliveryHubNote{what: "access check begin"})
+			h.hooks.note(deliveryHubNote{what: "access check begin"})
 			h.recheckViews()
-			h.note(deliveryHubNote{what: "access checked"})
+			h.hooks.note(deliveryHubNote{what: "access checked"})
 		}
 	}
 }
@@ -35,9 +35,6 @@ func (h *DeliveryHub) recheckViews() {
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live hub could not check the live views' subscribers; each view checks its own at its next read", "error", err)
 		}
-		now := h.Clock.Now()
-		h.mu.Lock()
-		h.dirtyAllLocked(g, now, deliveryMarkConnected)
-		h.mu.Unlock()
+		h.dirtyAll(g, deliveryMarkConnected)
 	}
 }

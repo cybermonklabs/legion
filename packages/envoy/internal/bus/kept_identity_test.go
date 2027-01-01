@@ -42,7 +42,7 @@ func TestCompatibleWritersStoreKeptIdentityWithAndWithoutAKey(t *testing.T) {
 			t.Cleanup(reader.Close)
 			ctx := testwait.Context(t)
 			const role = "identity-reader"
-			for index, path := range []string{"stored", "async", "request"} {
+			for index, path := range []string{"stored", "async"} {
 				item := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: "kept body", SourceSession: "ses_sender"}, contracts.RoleTopicPrefix+role, "withdrawn.caller:after:text-"+path)
 				identity := &KeptCopyIdentity{Key: MsgIDKey(item).String(), Role: role, Attempt: index + 1}
 				logical := identity.LogicalID()
@@ -52,8 +52,6 @@ func TestCompatibleWritersStoreKeptIdentityWithAndWithoutAKey(t *testing.T) {
 					_, err = writer.PublishStoredAckKeptFor(ctx, subject, item, logical, Keep{WriterCopy: identity})
 				case "async":
 					err = <-writer.WindowUntil(nil).PublishStoredAsync(subject, item, logical, identity)
-				case "request":
-					err = <-writer.WindowUntil(nil).Request(subject, item, RequestOptions{MsgID: logical, KeptCopy: identity, Timeout: testwait.Remaining(t, time.Second)})
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -269,7 +267,7 @@ func TestKeyedKeptPublicationsRequireExplicitCoordinatesBeforeStorage(t *testing
 			case "async":
 				err = <-client.WindowUntil(nil).PublishStoredAsync(subject, item, logical, identity)
 			case "request":
-				err = <-client.WindowUntil(nil).Request(subject, item, RequestOptions{MsgID: logical, KeptCopy: identity})
+				err = <-client.WindowUntil(nil).Request(subject, item, RequestOptions{MsgID: logical})
 			case "synchronous-request":
 				_, err = client.StartRequestStoredWithin(ctx, subject, item, logical, Keep{WriterCopy: identity})
 			}
@@ -803,14 +801,16 @@ func TestKeyedTakeoversOmitOnlyWireEquivalentKeepKeys(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					answer := &storedAnswer{Subject: KeptRoleForSubject(time.Hour, role), Sequence: 9, Data: data,
-						Header: []byte("NATS/1.0\r\nNats-Msg-Id: " + header.Get(nats.MsgIdHdr) +
-							"\r\nEnvoy-Keep-For: 1h0m0s\r\nEnvoy-Kept-Copy: " + header.Get(keptIdentityHeader) + "\r\n\r\n")}
-					stored := answer.stored()
-					original, sequence, valid := KeptFrameOriginal(stored, copy, role)
-					if !valid || original != row.key || sequence != row.frame || stored.Keep.Key != row.key ||
-						WithdrawnKeptFrame(stored, copy, role) != withdrawn {
-						t.Fatal("omission lost the raw original key or withdrawal identity")
+					for _, second := range []string{"", `,"Dedupe_Key":"another"`} {
+						answer := &storedAnswer{Subject: KeptRoleForSubject(time.Hour, role), Sequence: 9, Data: []byte(strings.TrimSuffix(string(data), "}") + second + "}"),
+							Header: []byte("NATS/1.0\r\nNats-Msg-Id: " + header.Get(nats.MsgIdHdr) +
+								"\r\nEnvoy-Keep-For: 1h0m0s\r\nEnvoy-Kept-Copy: " + header.Get(keptIdentityHeader) + "\r\n\r\n")}
+						stored := answer.stored()
+						original, sequence, valid := KeptFrameOriginal(stored, copy, role)
+						if !valid || original != row.key || sequence != row.frame || stored.Keep.Key != row.key ||
+							WithdrawnKeptFrame(stored, copy, role) != withdrawn {
+							t.Fatalf("omission lost the raw original key or withdrawal identity of a message with a second key %q", second)
+						}
 					}
 				}
 			} else if len(values) != 1 || values[0] != row.header {

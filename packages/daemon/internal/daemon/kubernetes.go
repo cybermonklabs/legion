@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/sjawhar/envoy/tlstimeout"
 
@@ -132,6 +133,7 @@ func logPlugins(log *slog.Logger, plugins *runtime.PluginInstall, source string)
 func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan) error {
 	p.stream = "tcp://" + net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.WorkerStreamPort))
 	p.launchMarks = &launchMarks{}
+	p.podFailures = &podFailures{}
 	if o.runtime != nil {
 		p.newRuntime, p.probe = o.runtime, o.probe
 		if o.launchMarkRefused != nil {
@@ -152,6 +154,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
 	opts.LaunchMarkRefused = p.launchMarks.refused
+	opts.PodFailed = p.podFailures.failed
 	opts.Paused = p.pauseFlag.paused
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		opts.AgentRuns = nil
@@ -163,7 +166,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		o.editSandboxOptions(&opts)
 	}
 	p.newRuntime = sandboxRuntime(reads.client, &opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames,
-		p.installed, p.left, o.githubAPI, p.memoryGuardKills, p.volumeReports, nil)
+		p.installed, p.left, p.launchReads, o.githubAPI, p.memoryGuardKills, p.volumeReports, nil)
 	p.clusterCheck = boot.clusterCheck
 	p.claimsCheck = func(ctx context.Context, st *store.Store) error {
 		legacy, err := st.HasLegacySandboxClaims(ctx, p.project)
@@ -236,33 +239,46 @@ func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImagePr
 }
 
 func kubeClient(k config.Kubernetes) (*rest.Config, error) {
-	return restConfigOf(k.Kubeconfig, k.Context, "runtime.kubernetes")
+	rc, _, err := restConfigOf(k.Kubeconfig, k.Context, "runtime.kubernetes")
+	return rc, err
 }
 
-func restConfigOf(kubeconfig, kubeContext, key string) (*rest.Config, error) {
+// restConfigOf also returns the user of the kubeconfig context that it selects, as the file writes
+// that user, and no user for in-cluster credentials. For a server that it does not reach over TLS,
+// client-go leaves the user's exec and auth-provider blocks out of the rest.Config.
+func restConfigOf(kubeconfig, kubeContext, key string) (*rest.Config, *clientcmdapi.AuthInfo, error) {
 	if kubeconfig == "" {
 		rc, err := rest.InClusterConfig()
 		if err != nil {
-			return nil, fmt.Errorf("%s names no kubeconfig, so the daemon reads in-cluster credentials: %w", key, err)
+			return nil, nil, fmt.Errorf("%s names no kubeconfig, so the daemon reads in-cluster credentials: %w", key, err)
 		}
-		return rc, nil
+		return rc, nil, nil
 	}
 	loader := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
 		&clientcmd.ClientConfigLoadingRules{ExplicitPath: kubeconfig}, &clientcmd.ConfigOverrides{CurrentContext: kubeContext})
 	if kubeContext == "" {
 		raw, err := loader.RawConfig()
 		if err != nil {
-			return nil, fmt.Errorf("read %s.kubeconfig %s: %w", key, kubeconfig, err)
+			return nil, nil, fmt.Errorf("read %s.kubeconfig %s: %w", key, kubeconfig, err)
 		}
 		if raw.CurrentContext == "" {
-			return nil, fmt.Errorf("%s.context is required: the kubeconfig %s sets no current context", key, kubeconfig)
+			return nil, nil, fmt.Errorf("%s.context is required: the kubeconfig %s sets no current context", key, kubeconfig)
 		}
+		kubeContext = raw.CurrentContext
 	}
 	rc, err := loader.ClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("%s.kubeconfig %s: %w", key, kubeconfig, err)
+		return nil, nil, fmt.Errorf("%s.kubeconfig %s: %w", key, kubeconfig, err)
 	}
-	return rc, nil
+	raw, err := loader.RawConfig()
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %s.kubeconfig %s: %w", key, kubeconfig, err)
+	}
+	var user *clientcmdapi.AuthInfo
+	if selected := raw.Contexts[kubeContext]; selected != nil {
+		user = raw.AuthInfos[selected.AuthInfo]
+	}
+	return rc, user, nil
 }
 
 func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, credential sandbox.DispatchCredential, lookup func(string) (string, bool), log *slog.Logger) (sandbox.Options, error) {
@@ -324,6 +340,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Dispatch:               credential,
 		ListenerBroker:         cfg.ListenerPresentsBrokerToken(),
 		NATSURLs:               cfg.NatsURLs,
+		NativeNATSURLs:         cfg.NativeNatsURLs,
 		Tools:                  workerImageTools,
 		Pod:                    sandbox.Pod(k.Pod),
 		RoleConfigFiles:        cfg.RoleConfigFiles,
@@ -340,7 +357,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		IssuePodsActPercentSet: k.MemoryGuard.IssuePodsActPercentSet,
 		ControllerMemoryGuard:  launcherMemoryGuard(k.MemoryGuard.ControllerPod),
 		LeakCheckSetting:       cfg.LeakCheck,
-		PrepushRepositories:    cfg.PrepushRepositories,
 		Contracts:              sandboxContracts(),
 		BootTimeout:            cfg.WorkerBootTimeout,
 		RegistrationIntervals:  cfg.WorkerBootRegistrationDeadlineIntervals,
@@ -386,7 +402,7 @@ func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 	if m := c.MicroVM; m != nil {
 		settled.MicroVM = &sandbox.MicroVM{
 			ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, RuntimeClass: m.RuntimeClass, DefaultMemory: m.DefaultMemory,
-			KeepVolume: m.KeepVolume,
+			KeepVolume: m.KeepVolume, KeepVolumeLimit: m.KeepVolumeLimit,
 		}
 		if work := m.BlockWork; work != nil {
 			settled.MicroVM.BlockWork = &sandbox.BlockWork{Image: work.Image, WorkerImage: work.WorkerImage, Issues: work.Issues}
@@ -511,13 +527,14 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 
 func sandboxRuntime(rc *rest.Config, configured *sandbox.Options, served func(ghrepo.Repository) bool,
 	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames,
-	installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
+	installed *appauth.Installed, left *appauth.LeftOut, launchReads *appauth.LaunchReads, githubAPI string, kills *memoryGuardKills,
 	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
 		opts := *configured
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
+		opts.LaunchersClosed = listener.Closed()
 		opts.ProjectReleaseHolds = held
 		opts.RoleApps = roleApps
 		opts.KeptPodStart = keptPodStart(st, opts.Project)
@@ -534,7 +551,7 @@ func sandboxRuntime(rc *rest.Config, configured *sandbox.Options, served func(gh
 			}
 			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.RoleApps, opts.Log)
 			opts.GitHubRepositoryCredential = appauth.GitHubRepositoryCredential(apps, serving)
-			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, opts.Log)
+			opts.ControllerCredential = launchReads.ControllerCredential(apps, served, renames, installed, left, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 				return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
 			}

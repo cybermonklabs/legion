@@ -36,16 +36,6 @@ func CreateProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project Ne
 	return createProject(ctx, tx, ev, project, false, by)
 }
 
-// ProjectRefusal is the error that CreateProject would refuse project with, read with no lock, and
-// nil where it would create the project.
-func ProjectRefusal(ctx context.Context, q store.Queryer, project NewProject) error {
-	if err := keyRefusal(ctx, q, project.Key, false); err != nil {
-		return err
-	}
-	_, err := OwnerAllowedRead(ctx, q, project.DefaultAssignee)
-	return err
-}
-
 func keyRefusal(ctx context.Context, q store.Queryer, key string, again bool) error {
 	var exists, ranked bool
 	if err := q.QueryRow(ctx, `

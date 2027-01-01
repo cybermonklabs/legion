@@ -76,7 +76,7 @@ func startSlice(t *testing.T, on func(s *oneSlice, key string, n int, send bucke
 	if err != nil {
 		t.Fatal(err)
 	}
-	bucket := FanoutBucket()
+	bucket := FanoutBucket("fanout")
 	bucket.Replicas = 1
 	if _, err := js.AddStream(&bucket); err != nil {
 		t.Fatal(err)
@@ -469,6 +469,94 @@ func TestASliceIsJudgedByThePlaceThatItStored(t *testing.T) {
 	s.run(ended)
 	if passed, _ := s.front.at(); passed != 2 || s.result.Done {
 		t.Fatalf("passed %d, done %v; want a slice that passes its end during the write of its last place not done", passed, s.result.Done)
+	}
+}
+
+type silentOnce struct {
+	jetstream.JetStream
+	asked map[string]int
+}
+
+func (s *silentOnce) silent(call string) bool {
+	s.asked[call]++
+	return s.asked[call] == 1
+}
+
+func (s *silentOnce) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	if s.silent("STREAM.INFO") {
+		return nil, jetstream.ErrNoStreamResponse
+	}
+	return s.JetStream.Stream(ctx, name)
+}
+
+func (s *silentOnce) CreateConsumer(ctx context.Context, stream string, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	if s.silent("CONSUMER.CREATE") {
+		return nil, jetstream.ErrNoStreamResponse
+	}
+	return s.JetStream.CreateConsumer(ctx, stream, cfg)
+}
+
+type silentBucketOnce struct {
+	nats.JetStreamContext
+	asked int
+}
+
+func (s *silentBucketOnce) KeyValue(bucket string) (nats.KeyValue, error) {
+	if s.asked++; s.asked == 1 {
+		return nil, nats.ErrTimeout
+	}
+	return s.JetStreamContext.KeyValue(bucket)
+}
+
+func TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer(t *testing.T) {
+	_, url := testnats.Start(t)
+	ctx := testnats.Context(t)
+	conn := testnats.Connect(t, url)
+	legacy, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := FanoutBucket("fanout")
+	bucket.Replicas = 1
+	log := nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Metadata: map[string]string{bus.StreamIDMetadataKey: "log"}}
+	for _, stream := range []*nats.StreamConfig{&bucket, &log} {
+		if _, err := legacy.AddStream(stream); err != nil {
+			t.Fatal(err)
+		}
+	}
+	silent := &silentBucketOnce{JetStreamContext: legacy}
+	kv, err := openBucket(ctx, conn, silent)
+	if err != nil || silent.asked != 2 {
+		t.Fatalf("the bucket does not open after one request without an answer: %v, asked %d times", err, silent.asked)
+	}
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openStream(ctx, &silentOnce{JetStream: js, asked: map[string]int{}}, bus.Stream); err != nil {
+		t.Fatalf("the log does not open after one request without an answer: %v", err)
+	}
+	writes := &bucketWrites{JetStream: kv.Streams(), seen: map[string]int{}, on: func(_ string, n int, send bucketWrite) (*jetstream.PubAck, error) {
+		if n == 1 {
+			return nil, jetstream.ErrNoStreamResponse
+		}
+		return send()
+	}}
+	reads := &silentOnce{JetStream: js, asked: map[string]int{}}
+	states := state.New(bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), writes))
+	owner, reader, err := beginSlice(ctx, states, reads, ReplicaConfig{Process: "own", LogFirst: 1}, 0)
+	if err != nil {
+		t.Fatalf("the slice does not begin after one request without an answer: %v", err)
+	}
+	defer func() { _ = reader.Close() }()
+	if stands, err := states.ReadOwner(ctx, 0); err != nil || stands != owner || owner.Process != "own" {
+		t.Fatalf("took the slice as %+v, %v; its key names %+v", owner, err, stands)
+	}
+	if writes.count(ownerKey) != 2 || reads.asked["STREAM.INFO"] < 2 || reads.asked["CONSUMER.CREATE"] != 2 {
+		t.Fatalf("%d claims and the requests %v; want each request that got no answer sent once more", writes.count(ownerKey), reads.asked)
+	}
+	if _, _, err := beginSlice(ctx, states, reads, ReplicaConfig{Process: "another", LogFirst: 1}, 0); !errors.Is(err, errRefused) || writes.count(ownerKey) != 3 {
+		t.Fatalf("another process takes the slice too: %v after %d claims, want one more that is refused", err, writes.count(ownerKey))
 	}
 }
 

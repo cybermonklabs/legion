@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
+import type { Message } from "@legion/contracts";
 import { screen, waitFor } from "@testing-library/react";
-
-import type { Message } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 import { conversationPath } from "./decisions-filter/decisions-parts";
 import { historyItem, issueAddress, pathToTarget, presetPath } from "./issue-address";
@@ -332,6 +331,25 @@ test("an item is found by its own id, and an ask by the address of the ask it wa
 
   expect(pathToTarget(tree, { id: "nothing", kind: "item" })).toBeUndefined();
   expect(pathToTarget(tree, undefined)).toBeUndefined();
+});
+
+test("a stored block address can skip an earlier copy and still find its canonical row", () => {
+  const copy = node("summary", "document", { children: [askNode], transcluded: true });
+  const copiesOnly = { ...tree, children: [copy] };
+  const withOriginal = { ...tree, children: [copy, ...tree.children] };
+  const target = { document: "spec", id: "q-open", kind: "block" } as const;
+
+  expect(pathToTarget(withOriginal, target)?.map(({ id }) => id)).toEqual([
+    "CORE-1",
+    "summary",
+    "spec#b-q-open",
+  ]);
+  expect(pathToTarget(withOriginal, target, true)?.map(({ id }) => id)).toEqual([
+    "CORE-1",
+    "spec",
+    "spec#b-q-open",
+  ]);
+  expect(pathToTarget(copiesOnly, target, true)).toBeUndefined();
 });
 
 test("an unreadable block fragment names no block and keeps the route's own target", () => {

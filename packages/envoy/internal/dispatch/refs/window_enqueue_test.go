@@ -48,7 +48,8 @@ func createEachWindowFunction(t *testing.T, database *store.Store, name string, 
 
 func writeEachWindow(t *testing.T, tx pgx.Tx, function, owner string, windows []itemblocks.Window) error {
 	t.Helper()
-	statement, args, ids, err := windowsStatement(DocumentWindowKind, owner, windows, testBlockState)
+	rows, ids := windowsToWrite(owner, windows)
+	statement, args, err := windowsStatement(DocumentWindowKind, owner, rows, ids, testBlockState)
 	if err != nil {
 		return err
 	}

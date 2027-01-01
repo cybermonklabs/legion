@@ -40,7 +40,7 @@ export class MailHeartbeat {
   }
 
   on(event: HeartbeatEvent): boolean {
-    const { heartbeat, send, regular, readsRoleMail, tell, at } = heartbeatStep(
+    const { heartbeat, send, regular, readRoleMail, tell, at } = heartbeatStep(
       this.state,
       event,
       this.options.clock.now(),
@@ -57,7 +57,7 @@ export class MailHeartbeat {
           );
     if (send !== undefined) this.#send(send);
     for (const notice of tell) this.options.tell(notice);
-    if (readsRoleMail) this.options.readRoleMail();
+    if (readRoleMail) this.options.readRoleMail();
     this.options.moved();
     return regular;
   }
@@ -75,8 +75,9 @@ export class MailHeartbeat {
         end,
         (answer) => {
           if (end && answer.result === "refused") this.#endRefused(answer.code);
+          const isNewest = beat === this.state.beats;
           const isRegular = this.on({ kind: "answer", beat, answer });
-          if (mail?.fence !== undefined) this.options.answered(mail.fence, answer);
+          if (mail?.fence !== undefined && isNewest) this.options.answered(mail.fence, answer);
           if (isRegular) this.options.regular();
         },
         mail?.mail

@@ -139,10 +139,14 @@ func Counting(write Uncaused, appended *int64) Uncaused {
 	return write
 }
 
+// UncausedTuple is a tuple of a write whose event is not written yet. Derived marks a fact that the
+// server draws from a text or from the removal of a document. It is stated as the tables' owner, since the writer may not
+// see its other end.
 type UncausedTuple struct {
 	Tuple
 	LegacyFromCause bool
 	KeepsCause      bool
+	Derived         bool
 }
 
 func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
@@ -183,8 +187,8 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 
 func uncausedConversation(write Uncaused) error {
 	for _, node := range write.Nodes {
-		if IsConversationKind(node.Kind) {
-			return conversationOutsideWrite(node.Kind, node.ID, "an uncaused write")
+		if IsConversationKind(node.Type.Kind()) {
+			return conversationOutsideWrite(node.Type.Kind(), node.ID, "an uncaused write")
 		}
 	}
 	for _, held := range write.Tuples {
@@ -202,7 +206,7 @@ func conversationOutsideWrite(kind, id, how string) error {
 func heldTuplesRead(held []UncausedTuple) bool {
 	for index := range held {
 		tuple := &held[index].Tuple
-		if tuple.Changes || readInWritePhase(tuple.Kind, tuple.FromKind, tuple.ToKind, tuple.ToID) {
+		if tuple.Changes || readInWritePhase(tuple.Name(), tuple.FromKind, tuple.ToKind, tuple.ToID) {
 			return true
 		}
 	}
@@ -259,8 +263,31 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		tuples: len(write.Tuples), tuple: stated,
 		nodes: write.Nodes, mark: write.mark, baseAt: write.baseAt,
 		cause: &event, sentinel: write.sentinel, appended: write.appended,
-		run: b.Run(), changes: changes,
+		run: b.Run(), changes: changes, derived: func(index int) bool { return write.Tuples[index].Derived },
 	})
+}
+
+func actorNodes(nodes []Node) (others, actors []Node) {
+	if !slices.ContainsFunc(nodes, func(node Node) bool { return isActor(node.Type.Kind()) }) {
+		return nodes, nil
+	}
+	for _, node := range nodes {
+		if isActor(node.Type.Kind()) {
+			actors = append(actors, node)
+		} else {
+			others = append(others, node)
+		}
+	}
+	return others, actors
+}
+
+func isActor(kind string) bool { return kind == KindPerson || kind == KindSession }
+
+var personLinkKinds = []LinkKind{LinkAliasOf, LinkAnsweredBy, LinkAuthoredBy, LinkDecidedBy, LinkKeptBy, LinkRemovedBy}
+
+func actorFact(tuple Tuple) bool {
+	return isActor(tuple.FromKind) ||
+		isActor(tuple.ToKind) && (tuple.Kind == LinkFollowedBy || slices.Contains(personLinkKinds, tuple.Kind))
 }
 
 const (
@@ -281,6 +308,8 @@ const (
 	markState
 	markProject
 	markParties
+	markNew
+	markPlaced
 )
 
 var markMade = strconv.Itoa(markVisibility|markState) +
@@ -291,7 +320,8 @@ const documentHeld = `(select held from documents) -> (case when kind = '` + blo
 
 var markInserted = `((` + markMade + `)` +
 	` & ~(case when visibility = ` + documentHeld + ` ->> 'visibility' then ` + strconv.Itoa(markVisibility) + ` else 0 end` +
-	` + case when project_key = ` + documentHeld + ` ->> 'project' then ` + strconv.Itoa(markProject) + ` else 0 end))`
+	` + case when project_key = ` + documentHeld + ` ->> 'project' then ` + strconv.Itoa(markProject) + ` else 0 end))` +
+	` + ` + strconv.Itoa(markNew) + ` + case when placed then ` + strconv.Itoa(markPlaced) + ` else 0 end`
 
 var nodeMarks atomic.Int64
 
@@ -299,7 +329,7 @@ func nextNodeMark() int64 {
 	return nodeMarks.Add(1)%(1<<40) + 1
 }
 
-const markSpan = (markVisibility | markState | markProject | markParties) + 1
+const markSpan = markPlaced << 1
 
 func markSQL(markParam, attributes string) string {
 	return `-(` + markParam + `::bigint * ` + strconv.Itoa(markSpan) + ` + ` + attributes + `)`
@@ -327,13 +357,22 @@ func BaseAttributeValues(columns ...[len(baseAttributes)]string) string {
 }
 
 func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple func(index int) Tuple) {
+	others, actors := actorNodes(nodes)
+	queueNodeRows(b, others, mark, stated, tuple)
+	if len(actors) > 0 {
+		store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) { queueNodeRows(b, actors, mark, stated, tuple) })
+	}
+}
+
+func queueNodeRows(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple func(index int) Tuple) {
 	if len(nodes) == 0 {
 		return
 	}
 	queueSupertagCheck(b, nodes)
 	keepsCause := slices.ContainsFunc(nodes, func(node Node) bool { return node.KeepsCause })
 	var shared, projectArgs, scopeArgs, provenance []any
-	markParam, documentsParam := "$"+strconv.Itoa(len(nodeArrayTypes)+1), "$"+strconv.Itoa(len(nodeArrayTypes)+2)
+	markParam := "$" + strconv.Itoa(len(nodeArrayTypes)+1)
+	placedParam, documentsParam := "$"+strconv.Itoa(len(nodeArrayTypes)+2), "$"+strconv.Itoa(len(nodeArrayTypes)+3)
 	b.QueueBuilt("write graph nodes", `
 		insert into graph_nodes (`+nodeColumns+`)
 		with documents (held) as materialized (
@@ -347,7 +386,7 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		)
 		select kind, id, supertag, visibility, state, attributes, made_at, made_by, `+markSQL(markParam, markInserted)+`,
 		       project_key, string_to_array(parties, ' ')
-		from unnest(`+nodeArrays(1)+`) as node(`+nodeColumns+`)
+		from unnest(`+nodeArrays(1)+`, `+placedParam+`::boolean[]) as node(`+nodeColumns+`, placed)
 		order by kind, id
 		on conflict (kind, id) do update set source_event = graph_nodes.source_event
 		where false
@@ -362,7 +401,7 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		if keepsCause {
 			provenance = args[6:9:9]
 		}
-		return append(args, mark, blockDocuments(nodes)), nil
+		return append(args, mark, placedBlocks(nodes, stated, tuple), blockDocuments(nodes)), nil
 	})
 	if slices.ContainsFunc(nodes, func(node Node) bool { return node.Project != "" }) {
 		b.QueueBuilt("write graph nodes", `
@@ -431,7 +470,7 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		}
 		for index := range nodes {
 			node := &nodes[index]
-			skip := ownedAttributes(own, node.Kind, node.ID)
+			skip := ownedAttributes(own, node.Type.Kind(), node.ID)
 			restates[index], states[index] = node.Restates, skip != 0
 			if keepsCause {
 				keeps[index], skips[index] = node.KeepsCause, skip
@@ -445,12 +484,48 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 	})
 }
 
+func placedBlocks(nodes []Node, stated int, tuple func(index int) Tuple) []bool {
+	placements, joins := map[string]int{}, map[string]int{}
+	for index := range stated {
+		held := tuple(index)
+		if held.FromKind != blockKind {
+			continue
+		}
+		into := joins
+		if document, _, _ := strings.Cut(held.FromID, "#"); held.Kind == LinkPartOf && held.ToKind != KindValue {
+			into = placements
+		} else if held.Kind != LinkInDocument || held.ToKind != KindArtifact || held.ToID != document || !held.Asserted {
+			continue
+		}
+		if _, known := into[held.FromID]; !known {
+			into[held.FromID] = index
+		}
+	}
+	own := statedAttributes(stated, tuple)
+	placed := make([]bool, len(nodes))
+	for index := range nodes {
+		node := &nodes[index]
+		placement, hasPlacement := placements[node.ID]
+		join, hasJoin := joins[node.ID]
+		if node.Type.Kind() != blockKind || node.State != StateLive || !hasPlacement || !hasJoin {
+			continue
+		}
+		if _, states := own[baseAttribute{node.Type.Kind(), node.ID, AttributeState}]; states {
+			continue
+		}
+		first, joined := tuple(placement), tuple(join)
+		placed[index] = first.Asserted && first.SourceEvent == node.SourceEvent && joined.SourceEvent == node.SourceEvent &&
+			first.At.Equal(node.MadeAt) && first.Who.Recorded() == node.MadeBy.Recorded()
+	}
+	return placed
+}
+
 func blockDocuments(nodes []Node) []string {
 	documents := []string{}
 	named := map[string]struct{}{}
 	for index := range nodes {
 		document, _, ok := strings.Cut(nodes[index].ID, "#")
-		if nodes[index].Kind != blockKind || !ok {
+		if nodes[index].Type.Kind() != blockKind || !ok {
 			continue
 		}
 		if _, held := named[document]; !held {
@@ -514,17 +589,18 @@ var nodeMove, keptCauseNodeMove = func() (string, string) {
 			          kept.project_key as kept_project, array_to_string(kept.parties, ' ') as kept_parties
 		)
 		insert into graph_tuples (` + tupleWriteColumns + `)
-		select moved.kind, moved.id, attribute.kind, '` + KindValue + `', attribute.value, moved.made_at, moved.made_by,
-		       ` + causeOf("moved.cause") + `, null::bigint, true
-		from moved
-		cross join lateral (values
-			` + BaseAttributeValues(
+		select ` + storedTupleColumns + ` from ` + storedTuples(`select moved.kind as from_kind, moved.id as from_id, attribute.kind, '`+KindValue+`' as to_kind, attribute.value as to_id,
+			       moved.made_at as at, moved.made_by as who, `+causeOf("moved.cause")+` as source_event, null::bigint as legacy_source_seq, true as asserted,
+			       moved.project_key as project, moved.position, attribute.ordinal
+			from moved
+			cross join lateral (values
+			`+BaseAttributeValues(
 			[...]string{`moved.visibility`, `moved.state`, `moved.project_key`, `moved.parties`},
-			[...]string{`moved.kept_visibility`, `moved.kept_state`, `moved.kept_project`, `moved.kept_parties`}) + `
-		) as attribute(bit, ordinal, kind, value, kept)
-		where moved.keeps_cause and attribute.value is distinct from attribute.kept and attribute.value is not null
-		  and moved.skip & attribute.bit = 0
-		order by moved.position, attribute.ordinal
+			[...]string{`moved.kept_visibility`, `moved.kept_state`, `moved.kept_project`, `moved.kept_parties`})+`
+			) as attribute(bit, ordinal, kind, value, kept)
+			where moved.keeps_cause and attribute.value is distinct from attribute.kept and attribute.value is not null
+			  and moved.skip & attribute.bit = 0`, projectInRow) + `
+		order by position, ordinal
 		on conflict do nothing
 	`
 }()
@@ -551,16 +627,16 @@ func storedState(held, written string, restates bool) string {
 
 func valueTupleOf(node Node, attribute, value string) Tuple {
 	return Tuple{
-		FromKind: node.Kind, FromID: node.ID, Kind: attribute,
+		FromKind: node.Type.Kind(), FromID: node.ID, Attribute: attribute,
 		ToKind: KindValue, ToID: value,
 		At: node.MadeAt, Who: node.MadeBy, SourceEvent: node.SourceEvent, Asserted: true,
 	}
 }
 
 func AttributeTuples(node Node) ([]Tuple, error) {
-	carried, err := carriedValues(node.Supertag, node.Attributes)
+	carried, err := carriedValues(node.Type.Supertag(), node.Attributes)
 	if err != nil {
-		return nil, fmt.Errorf("state the attributes of node %s/%s: %w", node.Kind, node.ID, err)
+		return nil, fmt.Errorf("state the attributes of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 	}
 	tuples := make([]Tuple, 0, len(carried))
 	for _, attribute := range slices.Sorted(maps.Keys(carried)) {

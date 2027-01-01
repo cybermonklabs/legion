@@ -22,14 +22,7 @@ const baseIssuesPlansStatement = `
 		select t.to_id, n.id,
 			n.attributes || coalesce(jsonb_build_object('tasks', v.to_id::jsonb), '{}'::jsonb)
 				|| coalesce(jsonb_build_object('version', w.to_id::bigint), '{}'::jsonb),
-			coalesce(v.at, n.made_at), (select count(*)
-		from workflow_tuples part, lateral (select 1 from workflow_tuples v
-			where v.from_kind = part.from_kind and v.from_id = part.from_id and v.to_kind = 'value'
-			union all
-			select 1 from workflow_tuples r
-			where r.from_kind = part.from_kind and r.from_id = part.from_id and r.to_kind <> 'value') tuples
-		where part.to_kind = 'issue' and part.to_id = t.to_id and part.kind = 'part_of'
-			and part.from_kind = 'plan' and part.asserted)
+			coalesce(v.at, n.made_at)
 		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id and v.kind = 'tasks'
 			and v.to_kind = 'value' and v.asserted
@@ -50,8 +43,7 @@ func baseIssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[s
 		var issue, id string
 		var attributes []byte
 		var made time.Time
-		var tuples int64
-		if err := rows.Scan(&issue, &id, &attributes, &made, &tuples); err != nil {
+		if err := rows.Scan(&issue, &id, &attributes, &made); err != nil {
 			return nil, fmt.Errorf("read the plans of %d issues: %w", len(keys), err)
 		}
 		plan, err := planFrom(id, attributes)
@@ -60,7 +52,6 @@ func baseIssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[s
 		}
 		held := plans[issue]
 		held.Versions = append(held.Versions, MadePlan{Plan: plan, Made: made.UTC()})
-		held.Tuples = tuples
 		plans[issue] = held
 	}
 	if err := rows.Err(); err != nil {
@@ -199,15 +190,7 @@ func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 		if gotText, wantText := groupsText(gotGroups), groupsText(wantGroups); gotText != wantText {
 			t.Errorf("IssuesPlans answers %s's versions\n    %s\nand the base's read (%s) answers\n    %s", key, gotText, plansBaseCommit, wantText)
 		}
-		var alone int64
-		if err := pool.QueryRow(ctx, `select `+PlanTuplesOf("$1::text"), key).Scan(&alone); err != nil {
-			t.Fatalf("count %s's plan tuples alone: %v", key, err)
-		}
-		if got[key].Tuples != want[key].Tuples || got[key].Tuples != alone {
-			t.Errorf("IssuesPlans counts %d tuples of %s's plans, the base's read (%s) %d and PlanTuplesOf read alone %d",
-				got[key].Tuples, key, plansBaseCommit, want[key].Tuples, alone)
-		}
 	}
-	t.Logf("both reads answer LEG-1's %d versions in %d places with %d plan tuples:\n    %s",
-		len(got["LEG-1"].Versions), len(leg1), got["LEG-1"].Tuples, groupsText(versionGroups(t, got["LEG-1"].Versions)))
+	t.Logf("both reads answer LEG-1's %d versions in %d places:\n    %s",
+		len(got["LEG-1"].Versions), len(leg1), groupsText(versionGroups(t, got["LEG-1"].Versions)))
 }
