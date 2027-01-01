@@ -5,6 +5,7 @@ import { type RenderResult, render, waitFor, within } from "@testing-library/rea
 import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
+import type { DisplayTree } from "../../api/types";
 import { NO_NEAR_CARDS } from "../../lib/near-cards";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { quotableSelection } from "../threads/quote-reply";
@@ -293,6 +294,53 @@ test("a question whose resolution is null stands open, and a resolution whose pa
       reason: null,
       words: TREE_WORDS.closed.resolved,
     });
+  } finally {
+    asks.mockRestore();
+  }
+});
+
+function paragraphTree(text: string): DisplayTree {
+  return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
+}
+
+test("a chosen label and a closing reason are drawn from the trees that the answer brought, a part of a wrong shape beside them too", async () => {
+  const question = treeNode({ id: IDS.q2, kind: "ask", text: "Which order?" });
+  const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const drawn = async (parts: unknown, id: string, selector: string) => {
+    const view = drawnRow([{ ...question, ...(parts as object) } as ConversationNode], id);
+    try {
+      await waitFor(() =>
+        expect(view.container.querySelector(selector)?.textContent).toContain("the tree")
+      );
+      return view.container.querySelector(selector)?.textContent;
+    } finally {
+      view.unmount();
+    }
+  };
+  const id = rowIdOf("ask", IDS.q2);
+  try {
+    for (const by of [{ id: "alice", kind: "user" }, null]) {
+      const at = "2026-12-20T11:00:00Z";
+      const answer = {
+        at,
+        by,
+        first_at: at,
+        selected: ["one", "two"],
+        selected_trees: [paragraphTree("One of the tree"), paragraphTree("two of the tree")],
+        text: null,
+      };
+      expect(await drawn({ answer }, answerRowId(id), "[data-tree-answer-line]")).toBe(
+        "One of the tree, two of the tree"
+      );
+      const resolution = {
+        at,
+        by,
+        kind: "resolved",
+        reason: "why",
+        reason_tree: paragraphTree("Why, in the tree"),
+      };
+      expect(await drawn({ resolution }, id, "[data-tree-reason]")).toBe("Why, in the tree");
+    }
   } finally {
     asks.mockRestore();
   }
