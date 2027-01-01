@@ -32,6 +32,7 @@ export type PlanRow = Omit<GoingPlanRow, "class"> & {
 };
 export type ChangePlan = Omit<GoingPlan, "rows"> & { readonly rows: PlanRow[] | null };
 export type ChangeRun = Omit<GoingRunWithPlan, "plan"> & {
+  readonly no_undo?: string;
   readonly plan?: ChangePlan;
 };
 export type PlanReview = GoingReviewInput;

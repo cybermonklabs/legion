@@ -86,18 +86,21 @@ func (s *Server) goingRunFor(ctx context.Context, run goingrun.Run, replies []st
 		return goingRunWithPlan{}, err
 	}
 	var reversals []goingplan.UndoLine
-	undoable := false
+	undoable, noUndo := false, ""
 	if len(landings) != 0 {
 		if reversals, undoable, err = goingRunReversals(ctx, reader, landings, goingrun.Ended(run.State)); err != nil {
 			return goingRunWithPlan{}, err
 		}
+	}
+	if goingrun.Ended(run.State) && earlierLanding(landings) {
+		undoable, noUndo = false, goingNoUndoWords
 	}
 	if run.StopReason != nil && !goingReasonDispatchWrote(*run.StopReason) {
 		unknown := GoingEndUnknown
 		run.StopReason = &unknown
 	}
 	reply, plan, err := s.readableGoingWords(ctx, caller, reader, &run, replies, plan)
-	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable, Reversals: reversals}, err
+	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable, NoUndo: noUndo, Reversals: reversals}, err
 }
 
 func (s *Server) readableGoingWords(ctx context.Context, caller model.Actor, reader *PlanBackend, run *goingrun.Run, replies []string,
