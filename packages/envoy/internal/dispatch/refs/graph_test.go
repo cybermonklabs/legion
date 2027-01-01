@@ -482,8 +482,8 @@ var (
 )
 
 // edgesSourceColumns names, for each link table, the column that keys the item its links start
-// in, which heldByABlock's probe of that table tests (blockHolds): an Index Cond that names it is
-// a probe's. refs has none.
+// in, which heldByABlock's probe of that table tests: an Index Cond that names it is a probe's.
+// refs has none.
 var edgesSourceColumns = map[string]*regexp.Regexp{
 	"refs":               nil,
 	"block_refs":         namesSourceDocument,

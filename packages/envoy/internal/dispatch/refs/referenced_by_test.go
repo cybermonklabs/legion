@@ -331,6 +331,77 @@ func TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates(t *testing.T)
 	}
 }
 
+// Each relation the store holds as a tuple into an issue (TupleKinds), out of each kind of source, is a candidate of
+// the issue's list where graph_edges answers it and nowhere else, and the count holds the candidates that name a node.
+// The candidates state the view's classes of tuples by hand (edgeTuple).
+func TestTheTuplesIntoAnIssueAreTheOnesTheViewAnswers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seed := beginReferencedBySeed(t, database)
+	createReferenceProject(t, seed.tx, "ACME")
+	seed.issue("ACME-1", nil, seed.at(0))
+	seed.issue("ACME-2", nil, seed.at(1))
+	document, refKey := seed.document("", "cites-md", seed.at(2))
+	seed.oldBlockLink(document, refKey, "b1", "A block.", "ACME-2", seed.at(2))
+	comment, ask := seed.comment("ACME-2", nil, seed.at(3)), seed.ask("ACME-2", seed.at(4))
+	sources := [][2]string{
+		{"comment", comment}, {"ask", ask}, {"message", seed.message("ACME-2", seed.at(5))}, {"artifact", document},
+		{BlockNodeKind, refKey + "#b1"}, {BlockNodeKind, graphstore.FindingID(referencedByLens, "f1")},
+		{graphstore.KindLens, referencedByLens}, {graphstore.KindConstraint, referencedByConstraint},
+		{graphstore.KindRisk, "66666666-6666-4666-8666-666666666663"}, {graphstore.KindInteraction, "66666666-6666-4666-8666-666666666664"},
+	}
+	for at, source := range sources {
+		seed.storeNode(source[0], source[1], "ACME", seed.at(6+at))
+	}
+	for _, table := range []string{"comments", "asks"} {
+		execFixture(t, seed.tx, "name the nodes of "+table, `update `+table+` set node_kind = rtrim('`+table+`', 's'), node_address = id::text`)
+	}
+	for kindAt, kind := range slices.DeleteFunc(TupleKinds(), func(kind string) bool { return kind == TupleInDocument }) {
+		for sourceAt, source := range sources {
+			at := seed.at(20 + len(sources)*kindAt + sourceAt)
+			seed.storeTuple(source[0], source[1], kind, "issue", "ACME-1", at)
+			if source[1] == refKey+"#b1" || source[0] == "ask" && kind == TupleShaped {
+				execFixture(t, seed.tx, "state the link "+kind+" of "+source[1], `
+					insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, created_version, created_at)
+					values ($1::uuid, 'b1', $2, $3, $4, 'issue', 'ACME-1', $5, 1, $6)`, document, refKey+"#b1", source[0], source[1], kind, at)
+			}
+		}
+	}
+	seed.commit()
+	rows, err := database.Pool.Query(ctx, `select kind, from_kind, from_id from graph_edges where to_kind = 'issue' and to_id = 'ACME-1'`)
+	if err != nil {
+		t.Fatalf("read the view: %v", err)
+	}
+	answered, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (inEdgeKey, error) {
+		var key inEdgeKey
+		return key, row.Scan(&key.kind, &key.fromKind, &key.fromID)
+	})
+	if err != nil {
+		t.Fatalf("read the view: %v", err)
+	}
+	candidates, err := readReferencedByCandidates(ctx, database.Pool, candidatesStatement(), "ACME-1")
+	if err != nil {
+		t.Fatalf("read the candidates: %v", err)
+	}
+	listed := make([]inEdgeKey, len(candidates))
+	for index, candidate := range candidates {
+		listed[index] = candidate.key
+	}
+	for _, key := range answered {
+		if !slices.Contains(listed, key) {
+			t.Errorf("graph_edges answers %s from %s %s, and it is no candidate of the list", key.kind, key.fromKind, key.fromID)
+		}
+	}
+	for _, key := range listed {
+		if !slices.Contains(answered, key) {
+			t.Errorf("%s from %s %s is a candidate of the list, and graph_edges does not answer it", key.kind, key.fromKind, key.fromID)
+		}
+	}
+	query := referencedByQueryFor("ACME-1", ReferencedByDetails, referencedByAllBob)
+	requireCountIsTheRowsItsPagesHold(t, database, referencedByAllBob.who, query, referencedByR3(t, database.Pool, referencedByAllBob, query, 0).list)
+}
+
 // The source key of each shape of link production's read of an issue answered
 // (testdata/referenced-by-source-shapes.json), read from the resolved node by sourceKey's rule
 // (packages/dispatch/web/src/features/refs/referenced-by-keys.ts), matches the fixture's

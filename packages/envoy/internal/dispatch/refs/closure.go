@@ -282,7 +282,7 @@ func linksIn(viewer func() string, created, kinds string) string {
 		targets = append(targets, `select '`+string(item)+`', o.id::text from `+own+` o`)
 		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
 		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
-					` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen) + `, ` + created
+					` + unhiddenKind(item.BlockKind(), linkFromNode(tables.refs, "r"), closureSeen) + `, ` + created
 		blockLinks = append(blockLinks, byKeys(tables.refs, columns, blockNames))
 		rangeReads = append(rangeReads, byRange(tables.refs, columns, blockNames))
 	}

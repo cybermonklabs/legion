@@ -529,7 +529,7 @@ var keptCountKeysSQL = func() string {
 	}
 	for _, kind := range itemKinds {
 		tables, _ := kind.tables()
-		sources = append(sources, `select '`+kind.BlockKind()+`', r.from_node from targets t join `+tables.refs+` r on r.to_kind = t.to_kind and `+linkTargetID(tables.refs, "r")+` = t.to_id`)
+		sources = append(sources, `select '`+kind.BlockKind()+`', `+linkFromNode(tables.refs, "r")+` from targets t join `+tables.refs+` r on r.to_kind = t.to_kind and `+linkTargetID(tables.refs, "r")+` = t.to_id`)
 	}
 	return `
 		with targets (to_kind, to_id) as (

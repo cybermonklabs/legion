@@ -394,7 +394,7 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam+` and `+edgeTuple("t"))+`) r`, `r.asserted`)
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		add(referencedByArm{kind: `r.kind`, fromKind: `'` + item.BlockKind() + `'`, fromID: `r.from_node`, literalKind: item.BlockKind(), item: `r.` + tables.item},
+		add(referencedByArm{kind: `r.kind`, fromKind: `'` + item.BlockKind() + `'`, fromID: linkFromNode(tables.refs, "r"), literalKind: item.BlockKind(), item: `r.` + tables.item},
 			`r.created_at`, `''`, tables.refs+` r`, `r.to_kind = 'issue' and `+linkTargetID(tables.refs, "r")+` = `+nodeIDParam)
 	}
 	return arms
@@ -655,7 +655,10 @@ func (w *referencedByWalk) place(need int) ([]placedSource, error) {
 	placed := []placedSource{}
 	seen := map[string]bool{}
 	total, next := 0, 0
-	batch := min(need, len(w.candidates))
+	batch := len(w.candidates)
+	if need < batch/2 {
+		batch = 2 * need
+	}
 	for total < need && next < len(w.candidates) {
 		if err := w.checkFrom(next, batch); err != nil {
 			return nil, err

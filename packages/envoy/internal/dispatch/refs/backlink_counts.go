@@ -799,7 +799,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 			continue
 		}
 		tables, _ := item.tables()
-		arms = append(arms, arm(tables.refs, VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
+		arms = append(arms, arm(tables.refs, VisibleKind(item.BlockKind(), linkFromNode(tables.refs, "r"), backlinkSeen)))
 	}
 	return arms
 }

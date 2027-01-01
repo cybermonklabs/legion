@@ -3,7 +3,7 @@ package refs
 func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 	return `select r.to_id from (
 		with links as materialized (
-			select r.to_id, r.from_node from comment_block_refs r
+			select r.to_id, ` + linkFromNode("comment_block_refs", "r") + ` as from_node from comment_block_refs r
 			where r.to_kind = 'issue' and ` + linkTargetID("comment_block_refs", "r") + target.addressed() + exclude + `
 		)
 		select r.to_id from links r
