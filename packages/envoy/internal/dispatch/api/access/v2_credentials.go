@@ -51,7 +51,7 @@ var (
 	brokerMemberKindUncheckableRefusal  = apicode.Refusal{Condition: apicode.BrokerMemberKindUncheckable, Code: apicode.MemberKindUncheckable}
 
 	brokerNotApproverRefusal              = apicode.Refusal{Condition: apicode.BrokerNotApprover, Code: apicode.NotApprover}
-	brokerPageInvalidRefusal              = apicode.Refusal{Condition: apicode.BrokerPageInvalid, Code: apicode.PageInvalid}
+	brokerPageTokenInvalidRefusal         = apicode.Refusal{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid}
 	brokerPersonRequiredRefusal           = apicode.Refusal{Condition: apicode.BrokerPersonRequired, Code: apicode.PersonRequired}
 	brokerProjectAccessUnavailableRefusal = apicode.Refusal{Condition: apicode.BrokerProjectAccessUnavailable, Code: apicode.ProjectAccessUnavailable}
 	brokerRecordIDInputRefusal            = apicode.Refusal{Condition: apicode.BrokerRecordIDInput, Code: apicode.RecordIDInput}
@@ -85,7 +85,7 @@ var (
 	brokerPendingCall = BrokerCall{
 		Routes: []string{"GET /v1/pending"},
 		Refusals: []apicode.Refusal{
-			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, BrokerInternalRefusal, brokerPageInvalidRefusal,
+			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, BrokerInternalRefusal, brokerPageTokenInvalidRefusal,
 			brokerRequestEndedRefusal, brokerStateInputRefusal,
 		},
 	}
@@ -93,6 +93,7 @@ var (
 		Routes: []string{"GET /v1/pending/count"},
 		Refusals: []apicode.Refusal{
 			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, BrokerInternalRefusal, brokerRequestEndedRefusal,
+			brokerStateInputRefusal,
 		},
 	}
 	brokerDecisionCall = BrokerCall{
@@ -231,6 +232,15 @@ func (s *Server) revokeCredentialGrantV2(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request) {
+	actor, client, ok := s.BrokerCaller(w, r)
+	if !ok {
+		return
+	}
+	answer, err := client.Pending(r.Context(), model.CanonicalLogin(actor.ID))
+	WriteBrokerPage(s.Server, w, r, answer, err, brokerPendingCall, func(list cipherwire.PendingResponse) []cipherwire.PendingEntry { return list.Pending })
 }
 
 func (s *Server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Request) {
@@ -499,12 +509,21 @@ type BrokerCall struct {
 	Missing  apicode.Refusal
 }
 
+// brokerName is the broker's own name for the refusal that code answers. The broker refuses a page's
+// limit, sort and place under one name, and a caller of Dispatch can send it only a wrong place.
+func brokerName(code apicode.Code) string {
+	if code == apicode.PageTokenInvalid {
+		return "PAGE_INVALID"
+	}
+	return code.Name()
+}
+
 func (call BrokerCall) Code(status int, name string) (code apicode.Code, declared bool) {
 	if status == http.StatusNotFound && name == apicode.NotFound.Name() && !call.Missing.Code.IsZero() {
 		return call.Missing.Code, true
 	}
 	for _, refusal := range call.Refusals {
-		if refusal.Code.Name() == name && refusal.Code.Status() == status {
+		if brokerName(refusal.Code) == name && refusal.Code.Status() == status {
 			return refusal.Code, true
 		}
 	}
@@ -565,7 +584,7 @@ var BrokerFixedMessages = map[apicode.Code]string{
 	apicode.MemberKindUncheckable:     "the secrets broker could not check what kind of member the person is, so nothing was decided: ask again in a minute",
 	apicode.NoSuchCode:                "no pending machine login has this code",
 	apicode.NotApprover:               "you may not decide or manage this credential record",
-	apicode.PageInvalid:               "the page of the list is not one the secrets broker answers",
+	apicode.PageTokenInvalid:          "page_token names no page of this list: follow next as the page before it answered it, or read the list again from its first page",
 	apicode.PersonRequired:            "a person is required",
 	apicode.ProjectAccessUnavailable:  "the secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released: ask again once Dispatch answers",
 	apicode.RecordIDInput:             "the credential request id is not one the secrets broker accepts",

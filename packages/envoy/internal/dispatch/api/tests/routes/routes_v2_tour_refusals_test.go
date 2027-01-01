@@ -325,9 +325,6 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"GET /api/v2/credential-requests": {
 		{Name: "the broker's refusal of the states", Change: brokerRefuses(http.MethodGet, "/v1/pending", "STATE_INPUT", http.StatusBadRequest), Code: apicode.StateInput},
 	},
-	"GET /api/v2/credential-requests/waiting-count": {
-		{Name: "the broker's refusal of the approver", Change: brokerRefuses(http.MethodGet, "/v1/pending/count", "APPROVER_REQUIRED", http.StatusBadRequest), Code: apicode.ApproverRequired},
-	},
 	"PUT /api/v2/credential-requests/{id}/state": {
 		{Name: "a denial that names scopes", Change: credentialStateWithScopes("denied"), Code: apicode.InvalidBody},
 		{Name: "a dismissal that names scopes", Change: credentialStateWithScopes("dismissed"), Code: apicode.InvalidBody},
@@ -344,6 +341,9 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	},
 	"DELETE /api/v2/machine-logins/{id}": {
 		{Name: "a machine login the caller did not approve", Change: brokerRefuses(http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", "NOT_APPROVER", http.StatusForbidden), Code: apicode.NotApprover},
+	},
+	"GET /api/v2/me/credential-requests": {
+		{Name: "a page_token no page answered", Change: brokerRefuses(http.MethodGet, "/v1/pending", "PAGE_INVALID", http.StatusBadRequest), Code: apicode.PageTokenInvalid},
 	},
 	"GET /api/v2/me/signins": {
 		{Name: "the broker's refusal of the person", Change: brokerRefuses(http.MethodGet, "/v1/person-signins", "PERSON_REQUIRED", http.StatusBadRequest), Code: apicode.PersonRequired},

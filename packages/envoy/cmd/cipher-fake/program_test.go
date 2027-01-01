@@ -308,7 +308,7 @@ func TestFixtureRowsAreServed(t *testing.T) {
 		"machine_account":"boxes@example-project.iam.gserviceaccount.com","reason":"","record_id":"record-box","requested_at":"2026-09-27T00:00:00Z","rules_version":"",
 		"session":{"enrollment":null,"request":null},"service":null,"state":"pending","thumbprint":"`+thumbprint+`"}}]`)
 
-	pending, err := approver.Pending(t.Context(), "alice", ciphercontrol.Page{})
+	pending, err := approver.Pending(t.Context(), "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestFixtureRowsAreServed(t *testing.T) {
 		t.Errorf("a path that is none answered %s", got.said())
 	}
 	c.put(t, "reset", "")
-	if after, err := approver.Pending(t.Context(), "alice", ciphercontrol.Page{}); err != nil || strings.TrimSpace(string(after.Body)) != `{"pending":[]}` {
+	if after, err := approver.Pending(t.Context(), "alice"); err != nil || strings.TrimSpace(string(after.Body)) != `{"pending":[]}` {
 		t.Errorf("after a reset alice's Inbox is %s, %v; want it empty", after.Body, err)
 	}
 }

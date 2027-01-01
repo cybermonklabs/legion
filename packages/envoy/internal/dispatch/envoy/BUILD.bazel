@@ -82,7 +82,6 @@ go_test(
         }),
     },  # keep
     deps = [
-        "//packages/envoy/ciphercontrol",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/events",

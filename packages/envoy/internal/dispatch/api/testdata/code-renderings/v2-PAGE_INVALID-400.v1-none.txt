@@ -1,2 +1,0 @@
-v2 problem v2 PAGE_INVALID 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#page_invalid","title":"Bad Request","status":400,"detail":"m","code":"PAGE_INVALID","error":"m"}
-v2 v2 PAGE_INVALID 400, v1 none	400	application/json	{}	{"code":"PAGE_INVALID","error":"m"}

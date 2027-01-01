@@ -302,14 +302,6 @@ func credentialTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/credential-requests/waiting-count", Status: http.StatusOK,
-			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
-				tour.Secrets.Answer(http.MethodGet, "/v1/pending/count", http.StatusOK,
-					map[string]any{"pending": 1, "oldest_requested_at": "2026-12-01T12:00:00Z"})
-				return TourRequest{As: alice}
-			},
-		},
-		{
 			Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Status: http.StatusOK,
 			Setup: decide("approved", "pending"), Missing: requestMissing,
 		},
@@ -345,6 +337,26 @@ func credentialTourSteps() []TourStep {
 			Method: http.MethodDelete, Pattern: "/machine-logins/{id}", Status: http.StatusNoContent,
 			Setup:   onID(brokerMissing("/v1/launcher-credentials/no-such-login/revoke-by-approver", "machine login")),
 			Missing: []TourMissing{{Param: "id", Value: "no-such-login", Code: apicode.MachineLoginNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/credential-requests", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
+				tour.Secrets.Answer(http.MethodGet, "/v1/pending", http.StatusOK, map[string]any{
+					"pending": []map[string]any{{
+						"record_id": "tour-record", "kind": "launcher_credential", "state": "pending", "identifiers": []string{"tour-host"},
+						"requested_at": "2026-12-01T12:00:00Z", "session": map[string]any{},
+					}},
+					"next_after": "tour-place",
+				})
+				return TourRequest{Query: url.Values{"state": {"pending"}, "sort": {"requested_at"}, "limit": {"1"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/credential-requests", Name: "counted", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
+				tour.Secrets.Answer(http.MethodGet, "/v1/pending/count", http.StatusOK, map[string]any{"pending": 1})
+				return TourRequest{Query: url.Values{"limit": {"0"}}, As: alice}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/me/signins", Status: http.StatusOK,
