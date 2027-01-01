@@ -28,6 +28,9 @@ go_library(
         "fillplan.go",
         "fixtures.go",
         "harness.go",
+        "hold.go",
+        "hold_linux.go",
+        "hold_other.go",
         "leads.go",
         "lines.go",
         "load.go",
@@ -35,6 +38,7 @@ go_library(
         "member.go",
         "members.go",
         "rig.go",
+        "sets.go",
         "stage.go",
         "stored.go",
     ],
@@ -57,10 +61,52 @@ go_library(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ] + select({
-        "@rules_go//go/platform:android": [
+        "@rules_go//go/platform:android_386": [
             "@org_golang_x_sys//unix",
         ],
-        "@rules_go//go/platform:linux": [
+        "@rules_go//go/platform:android_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android_arm": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android_arm64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_386": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_arm": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_arm64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips64le": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mipsle": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_ppc64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_ppc64le": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_riscv64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_s390x": [
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],
@@ -77,6 +123,8 @@ go_test(
         "entries_test.go",
         "fill_live_test.go",
         "fillplan_test.go",
+        "hold_live_test.go",
+        "hold_test.go",
         "leader_live_test.go",
         "leads_test.go",
         "load_test.go",
@@ -86,6 +134,7 @@ go_test(
         "pace_live_test.go",
         "renewal_test.go",
         "row_test.go",
+        "sets_test.go",
         "stage_test.go",
         "standing_live_test.go",
     ],
@@ -105,6 +154,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/testexec",
         "//packages/envoy/topology",
         "@com_github_klauspost_compress//zstd",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -291,10 +341,12 @@ go_control_run_test(
         ("clocks-far-apart-count-in-full", "TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate", "0 copies excused by the clocks; want a miss false and copies excused true"),
         ("copy-under-another-context-passes", "TestJudgeNamesWhatEachRunMissed/a_copy_under_the_rights_of_another_session", "failures [], want one that starts \"1 of 400 copies were stored under another session's rights\""),
         ("direct-mail-ends-early", "TestStageNamesASessionForItsDirectMailUntil72HoursAfterItsOwnEnd", "Copies:18 CopiesUnion:17"),
+        ("failed-hold-is-not-told", "TestAWriteThatCannotBeLetRunEndsTheHoldWithItsReason", "a member whose server's writes can't be let run reports"),
         ("filling-counts-mail-after-an-own-end", "TestDirectMailAfterAnOwnEndChangesNeitherTheFillingNorWhatTheReplicaKnows", "the filling differs where the day names an ended session for its direct mail"),
         ("filling-forgets-its-seed", "TestTheSameSeedGivesTheSameFilling", "two fillings of one seed differ"),
         ("disorder-in-the-window-is-the-leads", "TestALeadCopyStoredBehindOneOfTheWindowIsTheWindowsFault", "failures [], want that 1 of 360 copies were stored out of order"),
         ("held-up-loader-is-late-by-no-rule", "TestATimeInWhichAServerHeldUpTheLoaderIsLateStoring", "messages count as stored late"),
+        ("interrupted-answer-is-dropped", "TestAHeldWriteRunsOnceItWaitedAsLongAsItsServerIsSlowedBy", "the held writes ran after map[1:0s 2:100ms 4:50ms]"),
         ("last-copy-with-another-behind-it", "TestEachQuietSessionsLastCopyIsItsNewestAndLiesInItsPart", "behind its last one"),
         ("late-storing-before-a-stop-is-not-counted", "TestAStoppedRunsLogIsLateOnlyWithTheMessagesDueASecondBeforeTheStop", "; want 20 of 100"),
         ("mail-without-an-own-end-left-out", "TestReadWindowOwesDirectMailToEachSessionButOneWhoseOwnEndCameBeforeTheLoad/no_entry_of_it_at_all", "the load owes the message to [], with 0 and 0 signs of rest, want [0]"),
@@ -305,8 +357,10 @@ go_control_run_test(
         ("own-end-in-the-window-leaves-mail-out", "TestReadWindowOwesDirectMailToEachSessionButOneWhoseOwnEndCameBeforeTheLoad/its_own_end_in_the_window", "the load owes the message to [], with 0 and 0 signs of rest, want [0]"),
         ("play-after-a-restart", "TestNoPlayStartsOnceAServerRestarted", "a play whose third server restarted is let go:"),
         ("play-with-clocks-apart", "TestNoPlayStartsWithClocksTooFarApart", "a play with clocks a second apart is let go:"),
+        ("play-without-any-leader", "TestNoPlayStartsWithoutItsLeads", "has a stream that nobody leads, is let go: <nil>"),
         ("play-without-its-leads", "TestNoPlayStartsWithoutItsLeads", "a play whose server lacks the lead of"),
         ("quiet-from-left-out", "TestAQuietCopyKeepsItsNameWhereTheRunJudgesIt", "quiet copies judged true: the record names []"),
+        ("slowed-servers-do-not-wait", "TestAHeldWriteRunsOnceItWaitedAsLongAsItsServerIsSlowedBy", "the held writes ran after map[1:0s 2:0s 3:50ms 4:50ms]"),
         ("stop-by-hand-counts-every-message", "TestJudgeOfARunStoppedByHandTakesTheMessagesWhoseTimeWasOverByThen", "want \"stored 2 of 50 judged copies\""),
         ("text-above-the-limit-counts-as-it-is", "TestTheKindOfACopyIsThatOfItsTextsLength/one_byte_above_the_limit_stored_as_it_is", "failures [], want [\"2 of 400 copies were not stored\" \"2 of 400 stored copies are owed to nobody\"]"),
         ("text-within-the-limit-counts-as-too-large", "TestTheKindOfACopyIsThatOfItsTextsLength/at_the_limit_stored_as_too_large", "failures [], want [\"2 of 400 copies were not stored\" \"2 of 400 stored copies are owed to nobody\"]"),
@@ -383,11 +437,13 @@ control_run_inventory_test(
         ":control_day_before_the_lists_are_taken",
         ":control_direct_mail_ends_early",
         ":control_disorder_in_the_window_is_the_leads",
+        ":control_failed_hold_is_not_told",
         ":control_filling_counts_mail_after_an_own_end",
         ":control_filling_forgets_its_seed",
         ":control_filling_without_its_comparison",
         ":control_gap_result_as_copy",
         ":control_held_up_loader_is_late_by_no_rule",
+        ":control_interrupted_answer_is_dropped",
         ":control_last_copy_with_another_behind_it",
         ":control_last_place_error_not_told",
         ":control_late_storing_before_a_stop_is_not_counted",
@@ -405,6 +461,7 @@ control_run_inventory_test(
         ":control_place_judged_by_the_entries_passed",
         ":control_play_after_a_restart",
         ":control_play_with_clocks_apart",
+        ":control_play_without_any_leader",
         ":control_play_without_its_leads",
         ":control_quiet_from_left_out",
         ":control_renewal_first_number",
@@ -413,6 +470,7 @@ control_run_inventory_test(
         ":control_server_without_wait",
         ":control_slice_asked_for_once",
         ":control_slice_waits_for_one_session",
+        ":control_slowed_servers_do_not_wait",
         ":control_stop_by_hand_counts_every_message",
         ":control_text_above_the_limit_counts_as_it_is",
         ":control_text_within_the_limit_counts_as_too_large",
