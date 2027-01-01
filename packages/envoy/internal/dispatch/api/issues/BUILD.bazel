@@ -257,6 +257,7 @@ go_library(
         "routes_shapes.go",
         "routes_table.go",
         "routes_versions.go",
+        "routing_names_testhooks.go",
         "safe_delete_test_hooks.go",
         "server.go",
         "server_embedding.go",
