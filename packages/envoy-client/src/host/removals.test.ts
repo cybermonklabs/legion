@@ -385,7 +385,7 @@ describe("an unsubscribe request", () => {
       f.follow(TOPIC);
       f.records.push(followRecord([], [ISSUE]));
       const removals = createRemovals(f.host);
-      if (isAfterTheWideForm) await removals.carryOut({ ...REQUEST, askedAt: HOUR_MS });
+      if (isAfterTheWideForm) await removals.carryOut({ ...REQUEST, askedAt: T0 + HOUR_MS });
       await removals.carryOut({ eventId: "dispatch-8", topics: [ISSUE], askedAt: -HOUR_MS });
       expect(f.followed).toEqual(new Set(isAfterTheWideForm ? [ISSUE] : [ISSUE, TOPIC]));
     }

@@ -644,28 +644,38 @@ async function claimIn(
   unsaved: FollowPayload | undefined,
   isKept: (topic: string) => boolean
 ): Promise<Removal> {
-  const endedIn = (saved: LedgerState | undefined): readonly string[] => {
+  const endedIn = (
+    saved: LedgerState | undefined,
+    lastAskAt?: ReadonlyMap<string, number>
+  ): readonly string[] => {
+    const isAskedSince = (topic: string): boolean =>
+      askedAt !== undefined && (lastAskAt?.get(topic) ?? 0) > askedAt + FOLLOW_CLOCK_ALLOWANCE_MS;
     const follows = unsaved === undefined ? saved : followsAfter(saved, unsaved);
     const names = new Set(follows?.asked);
     const ended = new Set(
-      endedTopics(named, (topic) => names.has(topic)).filter((topic) => !isKept(topic))
+      endedTopics(named, (topic) => names.has(topic)).filter(
+        (topic) => !isKept(topic) && !isAskedSince(topic)
+      )
     );
     const stays = new Set(follows?.topics.filter((topic) => !ended.has(topic)));
     return noLongerFollowed([...ended], (topic) => stays.has(topic));
   };
-  let saved = known;
+  const endedOn = (view: RecordView): readonly string[] => {
+    const { state, lastAskAt } = savedFollows(view);
+    return endedIn(state, lastAskAt);
+  };
+  let topics = endedIn(known);
   for (;;) {
-    const topics = endedIn(saved);
     const removal: Removal = { eventId, topics, state: "taken-out" };
     const claim = removalClaim(records.binding, removal, records.now(), askedAt, named);
     const newer = await refusedBy(
       records,
       claim.records,
-      (view) => claim.may(view) && isDeepStrictEqual(endedIn(savedFollows(view).state), topics)
+      (view) => claim.may(view) && isDeepStrictEqual(endedOn(view), topics)
     );
     if (newer === undefined) return removal;
     if (!claim.may(newer)) return claimedBefore(newer, removal);
-    saved = savedFollows(newer).state;
+    topics = endedOn(newer);
   }
 }
 

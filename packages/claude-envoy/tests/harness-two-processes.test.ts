@@ -917,6 +917,26 @@ describe("a topic that one process leaves and the other one is asked for", () =>
     }
   }
 
+  test("counts from the other process's ask where this one left it before, so a message from between the two is not shown here", async () => {
+    const world = await bothFollow()
+    const { scheduler, first, one, second, two, pass, bring, firstNotifier, saved } = world
+    await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+    await scheduler.advance(5_000)
+    const between = first.process.now()
+    await scheduler.advance(5_000)
+    const askedAt = second.process.now()
+    await acted(scheduler, second, "follow", () => two.follow([TEAM]))
+    await pass(HEARTBEAT_MS, first)
+    const after = first.process.now()
+    await bring(first, between, "from-between")
+    await bring(first, after, "from-after")
+    expect({
+      followed: one.topics().includes(TEAM),
+      since: saved(SESSION).position?.follows[TEAM] === askedAt,
+      shown: ["from-between", "from-after"].map((label) => shownBy(firstNotifier, label)),
+    }).toEqual({ followed: true, since: true, shown: [0, 1] })
+  })
+
   test.each([
     ["after its line has its time", isUnfollow, false],
     ["after its line has its time, and its process then ends", isUnfollow, true],
@@ -1545,11 +1565,13 @@ describe("a removal by Dispatch that comes late, while the other process is aske
       await takeFrame(scheduler, claude)
       await scheduler.settle()
     }
+    const rowAtOnce = isOnRow(ISSUE)
     if (hasFirstEnded) await scheduler.kill(first.process)
     for (let beat = 0; beat < 2; beat += 1) {
       await pass(HEARTBEAT_MS, second, ...(hasFirstEnded ? [] : [first]))
     }
     return {
+      rowAtOnce,
       row: isOnRow(ISSUE),
       followed: (hasFirstEnded ? [two] : [one, two]).map((session) =>
         session.topics().includes(ISSUE),
@@ -1561,9 +1583,10 @@ describe("a removal by Dispatch that comes late, while the other process is aske
     ["lives on", false],
     ["then ends", true],
   ])(
-    "stays where it was asked for after the removal, which reaches only the first one, and that one %s",
+    "stays, on the listener's row all the time, where it was asked for after the removal, which reaches only the first one, and that one %s",
     async (_what, hasFirstEnded) => {
       expect(await removedLate(false, "the first one", hasFirstEnded)).toEqual({
+        rowAtOnce: true,
         row: true,
         followed: hasFirstEnded ? [true] : [true, true],
       })
@@ -1571,7 +1594,11 @@ describe("a removal by Dispatch that comes late, while the other process is aske
   )
 
   test("stays in both where it was asked for after the removal, which reaches the first one and then the other", async () => {
-    expect(await removedLate(false, "both", false)).toEqual({ row: true, followed: [true, true] })
+    expect(await removedLate(false, "both", false)).toEqual({
+      rowAtOnce: true,
+      row: true,
+      followed: [true, true],
+    })
   })
 
   test.each([
@@ -1619,6 +1646,7 @@ describe("a removal by Dispatch that comes late, while the other process is aske
     "ends in both where it was asked for before the removal, which reaches %s",
     async (reaches) => {
       expect(await removedLate(true, reaches, false)).toEqual({
+        rowAtOnce: false,
         row: false,
         followed: [false, false],
       })

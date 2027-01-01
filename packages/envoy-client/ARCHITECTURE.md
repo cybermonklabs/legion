@@ -293,15 +293,19 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The line of a person's removal carries the time of the request in Dispatch, or that of its writing where this is earlier or the request has none (`removalClaim`).
   A topic that the other process left stays where this process was itself asked for it at that time or later (`ownAskAt`).
   Its messages then count from the first such ask, as those of a topic do that is followed twice, and the line that puts it back has the time of the last one.
-  So a follow has two times: the first ask says which messages belong to it, and the last one (`lastAskAt` in `savedFollows`) says which removal by Dispatch is older.
-  Such a removal can reach one process late, and then stand in the file behind the newer ask of the other one.
-  Its line has the mark `byDispatch`, and the reader passes over its whole word on each topic that was asked for more than `FOLLOW_CLOCK_ALLOWANCE_MS` after it.
-  A start gives each follow that last time too, so it judges a removal that still comes as the process did that was asked.
-  An unsubscribe of the agent is judged by its place in the file, since a clock that was set back would undo it otherwise.
-  A build that does not know the mark ends the topic.
   Only the newest 16 asks are kept (`ASKS_KEPT`), so after more of them a late message from before those is passed over.
   Oh My Pi reads only its own copy of the transcript and does not see that end: for it a topic that was left comes back with the time of its first follow.
   A host saves that repeat after the list of the same call, so it leaves out each topic that was unfollowed since the follow was asked for.
+
+- A follow has two times: the first ask says which messages belong to it, and the last one (`lastAskAt` in `savedFollows`) says which removal by Dispatch is older.
+  A removal by Dispatch can reach one process late, and then stand in the file behind the newer ask of the other one.
+  Its line has the mark `byDispatch`, and the reader passes over its whole word on each topic that was asked for more than `FOLLOW_CLOCK_ALLOWANCE_MS` after it.
+  The last ask is the newest one, also where the line of an older one stands after it, and it is forgotten where the topic leaves the list.
+  In Claude Code and Codex the process that takes such a removal reads that ask with the saved list (`claimIn`), so it keeps the topic and the listener's row does too.
+  In Oh My Pi that process cannot see it and takes the topic off the row, which then lacks it until the process that was asked registers again.
+  A start gives each follow that last time too, so it judges a removal that still comes as the process did that was asked.
+  An unsubscribe of the agent is judged by its place in the file, since a clock that was set back would undo it otherwise.
+  A build that does not know the mark ends the topic.
 
 - A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
