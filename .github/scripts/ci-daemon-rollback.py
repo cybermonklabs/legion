@@ -411,16 +411,19 @@ def replay_closure(tree, deadline):
 
 
 def holds(path, packages, modules, directories, files, tested):
-    """Whether a closure holds path: a file it embeds or builds with; a .gitattributes in the directory of
-    one of its packages or above it; or a file go reads in the directory of one of its packages
-    (package_directory). go reads no Bazel file, and no test file of a package whose tests the replay
-    does not build."""
+    """Whether a closure holds path: a file it embeds or builds with; a file go reads in the directory of
+    one of its packages (package_directory); or a .gitattributes that git archive applies to such a file,
+    which is one in a directory at or above a closure package's directory or an embedded file's, or one that
+    belongs to a closure package, as in its testdata (Reviewer19718's fix). go reads no Bazel file, and no
+    test file of a package whose tests the replay does not build."""
     if path in files:
         return True
     name = posixpath.basename(path)
     if name == GIT_ATTRIBUTES:
         above = posixpath.dirname(path)
-        return any(not above or place == above or place.startswith(above + "/") for place in directories)
+        places = set(directories) | {posixpath.dirname(file) for file in files}
+        return (any(not above or place == above or place.startswith(above + "/") for place in places)
+                or package_directory(path, packages, modules, directories) in directories)
     if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
         return False
     directory = package_directory(path, packages, modules, directories)
