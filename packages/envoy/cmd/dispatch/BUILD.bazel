@@ -1950,11 +1950,19 @@ _CURRENT_ENV = {
             }],
             "command": "envoy-dispatch-rank-cutover",
         },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+            "command": "envoy-listener",
+        },
     ]),
 }
 
 _CURRENT_DATA = [
     "//packages/envoy/cmd/dispatch-seed",
+    "//packages/envoy/cmd/listener",
     ":dispatch_test_current",
     ":dispatch_test_rank_cutover",
     ":dispatch_twobuild_plain",
