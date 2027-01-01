@@ -676,7 +676,7 @@ func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []w
 		prior, found := byID[task.ID]
 		if !found || prior.TaskKey() != task.TaskKey() || prior.ChildIssue != task.ChildIssue ||
 			prior.Checking() != task.Checking() || (prior.Role == workflowstore.RoleAcceptance) != (task.Role == workflowstore.RoleAcceptance) ||
-			prior.Joins() != task.Joins() || prior.ProducesWork() != task.ProducesWork() ||
+			prior.Joins() != task.Joins() || prior.HasProducerRole() != task.HasProducerRole() ||
 			!reflect.DeepEqual(prior.Merges, task.Merges) ||
 			!stringSlicePointersEqual(prior.Needs, task.Needs) || !slices.Equal(prior.Attests, task.Attests) {
 			return true

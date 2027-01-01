@@ -372,7 +372,10 @@ go_library(
 go_test(
     name = "issues_test",
     size = "small",  # keep
-    srcs = ["server_stand_ins_test.go"],
+    srcs = [
+        "plan_graph_test.go",
+        "server_stand_ins_test.go",
+    ],
     embed = [":issues"],
     shards = 1,  # keep
     deps = [
@@ -380,6 +383,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/graph/graphkit",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/workflowstore",
     ],
 )
 
