@@ -27,7 +27,7 @@ import (
 // members. Every other route answers ErrorBody under application/json and no problem anywhere.
 func TestARouteOffersProblemContentOnlyWhereTheRulesBindIt(t *testing.T) {
 	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	tree, _ := testserver.ReadOpenAPITreeOf(t, api.RenderOpenAPI, core.ApiV2ForTest)
 	document, _ := tree.(map[string]any)
 	bound, other, deleted := holdV2Problems(t, document, api.OpenAPIRoutesForTest(core.ApiV2ForTest))
 	if bound == 0 || other == 0 || deleted == 0 {

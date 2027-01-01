@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *server) servedDeclarations(declared []core.RegisteredDecl) []core.RegisteredDecl {
@@ -21,7 +22,7 @@ func testHookRoutes(hook core.RouteDecl, atV1 core.ApiRoute) []core.ApiRoute {
 	}
 	atV1.TestHook = true
 	atV2 := atV1
-	atV2.Pattern = core.TestHookV2Pattern(hook.Pattern)
+	atV2.Pattern = routing.TestHookV2Pattern(hook.Pattern)
 	atV2.Version = core.ApiV2
 	atV1.Successor = core.Successor{Method: hook.Method, Pattern: strings.TrimPrefix(atV2.Pattern, "/api/v2")}
 	return []core.ApiRoute{atV1, atV2}

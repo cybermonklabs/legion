@@ -36,8 +36,8 @@ type layerRefusal struct {
 
 func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
-	_, document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	_, document := testserver.ReadOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 	asPerson := func(request *http.Request) *http.Request {
 		request.Header.Set("X-Dispatch-User", "alice")
 		return request

@@ -861,8 +861,11 @@ The four share one module, which pins their dependency versions, and one image; 
 - The test-gated Dispatch serving and migration paths and plain seed executable accept a separate explicit root PostgreSQL application name.
   The store applies that typed option once after DSN, environment and service expansion, without rewriting the connection string or opaque startup options.
 
-- A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
-  A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
+- A module declares a route as an operation in its operation package, without a handler, and binds it in its handler package.
+  The operation states its policy; the module's defaults fill each policy field it leaves at its zero value.
+  A row that no module has taken stays a route file of its subject, and so does each old `/api/v1` route, with its own handler, until it is deleted.
+  An old handler imports its subject's program package, never the package of the operations' handlers.
+  A new route is a `/api/v2` operation, and only a test hook is a new `/api/v1` file.
   Its caller answers stand in `internal/dispatch/api/testdata/caller_answers/<subject>.json`, or in that folder's `frozen.json` for a `v1legacy` route, and a capture with `-capture-caller-module=<subject>` writes that file alone.
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
   An `/api/v1` address that no route serves answers `410 API_V1_ENDED`, which gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
@@ -3275,7 +3278,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `bazel build //packages/envoy/checks/dead-code:deadcode //packages/envoy/checks/dead-code:unused` writes every finding, those of the pending packages too, to one file for each tool.
 
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
-  The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
+  Each server builds every module of the list once, and mounts only what the composition holds, so two servers of one process share no handler.
+  The composition refuses at start a route that two modules declare, a route with no handler, a row of package `api`'s table that it leaves out, and a route whose own declaration leaves its read class or its write scope undecided.
+  A module's operation is served at each version of the API on one Huma API, behind the layers that a row of package `api` has; Huma reads no request and refuses none, since the server's decoder and its error writer do both.
+  Each OpenAPI document has two parts, the rows that package `api` states and the operations that Huma states, and `internal/dispatch/app/docbuild` alone joins them.
+  The server runs each start refusal of the route table over the composed operations too, and refuses a module default that only an operation's own declaration may state.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
 

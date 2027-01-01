@@ -1684,6 +1684,7 @@ func failOnAnswer(t *testing.T, err error) {
 }
 
 type dispatchOptions struct {
+	Configure       func(*exec.Cmd) error
 	NATSURL         string
 	SkipProvision   bool
 	BindPort        int
@@ -1836,6 +1837,11 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	} else if options.ListenFile != nil {
 		cmd.Env = append(cmd.Env, "DISPATCH_LISTEN_FD="+strconv.Itoa(3+len(cmd.ExtraFiles)))
 		cmd.ExtraFiles = append(cmd.ExtraFiles, options.ListenFile)
+	}
+	if options.Configure != nil {
+		if err := options.Configure(cmd); err != nil {
+			t.Fatal(err)
+		}
 	}
 	slices.Sort(cmd.Env)
 	if options.OwnProcessGroup {

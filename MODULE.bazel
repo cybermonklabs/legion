@@ -245,6 +245,7 @@ use_repo(
     "com_github_coder_acp_go_sdk",
     "com_github_containerd_errdefs",
     "com_github_coreos_go_oidc_v3",
+    "com_github_danielgtaylor_huma_v2",
     "com_github_distribution_reference",
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
