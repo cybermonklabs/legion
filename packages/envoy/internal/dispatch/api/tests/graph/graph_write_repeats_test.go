@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -21,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -31,14 +35,15 @@ import (
 // an author of its own. With every project public, a repeat of a graph write answers
 // ANSWER_NOT_KEPT at the first answer's status, naming nothing of the node, where a fresh read
 // refuses its caller a node the kept answer names: one the other session reserved for its author,
-// whichever part of the answer names it, or one taken to gone, dropped from its document or removed
-// after the write. A refused write keeps no answer, and a refusal an earlier build kept for the same
-// route is dropped, also where two repeats read it at once, so a repeat runs again for its own
-// caller, answers what a fresh request answers and names its key, and writes once when it passes;
-// a refusal kept with a commit mark or a recovery point stays, and another route's answers
-// KEY_REUSED. A repeat gets the kept answer where a fresh read gives every node it names: the
-// writer's own, a lens on a recorded result among them, the other session's of a node the project
-// sees, a person's of the lens her own write took to gone, and a sign-in's of what her session wrote.
+// whichever part of the answer names it, or one taken to gone, a lens kind among them, dropped
+// from its document or removed after the write. A refused write keeps no answer, and a refusal an
+// earlier build kept for the same route is dropped, also where two repeats read it at once, so a
+// repeat runs again for its own caller, answers what a fresh request answers and names its key,
+// and writes once when it passes; a refusal kept with a commit mark or a recovery point stays, and
+// another route's answers KEY_REUSED. A repeat gets the kept answer where a fresh read gives every
+// node it names: the writer's own, a lens on a recorded result among them, the other session's of a
+// node the project sees, a person's of the lens her own write took to gone, and a sign-in's of what
+// her session wrote.
 func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -651,6 +656,48 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		requireWithheld(t, "the other session's repeat once the lens is gone", first, other(t, http.MethodPost, under+"/lenses", key, body), verdict)
 	})
 
+	t.Run("the other session's repeat of a lens whose kind is then taken to gone", func(t *testing.T) {
+		const key, kind = "repeat-kind-gone", "repeat-kind-gone"
+		ctx := context.Background()
+		inTransaction := func(t *testing.T, what string, write func(tx pgx.Tx) error) {
+			t.Helper()
+			tx, err := rig.Database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin %s: %v", what, err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if err := write(tx); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit %s: %v", what, err)
+			}
+		}
+		inTransaction(t, "add the lens kind", func(tx pgx.Tx) error {
+			_, err := graphstore.AddLensKind(ctx, tx, graphstore.LensKind{
+				ID: kind, Words: "a kind the catalogue later retires", Source: "A source the test names", Reference: "Section 1",
+			}, time.Now().UTC())
+			return err
+		})
+		path, body := under+"/lenses", map[string]any{"on": spec, "kind": kind, "visibility": graphstore.VisibilityProject}
+		first := writer(t, http.MethodPost, path, key, body)
+		apitest.RequireTaken(t, "the writing session's lens of the added kind", first, http.StatusCreated)
+		requireKept(t, "the other session's repeat while the kind stands", first, other(t, http.MethodPost, path, key, body), lensAddress)
+		inTransaction(t, "take the lens kind to gone", func(tx pgx.Tx) error {
+			node, found, err := graphstore.ReadAnyNode(ctx, tx, graphstore.KindLensKind, kind)
+			if err != nil || !found {
+				return fmt.Errorf("read the lens kind: found=%t: %w", found, err)
+			}
+			_, err = graphstore.WriteState(ctx, tx, []graphstore.Node{node}, graphstore.StateGone, time.Now().UTC(), model.Actor{Kind: "system", ID: "lens-kind-retire"})
+			return err
+		})
+		apitest.RequireTaken(t, "the other session's read of the lens once its kind is gone", read(t, other, lensAddress(t, first)), http.StatusOK)
+		apitest.RequireRefusedNaming(t, "the other session's fresh lens of the gone kind", other(t, http.MethodPost, path, "", body),
+			http.StatusBadRequest, apicode.InvalidPointer.V1Name(), kind)
+		requireWithheld(t, "the other session's repeat once the kind is gone", first, other(t, http.MethodPost, path, key, body),
+			apitest.DecodeBody[issues.LensInvokedForTest](t, first).ID)
+	})
+
 	t.Run("a repeat of the write that took a lens to gone", func(t *testing.T) {
 		const key = "repeat-took-to-gone"
 		path := "/api/v1/issues/" + own.Issue + apitest.NodePath(graphstore.KindLens+"/"+lens(t, "botec", graphstore.VisibilityProject).ID, "state")
@@ -713,11 +760,12 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 }
 
 // TestARepeatedGraphWriteReadsAnOwedSpecsBlocksAsAFreshReadDoes: while a document's block index is
-// owed, a repeat of a keyed lens on one of its decisions reads that decision as a fresh read of it
-// does, before and after the reconciliation indexes the owed version. It gives the kept lens on a
-// decision the owed version states that the index does not hold yet, and on one the owed version
-// keeps; it withholds the kept lens on a decision the owed version drops that the index of the
-// version before still holds, and on a decision of a document an earlier build marked deleted.
+// owed, a repeat of a keyed lens on one of its decisions reads that decision as the fresh lens read
+// of it does, before and after the reconciliation indexes the owed version. It gives the kept lens
+// on a decision the owed version states that the index does not hold yet, on one the owed version
+// keeps, and on one the owed version states of a document an earlier build marked deleted; it
+// withholds the kept lens on a decision the owed version drops that the index of the version before
+// still holds.
 func TestARepeatedGraphWriteReadsAnOwedSpecsBlocksAsAFreshReadDoes(t *testing.T) {
 	t.Parallel()
 	type watched struct {
@@ -811,16 +859,16 @@ func TestARepeatedGraphWriteReadsAnOwedSpecsBlocksAsAFreshReadDoes(t *testing.T)
 		requireKept(t, at, "the repeat of the lens on the kept decision once indexed", "kept-decision", kept, onKept)
 	})
 
-	t.Run("a lens on a decision of an owed document an earlier build marked deleted", func(t *testing.T) {
+	t.Run("a lens on a stated decision of an owed document an earlier build marked deleted", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewOwedSpecRig(t)
 		at := watch(rig.Handler, rig.Served, rig.Issue)
 		decision := rig.Address("d1")
 		first := lensOn(t, at, "deleted-decision", decision)
 		apitest.RequireTaken(t, "a lens on the owed version's decision", first, http.StatusCreated)
-		requireKept(t, at, "the repeat of the lens before the delete", "deleted-decision", decision, first)
 		apitest.MarkDeleted(t, rig.Database, rig.SpecID, 1)
-		requireWithheld(t, at, "the repeat of the lens once the document is marked deleted", "deleted-decision", decision, first)
+		requireRead(t, at, "the owed version's decision once the document is marked deleted", decision, true)
+		requireKept(t, at, "the repeat of the lens once the document is marked deleted", "deleted-decision", decision, first)
 	})
 }
 
