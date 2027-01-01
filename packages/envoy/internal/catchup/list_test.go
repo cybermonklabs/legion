@@ -62,6 +62,7 @@ type fakeCalls struct {
 	report  func(session string, stopped lists.Case) (calls.Report, error)
 	again   func(request calls.GiveAgainRequest) (calls.Given, error)
 	place   func(session string) (calls.PlaceSet, error)
+	ends    func(session string, request native.MoveEndRequest) (native.MoveEndResult, error)
 	asked   atomic.Int64
 }
 
@@ -127,6 +128,11 @@ func (f *fakeCalls) GiveAgain(_ context.Context, _ stores.Conns, request calls.G
 func (f *fakeCalls) SetPlace(_ context.Context, _ stores.Conns, session string) (calls.PlaceSet, error) {
 	f.asked.Add(1)
 	return f.place(session)
+}
+
+func (f *fakeCalls) EndByMove(_ context.Context, _ stores.Conns, session string, request native.MoveEndRequest) (native.MoveEndResult, error) {
+	f.asked.Add(1)
+	return f.ends(session, request)
 }
 
 type waveClock struct{ *clocktest.Fake }

@@ -69,6 +69,7 @@ go_test(
     deadline = 60,  # keep
     embed = [":transform"],
     env = {"SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)"},  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["cpu:4"],  # keep
     tools = _TEST_TOOLS,  # keep
