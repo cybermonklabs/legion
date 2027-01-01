@@ -26,7 +26,10 @@ go_test(
     name = "copyform_test",
     size = "small",
     srcs = ["copyform_test.go"],
-    data = ["testdata/stored-messages.json"],
+    data = [
+        "testdata/stored-messages.json",
+        "//packages/contracts:fixtures/envoy-native/publisher-source.json",
+    ],
     embed = [":copyform"],
     deps = [
         "//packages/envoy/internal/contracts",
@@ -48,6 +51,7 @@ _CONTROLS = [
     ("public-origin-subject", "TestStoredMessages/an_event_of_a_private_project", "stored message \"an event of a private project\": origin_subject = notifications.dispatch.issue.PRIV.PRIV-7.updated, want private.PRIV."),
     ("project-from-the-stored-name", "TestStoredMessages/mail_of_a_role_stored_again_for_a_session", "stored message \"mail of a role stored again for a session\": origin_project = , want ACME"),
     ("publisher-from-the-private-name", "TestStoredMessages/an_event_of_a_private_project", "stored message \"an event of a private project\": publisher = agent, want dispatch"),
+    ("program-mail-called-an-agents", "TestPublisherOfEachSourcesLanes", "publisherOf(notifications.team.program.deploys.started) = \"agent\", want \"program\""),
     ("rate-reports-go-to-dispatch", "TestStoredMessages/a_rate_report_of_the_daemon", "stored message \"a rate report of the daemon\": publisher = dispatch, want legion-daemon"),
     ("one-bad-mention-key-empties-all", "TestStoredMessages/keys_of_mentions_beside_one_that_is_no_session", "stored message \"keys of mentions beside one that is no session\": mention_dedupe_keys = map[], want map[ses_a:m-a]"),
     ("mentions-past-their-bound-make-a-word", "TestStoredMessages/keys_of_mentions_past_their_bound", "stored message \"keys of mentions past their bound\": no copy: copyform: encode the message at 90177: native: CopyBody: mention_dedupe_keys exceeds"),

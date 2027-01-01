@@ -3,7 +3,7 @@
 # must fail: TestALegionDaemonGetsAMessageWholeOrNotAtAll/slack-list-absent
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -245,7 +245,7 @@
+@@ -248,7 +248,7 @@
  // for a session. An error means what Verdict.Err says.
  func JudgeHandOff(session string, private PrivateList, copied Copy) (Answer, error) {
  	daemon := Reader{Session: session, RightsKnown: true, Member: FullMember, ScopeOpensMail: true, NoToken: true, daemon: true}

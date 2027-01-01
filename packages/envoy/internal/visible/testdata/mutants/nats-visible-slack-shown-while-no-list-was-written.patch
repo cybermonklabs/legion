@@ -5,7 +5,7 @@
 # must fail: TestRecordedVisibility/slack-list-absent
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -134,7 +134,7 @@
+@@ -138,7 +138,7 @@
  }
  
  func (p PrivateList) sightOf(origin OriginFamily) sight {

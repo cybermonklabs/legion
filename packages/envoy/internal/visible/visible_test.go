@@ -46,6 +46,11 @@ func from(origin string, copied Copy) Copy {
 	return copied
 }
 
+func originUnknown(copied Copy) Copy {
+	copied.OriginUnknown = true
+	return copied
+}
+
 func of(copied Copy, projects ...string) Copy {
 	copied.Projects = projects
 	return copied
@@ -229,6 +234,7 @@ func TestJudge(t *testing.T) {
 	scopeWithoutMail.ScopeOpensMail = false
 	limitedSuccessor := limited("INFRA")
 	limitedSuccessor.Replaced = []string{replaced}
+	handedOn := from(contracts.LegacyAgentSubject(other), on(contracts.LegacyAgentSubject(replaced), directMessage(t, other)))
 	limitedRightsUnread := limited("INFRA")
 	limitedRightsUnread.RightsKnown = false
 
@@ -441,6 +447,22 @@ func TestJudge(t *testing.T) {
 			copied: on(contracts.LegacyAgentSubject(replaced), envelope(t, contracts.LegacyAgentSubject(replaced), "dispatch", issueEvent("PRIV", "issue.updated", nothing))), want: Withheld},
 		{name: "handed-on-direct-message", reader: full("INFRA"), list: listed,
 			copied: from(contracts.LegacyAgentSubject(replaced), on(ownSubject, directMessage(t, replaced))), want: Whole},
+		{name: "direct-message-handed-on-to-a-replaced-session", reader: successor("INFRA"), list: listed, copied: handedOn, want: Whole},
+		{name: "limited-direct-message-handed-on-to-a-replaced-session", reader: limitedSuccessor, list: listed, copied: handedOn, want: Whole},
+		{name: "direct-message-under-the-name-of-a-session-not-known", reader: successor("INFRA"), list: listed,
+			copied: on(contracts.LegacyAgentSubject(other), directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
+		{name: "limited-direct-message-under-the-name-of-a-session-not-known", reader: limitedSuccessor, list: listed,
+			copied: on(contracts.LegacyAgentSubject(other), directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
+
+		{name: "origin-unknown", reader: full("INFRA"), list: listed, copied: originUnknown(sent), want: Withheld},
+		{name: "origin-unknown-all-in-the-rights", reader: full("INFRA", "PRIV"), list: listed, copied: originUnknown(sent), want: Whole},
+		{name: "origin-unknown-no-project-private", reader: full("INFRA"), list: allPublic, copied: originUnknown(sent), want: Whole},
+		{name: "origin-unknown-limited", reader: limited("INFRA"), list: allPublic, copied: originUnknown(sent), want: Withheld},
+		{name: "origin-unknown-list-unread", reader: full("INFRA", "PRIV"), list: unlisted, copied: originUnknown(sent), want: NotNow},
+		{name: "origin-unknown-list-partial", reader: full("INFRA", "PRIV"), list: partial, copied: originUnknown(sent), want: NotNow},
+		{name: "origin-unknown-rights-unread", reader: rightsUnread(), list: listed, copied: originUnknown(sent), want: NotNow},
+		{name: "origin-unknown-names-another-session", reader: full("INFRA", "PRIV"), list: listed,
+			copied: originUnknown(issueCopy(t, "INFRA", "comment.created", `{"id":"c1","body":"one","ask_sessions":["`+other+`"]}`)), want: Cut, keeps: "one", lacks: other},
 		{name: "instruction-to-the-replaced-session", reader: successor("INFRA"), list: listed, copied: instruction(replaced), want: AnotherSession},
 		{name: "instruction-to-the-replaced-session-handed-on", reader: successor("INFRA"), list: listed,
 			copied: from(instruction(replaced).frame.Subject(), sent), want: AnotherSession},
@@ -715,6 +737,8 @@ func TestDirectToRequiresTheReadersOwnLane(t *testing.T) {
 		{"role", full(), on(roleLane, directMessage(t, reads)), false},
 		{"inherited-agent", successor(), on(contracts.LegacyAgentSubject(replaced), directMessage(t, replaced)), true},
 		{"handed-on", full(), from(contracts.LegacyAgentSubject(replaced), on(ownSubject, directMessage(t, replaced))), true},
+		{"handed-on-to-a-replaced-session", successor(), from(contracts.LegacyAgentSubject(other), on(contracts.LegacyAgentSubject(replaced), directMessage(t, other))), true},
+		{"under-the-name-of-a-session-not-known", successor(), on(contracts.LegacyAgentSubject(other), directMessage(t, other)), false},
 		{"another-target", full(), on(ownSubject, directMessage(t, other)), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

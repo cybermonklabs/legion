@@ -27,7 +27,8 @@ The mail needs five more stores, and each has to carry its `envoy_stream_id`:
 The listener gives the log its identity.
 `envoy-infra topology apply` gives `envoy_session_records` and `envoy_private_projects` theirs, so run it from this release or a later one before the mail is switched on.
 Run no older one on that hub afterwards: it removes the identity, and with it what a recovery wrote beside it, and the mail stays shut until a newer one has run again.
-Nothing in this release makes `ENVOY_MAILBOXES` or `envoy_fanout`, or gives one of them an identity.
+It makes `envoy_fanout` too, with its identity.
+Nothing in this release makes `ENVOY_MAILBOXES` or gives it an identity.
 
 While a store that a call needs is missing or cannot be read, `list` is `unavailable`, and a heartbeat with mail hears `unknown`. The presences are written all the same, and the replica is ready.
 

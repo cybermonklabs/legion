@@ -7,7 +7,7 @@
 # must fail: TestASuccessorSeesWhomItReplacedAndNoMoreProjects/fan-out
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -416,7 +416,7 @@
+@@ -422,7 +422,7 @@
  	}
  	waits := false
  	shown, hides, err := event.cut(frameprojects.Reader{

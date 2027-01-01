@@ -5,7 +5,7 @@
 # must fail: TestRecordedAsksOfAnEvent/undelivered-event-of-a-private-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -330,7 +330,7 @@
+@@ -412,7 +412,7 @@
  	if readErr != nil || event == nil || listed && len(projects) == 0 && reader.Member == FullMember {
  		return Verdict{Answer: Whole}
  	}

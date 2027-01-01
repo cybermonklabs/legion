@@ -5,7 +5,7 @@
 # must fail: TestJudge/limited-meeting-source-on-own-subject
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -478,7 +478,7 @@
+@@ -572,7 +572,7 @@
  	source := kind == contracts.GithubEvents && c.text.Source == "github" ||
  		kind == contracts.SlackEvents && c.text.Source == "slack" ||
  		kind == contracts.ChannelEvents && c.text.Source == "ghostwispr"

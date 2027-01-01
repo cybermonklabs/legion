@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,11 +52,15 @@ func playOwners(t *testing.T, reach ownersReach) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var late, again atomic.Int64
 	seededcases.Run(t, func(number uint64) seededcases.Played {
 		c := newOwnersCase(number, reach, js, reads)
 		c.play()
+		late.Add(int64(len(c.behindGap)))
+		again.Add(int64(c.gapsAgain))
 		return seededcases.Played{Steps: c.steps, Fault: c.fault}
 	})
+	t.Logf("%d messages were stored behind a gap without a number, and %d such gaps a second time", late.Load(), again.Load())
 }
 
 type owedWord struct {
@@ -66,6 +71,8 @@ type owedWord struct {
 }
 
 func (w owedWord) gap() bool { return w.copy.Kind == native.SessionLiveGap }
+
+func (w owedWord) removal() bool { return w.copy.Kind == native.SessionMailCopyKindProjectRemoved }
 
 func owedWords(r *rand.Rand, session string, atLeast int) ([]owedWord, error) {
 	var words []owedWord
@@ -125,13 +132,18 @@ type mailboxEntry struct {
 }
 
 type ownersCase struct {
-	r         *rand.Rand
+	r, passes *rand.Rand
 	js        jetstream.JetStream
 	reads     nats.JetStreamContext
 	session   string
 	words     []owedWord
 	index     map[string]int
 	entries   []mailboxEntry
+	passing   bool
+	passed    map[int]bool
+	heldAt    int
+	behindGap map[uint64]bool
+	gapsAgain int
 	late      []*nats.Msg
 	reach     ownersReach
 	processes []*sliceProcess
@@ -146,7 +158,12 @@ type ownersCase struct {
 }
 
 func newOwnersCase(number uint64, reach ownersReach, js jetstream.JetStream, reads nats.JetStreamContext) *ownersCase {
-	c := &ownersCase{reach: reach, processes: make([]*sliceProcess, reach.processes), r: rand.New(rand.NewPCG(number, 0)), js: js, reads: reads, session: fmt.Sprintf("case-%d", number), index: map[string]int{}, log: 1}
+	c := &ownersCase{
+		reach: reach, processes: make([]*sliceProcess, reach.processes), r: rand.New(rand.NewPCG(number, 0)), passes: rand.New(rand.NewPCG(number, 1)),
+		js: js, reads: reads, session: fmt.Sprintf("case-%d", number), index: map[string]int{}, log: 1,
+		passed: map[int]bool{}, heldAt: -1, behindGap: map[uint64]bool{},
+	}
+	c.passing = c.passes.IntN(3) == 0
 	words, err := owedWords(c.r, c.session, 1+c.r.IntN(reach.words))
 	if err != nil {
 		c.fail("the case itself: %v", err)
@@ -182,7 +199,7 @@ func (c *ownersCase) play() {
 		}
 	}
 	if c.fault == "" {
-		c.calm = true
+		c.calm, c.heldAt = true, -1
 		c.say("no more faults")
 		c.take(0)
 		c.run(c.processes[0], len(c.words))
@@ -217,13 +234,26 @@ func (c *ownersCase) turn(n int) {
 	c.run(c.processes[n], 1+c.r.IntN(4))
 }
 
+func (c *ownersCase) judged() []mailboxEntry {
+	for missing := range c.words {
+		if c.passed[missing] && !c.stands(missing) {
+			if past := slices.IndexFunc(c.entries, func(e mailboxEntry) bool { return e.word > missing }); past >= 0 {
+				return c.entries[:past]
+			}
+			break
+		}
+	}
+	return c.entries
+}
+
 func (c *ownersCase) take(n int) {
 	var row mailboxEntry
 	row.word = -1
-	if len(c.entries) > 0 && !c.oneIn(3) {
-		row = c.entries[len(c.entries)-1]
+	entries := c.judged()
+	if len(entries) > 0 && !c.oneIn(3) {
+		row = entries[len(entries)-1]
 		if c.oneIn(2) {
-			row = c.entries[c.r.IntN(len(c.entries))]
+			row = entries[c.r.IntN(len(entries))]
 		}
 	}
 	p := c.processes[n]
@@ -243,23 +273,23 @@ func (c *ownersCase) take(n int) {
 			}
 			return nil
 		}})
-		p.w.reads = checkedReads{c.reads, func() error { return c.read(p) }}
+		p.w.mail.reads = checkedReads{c.reads, func() error { return c.read(p) }}
 		c.processes[n] = p
 	}
-	for _, e := range c.entries {
+	for _, e := range entries {
 		if e.log != c.logID() && e.number > row.number {
 			row = e
 		}
 	}
 	next := row.word
-	for _, e := range c.entries {
+	for _, e := range entries {
 		if e.number <= row.number {
 			next = max(next, e.word)
 		}
 	}
 	c.owner, p.next, p.again, p.ended, p.full, p.log = p, next+1, nil, false, -1, c.logID()
 	if c.oneIn(2) {
-		p.again = c.mayStand(row.word)
+		p.again = c.mayStand(next)
 	}
 	c.say("%s takes the slice %s under %s; its row names %s; it sends %d earlier words again", p.name, how, p.log, c.entry(row.number), len(p.again))
 	if !p.w.Known(c.session, row.number, time.Now().UnixNano()) {
@@ -291,6 +321,20 @@ func (c *ownersCase) mayStand(word int) []int {
 	return again
 }
 
+func (c *ownersCase) passesOver(p *sliceProcess) bool {
+	if p.next == len(c.words) {
+		return false
+	}
+	word := c.words[p.next]
+	if !c.passing || c.calm || c.passes.IntN(4) != 0 || word.gap() || c.stands(p.next) {
+		return false
+	}
+	c.say("%s takes %s for served, and it stands nowhere", p.name, word.shown)
+	c.passed[p.next] = true
+	p.next++
+	return true
+}
+
 func (c *ownersCase) run(p *sliceProcess, words int) {
 	c.active = append(c.active, p)
 	defer func() { c.active = c.active[:len(c.active)-1] }()
@@ -298,9 +342,14 @@ func (c *ownersCase) run(p *sliceProcess, words int) {
 		batch := p.again
 		p.again = nil
 		for range 1 + c.r.IntN(4) {
+			for c.passesOver(p) {
+			}
 			if p.next < len(c.words) && words > 0 {
 				batch, p.next, words = append(batch, p.next), p.next+1, words-1
 			}
+		}
+		if len(batch) == 0 {
+			continue
 		}
 		done := make(chan struct{})
 		p.queued = len(batch)
@@ -339,6 +388,12 @@ func (c *ownersCase) result(p *sliceProcess, i int, got Result) {
 	if p.ended {
 		c.fail("a word behind one that failed is not held back")
 	}
+	if got.Answer.Outcome == HeldBack || errors.Is(got.Err, errLaterStay) && c.passed[i] {
+		p.ended = true
+		c.say("%s holds %s back: %s, %v", p.name, word.shown, c.entry(got.Answer.Seq), got.Err)
+		c.heldBack(p, i, got)
+		return
+	}
 	if got.Answer.Outcome != Stored {
 		p.ended = true
 		c.say("%s ends at %s: %v", p.name, word.shown, got.Err)
@@ -354,6 +409,33 @@ func (c *ownersCase) result(p *sliceProcess, i int, got Result) {
 	if !c.stands(i) {
 		c.fail("a word is reported as stored and stands nowhere")
 	}
+	c.names(got)
+}
+
+func (c *ownersCase) heldBack(p *sliceProcess, i int, got Result) {
+	word := c.words[i]
+	c.heldAt = i
+	p.w.mu.Lock()
+	newest := p.w.sessions[c.session].seq
+	p.w.mu.Unlock()
+	read := slices.DeleteFunc(slices.Clone(c.entries), func(e mailboxEntry) bool { return e.number > newest })
+	later := slices.ContainsFunc(read, func(e mailboxEntry) bool { return c.words[e.word].copy.Change > word.copy.Change })
+	switch {
+	case !c.passed[i] || c.standsIn(read, i):
+		c.fail("a word is held back that nobody passed over or that stands")
+	case got.Answer.Outcome != HeldBack && !later:
+		c.fail("a word is held back for a later stay that does not stand")
+	case got.Answer.Outcome == HeldBack && (word.gap() || word.removal()):
+		c.fail("a gap or a removal is held back")
+	case got.Answer.Outcome == HeldBack:
+		c.names(got)
+		if got.Header.LogID != p.log || got.Header.Change != word.copy.Change || max(got.Header.LogSeq, got.Gap.LastLostLogSeq) < word.message.Seq {
+			c.fail("a message is held back for an entry that is not later")
+		}
+	}
+}
+
+func (c *ownersCase) names(got Result) {
 	named := slices.IndexFunc(c.entries, func(e mailboxEntry) bool { return e.number == got.Answer.Seq })
 	if named < 0 {
 		c.fail("a result names an entry that does not stand")
@@ -369,12 +451,14 @@ func (c *ownersCase) entry(number uint64) string {
 	return fmt.Sprintf("entry %d", 1+slices.IndexFunc(c.entries, func(e mailboxEntry) bool { return e.number == number }))
 }
 
-func (c *ownersCase) stands(i int) bool {
+func (c *ownersCase) stands(i int) bool { return c.standsIn(c.entries, i) }
+
+func (c *ownersCase) standsIn(entries []mailboxEntry, i int) bool {
 	word := c.words[i]
-	return slices.ContainsFunc(c.entries, func(e mailboxEntry) bool {
+	return slices.ContainsFunc(entries, func(e mailboxEntry) bool {
 		entry := c.words[e.word]
-		removal := word.copy.Kind == native.SessionMailCopyKindProjectRemoved && entry.copy.MessageID == word.copy.MessageID
-		return e.word == i || removal || !word.gap() && entry.gap() && entry.copy.Change == word.copy.Change && entry.lost >= word.message.Seq
+		removal := word.removal() && entry.copy.MessageID == word.copy.MessageID
+		return e.word == i || removal || !word.gap() && !word.removal() && entry.gap() && entry.copy.Change == word.copy.Change && entry.lost >= word.message.Seq
 	})
 }
 
@@ -388,16 +472,27 @@ func (c *ownersCase) store(who string, msg *nats.Msg) (*jetstream.PubAck, error)
 	}
 	log := msg.Header.Get(native.HeaderLogID)
 	twice, newer, elsewhere, newest := false, false, false, -1
+	missing, onlyGaps, lateAbove := !c.stands(i), true, false
 	for _, e := range c.entries {
 		newer = newer || e.log > log
 		if e.log == log {
 			twice, newest = twice || e.word == i, max(newest, e.word)
+			lateAbove = lateAbove || twice && c.behindGap[e.number]
+			onlyGaps = onlyGaps && (e.word <= i || c.gapWithoutNumber(e.word))
 		}
 		elsewhere = elsewhere || c.words[e.word].copy.MessageID == word.copy.MessageID
 	}
-	again := elsewhere && word.copy.Kind == native.SessionMailCopyKindProjectRemoved && c.words[max(newest, 0)].copy.Change == word.copy.Change
+	again := elsewhere && word.removal() && c.words[max(newest, 0)].copy.Change == word.copy.Change
 	c.entries = append(c.entries, mailboxEntry{ack.Sequence, i, log})
 	c.say("%s %s is stored as %s", who, word.shown, c.entry(ack.Sequence))
+	switch {
+	case newer, newest >= 0 && c.words[newest].copy.Change > word.copy.Change:
+	case newest > i && missing && c.passed[i] && !word.gap() && !word.removal() && onlyGaps:
+		c.behindGap[ack.Sequence] = true
+	case twice && lateAbove && c.gapWithoutNumber(i):
+		c.gapsAgain++
+		twice, again = false, true
+	}
 	switch {
 	case newer:
 		c.fail("a word of an older log is stored behind a newer log")
@@ -407,16 +502,18 @@ func (c *ownersCase) store(who string, msg *nats.Msg) (*jetstream.PubAck, error)
 		c.fail("a gap stands twice")
 	case twice:
 		c.fail("a word stands twice")
-	case newest > i && !again:
+	case newest > i && !again && !c.behindGap[ack.Sequence] && !(word.removal() && missing):
 		c.fail("a word is stored behind a later one")
 	}
 	for earlier := range i {
-		if !c.stands(earlier) {
+		if !c.stands(earlier) && !c.passed[earlier] {
 			c.fail("a word is stored before an earlier one that stands nowhere")
 		}
 	}
 	return ack, nil
 }
+
+func (c *ownersCase) gapWithoutNumber(i int) bool { return c.words[i].gap() && c.words[i].lost == 0 }
 
 func (c *ownersCase) landLate() {
 	msg := c.late[0]
@@ -531,7 +628,7 @@ func (c *ownersCase) check() {
 		c.fail("the mailbox's chain is not what was stored")
 	}
 	for i := range c.words {
-		if !c.stands(i) {
+		if !c.stands(i) && (c.heldAt < 0 || i < c.heldAt) {
 			c.fail("a word stands nowhere at the end")
 		}
 	}

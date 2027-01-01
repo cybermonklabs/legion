@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
 --- a/packages/envoy/internal/copyform/copyform.go
 +++ b/packages/envoy/internal/copyform/copyform.go
-@@ -68,9 +68,6 @@
+@@ -67,9 +67,6 @@
  //
  // An error means that no copy can be made of the message for anybody.
  func Read(message Message, first string) (Form, error) {

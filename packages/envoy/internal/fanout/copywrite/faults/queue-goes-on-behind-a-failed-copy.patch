@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -206,7 +206,7 @@
- 	for {
+@@ -281,7 +281,7 @@
+ 	for len(s.queue) > 0 {
  		req := s.queue[0]
- 		result := Result{Copy: req.copy, Err: errHeld}
+ 		result := Result{Copy: req.copy, Cause: SessionHeld, Err: errHeld}
 -		if !s.held {
 +		if !s.held || len(s.queue) > 1 {
  			pos := s.position
+ 			s.writing = true
  			w.mu.Unlock()
- 			pos.read = pos.read.upTo(req)

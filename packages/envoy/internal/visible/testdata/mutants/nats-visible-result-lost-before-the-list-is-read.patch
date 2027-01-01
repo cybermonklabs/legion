@@ -13,7 +13,7 @@
 # must fail: TestARecordWaitsForAnAnswerWhereItsDeliveryDoes
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -369,6 +369,8 @@
+@@ -490,6 +490,8 @@
  		return hidden
  	case !r.RightsKnown:
  		return unread

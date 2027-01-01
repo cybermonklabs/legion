@@ -32,7 +32,7 @@ func BenchmarkApplyForOneSliceOfTwentyThousandSessions(b *testing.B) {
 	next := func(subject string, data []byte) Message {
 		seq++
 		at += 3_000_000
-		return Message{LogID: "log-a", Seq: seq, StoredAt: at, Subject: subject, Header: map[string][]string{"Nats-Msg-Id": {fmt.Sprint("msg-", seq)}}, Data: data}
+		return Message{LogID: "log-a", Seq: seq, StoredAt: at, Subject: subject, First: subject, Header: map[string][]string{"Nats-Msg-Id": {fmt.Sprint("msg-", seq)}}, Data: data}
 	}
 	for i := range sessions {
 		id := fmt.Sprintf("ses_%05d", i)

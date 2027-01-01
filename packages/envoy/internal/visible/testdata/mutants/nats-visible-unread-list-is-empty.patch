@@ -4,7 +4,7 @@
 # must fail: TestJudge/mention-list-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -130,7 +130,7 @@
+@@ -134,7 +134,7 @@
  	if p.State == ListWhole {
  		return p.Projects, true
  	}

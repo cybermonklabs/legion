@@ -8,6 +8,13 @@ const (
 	oldPath
 )
 
+// End is the session at the end of id's chain for mail stored at at. ok is false where the chain ends at a
+// name without an entry that counts, or at one that is back on the old path.
+func (s *State) End(id string, at int64) (end string, ok bool) {
+	end, _, how := s.chainEnd(id, at)
+	return end, how == reached
+}
+
 func (s *State) chainEnd(id string, at int64) (end string, judge *ListEntry, how reach) {
 	own := s.inForce(id, at)
 	if own == nil {

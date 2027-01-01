@@ -1,12 +1,13 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -400,9 +400,6 @@
- 			return w.js.PublishMsg(ctx, msg, jetstream.WithRetryAttempts(0))
- 		})
- 		if err == nil {
--			err = unanswered.Acked(ack, w.cfg.Stream, pos.seq)
--		}
--		if err == nil {
- 			r.Answer = Answer{Outcome: Stored, Seq: ack.Sequence}
- 			pos.seq, pos.at = ack.Sequence, r.At
- 			if r.isRemoval() {
+@@ -554,7 +554,9 @@
+ 		msg.Header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, mailbox(req.copy.Session)+"*")
+ 		sent := time.Now()
+ 		r.At = sent.UnixNano()
+-		ack, err := unanswered.Write(w.ctx, w.js, msg, w.cfg.Stream, pos.seq, w.cfg.RequestTimeout)
++		ack, err := unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*jetstream.PubAck, error) {
++			return w.js.PublishMsg(ctx, msg, jetstream.WithRetryAttempts(0))
++		})
+ 		if answer := classify(ack, err); answer.Outcome == Stored {
+ 			r.Answer = answer
+ 			pos.seq, pos.condition, pos.at = ack.Sequence, ack.Sequence, r.At

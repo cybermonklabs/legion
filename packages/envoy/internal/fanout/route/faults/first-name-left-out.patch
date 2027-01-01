@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/route/copy.go b/packages/envoy/internal/fanout/route/copy.go
+--- a/packages/envoy/internal/fanout/route/copy.go
++++ b/packages/envoy/internal/fanout/route/copy.go
+@@ -78,7 +78,6 @@
+ 		ListSeq:      firstSeq(judge),
+ 		Change:       judge.Change,
+ 		MessageID:    msg.form.ID(),
+-		FirstSubject: msg.firstName(),
+ 		Body:         b.copy.Encoded,
+ 	}, nil
+ }

@@ -4,7 +4,7 @@
 # must fail: TestALegionDaemonGetsAMessageWholeOrNotAtAll/result-of-a-private-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -247,7 +247,7 @@
+@@ -250,7 +250,7 @@
  	daemon := Reader{Session: session, RightsKnown: true, Member: FullMember, ScopeOpensMail: true, NoToken: true, daemon: true}
  	verdict := judgeStored(daemon, private, copied, private.sightOf(copied.OriginFamily()))
  	if verdict.Answer == Cut {

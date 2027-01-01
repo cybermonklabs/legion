@@ -1,0 +1,17 @@
+# nats-visible-unknown-origin-shown: a message that was handed over from a subject that nobody can tell goes out as one of no project.
+# package: ./internal/visible/
+# must fail: TestJudge/origin-unknown
+# must fail: TestJudge/origin-unknown-limited
+# must fail: TestJudge/origin-unknown-list-unread
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -299,9 +299,6 @@
+ 	}
+ 	if !copied.ProjectsKnown {
+ 		worst = max(worst, min(unread, reader.seesEvery(private)))
+-	}
+-	if copied.OriginUnknown {
+-		worst = max(worst, reader.seesEvery(private))
+ 	}
+ 	var event *eventFacts
+ 	if text.Event != nil {

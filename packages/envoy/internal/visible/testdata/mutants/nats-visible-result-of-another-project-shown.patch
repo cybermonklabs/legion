@@ -5,7 +5,7 @@
 # must fail: TestRecordedAsksOfAnEvent/uncuttable-result-of-a-private-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -331,7 +331,7 @@
+@@ -491,7 +491,7 @@
  	case !r.RightsKnown:
  		return unread
  	}

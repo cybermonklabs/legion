@@ -45,6 +45,8 @@ export const FANOUT_GAP_REASONS = [
 ] as const;
 export type FanoutGapReason = (typeof FANOUT_GAP_REASONS)[number];
 
+export const FIRST_SUBJECT_UNKNOWN = "unknown";
+
 interface HeaderField extends FormField {
   readonly header: string;
 }
@@ -123,6 +125,15 @@ export const COPY_HEADER_FIELDS = [
     zero: "calls v58 lines 99, 401",
     doc: "The change by which the session came to this path when fan-out wrote the entry.",
   },
+  {
+    name: "first_subject",
+    go: "FirstSubject",
+    header: "Envoy-First-Subject",
+    kind: "subject",
+    optional: true,
+    absentWith: ["kind", SESSION_LIVE_GAP],
+    doc: "The subject under which the copy's message was first stored, where its subject in the log is another one. It is the word unknown where fan-out finds that the message was handed over but not from which subject.",
+  },
 ] as const satisfies readonly HeaderField[];
 
 const HEADER_FORMS = { CopyHeader: COPY_HEADER_FIELDS } as const satisfies Forms;
@@ -131,13 +142,19 @@ type SourceField = Extract<
   (typeof COPY_HEADER_FIELDS)[number],
   { readonly absentWith: readonly unknown[] }
 >["name"];
+type OptionalField = Extract<
+  (typeof COPY_HEADER_FIELDS)[number],
+  { readonly optional: true }
+>["name"];
+type MessageHeader = Required<Omit<HeaderFields, OptionalField>> &
+  Pick<HeaderFields, OptionalField>;
 
 export type CopyHeader =
-  | Required<HeaderFields>
+  | MessageHeader
   | (Omit<HeaderFields, SourceField | "kind"> & { readonly kind: typeof SESSION_LIVE_GAP });
 
 export type WrittenCopyHeader =
-  | (Required<HeaderFields> & { readonly kind: Exclude<CopyKind, typeof SESSION_LIVE_GAP> })
+  | (MessageHeader & { readonly kind: Exclude<CopyKind, typeof SESSION_LIVE_GAP> })
   | (Omit<HeaderFields, SourceField | "kind"> & {
       readonly kind: typeof SESSION_LIVE_GAP;
     } & { readonly [F in SourceField]?: never });
@@ -189,7 +206,7 @@ export const FANOUT_GAP_HEADER_MAX_BYTES = headerBlockMaxBytes(SESSION_LIVE_GAP)
 const FIRST_AT = {
   name: "first_at",
   go: "FirstAt",
-  kind: "ms",
+  kind: "int",
   doc: "When the message was first published, in milliseconds since 1970.",
 } as const;
 
@@ -282,7 +299,7 @@ export const COPY_WIRE_FORMS = {
     {
       name: "since",
       go: "Since",
-      kind: "ms",
+      kind: "int",
       doc: "Since when mail may be missing, in milliseconds since 1970: for row_lost, 72 hours before the gap is written (calls v77), and for copy_missing, when the log stored the message.",
     },
   ],

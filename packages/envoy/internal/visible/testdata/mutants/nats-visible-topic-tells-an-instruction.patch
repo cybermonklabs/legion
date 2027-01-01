@@ -3,7 +3,7 @@
 # must fail: TestJudge/instruction-topic-alone-names-the-replaced-session
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -486,7 +486,7 @@
+@@ -580,7 +580,7 @@
  	if len(sessions) == 0 {
  		return false
  	}

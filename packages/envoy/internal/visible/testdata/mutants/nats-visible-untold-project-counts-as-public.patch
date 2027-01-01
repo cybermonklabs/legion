@@ -3,7 +3,7 @@
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/quote-that-names-an-empty-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -318,9 +318,6 @@
+@@ -473,9 +473,6 @@
  }
  
  func (r Reader) seesMentioned(project string, private PrivateList) sight {

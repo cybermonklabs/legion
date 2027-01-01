@@ -4,7 +4,7 @@
 # must fail: TestJudge/mention-rights-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -417,7 +417,7 @@
+@@ -423,7 +423,7 @@
  	waits := false
  	shown, hides, err := event.cut(frameprojects.Reader{
  		Session: reader.Session, Replaced: reader.Replaced,

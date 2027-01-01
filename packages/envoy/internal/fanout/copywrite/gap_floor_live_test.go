@@ -4,9 +4,11 @@ package copywrite
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -65,12 +67,55 @@ func TestNoNumberGapKeepsTheQualifyingCopyFloor(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Answer.Outcome != Stored || info.State.Msgs != tc.wantCopies {
+			want := Stored
+			if tc.name == "same-stay-log" {
+				want = HeldBack
+			}
+			if got.Answer.Outcome != want || info.State.Msgs != tc.wantCopies {
 				t.Fatalf("no-number gap lost or invented a copy floor: result=%+v messages=%d want=%d", got, info.State.Msgs, tc.wantCopies)
 			}
-			if tc.name == "same-stay-log" && (got.Answer.Seq != 1 || got.Header.LogSeq != 100 || got.Header.Kind == native.SessionLiveGap) {
+			if want == HeldBack && (got.Answer.Seq != 1 || got.Header.LogSeq != 100 || got.Header.Kind == native.SessionLiveGap) {
 				t.Fatalf("fallback did not name the earlier qualifying copy: %+v", got)
 			}
 		})
+	}
+}
+
+func TestFloorGivesNoNumberWhereTheChainBreaks(t *testing.T) {
+	const own, other = native.SessionMailboxPrefix + "session.context", native.SessionMailboxPrefix + "other.context"
+	entry := func(subject string, seq, before, logSeq uint64, kind string) *nats.RawStreamMsg {
+		lines, err := native.CopyHeader{MailboxID: "mailbox", MailboxBefore: before, LogID: "log", LogSeq: logSeq, ListSeq: 1, MessageID: strings.Repeat("b", 64), Kind: kind, LogTime: 1, Change: 1}.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &nats.RawStreamMsg{Subject: subject, Sequence: seq, Header: nats.Header(lines), Time: time.Unix(1, 0)}
+	}
+	word, message := native.SessionMailCopyKindProjectRemoved, native.SessionMailCopyKindMessage
+	unreadable := entry(own, 5, 0, 20, message)
+	unreadable.Header = nats.Header{}
+	refused := errors.New("refused")
+	for _, tc := range []struct {
+		name    string
+		before  uint64
+		below   *nats.RawStreamMsg
+		err     error
+		want    uint64
+		refused bool
+	}{
+		{"an earlier message", 5, entry(own, 5, 0, 20, message), nil, 20, false},
+		{"nothing", 5, nil, nats.ErrMsgNotFound, 10, false},
+		{"an entry that the server does not give", 5, nil, refused, 0, true},
+		{"an entry that cannot be read", 5, unreadable, nil, 0, true},
+		{"an entry of another session", 5, entry(other, 5, 0, 20, message), nil, 0, true},
+		{"the entry itself", 9, nil, nats.ErrMsgNotFound, 0, true},
+	} {
+		floor, gaps, err := Floor(entry(own, 9, tc.before, 10, word), func(uint64) (*nats.RawStreamMsg, error) { return tc.below, tc.err })
+		if (err != nil) != tc.refused || tc.err == refused && !errors.Is(err, refused) || len(gaps) != 0 {
+			t.Errorf("below the newest entry stands %s: %v with %d gaps, want an error %t", tc.name, err, len(gaps), tc.refused)
+			continue
+		}
+		if !tc.refused && (floor == nil || floor.Header.LogSeq != tc.want) {
+			t.Errorf("below the newest entry stands %s: the number of %+v, want %d", tc.name, floor, tc.want)
+		}
 	}
 }
