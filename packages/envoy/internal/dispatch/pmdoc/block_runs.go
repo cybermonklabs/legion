@@ -117,3 +117,44 @@ func firstPlaces(blocks []*Node) map[string]int {
 	}
 	return places
 }
+
+const keptReach = 64
+
+// keptInOrder marks the rows or children of one block that an edit left alone, ids included, and that
+// stand in one order before and after it. Behind more than keptReach changed ones it goes on by their
+// place, or from the end where there is another number of them.
+func keptInOrder(before, after []*Node) (was, now []bool) {
+	was, now = make([]bool, len(before)), make([]bool, len(after))
+	old, next := 0, 0
+	for old < len(before) && next < len(after) {
+		skippedOld, skippedNext, found := nextKept(before[old:], after[next:])
+		if !found {
+			break
+		}
+		old, next = old+skippedOld+1, next+skippedNext+1
+		was[old-1], now[next-1] = true, true
+	}
+	left, stays := before[old:], after[next:]
+	if len(left) == len(stays) {
+		for place := range left {
+			same := left[place].EqualWithBlockIDs(stays[place])
+			was[old+place], now[next+place] = same, same
+		}
+		return was, now
+	}
+	for end := 1; end <= min(len(left), len(stays)) && left[len(left)-end].EqualWithBlockIDs(stays[len(stays)-end]); end++ {
+		was[len(was)-end], now[len(now)-end] = true, true
+	}
+	return was, now
+}
+
+func nextKept(before, after []*Node) (skippedOld, skippedNext int, found bool) {
+	for distance := range keptReach + 1 {
+		for old := max(0, distance-len(after)+1); old <= min(distance, len(before)-1); old++ {
+			if before[old].EqualWithBlockIDs(after[distance-old]) {
+				return old, distance - old, true
+			}
+		}
+	}
+	return 0, 0, false
+}
