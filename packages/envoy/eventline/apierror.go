@@ -2,6 +2,7 @@ package eventline
 
 import (
 	"slices"
+	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -95,6 +96,11 @@ func APIErrorCode(caller, family string, code int) {
 		return
 	}
 	if l := installed.Load(); l != nil {
+		if caller == "durableInfo" && scratchDropped.CompareAndSwap(false, true) {
+			return
+		}
 		l.write(eventAPIError, JetStreamAPIError{family: family, code: code, caller: caller}.attrs()...)
 	}
 }
+
+var scratchDropped atomic.Bool
