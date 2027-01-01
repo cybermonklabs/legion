@@ -1617,6 +1617,10 @@ class ReplayClosureTest(unittest.TestCase):
                                        ("an assignment over two lines", 'var x int; replayPackages[0],\n\t\tx = "x", 1'),
                                        ("an assignment with an operator", 'replayPackages[0] += "x"'))},
             "a replayed package that is gone": {REPLAY_GO: REPLAY_SOURCE.replace('"internal/record"', '"internal/gone"')},
+            # go parses the package clause and imports of each test file of a package it loads, also of one
+            # whose tests the replay does not build (Reviewer19718's R2-L3 of round 2).
+            "a test file the replay does not build with another package clause": {
+                PG + "pg_test.go": GO_TREE[PG + "pg_test.go"].replace("package pg", "package wrong")},
             "no daemon directory": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN].replace("const daemon", "var daemon")},
             # go list reads a file only up to its imports. It keeps the Dir of a package whose import block
             # does not parse: only its Incomplete shows the error.
