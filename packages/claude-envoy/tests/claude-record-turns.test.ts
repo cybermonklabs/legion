@@ -2239,7 +2239,10 @@ test("a /clear refuses no side question whose saved answer still has to be sent"
   expect(session.told.filter(({ result }) => result.error !== undefined)).toEqual([])
 })
 
-const HELD_SENDS = [0, 1, 2].map((index) => `44444444-4444-4444-8444-44444444444${index}`)
+const HELD_SENDS = Array.from(
+  { length: 16 },
+  (_, index) => `44444444-4444-4444-8444-${String(index).padStart(12, "4")}`,
+)
 
 function clockBesideRecords(records: ClaudeHostRecords) {
   let running = 0
@@ -2403,6 +2406,19 @@ test("three Sends of a person that wait for the records in one outage are report
   expect(held?.after).toBeLessThan(answeredAt)
   expect(freed?.after).toBeGreaterThanOrEqual(answeredAt)
   expect(delivered.shown).toHaveLength(3)
+})
+
+test("sixteen Sends of a person that wait for the records in one outage are reported as 16 after 10 s, as 0 once the records answer, and each is shown once in order", async () => {
+  const { answeredAt, reports, delivered } = await heldSends(16)
+  expect(reports.map(({ count }) => count)).toEqual([0, 16, 0])
+  const [, held, freed] = reports
+  expect(held).toMatchObject({ count: 16, reason: "record_unsaved" })
+  expect(held?.after).toBeGreaterThanOrEqual(10_000)
+  expect(held?.after).toBeLessThan(11_000)
+  expect(freed?.after).toBeGreaterThanOrEqual(answeredAt)
+  expect(delivered.shown.map((content) => /held words (\d+)/.exec(content)?.[1])).toEqual(
+    HELD_SENDS.map((_, index) => String(index)),
+  )
 })
 
 test.each(["refuses", "does not answer"] as const)(
