@@ -6,7 +6,7 @@ took before the close starts after it. -/
 namespace TaskGraph.Faults.LaunchesUnheldAfterClose
 
 def faulty : Issue → List Action := withLoop fun i s =>
-  slotActions { i with runnable := i.runnable || i.closed, admitted := i.admitted || i.closed } s
+  slotActions (if GoesOn i s then { i with runnable := true, admitted := true } else i) s
 
 def issue : Issue :=
   { closed := true, teamRun := "ours", slots := [{ key := "a", role := "retro", ready := true }] }

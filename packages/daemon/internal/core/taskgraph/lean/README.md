@@ -15,33 +15,46 @@ This Lake project holds a copy of `Decide` in `internal/core/taskgraph/decide.go
 
 ## What the theorems say
 
+The work of a slot is over when the slot is cancelled or releasing, or its issue is stopped.
+It is also over when the issue is closed, unless the slot is a retro, is marked to continue after the close, or is the one whose agent works an open retro.
+
+The default selection is due when the issue is runnable and admitted, has no selected plan, and nothing blocks the default.
+
 - `actionsNameSlots`: each action is a default selection, a close request, or the launch or release of one of the issue's slots with that slot's attempt.
 
-- `oneActionEach`: one pass gives a slot at most one action, and selects or closes at most once.
+- `oneActionEach`: one pass gives a slot at most one action, and holds at most one default selection or close request.
   So one pass never launches a task twice.
 
 - `launchOnlyWhenDue`: a slot whose work is over never launches.
   A slot that launches is ready, or is ready to launch and held by the issue's own team run.
 
-- `neverAnotherTeams`: a slot that another team run holds is neither launched nor released.
+- `neverAnotherTeams`: a slot that launches is held by no team run or by the issue's own.
+  A slot that is released is held by the issue's own.
 
-- `launchNeedsTheIssue`: a stopped issue launches nothing.
-  An open issue launches only while it is runnable and admitted.
-  A closed issue, which the daemon never calls runnable, launches only a retro or a slot marked to continue after the close, and only while its own team run holds the slot.
-  So it starts nothing on a slot that it keeps only for the agent of an open retro.
+- `launchNeedsTheIssue`: an issue selects its default tasks only when that selection is due.
+  A stopped issue launches nothing.
+  A slot launches only while its issue is runnable and admitted, or while the issue is closed, its own team run holds the slot, and the slot is a retro or is marked to continue after the close.
 
-- `releaseOnlyWhenEnded`: a slot is released only when its work is over: it is cancelled or releasing, its issue is stopped, or its issue is closed.
-  A closed issue keeps a retro, a slot marked to continue, and the slot whose agent works an open retro.
+- `releaseOnlyWhenEnded`: a slot is released only when its work is over.
 
 - `closeOnlyWhenSettled`: a close request needs a runnable issue with a selected plan.
-  It also needs one finished task and no unfinished one, or the caller's word that the plan cancelled every task.
+  It also needs the caller's word that the plan cancelled every task, or a finished task that is not cancelled and no task that is neither finished nor cancelled.
 
-- `slotActsOrWaits`: unless the issue selects its default tasks, each slot is launched, is released, or waits for a reason in `SlotWaits`, which names the fields that hold it.
+- `slotActsOrWaits`: unless the default selection is due, each slot is launched, is released, or waits for a reason in `SlotWaits`, which names the fields that hold it.
 
-- `silenceHasReasons`: a pass gives no action exactly when the default selection, each slot and the close each wait for such a reason.
-  So `Decide` passes over no work in silence.
+- `closeAskedOrWaits`: unless the default selection is due, the pass requests the close, whatever else it does, or the close waits for a reason in `CloseWaits`.
 
-The theorems about one slot assume that no two slots share a key, since the daemon finds an action's slot by its key.
+- `defaultSelectedAlone`: when the default selection is due, it is the one action of the pass.
+
+- `silenceHasReasons`: a pass gives no action exactly when the default selection is not due, each slot waits for a reason in `SlotWaits`, and the close waits for one in `CloseWaits`.
+
+The theorems `slotActsOrWaits`, `closeAskedOrWaits` and `defaultSelectedAlone` together say that `Decide` passes over no work in silence.
+A slot or a close that a pass leaves out has a reason, or the default selection goes before it.
+
+`oneActionEach`, `launchOnlyWhenDue`, `neverAnotherTeams`, `releaseOnlyWhenEnded` and the part of `launchNeedsTheIssue` about launches assume that no two slots share a key, since the daemon finds an action's slot by its key.
+
+The daemon never calls a closed issue runnable, which no theorem says.
+With that, a closed issue starts nothing on a slot that it keeps only for the agent of an open retro.
 
 ## What they leave out
 
@@ -64,7 +77,8 @@ bazel test //packages/daemon/internal/core/taskgraph/lean:step_taskgraph_test
 The test builds each module, checks that each theorem rests only on Lean's three standard axioms, and compares `Decide` with the copy.
 The comparison covers each slot over the values that `Decide` tells apart, pairs of slots, up to two selected tasks, 100,000 drawn issues with up to five of each, and the checked-in fuzz corpus.
 It also plants two changes in the Go side and requires a difference for each.
-A change of `Decide`, or of a field that it reads, fails the test until the copy and its proofs follow.
+A change of the fields of the issue, or of what `Decide` answers for one of these issues, fails the test until the copy and its proofs follow.
+The test does not see a branch that only an issue with more than five slots or more than five selected tasks reaches.
 
 The Bazel rules, the runner and the Go link are those of [every Lean copy](../../lean/README.md).
 After changing a Lean module's imports or the entry, regenerate `modules.bzl` from `packages/daemon`:

@@ -53,7 +53,7 @@ func (e leanEntry) theorems() map[string]leanTheorem {
 
 var (
 	namespaceLine = regexp.MustCompile(`(?m)^namespace (\S+)`)
-	theoremLine   = regexp.MustCompile(`(?m)^theorem (\S+)`)
+	theoremLine   = regexp.MustCompile(`(?m)^(?:@\[[^\]]*\]\s*)*((?:(?:private|protected|nonrec|noncomputable)\s+)*)theorem\s+(\S+)`)
 	unproved      = regexp.MustCompile(`\b(sorry|axiom|native_decide)\b`)
 )
 
@@ -80,11 +80,14 @@ func TestEntryNamesEveryTheorem(t *testing.T) {
 		}
 		namespace := namespaceLine.FindSubmatch(src)
 		for _, theorem := range theoremLine.FindAllSubmatch(src, -1) {
-			if namespace == nil {
-				t.Errorf("%s declares %s outside a namespace", rel, theorem[1])
+			if strings.Contains(string(theorem[1]), "private") {
 				continue
 			}
-			declared[string(namespace[1])+"."+string(theorem[1])] = module
+			if namespace == nil {
+				t.Errorf("%s declares %s outside a namespace", rel, theorem[2])
+				continue
+			}
+			declared[string(namespace[1])+"."+string(theorem[2])] = module
 		}
 		return nil
 	})

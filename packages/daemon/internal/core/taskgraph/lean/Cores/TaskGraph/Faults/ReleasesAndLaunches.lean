@@ -1,14 +1,13 @@
 import Cores.TaskGraph.Faults.Loop
 
-/-! Planted fault: the `continue` after a release is gone, so the slot that was just given back starts
-again in the same pass. -/
+/-! Planted fault: the `continue` that ends the turn of a slot whose work is over is gone, so the slot
+that was just given back starts again in the same pass. -/
 
 namespace TaskGraph.Faults.ReleasesAndLaunches
 
 def faulty : Issue → List Action := withLoop fun i s =>
-  slotActions i s ++
-    if slotActions i s = [release s] ∧ (i.runnable && i.admitted || GoesOn i s) ∧ (s.ready || s.launchReady)
-    then [launch s] else []
+  (if Ended i s then slotActions i s else []) ++
+    slotActions { i with stopped := false } { s with cancelled := false, releasing := false, retroWorker := true }
 
 def issue : Issue :=
   { running with slots := [{ key := "a", teamRun := "ours", attempt := "1", launchReady := true, cancelled := true }] }

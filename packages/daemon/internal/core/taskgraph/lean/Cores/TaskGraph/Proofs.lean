@@ -240,6 +240,18 @@ private theorem closeWaits_iff (i : Issue) :
     · exact .noTaskFinished hc (by grind)
   · intro h; cases h <;> grind
 
+theorem closeAskedOrWaits : CloseAskedOrWaits Decide := by
+  intro i hd
+  by_cases h : (i.runnable && i.selected && (i.allTasksCancelled || selectedWorkFinished i.selectedWork)) = true
+  · left
+    unfold Decide
+    rw [ite_eq_right_iff.mpr (fun h' => absurd ((selectsDefault_iff i).mp h') hd), ite_eq_left h]
+    exact List.mem_append_right _ (.head _)
+  · exact .inr ((closeWaits_iff i).mp h)
+
+theorem defaultSelectedAlone : DefaultSelectedAlone Decide := fun i hd =>
+  ite_eq_left ((selectsDefault_iff i).mpr hd)
+
 theorem silenceHasReasons : SilenceHasReasons Decide := by
   intro i
   rw [← closeWaits_iff, ← selectsDefault_iff]

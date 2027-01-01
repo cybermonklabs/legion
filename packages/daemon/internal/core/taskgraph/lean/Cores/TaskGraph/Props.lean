@@ -101,6 +101,15 @@ launched, is released, or waits for a stated reason. -/
 def SlotActsOrWaits (dec : Issue → List Action) : Prop :=
   ∀ i, ¬ SelectsDefault i → ∀ s ∈ i.slots, launch s ∈ dec i ∨ release s ∈ dec i ∨ SlotWaits i s
 
+/-- No due close is passed over in silence: unless the issue selects its default plan, the pass asks
+for the close, whatever else it does, or the close waits for a stated reason. -/
+def CloseAskedOrWaits (dec : Issue → List Action) : Prop :=
+  ∀ i, ¬ SelectsDefault i → requestClose ∈ dec i ∨ CloseWaits i
+
+/-- An issue that selects its default plan does that, and does nothing else in the same pass. -/
+def DefaultSelectedAlone (dec : Issue → List Action) : Prop :=
+  ∀ i, SelectsDefault i → dec i = [selectDefault]
+
 /-- No action exactly when the default selection, each slot and the close each wait for a stated
 reason. -/
 def SilenceHasReasons (dec : Issue → List Action) : Prop :=

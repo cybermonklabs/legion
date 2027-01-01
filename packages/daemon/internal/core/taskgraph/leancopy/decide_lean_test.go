@@ -242,12 +242,18 @@ func TestDecideAgreesWithLean(t *testing.T) {
 func FuzzDecideAgreesWithLean(f *testing.F) {
 	f.Fuzz(func(t *testing.T, input []byte) {
 		requireLean(t)
+		defer func() {
+			if t.Failed() {
+				t.Logf("leancopy fuzz input: []byte(%q)", input)
+			}
+		}()
+		rest := input
 		issue := drawnIssue(func(n int) int {
-			if len(input) == 0 {
+			if len(rest) == 0 {
 				return 0
 			}
-			v := int(input[0]) % n
-			input = input[1:]
+			v := int(rest[0]) % n
+			rest = rest[1:]
 			return v
 		})
 		if _, _, err := firstDifference(taskgraph.Decide, slices.Values([][]taskgraph.Issue{{issue}})); err != nil {

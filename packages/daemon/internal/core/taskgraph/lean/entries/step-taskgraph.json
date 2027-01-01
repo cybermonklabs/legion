@@ -7,6 +7,7 @@
   "lean": {
     "modules": [
       "Cores.TaskGraph.Proofs",
+      "Cores.TaskGraph.Faults.ClosesOnlyAlone",
       "Cores.TaskGraph.Faults.ClosesUnfinished",
       "Cores.TaskGraph.Faults.ClosesWithNoResult",
       "Cores.TaskGraph.Faults.DropsAttempt",
@@ -21,6 +22,7 @@
       "Cores.TaskGraph.Faults.ReleasesAndLaunches",
       "Cores.TaskGraph.Faults.ReleasesRetroWorker",
       "Cores.TaskGraph.Faults.ReleasesUnadmitted",
+      "Cores.TaskGraph.Faults.SelectsDefaultLast",
       "Cores.TaskGraph.Faults.TakesAnotherTeams"
     ],
     "archive": "Cores.TaskGraph.Link"
@@ -74,12 +76,32 @@
       "test": "TestLean/slotActsOrWaits"
     },
     {
+      "name": "TaskGraph.closeAskedOrWaits",
+      "module": "Cores.TaskGraph.Proofs",
+      "test": "TestLean/closeAskedOrWaits"
+    },
+    {
+      "name": "TaskGraph.defaultSelectedAlone",
+      "module": "Cores.TaskGraph.Proofs",
+      "test": "TestLean/defaultSelectedAlone"
+    },
+    {
       "name": "TaskGraph.silenceHasReasons",
       "module": "Cores.TaskGraph.Proofs",
       "test": "TestLean/silenceHasReasons"
     }
   ],
   "faults": [
+    {
+      "id": "lean-closes-only-alone",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.ClosesOnlyAlone",
+      "refutes": "TaskGraph.closeAskedOrWaits",
+      "witness": "TaskGraph.Faults.ClosesOnlyAlone.breaks_closeAskedOrWaits",
+      "test": "TestLean/Faults.ClosesOnlyAlone.breaks_closeAskedOrWaits",
+      "valid": "TaskGraph.Faults.ClosesOnlyAlone.valid",
+      "valid_test": "TestLean/Faults.ClosesOnlyAlone.valid"
+    },
     {
       "id": "lean-closes-unfinished",
       "kind": "lean",
@@ -219,6 +241,16 @@
       "test": "TestLean/Faults.ReleasesUnadmitted.breaks_releaseOnlyWhenEnded",
       "valid": "TaskGraph.Faults.ReleasesUnadmitted.valid",
       "valid_test": "TestLean/Faults.ReleasesUnadmitted.valid"
+    },
+    {
+      "id": "lean-selects-default-last",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.SelectsDefaultLast",
+      "refutes": "TaskGraph.defaultSelectedAlone",
+      "witness": "TaskGraph.Faults.SelectsDefaultLast.breaks_defaultSelectedAlone",
+      "test": "TestLean/Faults.SelectsDefaultLast.breaks_defaultSelectedAlone",
+      "valid": "TaskGraph.Faults.SelectsDefaultLast.valid",
+      "valid_test": "TestLean/Faults.SelectsDefaultLast.valid"
     },
     {
       "id": "lean-takes-another-teams",
