@@ -385,7 +385,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 			attempt.Outcome = phaseReceiptFailed
 		}
 		if res.err != nil {
-			attempt.Error = res.err.Error()
+			attempt.Error = transportErrorText(res.err)
 		}
 		mr.phaseReceipts.record(begin, attempt)
 		if res.transportAttempts > 1 {

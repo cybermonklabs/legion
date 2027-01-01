@@ -216,12 +216,12 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 		}
 		if err := json.Unmarshal(raw, &h.row); err != nil {
 			rows.Close()
-			return seededHeads{}, fmt.Errorf("read pull_request_heads %s#%d: %w", h.head.Repo, h.head.Number, err)
+			return seededHeads{}, fmt.Errorf("read the pull_request_heads row of pull request %d: %w", h.head.Number, err)
 		}
 		if len(claim) > 0 {
 			if err := json.Unmarshal(claim, &h.claim); err != nil {
 				rows.Close()
-				return seededHeads{}, fmt.Errorf("read the claim of %s#%d: %w", h.head.Repo, h.head.Number, err)
+				return seededHeads{}, fmt.Errorf("read the claim of pull request %d: %w", h.head.Number, err)
 			}
 			if key, _ := h.claim["body_issue_key"].(string); key != "" {
 				addKey(key)
@@ -450,10 +450,10 @@ func runPRHeads(args []string) error {
 	}
 	var repos []string
 	if *seedRepos != "" {
-		for _, r := range strings.Split(*seedRepos, ",") {
+		for i, r := range strings.Split(*seedRepos, ",") {
 			owner, name, ok := strings.Cut(r, "/")
 			if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-				return fmt.Errorf("-seed-repos: %q is not owner/name", r)
+				return fmt.Errorf("-seed-repos: entry %d is not owner/name", i+1)
 			}
 			repos = append(repos, r)
 		}
@@ -484,7 +484,7 @@ func runPRHeads(args []string) error {
 		if err != nil {
 			return err
 		}
-		lg.Printf("the copy of a seed: wrote %d clone heads in %s", clone, strings.Join(repos, ", "))
+		lg.Printf("the copy of a seed: wrote %d clone heads in %d repositories", clone, len(repos))
 	}
 	seeded, err := seedPullRequestHeads(ctx, tx, spans, rec.Multiple, sample)
 	if err != nil {

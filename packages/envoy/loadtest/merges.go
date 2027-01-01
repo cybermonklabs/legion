@@ -524,7 +524,7 @@ func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 	repo := settings.DeployRepo
 	heads := openHeadsOf(cfg.heads, repo)
 	if len(heads) == 0 {
-		return nil, fmt.Errorf("-merge-heads %s holds no open head of %s, the deploy repository: the driver would have no pull request to merge", cfg.headsPath, repo)
+		return nil, fmt.Errorf("none of the %d heads of -merge-heads %s is an open one of the deploy repository: the driver would have no pull request to merge", len(cfg.heads), cfg.headsPath)
 	}
 	var receipts *phaseReceiptCollector
 	var tailReceipt uint64
@@ -559,7 +559,7 @@ func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 		closeNATS()
 		return nil, err
 	}
-	st.lg.Printf("merges: %g a day of %s's %d open heads by %d population authors, deploy workflow %s, %d delivery views, %d copies of each", cfg.perDay, repo, len(heads), len(settings.PopulationAuthors), settings.DeployWorkflowPath, cfg.views, driver.copies)
+	st.lg.Printf("merges: %g a day of the deploy repository's %d open heads by %d population authors, %d delivery views, %d copies of each", cfg.perDay, len(heads), len(settings.PopulationAuthors), cfg.views, driver.copies)
 	run := &mergesRun{
 		driver: driver,
 		views:  views, count: cfg.views, record: make(chan mergesRecord, 1), endViews: endViews, close: closeNATS, tailReceipt: tailReceipt,

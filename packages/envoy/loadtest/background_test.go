@@ -519,12 +519,12 @@ func TestBackgroundSummarizesTheCheckStatesMarksAtARefusedRaise(t *testing.T) {
 		"sample BGW-3: due_at 2030-01-01T00:00:00Z (later), failures 0, 1 mark",
 		"the settler reads CI from the copy's NATS CI-record bucket (cistore settler lookup), and Dispatch's database keeps no error class of a failed read: only Dispatch's log names one",
 		"the copy's NATS CI-record bucket (cistore settler lookup): stream KV_" + bus.CIStateBucket + " holds 2 messages",
-		"head of BGW-5: acme/app#51 at " + c40 + ", open, ci_read_sha none, ci_gave_up_sha none, ci_record_expires_at none, a check state published read_failed there: yes; " +
-			"the bucket holds 1 key of #51 at that commit, 0 under acme/app in any case, listed in ",
-		"head of BGW-2: acme/app#21 at " + d40 + ", open, ci_read_sha " + d40 + ", ci_gave_up_sha none, ci_record_expires_at none, a check state published read_failed there: no; " +
-			"the bucket holds 0 keys of #21 at that commit, 0 under acme/app in any case, listed in ",
-		"head of BGW-4: acme/app#41 at " + b40 + ", open, ci_read_sha none, ci_gave_up_sha none, ci_record_expires_at none, a check state published read_failed there: no; " +
-			"the bucket holds 1 key of #41 at that commit, 1 under acme/app in any case, listed in ",
+		"head of BGW-5: pull request 51 at " + c40 + ", open, ci_read_sha none, ci_gave_up_sha none, ci_record_expires_at none, a check state published read_failed there: yes; " +
+			"the bucket holds 1 key of #51 at that commit, 0 under the head's own repository in any case, listed in ",
+		"head of BGW-2: pull request 21 at " + d40 + ", open, ci_read_sha " + d40 + ", ci_gave_up_sha none, ci_record_expires_at none, a check state published read_failed there: no; " +
+			"the bucket holds 0 keys of #21 at that commit, 0 under the head's own repository in any case, listed in ",
+		"head of BGW-4: pull request 41 at " + b40 + ", open, ci_read_sha none, ci_gave_up_sha none, ci_record_expires_at none, a check state published read_failed there: no; " +
+			"the bucket holds 1 key of #41 at that commit, 1 under the head's own repository in any case, listed in ",
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("the refusal logged %d lines of the check states settler's summary, want %d:\n%s", len(lines), len(want), strings.Join(lines, "\n"))
