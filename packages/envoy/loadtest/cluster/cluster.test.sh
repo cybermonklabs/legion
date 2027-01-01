@@ -1914,7 +1914,7 @@ case $verb in
         echo '{"at":"2026-10-28T12:00:00Z","seconds":60,"conns":32,"bytes_per_s":4000000000}' | tee "$FAKE_DIR/runner/work/steps/shape/network-limit.json"
         ;;
       # The runner's own script runs here, so that the fake loadgen gets the login that the script composes.
-      "sh -c # server-round-trip"* | "sh -c # late-jobs"*)
+      "sh -c # server-round-trip"* | "sh -c # late-jobs"* | "sh -c # keyword-parts"*)
         "${cmd[@]//\/work/$FAKE_DIR/runner/work}"
         exit $?
         ;;
@@ -3700,6 +3700,15 @@ case $1 in
     sed 's|//[^@]*@|//LOGIN@|' <<<"$dsn" >>"$FAKE_DIR/late-jobs"
     echo '{"at":"2026-10-28T09:00:00Z","jobs":[{"job":"delivery_changes","due":401093,"rows":401093},{"job":"request_keys","due":0,"rows":0}],"left_out":{"ci_receipt_debts":"relation does not exist"}}'
     ;;
+  keyword-parts)
+    dsn="" prev=""
+    for a in "$@"; do
+      [ "$prev" != -dsn-file ] || dsn=$(<"$a")
+      prev=$a
+    done
+    sed 's|//[^@]*@|//LOGIN@|' <<<"$dsn" >>"$FAKE_DIR/keyword-parts"
+    echo '{"at":"2026-10-28T09:00:00Z","indexes":[{"index":"search_items_bm25","levels":[1,0,0,0,0,0,0,0],"file_bytes":9961472001}]}'
+    ;;
   # FAKE_ROUND_TRIP_LOST=N: the Nth reading of the run finds the instance refusing it.
   server-round-trip)
     dsn="" route="" prev=""
@@ -4481,7 +4490,7 @@ reset_fake() {
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
-    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/late-jobs" "$fake/probe-visibility"
+    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/late-jobs" "$fake/keyword-parts" "$fake/probe-visibility"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files" "$fake/load-starts"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
@@ -13358,7 +13367,7 @@ for k in "1.2 12 1.2" "1.5 15 1.5"; do
     fail "the headroom step $f did not wait for the graphs on its stall log with no -deadline: $(cat "$fake/graph-runs" 2>/dev/null)"
   in_order "graphs-warm=$(kline "-out /work/steps/headroom-$f/graphs-warm-headroom-$f.json")" "replay=$(kline "run -source mix -allow-foreign -name headroom-$f ")"
 done
-{ grep -qE "^shape [^ ]+ verbs.json shape.json run.json related-checks.json$" "$fake/job-files-runs" && grep -qE "^shape [^ ]+ server-speed.json round-trip-after.json network-limit.json$" "$fake/job-files-runs"; } ||
+{ grep -qE "^shape [^ ]+ verbs.json shape.json run.json related-checks.json$" "$fake/job-files-runs" && grep -qE "^shape [^ ]+ keyword-parts-after.json server-speed.json round-trip-after.json network-limit.json$" "$fake/job-files-runs"; } ||
   fail "job-files did not ship verbs.json, shape.json, run.json and related-checks.json, and then server-speed.json, round-trip-after.json and network-limit.json: $(cat "$fake/job-files-runs")"
 grep -qF 'the instance sent this pod at most 32 Gbit/s on 32 connections' "$tmp/out" || fail "shape does not say the most its instance sent: $(grep -i 'network' "$tmp/out")"
 in_order "replay=$(kline 'run -source mix -allow-foreign -name headroom-1.5 ')" "records=$(awk '/job-files -step/ && /related-checks.json/ { print NR; exit }' "$fake/kubectl.log")" "network=$(kline 'loadgen server-network -dsn-file')" \
@@ -14131,7 +14140,7 @@ FAKE_NETWORK_FAIL=1 run_cluster_fake_clock shape "${up_args[@]}" --dispatch-comm
   --after-hour-bound 20m
 ((RC == 0)) || fail "shape whose restarted pods were never ready and whose network could not be measured exited $RC, not 0: $(cat "$tmp/out")"
 grep -qF 'the run ships no network-limit.json: loadgen server-network: take the instance rows: connection refused' "$tmp/out" &&
-  grep -qE '^shape [^ ]+ server-speed.json round-trip-after.json$' "$fake/job-files-runs" && ! grep -q network-limit.json "$fake/job-files-runs" ||
+  grep -qE '^shape [^ ]+ keyword-parts-after.json server-speed.json round-trip-after.json$' "$fake/job-files-runs" && ! grep -q network-limit.json "$fake/job-files-runs" ||
   fail "a network that could not be measured was not said with its cause, its file was shipped, or the other readings were not: $(cat "$fake/job-files-runs")"
 jq -e '.lost | startswith("no restarted Dispatch pod was ready within the start'"'"'s own bound, 900 s from the scale-up at ")' \
   "$fake/runner/work/steps/shape/after-ready.json" >/dev/null &&

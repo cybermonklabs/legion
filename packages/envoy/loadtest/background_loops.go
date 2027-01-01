@@ -93,7 +93,7 @@ var backgroundLoops = []backgroundLoopDef{
 		class: classReMark, raise: raiseSearchItems,
 	},
 	{
-		name: "search index compaction", unit: "segments", tables: []string{"search_items"},
+		name: searchIndexCompactionLoop, unit: "segments", tables: []string{"search_items"},
 		segments: countSearchIndexSegments,
 		class:    classRecorded, why: "writes that spill leave segments in the bm25 indexes of search_items, and the loop joins them a step at a time " +
 			"(internal/dispatch/api/search_index_compaction.go's RunSearchIndexCompaction), so the run's own writes make its work, and some segments stand in an index that owes no join: " +

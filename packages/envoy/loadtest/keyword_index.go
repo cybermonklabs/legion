@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,10 +31,12 @@ type textCommitted struct {
 
 type textTaken struct{ read, committed time.Time }
 
+// indexJoin's LargeParts are the parts over 512 MB that the join made.
 type indexJoin struct {
-	Index string    `json:"index"`
-	From  time.Time `json:"from"`
-	To    time.Time `json:"to"`
+	Index      string    `json:"index"`
+	From       time.Time `json:"from"`
+	To         time.Time `json:"to"`
+	LargeParts int64     `json:"large_parts,omitempty"`
 }
 
 // newTextReading's AtMost texts committed while a batch that took their item ran. The log does not say whether that batch
@@ -59,13 +62,16 @@ type searchesWithin struct {
 }
 
 // keywordIndexReading is what the Dispatch pods' logs show of the keyword index in the window. Searches has the id of a
-// line of the judge as its key.
+// line of the judge as its key. FirstLargeJoin can lie before the window, since the logs begin with their servers.
+// JoinStatements is the server's statement that joins, and nil if pg_stat_statements was not read for it.
 type keywordIndexReading struct {
-	Unmeasured  string                    `json:"unmeasured,omitempty"`
-	NewText     newTextReading            `json:"new_text"`
-	Joins       []indexJoin               `json:"joins,omitempty"`
-	JoinMinutes []time.Time               `json:"join_minutes,omitempty"`
-	Searches    map[string]searchesWithin `json:"searches,omitempty"`
+	Unmeasured     string                    `json:"unmeasured,omitempty"`
+	NewText        newTextReading            `json:"new_text"`
+	Joins          []indexJoin               `json:"joins,omitempty"`
+	JoinMinutes    []time.Time               `json:"join_minutes,omitempty"`
+	FirstLargeJoin *indexJoin                `json:"first_large_join,omitempty"`
+	JoinStatements []rankedStatement         `json:"join_statements"`
+	Searches       map[string]searchesWithin `json:"searches,omitempty"`
 }
 
 type searchAnswer struct {
@@ -114,9 +120,32 @@ func (l *keywordIndexLog) read(fields []lineField) (is bool, err error) {
 		end := timeOf("time")
 		took, unread := time.ParseDuration(values["took"])
 		err = errors.Join(err, unread)
-		l.joins = append(l.joins, indexJoin{Index: values["index"], From: end.Add(-took), To: end})
+		join := indexJoin{Index: values["index"], From: end.Add(-took), To: end}
+		if fields[message].Value == indexJoinMessage && values["cut"] != "true" {
+			join.LargeParts = largePartsMade(values["levels_before"], values["levels"])
+		}
+		l.joins = append(l.joins, join)
 	}
 	return true, err
+}
+
+// largePartsMade compares the parts at each level, which the server writes as [8 2 0] in a line of text and as [8,2,0] in
+// one of JSON.
+func largePartsMade(before, after string) (made int64) {
+	levels := func(text string) (counts []int64) {
+		for _, field := range strings.FieldsFunc(text, func(r rune) bool { return r < '0' || r > '9' }) {
+			n, _ := strconv.ParseInt(field, 10, 64)
+			counts = append(counts, n)
+		}
+		return counts
+	}
+	was := levels(before)
+	for level, n := range levels(after) {
+		if level >= levelOver512MB && level < len(was) {
+			made += max(0, n-was[level])
+		}
+	}
+	return made
 }
 
 // takenAfter pairs a write with a batch as the server's store.SearchWriteTakenLine says: with the first that began to
@@ -184,6 +213,9 @@ func (l *keywordIndexLog) readingIn(window reportWindow) *keywordIndexReading {
 	k := &keywordIndexReading{NewText: l.newTextIn(window), Searches: map[string]searchesWithin{}}
 	minuteOf := func(at time.Time) time.Time { return window.From.Add(at.Sub(window.From).Truncate(time.Minute)) }
 	for _, j := range l.joins {
+		if j.LargeParts > 0 && (k.FirstLargeJoin == nil || j.From.Before(k.FirstLargeJoin.From)) {
+			k.FirstLargeJoin = &j
+		}
 		if j.To.Before(window.From) || !j.From.Before(window.To) {
 			continue
 		}
@@ -261,6 +293,38 @@ func minuteSpans(minutes []time.Time) string {
 	return strings.Join(spans, ", ")
 }
 
+// firstLargeJoinText gives bounds for the megabytes that the join wrote a second, from the sizes that a part over 512 MB
+// can have: no login of a server or of ours may read the size itself.
+func (k *keywordIndexReading) firstLargeJoinText() string {
+	j := k.FirstLargeJoin
+	if j == nil {
+		return "First large join: none that made a part over 512 MB is in the servers' logs, which name no join of 5 s or less."
+	}
+	took := j.To.Sub(j.From).Seconds()
+	speed := func(part float64) float64 { return float64(j.LargeParts) * part / megabyte / took }
+	return fmt.Sprintf("First large join: %s, from %s, %.1f s, between %.1f and %.1f MB a second: the server's line holds no bytes, and a part over 512 MB, of which the join made %d, has at most 4095 MB.",
+		j.Index, clockTime(j.From), took, speed(largePart), speed(largestJoinedPart), j.LargeParts)
+}
+
+var indexJoinStatement = regexp.MustCompile(`\bbm25_compact_step\(`)
+
+func (k *keywordIndexReading) joinStepsText() string {
+	const what = "All steps that join parts, in the window: "
+	if k.JoinStatements == nil {
+		return what + "not read from pg_stat_statements."
+	}
+	var calls, log int64
+	var seconds float64
+	for _, s := range k.JoinStatements {
+		calls, log, seconds = calls+s.CallsIncrease, log+s.WALBytesIncrease, seconds+s.TotalExecTimeIncrease/1000
+	}
+	if log == 0 || seconds == 0 {
+		return what + "none wrote anything. A save that joins does so in its own statement, which this does not count."
+	}
+	return what + fmt.Sprintf("%d in %.1f s wrote %.0f MB of log, %.1f MB for each second of joining. In three measured joins the log was 1.1 to 1.3 times the new part; here the short steps are in the sum too.",
+		calls, seconds, float64(log)/megabyte, float64(log)/megabyte/seconds)
+}
+
 func (k *keywordIndexReading) lines(measures []measure) []string {
 	switch {
 	case k == nil:
@@ -268,7 +332,7 @@ func (k *keywordIndexReading) lines(measures []measure) []string {
 	case k.Unmeasured != "":
 		return []string{"Unmeasured, since " + k.Unmeasured + "."}
 	}
-	out := []string{k.NewText.text()}
+	out := []string{k.NewText.text(), k.firstLargeJoinText(), k.joinStepsText()}
 	for _, m := range measures {
 		n, search := k.Searches[m.ID]
 		if !search || m.State != measureFail {

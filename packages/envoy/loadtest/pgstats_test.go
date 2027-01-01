@@ -840,6 +840,22 @@ func TestPGStatementsCountsTheQueueBesideTheWindow(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the package hook openPGStats (withFakePGStats).
+func TestPGStatementsSetsTheJoinsOfAKeywordIndexApartWithTheirLog(t *testing.T) {
+	const step = "select s.ran, bm25_level_counts($1::text::regclass)\n\t  from (select case when exists (select from pg_locks) then null else bm25_compact_step($1::text::regclass) end) as s(ran)"
+	db := newFakePGStats()
+	db.startStatements = append(db.startStatements, pgStatementReading{QueryID: 6, Calls: 10, TotalExecTime: 500, WALBytes: 1000, Query: step})
+	db.endStatements = append(db.endStatements, pgStatementReading{QueryID: 6, Calls: 12, TotalExecTime: 2500, WALBytes: 81000, Query: step},
+		pgStatementReading{QueryID: 7, Calls: 60, TotalExecTime: 90, WALBytes: 5, Query: "select bm25_level_counts($1::text::regclass)"})
+	_, f, _, err := runPGStatementsAgainst(t, db, "-top", "1")
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	if want := []rankedStatement{{QueryID: 6, Query: step, CallsIncrease: 2, TotalExecTimeIncrease: 2000, WALBytesIncrease: 80000}}; !slices.Equal(f.JoinStatements, want) {
+		t.Errorf("join_statements are %+v, want %+v", f.JoinStatements, want)
+	}
+}
+
 // TestPGStatementsSetsTheRecountsStatementsApart: a recount's statement stands in recount_statements with
 // its own increase, though -top keeps it out of statements, and the fold of the same counts does not.
 func TestPGStatementsSetsTheRecountsStatementsApart(t *testing.T) {

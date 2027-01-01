@@ -256,6 +256,40 @@ func TestLateJobsCountsWhatIsDueAndNamesAJobItCannotCount(t *testing.T) {
 	}
 }
 
+func TestKeywordPartsReadsThePartsOfEachIndexAndItsFile(t *testing.T) {
+	t.Parallel()
+	const index = "search_items_bm25_comment"
+	pool := storetest.Open(t).Pool
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), statement, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`alter index ` + index + ` set (compaction = 'manual')`)
+	for _, id := range []string{"one", "two", "three"} {
+		exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+			values ('comment', $1, now(), 'comment', $1, 'a part', to_tsvector('english', 'a part'))`, id)
+		exec(`select bm25_spill_index('` + index + `')`)
+	}
+	var size int64
+	if err := pool.QueryRow(t.Context(), `select pg_relation_size('`+index+`')`).Scan(&size); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := keywordPartsCommand([]string{"-dsn-file", serverNetworkTestDSN(t, pool.Config().ConnString())}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var got keywordParts
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(got.Indexes, func(p keywordIndexParts) bool { return p.Index == index })
+	if i < 0 || len(got.Indexes) < 2 || got.Indexes[i].Levels[0] != 3 || sumOf(got.Indexes[i].Levels) != 3 || got.Indexes[i].FileBytes != size {
+		t.Errorf("keyword-parts printed %s, want each index, and %s with 3 parts at level 0 in a file of %d bytes", &out, index, size)
+	}
+}
+
 func TestSearchRecordsOfAWindowHoldTimesAndOutcomesWithNoWordsOrCaller(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

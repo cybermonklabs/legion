@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -106,6 +107,58 @@ func TestTheResultSetsARunsBytesOverItsInstancesNetworkLimit(t *testing.T) {
 	}
 	if s := networkText(dir); !strings.Contains(s, "the hour's highest minute sent 24.0, 0.75 of that") {
 		t.Errorf("a run that sent 3e9 bytes a second of 4e9 reads %q", s)
+	}
+}
+
+// The builds of big and of middle each left one part over 512 MB. A join can take middle's alone, and the restart step finds
+// it taken.
+func TestTheResultCountsTheLargePartsOfEachKeywordIndexAtEachReading(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if lines := keywordPartsText(dir); len(lines) != 4 || !strings.Contains(lines[3], "at the end of the run: not read: the run shipped no "+keywordPartsAfterFile) {
+		t.Errorf("a run that shipped nothing reads %q, want its four readings named as not read", lines)
+	}
+	at := time.Date(2027, 1, 5, 12, 0, 0, 0, time.UTC)
+	levels := func(index string, counts ...int64) keywordIndexParts {
+		return keywordIndexParts{Index: index, Levels: counts}
+	}
+	sized := func(p keywordIndexParts, megabytes int64) keywordIndexParts {
+		p.FileBytes = megabytes * megabyte
+		return p
+	}
+	edge := func(after time.Duration, indexes ...keywordIndexParts) *backgroundFile {
+		loop := backgroundLoop{Loop: searchIndexCompactionLoop}
+		for _, p := range indexes {
+			for level, n := range p.Levels {
+				loop.Parts = append(loop.Parts, backgroundCount{Name: fmt.Sprintf("%s, level %d", p.Index, level), Owed: n})
+			}
+		}
+		return &backgroundFile{At: at.Add(after), Loops: []backgroundLoop{loop}}
+	}
+	for file, v := range map[string]any{
+		keywordPartsBeforeFile: keywordParts{At: at.Add(-time.Hour), Indexes: []keywordIndexParts{sized(levels("big", 1, 0, 0, 0), 9500), sized(levels("middle", 1, 0, 0, 0), 2000), sized(levels("small", 1, 0, 0, 0), 300)}},
+		judgeInputFile: map[string]any{"background": reportBackground{
+			Start: edge(0, levels("big", 3, 1, 0, 2), levels("middle", 4, 0, 0, 0), levels("small", 2, 1, 0, 0)),
+			End:   edge(time.Hour, levels("big", 5, 1, 1, 4), levels("middle", 2, 0, 0, 1), levels("small", 0, 2, 0, 0))}},
+		"judge-input-restart.json": map[string]any{"background": reportBackground{
+			Start: edge(2*time.Hour, levels("big", 1, 0, 0, 5)), End: edge(3*time.Hour, levels("middle", 0, 0, 0, 1))}},
+		keywordPartsAfterFile: keywordParts{At: at.Add(4 * time.Hour), Indexes: []keywordIndexParts{sized(levels("big", 1, 0, 0, 6), 14000)}},
+	} {
+		if err := writeIndentedJSON(filepath.Join(dir, file), v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const stays, waits, taken = "(1 is the build's part, too large for any join)", "(1 is the build's part, which no join has taken yet)", "(a join took the build's part, which no longer counts by itself)"
+	want := []string{
+		"keyword index parts before the servers started, 2027-01-05T11:00:00Z: big 1, 1 over 512 MB " + stays + ", in a file of 9500 MB; middle 1, 1 over 512 MB " + waits + ", in a file of 2000 MB; small 1, 0 over 512 MB, in a file of 300 MB",
+		"keyword index parts at the hour's start, 2027-01-05T12:00:00Z: big 6, 3 over 512 MB " + stays + "; middle 4, 1 over 512 MB " + waits + "; small 3, 0 over 512 MB",
+		"keyword index parts at the hour's end, 2027-01-05T13:00:00Z: big 11, 5 over 512 MB " + stays + "; middle 3, 1 over 512 MB " + taken + "; small 2, 0 over 512 MB",
+		"keyword index parts before the restart in the step prewarm-restart, at the start of its window, 2027-01-05T14:00:00Z: big 6, 6 over 512 MB " + stays,
+		"keyword index parts after the restart in the step prewarm-restart, at the end of its window, 2027-01-05T15:00:00Z: middle 1, 1 over 512 MB " + taken,
+		"keyword index parts at the end of the run, 2027-01-05T16:00:00Z: big 7, 7 over 512 MB " + stays + ", in a file of 14000 MB",
+	}
+	if lines := keywordPartsText(dir); !slices.Equal(lines, want) {
+		t.Errorf("the run's readings are\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }
 
