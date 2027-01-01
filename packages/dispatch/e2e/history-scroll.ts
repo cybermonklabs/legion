@@ -1,7 +1,9 @@
 import type { Page } from "@playwright/test";
 
 const FIND_SCROLLPORT = `(() => {
-  const history = document.querySelector('[data-testid="issue-history"]');
+  const history = document.querySelector(
+    '[data-testid="issue-history"], [data-testid="issue-history-newest"]'
+  );
   for (let node = history?.parentElement; node != null; node = node.parentElement) {
     const overflow = getComputedStyle(node).overflowY;
     if ((overflow === "auto" || overflow === "scroll") && node.scrollHeight > node.clientHeight) {
