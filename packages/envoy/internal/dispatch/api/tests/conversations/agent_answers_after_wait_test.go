@@ -172,6 +172,11 @@ func TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent(t *testing.T) {
 	}
 }
 
+func withoutTheKeyNamedBack(answer *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	answer.Header().Del("Idempotency-Key")
+	return answer
+}
+
 func TestAfterAnAgentsAnswerTheChecksOfTheCallerAreRepeated(t *testing.T) {
 	t.Parallel()
 	for name, unheard := range map[string]bool{"the server heard of the change": false, "before the server hears of it": true} {
@@ -194,7 +199,7 @@ func TestAfterAnAgentsAnswerTheChecksOfTheCallerAreRepeated(t *testing.T) {
 				if code, _ := testserver.RefusalOf(t, next); code != "RESTRICTED_MEMBER" {
 					t.Fatalf("UNKNOWN: after the change %s answers %d %s, want RESTRICTED_MEMBER", asked.what, next.Code, next.Body)
 				}
-				for _, difference := range apitest.AnswerDifferences(answers[index], next, strings.NewReplacer()) {
+				for _, difference := range apitest.AnswerDifferences(withoutTheKeyNamedBack(answers[index]), next, strings.NewReplacer()) {
 					t.Errorf("%s, after the wait and by the next request: %s", asked.what, difference)
 				}
 			}

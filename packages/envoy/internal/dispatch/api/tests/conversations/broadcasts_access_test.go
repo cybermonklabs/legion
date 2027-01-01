@@ -411,7 +411,7 @@ func TestASendAsksAgainAfterItsReadWhileEveryProjectIsPublic(t *testing.T) {
 					testserver.MakeMessageProjectPrivate(t, rig.deps)
 				case restricted:
 					apitest.AccessWrite(t, rig.database, "restrict the sender", func(tx pgx.Tx) error {
-						_, err := access.SetMemberKind(t.Context(), tx, apitest.UnlistedPerson, model.MemberRestricted)
+						_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberRestricted)
 						return err
 					})
 				case unread:
@@ -424,9 +424,9 @@ func TestASendAsksAgainAfterItsReadWhileEveryProjectIsPublic(t *testing.T) {
 				}
 				return false
 			})
-			testserver.SeedMember(t, rig.database, rig.deps, apitest.UnlistedPerson, "full", "")
+			testserver.SeedMember(t, rig.database, rig.deps, bob, "full", "")
 			key, keyOfMissing := uuid.NewString(), uuid.NewString()
-			answer := rig.send(t, "/api/v2", apitest.UnlistedPerson, key, "Anyone?", "vaulted")
+			answer := rig.send(t, "/api/v2", bob, key, "Anyone?", "vaulted")
 			tracer.broken.Store(false)
 			switch {
 			case name == unread && answer.Code < http.StatusInternalServerError:
@@ -434,8 +434,11 @@ func TestASendAsksAgainAfterItsReadWhileEveryProjectIsPublic(t *testing.T) {
 			case name == restricted && (answer.Code != http.StatusForbidden || !strings.Contains(answer.Body.String(), `"RESTRICTED_MEMBER"`)):
 				t.Errorf("the send answers %d %s, want 403 RESTRICTED_MEMBER", answer.Code, answer.Body)
 			}
+			if name == restricted {
+				answer = withoutTheKeyNamedBack(answer)
+			}
 			if name != unread {
-				missing := rig.send(t, "/api/v2", apitest.UnlistedPerson, keyOfMissing, "Anyone?", "ghost")
+				missing := rig.send(t, "/api/v2", bob, keyOfMissing, "Anyone?", "ghost")
 				for _, difference := range apitest.AnswerDifferences(answer, missing, strings.NewReplacer("ghost", "vaulted", keyOfMissing, key)) {
 					t.Errorf("the send %s", difference)
 				}
