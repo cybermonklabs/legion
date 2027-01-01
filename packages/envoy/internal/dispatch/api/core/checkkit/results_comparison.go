@@ -84,6 +84,7 @@ type ComparisonReader struct {
 	words             CheckWordsMemo
 	ReadOnly          bool `json:"-" dispatch:"private"`
 	resultBases       bool
+	only              map[string]bool
 	at                string
 	repos             map[string]core.RepositoryAnswer
 	bases             map[comparisonKey]comparison
@@ -205,6 +206,9 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
 	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
+	if c.only != nil {
+		check.Results = slices.DeleteFunc(check.Results, func(result displaymodel.CheckResult) bool { return !c.only[result.ID] })
+	}
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, check); err != nil {
 		return comparison{}, err

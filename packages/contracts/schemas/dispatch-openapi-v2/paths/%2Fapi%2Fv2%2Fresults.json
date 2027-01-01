@@ -1,0 +1,208 @@
+{
+  "get": {
+    "description": "The stored results of the checks of an issue's Verification document, one row for each, newest first: by the time a result was stored, then by id. issue=\u003ckey\u003e is required. It lists the results recorded from any issue against those checks, less those of an issue that the caller does not see, and total counts just what it lists, page or not. check=\u003cblock id\u003e keeps the results of one check, and commit=\u003c40 lowercase hex characters, or 64 for a SHA-256 repository\u003e those at one commit; an empty check and a commit of another form are 400 INVALID_QUERY. kind=check says what the list holds now and changes nothing; another kind is 400 INVALID_QUERY. Each row says who recorded the result (actor, session and role), retracted where it was taken back, supersession where it replaced an earlier result, and superseded_by, the id of the newest result that replaced it and was not taken back. supersession and superseded_by are left out where they would name a result of an issue that the caller does not see. The list holds the results of a check that the document no longer holds, which GET /api/v2/issues/{key}/checks leaves out, so its total can be larger than the number of results there. It does not hold a result that Dispatch derives from a CI run as it reads (ci-run:\u003cid\u003e), which no record stores: a check carries that one. include=standing adds what the document, GitHub and the issue's workflow say now, by the rules and with the answers of GET /api/v2/issues/{key}/checks: commit_stands, check_words_moved, not_counted where the result counts for nothing, and check_removed. check_removed true is a result of a check that the document no longer holds, which carries none of the others. It compares the rows of the page and no others; without it the read asks GitHub nothing. limit is 0 to 200 (default 50), and limit=0 answers total alone. An issue with no Verification document has no results. A caller that sent Dispatch-Trees: 1 is also given each row's observed_tree, the tree its observed text is shown as. 404 ISSUE_NOT_FOUND for an issue that does not exist or that the caller does not see. At a cut the list holds the results stored by then, each with the retraction and the replacement recorded by then. include=standing is 400 AS_OF_NOT_SERVED at a cut, because where a result stands is a read of the present. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+    "operationId": "getApiV2Results",
+    "parameters": [
+      {
+        "name": "as_of",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "kind",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "check"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "check",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "commit",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "include",
+        "in": "query",
+        "schema": {
+          "items": {
+            "enum": [
+              "standing"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-comma-list": true
+      },
+      {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "issue",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ResultsV2"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-cases": {
+      "issue": {
+        "x-auth": "any"
+      }
+    },
+    "x-list": {
+      "default_limit": 50,
+      "max_limit": 200,
+      "min_limit": 0
+    },
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_NOT_SERVED": 400,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "DOCUMENT_UNLOADABLE": 409,
+      "DOC_NEWER_CONTENT": 409,
+      "DOC_SCHEMA": 409,
+      "DOC_SERVICE_UNAVAILABLE": 503,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_AS_OF": 400,
+      "INVALID_BODY": 400,
+      "INVALID_KIND": 400,
+      "INVALID_LIMIT": 400,
+      "INVALID_MARKDOWN": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_NOT_FOUND": 404,
+      "NOT_FOUND": 404,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401
+    }
+  }
+}

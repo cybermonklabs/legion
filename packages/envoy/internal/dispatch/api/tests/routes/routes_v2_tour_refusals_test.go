@@ -368,6 +368,10 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "an at that is no commit", Change: refusalQuery("at", "not-a-commit"), Code: apicode.InvalidQuery},
 		{Name: "an empty check", Change: refusalQuery("check", ""), Code: apicode.InvalidQuery},
 	},
+	"GET /api/v2/results": {
+		{Name: "an empty check", Change: refusalQuery("check", ""), Code: apicode.InvalidQuery},
+		{Name: "a commit that is no commit", Change: refusalQuery("commit", "not-a-commit"), Code: apicode.InvalidQuery},
+	},
 	"GET /api/v2/issues/{key}/events": {
 		{Name: "ids naming more than 50 events", Change: refusalQuery("ids", eventIDsPastCap()), Code: apicode.InvalidQuery},
 		{Name: "exclude_types naming an unknown type", Change: refusalQuery("exclude_types", "not.a.type"), Code: apicode.InvalidQuery},

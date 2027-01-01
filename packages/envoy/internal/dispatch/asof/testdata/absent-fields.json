@@ -429,6 +429,7 @@
     "/items/*/blocks/*/table/rows/*/id",
     "/items/*/blocks/*/token"
   ],
+  "GET /api/v2/issues/{key}/results": [],
   "GET /api/v2/me/inbox": [
     "/counts/asks_waiting",
     "/counts/by_type",

@@ -314,6 +314,10 @@ func issueTarget(version, suffix string) func(*deletedFixture, deletedSubject) s
 	}
 }
 
+func resultsListTarget(f *deletedFixture, _ deletedSubject) string {
+	return "/api/v2/results?include=standing&issue=" + f.issue
+}
+
 func projectTarget(version, suffix string) func(*deletedFixture, deletedSubject) string {
 	return func(f *deletedFixture, _ deletedSubject) string {
 		return "/api/" + version + "/projects/" + f.project + suffix
@@ -466,6 +470,7 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/issues/{key}/ask-threads":     sentAt(issueDocument, issueTarget("v2", "/ask-threads"), nil),
 	"GET /api/v1/issues/{key}/results":         sentAt(issueDocument, issueTarget("v1", "/results"), nil),
 	"GET /api/v2/issues/{key}/checks":          sentAt(issueDocument, issueTarget("v2", "/checks"), nil),
+	"GET /api/v2/results":                      sentAt(issueDocument, resultsListTarget, nil),
 	"GET /api/v1/search":                       sentAt(bothDocuments, nil, nil),
 	"GET /api/v1/search/results":               sentAt(bothDocuments, nil, nil),
 	"GET /api/v2/search-results":               sentAt(bothDocuments, nil, nil),

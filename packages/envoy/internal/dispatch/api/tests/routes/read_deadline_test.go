@@ -355,16 +355,17 @@ func TestTheV2ReadsThatCompareAnIssuesChecksEndAtTheirOwnBound(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements})
 	issue := testserver.FileIssue(t, handler)
 	const bound = 208 * time.Second
-	for _, row := range []struct{ path, statement string }{
-		{"/api/v2/issues/" + issue + "/checks", ", issue_repo.own, issue_repo.resolved"},
-		{"/api/v2/issues/" + issue + "/close", checkkit.VerificationDocumentQuery},
+	for _, row := range []struct{ path, statement, holds string }{
+		{"/api/v2/issues/" + issue + "/checks", ", issue_repo.own, issue_repo.resolved", issue},
+		{"/api/v2/issues/" + issue + "/close", checkkit.VerificationDocumentQuery, issue},
+		{"/api/v2/results?include=standing&issue=" + issue, checkkit.VerificationDocumentQuery, `"total":0`},
 	} {
 		read := func(takes time.Duration) *httptest.ResponseRecorder {
 			request := apitest.NewDispatchRequest(t, http.MethodGet, row.path, nil, "alice")
 			return statements.Read(t, handler, request, map[string]time.Duration{row.statement: takes})
 		}
-		if whole := read(bound - time.Millisecond); whole.Code != http.StatusOK || !strings.Contains(whole.Body.String(), issue) {
-			t.Errorf("GET %s, one statement of which ends right before the %s bound, answered %d %s, want 200 with the issue", row.path, bound, whole.Code, whole.Body.String())
+		if whole := read(bound - time.Millisecond); whole.Code != http.StatusOK || !strings.Contains(whole.Body.String(), row.holds) {
+			t.Errorf("GET %s, one statement of which ends right before the %s bound, answered %d %s, want 200 with %q", row.path, bound, whole.Code, whole.Body.String(), row.holds)
 		}
 		if cut := read(bound); cut.Code != http.StatusServiceUnavailable || !strings.Contains(cut.Body.String(), bound.String()) {
 			t.Errorf("GET %s, one statement of which takes the whole %s bound, answered %d %s, want 503 and the bound's name", row.path, bound, cut.Code, cut.Body.String())

@@ -432,6 +432,10 @@ var AsOfEqualityRows = []AsOfRow{
 			{Target: list + "?include_deleted=true"}, {Target: list + "?limit=1&offset=1"},
 		}
 	}, Window: apitest.PageWindow},
+	{Route: "GET /api/v2/results", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/results?issue=" + w.Parent
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "&limit=1"}}
+	}},
 	{Route: "GET /api/v2/me/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v2/me/inbox" }), Window: apitest.MeInboxWindow},
 }
 

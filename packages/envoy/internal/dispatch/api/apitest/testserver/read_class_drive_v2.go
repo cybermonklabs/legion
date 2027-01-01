@@ -59,6 +59,9 @@ func init() {
 		checks.Volatile[index].Path = strings.Replace(member.Path, "checks.", "items.", 1)
 	}
 	ReadRowDrives["GET /api/v2/issues/{key}/checks"] = checks
+	ReadRowDrives["GET /api/v2/results"] = apitest.RowDrive{
+		Target: "/api/v2/results?issue=$issue", Statement: apitest.StatementOf(`\bselect\s+count\(\*\)\s+from\s+check_results\b`),
+	}
 	copyRead("/issues/{key}/role-holder-set", "/issues/{key}/role-holders", "/issues/$issue/role-holder-set")
 	copyRead("/issues/{key}/step-tasks", "/issues/{key}/steps", "/issues/$issue/step-tasks")
 	copyRead("/known-sessions", "/agents/known", "/known-sessions?id=$session")

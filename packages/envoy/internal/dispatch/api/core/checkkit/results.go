@@ -87,7 +87,10 @@ type ResultsView struct {
 	ExcludeResults bool   `json:"-" dispatch:"private"`
 	QueueWriters   bool   `json:"-" dispatch:"private"`
 	EveryResult    bool   `json:"-" dispatch:"private"`
-	resultBases    bool
+	// Compared are the ids of the only results that the read judges, and it answers only their checks
+	// with them. Nil judges every result.
+	Compared    map[string]bool `json:"-" dispatch:"private"`
+	resultBases bool
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
@@ -138,7 +141,7 @@ func (s *Server) DiscoverIssueChecks(
 		return IssueCheckResults{}, nil, err
 	}
 	narrowed, selected := view.Standing || view.Check != "", CheckResultSelect
-	if narrowed {
+	if narrowed || view.Compared != nil {
 		selected = core.CheckResultSelectWithoutObserved
 	}
 	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, selected)
@@ -200,6 +203,8 @@ func (s *Server) DiscoverIssueChecks(
 		if finishLearning != nil {
 			finishLearning()
 		}
+		checks = checksCompared(checks, view.Compared)
+		reader.only = view.Compared
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return IssueCheckResults{}, nil, err
@@ -264,6 +269,17 @@ func (s *Server) DiscoverIssueChecks(
 	}
 	body.Checks = checks
 	return body, reader, nil
+}
+
+// checksCompared are the checks that hold one of the results compared. The others have taught the
+// reader their commits' pull requests by then, and no verdict asks more of them.
+func checksCompared(checks []displaymodel.CheckBlock, compared map[string]bool) []displaymodel.CheckBlock {
+	if compared == nil {
+		return checks
+	}
+	return slices.DeleteFunc(checks, func(check displaymodel.CheckBlock) bool {
+		return !slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool { return compared[result.ID] })
+	})
 }
 
 // switchedRunBranch reads the explicit leading branch switch of a recorded command.
