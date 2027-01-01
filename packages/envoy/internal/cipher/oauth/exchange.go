@@ -1203,7 +1203,7 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 	}
 	if legacy := p.exchange.SessionMoveLegacyAccount; legacy != "" && decided.PersonPod && decided.SandboxUID != "" &&
 		decided.Person != "" && session.Principal == exchange.PersonPrincipal(decided.Person) {
-		claim.MoveFrom = p.exchange.Registry.PodPrincipal(legacy)
+		claim.MoveFrom, claim.LegacyMove = p.exchange.Registry.PodPrincipal(legacy), true
 	}
 	if claim.MoveFrom == "" && session.Instance != "" && !fixed {
 		if claim.MoveFrom, err = p.instanceMoveFrom(ctx, session.Principal, name); err != nil {

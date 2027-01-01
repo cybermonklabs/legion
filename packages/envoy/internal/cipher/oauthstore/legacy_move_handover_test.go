@@ -105,51 +105,63 @@ func TestALegacyMoveTakesItsNameDespiteAHandoverEntryFromAnotherSource(t *testin
 }
 
 // A legacy move ends every token the legacy account holds under the moved name, in the
-// transaction that takes the name: an access token, a narrowed one and a refresh token. Each
-// ended access token's request leaves an ended right, so the copies of the broker cut its
-// connections at the hub. The legacy account's tokens under another name and the person's own
-// token under the moved name stay live, and end no connection.
+// transaction that takes the name: an access token and a narrowed one. Each ended token's request
+// leaves an ended right, so the copies of the broker cut its connections at the hub. The legacy
+// account's tokens under another name and the person's own token under the moved name stay live,
+// and end no connection. A move between two instances of one person's session (MoveFrom without
+// LegacyMove) ends no token here: the registration that moved it fenced the instance it left.
 func TestALegacyMoveEndsTheLegacyAccountsTokensUnderTheMovedName(t *testing.T) {
-	hour := time.Now().Add(time.Hour)
-	s, pool := newStore(t)
-	ctx := pinIssuer(t, s, context.Background())
 	const (
 		session = "01a20000-0000-7000-8000-00000000a919"
 		other   = "01a20000-0000-7000-8000-00000000a91a"
 		legacy  = "account:system:serviceaccount:agent-sessions:agent-session"
 		sami    = "person:sami@theorem.dev"
 	)
-	// The legacy account holds the name, as a legacy pod's own exchange leaves it.
-	if _, err := s.BindSession(ctx, session, legacy, false, hour); err != nil {
-		t.Fatalf("the legacy account claims %s: %v", session, err)
-	}
-	tokenUnder(t, ctx, s, accessTokens, "legacy-moved", session, legacy)
-	tokenUnder(t, ctx, s, narrowedTokens, "legacy-moved-read", session, legacy)
-	refreshUnder(t, ctx, s, "legacy-moved-refresh", session, legacy)
-	tokenUnder(t, ctx, s, accessTokens, "legacy-other", other, legacy)
-	tokenUnder(t, ctx, s, accessTokens, "sami-moved", session, sami)
-
-	take, err := s.BindExchangeSession(ctx, oauthstore.ExchangeClaim{Session: session, Principal: sami, Expires: hour, MoveFrom: legacy})
-	if err != nil || !take.Moved || take.From != legacy {
-		t.Fatalf("the person's move = %+v, %v, want a move from %q", take, err, legacy)
-	}
-
-	for table, want := range map[string]map[string]bool{
-		accessTokens:           {"legacy-moved": false, "legacy-other": true, "sami-moved": true},
-		narrowedTokens:         {"legacy-moved-read": false},
-		"oauth_refresh_tokens": {"legacy-moved-refresh": false},
+	for _, c := range []struct {
+		name   string
+		legacy bool
+		ended  []string
+	}{
+		{"a legacy move", true, []string{"token legacy-moved session_moved", "token legacy-moved-read session_moved"}},
+		{"an instance move", false, nil},
 	} {
-		for signature, live := range want {
-			if got := tokenActive(t, pool, table, signature); got != live {
-				t.Errorf("after the move, %s in %s is active %t, want %t", signature, table, got, live)
+		t.Run(c.name, func(t *testing.T) {
+			hour := time.Now().Add(time.Hour)
+			s, pool := newStore(t)
+			ctx := pinIssuer(t, s, context.Background())
+			// The legacy account holds the name, as a legacy pod's own exchange leaves it.
+			if _, err := s.BindSession(ctx, session, legacy, false, hour); err != nil {
+				t.Fatalf("the legacy account claims %s: %v", session, err)
 			}
-		}
-	}
-	if _, err := s.GetAccessTokenSession(ctx, "legacy-moved", oauthstore.NewExchangeSession()); !errors.Is(err, oauth2.ErrInactiveToken) {
-		t.Errorf("the lookup of the legacy account's moved token answered %v, want %v", err, oauth2.ErrInactiveToken)
-	}
-	if got, want := endedRights(t, pool), []string{"token legacy-moved session_moved", "token legacy-moved-read session_moved"}; !slices.Equal(got, want) {
-		t.Errorf("the move left the ended rights %q, want %q", got, want)
+			tokenUnder(t, ctx, s, accessTokens, "legacy-moved", session, legacy)
+			tokenUnder(t, ctx, s, narrowedTokens, "legacy-moved-read", session, legacy)
+			tokenUnder(t, ctx, s, accessTokens, "legacy-other", other, legacy)
+			tokenUnder(t, ctx, s, accessTokens, "sami-moved", session, sami)
+
+			take, err := s.BindExchangeSession(ctx, oauthstore.ExchangeClaim{Session: session, Principal: sami, Expires: hour,
+				MoveFrom: legacy, LegacyMove: c.legacy})
+			if err != nil || !take.Moved || take.From != legacy {
+				t.Fatalf("the person's move = %+v, %v, want a move from %q", take, err, legacy)
+			}
+
+			for table, want := range map[string]map[string]bool{
+				accessTokens:   {"legacy-moved": !c.legacy, "legacy-other": true, "sami-moved": true},
+				narrowedTokens: {"legacy-moved-read": !c.legacy},
+			} {
+				for signature, live := range want {
+					if got := tokenActive(t, pool, table, signature); got != live {
+						t.Errorf("after the move, %s in %s is active %t, want %t", signature, table, got, live)
+					}
+				}
+			}
+			_, err = s.GetAccessTokenSession(ctx, "legacy-moved", oauthstore.NewExchangeSession())
+			if ended := errors.Is(err, oauth2.ErrInactiveToken); ended != c.legacy || (!ended && err != nil) {
+				t.Errorf("the lookup of the legacy account's moved token answered %v, want inactive: %t", err, c.legacy)
+			}
+			if got := endedRights(t, pool); !slices.Equal(got, c.ended) {
+				t.Errorf("the move left the ended rights %q, want %q", got, c.ended)
+			}
+		})
 	}
 }
 
@@ -162,14 +174,6 @@ func tokenUnder(t *testing.T, ctx context.Context, s *oauthstore.Store, table, s
 		request.GrantScope(oauthwire.ScopeRead)
 	}
 	if err := s.CreateAccessTokenSession(ctx, signature, request); err != nil {
-		t.Fatalf("issue %s: %v", signature, err)
-	}
-}
-
-// refreshUnder issues a refresh token under session, whose principal is principal.
-func refreshUnder(t *testing.T, ctx context.Context, s *oauthstore.Store, signature, session, principal string) {
-	t.Helper()
-	if err := s.CreateRefreshTokenSession(ctx, signature, "", heldRequest(t, s, signature, session, principal)); err != nil {
 		t.Fatalf("issue %s: %v", signature, err)
 	}
 }

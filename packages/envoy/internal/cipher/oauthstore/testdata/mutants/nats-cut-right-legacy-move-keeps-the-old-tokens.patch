@@ -5,11 +5,11 @@
 # must fail: TestALegacyMoveCutsTheLegacyAccountsConnectionsUnderTheMovedName
 --- a/packages/envoy/internal/cipher/oauthstore/session_bindings.go
 +++ b/packages/envoy/internal/cipher/oauthstore/session_bindings.go
-@@ -294,11 +294,6 @@
+@@ -300,11 +300,6 @@
  	}
  	if live && holder != principal {
  		moved := !handOver && from != "" && from == holder
--		if moved {
+-		if moved && claim.LegacyMove {
 -			if _, err := db.Exec(ctx, endLegacyHolderTokens, session, holder); err != nil {
 -				return SessionTake{}, fmt.Errorf("end the tokens of the moved session name: %w", err)
 -			}
