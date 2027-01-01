@@ -143,11 +143,12 @@ func TestAReadOfAgentsIsAnErrorWhereItsCallerCannotBeReadAfterTheWait(t *testing
 	comma, each := strings.Join([]string{againStays, againUnplaced}, ","), "id="+againStays+"&id="+againUnplaced
 	bringsPods := []string{"/api/v2/agents?include=pod&ids=" + comma, "/api/v1/agents/pods?" + each, "/api/v2/agents/pods?" + each}
 	for name, world := range map[string]struct {
-		public  bool
-		targets []string
+		public, atSeries bool
+		targets          []string
 	}{
-		"every project is public": {true, bringsPods},
-		"a project is private":    {false, append([]string{"/api/v1/agents", "/api/v2/agents", "/api/v2/agents/states?" + each}, bringsPods...)},
+		"every project is public, at the bindings": {true, false, bringsPods},
+		"every project is public, at the series":   {true, true, bringsPods},
+		"a project is private, at the bindings":    {false, false, append([]string{"/api/v1/agents", "/api/v2/agents", "/api/v2/agents/states?" + each}, bringsPods...)},
 	} {
 		for _, target := range world.targets {
 			t.Run(name+", "+target, func(t *testing.T) {
@@ -159,7 +160,7 @@ func TestAReadOfAgentsIsAnErrorWhereItsCallerCannotBeReadAfterTheWait(t *testing
 				}
 				read(target)
 				fail := func() { reads.on.Store(true) }
-				if world.public {
+				if world.atSeries {
 					reader.atSeries = fail
 				} else {
 					reader.atBindings = fail
