@@ -3747,10 +3747,10 @@ test("with the focus in the list, the open question's own keys act on it", async
   }
 });
 
-const LAYOUTS = [
+const LAYOUTS: { layout: string; width: number }[] = [
   { layout: "beside the list", width: 1_440 },
   { layout: "in the single-item layout", width: 700 },
-] as const;
+];
 
 test.each(LAYOUTS)(
   "o on a question and a comment in no document opens nothing and keeps the focus on the row, $layout",
