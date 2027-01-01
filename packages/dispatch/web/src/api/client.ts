@@ -52,9 +52,9 @@ import type {
   InboxThreadFilters,
   IssueMarkV2Input,
   MarkItemV2,
+  MarkSetV2,
   MarksPatchV2Input,
   MarkUpdatesV2,
-  MarkSetV2,
   MarkV2,
   MeInbox,
 } from "@legion/contracts/dispatch-api-v2";

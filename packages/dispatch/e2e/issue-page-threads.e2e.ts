@@ -147,7 +147,7 @@ import {
 } from "./issue-page-threads";
 import { answerTo } from "./keyed-writes";
 import { isLiveSocket } from "./live-socket-watch";
-import { MARKS, readsMarks, writesMark } from "./mark-requests";
+import { MARKS, markFields, readsMarks, writesMark, writtenIds } from "./mark-requests";
 import { refPicker } from "./ref-picker";
 import { settingsDrawn } from "./settings-drawn";
 import { settledState } from "./settled";
@@ -1015,7 +1015,11 @@ test("an opened thread draws each reply under the entry it answers, with one box
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
     const { first, firstAgentReply } = seed.messages;
-    const reads = watchApiRequests(page);
+    const markedRead: string[] = [];
+    page.on("request", (request) => {
+      if (writesMark("thread")(request) && "read_through" in markFields(request))
+        markedRead.push(...writtenIds(request));
+    });
     for (const width of rowWidths()) {
       const at = `at ${width} px`;
       await page.setViewportSize(viewportAt(width));
@@ -1132,23 +1136,14 @@ test("an opened thread draws each reply under the entry it answers, with one box
         `an entry ${at} that is not the reader's carries Edit`
       ).toEqual([seed.comments.remark]);
 
-      const puts = reads.requests
-        .filter((sent) => sent.method === "PUT")
-        .map(
-          (sent) =>
-            /^\/api\/v1\/me\/threads\/([^/]+)\/read$/.exec(
-              new URL(sent.path, "http://dispatch").pathname
-            )?.[1]
-        )
-        .filter((id) => id !== undefined);
       expect(
-        puts.filter((id) => !opened.has(id)),
+        markedRead.filter((id) => !opened.has(id)),
         `Threads ${at} writes a read mark for a thread it did not open`
       ).toEqual([]);
       if (marked !== null) {
-        expect(puts, "opening the first message thread writes no read mark").toContain(first);
+        expect(markedRead, "opening the first message thread writes no read mark").toContain(first);
       }
-      reads.reset();
+      markedRead.length = 0;
     }
   });
 });

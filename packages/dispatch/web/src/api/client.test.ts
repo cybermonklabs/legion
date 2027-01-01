@@ -656,7 +656,15 @@ function marksServer(refused: Readonly<Record<string, 404 | 500>>) {
 }
 
 const threadsPutAway = (ids: readonly string[]) =>
-  markItemsRequest(ids.map((id) => ({ dismissed: true, id, kind: "message", newest_reply: `${id}-newest`, unread_replies: [`${id}-unread`] })));
+  markItemsRequest(
+    ids.map((id) => ({
+      dismissed: true,
+      id,
+      kind: "message",
+      newest_reply: `${id}-newest`,
+      unread_replies: [`${id}-unread`],
+    }))
+  );
 
 const putBack = (ids: readonly string[]) =>
   markItemsRequest(ids.map((id) => ({ dismissed: false, id, kind: "thread" })));
@@ -666,13 +674,19 @@ test.each([
   ["two of three are gone", threadsPutAway, ["a", "b", "c"], ["a", "c"], 1],
   ["all are gone", threadsPutAway, ["a", "b"], ["a", "b"], 0],
   ["one of three put back is gone", putBack, ["a", "b", "c"], ["b"], 2],
-] as const)("dismissals of which %s are sent each alone, and the others are written", async (_case, requestOf, ids, gone, updated) => {
-  const { bodies, client, sent } = marksServer(Object.fromEntries(gone.map((id) => [id, 404])));
-  const request = requestOf(ids);
-  expect(await client.send(request, { key: "key" })).toEqual({ updated });
-  expect(sent).toEqual([{ ids, key: "key" }, ...ids.map((id) => ({ ids: [id], key: `key.${id}` }))]);
-  expect(bodies.slice(1)).toEqual(ids.map((id) => requestOf([id]).body));
-});
+] as const)(
+  "dismissals of which %s are sent each alone, and the others are written",
+  async (_case, requestOf, ids, gone, updated) => {
+    const { bodies, client, sent } = marksServer(Object.fromEntries(gone.map((id) => [id, 404])));
+    const request = requestOf(ids);
+    expect(await client.send(request, { key: "key" })).toEqual({ updated });
+    expect(sent).toEqual([
+      { ids, key: "key" },
+      ...ids.map((id) => ({ ids: [id], key: `key.${id}` })),
+    ]);
+    expect(bodies.slice(1)).toEqual(ids.map((id) => requestOf([id]).body));
+  }
+);
 
 test("one dismissal of a thread that is gone ends with nothing written and no second request", async () => {
   const { client, sent } = marksServer({ a: 404 });

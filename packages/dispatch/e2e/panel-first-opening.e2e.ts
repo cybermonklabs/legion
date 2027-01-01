@@ -32,7 +32,7 @@ import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { modKey } from "./keyboard-palette";
-import { dismisses } from "./mark-requests";
+import { dismisses, marksWritten } from "./mark-requests";
 import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -1373,7 +1373,8 @@ test("words typed in Name this version before the panels' script has come change
     const page = await context.newPage();
     const writes: string[] = [];
     page.on("request", (request) => {
-      if (request.method() === "PATCH") writes.push(request.postData() ?? "");
+      if (request.method() === "PATCH" && marksWritten(request) === undefined)
+        writes.push(request.postData() ?? "");
     });
     const panels = await holdPanels(page);
     await page.goto(`/issues/${issue.key}/spec`, { waitUntil: "commit" });

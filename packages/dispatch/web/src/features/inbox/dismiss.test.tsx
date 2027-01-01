@@ -469,7 +469,8 @@ test("a Dismiss whose threads are all gone takes them out of the list, reads it 
 test("a Dismiss of three threads, one gone and one refused, puts back and names the refused one alone", async () => {
   const sent = answerMarksAtTheNetwork((ids) => {
     if (ids.includes("c5")) return Response.json(THREAD_GONE, { status: 404 });
-    if (ids.includes("c9")) return Response.json({ code: "FORBIDDEN", error: "not now" }, { status: 403 });
+    if (ids.includes("c9"))
+      return Response.json({ code: "FORBIDDEN", error: "not now" }, { status: 403 });
     return Response.json({ updated: 1 });
   });
   const rows = ["c1", "c5", "c9"].map((id) => replyRow(id, { subject: `Thread ${id}` }));

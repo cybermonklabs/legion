@@ -75,8 +75,9 @@ const itemsSent = new WeakMap<NamedDismissal, MarkItemV2[]>();
 function itemsOf(input: NamedDismissal): MarkItemV2[] {
   const made = itemsSent.get(input);
   if (made !== undefined) return made;
-  const items = input.rows.map(({ mark }): MarkItemV2 =>
-    input.restore === true ? { dismissed: false, id: mark.id, kind: mark.kind } : mark
+  const items = input.rows.map(
+    ({ mark }): MarkItemV2 =>
+      input.restore === true ? { dismissed: false, id: mark.id, kind: mark.kind } : mark
   );
   itemsSent.set(input, items);
   return items;

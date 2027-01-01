@@ -18,6 +18,7 @@ import {
   userHeaders,
 } from "./api";
 import { openBearerContext } from "./bearer-browser";
+import { marksWritten } from "./mark-requests";
 import { sessionIds } from "./session-ids";
 import { openSignOut } from "./shell";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -818,7 +819,8 @@ for (const what of ["post", "question"] as const) {
     await again.setViewportSize(DESK);
     const writes: string[] = [];
     again.on("request", (request) => {
-      if (request.method() === "PATCH") writes.push(new URL(request.url()).pathname);
+      if (request.method() === "PATCH" && marksWritten(request) === undefined)
+        writes.push(new URL(request.url()).pathname);
     });
     await again.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
     const kept = again.locator(`[data-tree-editor="${id}"]`);

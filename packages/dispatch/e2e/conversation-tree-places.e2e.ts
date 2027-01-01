@@ -18,6 +18,7 @@ import {
   userHeaders,
 } from "./api";
 import { outage } from "./keyed-writes";
+import { marksWritten } from "./mark-requests";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser, signIn } from "./users";
@@ -310,7 +311,8 @@ test("tree-line-two-tabs-typing: a new row opened again before its save is answe
     await expect(field).toBeFocused();
     const edits: (string | null)[] = [];
     page.on("request", (request) => {
-      if (request.method() === "PATCH") edits.push(request.postData());
+      if (request.method() === "PATCH" && marksWritten(request) === undefined)
+        edits.push(request.postData());
     });
     await page.keyboard.type(more, { delay: 40 });
     held.resolve();
@@ -343,7 +345,8 @@ test("tree-line-two-tabs-saved: a new row that is open again in one tab with uns
   try {
     const edits: string[] = [];
     context.on("request", (request) => {
-      if (request.method() === "PATCH") edits.push(request.postData() ?? "");
+      if (request.method() === "PATCH" && marksWritten(request) === undefined)
+        edits.push(request.postData() ?? "");
     });
     const page = await context.newPage();
     const held = Promise.withResolvers<void>();

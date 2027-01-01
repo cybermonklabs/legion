@@ -2282,10 +2282,8 @@ test("the header's menu gives the focus back to its control on Escape and after 
       for (const words of ["pin", "unpin"]) {
         const action = await onAction(1);
         expect(action, `the menu's first action is not the pin at ${width} px`).toBe("pin");
-        const written = page.waitForResponse(
-          (response) =>
-            response.request().method() !== "GET" &&
-            new URL(response.url()).pathname.includes(seeded.key)
+        const written = page.waitForResponse((response) =>
+          writesMark("issue", seeded.key)(response.request())
         );
         await page.keyboard.press("Enter");
         await written;
@@ -3883,7 +3881,9 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
       let sentAgain = 0;
       await page.route(address, async (route) => {
         const request = route.request();
-        const ours = request.method() === method && field in (request.postDataJSON() ?? {});
+        const ours =
+          request.method() === method &&
+          field in (address === MARKS_ROUTE ? markFields(request) : request.postDataJSON());
         if (ours && refusing) {
           await refuseWrite(route);
           return;

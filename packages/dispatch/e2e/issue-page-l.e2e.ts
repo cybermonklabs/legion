@@ -1672,7 +1672,9 @@ test("the end of the outline on screen for a second marks the issue read", async
     expect(
       fortyWrites.map((write) => write.input),
       "the end of the outline on screen did not write the mark once"
-    ).toEqual([expect.objectContaining({ last_read_seq: head })]);
+    ).toEqual([
+      { items: [expect.objectContaining({ id: key, kind: "issue", last_read_seq: head })] },
+    ]);
 
     const short = seeded.short;
     const shortHead = await newest(short);

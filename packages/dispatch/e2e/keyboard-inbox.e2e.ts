@@ -37,7 +37,7 @@ import {
   runClockUntil,
   watchWrites,
 } from "./keyed-writes";
-import { MARKS_ROUTE, routeMarkWrites, writesMark } from "./mark-requests";
+import { MARKS_ROUTE, markFields, routeMarkWrites, writesMark } from "./mark-requests";
 import { inboxRead } from "./pick-writes";
 import { hasReadingPane } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
@@ -84,7 +84,7 @@ test.describe("inbox selection", () => {
       const writes = Promise.all([snoozeRequest(page, first), snoozeRequest(page, second)]);
       await pickFromList(picker, "Later today");
       for (const request of await writes) {
-        expect(Date.parse(request.postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
+        expect(Date.parse(String(markFields(request).snoozed_until))).toBeGreaterThan(Date.now());
       }
 
       await expect(page.getByRole("button", { name: /^Snoozed \(2\)/ })).toBeVisible();

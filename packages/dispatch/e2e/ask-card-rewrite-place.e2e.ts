@@ -2318,7 +2318,7 @@ for (const { action, place, fits } of [
       ]);
       if (markedOpening) {
         expect(markedOpening.ok(), "the opening read mark completed").toBe(true);
-        expect(await markedOpening.json()).toEqual({ updated: 1 });
+        expect(await markedOpening.json()).toMatchObject({ updated: 1 });
       }
       await page.setViewportSize({ ...BLOCK_VIEWPORT, height: fits ? 1_800 : 1_400 });
       const frame = page.locator(mountedBlock(place));

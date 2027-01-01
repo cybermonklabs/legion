@@ -436,7 +436,9 @@ test("a bulk Dismiss puts every thread away when another person deletes one and 
     await page.route(MARKS_ROUTE, async (route) => {
       if (!dismisses(route.request())) return route.fallback();
       posted.push(writtenIds(route.request()).sort());
-      between ??= deleteComment(deleted, { login: "alice" }).then(() => deleteProjectAccessPerson("OTHER", reader));
+      between ??= deleteComment(deleted, { login: "alice" }).then(() =>
+        deleteProjectAccessPerson("OTHER", reader)
+      );
       await between;
       return route.fallback();
     });
