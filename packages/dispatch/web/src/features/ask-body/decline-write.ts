@@ -49,7 +49,9 @@ export function useHeldDecline(askId: string): HeldDecline | undefined {
 }
 
 export interface DeclineOut {
+  readonly late: { readonly stopping: boolean } | undefined;
   readonly note: string;
+  readonly stop: () => void;
 }
 
 export function useDeclineOut(askId: string): DeclineOut | undefined {
@@ -58,5 +60,12 @@ export function useDeclineOut(askId: string): DeclineOut | undefined {
   const row = useWriteSelection(`out:${subject}`, [{ subject }], (rows) =>
     lastMadeOf(rows.filter(isLive))
   );
-  return row === undefined ? undefined : { note: noteOf(writes, row) };
+  if (row === undefined) return undefined;
+  return {
+    late: row.status === "late" ? { stopping: row.stopping } : undefined,
+    note: noteOf(writes, row),
+    stop: () => {
+      writes.stop(row.id);
+    },
+  };
 }

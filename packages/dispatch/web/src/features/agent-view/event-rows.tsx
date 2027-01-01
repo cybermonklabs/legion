@@ -3,6 +3,7 @@ import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   type AgentStreamEventKind,
 } from "@legion/contracts/agent-stream";
+import { characterStart } from "@legion/contracts/text-cut";
 import { DisclosureButton } from "@legion/design/ui";
 import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 
@@ -33,7 +34,7 @@ function eventPreviewEnd(body: string): number {
     lines += 1;
     if (lines > EVENT_PREVIEW_LINES) return offset;
   }
-  return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
+  return characterStart(body, end);
 }
 
 function firstLine(body: string): string {

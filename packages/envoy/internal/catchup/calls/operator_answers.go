@@ -11,7 +11,8 @@ const (
 // Report is the answer to the operator's question how a session's mail stands. It has no field for a text, a topic or a
 // sender. What could not be read is absent, and Unread names what it rests on. Each list that can grow long has at most 256
 // entries and the number of the others beside it, so the longest report fits into one NATS message. ReasonsLeftOut counts
-// reasons that speak of other sessions, and of more gaps than fit the losses stand first.
+// reasons that speak of other sessions, and of more gaps than fit the losses stand first. While the loss of a move cannot
+// be judged, Gaps stands without it, and Unread names what it waits for.
 type Report struct {
 	Status            string          `json:"status"`
 	Session           string          `json:"session,omitzero"`

@@ -187,7 +187,7 @@ func (h *newHub) program(ctx *pulumi.Context) error {
 	inputs := pulumi.Map{
 		"kubeconfig": pulumi.String(h.kubeconfig), "namespace": pulumi.String(accountgatetest.Namespace),
 		"statefulSetName": hub.StatefulSetName, "serviceName": pulumi.String(accountgatetest.Service),
-		"accounts": hub.Accounts, "fileConfigMapName": hub.FileConfigMapName,
+		"accounts": hub.Accounts, "fileConfigMapName": hub.FileConfigMapName, "chartValuesHash": hub.ChartValuesHash,
 		"compareJob": pulumi.Map{
 			"namespace": pulumi.String(accountgatetest.JobNamespace), "serviceAccountName": pulumi.String(accountgatetest.JobAccount),
 			"image": pulumi.String(accountgatetest.Image),
