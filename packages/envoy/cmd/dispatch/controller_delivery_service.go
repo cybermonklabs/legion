@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -235,9 +236,35 @@ func (p *controllerProjection) verifyProjection(ctx context.Context, _ string, d
 		if err != nil {
 			return bus.ControllerProjectionVerification{}, err
 		}
+		witness, err := p.releaseWitness(ctx, census)
+		if err != nil {
+			return bus.ControllerProjectionVerification{}, err
+		}
 		return bus.ControllerProjectionVerification{
-			CensusDigest: store.ControllerMembershipDigest(census), MembershipDigest: membership, PendingClaimChanges: len(pending),
+			WorkerID: p.workerID, CensusDigest: store.ControllerMembershipDigest(census), MembershipDigest: membership,
+			PendingClaimChanges: len(pending), Witness: witness,
 		}, nil
+	})
+}
+
+func (p *controllerProjection) releaseWitness(ctx context.Context, census map[string]string) (*bus.WorkerOutboxReleaseRequest, error) {
+	for _, role := range slices.Sorted(maps.Keys(census)) {
+		if session := census[role]; session != "" {
+			state, err := p.gate.State(ctx, session)
+			if err != nil {
+				return nil, err
+			}
+			return &bus.WorkerOutboxReleaseRequest{SessionID: session, Expected: state}, nil
+		}
+	}
+	return nil, nil
+}
+
+func (p *controllerProjection) heldWorker(_ context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer {
+	return answerControllerDelivery(data, func(struct{}) (bus.ControllerProjectionHeldWorker, error) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return bus.ControllerProjectionHeldWorker{WorkerID: p.workerID, Released: p.released.SessionID != ""}, nil
 	})
 }
 
@@ -309,6 +336,11 @@ func subscribeControllerDelivery(ctx context.Context, conn *nats.Conn, workerID 
 		bus.ControllerProjectionVerifyOperationPrefix + workerID:  projection.verifyProjection,
 	} {
 		if _, err := bus.SubscribeControllerProjectionOperation(ctx, conn, operation, serve); err != nil {
+			return err
+		}
+	}
+	if projection.release != nil {
+		if _, err := bus.SubscribeControllerProjectionOperation(ctx, conn, bus.ControllerProjectionHeldWorkersOperation, projection.heldWorker); err != nil {
 			return err
 		}
 	}

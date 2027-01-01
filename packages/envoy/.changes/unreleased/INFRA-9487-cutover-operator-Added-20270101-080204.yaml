@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `envoy-dispatch cutover-operator (install | verify | release) --expect-workers N` sends one step of
+  the controller delivery cutover to every held worker as the `ControllerCutoverOperator` NATS
+  identity. It reads `NATS_URLS` and the NATS credential only. It asks
+  `envoy.dispatch.controller-projection.held-workers`, which every worker with
+  `DISPATCH_WORKER_OUTBOX_HOLD` on answers with its process ID, and needs exactly N distinct ones.
+  `release` verifies each worker first and releases each with the state of the first controller
+  role's holder, which every worker's verify now returns with its process ID. It exits 0 only when
+  each of the N processes answered with a success that names it, 1 on a refusal or a failed verify,
+  and 2 on a missing or extra worker, a missing answer, an answer that names another process, or a
+  NATS failure.
+time: 2027-01-01T08:02:04Z
+custom:
+  Issue: INFRA-9487
