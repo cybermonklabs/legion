@@ -174,36 +174,47 @@ async function refreshWithin(
   // no later moment is credited.
   const tipsAt = Date.now();
   await must(git, [...at, "fetch", "--prune", "--no-tags", "--filter=tree:0", "origin"], signal);
-  await must(git, [...at, "commit-graph", "write", "--reachable"], signal);
-  const fetchedAt = Date.now();
-  const branch = (await must(git, [...at, "symbolic-ref", "--short", "HEAD"], signal)).trim();
-  const chain = (
-    await must(
-      git,
-      [...at, "rev-list", "--first-parent", "--reverse", `refs/heads/${branch}`],
-      signal
-    )
-  )
-    .split("\n")
-    .filter((line) => line !== "");
   // A head that no ref names any more, such as an old branch tip, may still be in the mirror's
   // objects; the walk starts from those heads too. rev-list fails on a commit it cannot find,
   // so the heads and changes the mirror lacks are left out first.
   const wanted = [...new Set(heads)].filter((head) => sha.test(head));
   const asked = [...new Set([...wanted, ...targets])].filter((commit) => sha.test(commit));
-  const held = new Set(
-    (
-      await must(
-        git,
-        [...at, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
-        signal,
-        asked.map((commit) => `${commit}\n`).join("")
-      )
-    )
-      .split("\n")
-      .filter((line) => line.endsWith(" commit"))
-      .map((line) => line.slice(0, 40))
-  );
+  // Each read below needs only the fetched mirror, so they run at once: on a busy machine each git
+  // process waits hundreds of milliseconds to start, and one after another they took most of a
+  // refresh. HEAD names the default branch, so its first-parent history needs no branch name.
+  const [fetchedAt, branch, chain, held, tips] = await Promise.all([
+    must(git, [...at, "commit-graph", "write", "--reachable"], signal).then(() => Date.now()),
+    must(git, [...at, "symbolic-ref", "--short", "HEAD"], signal).then((out) => out.trim()),
+    must(git, [...at, "rev-list", "--first-parent", "--reverse", "HEAD"], signal).then((out) =>
+      out.split("\n").filter((line) => line !== "")
+    ),
+    must(
+      git,
+      [...at, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+      signal,
+      asked.map((commit) => `${commit}\n`).join("")
+    ).then(
+      (out) =>
+        new Set(
+          out
+            .split("\n")
+            .filter((line) => line.endsWith(" commit"))
+            .map((line) => line.slice(0, 40))
+        )
+    ),
+    must(
+      git,
+      [...at, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"],
+      signal
+    ).then((out) =>
+      out.split("\n").flatMap((line) => {
+        const [commit = "", ref = ""] = line.split(" ");
+        return sha.test(commit) && ref.startsWith("refs/heads/")
+          ? [{ branch: ref.slice("refs/heads/".length), tip: commit }]
+          : [];
+      })
+    ),
+  ]);
   // The default branch's first-parent commits that a commit contains form a prefix of that
   // history, so one number holds the answer for every change on it: the deepest such commit.
   // A change off that history, such as a merge into a release branch, gets its own bit, and a
@@ -254,20 +265,6 @@ async function refreshWithin(
     bits.set(commit, own);
   }
   const tip = chain.at(-1) ?? null;
-  const tips = (
-    await must(
-      git,
-      [...at, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"],
-      signal
-    )
-  )
-    .split("\n")
-    .flatMap((line) => {
-      const [commit = "", ref = ""] = line.split(" ");
-      return sha.test(commit) && ref.startsWith("refs/heads/")
-        ? [{ branch: ref.slice("refs/heads/".length), tip: commit }]
-        : [];
-    });
   const results: HeadAncestry[] = wanted.map((head) => {
     const owned = bits.get(head);
     return {
