@@ -19,8 +19,7 @@ const reportReceiptIndex = "events_workflow_report_receipt"
 func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	const migration = 20261231232218
-	db := storetest.OpenThroughMigration(t, storetest.MigrationBefore(t, migration))
+	db := storetest.Open(t)
 	pool := db.Pool
 	const issue = "LEG-1"
 	const task = "default/default"
@@ -51,6 +50,7 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 	exec(`update workflow_task_slots set attempt = $3, merges = true where issue_key = $1 and task_key = $2`, issue, task, run)
 	exec(`create or replace function issue_planned_blocker_delivery_enabled() returns boolean
 		language sql immutable parallel safe as $$ select true $$`)
+	exec(`drop index ` + reportReceiptIndex)
 	exec(`analyze events`)
 
 	var receipt string
@@ -142,14 +142,11 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 			})
 		}
 	}
-	check("before migration", false)
-	if err := storetest.MigrateThrough(ctx, db, migration); err != nil {
-		t.Fatalf("migrate the populated event log: %v", err)
-	}
+	check("without the index", false)
 	if _, err := db.BuildOwedIndexes(ctx, nil, nil); err != nil {
 		t.Fatalf("build the populated event log's owed index: %v", err)
 	}
-	check("after migration", true)
+	check("with the index", true)
 }
 
 func requireReportReceiptScan(t *testing.T, mode string, plan json.RawMessage, alias string, indexed bool) {
