@@ -112,8 +112,11 @@ A migration that goes on although something is wrong raises a `WARNING`: the run
 Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends on the lock timeout.
 One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
 Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
-A rollback that runs a down file must also delete the migration's own `schema_migrations` row, unless the file deletes it: while that row stays, the next deploy skips the migration, and what the file dropped stays gone.
-If the file drops a table or a column, also delete the row of each later migration that does nothing but grant or revoke what `dispatch_reader` may read of it, unless the file deletes that row, as `20261220171500_issue_list_times.down.sql` and `20261228154500_request_invocations.down.sql` do.
+Read the header of the file before you run it, and where it gives a command of its own, run that one.
+The header also decides whether the migration's own row in `schema_migrations` stays.
+Where the header says that the row stays, leave it, and delete it only in the case that the header names: without the rows of `20261221081300`, `20261221081301` and `20261221081302`, a build that reverts the partitions of `text_trees` makes them again, and it cannot make a partition for a new version.
+Where the header says nothing about the row and the file does not delete it, delete it too: while the row stays, the next deploy skips the migration.
+Where the migration's own row goes and the file drops a table or a column, also delete the row of each later migration that does nothing but grant or revoke what `dispatch_reader` may read of it, unless the file deletes that row, as `20261220171500_issue_list_times.down.sql` and `20261228154500_request_invocations.down.sql` do.
 Such a migration can run again, and while its row stays, the next deploy makes the table or the column without that grant or revoke: the role cannot read what it should, or can read what it should not.
 Run `grep -lw '<table>' internal/dispatch/store/migrations/*_dispatch_reader_*.up.sql` from `packages/envoy` to find these migrations.
 Never delete the row of the cutover, `20261224052013`, which that command can name too: it revokes every grant of the role before it grants its own columns, so the later ones would be gone.
