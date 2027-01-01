@@ -141,7 +141,7 @@ func TestTheRunsOfAnIssueTellWhatTheReadsTheyReplaceTell(t *testing.T) {
 	type records = []map[string]any
 	mixed := newMixedRuns(t, nil)
 	issue := mixed.Issue.Key
-	testserver.PublishRoleHolderSessionSet(t, mixed.Handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{
+	mixed.PublishRoleHolderSessionSet(t, mixed.Issue, []legionkit.IssueRoleHolderSetEntryForTest{
 		{Role: "architect", Session: "ses-architect", Claim: testserver.ClaimTokenOf(issue, "architect"), WorksStep: true},
 		{Role: "tester", Session: "ses-own", Claim: testserver.ClaimTokenOf(issue, "tester")},
 		{Role: "tester", Session: "ses-keyed", Claim: testserver.ClaimTokenOf(issue, "implementer"), WorksStep: true},
@@ -734,7 +734,7 @@ func TestTheRunsOfAnIssueDoNotMixOldAccessWithNewRuns(t *testing.T) {
 	database := storetest.Open(t)
 	commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commits)})
-	writer, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+	writer, _, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Store: database})
 	issue := testserver.CreateTestIssue(t, writer, project, "An issue that turns private")
 	path := "/api/v2/issues/" + issue + "/runs"
 	var run string
