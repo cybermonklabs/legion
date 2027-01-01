@@ -139,6 +139,7 @@ var (
 		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForComments",
 		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForDocuments",
 		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssues",
+		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForKeywords",
 		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForMessages",
 	}
 )

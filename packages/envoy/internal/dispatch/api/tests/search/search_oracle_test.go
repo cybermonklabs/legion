@@ -474,36 +474,54 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 }
 
 // TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssues compares the answers for the word of one
-// kind with main's stored statements, with DISPATCH_SEARCH_KEYWORD_LIST=one, whose wide read of every kind
-// reaches the rows of the one list. It sends one meaning statement for every project and one for one project,
-// and names no single kind that lacks the word: the other forms take the keyword list the same way. Each
-// kind has a test of its own, since the kinds would wait for each other's locks in one database.
+// kind with main's stored meaning statements, with DISPATCH_SEARCH_KEYWORD_LIST=one, whose wide read of every
+// kind reaches the rows of the one list. It sends one meaning statement for every project and one for one
+// project, and names no single kind that lacks the word: the other forms take the keyword list the same way.
+// Each kind has a test of its own, since the kinds would wait for each other's locks in one database.
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssues(t *testing.T) {
 	t.Parallel()
-	searchAnswersMainsRowsOnTheOneKeywordList(t, "issue")
+	searchAnswersMainsRowsOnTheOneKeywordList(t, drainedSearchResultsFixture(t), "issue", true)
 }
 
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForDocuments(t *testing.T) {
 	t.Parallel()
-	searchAnswersMainsRowsOnTheOneKeywordList(t, "document")
+	searchAnswersMainsRowsOnTheOneKeywordList(t, drainedSearchResultsFixture(t), "document", true)
 }
 
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForComments(t *testing.T) {
 	t.Parallel()
-	searchAnswersMainsRowsOnTheOneKeywordList(t, "comment")
+	searchAnswersMainsRowsOnTheOneKeywordList(t, drainedSearchResultsFixture(t), "comment", true)
 }
 
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForAsks(t *testing.T) {
 	t.Parallel()
-	searchAnswersMainsRowsOnTheOneKeywordList(t, "ask")
+	searchAnswersMainsRowsOnTheOneKeywordList(t, drainedSearchResultsFixture(t), "ask", true)
 }
 
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForMessages(t *testing.T) {
 	t.Parallel()
-	searchAnswersMainsRowsOnTheOneKeywordList(t, "message")
+	searchAnswersMainsRowsOnTheOneKeywordList(t, drainedSearchResultsFixture(t), "message", true)
 }
 
-func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, only string) {
+func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForKeywords(t *testing.T) {
+	t.Parallel()
+	fixture := drainedSearchResultsFixture(t)
+	for _, kind := range searchResultsKinds {
+		t.Run(kind.kind, func(t *testing.T) {
+			t.Parallel()
+			searchAnswersMainsRowsOnTheOneKeywordList(t, fixture, kind.kind, false)
+		})
+	}
+}
+
+func drainedSearchResultsFixture(t *testing.T) searchResultsFixture {
+	t.Helper()
+	fixture := newSearchResultsFixture(t)
+	apitest.DrainSearchItems(t, t.Context(), fixture.database)
+	return fixture
+}
+
+func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResultsFixture, only string, meaningStatements bool) {
 	t.Helper()
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
@@ -512,13 +530,14 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, only string) {
 		}
 	}
 	every, one := "", searchResultsProjects[0]
-	statements := []struct {
+	type answeredStatement struct {
 		name       string
 		meaning    bool
 		projects   []string
 		generic    bool
 		selectText func(*searchkit.SearchStatementsForTest) string
-	}{
+	}
+	statements := []answeredStatement{
 		{"keyword", false, []string{every, one}, false,
 			func(s *searchkit.SearchStatementsForTest) string { return searchkit.SearchStatementsKeywordForTest(s) }},
 		{"meaningEvery", true, []string{every}, false,
@@ -530,8 +549,7 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, only string) {
 				return searchkit.SearchStatementsMeaningJoinedForTest(s)
 			}},
 	}
-	fixture := newSearchResultsFixture(t)
-	apitest.DrainSearchItems(t, ctx, fixture.database)
+	statements = slices.DeleteFunc(statements, func(s answeredStatement) bool { return s.meaning != meaningStatements })
 	index := slices.Index(mainAt4975KindNames[:], only)
 	kind := searchResultsKinds[index]
 	vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
