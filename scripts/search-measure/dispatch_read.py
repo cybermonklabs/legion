@@ -506,14 +506,28 @@ class DispatchUnanswered(RuntimeError):
         self.status = status
 
 
+def read_bearer(path):
+    """The bearer in the file at path, without surrounding white space. ValueError names what is wrong
+    with a file that holds none: it is empty, or the bearer holds a character outside printable ASCII.
+    OSError and UnicodeError say the file cannot be read."""
+    with open(path, encoding="utf-8") as handle:
+        token = handle.read().strip()
+    if not token:
+        raise ValueError("bearer file is empty")
+    if not all("!" <= character <= "~" for character in token):
+        raise ValueError("invalid bearer file contents")
+    return token
+
+
 def _token():
     path = os.environ.get("DISPATCH_TOKEN_FILE")
     if path:
-        with open(path) as handle:
-            token = handle.read().strip()
-        if not token:
-            raise RuntimeError("DISPATCH_TOKEN_FILE is empty")
-        return token
+        try:
+            return read_bearer(path)
+        except UnicodeError:
+            raise
+        except ValueError as error:
+            raise RuntimeError(f"DISPATCH_TOKEN_FILE: {error}") from None
     token = os.environ.get("DISPATCH_TOKEN", "").strip()
     if not token:
         raise RuntimeError("DISPATCH_TOKEN is required when DISPATCH_TOKEN_FILE is not set")
