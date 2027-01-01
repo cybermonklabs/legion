@@ -1911,10 +1911,34 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The session listener sends one such search at a time (`WithKeptSearchesInTurn`), and its drains take what the walks of the process's one loop find, whether or not its sweep runs, since a listener that stands by for the lease serves claims too; Dispatch must not take turns, because the handovers of one role in a batch share a limit of five seconds.
 
 - The listener's drain of a kept lane takes the next copy that the listener's last sweep walk found on the lane (`nextKeptCopyOn`, `cmd/listener/role_keep_sweep.go`).
-  A walked copy of the lane that the server cannot read fails the pass, so no later copy goes before it.
+  A walked copy of the lane that the server cannot read fails the pass, and the listener walks again from there, so the next pass knows whether the server cannot read that copy alone or a whole part of the stream (below).
   A walk's end that it cannot read costs only the walk: the drain searches, since every role's drain rests on that one message.
   Where the server cannot read the message that the walk start rests on, the sweep's pass walks from the stream's start, which has no copy before it to hide, to the newest message it was told of (`keptRoleSweep.begin`).
   A pass that finds the stream holds a message there that the server cannot read walks every kept copy too, at WARN, as does each pass after it until one completes: a pass that ended there would leave every role unswept until that message left.
+
+- A part of the notification stream that its leader cannot read, such as one storage block, holds up no kept message behind it.
+  The listener's walk notes the part, and the drain of a lane that may have a message there moves the lane's cursor past it, names it in the cursor as a gap (`bus.KeptGap`), with the claim of a message there whose hand-over or end was under way, and writes one ERROR line.
+  The sweep takes its lanes from the stream's count as well as from its walk, so a role whose only messages lie in the part gets its gap and its line too.
+  The stream counts the messages of a lane but not where they lie, so a lane also gets a gap for a message in the part that was handed over before, and for one damaged message anywhere else.
+  A later walk that reads the part, under another leader or once this one reads it again, lists what lies there, and the lane's next drain hands it over ahead of newer messages.
+  The sweep's next walk begins at the start of a gap while a message of it waits for a holder, since a walk that began inside a gap does not say what lies before it.
+  `KeptRoleCursor.Standing` is the only answer to what a lane still owes, for the listener and for each program that takes over a lane or copies it.
+
+- A gap has three limits.
+  Its messages go out from its start on, so where each of two servers cannot read another part of it, those behind an unread part wait for a server that can read that one.
+  A readable message between two unread parts that lie close together can fall into the gap with them, and the ERROR line then names the whole stretch.
+  A listener whose write of a gap got no answer tells of that gap before its next drain of the lane, so nobody tells of it where that listener stops first.
+
+- Where a lane's cursor record lies in that part too, nobody knows which of the lane's messages up to the part's end were handed over.
+  So the drain writes a new record behind the part, whose gap says where to look for the old one, and those messages are not handed over, do not end by their age and are answered as unread until the old record is read or has left the stream.
+  The server's refusal of a first write names the old record, which the drain then reads alone; where no server named it, a walk that has read as many of the lane's records as the stream counts, with no unread part between the old record and the gap's end, proves which one it is.
+  A server that refuses the new record and names no sequence (nats-io/nats-server#9072) leaves the lane waiting until another server leads.
+
+- A kept message that NATS cannot load alone, and passes over, is not handed over later, even when it can be read again.
+  The listener's sweep compares the stream's count of each lane with what its walks have read since the stream's start, and writes an ERROR line and counts the message once two passes in a row miss it.
+  Each listener does so for itself, and again after its restart or a change of the leader, since it keeps in memory what it told.
+  It reads a message that a later walk no longer lists once more by its sequence, so one that has left the stream hides no loss, and one that the lane's cursor is done with is none.
+  A message that was handed over and went bad before the listener first read it counts as missing all the same, since nothing says where it lies.
 
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and Envoy's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
   The listener writes two of these forms for others: Dispatch's, for a send that names its event's `project`, and the merge state's, where `ENVOY_GITHUB_MERGE_STATE_FORM` is on.
@@ -2658,7 +2682,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener asks the kept lane itself before each forward, because the end of a drain does not say that nothing waits: a drain also ends where the holder has gone, and waits where another listener walks the lane.
   Where NATS lists a message of the lane, or its cursor, and cannot read it, the hand-over goes on all the same, where every other caller treats the read as unfinished.
   So it does for another role's kept message that lies before the lane's next one, because the search for that one reads the kept messages of all roles in turn.
-  A drain needs the same reads, so nothing kept on that lane can reach the holder meanwhile, and one damaged message would stop Dispatch's messages to its role, and to each role whose next kept message lies behind it, until the stream drops it.
+  A drain needs the same reads and goes past what NATS cannot read only once a walk has noted it, so until then nothing kept on that lane can reach the holder, and a wait would stop Dispatch's messages to its role, and to each role whose next kept message lies behind it.
   A drain that meets such a lane reads it again later with the role's lock free, so one damaged message holds up no other lane of the role.
 
 - A lease keeps a singleton loop to one holder but does not stop a late write of a holder that lost it.

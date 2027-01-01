@@ -974,7 +974,7 @@ func TestAFailedWalkReplacesOnlyTheFormerOnesThatItCovers(t *testing.T) {
 	keepUnended(t, harness.client, "kept-fails-last")
 	var last atomic.Uint64
 	reads.FailWhere(func(read bustest.StoredRead) bool {
-		return read.Kind == bustest.NextRead && read.Seq == last.Load()+1
+		return read.Kind == bustest.NextRead && read.Seq > last.Load()
 	})
 	sweep := newKeptRoleSweep()
 	for _, seq := range []uint64{second, first, first} {
