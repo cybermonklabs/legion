@@ -835,7 +835,7 @@ func externalIssueForImport(ctx context.Context, q Queryer, ref, project, repo, 
 	if err != nil {
 		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
 	}
-	key, err := oneIssueRefKey(ref, keys)
+	key, err := importedIssueKey(ctx, ref, keys)
 	if err != nil {
 		return "", err
 	}
@@ -852,7 +852,7 @@ func externalProjectRefusal(ctx context.Context, q Queryer, ref, key, project st
 	}
 	linked := fmt.Sprintf("%s of project %s", key, ownerProject)
 	if viewer, held := ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, ownerProject) {
-		linked = "an issue of another project"
+		linked = hiddenLinkHolder
 	}
 	return Errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
 }

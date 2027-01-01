@@ -466,7 +466,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			if call.closeRetry.ctx != nil {
 				settleCtx = ctx
 			}
-			s.SettleIssueBeforeClose(settleCtx, key)
+			if err := s.SettleIssueBeforeClose(settleCtx, key); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
 	}
 	facts := newGitHubFacts()
@@ -492,21 +494,11 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 
 func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, write issueWriteRead) (*verifiedCloseCheckRead, error) {
 	if call.Close != nil {
-		call.Close.cancelled, call.Close.Record = false, nil
-		read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
-		if err == nil && read != nil {
-			s.settleCheckDefectsOf(ctx, call.Key, read.checks)
+		read, err := s.readChecksOfVerifiedClose(ctx, call)
+		if refused := FenceRefusal(ctx); refused != nil {
+			return nil, refused
 		}
-		if err != nil || !read.readsExactBranches() {
-			return read, err
-		}
-		if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
-			return nil, err
-		}
-		if call.closeRetry.ctx == nil {
-			call.closeRetry.ctx, call.closeRetry.stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
-		}
-		return read, nil
+		return read, err
 	}
 	if call.CloseRead != nil && call.CloseRead.Schema == pmdoc.ServedSchema() {
 		return nil, nil
@@ -521,10 +513,30 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, wr
 	}
 	call.CloseRead = read
 	if read != nil && read.Refusal == nil {
-		s.SettleIssueBeforeClose(call.Outliving, call.Key)
+		if err := s.SettleIssueBeforeClose(call.Outliving, call.Key); err != nil {
+			return nil, err
+		}
 		s.Hooks.afterCloseSettlement(ctx, call.Key)
 	}
 	return nil, nil
+}
+
+func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *IssueWriteCall) (*verifiedCloseCheckRead, error) {
+	call.Close.cancelled, call.Close.Record = false, nil
+	read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
+	if err == nil && read != nil {
+		s.settleCheckDefectsOf(store.WithoutBeforeCommit(ctx), call.Key, read.checks)
+	}
+	if err != nil || !read.readsExactBranches() {
+		return read, err
+	}
+	if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
+		return nil, err
+	}
+	if call.closeRetry.ctx == nil {
+		call.closeRetry.ctx, call.closeRetry.stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
+	}
+	return read, nil
 }
 
 func (s *Server) writeIssueTransaction(
@@ -1872,17 +1884,16 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 	}
 	viewer, held := ViewerFrom(ctx)
 	hides := held && !access.SeesEveryRow(viewer)
-	const hiddenOwner = "an issue of another project"
 	exactOwners := make(map[string]string, len(links))
 	foldedOwners := make(map[string]string, len(foldedURLs))
 	var url, owner, project string
 	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
 		if hides && !slices.Contains(viewer.Sees, project) {
-			owner = hiddenOwner
+			owner = hiddenLinkHolder
 		}
 		exactOwners[url] = owner
 		if github, ok := githubLinkForms(url); ok {
-			if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenOwner {
+			if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenLinkHolder {
 				foldedOwners[github.comparison] = owner
 			}
 		}
@@ -1899,7 +1910,7 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 			return err
 		}
 		owner := exactOwners[link.URL]
-		if (owner == "" || owner == hiddenOwner) && !retained[link.URL] {
+		if (owner == "" || owner == hiddenLinkHolder) && !retained[link.URL] {
 			if github, ok := githubLinkForms(link.URL); ok {
 				owner = cmp.Or(foldedOwners[github.comparison], owner)
 			}

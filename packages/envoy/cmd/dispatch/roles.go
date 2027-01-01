@@ -31,6 +31,7 @@ const (
 	jobStartupAnnouncer
 	jobPprof
 	jobNATSStreamPresence
+	jobNATSAccess
 	jobGitHubCallReceipts
 	jobCallerShares
 	jobGitHubRatePublisher
@@ -132,6 +133,7 @@ var jobs = [...]struct {
 	jobStartupAnnouncer:               {"startup announcer", roles.All, nil, nil},
 	jobPprof:                          {"pprof", roles.All, nil, nil},
 	jobNATSStreamPresence:             {"NATS stream presence", roles.All, nil, nil},
+	jobNATSAccess:                     {"NATS access", workerRole, nil, nil},
 	jobGitHubCallReceipts:             {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
 	jobGitHubRatePublisher:            {"GitHub rate publisher", roles.All, nil, nil},
