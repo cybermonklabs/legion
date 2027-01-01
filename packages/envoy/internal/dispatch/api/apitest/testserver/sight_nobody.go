@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -14,6 +15,16 @@ const (
 	sightNobodysID   = "00000000-0000-4000-8000-0000000000fe"
 	sightNobodysLink = "acme/nobodys#1"
 )
+
+// NextNobody gives the made-up names an agent that no earlier call of the walk has named.
+func (f *SightFixture) NextNobody() {
+	f.nobodysAgents++
+	f.nobodys, f.nobodysEach = nil, nil
+}
+
+func (f *SightFixture) nobodysAgent() string {
+	return fmt.Sprintf("session-of-nobody-%04d", f.nobodysAgents+1)
+}
 
 func (f *SightFixture) NobodysCall(call apitest.SightCall) apitest.SightCall {
 	other := call
@@ -49,7 +60,7 @@ func (f *SightFixture) nobodysNames(name func(issue string) string) *strings.Rep
 	for _, id := range ids {
 		switch {
 		case strings.HasPrefix(id, "session-"):
-			pairs = append(pairs, id, "session-of-nobody-0001")
+			pairs = append(pairs, id, f.nobodysAgent())
 		default:
 			pairs = append(pairs, id, sightNobodysID)
 		}
@@ -65,6 +76,6 @@ func (f *SightFixture) nobodysNames(name func(issue string) string) *strings.Rep
 	for _, link := range f.HiddenLinks {
 		pairs = append(pairs, link, sightNobodysLink, url.QueryEscape(link), url.QueryEscape(sightNobodysLink))
 	}
-	pairs = append(pairs, SightHiddenAgentSession, "session-of-nobody-0001", apitest.SightHidden, "ZNOPE")
+	pairs = append(pairs, SightHiddenAgentSession, f.nobodysAgent(), apitest.SightHidden, "ZNOPE")
 	return strings.NewReplacer(pairs...)
 }

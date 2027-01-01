@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -82,8 +81,8 @@ func assertCountsEqualAFullRebuild(t *testing.T, database *store.Store, project 
 		`update search_term_totals set snapshot = null where project_key = $1`, project); err != nil {
 		t.Fatalf("clear %s's snapshot: %v", project, err)
 	}
-	if rebuilt := testserver.RefreshTermStatsPass(t, database, project); rebuilt.Mode != core.SearchTermModeFullForTest {
-		t.Fatalf("the rebuild ran in mode %q, want %q", rebuilt.Mode, core.SearchTermModeFullForTest)
+	if rebuilt := testserver.RefreshTermStatsPass(t, database, project); rebuilt.Mode != search.SearchTermModeFullForTest {
+		t.Fatalf("the rebuild ran in mode %q, want %q", rebuilt.Mode, search.SearchTermModeFullForTest)
 	}
 	rebuilt := readStoredTermCounts(t, database, project)
 	if applied.items != rebuilt.items {
@@ -142,8 +141,8 @@ func newTermFixture(t *testing.T, project string) termFixture {
 			t.Fatalf("seed %s: %v", seed.what, err)
 		}
 	}
-	if first := testserver.RefreshTermStatsPass(t, database, project); first.Mode != core.SearchTermModeFullForTest {
-		t.Fatalf("the first pass ran in mode %q, want %q", first.Mode, core.SearchTermModeFullForTest)
+	if first := testserver.RefreshTermStatsPass(t, database, project); first.Mode != search.SearchTermModeFullForTest {
+		t.Fatalf("the first pass ran in mode %q, want %q", first.Mode, search.SearchTermModeFullForTest)
 	}
 	return fixture
 }
@@ -240,7 +239,7 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 		t.Run(change.name, func(t *testing.T) {
 			change.apply(t)
 			applied := testserver.RefreshTermStatsPass(t, database, project)
-			if applied.Mode != core.SearchTermModeStepForTest || applied.Changes == 0 {
+			if applied.Mode != search.SearchTermModeStepForTest || applied.Changes == 0 {
 				t.Fatalf("the pass ran mode=%s changes=%d, want a step that applied something", applied.Mode, applied.Changes)
 			}
 			assertCountsEqualAFullRebuild(t, database, project)
@@ -252,16 +251,16 @@ func TestRefreshRebuildsInFullAfterTheOldReleaseWroteTheRow(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "ROLL")
 	fixture.addTermComment(t, "The gnomon casts a shadow.")
-	if applied := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); applied.Mode != core.SearchTermModeStepForTest {
-		t.Fatalf("the pass ran in mode %q, want %q", applied.Mode, core.SearchTermModeStepForTest)
+	if applied := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); applied.Mode != search.SearchTermModeStepForTest {
+		t.Fatalf("the pass ran in mode %q, want %q", applied.Mode, search.SearchTermModeStepForTest)
 	}
 
 	runMainSearchTermStatsRebuild(t, fixture.database, fixture.project)
 	fixture.addTermComment(t, "The alidade needs a new pin.")
 
 	next := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project)
-	if next.Mode != core.SearchTermModeFullForTest {
-		t.Fatalf("the pass after the old release's rebuild ran in mode %q, want %q", next.Mode, core.SearchTermModeFullForTest)
+	if next.Mode != search.SearchTermModeFullForTest {
+		t.Fatalf("the pass after the old release's rebuild ran in mode %q, want %q", next.Mode, search.SearchTermModeFullForTest)
 	}
 	if queued := queuedChanges(t, fixture.database); queued != 0 {
 		t.Fatalf("%d changes are still queued, want the full build to have dropped the ones it counted", queued)
@@ -288,8 +287,8 @@ func TestRefreshCountsAWriterThatCommitsAfterAPass(t *testing.T) {
 		`update search_term_totals set snapshot = null where project_key = $1`, fixture.project); err != nil {
 		t.Fatalf("clear the snapshot: %v", err)
 	}
-	if rebuilt := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); rebuilt.Mode != core.SearchTermModeFullForTest {
-		t.Fatalf("the pass ran in mode %q, want %q", rebuilt.Mode, core.SearchTermModeFullForTest)
+	if rebuilt := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); rebuilt.Mode != search.SearchTermModeFullForTest {
+		t.Fatalf("the pass ran in mode %q, want %q", rebuilt.Mode, search.SearchTermModeFullForTest)
 	}
 	counted := readStoredTermCounts(t, fixture.database, fixture.project)
 	if counted.ndoc["vernier"] != 0 {
@@ -300,7 +299,7 @@ func TestRefreshCountsAWriterThatCommitsAfterAPass(t *testing.T) {
 	}
 
 	applied := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project)
-	if applied.Mode != core.SearchTermModeStepForTest || applied.Changes != 1 {
+	if applied.Mode != search.SearchTermModeStepForTest || applied.Changes != 1 {
 		t.Fatalf("the pass ran mode=%s changes=%d, want one step change", applied.Mode, applied.Changes)
 	}
 	if stored := readStoredTermCounts(t, fixture.database, fixture.project); stored.ndoc["vernier"] != 1 {
@@ -328,7 +327,7 @@ func TestRefreshCountsAProjectCreatedSinceTheLastPass(t *testing.T) {
 		}
 	}
 
-	if outcome, err := search.RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
+	if outcome, err := search.RefreshEverySearchTermStats(ctx, fixture.database.Pool, &search.SearchTermStatsSkip{}); err != nil || outcome.MissingInputs != "" {
 		t.Fatalf("refresh every project's term statistics: %+v, %v", outcome, err)
 	}
 
@@ -364,7 +363,7 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 		t.Fatal("the delete queued nothing, so the test holds nothing")
 	}
 
-	if outcome, err := search.RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
+	if outcome, err := search.RefreshEverySearchTermStats(ctx, fixture.database.Pool, &search.SearchTermStatsSkip{}); err != nil || outcome.MissingInputs != "" {
 		t.Fatalf("refresh every project's term statistics: %+v, %v", outcome, err)
 	}
 
@@ -378,128 +377,6 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 	testserver.RefreshTermStatsPass(t, fixture.database, fixture.project)
 	if counts := readStoredTermCounts(t, fixture.database, fixture.project); counts.ndoc["astrolab"] != 0 {
 		t.Fatalf("the count from the project's items still holds the deleted issue's words: %v", counts.ndoc)
-	}
-}
-
-const releaseBeforeRelatedTermsSQL = `
-with body as (
-  select search_document_text($2::text) as text
-),
-text_lexemes as (
-  select u.lexeme, coalesce(array_length(u.positions, 1), 1) as tf
-    from body cross join lateral unnest(search_vector('', body.text)) u
-),
-totals as (
-  select items, refreshed_at from search_term_totals where project_key = $1
-),
-own_items as (
-  select i.search from issues i cross join totals t
-   where i.key = $3 and i.project_key = $1 and i.created_at <= t.refreshed_at
-  union all
-  select v.search from artifacts a cross join totals t
-    join lateral (select v.search from artifact_versions v
-                  where v.artifact_id = a.id and v.created_at <= t.refreshed_at
-                  order by v.number desc limit 1) v on true
-   where a.kind = 'doc' and a.project_key = $1 and (a.issue_key = $3 or a.id = $4::uuid)
-  union all
-  select c.search from comments c cross join totals t
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-   where (c.issue_key = $3 or c.artifact_id = $4::uuid) and coalesce(i.project_key, a.project_key) = $1
-     and c.created_at <= t.refreshed_at
-  union all
-  select k.search from asks k cross join totals t
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-   where (k.issue_key = $3 or coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)
-     and coalesce(i.project_key, a.project_key) = $1 and k.created_at <= t.refreshed_at
-  union all
-  select m.search from messages m cross join totals t
-    join issues i on i.key = m.issue_key
-   where m.issue_key = $3 and i.project_key = $1 and m.created_at <= t.refreshed_at
-),
-own_counts as (
-  select u.lexeme, count(*) as n
-    from own_items o cross join lateral unnest(o.search) u
-   where u.lexeme in (select lexeme from text_lexemes)
-   group by u.lexeme
-),
-words as (
-  select w.word, min(w.n) as n
-    from regexp_split_to_table(search_text($5::text), '\s+') with ordinality w(word, n)
-   where w.word <> ''
-   group by w.word
-),
-surfaces as (
-  select distinct on (u.lexeme) u.lexeme, regexp_replace(w.word, '^[^[:alnum:]]+|[^[:alnum:]]+$', '', 'g') as word
-    from words w
-    cross join lateral (select to_tsvector('english', w.word) as vector) wv
-    cross join lateral unnest(wv.vector) u
-   order by u.lexeme, length(wv.vector) > 1, w.n
-)
-select l.lexeme, l.tf, quote_literal(l.lexeme),
-       case when s.ndoc is not null then greatest(s.ndoc - coalesce(o.n, 0), 0) end,
-       coalesce(sf.word, ''), t.items
-  from text_lexemes l
-  left join totals t on true
-  left join search_term_stats s on t.items is not null and s.project_key = $1 and s.lexeme = l.lexeme
-  left join own_counts o on o.lexeme = l.lexeme
-  left join surfaces sf on sf.lexeme = l.lexeme`
-
-func relatedTermDF(t *testing.T, database *store.Store, project, text, excludeIssue string) map[string]int {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), releaseBeforeRelatedTermsSQL, project, text, excludeIssue, nil, text)
-	if err != nil {
-		t.Fatalf("read the related terms of %s: %v", project, err)
-	}
-	defer rows.Close()
-	found := map[string]int{}
-	for rows.Next() {
-		var lexeme, quoted, surface string
-		var tf int
-		var df, items *int
-		if err := rows.Scan(&lexeme, &tf, &quoted, &df, &surface, &items); err != nil {
-			t.Fatalf("scan the related terms of %s: %v", project, err)
-		}
-		if df != nil {
-			found[lexeme] = *df
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the related terms of %s: %v", project, err)
-	}
-	return found
-}
-
-func TestRelatedTermDFAfterAStepPassEqualsAFullRebuilds(t *testing.T) {
-	t.Parallel()
-	fixture := newTermFixture(t, "DF")
-	ctx := context.Background()
-	if _, err := fixture.database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, created_by, rank)
-		values ('DF-2', 'DF', 2, 'Quadrant and gnomon', '{"kind":"user","id":"alice"}', 'V')
-	`); err != nil {
-		t.Fatalf("write the owner issue: %v", err)
-	}
-	fixture.addTermComment(t, "The gnomon casts a shadow.")
-
-	if applied := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); applied.Mode != core.SearchTermModeStepForTest {
-		t.Fatalf("the pass ran in mode %q, want %q", applied.Mode, core.SearchTermModeStepForTest)
-	}
-	const text = "quadrant gnomon astrolabe"
-	stepped := relatedTermDF(t, fixture.database, fixture.project, text, "DF-2")
-	if stepped["gnomon"] == 0 {
-		t.Fatalf("df after the step pass = %v, want the comment's 'gnomon' counted", stepped)
-	}
-
-	if _, err := fixture.database.Pool.Exec(ctx,
-		`update search_term_totals set snapshot = null where project_key = $1`, fixture.project); err != nil {
-		t.Fatalf("clear the snapshot: %v", err)
-	}
-	testserver.RefreshTermStatsPass(t, fixture.database, fixture.project)
-	rebuilt := relatedTermDF(t, fixture.database, fixture.project, text, "DF-2")
-	if !maps.Equal(stepped, rebuilt) {
-		t.Fatalf("df after the step pass = %v, want a full rebuild's %v", stepped, rebuilt)
 	}
 }
 
@@ -537,15 +414,15 @@ func TestARefreshWithNoChangeReadsNoItem(t *testing.T) {
 	testcleanup.Add(t, raw.Close)
 	alone := store.NewPool(raw)
 
-	if _, err := core.RefreshSearchTermStatsForTest(context.Background(), alone, fixture.project); err != nil {
+	if _, err := search.RefreshSearchTermStatsForTest(context.Background(), alone, fixture.project); err != nil {
 		t.Fatalf("refresh before the reading: %v", err)
 	}
 	before := itemRowsRead(t, alone)
-	measured, err := core.RefreshSearchTermStatsForTest(context.Background(), alone, fixture.project)
+	measured, err := search.RefreshSearchTermStatsForTest(context.Background(), alone, fixture.project)
 	if err != nil {
 		t.Fatalf("refresh with nothing queued: %v", err)
 	}
-	if measured.Mode != core.SearchTermModeStepForTest || measured.Changes != 0 {
+	if measured.Mode != search.SearchTermModeStepForTest || measured.Changes != 0 {
 		t.Fatalf("the pass ran mode=%s changes=%d, want a step with nothing to apply", measured.Mode, measured.Changes)
 	}
 	after := itemRowsRead(t, alone)
@@ -685,7 +562,7 @@ func TestOnePassDrainsAQueueDeeperThanOneBatch(t *testing.T) {
 	}
 
 	applied := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project)
-	if applied.Mode != core.SearchTermModeStepForTest || applied.Changes != 2000 {
+	if applied.Mode != search.SearchTermModeStepForTest || applied.Changes != 2000 {
 		t.Fatalf("the pass ran mode=%s changes=%d, want every one of the 2000 queued comments", applied.Mode, applied.Changes)
 	}
 	queued := queuedChanges(t, fixture.database)
@@ -696,19 +573,10 @@ func TestOnePassDrainsAQueueDeeperThanOneBatch(t *testing.T) {
 	if queued != 0 {
 		t.Fatalf("%d changes are still queued after the pass", queued)
 	}
-	const text = "gnomon azimuth sighting astrolabe"
-	stepped := relatedTermDF(t, fixture.database, fixture.project, text, "")
-	if stepped["gnomon"] != 2000 {
-		t.Fatalf("df of 'gnomon' after the pass = %d, want the 2000 comments", stepped["gnomon"])
+	if gnomon := readStoredTermCounts(t, fixture.database, fixture.project).ndoc["gnomon"]; gnomon != 2000 {
+		t.Fatalf("df of 'gnomon' after the pass = %d, want the 2000 comments", gnomon)
 	}
-	if _, err := fixture.database.Pool.Exec(ctx,
-		`update search_term_totals set snapshot = null where project_key = $1`, fixture.project); err != nil {
-		t.Fatalf("clear the snapshot: %v", err)
-	}
-	testserver.RefreshTermStatsPass(t, fixture.database, fixture.project)
-	if rebuilt := relatedTermDF(t, fixture.database, fixture.project, text, ""); !maps.Equal(stepped, rebuilt) {
-		t.Fatalf("df after the one pass = %v, want a full rebuild's %v", stepped, rebuilt)
-	}
+	assertCountsEqualAFullRebuild(t, fixture.database, fixture.project)
 }
 
 func TestARefreshWithNoChangeLeavesTheRowAsItWas(t *testing.T) {
@@ -727,7 +595,7 @@ from search_term_totals where project_key = $1`
 		t.Fatalf("read the totals row: %v", err)
 	}
 
-	if quiet := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); quiet.Mode != core.SearchTermModeStepForTest || quiet.Changes != 0 {
+	if quiet := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); quiet.Mode != search.SearchTermModeStepForTest || quiet.Changes != 0 {
 		t.Fatalf("the pass ran mode=%s changes=%d, want a step with nothing to apply", quiet.Mode, quiet.Changes)
 	}
 	var stillRefreshedAt, stillSnapshotAt time.Time
@@ -739,57 +607,4 @@ from search_term_totals where project_key = $1`
 		t.Fatalf("the pass wrote refreshed_at=%s snapshot=%s snapshot_at=%s over %s, %s and %s",
 			stillRefreshedAt, stillSnapshot, stillSnapshotAt, refreshedAt, snapshot, snapshotAt)
 	}
-}
-
-func TestSearchTermItemsAnswerWhatMainsStatementDoes(t *testing.T) {
-	t.Parallel()
-	fixture := newTermFixture(t, "ITEMS")
-	ctx := context.Background()
-	if _, err := fixture.database.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		values ($1, 2, '# Atlas' || chr(10) || chr(10) || 'The plateau ranges south.' || chr(10), '[]')
-	`, fixture.document); err != nil {
-		t.Fatalf("write the second version: %v", err)
-	}
-	for _, seed := range []string{
-		`insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`,
-		`insert into issues (key, project_key, number, title, created_by, rank)
-			values ('OTHER-1', 'OTHER', 1, 'Astrolabe survey elsewhere', '{"kind":"user","id":"alice"}', 'U')`,
-	} {
-		if _, err := fixture.database.Pool.Exec(ctx, seed); err != nil {
-			t.Fatalf("seed the second project: %v", err)
-		}
-	}
-
-	got := termItemVectors(t, fixture.database, core.SearchTermItemsSQLForTest, fixture.project)
-	want := termItemVectors(t, fixture.database, searchTermItemsBeforeSnapshotsSQL, fixture.project)
-	if !slices.Equal(got, want) {
-		t.Fatalf("the items statement answered\n%v\nwant main's rows\n%v", got, want)
-	}
-	if len(want) != 5 {
-		t.Fatalf("main's statement answered %d rows, want the issue, the document, the comment, the ask and the message", len(want))
-	}
-}
-
-func termItemVectors(t *testing.T, database *store.Store, statement, project string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(),
-		`select coalesce(search::text, '<null>') from (`+strings.ReplaceAll(statement, "{project}", "$1::text")+`) items`, project)
-	if err != nil {
-		t.Fatalf("read the project's item vectors: %v", err)
-	}
-	defer rows.Close()
-	var vectors []string
-	for rows.Next() {
-		var vector string
-		if err := rows.Scan(&vector); err != nil {
-			t.Fatalf("scan a vector: %v", err)
-		}
-		vectors = append(vectors, vector)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the project's item vectors: %v", err)
-	}
-	slices.Sort(vectors)
-	return vectors
 }

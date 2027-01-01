@@ -1,0 +1,14 @@
+# nats-native-grant-pilot-owner-not-judged: the broker starts with an actor pilot whose owner no context can carry.
+# package: ./internal/cipher/config/
+# must fail: TestActorPilotSettingsRequireSingleProjectAndSession/an_owner_that_no_context_can_carry
+--- a/packages/envoy/internal/cipher/identity/google/actor_pilot.go
++++ b/packages/envoy/internal/cipher/identity/google/actor_pilot.go
+@@ -40,7 +40,7 @@
+ 			return Config{}, fmt.Errorf("%s requires valid subject, actor UID, owner and session identifiers", setting)
+ 		}
+ 	}
+-	if !native.ValidContextOwner(pilot.Owner) {
++	if false && !native.ValidContextOwner(pilot.Owner) {
+ 		return Config{}, fmt.Errorf("%s requires an owner of 1 to %d lower-case letters, digits and -, since the hub refuses each login of an actor on the path native under another one", setting, native.ContextOwnerMaxBytes)
+ 	}
+ 	if err := exchange.CheckGrant(setting, pilot.Person, pilot.Project, exchange.JobProjects{}, exchange.FixedSessions(pilot.Session), false); err != nil {

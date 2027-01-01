@@ -35,12 +35,15 @@ const (
 	where number = any($2::integer[]) and lower(repo) = lower($1)
 	union
 	select split_part(` + gitHubItemOfLink + `, '/', 4)::integer, link.issue_key, '', '' from issue_external_links link
-	where ` + gitHubItemOfLink + ` = any($3::text[])`
+	where ` + gitHubItemOfLink + ` = any((select $3::text[])::text[])`
 )
 
 // PullRequestSights reads the PullRequestSight of numbers in repository, which is owner/name in any
 // letter case. A number that no row speaks of is not among them. It reads nothing, and answers none,
-// for a viewer who sees every project.
+// for a viewer who sees every project. The search for links gets its addresses from a subselect, so that
+// PostgreSQL plans it for a list whose length it does not know: it takes the index of the links where many
+// are stored, and reads each link once where few are. Planned for the addresses of 50 numbers, it would
+// read every link also where thousands are stored.
 func PullRequestSights(ctx context.Context, q store.Queryer, viewer model.Viewer, repository string, numbers []int) (map[int]PullRequestSight, error) {
 	if access.SeesEveryRow(viewer) || len(numbers) == 0 {
 		return nil, nil

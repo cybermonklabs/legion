@@ -18,6 +18,7 @@ import {
 } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
+import { continuingRead } from "../../api/continued-read";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
@@ -127,7 +128,9 @@ export const ConversationTab = memo(function ConversationTab({
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
   useEffect(() => {
     if (hasNextPage && !isFetching && !isFetchNextPageError)
-      void fetchNextPage({ cancelRefetch: false });
+      void continuingRead(queryClient, commentsQuery.queryKey, () =>
+        fetchNextPage({ cancelRefetch: false })
+      );
   });
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
@@ -524,6 +527,7 @@ export const ConversationTab = memo(function ConversationTab({
       ) : (
         <ViewportAnchor
           as="section"
+          // biome-ignore lint/plugin/literal-style: room for the composer and the button that stay over the end of the list
           className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
           enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
           item="data-turn"
@@ -644,6 +648,7 @@ export const ConversationTab = memo(function ConversationTab({
               )}
               {phoneThread === undefined ? null : (
                 <ol
+                  // biome-ignore lint/plugin/literal-style: room for the reply box that stays over the end of the list
                   className="min-h-0 flex-1 overflow-y-auto px-4 pb-32"
                   ref={phoneThreadList}
                   tabIndex={-1}

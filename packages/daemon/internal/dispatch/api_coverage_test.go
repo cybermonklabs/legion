@@ -252,17 +252,7 @@ func readRefusalCodes(t *testing.T) map[string][]string {
 }
 
 var callsUnderV1 = map[string][]string{
-	"ArtifactChanges":      nil,
-	"CheckIssueAdmission":  nil,
-	"DeliveryRank":         {"NOT_FOUND"},
-	"HandOver":             nil,
-	"PutDesignGates":       {dispatch.IssueNotFound},
-	"PutGatedSteps":        nil,
-	"PutProjectController": nil,
-	"ReleaseClaim":         {dispatch.IssueClaimed, dispatch.ClaimContended},
-	"SetStatusAt":          {"ISSUE_CHANGED", dispatch.ParentContended, "INVALID_JSON"},
-	"SetStatusAtKeyed":     nil,
-	"UploadArtifact":       nil,
+	"PutDesignGates": {dispatch.IssueNotFound, "NOT_FOUND"},
 }
 
 const directRepliesPath = "/api/v2/comments/{id}/direct-replies"
@@ -344,7 +334,6 @@ var pathsOutsideTheClient = map[string]string{
 	"cmd/legion/rank_readers.go /api/v2/legion/admission-blocks":                "legion rank-readers reads the admission blocks with an HTTP client of its own",
 	"internal/daemon/daemon_credentials.go /api/v2/me":                          "the text of a fault names the route of Whoami",
 	"internal/daemon/task_launch_brief.go /api/v2/issues/{}/runs/{}/reports/{}": "an agent reads the receipt that its brief names",
-	"internal/launcherconn/agentruns.go /api/v2/issues/%s/runs/%s/reports/%s":   "an agent reads the receipt that the answer to its report names",
 }
 
 var dispatchPath = regexp.MustCompile("/api/v[12]/[^\\s\"'`?,;)]*")
@@ -403,7 +392,8 @@ func TestEachPathOutsideTheClientIsNamed(t *testing.T) {
 }
 
 var codesOfNoCall = map[string]string{
-	"NO_ROUTE": "Dispatch answers it for a path that no route serves, so no route lists it",
+	"NO_ROUTE":      "Dispatch answers it for a path that no route serves, so no route lists it",
+	"invalid_grant": "the login service answers it, and not Dispatch",
 }
 
 func TestEachRefusalCodeTheDaemonReadsIsInDispatchsDocument(t *testing.T) {

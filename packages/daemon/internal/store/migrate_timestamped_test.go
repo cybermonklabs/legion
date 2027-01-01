@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/migrationid"
 
@@ -255,7 +256,7 @@ func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
 	}
 	assertRetirement := func() {
 		t.Helper()
-		if err := store.RetireObsoleteWorkAtBoot(ctx, "LEGION"); err != nil {
+		if err := store.RetireObsoleteWorkAtBoot(ctx, "LEGION", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		legacy := rowsAsText(t, store, `select issue || ' ' || (merge_forward is null)::text from pull_requests order by issue`)
@@ -287,7 +288,7 @@ func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
 		t.Fatalf("write old phase-ended payload after rollback: %v", err)
 	}
 	assertRetirement()
-	if err := store.RetireObsoleteWorkAtBoot(ctx, "CIVIC"); err != nil {
+	if err := store.RetireObsoleteWorkAtBoot(ctx, "CIVIC", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	got := rowsAsText(t, store, `select id || ' ' || kind || ' ' || (payload = $1::jsonb)::text

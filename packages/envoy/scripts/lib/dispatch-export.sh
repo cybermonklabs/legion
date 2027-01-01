@@ -18,14 +18,15 @@ dispatch_export_open() {
   base="${DISPATCH_URL%/}/api/v2"
   workdir="$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXX")"
   trap 'rm -rf "$workdir"' EXIT
-  printf 'Authorization: Bearer %s\n' "$(tr -d '\r\n' <"$DISPATCH_TOKEN_FILE")" >"$workdir/auth"
+  dispatch_bearer="$(tr -d '\r\n' <"$DISPATCH_TOKEN_FILE")"
 }
 
 get() {
   local _get_status
-  _get_status="$(curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
+  _get_status="$(printf 'Authorization: Bearer %s\n' "$dispatch_bearer" |
+    curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
     --retry-connrefused --max-time 120 \
-    -H "@$workdir/auth" -D "$workdir/headers" -o "$workdir/body" -w '%{http_code}' "${base}$1")" || {
+    -H @- -D "$workdir/headers" -o "$workdir/body" -w '%{http_code}' "${base}$1")" || {
     printf 'GET %s failed before its answer was whole\n' "$1" >&2
     return 1
   }

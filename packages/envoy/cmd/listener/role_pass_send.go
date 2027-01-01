@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -182,12 +181,7 @@ func countedElsewhere(pass native.RolePassRequest, envelope contracts.Envelope, 
 }
 
 func isOutboxEvent(envelope contracts.Envelope) bool {
-	return bus.ClassifyKeptCopy(envelope) == bus.KeptCopyOutbox && namesDispatchEvent(envelope)
-}
-
-func namesDispatchEvent(envelope contracts.Envelope) bool {
-	_, err := strconv.ParseUint(envelope.SourceEventID, 10, 63)
-	return err == nil
+	return bus.ClassifyKeptCopy(envelope) == bus.KeptCopyOutbox && bus.NamesDispatchEvent(envelope.SourceEventID)
 }
 
 func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequest, error) {
@@ -254,15 +248,22 @@ func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
 			if errors.Is(err, nats.ErrMsgNotFound) {
 				break
 			}
+			var awaited *keptWalkAwaited
+			if errors.As(err, &awaited) {
+				cfg.roleKeepDrains.walks.ask(awaited)
+				if awaitKeptLane(ctx, cfg.clk(), time.Time{}, awaited.news) {
+					continue
+				}
+			}
 			if err != nil {
 				return nil, fmt.Errorf("read role %s's kept messages: %w", s.role, err)
 			}
 			after = stored.Sequence
-			if keptCopyExpired(cfg.now(), stored) {
+			if bus.KeptCopyExpired(cfg.now(), stored, listenerRoleKeepWindow) {
 				continue
 			}
 			if held, reaches := readKeptCopy(cfg, stored, s.role); reaches && held.DedupeKey == s.item.DedupeKey && s.sender.repeats(held) {
-				return &keptRoleCopy{item: held, until: keptCopyDeadline(stored).UnixMilli(), sequence: stored.Sequence, repeat: true}, nil
+				return &keptRoleCopy{item: held, until: bus.KeptCopyDeadline(stored, listenerRoleKeepWindow).UnixMilli(), sequence: stored.Sequence, repeat: true}, nil
 			}
 		}
 	}
@@ -293,7 +294,9 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 		s.older = nil
 		return false
 	}
-	s.older = older
+	if s.older == nil || older.err == nil {
+		s.older = older
+	}
 	if !s.handingOver && !older.claimed {
 		s.handingOver = startKeptRoleDrainWhereNoneRuns(*s.d.delivery, s.role)
 	}
@@ -306,15 +309,24 @@ func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
 	if err != nil || !head.left {
 		return nil, err
 	}
+	if s.older != nil && s.older.err == nil && s.older.stored.Sequence <= head.cursor.Kept {
+		s.older = nil
+	}
 	stored, searched, err := nextKeptCopyOn(ctx, cfg, lane, head.cursor.Kept, s.searched)
 	s.searched = searched
+	claimed := head.cursor.ClaimOutstanding(head.written, s.d.delivery.now)
+	var awaited *keptWalkAwaited
+	if errors.As(err, &awaited) {
+		cfg.roleKeepDrains.walks.ask(awaited)
+		return &olderKept{claimed: claimed, err: err}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	if checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data); refusal == "" && bus.MsgIDKey(checked.Envelope()) == bus.MsgIDKey(s.item) {
 		return nil, nil
 	}
-	return &olderKept{stored: stored, claimed: head.cursor.ClaimOutstanding(head.written, s.d.delivery.now)}, nil
+	return &olderKept{stored: stored, claimed: claimed}, nil
 }
 
 func (s *roleSend) passUnreadKept(err error) {
@@ -343,7 +355,7 @@ func (s *roleSend) reportOlderKept() {
 	}
 	logger.LogEvent(slog.LevelWarn, "listener role send ended behind an older message that is kept for its role",
 		append(attrs, slog.Uint64("older_sequence", s.older.stored.Sequence),
-			slog.Duration("older_age", s.d.delivery.now().Sub(keptCopyStart(s.older.stored))))...)
+			slog.Duration("older_age", s.d.delivery.now().Sub(bus.KeptCopyStart(s.older.stored))))...)
 }
 
 func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, lane keptLane, seq uint64) bool {

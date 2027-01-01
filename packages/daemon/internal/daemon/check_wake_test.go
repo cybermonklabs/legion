@@ -128,8 +128,8 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 			return err
 		}
 		return rig.records.PutProductionCheck(ctx, tx, record.ProductionCheck{
-			Issue: root, Project: cfg.Project, Tree: root, Repo: "sjawhar/legion", Number: 1300, MergeSHA: checkWakeMerge,
-			OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Looks: 1, LookOpen: false, LookWakeAt: &opened,
+			Issue: root, Project: cfg.Project, Tree: root, Repo: "sjawhar/legion", Number: 1300, MergeSHA: checkWakeMerge, Role: claim.RoleImplementer,
+			OpenedAt: opened, BoundAt: opened, Looks: 1, LookOpen: false, LookWakeAt: &opened,
 			LastWakeKind: "merge", LastWakeDetail: checkWakeMerge, LastWakeAt: &opened,
 		})
 	}); err != nil {

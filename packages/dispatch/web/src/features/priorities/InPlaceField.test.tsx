@@ -118,7 +118,9 @@ test.each([
     if (closed === "heading") {
       act(() => page.getByRole("heading", { name: "Old" }).focus());
     } else {
-      act(() => page.getByRole("button", { name: "Owner Old" }).focus());
+      const chip = page.getByRole("button", { name: "Owner Old" });
+      expect(chip).toHaveAttribute("data-design-focus");
+      act(() => chip.focus());
       await user.keyboard("{Enter}");
     }
     const field = page.getByRole("textbox", { name: label });

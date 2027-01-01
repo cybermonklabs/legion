@@ -32,9 +32,9 @@ Each item below names a function, then what it does.
   For a changed pull request of the run (head branch `legion/<project>-…`), the relay reads that pull request on its own, then uses that read to classify and post the change to the run's listener as a signed `pull_request` delivery.
   When the two reads disagree, the relay reads the whole list again on its next poll.
 
-- `airlock_guard END`
+- `guard_airlock_grant` and `retire_airlock_guard`, of [`lib/airlock.sh`](./airlock.md#libairlocksh)
 
-  ends the daemon and its tmux server five minutes before the daemon's airlock grant ends, or at the first airlock refusal in the daemon's log
+  on the proxy route `proof_rig` starts the airlock guard once the daemon serves, with the daemon's grant end: it ends the daemon and its tmux server five minutes before that end, or at the first airlock refusal in the daemon's log; the teardown ends the guard before it stops the daemon
 
 - `dispatch_events`, `status_changes`, `daemon_actor`, `runs_of`, `worker_began`, `plan_tasks`, `document_blocks`, `merges_of`, `task_pull`, `plan_refusal`, `plan_refusals`, `compare_holds`, `pull`, `architect_sessions`, `architect_ready`, `issue_done`
 

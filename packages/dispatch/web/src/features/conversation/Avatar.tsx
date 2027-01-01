@@ -10,7 +10,7 @@ export function Avatar({ actor }: { actor: Actor }): ReactNode {
   return (
     <span
       aria-hidden="true"
-      className={`grid h-8 w-8 shrink-0 place-items-center text-xs font-semibold ${
+      className={`grid h-8 w-8 shrink-0 place-content-center place-items-center overflow-hidden text-xs font-semibold whitespace-nowrap ${
         actor.kind === "session" ? "rounded-md" : "rounded-full"
       } ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`}
     >

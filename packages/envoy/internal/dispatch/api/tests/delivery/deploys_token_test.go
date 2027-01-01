@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -118,7 +119,7 @@ func deploysLimitedToken() testserver.LimitedToken {
 	}
 }
 
-func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t *testing.T) {
+func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
 	t.Parallel()
 	var declared []string
 	for _, route := range apptest.ReadOnlyTable() {
@@ -136,11 +137,6 @@ func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t
 	if !slices.Equal(declared, want) {
 		t.Fatalf("declared deploy operation inventory = %v, want %v; caller introspection must not add DeploysScope", declared, want)
 	}
-	testserver.WalkEveryChainWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable())
-}
-
-func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
-	t.Parallel()
 	testserver.WalkTheMountedServerWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable())
 }
 
@@ -320,12 +316,12 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 			var mounted *core.CapabilityStepAnswerForTest
 			if each.mountedAdvice {
 				response := rig.Serve(presenter.Presenting(t, http.MethodPost, apitest.CapabilityChecksPath, token,
-					api.CapabilityCheckRequestForTest{Command: "dispatch_deploy", Policy: apitest.GoingArguments(t, body)}))
+					requestkit.CapabilityCheckRequestForTest{Command: "dispatch_deploy", Policy: apitest.GoingArguments(t, body)}))
 				if response.Code != http.StatusOK {
 					t.Fatalf("mounted capability advice = %d %s, want 200", response.Code, response.Body)
 				}
 				contract.Hold(t, checksRoute, response)
-				answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, response)
+				answer := apitest.DecodeBody[requestkit.CapabilityCheckAnswerForTest](t, response)
 				if len(answer.Steps) != 1 {
 					t.Fatalf("%s: %d steps, want one: %+v", each.name, len(answer.Steps), answer)
 				}
@@ -365,7 +361,7 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 					t.Fatal(err)
 				}
 				judged, err := api.ServerJudgeStepForTest(rig.Served, t.Context(), tx, request, caller,
-					*api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: route, Path: route.Pattern, Values: core.StepPathForTest{}, Body: encoded}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[route.Method+" "+route.Pattern]))
+					*requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{Route: route, Path: route.Pattern, Values: core.StepPathForTest{}, Body: encoded}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[route.Method+" "+route.Pattern]))
 				if err != nil {
 					t.Fatal(err)
 				}

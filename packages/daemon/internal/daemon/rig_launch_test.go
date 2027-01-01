@@ -512,7 +512,11 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	if _, err := ghconfig.WriteBundle(ghRoot, bundle, paneuser.Modes{}); err != nil {
 		t.Fatalf("write the claim's gh files: %v", err)
 	}
-	variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{StateDir: req.StateDir, Workspace: req.Workspace, DaemonURL: req.DaemonURL,
+	settingsFile, err := runtime.WriteOMPWorkerSettings(req.StateDir, spec, paneuser.Modes{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{StateDir: req.StateDir, Workspace: req.Workspace, DaemonURL: req.DaemonURL, OMPSettingsFile: settingsFile,
 		EnvoyURL: req.EnvoyURL, NATSURLs: req.NatsURLs, GHOwnersDir: ghRoot, GHDefault: owner, GH: req.GHPath}, files)
 	if err != nil {
 		t.Fatal(err)

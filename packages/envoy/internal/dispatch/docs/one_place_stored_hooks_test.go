@@ -1,0 +1,111 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestTheFirstEditsOfTwoPagesSettleAStoredDocumentOnce(t *testing.T) {
+	t.Parallel()
+	stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
+	var settlements atomic.Int32
+	stored.service.afterSettleRead = func(string) { settlements.Add(1) }
+	alice := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
+	bob := connectWithScope(t, url, stored.artifactID, "bob", "read-write", twoPlacesText)
+	editOnPage(t, alice, changeWords(3, "Other.", "Other, by Alice."))
+	editOnPage(t, bob, changeWords(4, "Tail.", "Tail, by Bob."))
+	for name, page := range map[string]*docstest.Peer{"alice": alice, "bob": bob} {
+		if err := page.AwaitText(t, peerMarkdown, "A blue sky.\n\nIntro.\n\nA blue sky.\n\nOther, by Alice.\n\nTail, by Bob.\n"); err != nil {
+			t.Fatalf("the page of %s: %v", name, err)
+		}
+	}
+	stored.requireDrawn(t, "after both first edits", "A blue sky. | Intro. | A [blue] sky. | Other, by Alice. | Tail, by Bob.")
+	if ran := settlements.Load(); ran != 1 {
+		t.Errorf("the two first edits ran %d settlements, want one", ran)
+	}
+}
+
+const twoPlacesTyped = "A blue sky.\n\nIntro.\n\nA blue sky.\n\nOther.\n\nTail, typed.\n"
+
+func TestAPagesFirstEditLandsWhereTheItemLimitRefusesTheSettlementBeforeIt(t *testing.T) {
+	t.Parallel()
+	stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
+	limit := stored.service.roomItemLimit
+	stored.service.roomItemLimit = 1
+	var settlements atomic.Int32
+	stored.service.afterSettleRead = func(string) { settlements.Add(1) }
+	reader := connectWithScope(t, url, stored.artifactID, "bob", "read-write", twoPlacesText)
+	writer := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
+	editOnPage(t, writer, changeWords(4, "Tail.", "Tail, typed."))
+	if err := reader.AwaitText(t, peerMarkdown, twoPlacesTyped); err != nil {
+		t.Fatalf("the other page: %v", err)
+	}
+	if ran := settlements.Load(); ran != 1 {
+		t.Fatalf("the first edit ran %d settlements, want the one that the item limit refuses", ran)
+	}
+	stored.requireDrawn(t, "after the refused settlement", "A [blue] sky. | Intro. | A [blue] sky. | Other. | Tail, typed.")
+	waitForLandedAppends(t, stored.service, stored.artifactID)
+	stored.service.roomItemLimit = limit
+	stored.settle(t)
+	stored.require(t, onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail, typed.", quote: "blue"})
+}
+
+func TestAPageBringsItsFirstEditBackWhereTheRoomFailsInTheSettlementBeforeIt(t *testing.T) {
+	t.Parallel()
+	stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
+	failed := make(chan struct{})
+	stored.service.afterSettleRead = onFirst(stored.artifactID, func() {
+		stored.service.failRoom(stored.artifactID, errors.New("test: fail the room in the settlement before the page's edit"))
+		close(failed)
+	})
+	page := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
+	editOnPage(t, page, changeWords(4, "Tail.", "Tail, typed."))
+	testwait.Receive(t, "the room to fail in the settlement before the page's edit", failed)
+	page.Close()
+	waitFor(t, time.Minute, "the failed room to go", func() bool { return !stored.service.roomFailed(stored.artifactID) })
+	back := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
+	if err := back.Write(ygsync.EncodeUpdate(crdt.EncodeStateAsUpdateV1(page.Doc, nil))); err != nil {
+		t.Fatalf("send the page's document again: %v", err)
+	}
+	waitFor(t, time.Minute, "the typed words to reach the new room", func() bool {
+		return strings.Contains(drawPlaces(liveTree(t, stored.service, stored.artifactID), "", ""), "Tail, typed.")
+	})
+	stored.requireDrawn(t, "after the page came back", "A blue sky. | Intro. | A [blue] sky. | Other. | Tail, typed.")
+	stored.settle(t)
+	stored.require(t, onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail, typed.", quote: "blue"})
+}
+
+func TestTheFirstEditOfADocumentWithOnePlaceRunsNoSettlement(t *testing.T) {
+	t.Parallel()
+	first := newOnePlaceService(t)
+	d := newOnePlaceDocument(t, first, onePlaceText, "blue sky", onePlaceComments...)
+	d.peerEdits(t, func(t *testing.T, tree *pmdoc.Node) {
+		for _, run := range takeRuns(t, onePlaceTextblocks(tree)[1], "blue") {
+			run.Marks = append(run.Marks, pmdoc.Mark{Type: "strong"})
+		}
+	})
+	d.settle(t)
+	stored, url := serveStored(t, d)
+	var settlements atomic.Int32
+	stored.service.afterSettleRead = func(string) { settlements.Add(1) }
+	page := connectWithScope(t, url, d.artifactID, "alice", "read-write", "Intro.\n\nA **blue** sky.\n\nOther.\n\nTail.\n")
+	editOnPage(t, page, changeWords(3, "Tail.", "Tail, typed."))
+	waitFor(t, time.Minute, "the typed words to reach the room", func() bool {
+		return strings.Contains(drawPlaces(liveTree(t, stored.service, d.artifactID), "", ""), "Tail, typed.")
+	})
+	if ran := settlements.Load(); ran != 0 {
+		t.Errorf("the first edit ran %d settlements, want none", ran)
+	}
+}

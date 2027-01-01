@@ -24,22 +24,11 @@
     "claim": null,
     "route": null,
     "title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem",
-    "labels": [
-      "lorem ",
-      "lor"
-    ],
+    "labels": ["lorem ", "lor"],
     "number": 1189,
     "parent": null,
     "status": "triage",
-    "changed": [
-      "title",
-      "status",
-      "rank",
-      "priority",
-      "assignee",
-      "labels",
-      "repo"
-    ],
+    "changed": ["title", "status", "rank", "priority", "assignee", "labels", "repo"],
     "project": "ACME",
     "assignee": "alice@example.com",
     "last_seq": 1,

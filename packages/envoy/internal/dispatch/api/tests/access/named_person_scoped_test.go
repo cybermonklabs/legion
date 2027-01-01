@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -31,7 +32,7 @@ func TestAWriteScopedTokenCannotNamePeopleOfAnUnreadProject(t *testing.T) {
 				t.Fatal("test did not exercise a project-scoped write allowed to reach the handler")
 			}
 			target := func() (string, error) { return apitest.NamedPersonProject, nil }
-			got, err := core.AllowedProjectLoginForTest(ctx, f.Deps.Store.Pool, apitest.AccessOwner, target)
+			got, err := issuekit.AllowedProjectLoginForTest(ctx, f.Deps.Store.Pool, apitest.AccessOwner, target)
 			if row.want && (err != nil || got != apitest.AccessOwner) {
 				t.Errorf("visible project owner: %q, %v; want accepted", got, err)
 			}

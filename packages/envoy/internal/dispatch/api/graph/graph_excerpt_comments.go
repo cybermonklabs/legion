@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -48,7 +49,7 @@ type graphExcerptTexts struct {
 func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edges []refs.Edge) (graphExcerptTexts, error) {
 	var asked []refs.Target
 	for _, edge := range edges {
-		if edge.Source().BlockSum == "" || edge.Excerpt == nil || core.GraphTextMode(edge.Node) == pmdoc.DisplayBody ||
+		if edge.Source().BlockSum == "" || edge.Excerpt == nil || graphkit.GraphTextMode(edge.Node) == pmdoc.DisplayBody ||
 			!commentEndsTheCut(edge.Excerpt.Text) {
 			continue
 		}
@@ -180,7 +181,7 @@ func (s *Server) graphExcerptsHidden(list graphEdgeList, trees bool) map[int][]i
 		if edge.Excerpt == nil {
 			continue
 		}
-		if core.GraphTextMode(edge.Node) == pmdoc.DisplayBody {
+		if graphkit.GraphTextMode(edge.Node) == pmdoc.DisplayBody {
 			if comments := strings.Count(edge.Excerpt.Text, pmdoc.TaskFormComment); comments > 0 {
 				logExcerptComments(s.graphExcerptLog(), edge.GraphEdge, excerptDrawing{comments: comments})
 			}

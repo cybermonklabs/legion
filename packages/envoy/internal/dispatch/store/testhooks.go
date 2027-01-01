@@ -185,6 +185,23 @@ func (p *Pool) WritersWaitingForOwnerForTest(owner Owner) int {
 	return waiting
 }
 
+// StepsWaitingForOwnerForTest is how many steps of the server (InBackground) that need owner's lock
+// wait on p and let the writes go first, and how many wait at their place in the order.
+func (p *Pool) StepsWaitingForOwnerForTest(owner Owner) (givingWay, placed int) {
+	p.turns.mu.Lock()
+	defer p.turns.mu.Unlock()
+	for _, turn := range p.turns.byLock[turnLock{owner: owner}] {
+		switch {
+		case !turn.step || turn.state == turnWorking:
+		case turn.number == stepWithoutNumber:
+			givingWay++
+		default:
+			placed++
+		}
+	}
+	return givingWay, placed
+}
+
 // RequestViewerStateForTest is what the database held for one request operation: the role it ran
 // as and the viewer its settings carried. SQL is the caller's statement, or a transaction's begin.
 type RequestViewerStateForTest struct {

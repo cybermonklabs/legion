@@ -377,6 +377,18 @@ echo "go test exited ${statuses[0]}"
 echo "finished $(date -u +%Y-%m-%dT%H:%M:%SZ) after $((SECONDS - start_seconds)) s"
 [ "${statuses[1]}" = 0 ] && [ "${statuses[2]}" = 0 ] && [ "$stderr_status" = 0 ] || die 'could not write the test log'
 [ "${statuses[3]}" -le 1 ] || die "the result reader failed (exit ${statuses[3]})"
+# go in a workspace adds the sum of a module that no sums file of the build pins to go.work.sum, even
+# with -mod=readonly. A sums file that go test changed, added or wrote where .gitignore hides it means
+# a build read a module that its own commit does not pin, so no verdict on the tests holds.
+sums=''
+for tree in "$daemon_tree" "$dispatch_tree"; do
+  changed=$(git -C "$tree" status --porcelain --untracked-files=all --ignored=matching -- '*.sum') ||
+    die "could not read the sums files of the worktree $tree"
+  while IFS= read -r line; do
+    [ -z "$line" ] || sums+=$'\n'"${tree##*/}: $line"
+  done <<<"$changed"
+done
+[ -z "$sums" ] || die "go test changed these sums files, so a build read a module that its own commit does not pin:$sums"
 verdict_printed=true
 if [ "${statuses[0]}" = 0 ] && [ "${statuses[3]}" = 0 ]; then
   echo 'SKEW PASS'

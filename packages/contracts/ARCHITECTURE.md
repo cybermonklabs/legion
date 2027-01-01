@@ -31,7 +31,7 @@ The side that defines a shape holds its source; the other side is generated from
   `forms.go` holds by hand the reader of a copy's header lines, the key builders, and `copyBodyKind`, by which `DecodeCopyBody` and `CopyBody.Encode` refuse every kind but message and too_large before they call the generated `decodeCopyBody` and `encode`.
 
 - Written twice by hand, in TypeScript and in Go: the codecs of native delivery, each in a `src/envoy-native-*.ts` file or `src/publisher-source.ts` and in a Go file of `packages/envoy/listenerwire/native` beside it, which the committed vectors of `fixtures/envoy-native/` hold to the same bytes.
-  The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `tokenanswer.go` of `envoy-native-token.ts`; `position.go`, `presence.go`, `transfer.go`, `sizes.go` and the checks of topics in `follow.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `lane_message_id.go` of `envoy-native-lane-message-id.ts`; `publishersource.go` of `publisher-source.ts`; `role_calls.go` of `envoy-native-role-calls.ts`; `role_chain.go` of `envoy-native-role-chain.ts`; `role_push.go` of `envoy-native-role-push.ts`; `session_mail.go` of `envoy-native-session-mail.ts` and `envoy-native-session-call.ts`; `session_list.go` of `envoy-native-session-list.ts`; `role_service.go` of `envoy-native-role-service.ts`, beside the role service's hand-over of a send to a listener, which only Go speaks; `role_pass.go` of `envoy-native-role-pass.ts`; and `leaseread.go` of `envoy-native-roles.ts`.
+  The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `tokenanswer.go` of `envoy-native-token.ts`; `presence.go`, `transfer.go`, `sizes.go` and the checks of topics in `follow.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` and `gap.go` of `envoy-native-digest.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `lane_message_id.go` of `envoy-native-lane-message-id.ts`; `publishersource.go` of `publisher-source.ts`; `role_calls.go` of `envoy-native-role-calls.ts`; `role_chain.go` of `envoy-native-role-chain.ts`; `role_push.go` of `envoy-native-role-push.ts`; `session_mail.go` of `envoy-native-session-mail.ts` and `envoy-native-session-call.ts`; `session_list.go` of `envoy-native-session-list.ts`; `role_service.go` of `envoy-native-role-service.ts`, beside the role service's hand-over of a send to a listener, which only Go speaks; `role_pass.go` of `envoy-native-role-pass.ts`; and `leaseread.go` of `envoy-native-roles.ts`.
   One Go copy stands in `packages/envoy/rolecaller`: `rolecaller.go` of `envoy-native-role-question.ts`, for the rule which callers may ask who holds a role as a service.
 
 - Written twice by hand in the same way: a session's heartbeat to the read service, its answer, and that service's record of itself, in `src/envoy-native-heartbeat.ts` and in `heartbeat.go`.
@@ -51,7 +51,7 @@ The side that defines a shape holds its source; the other side is generated from
   They trim and fold a sender's session name the same way before deciding whether it names a publisher.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.
-  `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into the two public trees, `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, and `go run -tags testhooks ./cmd/dispatch openapi` into those and the test hooks' `schemas/dispatch-openapi-test-hooks/`; `scripts/gen-api.ts` renders the TypeScript from them on install and before each typecheck.
+  `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into the two public trees, `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, and into `schemas/dispatch-openapi-internal/`, the calls that only Dispatch's own programs make, and `go run -tags testhooks ./cmd/dispatch openapi` into those three and the test hooks' `schemas/dispatch-openapi-test-hooks/`; `scripts/gen-api.ts` renders the TypeScript from them on install and before each typecheck.
   The runtime readers of a run report receipt and its write recipients check their field names and decoded types against those generated types.
 
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api`, `internal/record` and `internal/stateevent`).
@@ -106,7 +106,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   `listenerwire/native` imports the standard library alone, so it gets its own generated copy of a bound it shares with `contracts`, such as `SubjectMaxBytes`.
 
 - A delivery mode goes into `DELIVERY_CAPABILITIES` before any server, adapter or UI accepts it.
-  The shared schemas derive from it; the `dispatch_send_to_agent` spec, `native.DeliveryMode`, with which the listener and the role service read a payload, the Dispatch server's `ValidDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.
+  The shared schemas derive from it; the `dispatch_send_to_agent` spec, `native.DeliveryMode`, with which the listener and the role service read a payload, `listenerwire.IsDeliveryMode`, with which the listener judges a session's capabilities, the Dispatch server's `ValidDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.
 
 - Dispatch, its clients and the plugins ship separately, so extend the envelope with backward-compatible additions.
   A viewer counts a frame of a kind it does not know as an unreadable record when a replay holds it, and drops it when it arrives live.
@@ -163,7 +163,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 ## Build and deploy
 
 Bun and browser bundles read `src/` through `exports`; Node reads `dist/`, which `bun run build` writes.
-In CI, `bun run check:go`, `go run ./cmd/dispatch openapi --check` over the two public trees and the same command with `-tags testhooks` over all three refuse a stale generated file.
+In CI, `bun run check:go`, `go run ./cmd/dispatch openapi --check` over the two public trees and the internal one and the same command with `-tags testhooks` over all four refuse a stale generated file.
 The daemon-state models are the one output of `gen:go` that needs Go; the Envoy image's web stage has only Bun, so it runs `gen:go:envoy-web`, which leaves them as committed.
 
 ## Where to start
