@@ -193,7 +193,7 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 		}
 		return nil, err
 	}
-	if c.device != (deviceLoginHeld{}) && client.device != (deviceLoginHeld{}) && c.device != client.device {
+	if c.device != (deviceLoginHeld{}) && client.device != (deviceLoginHeld{}) && c.device.thumbprint != client.device.thumbprint {
 		return nil, ErrDeviceLoginReplaced
 	}
 	if client.TokenFile {
