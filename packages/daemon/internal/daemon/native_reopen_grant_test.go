@@ -10,9 +10,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,11 +28,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -47,7 +53,11 @@ func TestANativeReopenGrantsOnlyTheRequestedImplementation(t *testing.T) {
 func checkNativeReopenGrant(t *testing.T, door string) {
 	t.Helper()
 	ctx := t.Context()
-	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	var options scratchDispatchOptions
+	if door == "live then boot" {
+		options.github = blockersGitHubWithDelivery(t, true)
+	}
+	board := startScratchDispatchOn(t, options)
 	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": "LEGION", "name": "Scratch Legion"}, nil, asPerson)
 	if door == "controller todo" {
@@ -60,7 +70,7 @@ func checkNativeReopenGrant(t *testing.T, door string) {
 	const specText = "# Spec\n\nHandle widgets, including an empty widget in the next change.\n"
 	var created scratchIssue
 	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "LEGION", "title": "Widget work", "labels": []string{"legion"}, "spec": specText,
+		"project": "LEGION", "title": "Widget work", "labels": []string{"legion"}, "spec": specText, "repo": "acme/widgets",
 	}, &created, asPerson)
 	issue, spec := created.Key, created.PrimaryArtifactID
 	setDispatchStatus(t, board.base, issue, "in_progress")
@@ -101,12 +111,22 @@ func checkNativeReopenGrant(t *testing.T, door string) {
 	first := selectPlan(priorGeneration, 1, a)
 	aKey := typedPlanSlot(t, readTypedPlan(t, client, issue), "a").Key
 	attempt, receipt := uuid.NewString(), uuid.NewString()
-	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue})
-	seedReopenDelivery(t, board, issue, first.ID, aKey, attempt, receipt)
-	beforeClose := readTypedPlan(t, client, issue)
 	const repo, base = "acme/widgets", "main"
 	merge := record.Merge{Number: 42, Head: fmt.Sprintf("%040x", 42), SHA: fmt.Sprintf("%040x", 1000),
 		Base: base, Repo: repo, MergedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	var layout *fixturegit.IssueLayout
+	var baseHead string
+	if door == "live then boot" {
+		branch := claim.IssueBranch(issue)
+		layout = fixturegit.NewIssueLayout(t, branch, strings.ToLower(issue))
+		merge.Head = layout.Push(layout.Commit(branch, map[string]string{"widget.txt": "widget\n"}, "implement the widget"), branch)
+		merge.SHA = layout.SquashMerge(branch, base)
+		baseHead = layout.Push(layout.Commit(base, map[string]string{"base-next.txt": "later base change\n"}, "advance main"), base)
+		layout.Do(layout.Origin, "git", "update-ref", "-d", "refs/heads/"+branch)
+	}
+	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue, commit: merge.SHA})
+	seedReopenDelivery(t, board, issue, first.ID, aKey, attempt, receipt, merge.Head)
+	beforeClose := readTypedPlan(t, client, issue)
 
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -282,19 +302,102 @@ func checkNativeReopenGrant(t *testing.T, door string) {
 			t.Fatalf("after admission, Dispatch offered work besides x and a's retrospective: %+v", slot)
 		}
 	}
-	grant, err := client.TakeTask(ctx, issue, requested.Key, dispatch.TaskTake{TeamRun: uuid.NewString(),
-		RequestID: uuid.NewString(), ReadinessRevision: requested.ReadinessRevision, DependencyInputs: requested.DependencyInputs})
-	if err != nil || grant.Task != requested.Key || grant.Attempt == "" {
-		t.Fatalf("take of the requested task x = %+v, %v", grant, err)
+	var process *issueRig
+	if layout != nil {
+		process = newIssueRig(t)
+		work := queue.work
+		work.bootStore = openOutboxStore(t, pool)
+		work.projectID = process.project
+		work.outbox = &outbox{supervisor: process.sup}
+		work.taskIssues = queue
+		process.sup.store, process.sup.deps.Store, process.sup.deps.Specs = work.bootStore, work.bootStore, custodyPlacementSpecs{}
+		process.sup.deps.TaskClaim = work.bootStore.HasTaskClaim
+		if err := work.launchSelectedTask(ctx, runnable, requested); err != nil {
+			t.Fatalf("take the requested task through the daemon: %v", err)
+		}
+	} else {
+		grant, err := client.TakeTask(ctx, issue, requested.Key, dispatch.TaskTake{TeamRun: uuid.NewString(),
+			RequestID: uuid.NewString(), ReadinessRevision: requested.ReadinessRevision, DependencyInputs: requested.DependencyInputs})
+		if err != nil || grant.Task != requested.Key || grant.Attempt == "" {
+			t.Fatalf("take of the requested task x = %+v, %v", grant, err)
+		}
 	}
 	taken := readTypedPlan(t, client, issue)
 	wantInputs := []dispatch.WorkflowInput{{Attempt: attempt}}
-	if got, found := taskAttemptOf(taken, grant.Attempt); !found || got.Task != "x" || got.TaskKey != waiting.Key ||
+	takenSlot := typedPlanSlot(t, taken, "x")
+	if got, found := taskAttemptOf(taken, takenSlot.Attempt); !found || got.Task != "x" || got.TaskKey != waiting.Key ||
 		!slices.Equal(got.Inputs, wantInputs) {
 		t.Fatalf("the granted x = %+v, want exactly a's original attempt as input: %+v", got, wantInputs)
 	}
 	if got := typedPlanSlot(t, taken, "a"); got.Attempt != attempt || got.Ready || got.LaunchReady {
 		t.Fatalf("taking x brought back completed a: %+v", got)
+	}
+	if process != nil {
+		checkContinuedWorkerBranch(t, queue.work, process, client, taken, takenSlot, layout, baseHead)
+	}
+}
+
+func checkContinuedWorkerBranch(t *testing.T, work *workflowRuntime, process *issueRig, client *dispatch.HTTPClient,
+	snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, layout *fixturegit.IssueLayout, baseHead string,
+) {
+	t.Helper()
+	ctx := t.Context()
+	if err := work.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatalf("launch the continued task: %v", err)
+	}
+	launch, found, err := work.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
+	spawns := process.rt.CallsOf("Spawn")
+	if err != nil || !found || len(spawns) != 1 || spawns[0].Spec.Claim != launch.Claim {
+		t.Fatalf("continued task start = %+v, %v with %d worker spawns, want one worker for %s", launch, err, len(spawns), slot.Attempt)
+	}
+	m, unpin, found, err := process.sup.MachineOf(ctx, launch.Claim)
+	if err != nil || !found {
+		t.Fatalf("load the continued worker: found=%t, %v", found, err)
+	}
+	defer unpin()
+	conn := fake.NewConn()
+	process.conns.Register(launch.Claim, conn)
+	process.sayReady(launch.Claim, m)
+	fresh := readTypedPlan(t, client, snapshot.Issue)
+	if err := work.launchSelectedTask(ctx, fresh, typedPlanSlot(t, fresh, slot.ID)); err != nil {
+		t.Fatalf("give the continued worker its task: %v", err)
+	}
+	testwait.Returns(t, "the continued worker's first delivery", m.Wait)
+	prompts := conn.Prompts()
+	if len(prompts) != 1 || prompts[0].DeliveryID != launch.BindingID {
+		t.Fatalf("the continued worker received %+v, want one prompt for binding %s", prompts, launch.BindingID)
+	}
+	_, rest, found := strings.Cut(prompts[0].Message, "`\"$(which legion)\" working-copy ")
+	command, _, closed := strings.Cut(rest, "`")
+	if !found || !closed {
+		t.Fatalf("continued worker prompt gives no working-copy command: %q", prompts[0].Message)
+	}
+
+	originURL := "https://github.com/acme/widgets"
+	layout.Do(layout.Clone, "git", "remote", "set-url", "origin", originURL)
+	layout.Do(layout.Clone, "git", "config", "url."+layout.Origin+".insteadOf", originURL)
+	bin := filepath.Join(layout.Root, "bin")
+	gh := `#!/bin/sh
+set -eu
+[ "$1 $2 $3 $4 $5 $7" = "api -X POST repos/acme/widgets/git/refs -f -f" ]
+exec git --git-dir="$CONTINUATION_ORIGIN" update-ref "${6#ref=}" "${8#sha=}" 0000000000000000000000000000000000000000
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	worker := fixturegit.Isolated(t, filepath.Join(layout.Root, "home")).With(
+		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "LEGION_WORKSPACE="+layout.Issue, "CONTINUATION_ORIGIN="+layout.Origin)
+	branch := claim.TaskBranchOfGive(snapshot.Issue, slot.ID, int(snapshot.Plan.Generation))
+	ref := "refs/heads/" + branch
+	if tip := layout.Do(layout.Origin, "git", "for-each-ref", "--format=%(objectname)", ref); tip != "" {
+		t.Fatalf("origin already has %s at %s before the continued worker prepares it", ref, tip)
+	}
+	args := append([]string{buildLegion(t), "working-copy"}, strings.Fields(command)...)
+	dir := strings.TrimSpace(worker.Out(layout.Issue, args...))
+	local := layout.Do(dir, layout.JJ, "log", "-r", "@-", "--no-graph", "-T", "commit_id")
+	if remote := layout.Do(layout.Origin, "git", "for-each-ref", "--format=%(objectname)", ref); remote != baseHead || local != baseHead || dir == layout.Issue {
+		t.Fatalf("continued worker started in %s at %s, origin %s at %s; want its own working copy and origin at main's head %s",
+			dir, local, branch, remote, baseHead)
 	}
 }
 
@@ -372,7 +475,7 @@ func checkScratchRequestWithdrawal(t *testing.T, pool *store.Pool, records recor
 	}
 }
 
-func seedReopenDelivery(t *testing.T, board *scratchDispatch, issue, plan, key, attempt, receipt string) {
+func seedReopenDelivery(t *testing.T, board *scratchDispatch, issue, plan, key, attempt, receipt, head string) {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, board.database)
@@ -381,10 +484,10 @@ func seedReopenDelivery(t *testing.T, board *scratchDispatch, issue, plan, key, 
 	}
 	defer conn.Close(ctx)
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		var head string
 		var repositoryID, pullID int64
-		if err := tx.QueryRow(ctx, `select head_sha, pull_repository_id, pull_request_id from pull_request_heads
-			where issue_key = $1 and repo = 'acme/widgets' and number = 42`, issue).Scan(&head, &repositoryID, &pullID); err != nil {
+		if err := tx.QueryRow(ctx, `update pull_request_heads set head_sha = $2, verified_repository_head_sha = $2
+			where issue_key = $1 and repo = 'acme/widgets' and number = 42 returning pull_repository_id, pull_request_id`,
+			issue, head).Scan(&repositoryID, &pullID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
