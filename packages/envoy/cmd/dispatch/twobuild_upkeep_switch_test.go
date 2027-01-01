@@ -318,13 +318,19 @@ func TestTheUpkeepSwitchKeepsAnActivatedEarlierBuildRunningWithoutADowngrade(t *
 	requireSwitchVector(t, run.database, "issue", run.issue.Key, textA, embed.BedrockModel, nil)
 	requireUpkeepSwitchState(t, run.database, true)
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier)
-	requireRefusedTextAcrossRollback(t, run)
 }
 
 const switchRefusedText = "The switch fixture's refused text"
 
-func requireRefusedTextAcrossRollback(t *testing.T, run *upkeepSwitchBuilds) {
-	t.Helper()
+func TestAnActivatedEarlierBuildKeepsTheRefusalOfTheBuildAfterIt(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	run := newUpkeepSwitchBuilds(t, switchIssueTitleA, true)
+	seedUpkeepSwitchVectors(t, run)
+	run.turnOn()
+	waitForUpkeepGate(t, run.database, true)
+	waitForNoUpkeepMarks(t, run.database)
+	finishLaneMigrate(t, startLaneMigrate(t, run.executable, run.databaseURL(t), lanePage(t)), 0)
 	env, refusals := upkeepModel(t, switchRefusedText)
 	env[blockIndexWakeSetting] = "1"
 	run.head = run.startCurrent(t, env)
