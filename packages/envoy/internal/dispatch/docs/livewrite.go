@@ -402,7 +402,7 @@ func (w *liveWrite) continueFork(fork *crdt.Doc, generation int64, updates, pend
 		crdt.WithClientID(w.clientID)(fork)
 	}
 	w.clientID = fork.ClientID()
-	w.fork, w.forkRendering = fork, nil
+	w.fork, w.copied, w.forkRendering = fork, preloadedEdit{}, nil
 	w.generation = generation
 	return fork, nil
 }
@@ -589,7 +589,11 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite, edit *prel
 			return preloadedEdit{}, fmt.Errorf("add the text that the transaction stored to the stored document: %w", err)
 		}
 	}
-	return preloadedEdit{loaded: document}, nil
+	copied := preloadedEdit{artifactID: write.artifactID, loaded: document, fromStore: true}
+	if prepared := preloadedEditOf(ctx, write.artifactID); prepared != nil {
+		copied.foldFirst = prepared.foldFirst
+	}
+	return copied, nil
 }
 
 func (s *Service) coldLoadFailed(ctx context.Context, room string, err error) error {
@@ -622,7 +626,7 @@ func (w *liveWrite) reseatRebuilt(seed []byte, generation int64) (*crdt.Doc, err
 	}
 	w.clientID = fork.ClientID()
 	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
-	w.forkRead, w.forkRendering = forkReadMark{}, nil
+	w.copied, w.forkRead, w.forkRendering = preloadedEdit{}, forkReadMark{}, nil
 	w.rebuilt, w.rebuiltAt = true, len(w.updates)
 	w.generation = generation
 	return fork, nil

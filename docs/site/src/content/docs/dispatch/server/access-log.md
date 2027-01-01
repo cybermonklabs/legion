@@ -140,7 +140,7 @@ The line of a `POST` to a document's `edits` route also has these fields:
 
 - `edit_again_under_lock`: why the edit loaded or copied its document again under the lock, or rendered the whole of it there.
   An edit does this work before the lock, so almost no edit has this field, and each one that has it held the lock for longer.
-  Its value is the first of these cases that the edit met:
+  Its value is the first of these cases that the edit's last run met:
 
   - `waiting_update`: this process has the document open, and the document held an update that waits for a missing one when the edit came, or took one in between the edit's copy of it and the lock.
 
@@ -152,7 +152,7 @@ The line of a `POST` to a document's `edits` route also has these fields:
 
   - `unstored_text`: the edit had copied text that the database then refused or lost, or a repair by the server that was not stored yet.
 
-  - `unfit_update`: an update that was stored after the edit's load waits for a missing one, or takes the document past the number of items that an edit can hold.
+  - `unfit_update`: an update that was stored after the edit's load waits for a missing one, or that update or the edit's own text takes the document past the number of items that an edit can hold.
 
 - `edit_loaded_twice`: `true` where the edit loaded its document two times or more under the lock.
   This happens where a second case or a second install follows the first, and after `replaced_history` or `compacted_history` where the new history itself holds an update that waits for a missing one, or too many items.

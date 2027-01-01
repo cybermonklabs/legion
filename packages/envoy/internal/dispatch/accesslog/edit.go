@@ -47,8 +47,8 @@ const (
 	// EditUnstoredText: the edit's copy of the open document holds a page's text that the store refused
 	// or lost, or a repair by the server that is not stored yet.
 	EditUnstoredText EditCase = "unstored_text"
-	// EditUnfitUpdate: an update that was stored after the edit's load waits for a missing one, or takes
-	// the document past its limit of items.
+	// EditUnfitUpdate: an update that was stored after the edit's load waits for a missing one, or that
+	// update or the edit's own text takes the document past its limit of items.
 	EditUnfitUpdate EditCase = "unfit_update"
 )
 
@@ -209,7 +209,7 @@ func (e Edit) WroteDocument(bytes int) {
 }
 
 // WorkedAgain records that the edit loads or copies its document, or renders the whole of it, under its lock, as
-// edit_again_under_lock. The first case of an edit counts, because each later one follows from it or
+// edit_again_under_lock. The first case of a run counts, because each later one follows from it or
 // adds nothing to the time of the lock that the first does not explain.
 func (e Edit) WorkedAgain(why EditCase) {
 	if e.rec == nil || why == "" {

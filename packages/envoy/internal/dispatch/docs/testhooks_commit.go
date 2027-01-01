@@ -18,7 +18,7 @@ type commitHooks struct {
 	afterForkPointPosition     atomic.Pointer[func(room string)]
 	afterColdForkDecoded       atomic.Pointer[func(room string)]
 	afterOpenCopyFollows       atomic.Pointer[func(room string)]
-	afterDifferenceTaken       atomic.Pointer[func(room string)]
+	afterDifferenceTaken       atomic.Pointer[func(room string, bytes int)]
 	beforeReadPointDrain       atomic.Pointer[func(room string)]
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
 	beforeStoredTextCounts     atomic.Pointer[func(room string)]
@@ -78,9 +78,9 @@ func (h *commitHooks) openCopyFollows(room string) {
 	}
 }
 
-func (h *commitHooks) differenceTaken(room string) {
+func (h *commitHooks) differenceTaken(room string, bytes int) {
 	if hook := h.afterDifferenceTaken.Load(); hook != nil {
-		(*hook)(room)
+		(*hook)(room, bytes)
 	}
 }
 

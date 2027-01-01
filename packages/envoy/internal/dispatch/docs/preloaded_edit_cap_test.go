@@ -5,11 +5,14 @@ package docs
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -63,12 +66,16 @@ func TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory(t *testing.T) {
 //nolint:paralleltest // it retains a million-struct history and its canonical replay; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
 func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 	const strokes = 32
-	for _, prior := range []bool{false, true} {
-		name := "one operation"
-		if prior {
-			name = "a prior operation in the transaction"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name         string
+		prior, opens bool
+	}{
+		{name: "one operation"},
+		{name: "a prior operation in the transaction", prior: true},
+		{name: "a prior operation, and the document opens after the load", prior: true, opens: true},
+	} {
+		prior := row.prior
+		t.Run(row.name, func(t *testing.T) {
 			service, database, loads, artifactID := newPreloadService(t, preloadedText)
 			service.leaveOwedOnStop = true
 			persist := loads.VersionedStore.(*PgVersioned)
@@ -100,11 +107,14 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 			if count := canonical.StructCount(); count >= preload.StructCount() {
 				t.Fatalf("main's folded fork holds %d structs, want fewer than the sequential preload's %d", count, preload.StructCount())
 			}
+			if row.opens {
+				openByRead(t, service, artifactID)
+			}
 			history := historyCountOf(t, service, artifactID)
 			var finalCount int
 			var ledger *Ledger
 			service.beforePublish = func(write *liveWrite) { finalCount = write.fork.StructCount() }
-			err = joinedWriteContext(loaded, service, func(joined context.Context) error {
+			edits := func(joined context.Context) error {
 				ledger = ledgerFrom(joined)
 				ops := []model.EditOp{{Op: "insert", After: "end", Markdown: "Added paragraph.\n"}}
 				if prior {
@@ -141,6 +151,9 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 					return err
 				}
 				write := joinedLiveWrite(joined, artifactID)
+				if write.cold == row.opens {
+					t.Fatalf("the edit writes to a stored document that is not open: %t, want %t", write.cold, !row.opens)
+				}
 				if !needsDecodeCapCheck(preload) {
 					t.Fatal("the sequential post-edit fork did not cross the cap, so the folded fallback was not exercised")
 				}
@@ -178,9 +191,16 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 					}
 				}
 				return nil
+			}
+			line := editRequestLine(t, clocktest.New(time.Now()), func(request context.Context) error {
+				err = joinedWriteContext(context.WithValue(request, preloadedEditKey{}, loaded.Value(preloadedEditKey{})), service, edits)
+				return nil
 			})
 			if err != nil {
 				t.Fatalf("the near-cap edit: %v", err)
+			}
+			if !strings.Contains(line, "edit_again_under_lock=unfit_update") {
+				t.Errorf("the request line does not name the load that the edit's own text needed:\n%s", line)
 			}
 			if lost, known := ledger.LostOps(artifactID); !known || len(lost) != 0 {
 				t.Fatalf("the edit after the folded fallback published lost operations %v (known=%t), want none", lost, known)

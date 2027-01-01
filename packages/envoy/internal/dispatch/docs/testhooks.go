@@ -927,6 +927,16 @@ func (s *Service) OnColdForkDecodedForTest(hook func(room string)) {
 	s.commitHooks.afterColdForkDecoded.Store(&hook)
 }
 
+// OnDifferenceTakenForTest sets the hook differenceFrom runs once it has what an edit's copy lacks of
+// the open document, with the size of it. nil clears it.
+func (s *Service) OnDifferenceTakenForTest(hook func(room string, bytes int)) {
+	if hook == nil {
+		s.commitHooks.afterDifferenceTaken.Store(nil)
+		return
+	}
+	s.commitHooks.afterDifferenceTaken.Store(&hook)
+}
+
 // OnReadPointDrainForTest sets the hook drainReadPoint runs once a read of the room at an exact
 // commit position (atPoint, a settlement's stamp read) has returned and before its drain under
 // deliver. nil clears it.

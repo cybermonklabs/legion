@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -108,7 +109,12 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered *pmdoc.RenderedDocument, contentChanged bool, rendering publishedRendering) error {
 	var update []byte
 	var version persistence.Version
-	if op.write.cold && !op.write.rebuilt && needsDecodeCapCheck(op.fork) {
+	if (op.write.cold || op.write.copied.fromStore) && !op.write.rebuilt && needsDecodeCapCheck(op.fork) {
+		line := accesslog.EditOf(ctx)
+		line.WorkedAgain(accesslog.EditUnfitUpdate)
+		if op.write.cold {
+			line.LoadsUnderLock()
+		}
 		fork, err := s.rebuildFork(ctx, op.write, op.updates)
 		if err != nil {
 			return err

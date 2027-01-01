@@ -26,6 +26,7 @@ type preloadedEdit struct {
 	rendered   *pmdoc.RenderedDocument
 	unstored   roomPoint
 	foldFirst  bool
+	fromStore  bool
 	again      accesslog.EditCase
 }
 
@@ -104,7 +105,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
 			if err != nil {
 				return s.failedBeforeLock(ctx, artifactID, err)
 			}
-			edit.loaded = loaded
+			edit.loaded, edit.fromStore = loaded, true
 			s.readPreloaded(edit)
 			return nil
 		},
@@ -355,7 +356,7 @@ func (s *Service) differenceFrom(edit *preloadedEdit, live *crdt.Doc) (point roo
 		return roomPoint{}, pointRead{}, nil, false, err
 	}
 	difference := crdt.EncodeStateAsUpdateV1(live, edit.loaded.Doc.StateVector())
-	s.commitHooks.differenceTaken(edit.artifactID)
+	s.commitHooks.differenceTaken(edit.artifactID, len(difference))
 	if point, read, err = s.pointNow(edit.artifactID, live); err != nil {
 		return roomPoint{}, pointRead{}, nil, false, err
 	}
@@ -503,6 +504,9 @@ func (s *Service) loadedUnderLock(ctx context.Context, write *liveWrite) (Loaded
 		})
 		if err != nil || document.Doc != nil {
 			return document, err
+		}
+		if edit != nil {
+			edit.foldFirst = true
 		}
 	}
 	line.LoadsUnderLock()

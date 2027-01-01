@@ -160,15 +160,15 @@ func TestTheNextAgentsEditFindsItsDocumentOpen(t *testing.T) {
 		{name: "after_31_minutes_with_a_refused_edit", refused: true, after: 31 * time.Minute},
 	} {
 		t.Run(wait.name, func(t *testing.T) {
-			now := clocktest.New(time.Now())
-			document := newAgentDocumentTo(t, testserver.TestServerOptions{DocumentClock: now, DocumentTestHooks: true})
+			idle := clocktest.New(time.Now())
+			document := newAgentDocumentTo(t, testserver.TestServerOptions{DocumentClock: clocktest.New(time.Now()), RoomIdleClock: idle, DocumentTestHooks: true})
 			document.mustEdit(t, first, "One place is open.", "One place holds the first edit.")
 			head := document.storedHead(t)
 			testserver.AwaitSettledDocuments(t, document.database)
 			remains := wait.after
 			if wait.refused {
 				const refusedAfter = 10 * time.Minute
-				now.Advance(refusedAfter)
+				idle.Advance(refusedAfter)
 				remains -= refusedAfter
 				if response := document.edit(t, second, "first edit", "refused edit", map[string]string{"document": "no-token-of-it"}); response.Code != http.StatusConflict {
 					t.Fatalf("the edit on another text: status=%d body=%s, want 409", response.Code, response.Body.String())

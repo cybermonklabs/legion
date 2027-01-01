@@ -1258,7 +1258,7 @@ func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
 					}
 				}
 				before := func(string) { types() }
-				after := func(string) {
+				after := func(string, int) {
 					differences++
 					types()
 					service.commitHooks.beforeReadPointDrain.Store(nil)

@@ -348,6 +348,11 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 	documents.OnForkPointPositionForTest(func(string) { requests.Advance(copied) })
 	documents.OnRowsBehindReadForTest(func(string) { requests.Advance(missingRows) })
 	documents.OnColdForkDecodedForTest(func(string) { requests.Advance(copied) })
+	documents.OnReadPointDrainForTest(func(room string) {
+		if room == "" {
+			t.Error("an edit read the position of an open document without the document's name")
+		}
+	})
 	config := database.Pool.Config()
 	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer,
 		statementStart{holds: "left join doc_updates stored", then: func() { requests.Advance(missingRows) }},
