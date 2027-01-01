@@ -168,9 +168,9 @@ Set `owner` to the login or team responsible for the run.
     set -- "$@" "store_down_files_${part}_test"
     part=$((part + 1))
   done
-  for target in "$@" store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test \
+  for target in "$@" store_bm25_ranker_test store_builtin_ranker_test \
     store_table_classes_test store_generated_sql_test store_calibration_test store_reads_rest_on_test store_issue_policy_test \
-    store_reader_grants_test store_autovacuum_test store_policy_rule_postgres17_test; do
+    store_autovacuum_test store_policy_rule_postgres17_test; do
     "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
       --bazel "//packages/envoy/internal/dispatch/store:$target"
   done

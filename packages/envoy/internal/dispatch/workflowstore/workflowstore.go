@@ -2,9 +2,8 @@
 // `workflow_tuples`: the record of each run of each step of an issue's workflow, and the plan each
 // run of the issue ran from. A run is one node of kind KindStep and a plan one node of kind
 // KindPlan, each part of its issue by one `part_of` relation; each of its fields is an attribute,
-// stated by one value tuple and held on the node row, which is the projection of its tuples
-// (store/migrations/20261116235202_workflow_nodes.up.sql). Nothing here updates a tuple and
-// nothing deletes one.
+// stated by one value tuple and held on the node row, which is the projection of its tuples.
+// Nothing here updates a tuple and nothing deletes one.
 //
 // The Legion daemon writes a run twice, at its start and at its end, under one id, and the two
 // writes can arrive in either order, or more than once; the rating of a retro is a third write of

@@ -31,7 +31,7 @@ const BesideTemplateLimit = 2 * time.Minute
 // binary ends to a later binary's sweep.
 func RunBesideFrom(run func() int, from []From, before, beside []Filled) int {
 	return runPackage(0, 0, func(int) int { return run() }, func(raw string, atOnce int) {
-		makeEagerly(raw, atOnce, from, before, nil, madeBeforeTests)
+		makeEagerly(raw, atOnce, from, before, madeBeforeTests)
 		templatesBeside.prepare(raw, atOnce, beside)
 	})
 }
@@ -67,7 +67,7 @@ func (b *besideTemplates) prepare(raw string, atOnce int, filled []Filled) {
 			b.from[each.Key] = each.From.Key
 		}
 	}
-	b.begin = func() { b.making.Go(func() { makeEagerly(raw, atOnce, nil, filled, nil, b.made) }) }
+	b.begin = func() { b.making.Go(func() { makeEagerly(raw, atOnce, nil, filled, b.made) }) }
 }
 
 func (b *besideTemplates) made(key string, build func() error) {

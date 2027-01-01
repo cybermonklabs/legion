@@ -25,8 +25,10 @@ const deployPointerUsage = `usage:
       refuses the switch and writes nothing.
 
 Each mode refuses a database that has a migration still to apply, and applies none: boot a server
-of this build, which applies them, first. Each mode holds every repository's deploy writer lock
-while it runs, so no deploy write of either build commits between the comparison and the switch.
+of this build, which applies them, first. It also refuses a database that lacks a migration of which
+this build holds no file, and names the release to run on it first.
+Each mode holds every repository's deploy writer lock while it runs, so no deploy write of either
+build commits between the comparison and the switch.
 The switch is thrown once, as the row of release_pass_receipts under the pass
 deploy-pointer-switch that names this build; a second switch changes nothing.
 `
@@ -92,6 +94,10 @@ func openDeployPointerStore(ctx context.Context, databaseURL string, errOut io.W
 	check, err := store.CheckVersions(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(errOut, "deploy-pointer: read which migrations the database has still to apply: %v\n", err)
+		return nil, false
+	}
+	if len(check.Missing) > 0 {
+		fmt.Fprintf(errOut, "deploy-pointer: %s\n", store.MissingCoversRefusal(check.Missing))
 		return nil, false
 	}
 	if len(check.Pending) > 0 {
