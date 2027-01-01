@@ -101,7 +101,7 @@ func (a *operation) beginPass(settled bool) *passRun {
 	}
 	a.mu.Lock()
 	seen, paysWrite, paysRepair := a.owed, a.owedByWrite > a.paid, a.owedByRepair > a.paid
-	left := a.slotLeft && !a.fact.owedPass
+	left := a.slotLeft && !a.fact.owedPass && false
 	if len(a.retainedListings) != 0 || !settled && len(a.leftQueued) != 0 || left {
 		seen = a.paid
 	}
