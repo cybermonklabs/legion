@@ -16,7 +16,7 @@ import type {
   GraphReferences,
   IssueSteps,
 } from "../../api/types";
-import { theReaderIsScrolling } from "../doc/readers-scroll";
+import { theReaderIsScrolling } from "../../lib/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
 import { PlanTab } from "./PlanTab";

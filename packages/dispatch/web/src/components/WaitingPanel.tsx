@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ErrorBoundary } from "../features/shell/ErrorBoundary";
-import { WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
+import { WAITING_PANEL_ATTRIBUTE } from "../hooks/keymap";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import { loadPanelParts } from "./panel-parts-store";
 import { useWaitingPanel, WaitingBox, type WaitingPlace } from "./waiting-box";

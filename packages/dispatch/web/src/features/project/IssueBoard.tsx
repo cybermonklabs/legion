@@ -45,10 +45,13 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { Pill } from "../../components/Pill";
 import { type RowHeights, RowWindow, useWindowRow } from "../../components/RowWindow";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { useUserPreference } from "../../hooks/userPreference";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
+import { whatScrolls, whereTheReaderIs } from "../../lib/readers-place";
+import { closestMatching, focusOnDocument } from "../../lib/roving";
 import { selectedCardBorder, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -58,13 +61,10 @@ import {
   surfaceMutedBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { issuePriority } from "../issue/issue-priority";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { closeRefPreview } from "../refs/RefPreview";
 import { buildDispatchReference } from "../refs/routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
-import { closestMatching, focusOnDocument } from "../shell/roving";
 import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
 import { useBoardCellRead } from "./board-cell-read";
 import { useBoardClaimRoster } from "./board-claim-roster";

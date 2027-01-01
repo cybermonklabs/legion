@@ -12,13 +12,13 @@ import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { Artifact, IssueCheckResults, IssueDetails } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { conversationPage } from "../conversation-tree/tree-fixtures";
 import { DocumentRuntime } from "../doc/runtime";
 import { VERIFICATION_SLUG } from "../issue-page/verification-filter/verification-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { issue, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { IssuePage } from "./IssuePage";
 
 const PAGE = `/issues/${issue.key}`;

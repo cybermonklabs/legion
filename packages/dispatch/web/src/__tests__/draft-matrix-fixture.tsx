@@ -20,6 +20,7 @@ import type {
   MyReplyRow,
   UserState,
 } from "../api/types";
+import { KeymapProvider } from "../components/KeymapProvider";
 import { ConversationTab } from "../features/conversation/ConversationTab";
 import { draftStoresReloaded, draftStoresSignedIn } from "../features/conversation/unsent-drafts";
 import { DocumentRuntime } from "../features/doc/runtime";
@@ -34,7 +35,6 @@ import {
 } from "../features/margin/margin-fixture";
 import { issueMarginCommentsKey } from "../features/margin/useMarginItems";
 import { buildIssuePath } from "../features/refs/page-routes";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/useWrites";

@@ -24,9 +24,8 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { appKeymap } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { appKeymap } from "../hooks/keymap";
 import { pageHairBorder } from "../theme/classes";
 import type { ControlName, ControlSize } from "./control-names";
 import {

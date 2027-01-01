@@ -15,8 +15,8 @@ import {
 } from "../../__tests__/intersection-observer";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { FIRST_CARDS } from "../../lib/near-cards";
+import * as readersPlace from "../../lib/readers-place";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
-import * as readersPlace from "../doc/readers-place";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";

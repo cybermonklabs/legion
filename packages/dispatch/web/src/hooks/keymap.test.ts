@@ -3,9 +3,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderHook } from "@testing-library/react";
 
-import { pressAsInputMethod } from "../../__tests__/input-method-keys";
-import { stripComments } from "../../__tests__/strip-comments";
-import { askCardLeadKeys, registerAskCard, useAskCardKeys } from "../inbox/ask-card-keys";
+import { pressAsInputMethod } from "../__tests__/input-method-keys";
+import { stripComments } from "../__tests__/strip-comments";
+import { askCardLeadKeys, registerAskCard, useAskCardKeys } from "../features/inbox/ask-card-keys";
 import {
   ALT_KEY_LABEL,
   appKeymap,
@@ -1218,7 +1218,7 @@ test("Define's modified key binds nothing else and is no browser's or macOS's ke
   expect([...define].sort()).toEqual(["Alt+Control+y", "Alt+Meta+y"]);
 
   const web = modifiedKeysIn(
-    join(import.meta.dir, "..", ".."),
+    join(import.meta.dir, ".."),
     /(["'`])((?:\$mod|Control|Ctrl|Meta|Alt|Shift)(?:\+[^"'`\s+]+)+)\1/g,
     "+"
   );
@@ -1230,7 +1230,7 @@ test("Define's modified key binds nothing else and is no browser's or macOS's ke
   ).toEqual([{ file: join("features", "doc", "ProofDocument.tsx"), key: "$mod+Alt+y" }]);
 
   const editor = modifiedKeysIn(
-    join(import.meta.dir, "..", "..", "..", "..", "..", "proof-editor", "src"),
+    join(import.meta.dir, "..", "..", "..", "..", "proof-editor", "src"),
     /(["'`])((?:Mod|Ctrl|Control|Cmd|Meta|Alt|Shift)(?:-[^"'`\s-]+)+)\1/g,
     "-"
   );

@@ -33,6 +33,7 @@ import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
+import { DIALOG_RETURN_ATTRIBUTE } from "../../hooks/useDialog";
 import { useFootInset } from "../../hooks/useFootInset";
 import { useUserPreference } from "../../hooks/userPreference";
 import {
@@ -63,7 +64,6 @@ import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentNam
 import { useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";

@@ -17,6 +17,7 @@ import { useReadPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import { type TabDefinition, Tabs, tabButtonId } from "../../components/Tabs";
+import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
@@ -45,7 +46,6 @@ import {
 import { standsFailed } from "../refs/reference-target";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { importWhenOnline } from "../shell/DeploymentResilience";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { openIssueStatuses } from "./board-model";

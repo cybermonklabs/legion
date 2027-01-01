@@ -9,14 +9,14 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { Handoff, HandoffSummary } from "../../api/types";
-import * as readersPlace from "../doc/readers-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import * as readersPlace from "../../lib/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { IssuePage } from "../issue-page/IssuePage";
 import { MarginProvider } from "../margin/margin-context";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

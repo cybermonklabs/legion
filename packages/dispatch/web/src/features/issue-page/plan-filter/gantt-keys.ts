@@ -1,6 +1,6 @@
 import type { RefObject } from "react";
 
-import { useKeymap } from "../../shell/keymap";
+import { useKeymap } from "../../../hooks/keymap";
 import { moveToRow, treeEnterKey, useTreeEntry } from "../useTreeKeymap";
 import type { GanttLine } from "./plan-order";
 

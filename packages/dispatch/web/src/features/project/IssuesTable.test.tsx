@@ -30,14 +30,14 @@ import {
 import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { useTableLayout } from "../../components/table-layout";
+import { appKeymap, useKeymapScope } from "../../hooks/keymap";
 import { newSendKey } from "../../lib/send-key";
 import { runningAgent } from "../credentials/agent-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { plainWrite } from "../writes/write-store";

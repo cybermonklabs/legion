@@ -31,10 +31,10 @@ import type {
   ArchitectureTreeIssue,
   ArchitectureTreeSource,
 } from "../../api/types";
-import { thePageLeftItThere } from "../doc/readers-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { thePageLeftItThere } from "../../lib/readers-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { ArchitecturePage } from "./ArchitecturePage";

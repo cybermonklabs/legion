@@ -8,13 +8,13 @@ import { useTooltips } from "../../components/tooltips";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { COPY_FALLBACK_ATTRIBUTE } from "../../lib/clipboard";
+import { roveFocus } from "../../lib/roving";
 import { pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { ReviewsDialog } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { roveFocus } from "../shell/roving";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
 import { HeadActsContext } from "./head-acts";
 

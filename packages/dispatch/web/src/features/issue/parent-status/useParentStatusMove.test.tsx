@@ -13,7 +13,7 @@ import { lateEndings } from "../../../__tests__/late-endings";
 import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
 import type { IssueDetails, StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
-import { KeymapProvider } from "../../shell/KeymapProvider";
+import { KeymapProvider } from "../../../components/KeymapProvider";
 import { stoppedWriteNote } from "../../writes/keyed-write";
 import { refusedNote } from "../../writes/useKeyedWrite";
 import { ParentStatusDialog } from "./ParentStatusDialog";

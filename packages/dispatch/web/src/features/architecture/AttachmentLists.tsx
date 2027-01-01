@@ -14,6 +14,7 @@ import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { focusIsLoose } from "../../lib/roving";
 import { badgeHigh, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -31,7 +32,6 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { focusIsLoose } from "../shell/roving";
 import { ComponentPicker } from "./ComponentPicker";
 import { useAttachmentRange } from "./useAttachmentRange";
 

@@ -1,6 +1,6 @@
 import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
-
+import { useCloseOnNavigation, useDialog } from "../../hooks/useDialog";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
@@ -12,7 +12,6 @@ import {
 import { loadDialogParts } from "./dialog-parts-store";
 import { type EarlyWords, type SayEarly, useLeaveCaret } from "./early-words";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
-import { useCloseOnNavigation, useDialog } from "./useDialog";
 
 const DIALOG_FRAME = "top-0 max-h-dvh p-4 xl:max-w-lg";
 const BAR_FRAME = "top-12 max-h-[calc(100dvh-3rem)] rounded-b-lg p-3 xl:max-w-2xl";

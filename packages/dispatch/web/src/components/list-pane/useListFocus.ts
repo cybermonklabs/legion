@@ -17,13 +17,8 @@ import {
   landWhereRowStood,
   placeAmongRows,
 } from "../../features/inbox/send-form-landing";
-import { isEditableTarget } from "../../features/shell/keymap";
-import {
-  closestMatching,
-  focusedMatching,
-  roveFocus,
-  roveIndex,
-} from "../../features/shell/roving";
+import { isEditableTarget } from "../../hooks/keymap";
+import { closestMatching, focusedMatching, roveFocus, roveIndex } from "../../lib/roving";
 import { armHandOff, controlBehind, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
 import type { PaneSelection } from "./pane-selection";
 import type { ListRow, PlacedRow } from "./selection-place";
