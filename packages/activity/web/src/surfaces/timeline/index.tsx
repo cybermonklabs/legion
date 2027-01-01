@@ -224,6 +224,7 @@ function TimelineRows({
   ask,
   address,
   setAddress,
+  moreGroups,
 }: {
   first: Timeline;
   groups: Group[];
@@ -234,6 +235,8 @@ function TimelineRows({
   address: SessionAddress | null;
   /** Writes the open session in the page's address, or removes it when none is open. */
   setAddress: (address: SessionAddress | null) => void;
+  /** The page is still loading later pages of the groups. */
+  moreGroups: boolean;
 }) {
   const [expandedGroup, setExpandedGroup] = useState<Group>();
   const [role, setRole] = useState<string>();
@@ -334,14 +337,17 @@ function TimelineRows({
   }, [groupRows, roleRows, sessionRows, expandedGroup, role]);
 
   // The session the address names: found among its issue's roles and sessions, then opened with
-  // its issue and role expanded, once for each address. An issue not among the rows read so far
-  // is looked for again when more rows load.
+  // its issue and role expanded, once for each address. The page loads later pages of the issues
+  // until the issue shows, and the effect after the rows loads later pages of its roles and
+  // sessions until the session's row shows.
   const [settled, setSettled] = useState<{ key: string; found: boolean }>();
+  const [reveal, setReveal] = useState<{ role: string; host: string; session: string }>();
   const key = address && addressKey(address);
   const addressGroup =
     address && groups.find((group) => group.kind === "issue" && group.key === address.issue);
   const missing =
-    key !== null && (settled?.key === key ? !settled.found : addressGroup === undefined);
+    key !== null &&
+    (settled?.key === key ? !settled.found : addressGroup === undefined && !moreGroups);
   useEffect(() => {
     if (!address || !addressGroup || key === null || settled?.key === key) return;
     const controller = new AbortController();
@@ -351,6 +357,11 @@ function TimelineRows({
         if (!found) return;
         setExpandedGroup(addressGroup);
         setRole(found.role.role);
+        setReveal({
+          role: found.role.role,
+          host: found.session.host,
+          session: found.session.sessionId,
+        });
         setInspector((current) => ({
           target: {
             kind: "session",
@@ -640,6 +651,34 @@ function TimelineRows({
     if (parent) observer.observe(parent);
     return () => observer.disconnect();
   }, []);
+  // The addressed session's row: later pages of its role's and its own level load until it
+  // shows, then the tree scrolls to it. A page that cannot load ends the search.
+  useEffect(() => {
+    if (!reveal) return;
+    if (roles.isFetching) return;
+    if (
+      !roleRows.some(({ target }) => target.kind === "role" && target.role.role === reveal.role)
+    ) {
+      if (roles.hasNextPage && !roles.isFetchNextPageError) void roles.fetchNextPage();
+      else setReveal(undefined);
+      return;
+    }
+    if (sessions.isFetching) return;
+    const index = lanes.findIndex(
+      (lane) =>
+        "row" in lane &&
+        lane.row.original.target.kind === "session" &&
+        lane.row.original.target.session.host === reveal.host &&
+        lane.row.original.target.session.sessionId === reveal.session
+    );
+    if (index < 0) {
+      if (sessions.hasNextPage && !sessions.isFetchNextPageError) void sessions.fetchNextPage();
+      else setReveal(undefined);
+      return;
+    }
+    virtualizer.scrollToIndex(index, { align: "center" });
+    setReveal(undefined);
+  }, [reveal, roles, sessions, roleRows, lanes, virtualizer]);
   const items = virtualizer.getVirtualItems();
   const selected = inspector && targetKey(inspector.target);
   const branchError =
@@ -922,6 +961,14 @@ function TimelineView({
     [query.data]
   );
   const groupNoun = experimentScope ? "experiment" : "issue";
+  // An addressed issue on a later page of the issues: the page loads pages until it shows.
+  const moreGroups = query.hasNextPage && !query.isFetchNextPageError;
+  const addressedGroupShown =
+    address === null ||
+    groups.some((group) => group.kind === "issue" && group.key === address.issue);
+  useEffect(() => {
+    if (!addressedGroupShown && moreGroups && !query.isFetching) void query.fetchNextPage();
+  }, [addressedGroupShown, moreGroups, query]);
   const zoomScope = JSON.stringify(selection.scope);
   const [zoomState, setZoomState] = useState<{
     scope: string;
@@ -1213,6 +1260,7 @@ function TimelineView({
                   ask={ask}
                   address={address}
                   setAddress={(next) => setQueryParameters(new URLSearchParams(next ?? {}))}
+                  moreGroups={moreGroups}
                 />
                 {query.hasNextPage && !query.isFetchNextPageError && (
                   <div className="lane-message">

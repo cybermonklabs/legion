@@ -2,7 +2,13 @@ import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { BoundFunctions, queries } from "@testing-library/react";
 import type { Receipt, Selection } from "../../../../shared/contract";
-import type { IssueRow, RoleRow, SessionRow, Timeline } from "../../../../shared/timeline";
+import type {
+  IssueRow,
+  RoleRow,
+  SessionRow,
+  Timeline,
+  TimelinePage,
+} from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
 
 const window = { from: "2025-01-01T00:00:00.000Z", to: "2025-01-02T00:00:00.000Z" };
@@ -56,10 +62,12 @@ const timelinePage: Timeline = {
   totals: { issues: 2, sessions: 3, ...measures },
   bucketMs: 3_600_000,
   density: buckets,
-  issues: { rows: [issue("DEMO-4"), issue("DEMO-5")], next: null },
+  issues: { rows: [issue("DEMO-4")], next: "issues-2" },
 };
-// The addressed session is on the second page of the second role. The first page of that role
-// has a session with the same id on another host, which the address does not name.
+// The addressed issue is on the second page of the issues, its role on the second page of its
+// roles, and the session on the second page of that role's sessions. The first page of that
+// role has a session with the same id on another host, which the address does not name.
+const laterIssues: TimelinePage = { receipt, issues: { rows: [issue("DEMO-5")], next: null } };
 const sessionPages: Record<string, Record<string, SessionRow[]>> = {
   implementer: { "": [session("box-a", "session-1", "Write the parser")] },
   tester: {
@@ -67,6 +75,9 @@ const sessionPages: Record<string, Record<string, SessionRow[]>> = {
     next: [session("box-b", "session-9", "Test the parser")],
   },
 };
+
+// Holds the second page of the issues until the test releases it.
+let issuesGate: Promise<void> = Promise.resolve();
 
 function serve(reads: URL[]) {
   return spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request) => {
@@ -76,7 +87,11 @@ function serve(reads: URL[]) {
     );
     reads.push(url);
     const cursor = url.searchParams.get("cursor") ?? "";
-    if (url.pathname === "/api/timeline") return Response.json(timelinePage);
+    if (url.pathname === "/api/timeline") {
+      if (cursor !== "issues-2") return Response.json(timelinePage);
+      await issuesGate;
+      return Response.json(laterIssues);
+    }
     // Two pages of roles: the addressed session's role is on the second.
     if (url.pathname === "/api/timeline/roles")
       return Response.json({
@@ -151,24 +166,47 @@ test("the timeline declares the session address, so the app accepts it", () => {
 });
 
 test("an address that names a session opens its inspector, with its issue and role expanded", async () => {
-  await withPage(address, async (page, written, reads) => {
-    const inspector = await page.findByRole("complementary", { name: "Inspector" });
-    expect(within(inspector).getAllByText("Test the parser").length).toBeGreaterThan(0);
-    expect(within(inspector).queryAllByText("Test on the other box")).toEqual([]);
-    expect(page.getByRole("button", { name: "Collapse DEMO-5" })).toBeDefined();
-    // The roles and sessions of the addressed issue only, each read with the page's generation.
-    const found = reads.filter(({ pathname }) => pathname !== "/api/timeline");
-    expect(found.every((url) => url.searchParams.get("issue") === "DEMO-5")).toBe(true);
-    expect(found.every((url) => url.searchParams.get("generation") === receipt.generation)).toBe(
-      true
-    );
-    // Opening the addressed session leaves the address as it is.
-    expect(written).toEqual([]);
-
-    fireEvent.click(within(inspector).getByRole("button", { name: "Close inspector" }));
-    await waitFor(() => expect(page.queryByRole("complementary")).toBeNull());
-    expect(written.map((params) => params?.toString())).toEqual([""]);
+  let release = () => {};
+  issuesGate = new Promise((resolve) => {
+    release = resolve;
   });
+  try {
+    await withPage(address, async (page, written, reads) => {
+      // While the page reads later pages of the issues, it does not say the session is missing.
+      await page.findByRole("button", { name: "Expand DEMO-4" });
+      await waitFor(() => expect(reads.some((url) => url.searchParams.has("cursor"))).toBe(true));
+      expect(page.queryByText(/did not find the session/)).toBeNull();
+      release();
+      const inspector = await page.findByRole("complementary", { name: "Inspector" });
+      // The issue, its role and the session show in the tree, though each is on a later page.
+      await page.findByRole("button", { name: "Inspect Test the parser" });
+      expect(page.getByRole("button", { name: "Collapse Tester for DEMO-5" })).toBeDefined();
+      expect(page.queryByRole("button", { name: "Load more roles" })).toBeNull();
+      expect(within(inspector).getAllByText("Test the parser").length).toBeGreaterThan(0);
+      expect(within(inspector).queryAllByText("Test on the other box")).toEqual([]);
+      expect(page.getByRole("button", { name: "Collapse DEMO-5" })).toBeDefined();
+      // The roles and sessions of the addressed issue only, each read with the page's generation.
+      expect(
+        reads
+          .filter(({ pathname }) => pathname === "/api/timeline")
+          .map((url) => url.searchParams.get("cursor"))
+      ).toEqual([null, "issues-2"]);
+      const found = reads.filter(({ pathname }) => pathname !== "/api/timeline");
+      expect(found.every((url) => url.searchParams.get("issue") === "DEMO-5")).toBe(true);
+      expect(found.every((url) => url.searchParams.get("generation") === receipt.generation)).toBe(
+        true
+      );
+      // Opening the addressed session leaves the address as it is.
+      expect(written).toEqual([]);
+
+      fireEvent.click(within(inspector).getByRole("button", { name: "Close inspector" }));
+      await waitFor(() => expect(page.queryByRole("complementary")).toBeNull());
+      expect(written.map((params) => params?.toString())).toEqual([""]);
+    });
+  } finally {
+    release();
+    issuesGate = Promise.resolve();
+  }
 });
 
 test("an address whose session the issue does not have says so and opens nothing", async () => {
@@ -189,13 +227,18 @@ test("an address whose issue is not among the rows says so without reading roles
     new URLSearchParams({ issue: "DEMO-6", host: "box-b", session: "session-9" }),
     async (page, _written, reads) => {
       await page.findByText(/did not find the session in its address among DEMO-6's sessions/);
-      expect(reads.map(({ pathname }) => pathname)).toEqual(["/api/timeline"]);
+      // Every page of the issues was read to look for it.
+      expect(reads.map(({ pathname }) => pathname)).toEqual(["/api/timeline", "/api/timeline"]);
     }
   );
 });
 
 test("opening a session writes its address, and opening an issue removes it", async () => {
-  await withPage(new URLSearchParams(), async (page, written) => {
+  await withPage(new URLSearchParams(), async (page, written, reads) => {
+    // With no address, the page reads only the first page of the issues.
+    await page.findByRole("button", { name: "Expand DEMO-4" });
+    expect(reads.map(({ pathname }) => pathname)).toEqual(["/api/timeline"]);
+    fireEvent.click(page.getByRole("button", { name: "Load more issues" }));
     fireEvent.click(await page.findByRole("button", { name: "Expand DEMO-5" }));
     fireEvent.click(await page.findByRole("button", { name: "Expand Implementer for DEMO-5" }));
     fireEvent.click(await page.findByRole("button", { name: "Inspect Write the parser" }));
