@@ -27,6 +27,17 @@ test("one unbroken run is cut at the limit, since no word boundary decides it", 
   expect(cut).toBe(`${"x".repeat(CHIP_LIMIT - 1)}…`);
 });
 
+test("a short word before a long unbroken run does not stand alone: the run is cut at the limit", () => {
+  const moved = "数据库迁移完成以后所有的读取都会经过新的索引并且旧的索引会在下一次发布时删除而不会影响任何正在运行的查询也不会改变已经保存的结果";
+  for (const limit of [CHIP_LIMIT, 40, 60]) {
+    expect(chipWords(`更新 ${moved}`, limit)).toBe(`${`更新 ${moved}`.slice(0, limit - 1)}…`);
+  }
+  expect(chipWords(`Status ${"😀".repeat(40)}`)).toBe(`Status ${"😀".repeat(12)}…`);
+  expect(chipWords("Rename packages/dispatch/web/src/features/conversation-tree/assemble.ts")).toBe(
+    "Rename packages/dispatch/web/sr…"
+  );
+});
+
 test("a target with no words of its own is named by nothing", () => {
   expect(chipWords("")).toBe("");
   expect(chipWords(" \n ")).toBe("");

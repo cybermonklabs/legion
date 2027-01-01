@@ -769,6 +769,11 @@ test("a first line longer than its room is cut at a word, with an ellipsis and n
   ).toBe("Each note of the release names the issue it closes, and…");
 });
 
+test("a first line with one short word before a long run without spaces keeps the start of that run", () => {
+  const line = `更新 ${"数据库迁移完成以后所有的读取都会经过新的索引".repeat(6)}`;
+  expect(firstLineIn(assembleTree([]), worded(line))).toBe(`${line.slice(0, 79)}…`);
+});
+
 test("the map's words are a root's first sentence to 80 characters and a sub entry's to 60; an answer with no words reads as the options it chose", () => {
   const words = (tree: ReturnType<typeof assembleTree>) =>
     new Map(treeMap(tree, true, READER.id).map((entry) => [entry.id, entry.words]));
@@ -907,7 +912,7 @@ test("a row that cites a very long row very often has a name of its room", () =>
   );
   const tree = assembleTree(nodes);
   expect(firstLineIn(tree, worded(often))).toBe(`${"x".repeat(79)}…`);
-  expect(firstLineIn(tree, worded(`At ${often}`), 40)).toBe("At…");
+  expect(firstLineIn(tree, worded(`At ${often}`), 40)).toBe(`At ${"x".repeat(36)}…`);
 });
 
 test("a row cited many times is read once for a name", () => {
