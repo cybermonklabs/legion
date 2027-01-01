@@ -314,7 +314,7 @@ func TestEachPieceOfAnAnswerGivesItsCallItsTimeAgain(t *testing.T) {
 		return held(request) && request.Health.StuckGoroutines == 0
 	})
 	clock.advance(2 * time.Second)
-	freshRenewalOf(t, renewals, "giving up the lease once no piece came for the time and the grace", func(request agentwire.RenewRequest) bool {
+	renewalOf(t, renewals, "giving up the lease once no piece came for the time and the grace", func(request agentwire.RenewRequest) bool {
 		return !held(request) && slices.Contains(request.Given, agentwire.Lease{Run: "run-pieces", LeaseToken: "lease-pieces"}) &&
 			request.Health.StuckGoroutines == 1
 	})
