@@ -3,16 +3,6 @@ import {
   AlertDialogPopup,
   AlertDialogTrigger,
   Button,
-  Combobox,
-  ComboboxChip,
-  ComboboxChipRemove,
-  ComboboxChips,
-  ComboboxClear,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-  ComboboxPopup,
   Dialog,
   DialogClose,
   DialogDescription,
@@ -21,6 +11,12 @@ import {
   DialogTrigger,
   Icon,
   innermostModal,
+  Listbox,
+  ListboxFoot,
+  ListboxHead,
+  ListboxNote,
+  ListboxOption,
+  ListboxSearch,
   Menu,
   MenuItem,
   MenuPopup,
@@ -39,6 +35,7 @@ import {
   TabPanel,
   Tabs,
   Tooltip,
+  useListbox,
 } from "@legion/design/ui";
 import { useEffect, useRef, useState } from "react";
 
@@ -46,50 +43,49 @@ export const title = "Popups";
 
 const PRIORITIES = ["Low", "Normal", "Urgent"] as const;
 const LABELS = ["Red", "Green", "Lime"];
-const REFRESHED_LABELS = ["Green", "Red", "Brick red", "Lime"];
-const ASSIGNEES = ["Ari", "Jo"];
 
-function LabelPicker() {
-  const [labels, setLabels] = useState(LABELS);
-  const [selected, setSelected] = useState<string[]>([]);
+const itself = (label: string) => label;
+const fold = (words: string) => words.trim().toLowerCase();
+
+function LabelRows() {
+  const [selected, setSelected] = useState<readonly string[]>([]);
+  const toggle = (label: string) =>
+    setSelected((was) =>
+      was.includes(label) ? was.filter((other) => other !== label) : [...was, label]
+    );
+  const list = useListbox({ labelOf: itself, normalize: fold, onPick: toggle, options: LABELS });
   return (
-    <Combobox<string, true>
-      multiple
-      openOnInputClick
-      items={labels}
-      value={selected}
-      onValueChange={setSelected}
-    >
-      <ComboboxChips aria-label={selected.length === 0 ? undefined : "Selected labels"}>
-        {selected.map((label) => (
-          <ComboboxChip key={label}>
-            {label}
-            <ComboboxChipRemove aria-label={`Remove ${label}`}>×</ComboboxChipRemove>
-          </ComboboxChip>
-        ))}
-        <ComboboxInput aria-label="Search labels" placeholder="Search labels" />
-      </ComboboxChips>
-      <ComboboxPopup align="start" className="w-(--anchor-width)">
-        <ComboboxEmpty>No matching labels</ComboboxEmpty>
-        <ComboboxList aria-label="Labels">
-          {(label: string) => (
-            <ComboboxItem key={label} value={label}>
-              {label}
-            </ComboboxItem>
-          )}
-        </ComboboxList>
-        <div className="flex flex-wrap items-center gap-2 p-1">
-          <Button
-            variant="ghost"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setLabels(REFRESHED_LABELS)}
+    <>
+      <ListboxHead htmlFor="label-search">
+        <ListboxSearch
+          aria-activedescendant={list.active === undefined ? undefined : `label-${list.active}`}
+          aria-controls="label-rows"
+          aria-label="Search labels"
+          id="label-search"
+          onChange={(event) => list.search(event.target.value)}
+          onKeyDown={(event) => list.keys(event)}
+          placeholder="Search labels"
+          value={list.query}
+        />
+      </ListboxHead>
+      <Listbox aria-label="Labels" id="label-rows" multiple>
+        {list.visible.map((label) => (
+          <ListboxOption
+            active={label === list.active}
+            id={`label-${label}`}
+            key={label}
+            mark="box"
+            onClick={() => toggle(label)}
+            selected={selected.includes(label)}
+            tabIndex={-1}
           >
-            Refresh results
-          </Button>
-          <ComboboxClear>Clear filter</ComboboxClear>
-        </div>
-      </ComboboxPopup>
-    </Combobox>
+            {label}
+          </ListboxOption>
+        ))}
+      </Listbox>
+      {list.visible.length > 0 ? null : <ListboxNote>No matching labels</ListboxNote>}
+      <ListboxFoot onClick={() => setSelected([])}>Clear labels</ListboxFoot>
+    </>
   );
 }
 
@@ -204,22 +200,12 @@ export function Page() {
           ))}
         </SelectPopup>
       </Select>
-      <div className="w-full max-w-xs">
-        <LabelPicker />
-        <Combobox<string> items={ASSIGNEES}>
-          <ComboboxInput aria-label="Search assignee" placeholder="Search assignee" />
-          <ComboboxPopup align="start" className="w-(--anchor-width)">
-            <ComboboxEmpty>No matching assignees</ComboboxEmpty>
-            <ComboboxList aria-label="Assignees">
-              {(assignee: string) => (
-                <ComboboxItem key={assignee} value={assignee}>
-                  {assignee}
-                </ComboboxItem>
-              )}
-            </ComboboxList>
-          </ComboboxPopup>
-        </Combobox>
-      </div>
+      <Popover>
+        <PopoverTrigger aria-haspopup="listbox">Labels</PopoverTrigger>
+        <PopoverPopup align="start" aria-label="Labels" className="w-48">
+          <LabelRows />
+        </PopoverPopup>
+      </Popover>
       <Popover>
         <PopoverTrigger>Open popover</PopoverTrigger>
         <PopoverPopup aria-label="Popover example" align="start">
