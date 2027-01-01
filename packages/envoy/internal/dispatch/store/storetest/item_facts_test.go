@@ -242,7 +242,7 @@ func TestAHandWrittenRowOfAnAnswerSaysWhoActedForThePerson(t *testing.T) {
 	}
 }
 
-func TestAHandWrittenRowWhoseStatementNamesItsNodeIsLeftAsItIs(t *testing.T) {
+func TestAHandWrittenRowGetsANodeUnlessItsStatementNamesOne(t *testing.T) {
 	t.Parallel()
 	database := openHandWritten(t)
 	tx, err := database.Pool.Begin(t.Context())

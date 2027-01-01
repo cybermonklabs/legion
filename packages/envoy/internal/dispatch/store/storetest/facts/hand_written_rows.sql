@@ -166,8 +166,6 @@ begin
   from by_hand.answer_of(p_state, p_answer, p_resolution) given;
 end $$;
 
--- The text of a bulk insert grows with its rows, so one trigger reads it once for each statement and
--- the triggers of the rows read the answer.
 create function by_hand.read_statement() returns trigger language plpgsql as $$
 begin
   perform set_config('by_hand.statement_names_node_kind', (current_query() ~* '\mnode_kind\M')::text, true);

@@ -438,6 +438,8 @@ func TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers(t *testing.T) {
 		{"another quoted document of a question", `update asks` + otherDocument(factsOtherDocument) + ask, askDiffers + `anchor`},
 		{"a quoted document that is no id", `update asks` + otherDocument("elsewhere") + ` where id = '` + factsQuotingBlockAsk + `'`,
 			`question ` + factsQuotingBlockAsk + ` differs from the graph: anchor`},
+		{"a quoted document that is no id, where the graph states none", `update asks` + otherDocument("elsewhere") + ` where id = '` + factsQuotingBlockAsk + `'; ` +
+			documentFactSQL("ask", factsQuotingBlockAsk, "anchored_to", "BAR-1/a", false), `question ` + factsQuotingBlockAsk + ` differs from the graph: anchor`},
 		{"another quoted document of a question in a block that quotes nothing", documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/b", true), ``},
 		{"a question that is not marked", `update asks set node_kind = null, node_address = null` + ask, `question ` + factsAsk + ` has no node_kind`},
 		{"another person who answered", answer(`|| '{"user":"bob@example.com"}'`), otherwise + `user`},
