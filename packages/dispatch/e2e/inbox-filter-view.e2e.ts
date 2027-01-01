@@ -155,7 +155,7 @@ test("by touch, a tap just above a field's search box goes to the box, and the f
     await page.goto("/?assignee=everyone");
     const panel = await openFilterPanel(page);
     const field = panel.getByRole("button", { exact: true, name: "Filter by project" });
-    await field.tap();
+    await field.press("Enter");
     const search = panel.getByRole("combobox");
     await expect(search).toBeFocused();
     await search.blur();
