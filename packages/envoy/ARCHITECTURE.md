@@ -605,7 +605,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The answers of a session are the exception: they close for a session that `session_projects`, `session_reached_projects`, a credential that it used (`agent_sessions`) or the listener's stored list places in a private project hidden from the reader, and never for the session itself.
   A personal token proves a person and not a session, so a stricter rule would take its own answers from an agent that works with one.
   The same rule leaves a post on a file of such a session's conversation out of the answers of another session that the post was delivered to.
-  The unsubscribe requests of a session close by that rule too, to each caller whose credential proves no session, but not for a session that a broker token proved last for the caller's own person: its program has to end what it follows in a project that this person no longer sees.
+  The unsubscribe requests of a session close by that rule too, to each caller whose credential proves no session, but not for a session that now acts for the caller's own person: its program has to end what it follows in a project that this person no longer sees.
   For the same callers the list of any other session leaves out a request about an issue or a document of a private project that they may not read.
   Each direct message in the answers goes by its parties (`access.DirectMessageClause`), as in the conversation itself.
   The answers of a session of which Dispatch has no record close as well, to every caller that names a person but the session itself and a personal token (`sessionanswers.Unfound`).
@@ -1503,6 +1503,15 @@ The four share one module, which pins their dependency versions, and one image; 
   The worker that holds a run's lease reads without that condition (`ReadLeased`, `ReadContext`, `EarlierTurns`, `PlanOf`), because what the worker writes is held to whoever reads the run.
   `asked_by` names the personal token that asked, since every personal token of a person writes as the same author; in `going_requests` it can also name a session.
 
+- The reference graph is the one source of who asked the command bar, when, in which project and in which conversation.
+  `going_requests` and `going_runs` repeat only what a list, a limit or the row's protection needs, and the database keeps these columns: it fills them from the graph at the insert, and at the end of the transaction it refuses a row that differs from the graph or has no node.
+  So the server writes the node before the row and names no value for such a column, and no other SQL works one out.
+  A short answer and its parts are read from the graph alone, through the views `going_request_facts` and `going_request_parts`; their other columns and `going_events` are written for a server of the release before.
+  Only three parts of the server read those: the graph's backfill, its census, and the write of a part where a server of the release before left the answer without a node (`graphstore.WriteRun`).
+  An answer whose `going_requests` row is gone is answered to nobody, although its node can still be there: the rows that say what the answer quotes went with that row.
+  A writer of a part locks the run's node first, because the newest part of the graph decides the next number and whether the answer has ended.
+  `internal/dispatch/store/README.md`, "Columns that repeat a fact of the graph", holds the rules and says how to add such a column.
+
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
   Those triggers are on `issues` and `priority_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.
   None of them grants `EXECUTE` to `PUBLIC`.
@@ -1539,6 +1548,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The list of what a person wrote and received (`GET /api/v1/people/{login}/nodes`, `GET /api/v2/nodes?person=`) steps from one session of the person to the next and reads the newest `alias_of` tie of each: each write that a session proves states its tie again, so a session holds dozens of equal ties.
   It takes no session from `session_owners`: a token that may only record results writes no row there, and its session's tie counts for the list all the same.
+  For a reader from whom something is hidden, only a delivery to a session that they see puts a node on the list, in its rows, its total and the relations of a row: otherwise the list would say that the person has an agent that the reader may not see.
+  Such a reader sees no session that has neither an owner nor a project on record, so its tie does not count for them.
   The sessions, the deliveries to them and what the person wrote come from `graph_tuples_person_nodes_in` alone, because the longest list has more than 200,000 of them and a visit to the table for each takes longer from disk than a statement may run.
   A column that this read needs and the index lacks brings those visits back.
   While the index is missing, a step can read every tie of the person: a person with a few hundred sessions waits a little longer, and the longest list runs past the limit of a statement.

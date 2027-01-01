@@ -567,6 +567,7 @@ var Order = []string{
 	BuildAnnounce.Name,
 	MeaningVectorsOwner.Name,
 	PriorityMembers.Name,
+	CommandBarItem.Name,
 	ClickHouseMigration.Name,
 	DeferredIndexBuild.Name,
 	MigrationRun.Name,

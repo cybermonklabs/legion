@@ -158,6 +158,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `build-announce`
 - `meaning-vectors-owner`
 - `priority-members`
+- `command-bar-item`
 - `clickhouse-migration`
 - `deferred-index-build`
 - `migration-run`
