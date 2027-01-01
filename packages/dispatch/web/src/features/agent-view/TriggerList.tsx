@@ -13,7 +13,7 @@ import { showInList } from "../refs/list-under-field";
 
 const EDGE_PX = 8;
 
-export const TRIGGER_LIST = `absolute right-0 bottom-full left-0 z-(--layer-popup) mb-2 max-h-[min(18rem,var(--available-height))] overflow-y-auto rounded-lg border p-1 shadow-lg ${LISTBOX_ROOM} ${card}`;
+export const TRIGGER_LIST = `absolute right-0 bottom-full left-0 z-(--layer-popup) mb-2 max-h-[min(18rem,var(--available-height))] overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`;
 
 function isSeenIn(list: HTMLElement, row: HTMLElement): boolean {
   const { bottom, top } = list.getBoundingClientRect();
