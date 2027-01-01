@@ -256,6 +256,10 @@ _PARTS = {
         ["one_list_kind_scans"],
         check = _SKIPS_CHECK,
     ),
+    "one_list_lookup_test": _part(
+        ["one_list_lookup"],
+        check = _SKIPS_CHECK,
+    ),
     "one_list_order_test": _part(
         ["one_list_order"],
         check = _SKIPS_CHECK,

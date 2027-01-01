@@ -221,8 +221,15 @@ func ExplainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *
 		}
 	}
 	_, names := core.SearchParametersBm25ReadForTest(parameters, path)
+	arguments := core.SearchBM25ReadArgumentsForTest(parameters, engine, names)
+	if *core.SearchParametersListsForTest(&parameters) == core.SearchOneKeywordListForTest {
+		arguments, _, err = core.KeywordListArgumentsForTest(ctx, tx, parameters, engine, path, names, nil, time.Now().Add(core.SearchStatementBound))
+		if err != nil {
+			t.Fatalf("read the arguments of the one list for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
+		}
+	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, explain+read, core.SearchBM25ReadArgumentsForTest(parameters, engine, names)...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, explain+read, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
 	if _, err := tx.Exec(ctx, core.SearchBM25ReadPlanResetForTest); err != nil {
