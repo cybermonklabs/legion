@@ -6,7 +6,7 @@
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
-import { statusLabel } from "../web/src/features/project/board-model";
+import { issueStatuses, statusLabel } from "../web/src/features/project/board-model";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {
@@ -18,10 +18,13 @@ import {
   getMyState,
   listMyReplies,
   patchIssue,
+  requestApproval,
 } from "./api";
 import { countOf, waitingOf } from "./dashboard-support";
+import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
-import { gotoIssue, issuePage, phase } from "./issue-page";
+import { gotoIssue, issuePage, openDetails, phase } from "./issue-page";
+import { detailsRow } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
   actionsControl,
@@ -39,6 +42,7 @@ import {
   priorityTrigger,
   propertiesLine,
   seedHeader,
+  TWENTY_LABELS,
   viewportAt,
   waitingCount,
 } from "./issue-page-p";
@@ -696,6 +700,10 @@ test("at 390 px by touch each control of the head takes a tap and does its act",
     );
     await openSettled(page, seeded, IPHONE_13.width);
 
+    for (const child of seeded.childKeys) await patchIssue(child, { status: "done" });
+
+    await openSettled(page, seeded, IPHONE_13.width);
+
     await expect(closeControl(page), "Close issue is held at 390 px").toBeEnabled();
     await closeControl(page).tap();
     await expect
@@ -879,13 +887,6 @@ async function seedFollowedHead(): Promise<HeaderSeed> {
   return seeded;
 }
 
-function followingItem(page: Page, counted?: number): Locator {
-  return actionsMenu(page).getByRole("menuitem", {
-    exact: true,
-    name: counted === undefined ? FOLLOWING_WORDS : `${FOLLOWING_WORDS} (${counted})`,
-  });
-}
-
 function agentRow(page: Page, title: string): Locator {
   return subscribedList(page).getByRole("listitem").filter({ hasText: title });
 }
@@ -902,19 +903,28 @@ async function confirmUnsubscribe(page: Page, title: string): Promise<void> {
   await expect(dialog).toHaveCount(0);
 }
 
-// SLOW(>=2s): two loads, a read of the subscribed agents, an unsubscribe and its read back
-test("Agents following in the head's menu counts and lists the subscribed agents, and Unsubscribe requests one's end", async ({
+// SLOW(>=2s): two loads, a held read of the subscribed agents, an unsubscribe and its read back
+test("Agents following in the head's menu shows no number until the agents are read, lists them, and Unsubscribe requests one's end", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedFollowedHead, async (page, seeded) => {
+    const read = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${seeded.key}/subscribers`,
+      async (route) => {
+        if (route.request().method() === "GET") await read.promise;
+        await route.fallback();
+      }
+    );
+    const following = actionsMenu(page).getByRole("menuitem").filter({ hasText: FOLLOWING_WORDS });
     await openHead(page, `/issues/${seeded.key}/conversation`, 1440);
     await actionsControl(page).click();
-    await expect(
-      actionsMenu(page).getByRole("menuitem").filter({ hasText: FOLLOWING_WORDS }),
-      "the menu counts the agents before it read them"
-    ).toHaveText(FOLLOWING_WORDS);
-    await followingItem(page).click();
+    await expect(following, "the menu counts the agents before it read them").toHaveText(
+      FOLLOWING_WORDS
+    );
+    await following.click();
+    read.resolve();
     for (const { title } of [LEAVING, STAYING]) {
       await expect(
         subscribedList(page).getByText(title, { exact: true }),
@@ -922,7 +932,9 @@ test("Agents following in the head's menu counts and lists the subscribed agents
       ).toBeVisible();
     }
     await actionsControl(page).click();
-    await expect(followingItem(page, 2), "the menu does not count the two agents").toBeVisible();
+    await expect(following, "the menu does not count the two agents it read").toHaveText(
+      `${FOLLOWING_WORDS} (2)`
+    );
     await page.keyboard.press("Escape");
 
     await confirmUnsubscribe(page, LEAVING.title);
@@ -939,7 +951,7 @@ test("Agents following in the head's menu counts and lists the subscribed agents
 
     await openHead(page, `/issues/${seeded.key}/conversation`, 1440);
     await actionsControl(page).click();
-    await followingItem(page, undefined).click();
+    await following.click();
     await expect(
       agentRow(page, LEAVING.title).getByText(UNSUBSCRIBE_REQUESTED, { exact: true }),
       "the unsubscribe does not read back after a reload"
@@ -974,8 +986,17 @@ async function seedWaitingIssue(title: string): Promise<{ key: string; spec: str
   return { key: issue.key, spec: issue.primary_artifact_id ?? "" };
 }
 
-async function seedQuestionAndReply(): Promise<{ readonly key: string }> {
-  const { key } = await seedWaitingIssue("A question and a reply wait on the reader");
+async function seedThreeKindsWaiting(): Promise<{ readonly key: string }> {
+  const { key, spec } = await seedWaitingIssue("A question, an approval and a reply wait");
+  await requestApproval(spec, {}, asAgent);
+  await expect
+    .poll(
+      async () =>
+        ((await getIssue(key)).artifacts ?? []).find((artifact) => artifact.id === spec)?.approval
+          ?.state,
+      { message: "the approval request never read as awaiting", timeout: 20_000 }
+    )
+    .toBe("awaiting");
   const comment = await createComment(key, { body: "Does the count hold this thread?" });
   await createComment(
     key,
@@ -1012,10 +1033,10 @@ async function expectCountOpensDashboard(
   return count;
 }
 
-test("with the new page asked for in the address alone, Waiting on you · N opens Dashboard and keeps the address's ask", async ({
+test("with the new page asked for in the address alone, Waiting on you · N over a question, an approval request and a reply opens Dashboard at that list and keeps the address's ask", async ({
   browser,
 }) => {
-  const { key } = await seedQuestionAndReply();
+  const { key } = await seedThreeKindsWaiting();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -1026,10 +1047,117 @@ test("with the new page asked for in the address alone, Waiting on you · N open
       ),
       "UNKNOWN: the reader holds a stored choice of page"
     ).toEqual([]);
-    await expect(waitingCount(page)).toHaveText(`${PROPERTY_LABELS.waiting_on_you} · 2`);
+    await expect(waitingCount(page)).toHaveText(`${PROPERTY_LABELS.waiting_on_you} · 3`);
     await expectCountOpensDashboard(page, key, "with the address's ask", "?issue_page=new");
     await expect(issuePage(page), "Dashboard left the new page").toHaveCount(1);
   } finally {
     await context.close();
   }
+});
+
+const STATUS_NAME = new RegExp(
+  `^${PROPERTY_LABELS.status} (${issueStatuses.map((status) => statusLabel(status)).join("|")})$`
+);
+
+const LABELS_EDITOR_NAME = /^(Edit labels|Add label\b)/;
+
+function fieldEditors(page: Page, key: string): [string, Locator][] {
+  return [
+    [
+      "title",
+      page
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.edit_title })
+        .or(page.getByRole("textbox", { name: TITLE_EDITOR })),
+    ],
+    [
+      "status",
+      page
+        .getByRole("combobox", { name: STATUS_NAME })
+        .or(page.getByRole("button", { name: STATUS_NAME })),
+    ],
+    ["priority", listTrigger(page, `Priority of ${key}`)],
+    ["assignee", listTrigger(page, assigneeControlName(key))],
+    ["labels", page.getByRole("button", { name: LABELS_EDITOR_NAME })],
+    [
+      "parent",
+      page
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.edit_parent })
+        .or(page.getByRole("button", { exact: true, name: CONTROL_LABELS.set_parent }))
+        .or(page.getByRole("textbox", { exact: true, name: PROPERTY_LABELS.parent })),
+    ],
+    [
+      "route",
+      page
+        .getByRole("button", { name: /^Messages default to\b/ })
+        .or(page.getByRole("textbox", { exact: true, name: PROPERTY_LABELS.route })),
+    ],
+  ];
+}
+
+async function editorsOfEachField(page: Page, key: string): Promise<Record<string, string[]>> {
+  const found: Record<string, string[]> = {};
+  for (const [field, editors] of fieldEditors(page, key)) {
+    found[field] = await editors.evaluateAll((all) =>
+      all.map((editor) => editor.getAttribute("aria-label") ?? editor.textContent?.trim() ?? "")
+    );
+  }
+  return found;
+}
+
+async function seedManyLabels(): Promise<HeaderSeed> {
+  const seeded = await seedHead();
+  await patchIssue(seeded.key, { labels: [...TWENTY_LABELS] });
+  return seeded;
+}
+
+// SLOW(>=2s): a load of the head with 20 labels and Details open, a control put in and taken out, and two moves of the focus
+test("with Details open at 1440 px each field has one editor on the page, and l and the labels' +N reach the drawer's labels editor", async ({
+  browser,
+}) => {
+  await phase(browser, seedManyLabels, async (page, seeded) => {
+    await openHead(page, `/issues/${seeded.key}/conversation`, 1440);
+    await openDetails(page);
+    await expect(
+      detailsRow(page, PROPERTY_LABELS.route),
+      "Details drew no route row"
+    ).toBeVisible();
+    const found = await editorsOfEachField(page, seeded.key);
+    expect(
+      Object.fromEntries(Object.entries(found).map(([field, names]) => [field, names.length])),
+      `the editors of each field on the page: ${JSON.stringify(found)}`
+    ).toEqual({ assignee: 1, labels: 1, parent: 1, priority: 1, route: 1, status: 1, title: 1 });
+    const labelsEditor = detailsRow(page, PROPERTY_LABELS.labels).getByRole("button", {
+      name: LABELS_EDITOR_NAME,
+    });
+    await expect(labelsEditor, "the labels' one editor is not in Details").toHaveCount(1);
+
+    const copied = await statusControl(page).evaluate((status) => {
+      const copy = status.cloneNode(true) as HTMLElement;
+      copy.dataset.e2eCopy = "";
+      document.querySelector("aside[data-details]")?.append(copy);
+      return copy.isConnected;
+    });
+    expect(copied, "UNKNOWN: the second status select was not put in Details").toBe(true);
+    expect(
+      (await editorsOfEachField(page, seeded.key)).status?.length,
+      "the count of editors passes a second status select"
+    ).toBe(2);
+    await page.evaluate(() => document.querySelector("[data-e2e-copy]")?.remove());
+
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press("l");
+    await expect(
+      labelsEditor,
+      "l did not move the focus to the drawer's labels editor"
+    ).toBeFocused();
+
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    const more = issueHeader(page).getByTestId("issue-labels-left").getByRole("button");
+    await expect(more, "the head draws no +N over its labels").toBeVisible();
+    await more.click();
+    await expect(
+      labelsEditor,
+      "the labels' +N did not move the focus to the drawer's labels editor"
+    ).toBeFocused();
+  });
 });

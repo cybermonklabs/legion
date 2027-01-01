@@ -229,7 +229,7 @@ export function IssueHeader({
         ) : null}
         {narrow ? (
           <div
-            className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 pt-1 pb-2 text-sm"
+            className="flex min-h-12 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 pt-1 pb-2 text-sm"
             data-testid="issue-head-state"
           >
             {stateLine("state")}
