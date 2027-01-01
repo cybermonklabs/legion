@@ -19277,7 +19277,7 @@ describe("executeDispatchTool", () => {
       expect(result.text).toBe(
         tool === "dispatch_follow"
           ? `Following the thread of comment ${commentUuid}: its replies reach this session directly.`
-          : `Left the thread of comment ${commentUuid}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it.`
+          : `Left the thread of comment ${commentUuid}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim still gets every reply (dispatch claim --release ends that for later replies), and so does a session the issue is routed to.`
       );
     }
   );

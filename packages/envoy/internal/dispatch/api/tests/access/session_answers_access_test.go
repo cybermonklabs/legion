@@ -251,7 +251,7 @@ func TestSessionAnswersAtACutListOnlyWhatTheReaderMayRead(t *testing.T) {
 	} {
 		t.Run(placed, func(t *testing.T) {
 			t.Parallel()
-			rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{RecipientsAtCommit: true})
+			rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{})
 			issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Private publication", "The issue's spec.")
 			f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
 			testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")

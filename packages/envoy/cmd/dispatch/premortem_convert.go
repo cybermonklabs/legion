@@ -69,7 +69,7 @@ document's refusal names who deleted it and when; 2 when it could not run (a fla
 take, no DATABASE_URL, a database it could not reach, a write that failed).
 `
 
-func premortemConvert(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
+func premortemConvert(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("premortem-convert", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() { fmt.Fprint(errOut, premortemConvertUsage) }
@@ -106,6 +106,12 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 		fmt.Fprintf(errOut, "premortem-convert: %s:%v\n", *mapFile, err)
 		return 1
 	}
+	broker, err := commandBroker(env)
+	if err != nil {
+		fmt.Fprintf(errOut, "premortem-convert: %v\n", err)
+		return 2
+	}
+	databaseURL := env.get("DATABASE_URL")
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(errOut, "premortem-convert: DATABASE_URL is required")
 		return 2
@@ -122,7 +128,7 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 			return 2
 		}
 	}
-	report, err := convertPremortem(ctx, database, *issue, *artifact, entries, *dryRun)
+	report, err := convertPremortem(ctx, database, broker, *issue, *artifact, entries, *dryRun)
 	var refusedMap *documents.PremortemMapError
 	var refusedDocument *documents.PremortemDocumentError
 	switch {
@@ -148,11 +154,11 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 	return 0
 }
 
-func convertPremortem(ctx context.Context, database *store.Store, issue, artifact string, entries []documents.PremortemEntry, dryRun bool) (documents.PremortemReport, error) {
+func convertPremortem(ctx context.Context, database *store.Store, broker *events.Broker, issue, artifact string, entries []documents.PremortemEntry, dryRun bool) (documents.PremortemReport, error) {
 	var report documents.PremortemReport
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var err error
-		report, _, err = documents.ConvertPremortem(ctx, tx, events.NewBroker(), documents.PremortemConverter, documents.PremortemConverter, model.ServerReader, issue, artifact, entries, dryRun)
+		report, _, err = documents.ConvertPremortem(ctx, tx, broker, documents.PremortemConverter, documents.PremortemConverter, model.ServerReader, issue, artifact, entries, dryRun)
 		return err
 	})
 	return report, err
