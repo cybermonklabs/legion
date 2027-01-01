@@ -194,7 +194,9 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
     if (request.path.endsWith("/artifacts") && request.method === "POST") {
       return await answer(server.upload ?? uploaded);
     }
-    if (request.path === "/api/v1/issues/resolve") return await answer(server.resolve);
+    if (["/api/v1/issues/resolve", "/api/v2/issues"].includes(request.path)) {
+      return await answer(server.resolve);
+    }
     if (request.path === "/api/v1/projects/DEMO/artifacts/guide") {
       return Response.json({ id: DOCUMENT_ID, project: "DEMO", slug: "guide", name: "guide.md" });
     }
@@ -571,7 +573,8 @@ describe("the 60 seconds of the command", () => {
     images: PICTURES,
   };
   const slowUploads = { upload: after(12_000, uploaded) };
-  const slowLookup = { resolve: after(46_000, () => Response.json({ key: ISSUE })) };
+  const linked = () => Response.json({ key: ISSUE, items: [{ key: ISSUE }] });
+  const slowLookup = { resolve: after(46_000, linked) };
   const byReference = { issue: "acme/widgets#41" };
   const passedAt13 = { compare: after(13_000, passed) };
 
@@ -629,7 +632,7 @@ describe("the 60 seconds of the command", () => {
   test("hold the lookup too when the second search asks how long the command has run", async () => {
     const asked = await asking(
       {
-        resolve: after(11_500, () => Response.json({ key: ISSUE })),
+        resolve: after(11_500, linked),
         compare: lost,
         create: created(
           { outcome: "not_made", reason: "unread" },
