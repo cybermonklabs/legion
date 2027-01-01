@@ -350,7 +350,7 @@ func TestATextThatLeftItsProjectIsRankedOnlyWhereItStoodAtTheCut(t *testing.T) {
 	}
 	ranked := func(at store.TextVersions, project string, change func(string) string) []string {
 		t.Helper()
-		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "lantern keeper", Project: project, Limit: searchkit.SearchDefaultLimitForTest,
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "lantern keeper", Project: project, Limit: searchkit.SearchDefaultLimit,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 		words, err := searchkit.SearchAsOfHeldWordsForTest(t.Context(), w.database.Pool, change(searchkit.SearchAsOfWordsQueryForTest(at, 0)), parameters)
 		if err != nil {
