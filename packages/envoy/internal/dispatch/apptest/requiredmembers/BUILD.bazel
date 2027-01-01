@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "requiredmembers",
+    srcs = [
+        "history.go",
+        "run.go",
+        "schema.go",
+        "wire.go",
+        "witness.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/apptest/requiredmembers",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+    ],
+)
+
+go_test(
+    name = "requiredmembers_test",
+    size = "small",
+    srcs = [
+        "constraints_test.go",
+        "optional_body_test.go",
+        "recursive_test.go",
+        "schema_test.go",
+        "wire_test.go",
+    ],
+    embed = [":requiredmembers"],
+)

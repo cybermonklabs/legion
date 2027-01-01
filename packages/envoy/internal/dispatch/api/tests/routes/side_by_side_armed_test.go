@@ -3,13 +3,13 @@
 package routes_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A reads world with test hooks arms its pauses on its seeded spec while it is built, which only
@@ -20,10 +20,10 @@ import (
 func TestTheServeModeArmsThePausesTheRecordersWorldArmed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
-	callerHookedDocuments(t, served, &deps, database)
+	callerfixture.CallerHookedDocuments(t, served, &deps, database)
 	issue := apitest.CreateArtifactIssue(t, handler)
 	spec := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec.md", "A spec.\n").Artifact.ID
-	armed := callerPauses(spec)
+	armed := callerfixture.CallerPauses(spec)
 	if len(armed) != 4 || !strings.HasSuffix(armed[0], "/_test/live-write-pauses/after-commit") {
 		t.Fatalf("the pauses a reads world arms are %q, want its four, first the live write's after its commit", armed)
 	}
@@ -39,7 +39,7 @@ func TestTheServeModeArmsThePausesTheRecordersWorldArmed(t *testing.T) {
 			}
 		})
 	}
-	armSideBySidePauses(t, handler, armed)
+	callerfixture.ArmSideBySidePauses(t, handler, armed)
 	for _, pause := range armed {
 		if after := apitest.DispatchRequest(t, handler, http.MethodGet, pause+"?wait=100ms", nil, "alice"); after.Code != http.StatusOK {
 			t.Errorf("GET %s once the serve mode armed the pauses: status=%d body=%s, want 200", pause, after.Code, after.Body.String())
