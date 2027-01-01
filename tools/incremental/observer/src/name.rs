@@ -23,7 +23,6 @@ use crate::fast::{Map, Set};
 use crate::mem;
 use crate::own::{below, join, split, ups};
 use libc::*;
-use std::time::Duration;
 
 /// Where a path leads.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -328,15 +327,18 @@ impl Names {
 /// directory itself, the time comes before the new name. So the next look finds it no more. If it is there again later, that move gave it
 /// another time once more, and the look after that says so.
 fn is_in_between(dir: &[u8], found: &Directory) -> bool {
-    // Whoever is at it can lose the processor in between.
-    let looks = (0..50).map(|turn| {
-        std::thread::sleep(Duration::from_micros(if turn == 0 { 0 } else { 40 }));
-        answer::directory(dir)
-    });
-    let mut others = looks.skip_while(|now| now.as_ref() == Some(found));
     let is_its =
         |now: Option<Directory>| now.is_none_or(|now| now.number != found.number || found.is_in_the_middle_of(&now));
-    others.next().is_some_and(is_its)
+    // Most often the change is over by now. Where many make names there, its time is there only until the next one comes.
+    if let Some(now) = (0..3).map(|_| answer::directory(dir)).find(|now| now.as_ref() != Some(found)) {
+        return is_its(now);
+    }
+    // Who makes the change can lose the processor in between, for longer than anybody wants to wait and look. But it holds the directory's
+    // lock for both times, and where it moves the directory, the lock of the one above until the name is the new one. A listing waits for it.
+    for at in [split(dir).0, dir] {
+        let _ = std::fs::read_dir(answer::path(at)).map(|mut names| names.next());
+    }
+    is_its(answer::directory(dir))
 }
 
 #[cfg(test)]
@@ -346,6 +348,7 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::time::Duration;
 
     std::thread_local! {
         /// What the next look of this thread at a directory finds, in place of what is there.
@@ -623,6 +626,39 @@ mod tests {
         names.swapped.retain(|one| one.dir == bytes(&at));
         println!("{} of {looks:?} looks say that it was away", names.swapped.len());
         assert_eq!(names.swapped, []);
+        std::fs::remove_dir_all(at).expect("it goes");
+    }
+
+    /// As above, but many do so at once, and none of them waits. Then a second name can come before the next look, and that look says that the
+    /// directory was away. But that is rare. Whoever waits for the directory's lock first often finds the time of a later name, since those
+    /// who came before get the lock first. Of 200 runs each, the middle one had 59 such looks that way, and one as it is.
+    #[test]
+    fn where_many_make_names_at_once_hardly_a_look_says_that_it_was_away() {
+        let at = ready("many");
+        let is_over = AtomicBool::new(false);
+        let mut names = Names::default();
+        std::thread::scope(|threads| {
+            for one in 0..16 {
+                let (one, is_over) = (at.join(format!("one{one}")), &is_over);
+                threads.spawn(move || {
+                    while !is_over.load(SeqCst) {
+                        std::fs::write(&one, "").expect("a name comes");
+                        std::thread::sleep(Duration::from_micros(500));
+                        std::fs::remove_file(&one).expect("a name goes");
+                        std::thread::sleep(Duration::from_micros(500));
+                    }
+                });
+            }
+            names.dir(bytes(&at));
+            let began = std::time::Instant::now();
+            while began.elapsed().as_secs() < 2 {
+                names.look_again(bytes(&at));
+            }
+            is_over.store(true, SeqCst);
+        });
+        let told = names.swapped.iter().filter(|one| one.dir == bytes(&at)).count();
+        println!("{told} looks say that it was away");
+        assert!(told < 30, "{told} looks say that it was away");
         std::fs::remove_dir_all(at).expect("it goes");
     }
 

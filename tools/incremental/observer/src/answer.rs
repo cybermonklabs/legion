@@ -146,8 +146,12 @@ impl Directory {
     }
 
     /// Whether this look came between the two times of one change, by one that came later.
+    ///
+    /// The kernel writes the nanoseconds of the first time before its seconds, so a look in between finds them with the second of the change
+    /// before. That counts only where it is the second right before: an older one stays a move, which costs a run that nobody needs.
     pub fn is_in_the_middle_of(&self, later: &Self) -> bool {
-        self.number == later.number && self.changed == Some(later.written)
+        let is_it = |(seconds, nanos)| [(seconds, nanos), (seconds + 1, nanos)].contains(&later.written);
+        self.number == later.number && self.changed.is_some_and(is_it)
     }
 }
 
@@ -1016,6 +1020,28 @@ pub fn bytes(path: &CStr) -> &[u8] {
 pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// The times are those that a look found at the turn of a second while names came and went, and the look after it.
+    #[test]
+    fn a_look_in_the_middle_of_a_change_can_find_the_second_before() {
+        let found =
+            |written, changed| Directory { number: (2304, 31_935_189), born: (0, 0), written, changed: Some(changed) };
+        let was = found((1_798_797_750, 995_893_157), (1_798_797_750, 995_893_157));
+        let middle = |changed| found(was.written, changed);
+        let both = |time| found(time, time);
+        let table = [
+            ("the whole time", (1_798_797_751, 11_050_647), true),
+            ("the second before", (1_798_797_750, 11_050_647), true),
+            ("two seconds before", (1_798_797_749, 11_050_647), false),
+            ("the second after", (1_798_797_752, 11_050_647), false),
+            ("the second before, other nanoseconds", (1_798_797_750, 11_050_646), false),
+        ];
+        let next = both((1_798_797_751, 11_050_647));
+        for (what, changed, is) in table {
+            assert!(middle(changed).was_away_since(&was), "{what}: alone it looks like a move");
+            assert_eq!(middle(changed).is_in_the_middle_of(&next), is, "{what}");
+        }
+    }
 
     thread_local! {
         /// The error with which the kernel tells this thread nothing about who writes to a file, as of a file of another user.
