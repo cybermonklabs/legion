@@ -127,8 +127,6 @@ const reserved = new Set(["if", "then", "elif", "else", "while", "until", "do", 
 const carriers = new Set(["env", "exec", "command", "nohup", "timeout"]);
 const assigns = /^[A-Za-z_]\w*\+?=/;
 
-// The commands that a shell runs for a script, each as its words with one space between them. A text
-// in quotes, a comment and the body of a here-document are no commands.
 function commandsIn(script: string): string[] {
   const found: string[] = [];
   let at = 0;
@@ -248,7 +246,6 @@ function commandsIn(script: string): string[] {
 
 const shells = new Set(["Bash", "bash", "shell", "exec_command"]);
 
-// One call is several updates: the first names the tool, and a later one has its end.
 function linesOf(notices: Notice[]): Json[] {
   const calls = new Map<unknown, Update>();
   for (const { update = {} } of notices) {

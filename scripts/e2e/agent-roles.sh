@@ -502,7 +502,6 @@ self_test() {
     for i in "${!asked[@]}"; do [ "${got[i]:-}" = "${gave[i]}" ] || amiss "${asked[i]}: want ${gave[i]}, got ${got[i]:-}"; done
   }
 
-  # What each call of a tool ran, as the client reads it from the updates of the agent programs.
   test_commands() {
     local cases got who what wanted with verbs
     cases=$(jq -Rnc '[inputs | split("|") | {what: .[0], want: .[1], update: ({sessionUpdate: "tool_call", kind: "execute", status: "completed"} + (.[2] | fromjson))}]' <<'EOF'
@@ -555,7 +554,6 @@ tester|report its task|dispatch report --body x
 EOF
   }
 
-  # The report of a task counts for the agent whose session sent it, and for no other one.
   test_work() {
     local flow='{"attempts": [{"definition": {"role": "tester", "text": "\nCheck the line.\nAll of it."}, "launches": [{"session": "s1"}, {"session": "s2"}],
       "report": {"session": "s2", "status": "applied"}}, {"definition": {"role": "tester", "text": "Later."}, "launches": []}]}' seen
@@ -572,7 +570,6 @@ EOF
     of_role 'a role that nobody saw' '{"homes": {}, "sessions": {}}' . '[{},{"status":"applied","given":null,"command":null}]'
   }
 
-  # The script changes the daemon that the STAGING_RUN_* settings are for, and no other one.
   test_target() {
     local url=https://dispatch.staging.example.com
     of_target() {
@@ -590,7 +587,6 @@ EOF
     of_target 'another repository' '.set.repository = "acme/x"' 'STAGING_RUN_REPOSITORY is not the test repository of staging: acme/x'
   }
 
-  # The end of a run puts everything back, and a part that fails leaves no pass.
   test_finish() {
     local fails held
     for fails in none put_back cleanup; do
