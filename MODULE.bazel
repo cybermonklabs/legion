@@ -45,7 +45,6 @@ single_version_override(
         "//patches:rules_go-test-archive-nogo.patch",
         "//patches:rules_go-sdk-license.patch",
         "//patches:rules_go-sdk-package-list.patch",
-        "//patches:rules_go-share-stdlib-archives.patch",
         "//bazel/patches:rules_go-test-binary.patch",
         "//bazel/patches:rules_go-control-patch-config.patch",
         "//bazel/patches:rules_go-nogo-types-in-facts.patch",
@@ -551,6 +550,7 @@ change_base(
     paths = [
         "packages/envoy/checknames/",
         "packages/envoy/cievidence/",
+        "packages/envoy/clock/",
         "packages/envoy/commitid/",
         "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
@@ -671,6 +671,11 @@ dispatch_release_sources.release(
     commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
 )
 dispatch_release_sources.release(
+    name = "dispatch_owner_source",
+    commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
+    include_pi_shared = True,
+)
+dispatch_release_sources.release(
     name = "dispatch_upgrade_older_writer_source",
     commit = "6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865",
 )
@@ -678,16 +683,22 @@ dispatch_release_sources.release(
     name = "dispatch_upgrade_newer_writer_source",
     commit = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7",
 )
+dispatch_release_sources.release(
+    name = "dispatch_upkeep_expanded_source",
+    commit = "14607803e07e9c5fcbd8e69c7b49a65dbf7c75bf",
+)
 use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
     "dispatch_composed_source",
     "dispatch_issue_create_source",
+    "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",
     "dispatch_upgrade_older_writer_source",
     "dispatch_upgrade_newer_writer_source",
+    "dispatch_upkeep_expanded_source",
 )
 
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")

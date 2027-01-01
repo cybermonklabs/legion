@@ -6,6 +6,7 @@ dispatch_identity_listener_env=()
 dispatch_identity_dispatch_env=()
 dispatch_identity_issuer_pid=
 dispatch_identity_issuer_bin=
+dispatch_identity_issuer_url=
 
 dispatch_identity_start() {
   local token_file="$work/dispatch-listener-token" log="$evidence/logs/dispatch_identity_issuer.log" url
@@ -17,12 +18,13 @@ dispatch_identity_start() {
       fail "./cmd/dev-oidc-issuer did not build"
   fi
   start_process dispatch_identity_issuer "$issuer" \
-    --token "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"
+    --token "$dispatch_identity_audience=$dispatch_identity_principal=$token_file" "$@"
   await_start dispatch_identity_issuer "$dispatch_identity_issuer_pid" 60 "dev-oidc-issuer to report its URL" \
     grep -q 'issuer listening url=' "$log"
   url=$(sed -n 's/.*issuer listening url=\([^ ]*\).*/\1/p' "$log" | head -n1)
   [ -n "$url" ] || fail "dev-oidc-issuer reported no URL in $log"
   [ -s "$token_file" ] || fail "dev-oidc-issuer wrote no token into $token_file"
+  dispatch_identity_issuer_url=$url
   dispatch_identity_listener_env=(
     ENVOY_OIDC_ISSUER="$url"
     ENVOY_OIDC_AUDIENCE="$dispatch_identity_audience"

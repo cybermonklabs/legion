@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -116,21 +117,33 @@ func (r *outbox) taskWaitDue(ctx context.Context, row record.OutboxRow, due reco
 	}
 	for _, taskWait := range snapshot.TaskWaits() {
 		if taskWait.ID == due.ID {
-			return true, r.deliverTaskWait(ctx, row, taskWait, client)
+			return true, r.deliverTaskWait(ctx, row, snapshot, taskWait, client)
 		}
 	}
 	return true, nil
 }
 
-func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, taskWait report.TaskWait, client dispatch.TaskWaitClient) error {
+func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait,
+	client dispatch.TaskWaitClient,
+) error {
 	if !taskWait.Current {
-		return nil
+		return taskWaitNotCurrent(snapshot, taskWait)
 	}
 	if taskWait.WakeAt.After(r.now()) {
 		return wait.Until(taskWait.WakeAt, "the task wait deadline has not arrived")
 	}
 	launch, found, err := store.TaskWaitLaunch(ctx, r.pool, row.Issue, taskWait.Task, taskWait.Attempt, taskWait.Launch)
-	if err != nil || !found || launch.EndedAt != nil || launch.Session != taskWait.Session {
+	if err != nil || !found || launch.Session != taskWait.Session {
+		return err
+	}
+	ended, err := store.TaskProcessEnded(ctx, r.pool, launch)
+	if err != nil {
+		return err
+	}
+	if ended || taskWaitScopeEnded(snapshot, taskWait) {
+		// Nobody is there to hear that the time came, or Dispatch refuses the launch for ever. The end of the wait lets the
+		// next launch start.
+		_, err := client.EndTaskWait(ctx, row.Issue, taskWait.ID, launch.TaskWaitProof())
 		return err
 	}
 	work, ok := r.dispatch.(dispatch.TaskWorkflowClient)
@@ -138,10 +151,10 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, task
 		return fmt.Errorf("cannot read task authority for wait %s", taskWait.ID)
 	}
 	eligible, err := work.TaskLaunchEligible(ctx, launch.TaskLaunch, taskWait.Session, launch.TaskLaunchProof)
-	if taskCustodyRefusal(err) {
-		return nil
+	if taskCustodyRefusal(err) || err == nil && !eligible {
+		return r.refusedTaskWait(ctx, row.Issue, taskWait.ID, client)
 	}
-	if err != nil || !eligible {
+	if err != nil {
 		return err
 	}
 	paused, err := store.ReadOnly(ctx, r.pool, "read the task wait's project pause", func(ctx context.Context, tx pgx.Tx) (bool, error) {
@@ -166,4 +179,55 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, task
 	}
 	_, err = client.EndTaskWait(ctx, row.Issue, taskWait.ID, launch.TaskWaitProof())
 	return err
+}
+
+func taskWaitNotCurrent(snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait) error {
+	attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
+	if taskWait.EndedAt != nil || !found || !attempt.Current || attempt.Report != nil || attempt.TaskKey != taskWait.Task ||
+		len(attempt.Launches) == 0 {
+		return nil
+	}
+	// A fold revokes the attempt for good, and Dispatch then asks for the release of the attempt's slot.
+	if slices.ContainsFunc(taskSlots(snapshot), func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Attempt == taskWait.Attempt && slot.ReleaseRequired
+	}) {
+		return nil
+	}
+	launch := attempt.Launches[len(attempt.Launches)-1]
+	if launch.Retired || launch.Number != taskWait.Launch || launch.Session != taskWait.Session {
+		return nil
+	}
+	return wait.Routine(wait.Errorf("task wait %s is not current while its launch %d stands; its deadline waits for it to be current again",
+		taskWait.ID, taskWait.Launch))
+}
+
+func taskWaitScopeEnded(snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait) bool {
+	attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
+	return found && slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+		return launch.Number == taskWait.Launch && launch.ScopeEndedAt != nil
+	})
+}
+
+// refusedTaskWait reads the wait again after Dispatch refused its launch. A close between the row's read and its launch
+// check makes the wait not current. A wait that is current again runs again: a reopen after that close, or a refusal that
+// passes, such as a team whose architect is away for a moment, lets Dispatch take the launch again. A stop of the issue ends
+// the launch's process, and the row then ends the wait as the wait of an ended process.
+func (r *outbox) refusedTaskWait(ctx context.Context, issue, id string, client dispatch.TaskWaitClient) error {
+	snapshot, err := client.WorkflowSnapshot(ctx, issue)
+	if dispatch.Missing(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, taskWait := range snapshot.TaskWaits() {
+		if taskWait.ID != id {
+			continue
+		}
+		if taskWait.Current {
+			return wait.Errorf("Dispatch refused the launch of task wait %s, which is current again; its deadline runs again", id)
+		}
+		return taskWaitNotCurrent(snapshot, taskWait)
+	}
+	return nil
 }
