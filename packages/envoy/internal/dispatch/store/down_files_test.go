@@ -289,6 +289,11 @@ func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []dow
 	return walks
 }
 
+// downRangesPerPart is how many ranges of down files a part of the walk checks side by side: a range keeps pg_dump and its
+// PostgreSQL backend busy, about a core and a half, so two fill the three CPUs a part reserves (cpu:3). A part that runs
+// past about 41 s fails, because the test gives up 13 s before its 60 s deadline. BUILD.bazel's _DOWN_FILE_PARTS sets how
+// many parts there are: with 10 parts and 178 down files the slowest part took 21.6 to 24.1 s (#21573), so measure the
+// parts again before the walk passes about 300 down files.
 const downRangesPerPart = 2
 
 func downRangesOfPart(ranges []downRange, index, count int) []downRange {
