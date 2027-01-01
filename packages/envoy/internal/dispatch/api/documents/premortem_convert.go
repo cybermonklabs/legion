@@ -84,6 +84,28 @@ func (report *PremortemReport) shape(reader *texttrees.Reader) {
 	report.texts(reader.Text)
 }
 
+func (report *PremortemReport) nodes() (live, gone []string) {
+	size := 5
+	for index := range report.Risks {
+		size += 1 + len(report.Risks[index].PreventedBy)
+	}
+	nodes := make([]string, 0, size)
+	nodes = append(nodes, report.Document.Address, report.Lens.On, refs.StoreRef(graphstore.KindLensKind, report.Lens.Kind))
+	if report.Document.MovedTo != nil {
+		nodes = append(nodes, *report.Document.MovedTo)
+	}
+	if report.Lens.Address != nil {
+		nodes = append(nodes, *report.Lens.Address)
+	}
+	for index := range report.Risks {
+		if address := report.Risks[index].Address; address != nil {
+			nodes = append(nodes, *address)
+		}
+		nodes = append(nodes, report.Risks[index].PreventedBy...)
+	}
+	return nodes, nil
+}
+
 type PremortemMapError struct {
 	Entry   int
 	Risk    int
@@ -410,30 +432,12 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	}
 	checks := make(map[string]premortemCheck, len(named))
 	owed := map[string]error{}
-	owing, err := owedDocuments(ctx, q, targets)
+	indexed, unread, err := graphkit.SplitOwedBlocks(ctx, q, who, targets)
 	if err != nil {
 		return nil, nil, err
 	}
-	refusals := map[refs.Target]error{}
-	indexed := make([]refs.Target, 0, len(targets))
-	for _, target := range targets {
-		if document, _, addressed := strings.Cut(target.ID, "#"); !addressed || !slices.Contains(owing, document) {
-			indexed = append(indexed, target)
-			continue
-		}
-		_, _, isOwed, err := graphkit.OwedBlock(ctx, q, who, "", target.ID)
-		var refusal *apicode.Refused
-		switch {
-		case errors.As(err, &refusal) && refusal.Code == apicode.BlockIndexOwed:
-			refusals[target] = refusal
-		case err != nil:
-			return nil, nil, err
-		case !isOwed:
-			indexed = append(indexed, target)
-		}
-	}
 	for address, target := range named {
-		if refusal, refused := refusals[target]; refused {
+		if refusal := unread[target]; refusal != nil {
 			owed[address] = refusal
 		}
 	}
