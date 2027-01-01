@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func namedVersion(ctx context.Context, tx pgx.Tx, service *Service, artifactID string) error {
+func joinedNamedVersion(ctx context.Context, tx pgx.Tx, service *Service, artifactID string) error {
 	written, err := service.NamedVersion(ctx, artifactID, "After the edit", editingSession)
 	if err != nil {
 		return err
@@ -70,7 +70,7 @@ func TestTheVersionOfAnEditStoresTheTokenOfItsDocument(t *testing.T) {
 						return err
 					}
 				}
-				return namedVersion(ctx, tx, service, artifactID)
+				return joinedNamedVersion(ctx, tx, service, artifactID)
 			}); err != nil {
 				t.Fatalf("the edit and its version: %v", err)
 			}
@@ -121,7 +121,7 @@ func TestAnEditAndItsVersionMakeTheDocumentsTokenOnce(t *testing.T) {
 				if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Body", With: "Changed"}}, editingSession, guard); err != nil {
 					return err
 				}
-				return namedVersion(ctx, tx, service, artifactID)
+				return joinedNamedVersion(ctx, tx, service, artifactID)
 			}); err != nil {
 				t.Fatalf("the edit and its version: %v", err)
 			}

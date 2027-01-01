@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  An agent's edit works out its document's token once in place of up to three times, and in pieces,
+  so that the token of a long document needs no copy of the document as JSON. Tokens, guards and
+  answers stay the same.
+time: 2027-01-01T02:10:00Z
+custom:
+    Issue: edit-makes-its-token-once
