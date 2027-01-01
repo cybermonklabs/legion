@@ -226,6 +226,18 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 	}
 }
 
+func TestAStepThatIsNotCarriedIsRefused(t *testing.T) {
+	t.Parallel()
+	listener, jsread := serviceOccupant(config.NATSListener), serviceOccupant(config.NATSJSRead)
+	r := newPlacementRig(t, config.NATSListener, config.NATSJSRead)
+	step, err := natslayout.StepFromTags([]string{natslayout.StepTag(natslayout.StepNative)})
+	require.NoError(t, err)
+	require.Equal(t, natslayout.StepNative, step, "the declaration knows the step")
+	for _, occupant := range []natslayout.Occupant{listener, jsread, sessionOccupant} {
+		r.refusedAs(t, "layout_unknown", occupant, natslayout.StepTag(natslayout.StepNative))
+	}
+}
+
 // With no step tag, which the default render carries, the auth service places every client in the
 // account BROKER_NATS_ACCOUNT names: a client of each kind config declares (config.NATSServiceKinds),
 // ClickHouse's reader, a session, and the operator in each phase of the
