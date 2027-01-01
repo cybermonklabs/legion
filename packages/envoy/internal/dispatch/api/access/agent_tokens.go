@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -158,7 +160,7 @@ func (s *Server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, tokens)
+	routing.WriteJSON(w, http.StatusOK, tokens)
 }
 
 // agentTokensOf is every personal agent token of owner's that the request reaches, newest first, the
@@ -297,7 +299,7 @@ func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
+	routing.WriteJSON(w, http.StatusCreated, CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
 }
 
 // updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
@@ -419,7 +421,7 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, token)
+	routing.WriteJSON(w, http.StatusOK, token)
 }
 
 // tokenWords is the set the personal token APIs accept, including the read-only marker.
@@ -582,7 +584,7 @@ func (s *Server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) revokeAgentTokenOf(ctx context.Context, rule store.OwnerRule, id, by string, reach agentTokenReach) (bool, error) {
+func (s *Server) revokeAgentTokenOf(ctx context.Context, rule ownerrule.Rule, id, by string, reach agentTokenReach) (bool, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return false, err

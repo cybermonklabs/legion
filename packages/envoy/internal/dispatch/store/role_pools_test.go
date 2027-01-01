@@ -30,7 +30,6 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	}
 	var listeners = map[string]string{
 		"dispatch-listener test": "listener: hub",
-		"dispatch-event-relay":   "listener: event relay",
 		"dispatch-outbox-listen": "listener: outbox LISTEN",
 	}
 	wantFields["listen"] = len(listeners)
@@ -52,8 +51,8 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	}
 	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize, "document checks": DocumentChecksPoolSize, "background index builds": IndexBuildConnections}
 	rows := PoolTable()
-	if len(rows) != 21 {
-		t.Errorf("pool inventory has %d rows, want 21", len(rows))
+	if len(rows) != 20 {
+		t.Errorf("pool inventory has %d rows, want 20", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -95,13 +94,13 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 		connections  int
 		leaseCallers int
 	}{
-		{roles.Of(roles.API), 77, 0},
+		{roles.Of(roles.API), 76, 0},
 		{roles.Of(roles.Rooms), 70, 0},
 		{roles.Of(roles.Worker), 140, 50},
-		{roles.Of(roles.API, roles.Rooms), 77, 0},
-		{roles.Of(roles.API, roles.Worker), 141, 50},
+		{roles.Of(roles.API, roles.Rooms), 76, 0},
+		{roles.Of(roles.API, roles.Worker), 140, 50},
 		{roles.Of(roles.Rooms, roles.Worker), 140, 50},
-		{roles.All, 141, 50},
+		{roles.All, 140, 50},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -492,7 +491,6 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	roomsPool := openRolePoolStore(t, dsn, WithRoles(rooms)).Pool
 	_, err = roomsPool.Horizon()
 	checkOutsideRoles(t, err, "event horizon", rooms)
-	checkListenerOutsideRoles(t, roomsPool, RelayListenerApplicationName, "listener: event relay", rooms)
 	openTestPool(t, roomsPool.EventWakes)
 
 	workerPool.Close()
@@ -557,7 +555,6 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				name string
 				want string
 			}{
-				{RelayListenerApplicationName, prefixed("dispatch-event-relay")},
 				{OutboxListenerApplicationName, prefixed("dispatch-outbox-listen")},
 				{"dispatch-listener test", SessionName("dispatch-listener test", row.identity)},
 				{"custom test", SessionName("custom test", row.identity)},
