@@ -20,8 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -91,13 +95,13 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return documents.LockRemovedDocumentForTest(ctx, tx, document)
 	}
 	requestKey := func(ctx context.Context, tx pgx.Tx) error {
-		return core.HoldRequestKeyUntilBound(context.WithValue(ctx, core.RequestKeyClaimKey{}, claim), tx)
+		return conversations.HoldRequestKeyUntilBound(context.WithValue(ctx, core.RequestKeyClaimKey{}, claim), tx)
 	}
 	marks := func(mode core.PersonMarksLockForTest) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return core.LockPersonMarksForTest(ctx, tx, login, mode) }
 	}
 	agentArtifacts := func(ctx context.Context, tx pgx.Tx) error {
-		return core.LockAgentArtifactsForTest(ctx, tx, "ses_lock_waits")
+		return documentkit.LockAgentArtifactsForTest(ctx, tx, "ses_lock_waits")
 	}
 	issueTree := func(ctx context.Context, tx pgx.Tx) error { return core.LockIssueTreeForTest(ctx, tx, "WAIT-1") }
 	specTerms := func(ctx context.Context, tx pgx.Tx) error { return core.LockSpecTermsForTest(ctx, tx, "WAIT-1") }
@@ -127,7 +131,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	agentRoot := func(ctx context.Context, tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			core.QueueOwnAgentReplyRootLockForTest(b, message)
+			conversationkit.QueueOwnAgentReplyRootLockForTest(b, message)
 			return nil
 		})
 	}
@@ -135,20 +139,20 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return access.LockSessionMovesForTest(ctx, tx, "ses_lock_waits")
 	}
 	externalCreate := func(ctx context.Context, tx pgx.Tx) error {
-		return core.LockExternalIssueCreationForTest(ctx, tx, "acme/widgets#47")
+		return issuekit.LockExternalIssueCreationForTest(ctx, tx, "acme/widgets#47")
 	}
 	provenSessions := func(ctx context.Context, tx pgx.Tx) error { return access.LockProvenSessionsForTest(ctx, tx, "WAIT") }
 	provenSessionsShared := func(ctx context.Context, tx pgx.Tx) error {
 		return core.LockProvenSessionsSharedForTest(ctx, tx, "WAIT")
 	}
 	githubLink := func(ctx context.Context, tx pgx.Tx) error {
-		return core.LockGitHubIssueLinksForTest(ctx, tx, []string{"acme/widgets#1"})
+		return issuekit.LockGitHubIssueLinksForTest(ctx, tx, []string{"acme/widgets#1"})
 	}
-	goingWrites := func(ctx context.Context, tx pgx.Tx) error { return core.LockGoingWrites(ctx, tx, "WAIT-PLAN") }
+	goingWrites := func(ctx context.Context, tx pgx.Tx) error { return going.LockGoingWrites(ctx, tx, "WAIT-PLAN") }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
 		{Name: "an issue tree (LockDependencyTree)", Hold: issueTree, Wait: issueTree},
-		{Name: "the deployment's issue dependencies (LockDeploymentIssueDependencies)", Hold: core.LockDeploymentIssueDependenciesForTest, Wait: core.LockDeploymentIssueDependenciesForTest},
+		{Name: "the deployment's issue dependencies (LockDeploymentIssueDependencies)", Hold: issuekit.LockDeploymentIssueDependenciesForTest, Wait: issuekit.LockDeploymentIssueDependenciesForTest},
 		{Name: "a GitHub issue link (lockGitHubIssueLinks)", Hold: githubLink, Wait: githubLink},
 		{Name: "a root's spec terms (lockSpecTerms)", Hold: specTerms, Wait: specTerms},
 		{Name: "a person's marks, exclusive (lockPersonMarks)", Hold: marks(core.MarksAloneForTest), Wait: marks(core.MarksAloneForTest)},
@@ -175,7 +179,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 				return store.LockOwner(ctx, tx, store.IssueOwner("WAIT-2"))
 			},
 			Wait: func(ctx context.Context, tx pgx.Tx) error {
-				_, err := core.LockIssueOwnersForTest(ctx, tx, "WAIT-1", "WAIT-2")
+				_, err := issuekit.LockIssueOwnersForTest(ctx, tx, "WAIT-1", "WAIT-2")
 				return err
 			},
 		},

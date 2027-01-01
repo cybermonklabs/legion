@@ -248,6 +248,7 @@ go_test(
         "testpg_recovery_test.go",
         "testpg_reset_line_test.go",
         "testpg_test.go",
+        "unsaved_test.go",
         "virtual_test.go",
         "volumedelete_deleter_test.go",
         "volumedelete_reply_test.go",

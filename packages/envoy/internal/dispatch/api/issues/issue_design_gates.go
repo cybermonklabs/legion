@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -71,7 +72,7 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	publication := core.DesignGatePublication{
+	publication := issuekit.DesignGatePublication{
 		By: writer.Actor, Daemon: provesIssueDaemon(writer.Credential, key), Open: open, OpenPresent: openSent,
 	}
 
@@ -88,7 +89,7 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var stored issueDesignGates
-	stored.PublishedAt, stored.Open, err = core.WriteDesignGates(r.Context(), tx, issue, gates, publication)
+	stored.PublishedAt, stored.Open, err = issuekit.WriteDesignGates(r.Context(), tx, issue, gates, publication)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

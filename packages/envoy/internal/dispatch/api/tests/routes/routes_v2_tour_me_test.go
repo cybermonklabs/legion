@@ -27,13 +27,13 @@ func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 	alice := testserver.TourPerson("alice")
 	patch, get := tour.RequireMounted(t, http.MethodPatch, "/me/marks/{kind}/{id}"), tour.RequireMounted(t, http.MethodGet, "/me/marks/{kind}/{id}")
 	list := tour.RequireMounted(t, http.MethodGet, "/me/marks")
-	write := func(kind, id string, body any) core.MarkV2ForTest {
+	write := func(kind, id string, body any) inbox.MarkV2ForTest {
 		t.Helper()
 		response := tour.Send(t, patch, testserver.TourRequest{Path: map[string]string{"kind": kind, "id": id}, Body: body, As: alice}, "")
 		if response.Code != http.StatusOK {
 			t.Fatalf("write the %s mark on %s: %d %s", kind, id, response.Code, response.Body.String())
 		}
-		written := apitest.DecodeBody[core.MarkV2ForTest](t, response)
+		written := apitest.DecodeBody[inbox.MarkV2ForTest](t, response)
 		recipients := apitest.DecodeBody[map[string]json.RawMessage](t, response)["write_recipients"]
 		read := tour.Send(t, get, testserver.TourRequest{Path: map[string]string{"kind": kind, "id": id}, As: alice}, "")
 		if want := strings.TrimSuffix(read.Body.String(), "}\n") + `,"write_recipients":` + string(recipients) + "}\n"; recipients == nil || response.Body.String() != want {
@@ -43,7 +43,7 @@ func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 	}
 
 	issue := tour.Issue(t).Key
-	if fresh := apitest.DecodeBody[core.MarkV2ForTest](t, tour.Send(t, get, testserver.TourRequest{Path: map[string]string{"kind": "issue", "id": issue}, As: alice}, "")); fresh.Pinned == nil || *fresh.Pinned ||
+	if fresh := apitest.DecodeBody[inbox.MarkV2ForTest](t, tour.Send(t, get, testserver.TourRequest{Path: map[string]string{"kind": "issue", "id": issue}, As: alice}, "")); fresh.Pinned == nil || *fresh.Pinned ||
 		fresh.Seq == nil || *fresh.Seq != 0 || fresh.PinnedItems == nil || len(*fresh.PinnedItems) != 0 {
 		t.Fatalf("an issue mark nobody wrote reads %+v, want the default: unpinned, seq 0, no pinned items", fresh)
 	}
@@ -84,7 +84,7 @@ func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 	}
 
 	for _, query := range []url.Values{{"kind": {"issue"}, "id": {issue}}, {"id": {issue}}} {
-		listed := apitest.DecodeBody[core.PageForTest[core.MarkV2ForTest]](t, tour.Send(t, list, testserver.TourRequest{Query: query, As: alice}, ""))
+		listed := apitest.DecodeBody[core.PageForTest[inbox.MarkV2ForTest]](t, tour.Send(t, list, testserver.TourRequest{Query: query, As: alice}, ""))
 		if listed.Total != 1 || len(listed.Items) != 1 || listed.Items[0].Kind != "issue" || listed.Items[0].ID != issue || !*listed.Items[0].Pinned {
 			t.Fatalf("GET /api/v2/me/marks?%s answered %+v, want the one issue mark written", query.Encode(), listed)
 		}
@@ -125,7 +125,7 @@ func TestAnAskMarkSnoozesUntilATimeWakesOnNullAndRefusesTheRest(t *testing.T) {
 			}
 		}
 		read := apitest.WantStatus(t, "the mark after "+row.name, tour.Send(t, get, testserver.TourRequest{Path: path, As: alice}, ""), http.StatusOK)
-		stored := apitest.DecodeBody[core.MarkV2ForTest](t, read).SnoozedUntil
+		stored := apitest.DecodeBody[inbox.MarkV2ForTest](t, read).SnoozedUntil
 		if !row.snoozed {
 			if stored != nil {
 				t.Errorf("%s: the ask is snoozed until %s, want no snooze", row.name, *stored)
@@ -152,7 +152,7 @@ func TestV2BulkMarksWriteAllOrNothing(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the issue mark on %s: %d %s", key, response.Code, response.Body.String())
 		}
-		return *apitest.DecodeBody[core.MarkV2ForTest](t, response).Pinned
+		return *apitest.DecodeBody[inbox.MarkV2ForTest](t, response).Pinned
 	}
 	for _, refused := range []struct {
 		name   string
