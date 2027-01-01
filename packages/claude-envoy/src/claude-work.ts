@@ -313,6 +313,7 @@ export class ClaudeWork {
   #stoppedAt: number | undefined
   #readAt: number | undefined
   #historyAt: number | undefined
+  #placed = 0
   #state = noTasks()
   #changes: LoggedChange[] = []
   #changed = false
@@ -447,6 +448,7 @@ export class ClaudeWork {
     this.#stoppedAt = undefined
     this.#readAt = undefined
     this.#historyAt = undefined
+    this.#placed = 0
     this.#turns = [FIRST_TURN]
     this.#launches.clear()
     this.#planUpdates.clear()
@@ -583,7 +585,7 @@ export class ClaudeWork {
     const start = launch?.launch
     if (launch === undefined || start === undefined) return
     const shown = () => this.#subagents.list().find((row) => row.id === id)
-    const before = JSON.stringify(shown())
+    const before = JSON.stringify(this.#subagents.list())
     const changed = this.#changed
     this.#subagents.forget(id)
     this.#halted.delete(id)
@@ -627,7 +629,7 @@ export class ClaudeWork {
     }
     if (taken !== undefined)
       this.#subagents.endsIn(id, this.#endingOf(taken, Number.POSITIVE_INFINITY))
-    this.#changed = changed || JSON.stringify(shown()) !== before
+    this.#changed = changed || JSON.stringify(this.#subagents.list()) !== before
   }
 
   #endingOf({ at, queued }: Taken, now: number): number {
@@ -660,8 +662,10 @@ export class ClaudeWork {
       const agent = text(input?.["subagent_type"])
       const title = text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id
       rememberBoundedEntry(this.#launches, id, { agent, title }, WORK_ROWS_MAX)
-      if (child) this.#hear(id, at, { launch: { agent, title } })
-      else this.#mark(this.#subagents.start(id, { agent, at, title }, { at }))
+      if (child) {
+        this.#placed += 1
+        this.#hear(id, at, { launch: { agent, place: this.#placed, title } })
+      } else this.#mark(this.#subagents.start(id, { agent, at, title }, { at }))
       for (const [agentId, useId] of this.#waiting) {
         if (useId === id && !this.#agents.has(agentId)) {
           this.#waiting.delete(agentId)

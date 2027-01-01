@@ -1065,6 +1065,56 @@ test.each([
   },
 )
 
+test("a subagent's own subagent keeps the place of its launch among the session's subagents, in whatever order the records are read", () => {
+  const own = "toolu_own_launch"
+  const second = "toolu_nested_second"
+  const time = (seconds: number) =>
+    new Date(Date.parse("2026-12-19T18:40:00.000Z") + seconds * 1000).toISOString()
+  const session = (row: Row, seconds: number): Row => ({
+    ...JSON.parse(JSON.stringify(row).replaceAll(GRANDCHILD_CALL, own)),
+    agentId: undefined,
+    isSidechain: false,
+    timestamp: time(seconds),
+  })
+  const message = fields(childLaunch["message"])
+  const uses = JSON.stringify(message?.["content"] ?? [])
+  const root = [
+    session(childLaunch, 1),
+    session({ ...childAck, toolUseResult: { agentId: "aownlaunch", status: "async_launched" } }, 4),
+    { message: { content: "Go on.", role: "user" }, timestamp: time(5), type: "user" },
+  ]
+  const record = [
+    {
+      ...childLaunch,
+      message: {
+        ...message,
+        content: [...JSON.parse(uses), ...JSON.parse(uses.replaceAll(GRANDCHILD_CALL, second))],
+      },
+      timestamp: time(2),
+    },
+    { ...childAck, timestamp: time(3) },
+  ]
+  const launched = ["toolu_01Y7rZgsf4rMUG866nrnTQVK", own, GRANDCHILD_CALL, second]
+  for (const slots of orders(record.length, root.length)) {
+    const view = watching(Date.parse("2026-12-19T18:00:00.000Z"))
+    view.feed(nestedParent.slice(0, launchedChild + 1))
+    const read = root.flatMap((row, index) => [
+      ...record.filter((_, c) => slots[c] === index).map((child) => ({ child })),
+      { row },
+    ])
+    read.push(...record.filter((_, c) => slots[c] === root.length).map((child) => ({ child })))
+    for (const step of read) {
+      const published = view.shown.length
+      if ("row" in step) view.feed([step.row])
+      else view.work.child("a1086db7cc924ddaf", step.child)
+      if ("child" in step && step.child === record[1])
+        expect(view.shown.length, `read ${slots}`).toBe(published)
+      const ids = view.last().subagents.map(({ id }) => id)
+      expect(ids, `read ${slots}`).toEqual(launched.filter((id) => ids.includes(id)))
+    }
+  }
+})
+
 test("a queued notice that Claude Code removes counts as delivered, so its row leaves at the next turn", () => {
   const view = watching(BEFORE_ROWS)
   const told = stopAllOneEnded.findIndex(
