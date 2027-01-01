@@ -218,6 +218,10 @@ function RefusalLine({
   const draw = failed || (drawn && pending);
   if (draw !== drawn) setDrawn(draw);
   return draw ? (
-    <QueryError message={failed ? message : ANSWER_LINES.saving_field} onRetry={onRetry} />
+    <QueryError
+      message={failed ? message : ANSWER_LINES.saving_field}
+      onRetry={onRetry}
+      retrying={pending}
+    />
   ) : null;
 }

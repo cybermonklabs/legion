@@ -847,6 +847,13 @@ async function retryLandsOnIssueActions(
   await user.keyboard("{Enter}");
   await waitFor(() => expect(sent()).toBe(2));
   await afterFrameAndTasks();
+  expect(retry, `${line} Retry, while its write was out again`).toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+  await user.keyboard("{Enter}");
+  await afterFrameAndTasks();
+  expect(sent(), `${line} Retry, pressed again while its write was out`).toBe(2);
   expect(whereFocusIs(), `${line} Retry, while its write was out again`).toBe("button Retry");
   await act(async () => land());
   await waitFor(() => expect(retry).not.toBeInTheDocument());
