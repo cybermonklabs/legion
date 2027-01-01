@@ -544,6 +544,7 @@ func (s *Server) agentCommentReads(
 	if err != nil {
 		return nil, 0, err
 	}
+	access.KeepReader(ctx, viewer)
 	args[3] = access.VisibilityArgument(viewer)
 	var total int
 	if count != "" {

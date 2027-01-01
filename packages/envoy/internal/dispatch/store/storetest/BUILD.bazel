@@ -9,6 +9,7 @@ go_library(
     name = "storetest",
     srcs = [
         "base_message_index.go",
+        "beside.go",
         "causes.go",
         "check_rows.go",
         "clock.go",
@@ -76,6 +77,7 @@ go_library(
         "write_oracle_testhooks.go",
     ],
     embedsrcs = [
+        "outside_fence.txt",
         "outside_turn.txt",
         "testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",
     ],
@@ -98,6 +100,7 @@ go_library(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testservicetiming",
+        "//packages/envoy/testwait/slotwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -153,7 +156,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",

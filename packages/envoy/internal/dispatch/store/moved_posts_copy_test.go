@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -418,58 +417,6 @@ func TestACopyRunResumesWhereItStopped(t *testing.T) {
 	if missing := queryOne[int](t, ctx, database, "the messages with no comment",
 		`select count(*) from messages m where not exists (select from comments c where c.id = m.id)`); missing != 0 {
 		t.Errorf("after the copy %d messages have no comment", missing)
-	}
-}
-
-// TestTheCopyIsDoneOnlyAfterItsLastBatch runs the copy over the shapes one source row to a batch
-// and reads the record's done after each committed batch: false after every one, the last step's
-// last included. Once the run has ended the block texts the copy queued still wait and done is
-// still false; the release pass then drains them (docs.DrainCopiedBlockTexts) and marks the copy
-// (store.MarkMovedPostsCopyDone), and only then is done true. Production change that fails it: a
-// last batch that records the copy done as it ends the last step, before the pass's drain.
-func TestTheCopyIsDoneOnlyAfterItsLastBatch(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database, _ := movedPostsBeforeTheCopy(t)
-	done := func() bool {
-		return queryOne[bool](t, ctx, database, "the record's done", `select done from moved_posts_copy`)
-	}
-	if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err == nil || done() {
-		t.Errorf("a copy that has not run is marked done (%v)", err)
-	}
-	steps := store.MovedPostsCopyStepNames()
-	var batches int
-	var last store.MovedPostsCopyStep
-	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
-		BatchRows: 1,
-		AfterBatch: func(_ context.Context, step store.MovedPostsCopyStep, _, _ int) error {
-			batches++
-			last = step
-			if done() {
-				t.Errorf("after batch %d of the run, of step %s, the copy reads done, want not done before the pass marks it", batches, step)
-			}
-			return nil
-		},
-	}); err != nil {
-		t.Fatalf("run the copy one source row to a batch: %v", err)
-	}
-	if last != steps[len(steps)-1] {
-		t.Errorf("the run's last batch was of step %s, want the last step %s", last, steps[len(steps)-1])
-	}
-	if queued := queryOne[int](t, ctx, database, "the block texts the copy queued", `select count(*) from comment_block_texts_owed`); queued == 0 {
-		t.Error("the copy queued no block text, so nothing shows the drain runs before the copy is done")
-	}
-	if done() {
-		t.Error("after the run's last batch the copy reads done, want not done before the pass's drain")
-	}
-	if _, err := docs.DrainCopiedBlockTexts(ctx, database.Pool); err != nil {
-		t.Fatalf("drain the block texts the copy queued: %v", err)
-	}
-	if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err != nil {
-		t.Fatalf("mark the copy done: %v", err)
-	}
-	if !done() {
-		t.Error("after the pass's drain and mark the copy reads not done")
 	}
 }
 

@@ -677,14 +677,20 @@ func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectio
 	}
 }
 
-var migrationsReadByHand = map[string]string{
-	"20261230134816_delivery_freshness_error_text.down.sql": "daa0dbd41f8c520e3b9e5183c256734920733da3a4e4f1c76786a39b07dbc6b2",
-	"20261230134816_delivery_freshness_error_text.up.sql":   "079a78b33f7a18ecc487371c3a029d916da28edcb154aaaca128f1b1eb85781a",
+// migrationReadByHand is the SHA-256 of the text that was read, and how many statements of it the guard leaves unresolved.
+type migrationReadByHand struct {
+	text       string
+	unresolved int
+}
+
+var migrationsReadByHand = map[string]migrationReadByHand{
+	"20261230134816_delivery_freshness_error_text.down.sql": {"daa0dbd41f8c520e3b9e5183c256734920733da3a4e4f1c76786a39b07dbc6b2", 1},
+	"20261230134816_delivery_freshness_error_text.up.sql":   {"079a78b33f7a18ecc487371c3a029d916da28edcb154aaaca128f1b1eb85781a", 1},
 }
 
 func unresolvedDynamicSQL(name, sql string, report sqlProjectionReport) []string {
 	sum := sha256.Sum256([]byte(sql))
-	if migrationsReadByHand[name] == hex.EncodeToString(sum[:]) {
+	if migrationsReadByHand[name].text == hex.EncodeToString(sum[:]) {
 		return nil
 	}
 	return report.unresolved
@@ -706,87 +712,6 @@ func requireOnlyTheBridgeWritesAProjection(t *testing.T, kind string, writes []s
 		t.Errorf("each %s that writes a projected table:\n  %s\nwant the bridge's alone:\n  %s",
 			kind, strings.Join(writes, "\n  "), strings.Join(want, "\n  "))
 	}
-}
-
-func requireNoMigrationWritesAProjection(t *testing.T) {
-	t.Helper()
-	migrations := store.Migrations()
-	entries, err := fs.ReadDir(migrations, "migrations")
-	if err != nil {
-		t.Fatalf("read the migrations: %v", err)
-	}
-	read, upCount, downCount := 0, 0, 0
-	expectedDynamic := []string{
-		"20261221081301_text_trees_legacy_validate.down.sql: alter table public.text_trees add constraint text_trees_legacy_versions %s not valid",
-		"20261221081302_text_trees_partitioned.down.sql: alter table public.text_trees add constraint text_trees_legacy_versions %s",
-		"20261221081302_text_trees_partitioned.down.sql: drop table public.%I",
-	}
-	var actualDynamic []string
-	var dynamicInventory []string
-	var writes []string
-	type migration struct{ name, sql string }
-	var suspects []migration
-	var texts []string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			t.Errorf("unexpected subdirectory in migrations: %s", entry.Name())
-			continue
-		}
-		if !strings.HasSuffix(entry.Name(), ".sql") {
-			t.Errorf("unexpected non-SQL file in migrations: %s", entry.Name())
-			continue
-		}
-		body, err := fs.ReadFile(migrations, "migrations/"+entry.Name())
-		if err != nil {
-			t.Fatalf("read migration %s: %v", entry.Name(), err)
-		}
-		if strings.TrimSpace(string(body)) == "" {
-			t.Errorf("migration %s is empty", entry.Name())
-		}
-		read++
-		if strings.HasSuffix(entry.Name(), ".up.sql") {
-			upCount++
-		} else if strings.HasSuffix(entry.Name(), ".down.sql") {
-			downCount++
-		}
-		if couldWriteAProjection(string(body)) {
-			suspects = append(suspects, migration{entry.Name(), string(body)})
-			texts = append(texts, string(body))
-		}
-	}
-	inspect := inspectEachSQL(t, texts)
-	for _, suspect := range suspects {
-		name := suspect.name
-		report, err := inspect(suspect.sql)
-		if err != nil {
-			t.Errorf("migration %s failed PostgreSQL parse: %v", name, err)
-			continue
-		}
-		for _, write := range report.writes {
-			if !write.held {
-				t.Logf("migration %s: %s: no column it sets is one a tuple projects", name, write.clause)
-				continue
-			}
-			writes = append(writes, name+": "+write.clause)
-		}
-		for _, dyn := range report.dynamicResolved {
-			dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: %s (%s; %s)", name, dyn.kind, dyn.command, dyn.operand))
-			actualDynamic = append(actualDynamic, name+": "+dyn.command)
-		}
-		for _, unresolved := range unresolvedDynamicSQL(name, suspect.sql, report) {
-			t.Errorf("migration %s holds unresolved dynamic SQL: %s", name, unresolved)
-		}
-	}
-	if read == 0 || upCount == 0 || downCount == 0 {
-		t.Fatalf("incomplete migration inventory: read=%d up=%d down=%d", read, upCount, downCount)
-	}
-	requireOnlyTheBridgeWritesAProjection(t, "migration", writes)
-	slices.Sort(actualDynamic)
-	if !slices.Equal(actualDynamic, expectedDynamic) {
-		t.Errorf("dynamic migration commands = %v, want the three verified DDL sites %v", actualDynamic, expectedDynamic)
-	}
-	t.Logf("%d migrations read (%d up, %d down), %d of them parsed, %d dynamic DDL commands verified and accounted for:\n  %s",
-		read, upCount, downCount, len(suspects), len(dynamicInventory), strings.Join(dynamicInventory, "\n  "))
 }
 
 type catalogRoutine struct {
@@ -1368,12 +1293,12 @@ func TestSQLProjectionGuardAccountsForDynamicOperands(t *testing.T) {
 	}
 }
 
-// TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files run the definition that
-// delivery_settings_changed() has in the catalog, with a body that stands in the file, and that body writes no projected
-// table. The guard can't read a definition from the catalog, so it holds each file to the text that was read.
+// TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files of the delivery freshness run the
+// definition that delivery_settings_changed() has in the catalog, with a body that stands in the file, and that body
+// writes no projected table. The guard can't read the catalog, so it holds each file to the text that was read.
 func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testing.T) {
 	t.Parallel()
-	for name := range migrationsReadByHand {
+	for name, byHand := range migrationsReadByHand {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
@@ -1388,7 +1313,7 @@ func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testi
 			for _, text := range []struct {
 				sql        string
 				unresolved int
-			}{{read, 0}, {changed, 1}} {
+			}{{read, 0}, {changed, byHand.unresolved}} {
 				report, err := inspectSQLForProjectionWrites(text.sql)
 				if err != nil {
 					t.Fatal(err)

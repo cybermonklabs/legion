@@ -469,9 +469,7 @@ func (tour *RouteTour) SubscribeToDocument(t *testing.T, document string) string
 	if err := tour.Database.Pool.QueryRow(t.Context(), `select project_key, slug from artifacts where id = $1`, document).Scan(&project, &slug); err != nil {
 		t.Fatalf("read the document %s: %v", document, err)
 	}
-	session := "session-tour-subscriber-" + uuid.NewString()[:8]
-	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{contracts.DispatchDocumentSubject(project, slug, ">")}}})
-	return session
+	return tour.subscriber(t, project, contracts.DispatchDocumentSubject(project, slug, ">"))
 }
 
 func (tour *RouteTour) UnloadableDocument(t *testing.T) string {

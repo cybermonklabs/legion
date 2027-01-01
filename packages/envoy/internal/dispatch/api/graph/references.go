@@ -144,7 +144,7 @@ func (s *Server) readReferences(
 	pinRemoved := node.Pin != nil && node.Pin.State == "removed"
 	readEdges := !nodeOnly && !pinRemoved && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
-		safe, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+		safe, _, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return GraphReferencesRead{}, false

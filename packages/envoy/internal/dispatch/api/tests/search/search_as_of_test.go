@@ -4,10 +4,12 @@ package search_test
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +37,7 @@ import (
 
 const searchAtCutQuery = "wibbleflorp"
 
-func fillOfflineTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
+func fillOfflineTextVersionsPast(t testing.TB, database *store.Store, cut asof.Cut) {
 	t.Helper()
 	apitest.FillTextVersionsPastWith(t, database, cut, func() {
 		if err := filltest.ToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
@@ -171,14 +173,96 @@ func requireNoWord(t *testing.T, answer searchAnswer, word, why string) {
 	}
 }
 
+// The pages of a search at a past time hold the hundred comments that its reader may read and that hold
+// the word most often, in that order and none beyond, though comments of a private project and
+// comments deleted since hold it more often. This does not prove that the ranking keeps exactly a
+// hundred: one that keeps more costs time and changes no answer, so no answer can show it.
+func TestTheBestHundredCommentsAtACutFillThePages(t *testing.T) {
+	t.Parallel()
+	const beyond = 6
+	w := newSearchAtCutWorld(t, "BORDER", "Keep the light", "The keeper's notes.")
+	hidden := apitest.CreateInteractionIssue(t, w.handler, "BORDERH", "Keep the other light", "Other notes.").Key
+	body := func(times int) string { return strings.TrimSpace(strings.Repeat("lagoon ", times)) }
+	readable := make([]string, contracts.SearchKindDepth+beyond)
+	for index := range readable {
+		readable[index] = w.Comment(t, body(len(readable)-index))
+	}
+	for index := range 4 {
+		apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+hidden+"/comments", map[string]any{"body": body(len(readable) + 10 + index)}, "alice")
+	}
+	deleted := []string{w.Comment(t, body(len(readable)+1)), w.Comment(t, body(len(readable)+2))}
+	testserver.MakeProjectPrivate(t, w.database, *api.ServerDepsForTest(w.served), "BORDERH")
+	cut := w.Cut(t)
+	apitest.AwaitDatabasePast(t, w.database, cut.Time())
+	for _, id := range deleted {
+		apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice")
+	}
+	w.Fill(t, cut)
+	hold := func(name string, query url.Values) {
+		t.Helper()
+		var got []string
+		for offset := 0; offset <= contracts.SearchKindDepth; offset += searchkit.SearchMaxLimit {
+			query.Set("limit", strconv.Itoa(searchkit.SearchMaxLimit))
+			query.Set("offset", strconv.Itoa(offset))
+			page := w.searchAtAs(t, query, cut, "bob")
+			if page.Total != len(readable) || page.Reachable != contracts.SearchKindDepth || page.Degraded != "" {
+				t.Errorf("%s: the page at %d counts %d, reaches %d and is degraded %q, want %d, %d and not", name, offset, page.Total, page.Reachable, page.Degraded, len(readable), contracts.SearchKindDepth)
+			}
+			for _, result := range page.Results {
+				got = append(got, result.ID)
+			}
+		}
+		if want := readable[:contracts.SearchKindDepth]; !slices.Equal(got, want) {
+			t.Errorf("%s: the pages hold %d comments, want the best %d in order:\n got %v\nwant %v", name, len(got), len(want), got, want)
+		}
+	}
+	hold("by words alone", apitest.Keywords("lagoon"))
+	hold("by meaning", meaning("lagoon"))
+	hold("by meaning in one project", url.Values{"q": {"lagoon"}, "project": {"BORDER"}})
+	*api.ServerSearchBesideWaitForTest(w.served) = apitest.PastTheRun
+	hold("by meaning on two connections", meaning("lagoon"))
+	testserver.AwaitBackgroundWrites(t, w.served)
+	if len(testserver.SearchRecordsWhere(t, w.database, "steps @> $1::jsonb", `[{"name":"second_connection","outcome":"ok"}]`)) == 0 {
+		t.Error("no search got a second connection, want one at least for the last pages")
+	}
+}
+
+// A search at a past time counts no direct post, and no direct post takes the place of a comment in
+// its list. One comment of an issue holds the word once. One direct post holds it once too, and as
+// many as a list can show of one kind hold it twice, so each of these ranks before the comment.
+func TestASearchAtACutCountsNoDirectPost(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "DRCT", "Keep the light", "The keeper's notes.")
+	comment := w.Comment(t, "lagoon")
+	apitest.SeedExec(t, w.database, "the direct posts and their versions", `
+		with posts as (
+			insert into comments (author, body, direct_session_id)
+			select '{"kind":"user","id":"alice"}', case when n = 0 then 'lagoon' else 'lagoon lagoon' end, $1
+			  from generate_series(0, $2::int) n
+			returning id, body, created_at
+		)
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		select 'comment', id::text, null, 'DRCT', 0, 0, created_at, body, 'event', search_vector('', search_text(body)) from posts`,
+		apitest.DirectSession, contracts.SearchKindDepth)
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	for name, query := range map[string]url.Values{"by words alone": apitest.Keywords("lagoon"), "by meaning": meaning("lagoon")} {
+		at := w.searchAt(t, query, cut)
+		if at.Total != 1 || len(at.Results) != 1 || at.hit("comment", comment) == nil {
+			t.Errorf("%s: the search at the cut counts %d and lists %+v, want the comment %s alone", name, at.Total, at.Results, comment)
+		}
+	}
+}
+
 func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASKW", "Chart the lagoon soundings", "The survey's first notes.")
 	kept := w.Comment(t, "The beacon tower stands on the point.")
 	changed := w.Comment(t, "The ferry leaves at dawn.")
-	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Which sextant do we keep?", "Brass", "Steel")
+	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Which sextant do we keep for the soundings?", "Brass", "Steel")
 	notes := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides.\n")
 	tugboat := w.Comment(t, "The tugboat idles.")
+	windlass := w.Message(t, "The windlass turns for the soundings, and the soundings wait.")
 	var tugboatWritten time.Time
 	if err := w.database.Pool.QueryRow(t.Context(), `select created_at from comments where id = $1`, tugboat).
 		Scan(&tugboatWritten); err != nil {
@@ -223,12 +307,13 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		return query
 	}
 	betweenEdits := tugboatWritten.Add(tugboatEdited.Sub(tugboatWritten) / 2).Format(time.RFC3339Nano)
-	wholeReads := []struct {
+	type wholeRead struct {
 		name       string
 		query      url.Values
 		kind, id   string
 		atCut, now bool
-	}{
+	}
+	wholeReads := []wholeRead{
 		{"status: the issue's status at the cut", filtered("beacon", "status", "triage"), "comment", kept, true, false},
 		{"status: the issue's status after the cut", filtered("beacon", "status", "backlog"), "comment", kept, false, true},
 		{"updated_since between the comment's writing and its edit before the cut", filtered("tugboat", "updated_since", betweenEdits), "comment", tugboat, true, true},
@@ -237,6 +322,25 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		{"author: another author", filtered("beacon", "author", "bob"), "comment", kept, false, false},
 		{"stop words and an excluded word that the post's text at the cut does not hold", apitest.Keywords("the -ferry"), "comment", kept, true, true},
 		{"stop words and an excluded word that the post's text at the cut holds", apitest.Keywords("the -ferry"), "comment", changed, false, true},
+	}
+	for _, item := range []struct {
+		word, kind, id string
+		holdsItNow     bool
+	}{
+		{"lagoon", "issue", w.issue, false}, {"sextant", "ask", ask, true}, {"windlass", "comment", windlass, true},
+	} {
+		for _, filter := range []struct {
+			name, value string
+			atCut, now  bool
+		}{
+			{"status", "triage", true, false}, {"status", "backlog", false, true},
+			{"author", "alice", true, true}, {"author", "bob", false, false},
+			{"updated_since", cut.Time().Add(-time.Hour).Format(time.RFC3339Nano), true, true},
+			{"updated_since", cut.Time().Format(time.RFC3339Nano), false, false},
+		} {
+			wholeReads = append(wholeReads, wholeRead{"the " + item.kind + " by its " + filter.name, filtered(item.word, filter.name, filter.value),
+				item.kind, item.id, filter.atCut, filter.now && item.holdsItNow})
+		}
 	}
 	for _, row := range wholeReads {
 		now := searchAnswer{SearchResponse: w.searchNow(t, row.query)}
@@ -262,6 +366,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		{"ferry", "comment", changed, []string{"hovercraft", "dusk"}},
 		{"beacon", "comment", kept, nil},
 		{"sextant", "ask", ask, []string{"quadrant"}},
+		{"windlass", "comment", windlass, nil},
 		{"almanac", "document", notes.ID, []string{"gazetteer"}},
 	}
 	for _, row := range found {
@@ -274,8 +379,27 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		if !strings.Contains(hit.Snippet, "<mark>") {
 			t.Errorf("the %s %s found for %q at the cut has the snippet %q, which marks no word", row.kind, row.id, row.word, hit.Snippet)
 		}
+		if hit.Owner.Title != "Chart the lagoon soundings" || hit.Owner.Status != model.IssueStatusTriage {
+			t.Errorf("the %s %s found for %q at the cut has the owner %+v, want its issue's title and status at the cut", row.kind, row.id, row.word, hit.Owner)
+		}
 		for _, later := range row.later {
 			requireNoWord(t, at, later, "the search at the cut for "+row.word)
+		}
+	}
+	for _, query := range []url.Values{apitest.Keywords("soundings"), filtered("soundings", "author", "alice")} {
+		at := w.searchAt(t, query, cut)
+		for _, item := range [][2]string{{"issue", w.issue}, {"ask", ask}, {"comment", windlass}} {
+			var want float64
+			if err := w.database.Pool.QueryRow(t.Context(), `
+				select ts_rank_cd(v.search, plainto_tsquery('english', 'soundings'), 32)::float8 / 61
+				  from public.search_text_versions v
+				 where v.kind = $1 and v.id = $2 and v.started_at <= $3
+				 order by v.event_seq desc limit 1`, item[0], item[1], cut.Time()).Scan(&want); err != nil {
+				t.Fatalf("rank the version of the %s %s at the cut: %v", item[0], item[1], err)
+			}
+			if hit := at.hit(item[0], item[1]); hit == nil || math.Abs(hit.Rank-want) > 1e-9 {
+				t.Errorf("the search at the cut for %s answers the %s %s as %+v, want it with the rank %v of its version at the cut", query.Encode(), item[0], item[1], hit, want)
+			}
 		}
 	}
 	if gone := w.searchAt(t, apitest.Keywords("ferry"), cut); gone.Total == 0 {
@@ -323,14 +447,17 @@ func aPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T, options t
 		laterRope.hit("ask", changed).Rank <= laterKeywords.hit("ask", changed).Rank {
 		t.Fatalf("at the later cut the edited ask's window does not add to its rank for \"rope\": %+v, %+v", laterRope.Results, laterKeywords.Results)
 	}
+	if laterRope.hit("ask", changed).BlockID == nil {
+		t.Errorf("at the later cut the edited ask, which its words and its window find for \"rope\", names no block")
+	}
 
 	for _, query := range []url.Values{meaning(searchAtCutQuery), {"q": {searchAtCutQuery}, "author": {"alice"}}} {
 		at := w.searchAt(t, query, cut)
 		if at.Degraded != "" {
 			t.Fatalf("the search at the cut for %s is degraded (%s): its meaning arms did not run", query.Encode(), at.Degraded)
 		}
-		if at.hit("ask", unchanged) == nil {
-			t.Errorf("the meaning search at the cut for %s misses the ask the cut left alone: %+v", query.Encode(), at.Results)
+		if hit, want := at.hit("ask", unchanged), 0.4*0.9/61; hit == nil || math.Abs(hit.Rank-want) > 1e-6 {
+			t.Errorf("the meaning search at the cut for %s answers the ask the cut left alone as %+v, want it with the rank %v of its window", query.Encode(), hit, want)
 		}
 		if at.hit("ask", changed) != nil {
 			t.Errorf("the meaning search at the cut for %s finds the ask edited after the cut by its window", query.Encode())
@@ -440,8 +567,13 @@ func TestAnIssueSearchAtACutOfOneProjectReadsThatProjectAlone(t *testing.T) {
 	if every := w.searchAt(t, issues(url.Values{}), cut); every.hit("issue", w.issue) == nil || every.hit("issue", near) == nil {
 		t.Fatalf("the issue search of every project at the cut misses %s or %s: %+v", w.issue, near, every.Results)
 	}
-	if scoped := w.searchAt(t, issues(url.Values{"project": {project}}), cut); scoped.hit("issue", w.issue) == nil || scoped.hit("issue", near) != nil {
+	scoped := w.searchAt(t, issues(url.Values{"project": {project}}), cut)
+	if scoped.hit("issue", w.issue) == nil || scoped.hit("issue", near) != nil {
 		t.Errorf("the issue search of %s at the cut answers %+v, want %s and not %s of %s", project, scoped.Results, w.issue, near, other)
+	}
+	api.ServerDetachedForTest(w.served).Wait()
+	if record := oneSearchRecord(t, w.database, "id = $1::uuid", scoped.SearchID); record.Shape != searchkit.SearchShapeMeaningAsOfScopedForTest {
+		t.Errorf("the issue search of %s at the cut records the shape %q, want %q", project, record.Shape, searchkit.SearchShapeMeaningAsOfScopedForTest)
 	}
 	sent := searchStatementSent(t, statements, w.handler,
 		testserver.WithAsOf(t, "/api/v1/search/results?"+issues(url.Values{"project": {project}}).Encode(), cut), cut.String(), "meaning statements",
@@ -812,13 +944,16 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 		if shape := searchShapeOf(t, w.served, w.database, at.SearchID); !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 			t.Errorf("%s at the cut ran as %q, so no arm over meaning_vectors answered it", search.name, shape)
 		}
+		if asked := testserver.SearchRecordsWhere(t, w.database, "id = $1 and steps @> $2::jsonb", at.SearchID, `[{"name":"second_connection"}]`); len(asked) != 0 {
+			t.Errorf("%s at the cut asked for a second connection beside those of its vector queue", search.name)
+		}
 		if found := at.hit("ask", ask) != nil; found != search.found {
 			t.Errorf("%s at the cut finds the seeded ask: %t, want %t", search.name, found, search.found)
 		}
 	}
 	parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Project: other, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}
-	mainSQL, err := asof.Bind(cutMainMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, searchkit.MeaningOneProjectForTest), cut)
+	mainSQL, err := asof.Bind(cutMainMeaningQuery(t, store.TextVersions{Cut: cut.Time()}, true, searchkit.MeaningOneProjectForTest), cut)
 	if err != nil {
 		t.Fatalf("bind main's statement of one project to the cut: %v", err)
 	}

@@ -857,10 +857,10 @@ function agentMessage(session: string, marker: string): Promise<unknown> {
 }
 
 function roleMessage(marker: string): Promise<unknown> {
-  return asPerson("POST", `/api/v1/issues/${encodeURIComponent(issueKey)}/messages`, {
-    body: `${marker} - a direct message to role:${role}.`,
+  return asPerson("POST", `/api/v1/issues/${encodeURIComponent(issueKey)}/comments`, {
+    body: `${marker} - a message to role:${role}.`,
     delivery: "aside",
-    target: `role:${role}`,
+    mentions: [{ target: `role:${role}` }],
   });
 }
 

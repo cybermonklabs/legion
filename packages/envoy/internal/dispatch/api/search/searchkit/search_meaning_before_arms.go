@@ -224,6 +224,22 @@ func searchAsOfMeaningQueryWithin(versions store.TextVersions, ranksFirst bool, 
 }
 
 func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds SearchKinds) string {
+	return searchAsOfMeaningArms(cut, scope, seen, kinds) + searchAsOfMeaningPage(cut, ranksFirst, exclude, seen, kinds)
+}
+
+func searchAsOfMeaningPage(cut string, ranksFirst bool, exclude string, seen int, kinds SearchKinds) string {
+	counted := "kinds"
+	if ranksFirst {
+		counted = "(select kind, id from kinds union all select kind, id from text_others"
+		if exclude != "" {
+			counted += " where not (" + exclude + ")"
+		}
+		counted += ") counted"
+	}
+	return searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds|searchMeaningUnindexedKinds, searchRankedLegs, counted)
+}
+
+func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kinds SearchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
 	issueThen := asof.IssueThen("present_issue", cut, "i", "key", "project_key", "title", "status", "created_by", "updated_at")
 	issue := `meaning_issue_candidates as (
@@ -263,9 +279,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                where k.id = `+windowItemUUID+` and `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), "k", cut),
 			searchAsOfAskWindowProject(cut, scope), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
-	arms := kinds | searchMeaningUnindexedKinds
-	return joinMeaningSearchArms(arms, [...]string{issue, "", "", ask}) +
-		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
+	return joinMeaningSearchArms(kinds|searchMeaningUnindexedKinds, [...]string{issue, "", "", ask})
 }
 
 func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {

@@ -238,6 +238,11 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	if err := conversationkit.HydrateCommentReplyBlocks(ctx, c.S.Deps.Store.Pool, core.EveryReader, &comment); err != nil {
 		return resolvedDelivery{}, nil, fmt.Errorf("read the block comment %s answers for its frame: %w", comment.ID, err)
 	}
+	if comment.EditedAt != nil && (comment.IssueKey != nil || comment.ArtifactID != nil) {
+		if created.Actor, err = editor(ctx, c.S.Deps.Store.Pool, created.Actor, comment); err != nil {
+			return resolvedDelivery{}, nil, err
+		}
+	}
 	event, err := mentionFrameEvent(created, comment)
 	if err != nil {
 		return resolvedDelivery{}, nil, err

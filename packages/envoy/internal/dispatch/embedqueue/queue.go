@@ -8,7 +8,6 @@ import (
 	"math"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,7 +39,6 @@ type Deps struct {
 	ReleaseTimeout time.Duration
 	Clock          clock.Clock
 	proven         *proof
-	ready          *readiness
 	enqueued       chan struct{}
 	pace           *embed.RateLimitedEmbedder
 	depsHooks
@@ -136,24 +134,7 @@ var errQueueGateOff = errors.New("the embedding queue gate is off")
 
 var errIdentityInactive = errors.New("this process's embedder identity is no longer the active one")
 
-type readiness struct{ asked atomic.Pointer[time.Time] }
-
-func (r *readiness) keep(asked time.Time) {
-	if r != nil {
-		r.asked.Store(&asked)
-	}
-}
-
-func (r *readiness) stands(now time.Time) bool {
-	if r == nil {
-		return false
-	}
-	asked := r.asked.Load()
-	return asked != nil && now.Sub(*asked) < gateInterval
-}
-
-func (d Deps) askReady(ctx context.Context, db upkeep.Leases) error {
-	asked := d.clock().Now()
+func (d Deps) askMayRun(ctx context.Context, db upkeep.Leases) error {
 	gate, err := upkeep.ReadGate(ctx, db)
 	if err != nil {
 		return err
@@ -172,19 +153,7 @@ func (d Deps) askReady(ctx context.Context, db upkeep.Leases) error {
 	if active != own {
 		return errIdentityInactive
 	}
-	d.ready.keep(asked)
 	return nil
-}
-
-func (d Deps) batchReady(ctx context.Context) (bool, error) {
-	if d.ready.stands(d.clock().Now()) {
-		return true, nil
-	}
-	err := d.askReady(ctx, d.Store.Pool)
-	if errors.Is(err, errQueueGateOff) || errors.Is(err, errIdentityInactive) {
-		return false, nil
-	}
-	return err == nil, err
 }
 
 func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, failed int, blocked, throttled bool, err error) {

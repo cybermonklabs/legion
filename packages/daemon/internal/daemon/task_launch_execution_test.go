@@ -238,7 +238,7 @@ func readyExecutionWorker(t *testing.T, r *issueRig, epoch uint64, name string) 
 		t.Fatal(err)
 	}
 	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: epoch, Role: claim.RoleImplementer, State: supervise.StateQueued})
+		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}

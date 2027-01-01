@@ -47,7 +47,7 @@ func queueTriedStartNaming(t *testing.T, st *Store, id int64, role claim.Role, n
 func endedImplementer(t *testing.T, st *Store) {
 	t.Helper()
 	if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: claim.Token("legion-legion-legion-208-implementer"),
-		Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
+		Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}

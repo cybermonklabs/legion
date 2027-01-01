@@ -13,6 +13,7 @@ import {
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Comment, IssueDetails } from "../../api/types";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
+import { commentReplyMentions } from "../conversation/composer-draft";
 import { agentThreadOf, type ReplyTarget, replyTargets } from "../conversation/composer-model";
 import { redirectedReplyTarget, useHeldReplyTo, useHeldSends } from "../conversation/held-sends";
 import {
@@ -23,7 +24,6 @@ import {
 import { type AgentText, useCachedAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
-import { sessionOfAddress } from "../refs/party-mention";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
@@ -61,6 +61,7 @@ export interface OutlineWriter {
 export type WriterKind = "ask" | "comment";
 
 export interface Landing {
+  readonly made?: string;
   readonly mayFocus?: () => boolean;
   readonly to: "newest" | "self";
   readonly under:
@@ -87,6 +88,9 @@ export function newOwnNode<T extends { readonly author?: Actor | undefined; read
   candidates: readonly T[],
   reader: string | undefined
 ): { readonly sight: LandingSight } | { readonly made: T | undefined } {
+  if (landing.made !== undefined) {
+    return { made: candidates.find((candidate) => candidate.id === landing.made) };
+  }
   if (sight?.landing !== landing) {
     return { sight: { before: new Set(candidates.map((candidate) => candidate.id)), landing } };
   }
@@ -528,18 +532,6 @@ function replyTargetOf(
       : agentThreadOf(head, [head, ...(comments ?? []).filter((one) => one.reply_to === head.id)]);
   if (thread !== undefined) return { ...base, parentKind: "comment", thread };
   const author = comment?.author ?? item.author;
-  const targets =
-    author.kind === "session" ? [`session:${author.id}`] : replyTargets(comment ?? {}, head);
-  const mentions = [...new Set(targets)].map((target) => {
-    const sessionId = sessionOfAddress(target);
-    const session: Actor =
-      author.kind === "session" && author.id === sessionId
-        ? author
-        : { id: sessionId ?? "", kind: "session" };
-    return {
-      target,
-      title: sessionId === undefined ? target.slice("role:".length) : text.author(session),
-    };
-  });
+  const mentions = commentReplyMentions(author, replyTargets(comment ?? {}, head), text.author);
   return { ...base, mentions, parentKind: "comment" };
 }

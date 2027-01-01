@@ -727,7 +727,7 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))
 	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
 	grant := edge(t, id, "PRIV")
-	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>", "_INBOX_envoy._session_access_edge." + spelled + ".>", "_INBOX_envoy._waiting_edge." + spelled + ".>"}, grant.Subscribe)
+	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>", "_INBOX_envoy._session_access_edge." + spelled + ".>"}, grant.Subscribe)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.ListenerDurable(id))
 	require.Equal(t, "listener-"+spelled, bus.ListenerDurable(id))
 	for _, plain := range []string{"m", "example-hub", "edge_a-1", "EDGE"} {
@@ -845,7 +845,7 @@ func TestTheReportSubjectIsAListenersAndAnEdgesForTheProjectsItServes(t *testing
 func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	require.Len(t, natsgrant.LastSeen(), 5)
 	for _, id := range []string{"m", "example-hub"} {
-		require.Len(t, natsgrant.ListenerState(id), 11, "ListenerState(%q)", id)
+		require.Len(t, natsgrant.ListenerState(id), 13, "ListenerState(%q)", id)
 		for name, row := range map[string]struct {
 			grant      natsgrant.Permissions
 			configures bool
@@ -892,6 +892,7 @@ func TestEveryListenerGrantButTheEdgesAdmitsTheDeliveryLeasesCalls(t *testing.T)
 		for _, key := range []string{
 			bus.ListenerLeaseKey(machineID),
 			bus.ListenerHandBackPrefix(durable) + "7",
+			bus.ListenerStandbyPrefix(durable) + "0123456789abcdef",
 			bus.ListenerLedgerPrefix(durable) + "0123456789abcdef0123456789abcdef.ses_a",
 			bus.ListenerRenewalFailurePrefix(durable) + "0123456789abcdef0123456789abcdef",
 		} {

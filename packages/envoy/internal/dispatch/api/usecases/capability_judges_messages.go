@@ -41,7 +41,7 @@ func (s *Server) judgeCommentReply(
 	if err != nil {
 		return nil, err
 	}
-	actor, body := writer.Actor, input.Body != nil || !step.MemberSent("body")
+	actor, body := writer.Actor, input.Body != nil || input.Error == nil && !step.MemberSent("body")
 	input.Body, input.Error = core.LineFeedsOf(input.Body), core.LineFeedsOf(input.Error)
 	if err := conversations.CommentReplyRefusal(actor, input, body); err != nil {
 		return nil, err

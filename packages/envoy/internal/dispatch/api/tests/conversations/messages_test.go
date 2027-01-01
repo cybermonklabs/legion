@@ -1284,17 +1284,20 @@ func TestReplyEventsNameTheirThreadRootTarget(t *testing.T) {
 // A session reads the thread a message belongs to off the delivery frame it is woken with,
 // not off the issue event log, so the frame has to name the same thread root the stored
 // event does - on the first attempt and on a retry, which derives it from the stored row.
+// A create or a retry waits for its relay only up to relayOutcomeBound, so the test reads the
+// listener's sends once the relay has settled the post's intents.
 func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 	t.Parallel()
 	live := true
 	sent := []map[string]any{}
 	listener := apitest.SessionListener(t, &live, &sent)
 	defer listener.Close()
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delivery frame thread", "before")
 
-	threadRootOfSend := func(step string, sendsBefore int) string {
+	threadRootOfSend := func(step, post string, sendsBefore int) string {
 		t.Helper()
+		testserver.AwaitIntentsSettled(t, database, post)
 		if len(sent) != sendsBefore+1 {
 			t.Fatalf("%s listener sends = %d, want %d", step, len(sent), sendsBefore+1)
 		}
@@ -1305,7 +1308,7 @@ func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 	root := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Can this ship?", "target": "session:s1", "delivery": "btw",
 	}, "alice")
-	if named := threadRootOfSend("root", sendsBefore); named != "" {
+	if named := threadRootOfSend("root", root.ID, sendsBefore); named != "" {
 		t.Fatalf("root frame thread_root_id = %q, want none - a root message is its own thread", named)
 	}
 	midway := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
@@ -1324,7 +1327,7 @@ func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 	followUp := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "It is green now - ship it.", "in_reply_to": midwayReply.ID,
 	}, "alice")
-	if named := threadRootOfSend("follow-up", sendsBefore); named != root.ID {
+	if named := threadRootOfSend("follow-up", followUp.ID, sendsBefore); named != root.ID {
 		t.Fatalf("follow-up frame thread_root_id = %q, want the root %s", named, root.ID)
 	}
 
@@ -1335,7 +1338,7 @@ func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry the follow-up: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	if named := threadRootOfSend("retry", sendsBefore); named != root.ID {
+	if named := threadRootOfSend("retry", followUp.ID, sendsBefore); named != root.ID {
 		t.Fatalf("retry frame thread_root_id = %q, want the root %s", named, root.ID)
 	}
 }
@@ -1696,7 +1699,8 @@ func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
 // A Retry through a message route in another mode, of a post to a session and of one to a role
 // whose stranded attempt names its session or none, opens an attempt of its own and leaves the
 // stranded one's row and mode as they were. Once the Retry was sent, the relay settles the stranded
-// attempt failed with its own comment.delivery receipt, and sends nothing for it.
+// attempt failed, with its own comment.delivery receipt in the transaction that settles its intent,
+// and sends nothing for it.
 func TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1791,6 +1795,19 @@ func TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent(t *testing.T) {
 			) {
 				t.Fatalf("comment.delivery receipts = %#v, want exactly one per attempt stating its outcome", receipts)
 			}
+			var oneCommit bool
+			if err := database.Pool.QueryRow(context.Background(), `
+				select r.created_at = i.settled_at and r.id = i.receipt_event_id
+				from events r
+				join delivery_intents i on i.post_kind = $2 and i.post_id::text = $1 and i.attempt = 1
+				where r.type = 'comment.delivery' and r.payload ->> 'comment_id' = $1
+				  and (r.payload ->> 'attempt')::int = 1
+			`, message.ID, model.IntentPostComment).Scan(&oneCommit); err != nil {
+				t.Fatalf("read the superseded attempt's receipt beside its settled intent: %v", err)
+			}
+			if !oneCommit {
+				t.Fatal("the superseded attempt's receipt was not committed with the settle of its intent")
+			}
 
 			listenerState.Lock()
 			sends := append([]struct{ key, session string }(nil), listenerState.sends...)
@@ -1847,9 +1864,10 @@ func strandMessageIntent(t *testing.T, database *store.Store, messageID string, 
 }
 
 // The attempt row is committed pending before its send, so the session can answer the frame
-// while it is still in flight. The answer appends comment.answered and no receipt of its own,
-// so the settle transaction still owes the attempt its comment.delivery: without it the
-// conversation has a delivered, answered attempt no delivery event ever describes.
+// while it is still in flight. The answer moves the attempt out of pending, so it appends the
+// attempt's comment.delivery with its comment.answered, and the relay's settle, which finds the row
+// answered, appends none: without that receipt the conversation has a delivered, answered attempt
+// no delivery event ever describes, and with a second it has two.
 // If this test fails because it is brittle, delete it.
 func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	t.Parallel()
@@ -1931,11 +1949,9 @@ func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 // TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent is the message twin of the
 // owed-receipt-from-row rule: a send that errors after the session has already replied leaves
 // the row "sent" (the reply's own write, which always wins over whatever the send reports), so
-// the one receipt this attempt owes must say "sent" too - built from that row, not from the
-// send's own failed outcome. The receipt as the relay's send reported it already
-// reads "failed" with the send's error text at the point the settle discovers the row was
-// answered first; only receiptOf, built from the row settleDeliveryAttempt just read, gets this
-// right.
+// the one receipt this attempt carries must say "sent" too. The reply appends it as it moves the
+// attempt out of pending, and the relay's settle, which finds the row answered, appends no
+// receipt of the send's own failed outcome.
 // If this test fails because it is brittle, delete it.
 func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T) {
 	t.Parallel()

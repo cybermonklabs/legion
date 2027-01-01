@@ -81,7 +81,7 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 				"stream_epoch", checked.epoch, "first_seq", gap.firstSeq, "last_seq", gap.lastSeq)
 		}
 	}
-	c.metrics.lag.Set(int64(consumer.NumPending))
+	c.metrics.lag.set(consumer)
 	oldest := int64(0)
 	if !checked.quiet && !finding.position.behindSince.IsZero() {
 		oldest = max(0, int64(checked.now.Sub(finding.position.behindSince)/time.Second))

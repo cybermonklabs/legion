@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -24,7 +25,7 @@ create table notes (id uuid primary key default gen_random_uuid(), body text not
 create table events (id bigserial primary key, issue_key text, artifact_id uuid, project_key text, seq int not null,
 	type text not null, payload jsonb not null default '{}', created_at timestamptz not null default now());
 create table digests (note uuid primary key references notes (id), words int not null, recounted boolean not null default false);
-create table untouched (key text primary key);
+create table untouched (key text primary key, written_by text not null default 'the trigger');
 create table marks (note uuid not null references notes (id), label text primary key);
 create schema notes_outside;
 create table notes_outside.woken (label text not null);
@@ -275,6 +276,38 @@ func TestASetupsStoreWriteIsReplayedOnEachSideWithThatSidesOwnIDs(t *testing.T) 
 	}
 	if log.Changed["marks"] || !log.Changed["notes"] {
 		t.Fatalf("a request changed %v, want notes and not marks, which only the replay wrote", log.Changed)
+	}
+}
+
+// A Setup can write in one statement a row and the row that its trigger also writes, and the recorder
+// then holds the statement's. Each side ends with that row, though its trigger made one first. A row
+// that stood before the replay still stops the run.
+func TestARowASetupWroteTakesThePlaceOfItsTriggersRow(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := startNotes(t, ctx, alike)
+	shapes, err := tableShapes(ctx, s.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var note string
+	if err := s.pool.QueryRow(ctx, `insert into notes (body, author) values ('hello', 'alice') returning id::text`).Scan(&note); err != nil {
+		t.Fatal(err)
+	}
+	mark := sidebyside.Change{Table: "marks", Op: "INSERT", New: json.RawMessage(`{"note":"` + note + `","label":"private"}`), Depth: 1}
+	own := sidebyside.Change{Table: "untouched", Op: "INSERT", New: json.RawMessage(`{"key":"private","written_by":"the setup"}`), Depth: 1}
+	if unheld, err := s.replay(ctx, []sidebyside.Change{mark, own}, shapes); err != nil || len(unheld) > 0 {
+		t.Fatalf("the replay of a row and its trigger's: %v, unheld %q", err, unheld)
+	}
+	var writers string
+	if err := s.pool.QueryRow(ctx, `select string_agg(written_by, ' and ') from untouched where key = 'private'`).Scan(&writers); err != nil {
+		t.Fatal(err)
+	}
+	if writers != "the setup" {
+		t.Errorf("the row is written by %q, want the setup", writers)
+	}
+	if _, err := s.replay(ctx, []sidebyside.Change{own}, shapes); err == nil || !strings.Contains(err.Error(), "duplicate key") {
+		t.Errorf("the replay of a row that the side held before it: %v, want the duplicate key", err)
 	}
 }
 

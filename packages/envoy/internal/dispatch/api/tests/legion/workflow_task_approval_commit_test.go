@@ -201,6 +201,7 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 // Red control: rc8-lock-trusts-the-outside-reads compares the open head alone under the lock; the
 // carry_recorded and base_moved rows then write the stale receipt.
 func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		change func(t *testing.T, r *approvalCommitRig, moved string)
@@ -216,6 +217,7 @@ func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			r := newApprovalCommitRig(t)
 			moved := r.h.Origin.Commit(t, r.worktree, r.reported, "An ordinary commit", map[string]string{"own.txt": "own\n"})
 			r.readHead(t, moved, "main")
@@ -273,8 +275,10 @@ func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
 // (same_head_correction fails: the return route answers 200); rc12-cancel-withdraws-the-pass
 // stops a pass from standing when its launch is retired (same_head_cancellation fails).
 func TestASameHeadCorrectionOrCancellationReachesTheGateAndKeepsTheDelivery(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"same_head_correction", "same_head_cancellation"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
 			r := newApprovalCommitRig(t)
 			f, head := r.f, r.reported
 			r.requireGate(t, "before the "+change, head, true)

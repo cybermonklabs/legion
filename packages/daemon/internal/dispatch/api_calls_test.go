@@ -384,6 +384,14 @@ var documentedCalls = map[string]documentedCall{
 		refusals:    slices.Concat(keyedRefusals, []string{dispatch.ParentContended}),
 		routes:      []string{"POST /api/v2/projects/{key}/legion-outages"},
 	},
+	"PostRoleFailure": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.PostRoleFailure(ctx, callIssue, dispatch.RoleFailure{Kind: "start_failed", Role: "implementer", Session: "ses-1",
+				Cause: "launch_refused", Detail: "the launch was refused", Launch: 1, At: time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)})
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/issues/{key}/role-failures"},
+	},
 	"PutRoleHolders": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return c.PutRoleHolders(ctx, callIssue, []dispatch.RoleHolder{sampled[dispatch.RoleHolder](d, "IssueRoleHolderSetEntry")})
@@ -452,6 +460,13 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.RetireReportLaunch(ctx, callIssue, callUUID, 1))
 		},
+		refusals: []string{"RUN_REPORT_NOT_FOUND"},
+		routes:   []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+	},
+	"SealReportLaunch": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.SealReportLaunch(ctx, callIssue, callUUID, 1))
+		},
 		routes: []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"CancelReportLaunch": {
@@ -513,8 +528,9 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.EndTaskCheckoutMismatch(ctx, callLaunch, callProof))
 		},
-		answer: map[string]any{"result": "checkout_mismatch"},
-		routes: []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+		answer:   map[string]any{"result": "checkout_mismatch"},
+		refusals: []string{"RUN_REPORT_NOT_FOUND"},
+		routes:   []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"DeclareTaskWait": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -839,6 +855,7 @@ var ownStructs = map[string][]string{
 		"dispatch.issueSummaryResponse",
 		"dispatch.noticePost",
 		"dispatch.reviewResponse",
+		"dispatch.roleFailureWrite",
 		"dispatch.roleHoldersWrite",
 		"dispatch.versionBlocksResponse",
 		"unnamed ActorInput",
@@ -874,6 +891,7 @@ var ownStructs = map[string][]string{
 	besideActor: {
 		"dispatch.IssueLink",
 		"dispatch.PlanDocument",
+		"dispatch.RoleFailure",
 		"dispatch.RoleHolder",
 		"dispatch.TaskPlanWrite",
 		"dispatch.WorkflowApprovalBasis",

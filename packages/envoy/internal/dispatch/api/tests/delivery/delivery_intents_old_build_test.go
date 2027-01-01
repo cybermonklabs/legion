@@ -125,14 +125,12 @@ type oldBuildDelivery struct {
 	intent       model.DeliveryIntent
 }
 
-const oldBuildAge = 2 * model.DeliveryClaimLapse
-
 func (d oldBuildDelivery) Age(t *testing.T, rig *testserver.IntentRig) {
 	t.Helper()
 	tag, err := rig.Database.Pool.Exec(context.Background(), `
 		update comment_deliveries set created_at = created_at - make_interval(secs => $4)
 		where comment_id = $1 and target = $2 and attempt = $3
-	`, d.post, d.target, d.intent.Attempt, oldBuildAge.Seconds())
+	`, d.post, d.target, d.intent.Attempt, apitest.OldBuildAge.Seconds())
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("age the attempt of %s past the claim lease: %v (%d rows)", d.name, err, tag.RowsAffected())
 	}

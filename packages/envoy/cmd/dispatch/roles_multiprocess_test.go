@@ -43,13 +43,13 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -59,13 +59,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	dispatchgithubtest "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
@@ -163,6 +163,9 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		if want := rolesBootJobs(setting.set); !slices.Equal(gotJobs, want) {
 			t.Errorf("DISPATCH_ROLES=%q jobs %q, want %q", setting.value, gotJobs, want)
 		}
+		if ran, want := p.loggedLine(recipientsCatchUpBootLine), setting.set.Has(roles.API); ran != want {
+			t.Errorf("DISPATCH_ROLES=%q ran the recipients' catch-up pass before serving: %t, want %t", setting.value, ran, want)
+		}
 		id := roleProcessID(t, p)
 		for _, name := range rolePoolNames(t, setting.set, tags[i], id) {
 			allowed[sessionName(t, p, name)] = true
@@ -199,6 +202,34 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 			t.Errorf("unexpected connection %q; allowed names: %v", name, allowed)
 		}
 	}
+
+	feeds := make(map[string]*liveFrames)
+	var writer *dispatchProcess
+	for i, setting := range settings {
+		if setting.set&apiRole == 0 {
+			continue
+		}
+		writer = processes[i]
+		feed := writer.openLiveFrames(t)
+		feed.subscribe(t, "events", map[string]any{"kind": "events"})
+		feed.await(t, fmt.Sprintf("the start of the feed of DISPATCH_ROLES=%q", setting.value), func(frame liveFrame) bool { return frame.sub == "events" })
+		feeds[setting.value] = feed
+	}
+	project := uniqueProjectKey(t, "RL")
+	writer.createProject(t, project, "Roles")
+	issue, _ := writer.createIssueIn(t, project, "On every feed", "one paragraph")
+	for value, feed := range feeds {
+		feed.await(t, fmt.Sprintf("the new issue on the feed of DISPATCH_ROLES=%q", value), func(frame liveFrame) bool {
+			return frame.event.Type == "issue.created" && frame.event.IssueKey == issue
+		})
+	}
+	if listeners := eventLogListeners(t, database); len(listeners) != 0 {
+		t.Errorf("with a feed open on each process that serves one, these connections listen on %s, want none: %q", events.EventsChannel, listeners)
+	}
+	for _, feed := range feeds {
+		_ = feed.conn.Close()
+	}
+
 	for i, p := range processes {
 		fault := logLineStarting("dispatch: could not open the event horizon's pool")
 		if settings[i].set == roomsRole {
@@ -254,7 +285,7 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-health"
 		case "health retirement":
 			continue
-		case "GitHub bulk GraphQL", "GitHub targeted GraphQL":
+		case "GitHub bulk GraphQL", "GitHub targeted GraphQL", "listener: event relay":
 			continue
 		case "registry":
 			name = "dispatch-registry"
@@ -289,8 +320,6 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 		case "listener: hub":
 			names = append(names, store.ListenerApplicationPrefix+id)
 			continue
-		case "listener: event relay":
-			name = store.RelayListenerApplicationName
 		case "listener: outbox LISTEN":
 			name = store.OutboxListenerApplicationName
 		default:
@@ -320,6 +349,23 @@ func roleConnectionCounts(t *testing.T, database *store.Store) map[string]int {
 		t.Fatalf("read process connections: %v", err)
 	}
 	return counts
+}
+
+func eventLogListeners(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(testwait.Context(t), `
+		select application_name || ': ' || query from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid()
+			and (query ~* ('listen ' || $1::text || '\M') or strpos(application_name, $2::text) > 0)
+	`, events.EventsChannel, store.RelayListenerApplicationName)
+	if err != nil {
+		t.Fatalf("query the connections that listen on %s: %v", events.EventsChannel, err)
+	}
+	listeners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the connections that listen on %s: %v", events.EventsChannel, err)
+	}
+	return listeners
 }
 
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
@@ -1300,6 +1346,15 @@ const (
 
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
 
+const (
+	pullTakeoverTest   = "TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub"
+	pullTakeoverNumber = 91
+)
+
+var pullTakeoverDone = fmt.Sprintf(`select exists (select from pull_request_heads
+	where repo = 'acme/deploy' and number = %d and pull_request_id = %d and state = 'merged')`,
+	pullTakeoverNumber, pullTakeoverNumber)
+
 var workerTakeovers = []workerTakeover{
 	{name: textversions.HoldName, otherTest: "TestAWorkerTakesEachFillOfAKilledWorker/keyword"},
 	{name: search.BM25CountsFillLease, otherTest: "TestAWorkerTakesEachFillOfAKilledWorker/BM25 counts"},
@@ -1337,9 +1392,12 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
+	{name: "delivery-pull-replay", otherTest: pullTakeoverTest},
 	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
 	{name: "delivery-intake-" + consumernames.DispatchDeliveryDurable, fenced: true, durable: consumernames.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
+	{name: "delivery-consumer-" + bus.DispatchPullRequestDurable, otherTest: pullTakeoverTest},
+	{name: "delivery-intake-" + bus.DispatchPullRequestDurable, otherTest: pullTakeoverTest, doneSQL: pullTakeoverDone},
 	{name: ciRecordWatchHold, otherTest: "TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne"},
 	{name: "delivery-intake-" + envoybustest.DispatchCICopiesPosition, pull: envoybustest.DispatchCICopiesPosition,
 		doneSQL: `select exists (select from ci_event_positions where durable = '` + envoybustest.DispatchCICopiesPosition + `' and last_applied_seq > 0)`},
@@ -1350,8 +1408,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-intake-" + envoybustest.DispatchLegionStateDurable, fenced: true, durable: envoybustest.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
 	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
-	{name: legionfacts.Lease, wake: events.EventsChannel,
-		doneSQL: `select position >= (select id from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `') from issue_facts_cursor where name = 'events'`},
 	{name: "suggestion-outcomes", doneSQL: `select not exists (select from request_keys where idempotency_key = 'takeover-expired') and not exists (select from dpop_proofs where jti = 'takeover-expired')`},
 	{name: conversations.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
@@ -1393,6 +1449,82 @@ func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(found)) {
 		t.Errorf("takeover row %q has no worker lease or hold", name)
 	}
+}
+
+//nolint:paralleltest // the case cap measures the takeover, without a wait for Dispatch process slots.
+func TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub(t *testing.T) {
+	dispatchSlots.reserve(t, 2)
+	database := storetest.Open(t)
+	natsServer, natsURL := multiprocessNATS(t)
+	makeCIStateBucket(t, natsURL)
+	nc := testnats.Connect(t, natsURL)
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := &dispatchPair{database: database, natsServer: natsServer}
+	rig := workerTakeoverRig{t: t, database: database, js: js}
+	const durable = bus.DispatchPullRequestDurable
+	const holdName = "delivery-intake-" + durable
+
+	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey,
+		Env: map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "2s"}}
+	c := startTaggedRole(t, database, takeoverWorkerC, "worker", options)
+	c.waitHealthy(t)
+	reading := testwait.ReadingContext(t)
+	before := testwait.Until(t, "C to bind the pull request durable", func() (durableBinding, bool) {
+		binding := readDurableBinding(reading, pair, js, durable)
+		return binding, binding.bound() && len(deliveryOutcomeFor(c, durable).bound) > 0
+	})
+	testwait.Until(t, "C to run the separate pull replay duty", func() (bool, bool) {
+		ran := rig.sqlBool(`select exists (select from duty_passes where lease = 'delivery-pull-replay')`)
+		return ran, ran
+	})
+
+	frozenAt := rig.freeze(c)
+	publishMergedPullRequests(t, js, "pull-takeover", pullTakeoverNumber, 1, 0)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, next_attempt_at)
+		values ('pull-replay-takeover', 'notifications.github.acme.deploy.pr.76543',
+			json_build_object('kind', 'pr', 'action', 'opened', 'number', '76543', 'repo', 'acme/deploy',
+				'head_repo', 'acme/deploy', 'head_sha', repeat('a', 40), 'head_ref', 'work',
+				'base_ref', 'main', 'pull_request_id', '76543', 'pull_repository_id', '7100')::text,
+			'pr', 'opened', now() + interval '1 hour')`); err != nil {
+		t.Fatalf("keep a pull request envelope while C is frozen: %v", err)
+	}
+	testwait.Until(t, "C's durable to count the pending pull event", func() (*natsgo.ConsumerInfo, bool) {
+		info := rig.consumer(durable)
+		return info, info.NumPending+uint64(info.NumAckPending) > 0
+	})
+	if rig.sqlBool(pullTakeoverDone) {
+		t.Fatal("C stored the pull request of the event that it has to leave pending")
+	}
+	rig.renewInPlaceOfC(frozenAt, map[string]string{holdName: before.hold.holder})
+	c.signal(t, syscall.SIGKILL)
+	c.WaitExit(t, "SIGKILL")
+
+	d := startTaggedRole(t, database, takeoverWorkerD, "worker", options)
+	d.waitHealthy(t)
+	testwait.Until(t, "D to bind under a new fenced hold", func() (durableBinding, bool) {
+		binding := readDurableBinding(reading, pair, js, durable)
+		return binding, binding.bound() && binding.hold.holder != before.hold.holder &&
+			len(deliveryOutcomeFor(d, durable).bound) > 0 &&
+			rig.sqlBool(`select coalesce((select generation >= 2 from duty_lease_generations where name = $1), false)`, holdName)
+	})
+	testwait.Until(t, "D to acknowledge C's pending pull event", func() (*natsgo.ConsumerInfo, bool) {
+		info := rig.consumer(durable)
+		return info, info.NumPending == 0 && info.NumAckPending == 0
+	})
+	if !rig.sqlBool(pullTakeoverDone) {
+		t.Fatal("D acknowledged C's pending pull event without storing the pull request")
+	}
+	testwait.Until(t, "D to replay the saved pull head while leaving the reader's envelope", func() (bool, bool) {
+		stored := rig.sqlBool(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 76543 and pull_request_id = 76543)
+			and exists (select from delivery_owed_envelopes where delivery_guid = 'pull-replay-takeover' and attempts = 0 and next_attempt_at > now())
+			and not exists (select from duty_passes where lease = 'delivery-reconcile')`)
+		return stored, stored
+	})
 }
 
 //nolint:paralleltest // the take-over of the hold is held to frozenHolderTakeOverWithin.
@@ -1451,6 +1583,15 @@ func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
 
 const resumingSettleDelay = 500 * time.Millisecond
 
+const shortestWorkerHold = 6 * time.Second
+
+const unpacedWALBytesPerSecond = int64(1) << 40
+
+// TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne freezes C before the work that it has to leave
+// undone is committed, and kills it once that work is in place. A frozen process renews no hold, so the
+// test renews C's in its place just before the kill. D then meets what a worker killed at its work
+// leaves, however long the steps between the two signals take.
+//
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	dispatchSlots.reserve(t, 3)
@@ -1559,9 +1700,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	})
 
 	seed := rig.stageOwedWork()
-	c.signal(t, syscall.SIGSTOP)
-	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
-	waitFrozen(t, c, 5*time.Second)
+	frozenAt := rig.freeze(c)
 	rig.cancelStagedWaiters(testwait.Context(t), seed, c, takeoverWorkerC)
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
@@ -1574,6 +1713,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
 	revision := rig.requestVerify()
 	rig.publishIntakes()
+	held := make(map[string]string)
 	for _, row := range workerTakeovers {
 		switch {
 		case row.fill != "":
@@ -1586,25 +1726,23 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				return info, info.NumPending+uint64(info.NumAckPending) > 0
 			})
 			before := rig.bindings[row.durable]
-			if !workerHoldIs(t, database, row.name, before.hold.holder) || info.Config.DeliverSubject != before.subject {
-				t.Fatalf("%s: C no longer holds the durable with a pending message: %+v", row.name, info)
+			if info.Config.DeliverSubject != before.subject {
+				t.Fatalf("%s: the durable with a pending message is no longer bound to C's subject: %+v", row.name, info)
 			}
+			held[row.name] = before.hold.holder
 		case row.pull != "":
-			info := testwait.Until(t, row.name+"'s durable to count an undelivered message", func() (*natsgo.ConsumerInfo, bool) {
+			testwait.Until(t, row.name+"'s durable to count an undelivered message", func() (*natsgo.ConsumerInfo, bool) {
 				info := rig.ciCopyConsumer()
 				return info, info.NumPending > 0
 			})
-			if !workerHoldIs(t, database, row.name, rig.pulls[row.pull].holder) {
-				t.Fatalf("%s: C no longer holds the durable with an undelivered message: %+v", row.name, info)
-			}
+			held[row.name] = rig.pulls[row.pull].holder
 		case row.name == outboxPublisherHold:
-			if !workerHoldIs(t, database, row.name, rig.outboxC) {
-				t.Fatal("C lost the outbox hold before SIGKILL")
-			}
+			held[row.name] = rig.outboxC
 		case row.name == takeoverPushHold:
-			if !workerHoldIs(t, database, row.name, rig.pushC) || !rig.sqlBool(duePushOwed) || len(push.Requests()) != 0 {
-				t.Fatalf("%s: C no longer holds its live hold over the due unsent delivery, or a push was sent before SIGKILL", row.name)
+			if !rig.sqlBool(duePushOwed) || len(push.Requests()) != 0 {
+				t.Fatalf("%s: no due delivery is left unsent, or a push was sent before SIGKILL", row.name)
 			}
+			held[row.name] = rig.pushC
 		}
 		if row.doneSQL != "" && rig.sqlBool(row.doneSQL) {
 			t.Fatalf("%s: its work was already done before SIGKILL", row.name)
@@ -1616,6 +1754,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	if rig.verified(revision) || len(webhook.Requests()) != 0 {
 		t.Fatal("the verify or redelivery work was already done before SIGKILL")
 	}
+	rig.renewInPlaceOfC(frozenAt, held)
 
 	d := startTaggedRole(t, database, takeoverWorkerD, "worker", options)
 	killed := c.signal(t, syscall.SIGKILL)
@@ -1794,9 +1933,7 @@ func (r *workerTakeoverRig) wakeAfterPass(p *dispatchProcess, row workerTakeover
 		return countLease(p, leaseRan, row.name) > 0
 	})
 	before := countLease(p, leaseRan, row.name)
-	if row.wake == events.EventsChannel {
-		commitUnownedEvent(testwait.Context(r.t), r.t, r.database)
-	} else if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
+	if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
 		r.t.Fatalf("wake %s: %v", row.name, err)
 	}
 	testwait.Eventually(r.t, row.name+" pass after the wake", func() bool {
@@ -1836,6 +1973,46 @@ func requireWorkerOutboxTakeover(t *testing.T, database *store.Store, d *dispatc
 		return !at.Before(killed.Truncate(time.Millisecond)) && !at.After(deadline) &&
 			holder != previous && workerHoldIs(t, database, outboxPublisherHold, holder)
 	})
+}
+
+func (r *workerTakeoverRig) freeze(p *dispatchProcess) time.Time {
+	r.t.Helper()
+	var at time.Time
+	if err := r.database.Pool.QueryRow(testwait.Context(r.t), `select clock_timestamp()`).Scan(&at); err != nil {
+		r.t.Fatalf("read the database's time before the freeze: %v", err)
+	}
+	p.signal(r.t, syscall.SIGSTOP)
+	r.t.Cleanup(func() { _ = p.Cmd.Process.Signal(syscall.SIGCONT) })
+	waitFrozen(r.t, p, 5*time.Second)
+	return at
+}
+
+func (r *workerTakeoverRig) renewInPlaceOfC(frozenAt time.Time, held map[string]string) {
+	r.t.Helper()
+	lost := maps.Clone(held)
+	var names, holders []string
+	for name, holder := range held {
+		names, holders = append(names, name), append(holders, holder)
+	}
+	rows, err := r.database.Pool.Query(testwait.Context(r.t), `
+		update duty_holds h set expires_at = greatest(h.expires_at, now() + make_interval(secs => $4))
+		from unnest($1::text[], $2::text[]) as c (name, holder)
+		where h.name = c.name and h.holder::text = c.holder and h.expires_at > $3
+		returning h.name
+	`, names, holders, frozenAt, shortestWorkerHold.Seconds())
+	if err != nil {
+		r.t.Fatalf("renew C's holds: %v", err)
+	}
+	renewed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("renew C's holds: %v", err)
+	}
+	for _, name := range renewed {
+		delete(lost, name)
+	}
+	if len(lost) != 0 {
+		r.t.Fatalf("C did not hold these when it was frozen, or another process has taken them since (name and C's holder): %v", lost)
+	}
 }
 
 func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed time.Time) {
@@ -1932,6 +2109,7 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	r.exec(tx, `insert into legion_settings (project, state_url, created_by) values ('TAKE', $1, '{"kind":"user","id":"alice"}')`, legion.URL)
 	r.exec(tx, `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
 	r.exec(tx, `update anchor_artifact_spelling_fill set done = false, started_at = null`)
+	r.exec(tx, `update key_fill_control set duty = 1, wal_bytes_per_second = $1`, unpacedWALBytesPerSecond)
 	r.exec(tx, `insert into check_states_owed (issue_key) values ('TAKE-1')`)
 	r.exec(tx, `insert into text_tree_rebuild (version, through, done) values ($1, now(), false)
 		on conflict (version) do update set through = excluded.through, done = false`, pmdoc.DisplayTreeVersion)
@@ -2321,7 +2499,8 @@ var workerAloneWork = []workerAloneRow{
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
-	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
+	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, after: (*workerAloneRig).awaitCoverageRecount, check: workerAloneSQL(
+		`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
 	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},
@@ -2384,7 +2563,6 @@ var workerAloneWork = []workerAloneRow{
 		"TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart",
 		"TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes",
 	}},
-	{job: jobLegionFacts, wait: 2 * time.Second, seed: (*workerAloneRig).seedFacts, check: (*workerAloneRig).checkFacts},
 	{job: jobDeliveryChangesAge, check: (*workerAloneRig).checkDeliveryChangesAge},
 	{job: jobMaintenanceSweep, wait: 2 * time.Second, seed: (*workerAloneRig).seedMaintenance, check: workerAloneSQL(`select
 		not exists (select from request_keys where idempotency_key = 'worker-alone-expired')
@@ -2520,7 +2698,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 		defer r.cancel()
 		row.check(&r)
 	}
-	usesEventGap := func(job jobID) bool { return job == jobSuggestionOutcomeSweep || job == jobLegionFacts }
+	usesEventGap := func(job jobID) bool { return job == jobSuggestionOutcomeSweep }
 	t.Run("startup and live work", func(t *testing.T) {
 		for _, row := range workerAloneWork {
 			if row.job == jobGitHubReadsCopy || usesEventGap(row.job) {
@@ -2567,14 +2745,13 @@ type workerAloneRig struct {
 	pulls      *mergedPullRequestFake
 	push       *webpushtest.Service
 	pushDevice webpushtest.Subscription
+	activation *duty.Hold
 	told       *atomic.Pointer[cipherwire.AccessLosses]
 
 	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string
 	compactionHead                                                     int64
-	facts                                                              legiontest.Fixture
 	lowTx                                                              pgx.Tx
 	low, high                                                          int64
-	highAt                                                             time.Time
 	outboxIDs                                                          []int64
 	subs                                                               []*natsgo.Subscription
 	redelivery                                                         int64
@@ -3202,6 +3379,7 @@ func backDatePendingAttempts(t *testing.T, database *store.Store) {
 }
 
 func (r *workerAloneRig) seedCoverage() {
+	r.activation = takeUpkeepLaneHold(r.t, r.db)
 	for _, stmt := range []string{
 		`delete from search_coverage_counts`,
 		`select embeddings_enqueue_window('document_block', 'document_block/alone#b1', 'A window for the coverage census.', array['b1'])`,
@@ -3217,9 +3395,11 @@ func (r *workerAloneRig) seedCoverage() {
 	}
 }
 
-func (r *workerAloneRig) checkCoverage() {
-	r.waitSQL(`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)
+func (r *workerAloneRig) awaitCoverageRecount() {
 	r.waitFor(coverageRecountedLine.String(), func() bool { return r.p.loggedLine(coverageRecountedLine) })
+	if err := r.activation.Release(r.ctx); err != nil {
+		r.t.Fatalf("let the search upkeep activate: %v", err)
+	}
 }
 
 func (r *workerAloneRig) checkCoverageReport() {
@@ -3344,15 +3524,7 @@ func (r *workerAloneRig) seedSuggestion() {
 		values ('issue', 'ACME-5', 'session', 'worker-alone', 'related', 0, 'issue', 'ACME-6', 'ACME-6', now() - interval '2 minutes')`)
 }
 
-func (r *workerAloneRig) seedFacts() {
-	r.facts = legiontest.Seed(r.t, r.db.Pool, legiontest.Spec{Trees: 3})
-	if len(r.facts.PhaseWork) == 0 {
-		r.t.Fatal("the Legion fixture has no issues with phase work")
-	}
-}
-
 func (r *workerAloneRig) openEventGap() {
-	r.scan(`select clock_timestamp()`, nil, &r.highAt)
 	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 	defer cancel()
 	var err error
@@ -3396,19 +3568,18 @@ func (r *workerAloneRig) openEventGap() {
 }
 
 const workerAloneCursorSQL = `select coalesce((select event_id from suggestion_outcome_cursor), 0),
-	coalesce((select position from issue_facts_cursor where name = 'events'), 0),
 	exists (select from write_suggestions where actor_id = 'sweep-witness' and swept)`
 
 func (r *workerAloneRig) checkHeldCursors() {
-	r.waitFor("both worker jobs to pass while the lower event is still open", func() bool {
-		var suggestions, facts int64
+	r.waitFor("the suggestion outcome sweep to pass while the lower event is still open", func() bool {
+		var suggestions int64
 		var suggestionsRan bool
-		r.scan(workerAloneCursorSQL, nil, &suggestions, &facts, &suggestionsRan)
-		if suggestions >= r.low || facts >= r.low {
-			r.t.Fatalf("cursors passed uncommitted event %d (later event %d is committed): suggestion=%d Legion facts=%d",
-				r.low, r.high, suggestions, facts)
+		r.scan(workerAloneCursorSQL, nil, &suggestions, &suggestionsRan)
+		if suggestions >= r.low {
+			r.t.Fatalf("the suggestion cursor passed uncommitted event %d (later event %d is committed): suggestion=%d",
+				r.low, r.high, suggestions)
 		}
-		return suggestionsRan && r.factsPassedSince(r.highAt)
+		return suggestionsRan
 	})
 	var higherVisible, lowerVisible bool
 	var outcome string
@@ -3421,32 +3592,10 @@ func (r *workerAloneRig) checkHeldCursors() {
 	}
 }
 
-func (r *workerAloneRig) factsPassedSince(since time.Time) bool {
-	for _, line := range r.p.linesMatching(logLine("dispatch: Legion facts pass", "failed", "false")) {
-		raw, _ := line.Field("started")
-		started, err := time.Parse(time.RFC3339Nano, raw)
-		if err != nil {
-			r.t.Fatalf("the Legion facts pass line %q has no started time (%q): %v", line.Raw, raw, err)
-		}
-		if started.After(since) {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *workerAloneRig) checkSuggestion() {
 	r.waitSQL(`select event_id >= $1 from suggestion_outcome_cursor`, r.high)
 	r.waitSQL(`select exists (select from write_suggestions where source_issue_key = 'ACME-5' and suggested_id = 'ACME-6'
 		and outcome = 'acted_on' and outcome_detail = 'the suggested issue was updated directly')`)
-}
-
-func (r *workerAloneRig) checkFacts() {
-	r.waitSQL(`select coalesce((select position >= $1 from issue_facts_cursor where name = 'events'), false)`, r.high)
-	r.waitSQL(`select
-		(select count(*) from issue_facts where project_key = $1 and issue_key = any($2::text[])) = cardinality($2::text[])
-		and exists (select from issue_facts_computed where project_key = $1 and computed_build = $3)`,
-		r.facts.Project, r.facts.PhaseWork, workerAloneBuild)
 }
 
 func (r *workerAloneRig) checkDeliveryChangesAge() {
@@ -3458,8 +3607,7 @@ func (r *workerAloneRig) checkDeliveryChangesAge() {
 const workerAloneBuild = "a10ea10ea10ea10ea10ea10ea10ea10ea10ea10e"
 
 func (r *workerAloneRig) seedGitHubReads() {
-	r.exec(`insert into github_read_attempts (read, at, succeeded, cause)
-		values ('architecture_import', now() - interval '1 minute', false, 'the worker-alone stored failure')`)
+	dispatchgithubtest.SeedFailedRead(r.t, r.db.Pool, githubreads.ArchitectureImport, time.Minute, "the worker-alone stored failure")
 }
 
 func (r *workerAloneRig) checkGitHubReads() {

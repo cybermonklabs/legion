@@ -97,8 +97,15 @@ func selectionServes(t *testing.T, tx pgx.Tx, doc selectionDocument, block, targ
 		values ($1,$2,$3,'block',$4,'serves',1,array['requirement'])`, doc.id, block, doc.ref+"#"+block, target)
 }
 
+func selectionReread(source *StoreSource) *StoreSource {
+	reread := *source
+	reread.placed = map[branchOwner]bool{}
+	return &reread
+}
+
 func selectionChildren(t *testing.T, source *StoreSource, parent Position, want ...string) {
 	t.Helper()
+	source = selectionReread(source)
 	var got []string
 	for page := 0; ; page++ {
 		if page > len(want) {
@@ -139,6 +146,7 @@ func selectionChildren(t *testing.T, source *StoreSource, parent Position, want 
 
 func selectionPage(t *testing.T, source *StoreSource) displaymodel.IssueTreeRead {
 	t.Helper()
+	source = selectionReread(source)
 	root := displaymodel.IssueTreeNode{Kind: "issue", ID: "TREE-1", Text: "Source selection"}
 	page, err := Page(t.Context(), unprepared{source}, Position{Kind: root.Kind, ID: root.ID}, &root,
 		displaymodel.IssueTreeRead{Issue: root.ID}, func(p Position) *string { return &p.After }, MaxChildren)

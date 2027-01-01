@@ -646,7 +646,7 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 			values ($1, 'session:' || $2, 'steer', $2)
 		)
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-		values ($1, 'session:' || $2, 1, 'steer', $2, 'pending')
+		values ($1, 'session:' || $2, 1, 'steer', $2, 'sent')
 	`, callbackComment.ID, v1MemberSession)
 	callback := map[string]any{"actor": map[string]string{"kind": "session", "id": v1MemberSession}, "attempt": 1,
 		"body": "The comment callback answer.", "reply_to_block": "b1"}
@@ -661,7 +661,7 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 			values ($1, 'session:' || $2, 'steer', $2)
 		)
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-		values ($1, 'session:' || $2, 1, 'steer', $2, 'pending')
+		values ($1, 'session:' || $2, 1, 'steer', $2, 'sent')
 	`, callbackMessage.ID, v1MemberSession)
 	messageCallback := map[string]any{"actor": map[string]string{"kind": "session", "id": v1MemberSession}, "attempt": 1,
 		"body": "The message callback answer.", "in_reply_to_block": "b1"}

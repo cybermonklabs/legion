@@ -8,7 +8,6 @@ Do not start a server to migrate the measurement database: its text tree fill ca
 For comparisons across commits, migrate with the build being measured and pass `--no-migrate` to the seed, which needs a schema of migration `20261224033128` or later, or fails partway.
 Keep the profile, the scale and the seed's build the same for before-and-after measurements: the fixed random seed and base time make the generated corpus comparable.
 A post of an issue thread is an issue comment, a root or a reply in its root's thread, so the seed writes no message.
-Before timing an admission move, run an untimed settling pass and preserve its resulting rows as the starting state for each timed pass, because the seeded `issue_facts` are stand-ins rather than the consumer's computed facts.
 The seed's Legion counts follow production's for each issue that Legion worked, so that the largest project's admission page at `--scale 1` is at least as large as production INFRA's was.
 
 ```sh
