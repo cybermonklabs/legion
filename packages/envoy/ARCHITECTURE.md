@@ -3446,7 +3446,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The search items worker takes its lease for one transaction (`duty.TryTransactionLease`), so none of its writes lands late.
 
 - The parts of a GitHub event fail each on its own.
-  A head that is not stored does not stop the read of the merged head's CI record, because an earlier read can have stored that head.
+  A head that is not stored does not stop the write of its merge's timeline row.
   Only a whole list of ended jobs uses up a delivery's one write of a deploy run's jobs, so that the same delivery can write the rest.
 
 - Dispatch parks an event that the merge window cannot apply only after the delivery's other work has its final answer.
