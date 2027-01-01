@@ -15,10 +15,13 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/visible"
 )
 
 func TestAnOriginIsSlacksByItsSubjectAlone(t *testing.T) {
 	t.Parallel()
+	own := contracts.LegacyAgentSubject("ses_reader")
+	frame := checkedStoredFrame(t, own, []byte(`{"source":"agent","topic":"`+own+`","payload":"a text"}`))
 	for _, row := range []struct{ origin, family string }{
 		{"notifications.slack.T1.C1.message", "slack"},
 		{"notifications.slack.dm", "slack"},
@@ -27,7 +30,7 @@ func TestAnOriginIsSlacksByItsSubjectAlone(t *testing.T) {
 		{"notifications.github.acme.private.push", "other"},
 		{"", "other"},
 	} {
-		if family := privateOriginFamily(row.origin); family != row.family {
+		if family := string(visible.CopyOf(frame, row.origin).OriginFamily()); family != row.family {
 			t.Errorf("Slack origin rule: the origin %q is of the family %q, want %q", row.origin, family, row.family)
 		}
 	}
@@ -53,10 +56,10 @@ func TestSlackWaitsForAReadablePrivateList(t *testing.T) {
 			const subject = "notifications.slack.G01234567.message"
 			data := []byte(`{"source":"slack","topic":"notifications.slack.G01234567.message","payload":"private channel text"}`)
 			scope := messageScope("ses_reader", bus.SessionMessage{Subject: subject, Data: data})
-			if projects, _, err := privateFrameProjects(scope); err != nil || len(projects) != 0 {
+			if projects, err := scope.copied.ProjectFacts(visible.Reader{Session: "ses_reader"}); err != nil || len(projects) != 0 {
 				t.Fatalf("Slack fixture names projects %v, %v; want no independently permitted project", projects, err)
 			}
-			got := privateFrameVerdict(mailAccess{known: true, receives: []string{"INFRA"}}, list.current, list.present, scope)
+			got := privateFrameVerdict(sessionScope{known: true, projects: []string{"INFRA"}}.mail(), list.visibilityList(), scope)
 			if got.action != row.want || got.reason != "" {
 				t.Fatalf("Slack with %s private list: action %d, reason %q; want action %d without a refusal", row.name, got.action, got.reason, row.want)
 			}
@@ -71,7 +74,7 @@ func TestSlackWaitsForASyncedListWhileThePrivateProjectsBucketIsMissingOrUnsynce
 	own := contracts.LegacyAgentSubject(sessionID)
 	relays := &sessionRelays{sessions: rig.deps.sessions, private: rig.private}
 	slack := bus.SessionMessage{Subject: channel, Data: []byte(`{"source":"slack","topic":"` + channel + `","payload":"private channel text"}`)}
-	event := bus.SessionMessage{Subject: own, Data: routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, "")}
+	event := bus.SessionMessage{Subject: own, Data: dispatchComment(t, "PRIV", "PRIV's comment", own, "")}
 	judge := func(over string, slackWant frameAction) {
 		t.Helper()
 		if absent := rig.private.absent(); absent != map[frameAction]int64{frameGiveBack: 1}[slackWant] {

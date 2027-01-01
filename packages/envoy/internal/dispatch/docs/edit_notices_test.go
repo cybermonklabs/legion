@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
@@ -123,7 +123,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 	if !slices.Equal(edits[0].payload.Editors, []string{alice.ID, bob.ID}) || !edits[0].actor.SameAs(bob) {
 		t.Errorf("the notice names %v, by %+v; want alice and bob, by bob", edits[0].payload.Editors, edits[0].actor)
 	}
-	if logged := logs.String(); store.TextNamesSQLState(logged, pgerrcode.DeadlockDetected) || strings.Contains(logged, "deadlock detected") {
+	if logged := logs.String(); sqlstatetest.InText(logged, pgerrcode.DeadlockDetected) || strings.Contains(logged, "deadlock detected") {
 		t.Fatalf("the settlement and the sweep logged a deadlock:\n%s", logged)
 	}
 }

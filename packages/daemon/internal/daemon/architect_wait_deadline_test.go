@@ -29,6 +29,10 @@ type architectWaitRig struct {
 	work   *workflowRuntime
 	runner *outbox
 	client *dispatch.HTTPClient
+	// controller is the session that the project's controller registered, and roles is the Envoy role service where
+	// that session holds the controller's role topic live. A message for the controller can reach it by either.
+	controller string
+	roles      *outboxPublisher
 
 	mu      sync.Mutex
 	now     time.Time
@@ -52,7 +56,10 @@ type architectWaiter struct {
 
 func newArchitectWaitRig(t *testing.T) *architectWaitRig {
 	t.Helper()
-	r := &architectWaitRig{t: t, st: taskCustodyTestStore(t), issues: make(map[string]*architectWaiter), nextRow: 70}
+	r := &architectWaitRig{t: t, st: taskCustodyTestStore(t), issues: make(map[string]*architectWaiter), nextRow: 70,
+		controller: "ses-project-controller", roles: &outboxPublisher{}}
+	registerProjectControllerAs(t, r.st.Pool().Config().ConnString(), "LEGION", r.controller)
+	r.roles.holds(string(claim.ControllerToken("legion")), r.controller)
 	server := httptest.NewServer(http.HandlerFunc(r.serveDispatch))
 	t.Cleanup(server.Close)
 	githubAPI := githubtest.Server(t, githubtest.Spec{
@@ -73,7 +80,7 @@ func newArchitectWaitRig(t *testing.T) *architectWaitRig {
 			return dispatch.CloseRecord{}, &dispatch.Error{Status: http.StatusConflict, Code: "CLOSE_CHECK_PENDING"}
 		}}
 	r.runner = &outbox{pool: r.st.Pool(), records: record.NewStore(), now: r.clock, project: "legion", dispatchProject: "LEGION",
-		dispatch: r.client, log: quietLogger(), githubAPI: githubAPI,
+		dispatch: r.client, log: quietLogger(), githubAPI: githubAPI, notices: r.roles,
 		reportSender: func(_ context.Context, msg notify.Message) error {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -326,18 +333,52 @@ func (r *architectWaitRig) onlyArchitectsTold(waiters ...*architectWaiter) {
 				msg, claim.ControllerToken("legion"))
 		}
 	}
+	r.controllerToldNothing("after the architects' deadlines")
+}
+
+// controllerToldNothing fails when anything reached the project's controller: a message to the session that it
+// registered, to its claim or to its role topic, a publish on its role topic, or a controller notice that waits in
+// the outbox for a later sweep. Each is a way for the daemon to relay a wait to the controller.
+func (r *architectWaitRig) controllerToldNothing(when string) {
+	r.t.Helper()
+	token := claim.ControllerToken("legion")
+	topic := notify.RoleTopicPrefix + string(token)
+	var told []string
+	for _, msg := range r.messages() {
+		if msg.Target == r.controller || msg.Target == string(token) || msg.Target == topic {
+			told = append(told, "message to "+msg.Target+": "+msg.Text)
+		}
+	}
+	for _, published := range r.roles.publishes() {
+		if published.topic == topic {
+			told = append(told, "publish on "+published.topic+": "+published.message)
+		}
+	}
+	var queued int
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*) from outbox where kind = $1`,
+		string(record.OutboxKindControllerNotice)).Scan(&queued); err != nil {
+		r.t.Fatal(err)
+	}
+	if len(told) != 0 || queued != 0 {
+		r.t.Fatalf("%s the controller (session %s, claim %s) was told %q and has %d controller notices queued, want nothing: the deadline belongs to the architect alone",
+			when, r.controller, token, told, queued)
+	}
 }
 
 // The issue architect owns the waits and deadlines of its issue (dispatch://INFRA-3570/spec#b-w-controller).
-// v-controller-list: the architect declares its wait with a deadline it picks, and the deadline reaches the
-// architect of the issue that owns the wait, never the controller. The architect here holds the issue's
-// @plan launch and waits for its queue entry's pull_request.finalized.
+// v-controller-list and v-review-wait: the architect declares its wait with a deadline T that it picks, and the
+// deadline reaches the architect of the issue that owns the wait, never the controller. No periodic relay sends it
+// to the controller: a minute after T, and at 2T, 3T and 4T after the declaration, the daemon runs the deadline
+// row again, reads the issue's waits again and sweeps every due outbox row, and the architect still has its one
+// message while the controller, named by its registered session, its claim and its role topic, has none. The
+// architect here holds the issue's @plan launch and waits for its queue entry's pull_request.finalized.
 func TestAnArchitectsDeclaredDeadlineReachesOnlyThatArchitect(t *testing.T) {
 	t.Parallel()
 	r := newArchitectWaitRig(t)
 	deadline := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	declared := deadline.Add(-2 * time.Hour)
 	waiter := r.architect(custodyTestIssue, "5d0c6f0e-7a51-4c55-9d7c-3c8f1f0a6b21", "0b6f1f7e-2f0c-4d55-8c1e-9d8d2f6a0c11",
-		"ses-issue-architect-queue-wait", "pull_request.finalized of the queue entry of LEGION-209", deadline.Add(-2*time.Hour), deadline, nil)
+		"ses-issue-architect-queue-wait", "pull_request.finalized of the queue entry of LEGION-209", declared, deadline, nil)
 	r.schedule(waiter)
 	if rows, due := r.deadlineRows(waiter); rows != 1 || due == nil || !due.Equal(deadline) {
 		t.Fatalf("the architect's wait %s is scheduled %d times, due %v; want once, at its own deadline %s", waiter.waitID, rows, due, deadline)
@@ -355,8 +396,34 @@ func TestAnArchitectsDeclaredDeadlineReachesOnlyThatArchitect(t *testing.T) {
 	if err := r.due(waiter); err != nil || len(r.messages()) != 1 {
 		t.Fatalf("replaying the delivered deadline returned %v and sent %d messages, want no second message", err, len(r.messages()))
 	}
-	t.Logf("wait %s of %s's architect on %s was due %s and reached session %s once", waiter.waitID, waiter.issue, waiter.waitingOn,
-		deadline.Format(time.RFC3339Nano), waiter.session)
+	r.controllerToldNothing("at T")
+
+	period := deadline.Sub(declared)
+	for _, later := range []time.Duration{period + time.Minute, 2 * period, 3 * period, 4 * period} {
+		when := "at " + later.String() + " after the declaration (T is " + period.String() + ")"
+		r.at(declared.Add(later))
+		r.schedule(waiter)
+		if err := r.due(waiter); err != nil {
+			t.Fatalf("%s the delivered deadline's row returned %v, want it finished with nothing sent", when, err)
+		}
+		if err := r.runner.RunOnce(t.Context()); err != nil {
+			t.Fatalf("%s the outbox sweep: %v", when, err)
+		}
+		r.controllerToldNothing(when)
+		r.wokenOnce(waiter)
+		if sent := r.messages(); len(sent) != 1 {
+			t.Fatalf("%s the daemon has sent %+v, want only the architect's one deadline message", when, sent)
+		}
+		if rows, due := r.deadlineRows(waiter); rows > 1 || due != nil && due.After(deadline) {
+			t.Fatalf("%s the wait %s has %d deadline rows, the last due %v; want none due after T %s: no reminder", when, waiter.waitID, rows, due, deadline)
+		}
+		if rows := r.otherRows(waiter.issue); len(rows) != 0 {
+			t.Fatalf("%s the outbox holds %v for %s, want no notice, role message or controller notice", when, rows, waiter.issue)
+		}
+		r.noStrayCalls(when, waiter.issue)
+	}
+	t.Logf("wait %s of %s's architect on %s was due %s and reached session %s once; through 4T the controller session %s had nothing",
+		waiter.waitID, waiter.issue, waiter.waitingOn, deadline.Format(time.RFC3339Nano), waiter.session, r.controller)
 }
 
 func mergedAwaitingCheck(number int, merge string) func(*dispatch.WorkflowSnapshot) {

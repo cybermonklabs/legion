@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/githubbody"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
@@ -254,7 +255,7 @@ type incomingAttempt struct {
 	repo    string
 	sha     string
 	marker  bool
-	fields  object
+	fields  *githubbody.WorkflowRun
 	branch  *string
 	laneFacts
 }
@@ -272,18 +273,21 @@ func incomingAttemptOf(msg Message) (incomingAttempt, error) {
 		if r.Status != 200 || r.TooLarge || len(r.Body) == 0 {
 			return in, nil
 		}
-		var body object
-		if err := json.Unmarshal(r.Body, &body); err != nil {
+		var body struct {
+			githubbody.WorkflowRun
+			Repository githubbody.Member[githubbody.RunRepository] `json:"repository"`
+		}
+		if err := githubbody.UnmarshalCI(r.Body, &body); err != nil {
 			return incomingAttempt{}, fmt.Errorf("decode GitHub's answer: %w", err)
 		}
-		repository, _, _ := body.object("repository")
-		return in.withRun(body, repository, r.ObjectID)
+		return in.withRun(body.WorkflowRun, valueOf(body.Repository), r.ObjectID)
 	}
-	var top object
-	if err := json.Unmarshal([]byte(msg.Envelope.Payload), &top); err != nil {
-		return incomingAttempt{}, fmt.Errorf("decode the payload: %w", err)
+	var event githubbody.WorkflowRunEvent
+	marker, err := decodeCopy(msg.Envelope.Payload, &event)
+	if err != nil {
+		return incomingAttempt{}, err
 	}
-	if _, ok := top["body_omitted"]; ok {
+	if marker {
 		var marker contracts.GithubCIMarker
 		if err := json.Unmarshal([]byte(msg.Envelope.Payload), &marker); err != nil {
 			return incomingAttempt{}, fmt.Errorf("decode the marker: %w", err)
@@ -291,51 +295,51 @@ func incomingAttemptOf(msg Message) (incomingAttempt, error) {
 		in.repo, in.sha, in.marker = clean(marker.Repository), clean(marker.HeadSHA), true
 		return in, nil
 	}
-	run, ok, err := top.object("workflow_run")
-	if err != nil || !ok || run == nil {
-		return incomingAttempt{}, fmt.Errorf("the payload holds no workflow_run object: %v", err)
+	run := valueOf(event.WorkflowRun)
+	if run == nil {
+		var cause error
+		if event.WorkflowRun.Err != nil {
+			cause = memberError("workflow_run", event.WorkflowRun.Err)
+		}
+		return incomingAttempt{}, fmt.Errorf("the payload holds no workflow_run object: %v", cause)
 	}
-	repository, _, err := top.object("repository")
-	if err != nil {
-		return incomingAttempt{}, fmt.Errorf("the payload's repository: %w", err)
+	if event.Repository.Err != nil {
+		return incomingAttempt{}, fmt.Errorf("the payload's repository: %w", memberError("repository", event.Repository.Err))
 	}
-	return in.withRun(run, repository, 0)
+	return in.withRun(*run, valueOf(event.Repository), 0)
 }
 
-func (in incomingAttempt) withRun(run, repository object, want int64) (incomingAttempt, error) {
-	if err := run.number("id", &in.run); err != nil {
+func (in incomingAttempt) withRun(run githubbody.WorkflowRun, repository *githubbody.RunRepository, want int64) (incomingAttempt, error) {
+	if err := readNumber("id", run.ID, &in.run); err != nil {
 		return incomingAttempt{}, err
 	}
 	if in.run <= 0 || want != 0 && in.run != want {
 		return incomingAttempt{}, fmt.Errorf("the workflow run has the id %d, want %d", in.run, want)
 	}
 	attempt := int64(in.attempt)
-	if err := run.number("run_attempt", &attempt); err != nil {
+	if err := readNumber("run_attempt", run.RunAttempt, &attempt); err != nil {
 		return incomingAttempt{}, err
 	}
 	if attempt <= 0 {
 		attempt = 1
 	}
 	in.attempt = int32(attempt)
-	if err := run.text("head_sha", &in.sha); err != nil {
+	if err := readText("head_sha", run.HeadSHA, &in.sha); err != nil {
 		return incomingAttempt{}, err
 	}
 	if repository != nil {
-		if err := repository.text("full_name", &in.repo); err != nil {
+		if err := readText("full_name", repository.FullName, &in.repo); err != nil {
 			return incomingAttempt{}, err
 		}
-		if raw, ok := repository["default_branch"]; ok && !isNull(raw) {
-			var branch string
-			if json.Unmarshal(raw, &branch) == nil {
-				branch = clean(branch)
-				in.branch = &branch
-			}
+		if branch := valueOf(repository.DefaultBranch); branch != nil {
+			cleaned := clean(*branch)
+			in.branch = &cleaned
 		}
 	}
 	if in.repo == "" {
 		return incomingAttempt{}, errors.New("the message names no repository")
 	}
-	in.fields = run
+	in.fields = &run
 	return in, nil
 }
 
@@ -383,27 +387,27 @@ func (in incomingAttempt) onto(held attemptRow, found bool) *attemptRow {
 func (in incomingAttempt) merge(held attemptState) attemptState {
 	s := held
 	run := in.fields
-	_ = run.number("check_suite_id", &s.CheckSuiteID)
-	if run.text("path", &s.Path) == nil {
+	_ = readNumber("check_suite_id", run.CheckSuiteID, &s.CheckSuiteID)
+	if readText("path", run.Path, &s.Path) == nil {
 		s.Path, _ = text.HeadBytes(s.Path, maxPathBytes)
 	}
-	_ = run.text("event", &s.Event)
-	_ = run.text("status", &s.Status)
-	_ = run.text("conclusion", &s.Conclusion)
-	if raw, ok := run["head_branch"]; ok {
-		_ = run.text("head_branch", &s.HeadBranch)
+	_ = readText("event", run.Event, &s.Event)
+	_ = readText("status", run.Status, &s.Status)
+	_ = readText("conclusion", run.Conclusion, &s.Conclusion)
+	if branch := run.HeadBranch; branch.Set {
+		_ = readText("head_branch", branch, &s.HeadBranch)
 		switch {
-		case isNull(raw):
+		case branch.Null:
 			s.OnDefaultBranch = false
 		case in.branch != nil:
 			s.OnDefaultBranch = s.HeadBranch != "" && s.HeadBranch == *in.branch
 		}
 	}
 	if held.RunStartedAt == nil {
-		_ = run.time("run_started_at", &s.RunStartedAt)
+		_ = readTime("run_started_at", run.RunStartedAt, &s.RunStartedAt)
 	}
 	updated := &s.UpdatedAt
-	if run.time("updated_at", &updated) == nil {
+	if readTime("updated_at", run.UpdatedAt, &updated) == nil {
 		s.UpdatedAt = utc(updated)
 	}
 	return s

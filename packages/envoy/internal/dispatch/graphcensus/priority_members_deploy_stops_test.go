@@ -14,6 +14,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/prioritystore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -59,7 +60,7 @@ func openDeployStop(t *testing.T, stop int) deployStop {
 	t.Helper()
 	ctx := context.Background()
 	database := openBefore(t, firstPriorityMembersDeployMigration)
-	if err := database.MigrateThrough(ctx, stop); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, stop); err != nil {
 		t.Fatalf("migrate through %d: %v", stop, err)
 	}
 	rows, err := database.Pool.Query(ctx, `

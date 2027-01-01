@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	documentswire "github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
@@ -60,7 +61,7 @@ func TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize(t *testing.T) {
 		if err != nil {
 			t.Fatalf("compare two versions of %d requirements: %v", blocks, err)
 		}
-		want := []documents.ArtifactBlockChangeForTest{{ID: requirementID(blocks - 1), Type: "requirement", Change: documents.ChangeChangedForTest}}
+		want := []documentswire.ArtifactBlockChange{{ID: requirementID(blocks - 1), Type: "requirement", Change: documentswire.ChangeChanged}}
 		if !reflect.DeepEqual(changes.Blocks, want) {
 			t.Fatalf("the change set of %d requirements names the blocks %+v, want %+v", blocks, changes.Blocks, want)
 		}

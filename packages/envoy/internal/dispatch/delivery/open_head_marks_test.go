@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
-	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cievents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
@@ -278,7 +277,7 @@ func TestTheCIIntakeAppliesWhileItsMarkingIsBlocked(t *testing.T) {
 	r.awaitAckFloor(r.publishDelivery(contracts.GithubCheckRun, "delivery-beside-marking", checkRunBodyAt(961, fmt.Sprintf("%040x", 961), "success")))
 	marks.failWaiting(logs, ciLines)
 
-	requireStopWaitsForMarking(t, ctx, r.pool, envoybustest.DispatchCIDurable, &first.openHeads.running, stop)
+	requireStopWaitsForMarking(t, ctx, r.pool, ciRigPositionKey, &first.openHeads.running, stop)
 
 	r.start()
 	marks.awaitWaiting()

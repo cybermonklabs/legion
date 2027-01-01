@@ -82,6 +82,7 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 					text.WriteString(" Set `event` to `COMMENT`.")
 				} else {
 					text.WriteString(" Set `event` to `APPROVE` for a passing review or `REQUEST_CHANGES` for a failing review.")
+					text.WriteString(" If this head only adds a merge of the base branch, GitHub's `reviewDecision` is already `APPROVED`, and that approval covers all of the pull request's own changes, set `event` to `COMMENT` for a correct merge or `REQUEST_CHANGES` for a faulty one. A merge whose hand-resolved conflicts only combine the two sides counts as such a merge; any other edit in it is a change to the pull request. Do not post a new `APPROVE` for such a merge.")
 				}
 				fmt.Fprintf(&text, " Check that GitHub's `base.repo.id` is `%d` and pull request `id` is `%d`.", p.RepositoryID, p.PullID)
 				text.WriteString(" Verify the assigned pull request still has that head before posting. If the head or pull request identity changed, tell the architect and wait for the next assignment. Report your verdict to Dispatch through your task's completion route.")
@@ -103,6 +104,11 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 			fmt.Fprintf(&text, "\n\nInput %s at %s: %s\n", source.TaskKey, r.Commit, r.Summary)
 			if r.ID != "" && r.Run == source.ID && r.Launch != 0 {
 				fmt.Fprintf(&text, "Input report %s (attempt %s, launch %d).\n", r.ID, r.Run, r.Launch)
+			}
+			if word := report.HandoffPhase(source.Definition.Role); word != "" && r.HandoffID != "" &&
+				r.HandoffVersion > 0 && r.Issue != "" && r.Session != "" {
+				fmt.Fprintf(&text, "Handoff %s from session %s. Read it with `dispatch handoff-read --issue %s --phase %s --version %d`.\n",
+					r.HandoffID, r.Session, r.Issue, word, r.HandoffVersion)
 			}
 			text.WriteString(r.Body)
 		}
@@ -181,10 +187,17 @@ func writeTaskBriefFindings(text *strings.Builder, snapshot dispatch.WorkflowSna
 		}
 		r := source.Report
 		fmt.Fprintf(text, " from task %s", source.TaskKey)
-		if r.Commit != "" {
-			fmt.Fprintf(text, " at revision %s", r.Commit)
+		revision := r.Commit
+		if revision == "" {
+			revision = source.TestedCommit
+		}
+		if revision != "" {
+			fmt.Fprintf(text, " at revision %s", revision)
 		}
 		fmt.Fprintf(text, ".\n[Report receipt](%s)\n\n%s", taskBriefReportPath(snapshot.Issue, source.ID, id), r.Summary)
+		if len(source.ChecksNotPassed) != 0 {
+			fmt.Fprintf(text, "\n\nChecks that did not pass: `%s`.", strings.Join(source.ChecksNotPassed, "`, `"))
+		}
 		if r.Body != "" {
 			fmt.Fprintf(text, "\n\n%s", r.Body)
 		}

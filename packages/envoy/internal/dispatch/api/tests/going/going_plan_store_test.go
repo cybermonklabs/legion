@@ -22,7 +22,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
@@ -665,8 +665,8 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 	t.Parallel()
 	for _, tc := range []struct{ name, reason string }{
 		{"live control", ""},
-		{"generation revoked", core.GoingGrantSessionEndedForTest},
-		{"cookie grant expired", core.GoingGrantSignInExpiredForTest},
+		{"generation revoked", going.GoingGrantSessionEndedForTest},
+		{"cookie grant expired", going.GoingGrantSignInExpiredForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -712,7 +712,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			apitest.SeedExec(t, db, "keep the lease live throughout the sign-in case",
 				`update going_runs set lease_ends_at=clock_timestamp()+interval '5 minutes' where id=$1`, id)
 			var expiry time.Time
-			if tc.reason == core.GoingGrantSignInExpiredForTest {
+			if tc.reason == going.GoingGrantSignInExpiredForTest {
 				err := db.Pool.QueryRow(ctx, `update going_run_grants set expires_at=$2
 					where run_id=$1 and kind='sign_in' returning expires_at`, id, time.Now().Add(15*time.Second)).Scan(&expiry)
 				if err != nil {
@@ -741,7 +741,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			}
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 			switch tc.reason {
-			case core.GoingGrantSessionEndedForTest:
+			case going.GoingGrantSessionEndedForTest:
 				if err := sessions.RevokeSessions(ctx, login); err != nil {
 					t.Fatal(err)
 				}
@@ -749,7 +749,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 				if err != nil || !found || current == generation {
 					t.Fatalf("session generation did not change: before=%d after=%d found=%t err=%v", generation, current, found, err)
 				}
-			case core.GoingGrantSignInExpiredForTest:
+			case going.GoingGrantSignInExpiredForTest:
 				if !time.Now().Before(expiry) {
 					t.Fatal("cookie grant already expired when the membership hold was observed")
 				}
@@ -1013,7 +1013,7 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(158804)`); err != nil {
 				t.Fatal(err)
 			}
-			holderPID := holder.Conn().PgConn().PID()
+			holderPID := store.BackendPID(holder)
 
 			client, req := testserver.E4Lease(t, served, id)
 			req.Proposal = &agentwire.PlanProposal{Summary: "Store two pending rows", Changes: []agentwire.PlanChange{

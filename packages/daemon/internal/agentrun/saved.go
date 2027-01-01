@@ -19,6 +19,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 	"golang.org/x/sys/unix"
 )
 
@@ -36,9 +37,40 @@ type savedRequest struct {
 	receipt  string
 }
 
-func (r *runner) savedKeys() (keys []string, err error) {
-	names, err := rolefile.ReadNames(r.settings.Saved)
+func (s savedRequest) unsentReport() bool {
+	_, wait := s.request.(launcherwire.SavedWait)
+	return !wait && !s.answered
+}
+
+// UnsentReports counts the reports in a directory of saved requests that have no final answer. It
+// counts a file that cannot be read too. answered has the keys of those whose answer the caller knows,
+// also when it is not on the disk. A directory that is not there holds none.
+func UnsentReports(directory string, answered map[string]bool) (unsent int, err error) {
+	keys, err := savedKeys(directory)
 	if err != nil {
+		return 0, err
+	}
+	for _, key := range keys {
+		if answered[key] {
+			continue
+		}
+		if _, err := readSaved(directory, key+launcherwire.SavedAnswerSuffix); err == nil {
+			continue
+		}
+		data, _ := readSaved(directory, key+launcherwire.SavedRequestSuffix)
+		request, _ := launcherwire.DecodeSavedRequest(data)
+		if _, wait := request.(launcherwire.SavedWait); !wait {
+			unsent++
+		}
+	}
+	return unsent, nil
+}
+
+func (r *runner) savedKeys() ([]string, error) { return savedKeys(r.settings.Saved) }
+
+func savedKeys(directory string) (keys []string, err error) {
+	names, err := rolefile.ReadNames(directory)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read the saved requests: %w", err)
 	}
 	for _, name := range names {
@@ -81,7 +113,7 @@ func (r *runner) savedRequests() (requests []savedRequest, all bool) {
 
 func (r *runner) savedRequest(key string) (savedRequest, error) {
 	path := filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix)
-	data, err := r.readSaved(key + launcherwire.SavedRequestSuffix)
+	data, err := readSaved(r.settings.Saved, key+launcherwire.SavedRequestSuffix)
 	if err != nil {
 		return savedRequest{}, err
 	}
@@ -126,22 +158,20 @@ func (r *runner) readAnswer(saved *savedRequest) {
 }
 
 func (r *runner) savedAnswer(key string) (launcherwire.SavedAnswer, error) {
-	return decodeAnswer(r.readSaved(key + launcherwire.SavedAnswerSuffix))
-}
-
-func decodeAnswer(data []byte, err error) (launcherwire.SavedAnswer, error) {
-	var answer launcherwire.SavedAnswer
+	data, err := readSaved(r.settings.Saved, key+launcherwire.SavedAnswerSuffix)
 	if err != nil {
-		return answer, err
+		return launcherwire.SavedAnswer{}, err
 	}
-	return answer, json.Unmarshal(data, &answer)
+	var answer launcherwire.SavedAnswer
+	err = json.Unmarshal(data, &answer)
+	return answer, err
 }
 
-func (r *runner) readSaved(name string) ([]byte, error) {
+func readSaved(directory, name string) ([]byte, error) {
 	if filepath.Base(name) != name {
-		return nil, fmt.Errorf("%q is no name of a file in %s", name, r.settings.Saved)
+		return nil, fmt.Errorf("%q is no name of a file in %s", name, directory)
 	}
-	dir, err := rolefile.OpenDir(r.settings.Saved)
+	dir, err := rolefile.OpenDir(directory)
 	if err != nil {
 		return nil, err
 	}
@@ -184,10 +214,7 @@ func (r *runner) holdsBack(key string) bool {
 	}
 	request, err := r.savedRequest(key)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			r.log.Error("the end of a turn does not wait for a saved request that cannot be read", "key", key, "error", err)
-		}
-		return false
+		return !errors.Is(err, os.ErrNotExist)
 	}
 	_, wait := request.request.(launcherwire.SavedWait)
 	r.mu.Lock()
@@ -226,14 +253,14 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 			r.mu.Unlock()
 		}
 	} else {
-		status, body, err = r.daemon.SendReport(ctx, request.content)
+		status, body, err = r.daemon.SendReport(ctx, request.key, request.content)
 	}
 	refused := err == nil && !wait && status/100 != 2
 	if refused {
 		if answer, err := r.savedAnswer(request.key); err == nil {
 			return answer, nil
 		}
-		err = r.failure(r.journal.Owe(refusalMessage(request.key)))
+		err = r.failure(r.journal.Owe(refusalMessage(request.key), legionacp.ActorLegion))
 	}
 	if err != nil {
 		return launcherwire.SavedAnswer{}, err
@@ -276,7 +303,8 @@ func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) (first 
 	name, op := key+launcherwire.SavedAnswerSuffix, "link"
 	err = unix.Linkat(dirfd, temporary, dirfd, name, 0)
 	if errors.Is(err, unix.EEXIST) {
-		if _, unread := decodeAnswer(readIn(dir, name)); unread == nil {
+		held, unread := readIn(dir, name)
+		if unread == nil && json.Unmarshal(held, new(launcherwire.SavedAnswer)) == nil {
 			return false, nil
 		}
 		op, err = "rename", unix.Renameat(dirfd, temporary, dirfd, name)
@@ -308,7 +336,7 @@ func (r *runner) dropSaved() {
 		report, _ := request.request.(launcherwire.SavedReport)
 		stays := (request.receipt == lateReceipt || request.refused) && !counts[report.Attempt] &&
 			(launch.Attempt == "" || report.Attempt == "" || launch.Attempt == report.Attempt)
-		if stays || !request.answered || r.unheard(request) || !r.journal.Given(request.key) {
+		if stays || !request.answered || r.unheard(request, counts) || !r.journal.Given(request.key) {
 			continue
 		}
 		answer := strings.TrimSuffix(request.path, launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix

@@ -15,10 +15,13 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cputest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/legion"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingtools"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/usecases/asking"
@@ -528,12 +531,12 @@ func TestALinkWithAnEscapeAnywhereInItsIDStaysAsGiven(t *testing.T) {
 	for _, kind := range []string{"ask", "comment", "message"} {
 		for _, whole := range []string{id, id[:8]} {
 			for _, end := range []string{"", "#b-b1"} {
-				if link, held := api.DispatchLinkForTest("dispatch://CORE-1/" + kind + "/" + whole + end); !held || link.ID != whole {
+				if link, held := requestkit.DispatchLinkForTest("dispatch://CORE-1/" + kind + "/" + whole + end); !held || link.ID != whole {
 					t.Errorf("the link of %s %s%s names %+v, %t; want its id", kind, whole, end, link, held)
 				}
 				for index := range len(whole) {
 					escaped := fmt.Sprintf("%s%%%02x%s", whole[:index], whole[index], whole[index+1:])
-					if link, held := api.DispatchLinkForTest("dispatch://CORE-1/" + kind + "/" + escaped + end); held {
+					if link, held := requestkit.DispatchLinkForTest("dispatch://CORE-1/" + kind + "/" + escaped + end); held {
 						t.Errorf("the link of %s %s%s reads as the id %s, and the command sends the escape", kind, escaped, end, link.ID)
 					}
 				}
@@ -546,8 +549,8 @@ func TestAReplyNamesItsCommentByTheLinksTheCommandTakes(t *testing.T) {
 	t.Parallel()
 	const id = "5b8e4a10-7c3d-4e2f-9a61-0d2c4b6e8f13"
 	sent := func(reply string) (string, string) {
-		call := api.CommandCallOfForTest("dispatch_comment", goingtools.Arguments{"reply_to": goingtools.ArgumentString(reply)})
-		return api.CommandCallTextForTest(&call, "reply_to"), api.CommandCallTextForTest(&call, "reply_to_block")
+		call := requestkit.CommandCallOfForTest("dispatch_comment", goingtools.Arguments{"reply_to": goingtools.ArgumentString(reply)})
+		return requestkit.CommandCallTextForTest(&call, "reply_to"), requestkit.CommandCallTextForTest(&call, "reply_to_block")
 	}
 	for _, link := range []string{"CORE-1", "CORE/artifact/notes", "CORE/artifact/notes.md", "CORE/artifact/C# notes.md"} {
 		for end, want := range map[string]string{"": "", "#b-b1": "b1"} {
@@ -626,8 +629,8 @@ func TestATargetIDIsShownInTheSpellingItsRouteReads(t *testing.T) {
 	for given, want := range map[string]string{id: id, digits: id, strings.ToUpper(id): id, "{" + id + "}": id, "urn:uuid:" + id: id,
 		"urn:uuid:" + digits: "urn:uuid:" + digits, id[:13]: id[:13]} {
 		for _, kind := range []string{"ask", "comment", "message"} {
-			if sent := api.CommandCallOfForTest("dispatch_edit_"+kind, goingtools.Arguments{kind: goingtools.ArgumentString(given)}); api.CommandCallTextForTest(&sent, kind) != want {
-				t.Errorf("the %s %q is sent as %q, want %s", kind, given, api.CommandCallTextForTest(&sent, kind), want)
+			if sent := requestkit.CommandCallOfForTest("dispatch_edit_"+kind, goingtools.Arguments{kind: goingtools.ArgumentString(given)}); requestkit.CommandCallTextForTest(&sent, kind) != want {
+				t.Errorf("the %s %q is sent as %q, want %s", kind, given, requestkit.CommandCallTextForTest(&sent, kind), want)
 			}
 		}
 	}
@@ -646,7 +649,7 @@ func TestTheLinksOfAnUpdateTakeTimeThatGrowsWithTheirNumber(t *testing.T) {
 			links[index] = fmt.Sprintf("https://a.b/%05d", index)
 		}
 		arguments := apitest.GoingArguments(t, map[string]any{"issue": apitest.CapabilityTitled, "external_links": links})
-		return cputest.Again(func() { api.CommandCallOfForTest("dispatch_issue_update", arguments) })
+		return cputest.Again(func() { requestkit.CommandCallOfForTest("dispatch_issue_update", arguments) })
 	}
 	growth, small, large := cputest.Growth(3, scale, read(full/scale), read(full))
 	if growth >= bound {
@@ -669,8 +672,8 @@ func TestAFileUploadIsJudgedAsEachKindThatIsStored(t *testing.T) {
 	for _, kind := range regexp.MustCompile(`'(\w+)'`).FindAllStringSubmatch(constraint, -1) {
 		stored = append(stored, kind[1])
 	}
-	for _, file := range core.OneFileOfEachKindForTest {
-		kind, _ := core.ArtifactKindForTest(file.ContentType, file.ContentType, file.Content)
+	for _, file := range legion.OneFileOfEachKindForTest {
+		kind, _ := documents.ArtifactKindForTest(file.ContentType, file.ContentType, file.Content)
 		judged = append(judged, kind)
 	}
 	slices.Sort(stored)

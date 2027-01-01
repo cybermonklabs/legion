@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -75,7 +76,7 @@ var priorityStoredFaultTerms = `live_priorities as (
 			select m.issue_key
 			from priority_members m
 			where m.priority_id = p.id and m.own and not m.inherited and m.closed_at is null
-				and m.status in (` + store.QuoteLiterals(core.PriorityBacklogStatuses) + `)
+				and m.status in (` + store.QuoteLiterals(PriorityBacklogStatuses) + `)
 				and ` + priorityProjectFilterOn("m") + `
 			offset 0
 		) o
@@ -165,12 +166,12 @@ var priorityReadQuery = `with recursive ` + priorityStoredFaultTerms + `, counts
 	), ` + priorityBacklogListTerm + ` as (
 		select p.key, moved.created_at as moved_at, moved.actor as moved_by
 		from in_backlog p
-		` + core.BacklogMoveLateral("p", "") + `
+		` + BacklogMoveLateral("p", "") + `
 		order by moved.created_at desc nulls last, p.key collate "C" asc
 		limit ` + strconv.Itoa(priorityFaultRows) + `
 	), subjects as (
 		select key from backlog_listed
-	), ` + core.IssueAdvancesTerms + priorityReadSelect(
+	), ` + issuekit.IssueAdvancesTerms + priorityReadSelect(
 	`counts_by_state counted`,
 	`
 			select dated.priority, max(dated.at) as newest_at
@@ -220,10 +221,10 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 			             group by o.priority
 			           ) counted),
 			'rows', (select coalesce(jsonb_agg(jsonb_build_object(` + priorityFaultRowColumns + `,
-			           'advances', jsonb_build_array(` + core.IssueAdvancesColumns + `),
+			           'advances', jsonb_build_array(` + issuekit.IssueAdvancesColumns + `),
 			           'moved_at', ` + moved + `.moved_at, 'moved_by', ` + moved + `.moved_by)), '[]'::jsonb)
 			         from ` + parked + `
-			         ` + core.IssueAdvancesJoin + `)) as parked`
+			         ` + issuekit.IssueAdvancesJoin + `)) as parked`
 }
 
 var prioritySummaryQuery = `with ` + priorityStoredFaultTerms + `
@@ -384,14 +385,14 @@ type priorityFaultRow struct {
 	MovedBy   *model.Actor          `json:"moved_by"`
 }
 
-type priorityFaultAdvances core.AdvancesScan
+type priorityFaultAdvances issuekit.AdvancesScan
 
 func (a *priorityFaultAdvances) UnmarshalJSON(raw []byte) error {
 	var columns []json.RawMessage
 	if err := json.Unmarshal(raw, &columns); err != nil {
 		return err
 	}
-	targets := (*core.AdvancesScan)(a).Targets()
+	targets := (*issuekit.AdvancesScan)(a).Targets()
 	if len(columns) != len(targets) {
 		return fmt.Errorf("the advances of a row in backlog or icebox hold %d values, want %d", len(columns), len(targets))
 	}
@@ -411,7 +412,7 @@ func (r priorityFaultRow) resolve() model.PriorityIssue {
 		Status:    r.Status,
 		Assignee:  r.Assignee,
 		ChangedAt: r.ChangedAt.UTC(),
-		Advances:  (*core.AdvancesScan)(&r.Advances).Resolve(),
+		Advances:  (*issuekit.AdvancesScan)(&r.Advances).Resolve(),
 		MovedAt:   inUTC(r.MovedAt),
 		MovedBy:   r.MovedBy,
 	}
@@ -450,4 +451,24 @@ func comparePriorityTimes(a, b *time.Time) int {
 	default:
 		return b.Compare(*a)
 	}
+}
+
+var (
+	PriorityBacklogStatuses = model.IssueStatusesParked
+)
+
+func BacklogMoveLateral(issue, gate string) string {
+	if gate != "" {
+		gate += `
+			and `
+	}
+	return `left join lateral (
+			select backlog_move_event.created_at, backlog_move_event.actor
+			from events backlog_move_event
+			where ` + gate + `backlog_move_event.issue_key = ` + issue + `.key and backlog_move_event.type = 'issue.updated'
+				and backlog_move_event.payload->'changed' @> '"status"'::jsonb
+				and backlog_move_event.payload->>'status' in (` + store.QuoteLiterals(PriorityBacklogStatuses) + `)
+			order by backlog_move_event.seq desc
+			limit 1
+		) moved on true`
 }

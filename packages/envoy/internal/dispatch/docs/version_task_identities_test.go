@@ -17,6 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs/refsindex"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
@@ -215,8 +216,8 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 		t.Fatalf("take the rows of dropped out of the index: %v", err)
 	}
 	check("with the rows of dropped out of the index", want, 39)
-	if filled, err := store.FillTaskRunStarts(ctx, database.Pool); err != nil || filled < versionCount {
-		t.Fatalf("fill task run starts: filled %d: %v", filled, err)
+	if fill, err := (&store.TaskRunStartsFiller{}).Fill(ctx, database.Pool, time.Now, time.Time{}); err != nil || fill.Filled < versionCount {
+		t.Fatalf("fill task run starts: filled %d: %v", fill.Filled, err)
 	}
 	saved, _, err := versions.ReadTaskRunStarts(ctx, database.Pool, artifactID, versionCount)
 	if err != nil || !maps.Equal(saved, map[string]int{"steady": 1, "step.one": 1, "dropped": 8}) {
@@ -247,7 +248,7 @@ func indexTaskVersion(t *testing.T, database *store.Store, artifactID string, nu
 		t.Fatalf("begin the index of version %d: %v", number, err)
 	}
 	defer tx.Rollback(ctx)
-	_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, artifactID, number, time.Now().UTC(),
+	_, won, written, err := refsindex.IndexBlocks(ctx, tx, versions.HeadForm, artifactID, number, time.Now().UTC(),
 		rendered, blockOffsetsOf(blocks), nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version %d: %v", number, err)

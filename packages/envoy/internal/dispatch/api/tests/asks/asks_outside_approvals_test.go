@@ -17,6 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/outbox"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 var outsideApprovalOptions = []apitest.OutsideOption{
@@ -487,6 +488,7 @@ func TestAnApprovalIsCarriedToTextThatShowsTheAnswerOfTheGraphAlone(t *testing.T
 		rig.Settle(t, document.id)
 		approved[index] = apitest.ReviewDocument(t, rig.handler, document.id, "alice", "approved", "").Version
 	}
+	facts.LetRowsDiffer(t, rig.database.Pool)
 	apitest.SeedExec(t, rig.database, "the question open in its row alone", `update asks set state = 'open', answer = null where id = $1`, ask)
 
 	for index, document := range documents {

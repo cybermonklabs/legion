@@ -40,14 +40,14 @@ func TestARecordedGitHubReadReachesTheCopyThatHealthzAnswersFrom(t *testing.T) {
 		return len(rows), loaded
 	})
 
-	const cause = "GraphQL: status 502"
-	if err := attempts.Record(t.Context(), githubreads.CIReconcile, false, cause); err != nil {
+	failure := githubreads.Failure{Kind: githubreads.NoAnswer, Cause: "GraphQL: status 502"}
+	if err := attempts.Record(t.Context(), githubreads.CIReconcile, false, failure); err != nil {
 		t.Fatalf("record the read: %v", err)
 	}
 	testwait.Until(t, "the recorded read to reach the copy", func() (githubreads.Recorded, bool) {
 		rows, _ := recorded.Rows()
 		read := rows[githubreads.CIReconcile]
-		return read, !read.Succeeded && read.Cause == cause
+		return read, !read.Succeeded && read.Cause == failure.Public()
 	})
 }
 

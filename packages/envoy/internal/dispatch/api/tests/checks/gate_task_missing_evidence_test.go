@@ -17,6 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 	apiMoveDelivery "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
@@ -173,7 +174,7 @@ func TestMergeEvidenceNeverAsksTheOwnerAloneGroupForAnIndependentPass(t *testing
 	// architect. Only that session may work a task whose agent is the owner.
 	worker := f.Worker(t, "session-owner")
 	apitest.WantStatus(t, "the daemon names the owner's session as the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: worker.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: worker.Token}}}), http.StatusOK)
 	attempt := f.Take(t, "implementer", f.Team)
 	binding := uuid.NewString()
 	apitest.WantStatus(t, "bind the owner's work to the pull request", f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
@@ -234,7 +235,7 @@ func TestEachFixedGroupDeliversItsAcceptedRevisionOnce(t *testing.T) {
 				apitest.VerifyFixturePullRepository(t, f.Database, repo, pull)
 				owner := f.Worker(t, "session-owner")
 				apitest.WantStatus(t, "the daemon names the owner's session as the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-					map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+					map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 				workers := map[string]testserver.TourCaller{owner.Token: owner}
 				run := func(task, session string, number int, commit, verdict string) string {
 					t.Helper()

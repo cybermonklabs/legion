@@ -18,7 +18,7 @@ var myRepliesNotOpenAsk = `
 // MyRepliesOwner is the filter every Reply read shares: the caller's rows ($1, their canonical
 // login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
 // less an open ask the Inbox already lists in Waiting on you, whose row there shows its reply
-// (api/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
+// (api/inbox/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
 // which askrows.Person decides: the explicit recipient, the assignee of its issue
 // when no recipient is named, and its project's default assignee while the issue holds nobody.
 // The issue is reached by a left join, deliberately, and so are the ask's own document and
@@ -181,4 +181,29 @@ func MyRepliesPageRestFor(param string) string {
 // thread itself for reads and for read or dismissal selectors.
 func ThreadVisible(project, viewer string) string {
 	return access.ProjectClause(project, viewer)
+}
+
+// SeenConversations is the relation seen_conversations: those of roots, a set of a person's direct
+// messages to agents' sessions, that access.ConversationClause passes. None of them belongs to an issue
+// (MyAgentRootFilter), so that clause is access.PartyClause of the conversation's parties, which this asks
+// once for each set of parties: a person writes to one agent many times, and the clause reads several
+// tables for each agent. roots holds every conversation that the statement asks ConversationSeen
+// about: one that it lacks is answered as not seen.
+func SeenConversations(roots, viewer string) string {
+	return `seen_conversations as materialized (
+		` + roots + `,
+		held as materialized (
+			select array_agg(r.root_id) as root_ids, r.parties
+			from (select root_id, ` + access.ConversationPartiesSQL("root_id::text") + ` as parties from roots) r
+			group by r.parties
+		)
+		select unnest(h.root_ids) as root_id from held h where ` + access.PartyClause("h.parties", viewer) + `
+	)`
+}
+
+// ConversationSeen limits a person's direct messages to an agent's session to those that the
+// statement's SeenConversations holds. A viewer that sees every row reads nothing of it.
+func ConversationSeen(root, viewer string) string {
+	return `case when ` + access.EveryRowSeen(viewer) + ` then true
+			else ` + root + ` in (select c.root_id from seen_conversations c) end`
 }

@@ -1,13 +1,13 @@
 package issues
 
 import (
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func answerCompatibilityCurrency(checks []displaymodel.CheckBlock, at string) {
-	if at != core.NoCommitNamed {
+	if at != checkkit.NoCommitNamed {
 		return
 	}
 	for index := range checks {
@@ -28,7 +28,7 @@ func compatibilityCurrency(result displaymodel.CheckResult) string {
 		switch {
 		case *result.CheckWordsMoved:
 			return model.CurrencyOlder
-		case core.StandingCommit(result) == model.CommitAtBasis:
+		case checkkit.StandingCommit(result) == model.CommitAtBasis:
 			return model.CurrencyCurrent
 		}
 	}

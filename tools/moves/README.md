@@ -270,6 +270,11 @@ If that map also sets `bazel_format`, the `Next:` line finishes the merge but le
 Run the split command, finish the standard buildozer, native Gazelle and buildifier steps and native dependency/build checks in "Formatting left pending by a patch conflict", then run the commit command.
 Repeat the printed steps in map order, and push nothing until every map is in its moved layout and those checks pass.
 
+The map `20261228230000-root-module` rewrites the import lines of a Go file, not its strings and comments.
+After you carry a branch across it, run `bash scripts/old-import-paths.sh <base>`, with the branch's base for `<base>`.
+It names each line that the branch adds with an import path from before the root module; with `--fix` before `<base>` it writes the new path.
+An old name in `-ldflags -X` fails no build, so no other check finds it.
+
 For a Legion merge-forward, treat exit `2` as a conflict only if a line of output starts with `legion-carry: CONFLICT:`.
 Otherwise, handle it as a failure and read the last `Next:` line.
 

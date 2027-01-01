@@ -6,6 +6,7 @@ package going_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
@@ -14,21 +15,23 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingplan"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingtools"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
-func withThrowawayToolRoutes(t *testing.T, tool string, rows ...api.GoingToolRouteForTest) {
+func withThrowawayToolRoutes(t *testing.T, tool string, rows ...going.GoingToolRouteForTest) {
 	t.Helper()
-	if _, held := api.GoingToolRoutesForTest[tool]; held {
+	if _, held := going.GoingToolRoutesForTest[tool]; held {
 		t.Fatalf("%q already names rows; name a tool the catalogue does not hold", tool)
 	}
-	api.GoingToolRoutesForTest[tool] = rows
-	testcleanup.Add(t, func() { delete(api.GoingToolRoutesForTest, tool) })
+	going.GoingToolRoutesForTest[tool] = rows
+	testcleanup.Add(t, func() { delete(going.GoingToolRoutesForTest, tool) })
 }
 
 func servedRef(t *testing.T, routes []core.ApiRouteForTest, name string) core.RouteRef {
@@ -46,39 +49,39 @@ func servedRef(t *testing.T, routes []core.ApiRouteForTest, name string) core.Ro
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
 	t.Run("a tool naming a route the table does not serve fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", api.GoingToolRouteForTest{Path: map[string]string{"id": "widget"}})
-		_, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
+		withThrowawayToolRoutes(t, "dispatch_whoami", going.GoingToolRouteForTest{Path: map[string]string{"id": "widget"}})
+		_, err := going.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
 		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: its row 1 names no route the table serves at /api/v1") {
 			t.Fatalf("the build answered %v, want the row named as naming no route of the table", err)
 		}
 	})
 
 	t.Run("a tool naming a read row fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", api.GoingToolRouteForTest{
+		withThrowawayToolRoutes(t, "dispatch_whoami", going.GoingToolRouteForTest{
 			Route: servedRef(t, routes, "GET /api/v1/projects"), Path: map[string]string{},
 		})
-		_, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
+		_, err := going.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
 		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: GET /api/v1/projects is no write of the route table") {
 			t.Fatalf("the build answered %v, want the row named as no write", err)
 		}
 	})
 
 	t.Run("rows named for a tool that does not exist fail the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_paint_widget", api.GoingToolRouteForTest{
+		withThrowawayToolRoutes(t, "dispatch_paint_widget", going.GoingToolRouteForTest{
 			Route: servedRef(t, routes, "POST /api/v1/projects"), Path: map[string]string{},
 		})
-		_, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
+		_, err := going.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
 		if err == nil || !strings.Contains(err.Error(), "dispatch_paint_widget: no dispatch tool of that name") {
 			t.Fatalf("the build answered %v, want the tool name refused", err)
 		}
 	})
 
 	t.Run("a placeholder no argument of the tool fills fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", api.GoingToolRouteForTest{
+		withThrowawayToolRoutes(t, "dispatch_whoami", going.GoingToolRouteForTest{
 			Route: servedRef(t, routes, "POST /api/v1/issues/{key}/claim"),
 			Path:  map[string]string{"key": "issue"},
 		})
-		_, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
+		_, err := going.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
 		if err == nil || !strings.Contains(err.Error(), `dispatch_whoami: {key} is bound to "issue", which is no argument of the tool`) {
 			t.Fatalf("the build answered %v, want the binding refused", err)
 		}
@@ -89,7 +92,7 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 // the call the tool spec carries, and refuses that call with any one required argument left out.
 func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.T) {
 	t.Parallel()
-	catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV1ForTest)
+	catalogue, err := going.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV1ForTest)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -119,7 +122,7 @@ func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.
 
 func goingCatalogueAt(t *testing.T, version core.ApiVersionForTest) core.GoingCatalogue {
 	t.Helper()
-	catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), version)
+	catalogue, err := going.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), version)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -153,6 +156,8 @@ func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 			http.MethodPatch, "/api/v2/issues/INFRA-1042", map[string]any{"rank": map[string]any{"before": "INFRA-7", "after": "INFRA-3"}}},
 		{"a follow of an ask", "dispatch_follow", map[string]any{"ask": ask}, http.MethodPut, "/api/v2/asks/" + ask + "/followers/" + session, map[string]any{}},
 		{"an unfollow of an ask", "dispatch_unfollow", map[string]any{"ask": ask}, http.MethodDelete, "/api/v2/asks/" + ask + "/followers/" + session, map[string]any{}},
+		{"a follow of a comment", "dispatch_follow", map[string]any{"comment": comment}, http.MethodPut, "/api/v2/comments/" + comment + "/followers/" + session, map[string]any{}},
+		{"an unfollow of a comment", "dispatch_unfollow", map[string]any{"comment": comment}, http.MethodDelete, "/api/v2/comments/" + comment + "/followers/" + session, map[string]any{}},
 	} {
 		t.Run(call.name, func(t *testing.T) {
 			sent, err := testserver.GoingCallOf(catalogue, call.action, call.arguments, session)
@@ -174,10 +179,8 @@ func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 		reason       string
 	}{
 		{"a follow by no session", "dispatch_follow", map[string]any{"ask": ask}, "", "the calling session"},
-		{"a follow of a comment", "dispatch_follow", map[string]any{"comment": comment}, session,
-			"PUT /api/v2/asks/{id}/followers/{session_id} needs ask, the calling session"},
-		{"an unfollow of a comment", "dispatch_unfollow", map[string]any{"comment": comment}, session,
-			"DELETE /api/v2/asks/{id}/followers/{session_id} needs ask, the calling session"},
+		{"a follow of a comment by no session", "dispatch_follow", map[string]any{"comment": comment}, "",
+			"PUT /api/v2/comments/{id}/followers/{session_id} needs comment, the calling session"},
 		{"a follow of an ask and a comment", "dispatch_follow", map[string]any{"ask": ask, "comment": comment}, session, "exactly one of ask and comment"},
 		{"a follow of neither", "dispatch_follow", map[string]any{}, session, "exactly one of ask and comment"},
 		{"an unfollow of an ask and a comment", "dispatch_unfollow", map[string]any{"ask": ask, "comment": comment}, session, "exactly one of ask and comment"},
@@ -195,7 +198,7 @@ func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 		"dispatch_resolve_ask": "PUT /api/v2/asks/{id}/state needs ask with kind resolved; PUT /api/v2/asks/{id}/state needs ask with kind retracted",
 	} {
 		entry, _ := catalogue.Lookup(action)
-		if reason := core.GoingNoRouteReason(entry); !strings.Contains(reason, wanted) {
+		if reason := going.GoingNoRouteReason(entry); !strings.Contains(reason, wanted) {
 			t.Errorf("the reason of %s is %q, want it to name the value that picks each row, %q", action, reason, wanted)
 		}
 	}
@@ -211,13 +214,13 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	if !held {
 		t.Fatal("the catalogue holds no dispatch_result")
 	}
-	if route, _, chosen := core.ChooseGoingRouteForTest(entry, apitest.GoingArguments(t, map[string]any{
+	if route, _, chosen := going.ChooseGoingRouteForTest(entry, apitest.GoingArguments(t, map[string]any{
 		"project": "ACME", "check": "p-1", "verdict": "pass",
 		"commit": "1111111111111111111111111111111111111111",
 	}), ""); chosen {
 		t.Fatalf("the project form takes %s %s, want no row", route.Method, route.Pattern)
 	}
-	reason := core.GoingNoRouteReason(entry)
+	reason := going.GoingNoRouteReason(entry)
 	if !strings.Contains(reason, "POST /api/v1/issues/{key}/results needs issue") {
 		t.Fatalf("the reason is %q, want what the issue row needs named", reason)
 	}
@@ -314,11 +317,11 @@ func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 		t.Fatal("reminds_of is a relation one of the edge families declares; pick a name neither has")
 	}
 
-	withThrowawayToolRoutes(t, "dispatch_whoami", api.GoingToolRouteForTest{
+	withThrowawayToolRoutes(t, "dispatch_whoami", going.GoingToolRouteForTest{
 		Route: servedRef(t, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), "POST /api/v1/projects"), Path: map[string]string{},
 		Relations: []string{"mentions", "reminds_of"},
 	})
-	_, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV1ForTest)
+	_, err := going.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV1ForTest)
 	if err == nil || !strings.Contains(err.Error(), `relation "reminds_of" is neither a structural edge kind`) {
 		t.Fatalf("the build answered %v, want the relation in neither family named", err)
 	}
@@ -391,4 +394,66 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 			t.Fatalf("the ask resolve names the routes %+v, want PUT /api/v2/asks/{id}/state carrying state resolved, then retracted", resolve)
 		}
 	})
+}
+
+// TestGoingIssueUpdateKeepsTheCloseRefusal: a going close of an issue is one PATCH of its status
+// to done at each version's route, and the write a command run makes of that call
+// (ServeGoingWrite) answers each close refusal with the route's own status, code and words, and
+// returns that code, which the command run decides by.
+func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
+	t.Parallel()
+	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
+		sent, err := testserver.GoingCallOf(goingCatalogueAt(t, version), "dispatch_issue_update", map[string]any{"issue": "TEST-1", "status": "done"}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := core.VersionPrefixForTest(version) + "/issues/TEST-1"
+		if sent.Route.Method != http.MethodPatch || sent.Path != want || !reflect.DeepEqual(sent.Body, map[string]any{"status": "done"}) {
+			t.Fatalf("the close at v%d is %s %s %v, want PATCH %s with only status done", version, sent.Route.Method, sent.Path, sent.Body, want)
+		}
+		body, err := json.Marshal(sent.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, refusal := range []struct {
+			code apicode.Code
+			text string
+		}{
+			{apicode.IssueChecksNotPassing, "The release check failed."},
+			{apicode.IssueCloseBasisChanged, "Save the links first."},
+			{apicode.IssueChecksUnreadable, "Dispatch could not read the release check."},
+			{apicode.IssueChecksChanged, "The release check changed; retry the close."},
+		} {
+			t.Run(fmt.Sprintf("v%d %s", version, refusal.code.Name()), func(t *testing.T) {
+				refused := core.ErrorBodyForTest{Code: refusal.code.Name(), Error: refusal.text}
+				var writes []map[string]any
+				refusing := http.NewServeMux()
+				refusing.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+					written := map[string]any{}
+					if err := json.NewDecoder(r.Body).Decode(&written); err != nil {
+						t.Errorf("read the close's body: %v", err)
+					}
+					if r.Method != http.MethodPatch || r.URL.Path != want {
+						t.Errorf("the close sent %s %s, want PATCH %s", r.Method, r.URL.Path, want)
+					}
+					writes = append(writes, written)
+					core.WriteErrorForTest(w, r, refusal.code, refusal.text)
+				})
+				server := &core.Server{}
+				server.GoingWrites = refusing
+				answer, code, busy := going.Of(server).ServeGoingWrite(t.Context(), core.ResolvedCaller{}, goingplan.Call{Method: sent.Route.Method, Path: sent.Path, Body: body}, nil)
+				if len(writes) != 1 || !reflect.DeepEqual(writes[0], map[string]any{"status": "done"}) {
+					t.Fatalf("the close wrote %v, want one write of only status done", writes)
+				}
+				var got core.ErrorBodyForTest
+				if err := json.Unmarshal(answer.Body, &got); err != nil {
+					t.Fatalf("the answer %d %s: %v", answer.Status, answer.Body, err)
+				}
+				if busy != 0 || answer.Cut || answer.Status != refusal.code.Status() || got != refused || code != refusal.code {
+					t.Fatalf("the answer is %d %+v with code %s (cut %v, wait %v), want %d %+v with code %s, whole with no wait",
+						answer.Status, got, code.Name(), answer.Cut, busy, refusal.code.Status(), refused, refusal.code.Name())
+				}
+			})
+		}
+	}
 }

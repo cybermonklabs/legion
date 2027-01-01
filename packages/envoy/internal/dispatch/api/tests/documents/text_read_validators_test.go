@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
@@ -252,7 +253,7 @@ func runScopeDependencyRow(t *testing.T, handler http.Handler, database *store.S
 	if (before == "") != toNamed {
 		t.Fatalf("the fixture decides nothing: bob's scope of %s (%s) before the change is %q", textName, textID, before)
 	}
-	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	testserver.AwaitQuietDatabase(t, database, false)
 	target := route.target(f)
 	kept := scopedGet(t, handler, target, "bob", false, nil)
@@ -378,9 +379,9 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 			return err
 		}
 		_, err := tx.Exec(context.Background(), `
-			insert into comments (id, issue_key, author, body, reply_to, node_kind, node_address)
-			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'The chain''s end.', $3::uuid, $4, $1)
-		`, chainEnd, f.issue, texts.id("tI1"), graphstore.KindComment)
+			insert into comments (id, issue_key, author, body, created_at, reply_to, node_kind, node_address)
+			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'The chain''s end.', $5, $3::uuid, $4, $1)
+		`, chainEnd, f.issue, texts.id("tI1"), graphstore.KindComment, at)
 		return err
 	}); err != nil {
 		t.Fatalf("seed the end of a chain of replies: %v", err)
@@ -411,7 +412,7 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	texts.Add("tM", "message", apitest.CreateIssueMessage(t, handler, f.issue, map[string]any{"body": "A message on the spec."}, "alice").ID)
 	texts.Add("tM2", "message", apitest.CreateIssueMessage(t, handler, f.issue, map[string]any{"body": "The message itself."}, "alice").ID)
 	for _, name := range []string{"tP", "tP2"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/comments",
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/comments",
 			map[string]any{"body": "On the project notes: " + name + "."}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("comment %s on the project document: status=%d body=%s", name, response.Code, response.Body.String())
@@ -420,7 +421,7 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 			ID string `json:"id"`
 		}](t, response).ID)
 	}
-	askResponse := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/asks",
+	askResponse := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/asks",
 		map[string]any{"question": "Does the project passage hold?"}, "alice")
 	if askResponse.Code != http.StatusCreated {
 		t.Fatalf("ask on the project document: status=%d body=%s", askResponse.Code, askResponse.Body.String())
@@ -428,7 +429,7 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	texts.Add("tPA", "ask", apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, askResponse).ID)
-	quoting := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/comments",
+	quoting := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/comments",
 		map[string]any{"ask_id": texts.id("tPA"), "body": "On the project question.",
 			"reply_to_block": apitest.AskPartID(t, database, texts.id("tPA"), 0)}, "bob")
 	if quoting.Code != http.StatusCreated {
@@ -568,7 +569,7 @@ func runScopePageBoundProbe(t *testing.T, handler http.Handler, database *store.
 	bound scopePageBound, page, whole string, probe scopePageProbe, reserved string,
 ) {
 	t.Helper()
-	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	testserver.AwaitQuietDatabase(t, database, false)
 	kept, bodies := map[string]string{}, map[string][]byte{}
 	for _, target := range []string{page, whole} {

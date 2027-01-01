@@ -12,6 +12,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 	"github.com/cybermonklabs/legion/packages/envoy/githubrateevents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
 	apiMoveDelivery "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
@@ -31,13 +32,12 @@ import (
 var dispatchGitHubCallers = []string{
 	core.GitHubCaller,
 	githubapi.GitHubProxyCaller,
-	core.ResultsCaller,
+	checkkit.ResultsCaller,
 	apiMoveDelivery.CheckStatesGitHubCaller,
 	string(githubreads.ArchitectureImport),
 	string(githubreads.DeliveryReconcile),
 	string(githubreads.CIReconcile),
 	cievents.RepairCaller,
-	delivery.CIResultsRepairCaller,
 	string(githubreads.WebhookRedelivery),
 	cireconcile.VerifyCaller,
 	delivery.ParentPullRequestsCaller,

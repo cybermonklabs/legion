@@ -14,13 +14,22 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 )
 
-func (f *AnswersFixture) FollowThread(t *testing.T, method, commentID, session string) {
+func (f *AnswersFixture) FollowThread(t *testing.T, version, method, commentID, session string) {
 	t.Helper()
-	response := apitest.SessionRequest(t, f.Handler, method, "/api/v1/comments/"+commentID+"/followers/"+session, map[string]any{
-		"actor": apitest.AnswersActor(session),
-	})
+	target := version + "/comments/" + commentID + "/followers/" + session
+	response := apitest.SessionRequest(t, f.Handler, method, target, map[string]any{"actor": apitest.AnswersActor(session)})
+	if version == "/api/v2" && method == http.MethodPut {
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s %s: status=%d body=%s, want 200", method, target, response.Code, response.Body.String())
+		}
+		follower := apitest.DecodeBody[conversations.CommentThreadFollowerForTest](t, response)
+		if listed := f.ThreadFollowersOf(t, version, commentID); follower.SessionID != session || !slices.Contains(listed, follower) {
+			t.Fatalf("%s %s answers %+v, want the follower as the thread's list has it: %+v", method, target, follower, listed)
+		}
+		return
+	}
 	if response.Code != http.StatusNoContent {
-		t.Fatalf("%s %s as a follower of the thread of comment %s: status=%d body=%s", method, session, commentID, response.Code, response.Body.String())
+		t.Fatalf("%s %s: status=%d body=%s, want 204", method, target, response.Code, response.Body.String())
 	}
 }
 

@@ -64,6 +64,22 @@ func (j *racingInterestWriteJS) Create(ctx context.Context, key string, value []
 	return j.KeyValue.Create(ctx, key, value, opts...)
 }
 
+func (kv *unansweredRowWrite) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &unansweredRowWriteJS{KeyValue: inner, kv: kv}
+}
+
+type unansweredRowWriteJS struct {
+	jetstream.KeyValue
+	kv *unansweredRowWrite
+}
+
+func (j *unansweredRowWriteJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if j.kv.holds(key, value, revision) {
+		return 0, j.kv.answer
+	}
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
 func (kv *racingUpdateKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &racingUpdateJS{KeyValue: inner, kv: kv}
 }

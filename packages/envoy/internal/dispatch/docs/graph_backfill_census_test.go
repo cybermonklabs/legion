@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const backfilledDocuments = 25
@@ -36,6 +37,7 @@ type blockState struct {
 func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	documents := make([]string, 0, backfilledDocuments)

@@ -11,19 +11,28 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials/processcreds"
+	"github.com/aws/aws-sdk-go-v2/service/sns"
 	"google.golang.org/api/option"
 	"google.golang.org/api/pubsub/v1"
+
+	"github.com/cybermonklabs/legion/packages/envoy/awsbody"
 )
 
 const Message = "legion alert"
 
 const NoRecipientMessage = "legion alert has no recipient: no alert topic is set"
 
-var ErrNoTopic = errors.New("no alert topic is set (" + TopicVariable + ")")
+var ErrNoTopic = errors.New("no alert topic is set (" + TopicVariable + " or " + SNSTopicVariable + ")")
 
 const TopicVariable = "LEGION_ALERT_TOPIC"
+const SNSTopicVariable = "LEGION_ALERT_SNS_TOPIC_ARN"
 
 var topicName = regexp.MustCompile(`^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/topics/[A-Za-z][A-Za-z0-9._~+%-]{2,254}$`)
+
+var snsTopicARN = regexp.MustCompile(`^arn:aws(?:-[a-z0-9-]+)?:sns:([a-z0-9-]+):[0-9]{12}:[A-Za-z0-9_-]{1,256}$`)
 
 const publishBound = 30 * time.Second
 
@@ -50,7 +59,7 @@ type Route struct {
 	logger  *slog.Logger
 	project string
 	topic   string
-	topics  *pubsub.ProjectsTopicsService
+	publish func(context.Context, []byte) error
 }
 
 func NewRoute(ctx context.Context, logger *slog.Logger, project, topic string, opts ...option.ClientOption) (*Route, error) {
@@ -65,8 +74,39 @@ func NewRoute(ctx context.Context, logger *slog.Logger, project, topic string, o
 	if err != nil {
 		return nil, fmt.Errorf("make the Pub/Sub client of the alert topic %s: %w", topic, err)
 	}
-	route.topic, route.topics = topic, service.Projects.Topics
+	route.topic = topic
+	route.publish = func(ctx context.Context, data []byte) error {
+		request := &pubsub.PublishRequest{Messages: []*pubsub.PubsubMessage{{Data: base64.StdEncoding.EncodeToString(data)}}}
+		_, err := service.Projects.Topics.Publish(topic, request).Context(ctx).Do()
+		return err
+	}
 	return route, nil
+}
+
+// NewSNSRoute publishes program notifications to a standard Amazon SNS topic.
+func NewSNSRoute(ctx context.Context, logger *slog.Logger, project, topic string) (*Route, error) {
+	matches := snsTopicARN.FindStringSubmatch(topic)
+	if matches == nil {
+		return nil, fmt.Errorf("%s must be the ARN of a standard SNS topic", SNSTopicVariable)
+	}
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(matches[1]))
+	if err != nil {
+		return nil, fmt.Errorf("load AWS workload configuration for the SNS alert topic %s: %w", topic, err)
+	}
+	client := sns.NewFromConfig(cfg, func(options *sns.Options) {
+		options.HTTPClient = awsbody.Client(options.HTTPClient)
+	})
+	return &Route{
+		logger: logger, project: project, topic: topic,
+		publish: func(ctx context.Context, data []byte) error {
+			_, err := client.Publish(ctx, &sns.PublishInput{TopicArn: aws.String(topic), Message: aws.String(string(data))})
+			var helper *processcreds.ProviderError
+			if errors.As(err, &helper) {
+				return errors.New("the AWS credential process gave no usable credentials")
+			}
+			return err
+		},
+	}, nil
 }
 
 func (r *Route) Topic() string {
@@ -81,7 +121,7 @@ func (r *Route) Deliver(ctx context.Context, alert Alert) error {
 		r = &Route{logger: slog.Default()}
 	}
 	Log(ctx, r.logger, alert)
-	if r.topics == nil {
+	if r.publish == nil {
 		r.logger.LogAttrs(ctx, slog.LevelError, NoRecipientMessage, slog.String("project", alert.Project),
 			slog.String("kind", alert.Kind), slog.String("issue", alert.Issue), slog.String("key", alert.Key),
 			slog.String("variable", TopicVariable))
@@ -93,8 +133,7 @@ func (r *Route) Deliver(ctx context.Context, alert Alert) error {
 	}
 	publish, cancel := context.WithTimeout(ctx, publishBound)
 	defer cancel()
-	request := &pubsub.PublishRequest{Messages: []*pubsub.PubsubMessage{{Data: base64.StdEncoding.EncodeToString(data)}}}
-	if _, err := r.topics.Publish(r.topic, request).Context(publish).Do(); err != nil {
+	if err := r.publish(publish, data); err != nil {
 		return fmt.Errorf("publish the alert %s to the alert topic %s: %w", alert.Key, r.topic, err)
 	}
 	return nil

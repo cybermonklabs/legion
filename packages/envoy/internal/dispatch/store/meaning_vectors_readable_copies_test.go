@@ -360,7 +360,7 @@ func TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock(t *testing.T) 
 					t.Fatalf("the worker's vector write: %v", err)
 				}
 			} else {
-				workerPID := worker.Conn().PgConn().PID()
+				workerPID := BackendPID(worker)
 				testwait.Until(t, "the worker's vector write to wait on a lock the hide holds", func() (string, bool) {
 					var wait string
 					if err := db.Pool.QueryRow(ctx, `select coalesce(wait_event_type, '') from pg_stat_activity where pid = $1`, workerPID).Scan(&wait); err != nil {

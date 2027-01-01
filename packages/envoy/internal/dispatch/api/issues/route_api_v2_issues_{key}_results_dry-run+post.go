@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -21,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"asks it again after 409 ISSUE_CLOSED. 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).dryRunIssueResultV2,
 		Resource: "dry-run", Kind: core.KindComputationForAPI, DelegationRead: true,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CheckResultInput{}},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: checkkit.CheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: checkResultDryRun{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals:    checkResultRefusals(),

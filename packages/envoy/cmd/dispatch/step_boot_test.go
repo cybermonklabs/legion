@@ -11,13 +11,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/readiness"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/jackc/pgx/v5"
 )
 
 func removeMiddleMigration(t *testing.T, db *store.Store) string {
@@ -336,7 +340,6 @@ func awaitNoReleaseWork(t *testing.T, p *dispatchProcess) {
 func stepProcessThatPolledUntilReady(t *testing.T, db *store.Store, env map[string]string) *dispatchProcess {
 	t.Helper()
 	unlock := holdServingRegistry(t, db)
-	env["DISPATCH_PPROF_PORT"] = "0"
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
 	if len(releaseWork(t, p)) == 0 {
@@ -344,17 +347,18 @@ func stepProcessThatPolledUntilReady(t *testing.T, db *store.Store, env map[stri
 	}
 	unlock()
 	waitReadyz(t, p)
-	awaitNoReleaseWork(t, p)
 	return p
 }
 
 func awaitReadinessChecks(t *testing.T, db *store.Store, checks int) {
 	t.Helper()
-	var last int64
-	seen := -1
+	scans := func() int64 {
+		return postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, []string{"schema_migrations"})["schema_migrations"]
+	}
+	seen, last := 0, scans()
 	testwait.Until(t, fmt.Sprintf("%d more readiness checks of the recorded migrations", checks), func() (string, bool) {
-		if scans := postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, []string{"schema_migrations"})["schema_migrations"]; scans != last || seen < 0 {
-			last = scans
+		if now := scans(); now != last {
+			last = now
 			seen++
 		}
 		return fmt.Sprintf("%d of them, the last at %d scans", seen, last), seen >= checks
@@ -451,7 +455,9 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	assertNoDDL := installDDLWitness(t, db)
 	before := readReleaseWrites(t, db, false)
 	nameServerConnections(t, env)
+	env["DISPATCH_PPROF_PORT"] = "0"
 	p := stepProcessThatPolledUntilReady(t, db, env)
+	awaitNoReleaseWork(t, p)
 	instance := migrateRead[string](t, db, `select instance::text from server_processes`)
 	requireReadyz(t, p.url(""), time.Second)
 	if got := migrateRead[[]string](t, db, `select array_agg(instance::text) from server_processes`); len(got) != 1 || got[0] != instance {
@@ -463,14 +469,7 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, false))
 	assertNoDDL()
 
-	gate, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("hold a release pass at its receipt: %v", err)
-	}
-	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if _, err := gate.Exec(ctx, `lock table release_pass_receipts in access exclusive mode`); err != nil {
-		t.Fatalf("hold a release pass at its receipt: %v", err)
-	}
+	coverageHold(t, db, "release_pass_receipts")
 	env["DISPATCH_MIGRATE_STEP"] = "off"
 	passing := stepProcess(t, db, env)
 	testwait.Until(t, "the goroutines of a server that runs its release passes at boot to name one, as the same read of the ready server looked for", func() (fmt.Stringer, bool) {
@@ -563,6 +562,36 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 	})
 }
 
+var taskRunStartsEndedLine = logLine("dispatch: no stored document version owes its task run starts")
+
+func holdTaskRunStartsLease(t *testing.T, db *store.Store) (release func()) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1, hashtext('fill-task-run-starts'))`, advisorystore.LeaseNamespace); err != nil {
+		t.Fatalf("hold the task run starts fill's lease: %v", err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1, hashtext('fill-task-run-starts'))`, advisorystore.LeaseNamespace); err != nil {
+			t.Fatalf("give the task run starts fill's lease back: %v", err)
+		}
+	}
+}
+
+func taskRunStartsOwed(t *testing.T, db *store.Store) bool {
+	t.Helper()
+	owed, err := store.TaskRunStartsOwed(testwait.Context(t), db.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return owed
+}
+
 func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -581,6 +610,7 @@ func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
 		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
 		where v.artifact_id = $1`
 	const none = `{"1": null, "2": null}`
+	holdTaskRunStartsLease(t, db)
 
 	p := stepProcess(t, db, env)
 	p.awaitLoggedLine(t, p.listeningWant())
@@ -597,6 +627,108 @@ func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
 	releaseResult(t, env, 0, "", "migrate")
 	if got := migrateRead[string](t, db, stored, doc); got != none {
 		t.Errorf("task run starts by version after migrate = %s, want none stored", got)
+	}
+}
+
+func TestAStepOffServerFillsTaskRunStartsInTheBackground(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	seedReleaseFill(t, db, 1)
+	const doc = "00000000-0000-0000-0000-000000000001"
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n"
+	const changed = ":::plan_task{#review steps=\"tester\"}\nReview the revised draft.\n:::\n"
+	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, doc, task)
+	migrateSQL(t, db, `
+		insert into artifact_versions (artifact_id, number, markdown)
+		values ($1, 2, $2), ($1, 3, 'No tasks.'), ($1, 4, $2), ($1, 6, $2)`, doc, changed)
+	release := holdTaskRunStartsLease(t, db)
+
+	env := stepEnvironment(t, db)
+	delete(env, "DISPATCH_MIGRATE_STEP")
+	env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = "100ms"
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	if !taskRunStartsOwed(t, db) {
+		t.Fatal("step-off Dispatch was ready with no task run starts owed: its start filled them before it listened")
+	}
+	release()
+	p.awaitLoggedLine(t, taskRunStartsEndedLine)
+	got := migrateRead[string](t, db, `
+		select jsonb_object_agg(v.number, to_jsonb(f)->'task_run_starts')::text
+		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`, doc)
+	const want = `{"1": {"review": 1}, "2": {"review": 1}, "3": {}, "4": {"review": 4}, "6": {"review": 6}}`
+	if got != want {
+		t.Errorf("step-off Dispatch's background fill stored task run starts %s, want %s", got, want)
+	}
+}
+
+func seedUnreadableTaskVersions(t *testing.T, db *store.Store) (string, string) {
+	t.Helper()
+	seedReleaseFill(t, db, 2)
+	const doc = "00000000-0000-0000-0000-000000000001"
+	const otherDoc = "00000000-0000-0000-0000-000000000002"
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n"
+	const unreadable = task + "\n:::unknown\nHistorical content.\n:::\n"
+	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id in ($1, $3)`, doc, task, otherDoc)
+	migrateSQL(t, db, `
+		insert into artifact_versions (artifact_id, number, markdown)
+		values ($1, 2, $2), ($1, 3, $3), ($1, 4, $2), ($1, 5, $3), ($1, 6, $2)`, doc, task, unreadable)
+	migrateSQL(t, db, `
+		insert into artifact_version_forms (version_id, schema_version)
+		select id, 23 from artifact_versions where artifact_id = $1 and number in (3, 5)`, doc)
+	return doc, otherDoc
+}
+
+func TestAStepOffServerFillsPastUnreadableTaskVersions(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	doc, otherDoc := seedUnreadableTaskVersions(t, db)
+	const taskless = "00000000-0000-0000-0000-000000000003"
+	const malformed = ":::unknown\nHistorical content.\n:::\n"
+	const example = "```markdown\n:::plan_task{#example steps=\"tester\"}\nAn example.\n:::\n```\n"
+	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 3`, doc, malformed)
+	migrateSQL(t, db, `
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ($1, 'REL-1', 'REL', 'taskless', 'Taskless', 'doc', false, '{"kind":"session","id":"old"}')`, taskless)
+	migrateSQL(t, db, `
+		insert into artifact_versions (artifact_id, number, markdown)
+		values ($1, 1, $2), ($1, 2, $3)`, taskless, malformed, example)
+
+	env := stepEnvironment(t, db)
+	delete(env, "DISPATCH_MIGRATE_STEP")
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	p.awaitLoggedLine(t, taskRunStartsEndedLine)
+
+	got := migrateRead[string](t, db, `
+		select jsonb_object_agg(v.number, f.task_run_starts)::text
+		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`, doc)
+	const want = `{"1": {"review": 1}, "2": {"review": 1}, "3": null, "4": {"review": 4}, "5": null, "6": {"review": 6}}`
+	if got != want {
+		t.Errorf("stored starts by version = %s, want %s", got, want)
+	}
+	if !migrateRead[bool](t, db, `
+		select f.task_run_starts ->> 'review' = '1'
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number = 1`, otherDoc) {
+		t.Error("Dispatch did not fill the other document")
+	}
+	if got := migrateRead[string](t, db, `
+		select jsonb_agg(f.task_run_starts order by v.number)::text
+		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`, taskless); got != `[null, {}]` {
+		t.Errorf("taskless history starts = %s, want none for the version that does not parse and an empty map after it", got)
+	}
+	for document, version := range map[string]string{doc: "3", taskless: "1"} {
+		lines := p.linesMatching(lineWant{holds: func(line dispatchlog.Line) bool {
+			return line.Level == "ERROR" && strings.Contains(line.Raw, document)
+		}})
+		want := logLine("dispatch: record a version whose task run starts cannot be read", "artifact", document, "version", version)
+		if len(lines) != 1 || !want.holds(lines[0]) {
+			t.Errorf("want one ERROR that names document %s, with its first unreadable version, of %s; got %q", document, want, rawLines(lines))
+		}
 	}
 }
 
@@ -642,6 +774,7 @@ func requireDecisionsReceipts(t *testing.T, db *store.Store, builds ...string) {
 //nolint:paralleltest // build B's migrate wait --timeout 45s must outlast B's wait for a process slot (dispatchSlots.take), which other tests' processes would lengthen, B's boot and B's migrate step: a wall-clock bound load could make a correct product miss.
 func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	db := storetest.Open(t)
+	facts.LetRowsDiffer(t, db.Pool)
 	env := stepEnvironment(t, db)
 	a := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	b := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)

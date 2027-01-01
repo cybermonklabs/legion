@@ -7,17 +7,18 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/inbox"
+
 	askroutes "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/routes"
 )
 
-func InboxFor(t *testing.T, handler http.Handler, login, filter string) []core.InboxAskForTest {
+func InboxFor(t *testing.T, handler http.Handler, login, filter string) []inbox.InboxAskForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox?assignee="+filter, nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s's inbox (?assignee=%s): status=%d body=%s", login, filter, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[[]core.InboxAskForTest](t, response)
+	return apitest.DecodeBody[[]inbox.InboxAskForTest](t, response)
 }
 
 func BlockAskOf(t *testing.T, handler http.Handler, artifactID, blockID string) string {

@@ -14,6 +14,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
@@ -99,6 +100,7 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
 	database := writes.database
+	facts.LetRowsDiffer(t, database.Pool)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	writes.createIssue(t, "CENS-1", 1, "U", alice)
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
@@ -37,8 +38,7 @@ func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
 	}()
 	<-entered
 	cutoff := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
-	timer := time.NewTimer(time.Until(cutoff.Add(time.Millisecond)))
-	<-timer.C
+	testwait.Span(t, time.Until(cutoff.Add(time.Millisecond)), "the wall clock passes the cutoff, which the start stamps are read against")
 	close(release)
 	<-done
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/after", nil))

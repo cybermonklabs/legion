@@ -32,7 +32,7 @@ func TestTheMigrationStartsWithTheGateOffWhereAnOlderProcessIsRegistered(t *test
 	db, err := store.Open(t.Context(), storetest.Empty(t))
 	must(t, err)
 	t.Cleanup(db.Pool.Close)
-	must(t, db.MigrateThrough(t.Context(), beforeUpkeepMigrations))
+	must(t, storetest.MigrateThrough(t.Context(), db, beforeUpkeepMigrations))
 	f := &fixture{Store: db}
 	older := registerOlder(t, f)
 	must(t, db.Migrate(t.Context()))
@@ -120,6 +120,8 @@ func TestSearchUpkeepGate(t *testing.T) {
 		issue := f.create(t, "Last title before activation", "")
 		olderGone(t, f, older)
 		w, _ := f.worker(t)
+		var output logtest.Buffer
+		w.Logger = slog.New(slog.NewTextHandler(&output, nil))
 
 		foreign, err := pgx.Connect(t.Context(), storetest.Empty(t))
 		must(t, err)
@@ -138,10 +140,8 @@ func TestSearchUpkeepGate(t *testing.T) {
 		}
 
 		activation := async(func() error { return w.Activate(t.Context()) })
-		testwait.Eventually(t, "activation to reach the transaction wait", func() bool {
-			return number(t, f, `select count(*) from pg_stat_activity
-				where datname = current_database() and pid <> pg_backend_pid()
-				  and query like '%virtualxid = any($1)%'`) == 1
+		testwait.Next(t, "the activation to log its wait", output.Stream(), func(line string) bool {
+			return strings.Contains(line, "activation waits for")
 		})
 		const title = "Written with the pre-activation snapshot"
 		exec(t, local, `update issues set title = $1 where key = $2`, title, issue.Key)
@@ -260,7 +260,6 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 	w, _ := f.worker(t)
 	var output logtest.Buffer
 	w.Logger = slog.New(slog.NewTextHandler(&output, nil))
-	var pids []string
 	open := func(application string, locks ...func(pgx.Tx)) pgx.Tx {
 		t.Helper()
 		tx := begin(t, f, pgx.ReadCommitted)
@@ -268,7 +267,6 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 		for _, lock := range locks {
 			lock(tx)
 		}
-		pids = append(pids, fmt.Sprint(txPID(t, tx)))
 		return tx
 	}
 	graphBuildsKey := func(tx pgx.Tx) {
@@ -281,16 +279,16 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 	}
 	clients := []pgx.Tx{
 		open("a client"),
-		open(store.MaintenanceIndexBuildApplication),
+		open(store.IndexBuildApplication),
+		open(store.EarlierGraphBuildApplication),
 		open("a client with the graph builds' key", graphBuildsKey),
 		open(store.SearchIndexStepApplicationName),
 	}
 	autovacuum := open("an autovacuum worker")
-	open(store.MaintenanceIndexBuildApplication, graphBuildsKey)
+	open(store.IndexBuildApplication, graphBuildsKey)
+	open(store.EarlierGraphBuildApplication, graphBuildsKey)
 	open(store.SearchIndexStepApplicationName, stepLease)
-	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, application_name,
-			case when pid = %d then 'autovacuum worker' else backend_type end as backend_type
-		from pg_catalog.pg_stat_activity where pid in (%s))`, txPID(t, autovacuum), strings.Join(pids, ", ")))
+	treatAsAutovacuum(t, w, autovacuum)
 
 	activation := async(func() error { return w.Activate(t.Context()) })
 	waits := testwait.Next(t, "the activation to log its wait", output.Stream(), func(line string) bool {

@@ -21,7 +21,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
+	"github.com/cybermonklabs/legion/packages/envoy/cirecord"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/webhooktest"
@@ -632,25 +632,25 @@ func (sink *readinessWebhookSink) PublishStoredEachWithin(_ context.Context, e c
 }
 
 func (readinessWebhookSink) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
-func (readinessWebhookSink) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return cistore.DecisionNew, nil
+func (readinessWebhookSink) Record(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
+	return cirecord.DecisionNew, nil
 }
-func (readinessWebhookSink) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return cistore.DecisionNew, nil
+func (readinessWebhookSink) RecordSuite(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
+	return cirecord.DecisionNew, nil
 }
-func (readinessWebhookSink) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+func (readinessWebhookSink) RecordHeld(context.Context, contracts.CIObservation) ([]cirecord.HeldRecord, error) {
 	return nil, nil
 }
 
-func (readinessWebhookSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cistore.Decision, error) {
+func (readinessWebhookSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cirecord.Decision, error) {
 	return "", errors.New("unexpected suite event in a check-run delivery")
 }
 
-func (readinessWebhookSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
+func (readinessWebhookSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cirecord.HeldRecord, error) {
 	return nil, errors.New("unexpected held suite event in a check-run delivery")
 }
 
-func (readinessWebhookSink) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+func (readinessWebhookSink) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cirecord.HeldRecord, error) {
 	return nil, errors.New("unexpected status in a check-run delivery")
 }
 

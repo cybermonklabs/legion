@@ -38,8 +38,8 @@ func TestReplyRacingAnAnswerLandsOnOneSideOfTheTransition(t *testing.T) {
 		go func() {
 			defer wait.Done()
 			<-start
-			answer = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
-				"selected": []string{"Yes"},
+			answer = apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+				"state": "answered", "expected_edited_at": nil, "selected": []string{"Yes"},
 			}, "alice")
 		}()
 		close(start)

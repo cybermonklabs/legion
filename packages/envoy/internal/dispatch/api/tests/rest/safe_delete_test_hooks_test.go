@@ -20,19 +20,18 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
-
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/safedeletehooks"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -253,15 +252,20 @@ func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
 // Another action, and an artifact that is no document, are refused and write nothing.
 func TestTheDeleteMarkHookRaisesTheCount(t *testing.T) {
 	t.Parallel()
-	registry := metrics.New()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, Metrics: registry})
+	rooms := docstest.NewSignalRecorder()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, Rooms: rooms})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	document := testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nA line.\n")
-	before := apitest.RoomSyncRemovals(t, registry)
+	var removals int64
 	wantRemovals := func(want int64) {
 		t.Helper()
-		if got := apitest.RoomSyncRemovals(t, registry) - before; got != want {
-			t.Fatalf("delete-mark hook removal sends = %d, want %d", got, want)
+		for _, signal := range takeSignals(t, rooms, handler, issue.Key) {
+			if signal.Change == roombus.ChangeRemoved {
+				removals++
+			}
+		}
+		if removals != want {
+			t.Fatalf("the delete-mark hook sent %d removal signals, want %d", removals, want)
 		}
 	}
 	hook := func(path, action string) *httptest.ResponseRecorder {
@@ -439,9 +443,9 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 
 // The delete-mark hook closes the document's room on every process, as a delete does, each case on
 // a document of its own. The process that marks a document closes its own room once the mark has
-// committed (CloseDeletedRoom): it runs no room-sync listener here, so nothing else can close it.
-// Another process closes its room of the other document on the announcement the mark's
-// transaction sends (AnnounceDocumentRemoved). That process holds its room through a socket the
+// committed (CloseDeletedRoom): it runs no room sync here, so nothing else can close it. Another
+// process closes its room of the other document on the signal that the marking process publishes
+// once the mark has committed (PublishRoomSignals). That process holds its room through a socket the
 // test opens; its rooms never idle out (repairRoomsNeverIdleOut), and the close must be the
 // service's own (RoomCounters.RoomCloses), so ygo's retirement of an idle room cannot pass for it.
 // The socket's close is not held: the socket sends no frame, so ygo's own first-read deadline
@@ -452,7 +456,8 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	markingClock, holdingClock := clocktest.New(time.Now()), clocktest.New(time.Now())
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, DocumentClock: markingClock})
+	wire := docstest.NewSignalWire()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, DocumentClock: markingClock, Rooms: wire})
 	marking, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the test server's document service is %T, which holds no rooms to read", deps.Docs)
@@ -460,10 +465,11 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 	secondStore := storetest.SecondProcess(t, database)
 	holding := docs.New(docs.Deps{
 		Store: secondStore, Identity: apitest.HeaderIdentity(secondStore), Clock: holdingClock,
-		RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut, TestHooks: true,
+		RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut, Rooms: wire, TestHooks: true,
 	})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
 	apitest.RunDocumentRoomSync(t, secondStore, holding)
+	wire.AwaitReceiver(t, holding.ProcessID())
 
 	issue := apitest.CreateInteractionIssue(t, handler, "MARK", "Documents two processes hold", "# Spec\n")
 	own := apitest.EmptyDocument(t, handler, issue.Key, "Notes the marking process holds")
@@ -522,7 +528,7 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 			t.Logf("the second process's last reading of %s: rooms %v, its own closes of the room %d", announced.ID, last.Rooms, last.RoomCloses)
 		}
 	})
-	testwait.Eventually(t, fmt.Sprintf("the second process to close its room of the marked document %s on the mark's announcement "+
+	testwait.Eventually(t, fmt.Sprintf("the second process to close its room of the marked document %s on the mark's signal "+
 		"(the rooms it holds, and its own closes of the room)", announced.ID), func() bool {
 		counters, err := holding.RoomCounters(announced.ID)
 		if err != nil {
@@ -532,7 +538,7 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 		return !slices.Contains(last.Rooms, announced.ID) && last.RoomCloses >= 1
 	})
 	if last.RoomCloses != 1 {
-		t.Fatalf("the second process closed its room of %s %d times, want the one close the announcement made", announced.ID, last.RoomCloses)
+		t.Fatalf("the second process closed its room of %s %d times, want the one close the signal made", announced.ID, last.RoomCloses)
 	}
 	apitest.SettleArmed(t, "the settlements the two processes had armed before the marks to run", markingClock, holdingClock)
 }

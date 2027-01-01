@@ -11,6 +11,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.T) {
@@ -22,11 +23,7 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	service := newSeamService(t, deps)
 	server := newTestServer(t, service)
 	setRoomFaults(t, service, roombus.FaultSettings{
-		RereadOff: true,
-		DropLegacy: []string{
-			documentHeadChannel, documentChangedChannel, documentRemovedChannel,
-			issueOpenChangedChannel, documentQueryChannel, documentAnswerChannel,
-		},
+		RereadOff:    true,
 		DropReceived: []roombus.Kind{roombus.KindRelay, roombus.KindSignal, roombus.KindQuery, roombus.KindOwner},
 	})
 	seedServiceText(t, service, artifactID, "before")
@@ -65,7 +62,18 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	requireRoomAnswers(t, alice, "with every wake and reread off the browser keeps its old admission")
 	head := storedHead(t, database, artifactID)
 	typeOver(t, alice, "before", "typed after the close")
-	requireEnds(t, alice, "the gate refused alice's keystroke on the closed issue and left her browser connected")
+	testwait.Until(t, "the room to close the late writer without storing its edit", func() (string, bool) {
+		moved := storedHead(t, database, artifactID)
+		if moved != head {
+			t.Fatalf("the document moved from update %d to %d: the gate stored a browser's update on a closed issue; stored text %q", head, moved, storedMarkdown(t, database, artifactID))
+		}
+		select {
+		case <-alice.Ended:
+			return "the socket ended and the stored head stayed unchanged", true
+		default:
+			return "the socket remains open and the stored head is unchanged", false
+		}
+	})
 	if moved := storedHead(t, database, artifactID); moved != head {
 		t.Fatalf("the document moved from update %d to %d: the gate stored a browser's update on a closed issue", head, moved)
 	}

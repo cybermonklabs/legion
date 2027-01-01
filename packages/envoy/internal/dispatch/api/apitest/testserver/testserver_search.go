@@ -10,12 +10,14 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
-func searchTestInput(options apitest.SearchTestOptions) api.SearchDepsInput {
-	return api.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: options.MeaningVectorArms, MeaningSlots: options.MeaningSlots, SearchHedgeAfter: options.SearchHedgeAfter, SearchAddedIssues: options.SearchAddedIssues}
+func searchTestInput(options apitest.SearchTestOptions) search.SearchDepsInput {
+	return search.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: options.MeaningVectorArms, MeaningSlots: options.MeaningSlots, SearchHedgeAfter: options.SearchHedgeAfter, SearchAddedIssues: options.SearchAddedIssues, SearchOneKeywordList: options.SearchOneKeywordList, SearchOneListRestricted: options.SearchOneListRestricted}
 }
 
 func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {
@@ -27,6 +29,7 @@ func searchTestServed(options apitest.SearchTestOptions, served *api.ServerForTe
 	(*api.ServerSlotWaitForTest(served)) = options.SlotWait
 	(*api.ServerEmbedBudgetForTest(served)) = cmp.Or(options.EmbedBudget, apitest.PastTheRun)
 	(*api.ServerWriteSearchBudgetForTest(served)) = cmp.Or(options.WriteSearchBudget, apitest.PastTheRun)
+	served.KeywordListWideRows = options.KeywordListWideRows
 	served.MeaningVectorExactWindows = options.MeaningVectorExactWindows
 	served.MeaningWalkSettings = options.MeaningWalkSettings
 	served.MeaningGraphTuning = options.MeaningGraphTuning
@@ -66,12 +69,12 @@ func WithMeaningVectorArms(t *testing.T, run func(*testing.T, TestServerOptions)
 				t.Fatal("the fixture registered no server on its database")
 			}
 			for _, registered := range servers {
-				AwaitBackgroundWrites(t, registered.served)
+				AwaitBackgroundWrites(t, registered.Served)
 				want := core.FillNotDoneForTest
 				if arms {
 					want = core.FillDoneForTest
 				}
-				if got := core.ServerMeaningVectorArmsFillForTest(registered.served.Server, t.Context(), options.Store.Pool, false); got != want {
+				if got := searchkit.ServerMeaningVectorArmsFillForTest(registered.Served.Server, t.Context(), options.Store.Pool, false); got != want {
 					t.Errorf("the server selects meaning vector fill state %d, want %d with arms on: %t", got, want, arms)
 				}
 			}
@@ -83,7 +86,7 @@ func WithMeaningVectorArms(t *testing.T, run func(*testing.T, TestServerOptions)
 				if record.KeywordsOnly {
 					continue
 				}
-				if vectors := strings.HasSuffix(record.Shape, core.SearchShapeVectorsForTest); vectors != arms {
+				if vectors := strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest); vectors != arms {
 					t.Errorf("search %s for %q recorded shape %q, want vector arms running: %t", record.ID, record.Words, record.Shape, arms)
 				}
 			}

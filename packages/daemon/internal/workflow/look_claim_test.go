@@ -1,7 +1,11 @@
 package workflow
 
 import (
+	"context"
+	"fmt"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
@@ -16,7 +20,13 @@ func TestALooksRetirementReachesTheClaimItsStartReached(t *testing.T) {
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: second,
 		StepTask: "test", StepPlace: 2, Entry: 2, EntryTask: "Test the change."})
 	takeMergeOf(t, rig, "LEGION-209", 43, "merge-43")
-	rig.closeChild()
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		child, err := rig.engine.store.Issue(ctx, tx, "LEGION-209")
+		if err != nil || child == nil {
+			return fmt.Errorf("read LEGION-209: %v", err)
+		}
+		return rig.engine.openLook(ctx, tx, *child, record.Merge{Repo: "sjawhar/legion", Number: 43, SHA: "merge-43"})
+	})
 
 	var started []claim.Token
 	for _, start := range superviseRowsOf(t, rig.pool, "LEGION-209", "start") {

@@ -16,9 +16,9 @@ package atefake
 
 import (
 	"errors"
-	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
-	"github.com/sjawhar/legion/atefake/internal/fork/resources"
-	"github.com/sjawhar/legion/atefake/internal/fork/store"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/apierror"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/resources"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/store"
 	"go.ate.dev/substrate/api/ateapi/v1"
 )
 

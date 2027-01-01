@@ -184,18 +184,14 @@ Every listener and NATS server it starts listens on loopback alone.
 Each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its own and the settings the script gives it.
 The capture program reads each bearer from a file in `CAPTURE_WORK` (`-token-file`).
 
-A listener of a commit whose tree holds `packages/envoy/internal/testnats/cmd/fixturebuckets`
-creates none of the key-value buckets it copies, and keeps its `/v1` shut until its NATS server
-holds them. For such a commit the script builds that command from the listener's worktree, with
-nothing but `go`, and runs it on each NATS server it starts, before the first listener there: the
-main server (port 4221), the cluster through `n1` (4231, once all three servers answer), the full
-stream's server (4241) and the receipt listener's (4251). It creates each bucket in one copy, the
-copies of a listener that sets no `ENVOY_NATS_REPLICAS`, as no listener the script starts sets it,
-and the marker stream `ENVOY_TEST_FIXTURE`, which the cluster's placement moves to `n1` as it
-moves a bucket. It acts once per server, so each later listener there, a restart included, finds
-the buckets as the run left them. On the main server it connects as `admin`, and the listener's
-own user keeps its publish deny; that URL carries the login, so it reaches the command in its
-environment (`FIXTUREBUCKETS_URL`), never in its arguments.
+A listener from a commit with `packages/envoy/internal/testnats/cmd/fixturebuckets` keeps `/v1` shut until its NATS server holds the required operator-managed buckets.
+For such a commit, the script builds `fixturebuckets` from the listener's worktree using Go.
+It runs the command on each NATS server before starting the first listener there, including the main server (4221), the cluster through `n1` (4231, once all servers answer), the full-stream server (4241), and the receipt listener's server (4251).
+It creates each bucket with one replica, the default when `ENVOY_NATS_REPLICAS` is unset.
+It also creates the marker stream `ENVOY_TEST_FIXTURE`, which the cluster places on `n1` as it would a bucket.
+The command runs once per server, so later listeners on that server read the buckets already there.
+It connects to the main server as `admin`, and the listener's own user keeps its publish deny.
+The script passes the URL, including the login, to the command through the `FIXTUREBUCKETS_URL` environment variable.
 A subshell attempts to unset each exported variable listed by `compgen -e` and ignores failures.
 It then exports `FIXTUREBUCKETS_URL` and `PATH=/usr/bin:/bin` and execs the command.
 Readonly exported variables and exported functions can remain.

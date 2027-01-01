@@ -23,8 +23,11 @@ func TestGroups(t *testing.T, open func(t *testing.T) (records roleservice.Group
 		"the small group names no role": {
 			Small: roleservice.Group{Side: roleservice.SideListener}, Rest: roleservice.Group{Side: roleservice.SideService},
 		},
-		"a group moves": {
-			Small: roleservice.Group{Side: roleservice.SideMoving}, Rest: roleservice.Group{Side: roleservice.SideListener}, InSmall: named,
+		"a group moves to the service": {
+			Small: roleservice.Group{Side: roleservice.SideMoving, From: roleservice.SideListener}, Rest: roleservice.Group{Side: roleservice.SideListener}, InSmall: named,
+		},
+		"a group moves away from the service": {
+			Small: roleservice.Group{Side: roleservice.SideMoving, From: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideListener}, InSmall: named,
 		},
 		"each group has its own times": {
 			Small:   roleservice.Group{Side: roleservice.SideService, LeasesLostAt: lost},

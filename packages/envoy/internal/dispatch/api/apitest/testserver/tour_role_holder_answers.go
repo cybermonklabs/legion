@@ -5,13 +5,13 @@ package testserver
 import (
 	"slices"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
-func SameRoleHolderSetAnswer(left, right core.IssueRoleHolderSetForTest) bool {
-	return left.Issue == right.Issue && slices.EqualFunc(left.Holders, right.Holders, func(a, b core.IssueRoleHolderSetRecordForTest) bool {
+func SameRoleHolderSetAnswer(left, right legionkit.IssueRoleHolderSetForTest) bool {
+	return left.Issue == right.Issue && slices.EqualFunc(left.Holders, right.Holders, func(a, b legionkit.IssueRoleHolderSetRecordForTest) bool {
 		return a.Role == b.Role && a.Session == b.Session && a.Claim == b.Claim && a.WorksStep == b.WorksStep && a.RecordedAt.Equal(b.RecordedAt)
 	})
 }

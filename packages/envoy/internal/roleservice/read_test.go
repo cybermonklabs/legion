@@ -1,6 +1,9 @@
 package roleservice_test
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +12,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/frameprojects"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
@@ -86,14 +90,73 @@ func TestAnEventIsCutForItsReader(t *testing.T) {
 	}
 }
 
-// An event of an older Dispatch does not say of which project a quoted reply is.
-func TestAQuotedReplyOfAnUnknownProjectIsCut(t *testing.T) {
-	s := plainScene(t)
-	a := agent(sessionA)
+// An event of an older Dispatch does not say of which project a quoted reply is, and no event says of which
+// projects the references are that its list left out.
+func TestWhatNamesNoProjectIsReadByAHolderThatSeesEachPrivateProject(t *testing.T) {
+	const (
+		quote  = `{"reply_block":{"node":"comment/7","text":"said elsewhere"}}`
+		listed = `{"title":"one","references_changed":[{"kind":"issue","id":"ACME-2"}]`
+		cut    = listed + `,"references_changed_truncated":true,"references_changed_truncated_kinds":["issue"]}`
+	)
+	hidden := map[string]rolelease.Answer{"SECRET": rolelease.No}
+	for _, row := range []struct {
+		what     string
+		private  map[string]rolelease.Answer
+		names    []string
+		unjudged bool
+		whole    bool
+		copies   int
+	}{
+		{what: "no project is private", names: []string{"ACME"}, whole: true, copies: 2},
+		{what: "a private project that the holder does not name", private: hidden, names: []string{"ACME"}, copies: 2},
+		{what: "a private project that the holder names", private: hidden, names: []string{"ACME", "SECRET"}, whole: true, copies: 2},
+		{what: "a project that is public again", private: map[string]rolelease.Answer{"SECRET": rolelease.Yes}, names: []string{"ACME"}, whole: true, copies: 2},
+		{what: "nobody can say which projects are private", private: map[string]rolelease.Answer{"SECRET": rolelease.Unknown}, names: []string{"ACME"}},
+		{what: "nobody can judge a project of the list", private: hidden, names: []string{"ACME"}, unjudged: true},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s, a := plainScene(t), agent(sessionA)
+			a.Projects = row.names
+			s.holds(a)
+			for project, public := range row.private {
+				s.world.Private(project, public)
+			}
+			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", quote))
+			s.send(dispatch, "m-2", eventIn(t, "m-2", "ACME-2", "issue.updated", cut))
+			if row.unjudged {
+				s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+					if call == (storetest.Call{Name: "Projects.Public", Key: "SECRET"}) {
+						return errors.New("no answer")
+					}
+					return do()
+				}))
+			}
+			if s.read(a); len(s.copies) != row.copies {
+				t.Fatalf("the holder reads %+v, want %d copies", s.copies, row.copies)
+			}
+			for i, want := range []string{"said elsewhere", "references_changed_truncated"}[:row.copies] {
+				if whole := strings.Contains(s.copies[i].Body, want); whole != row.whole {
+					t.Errorf("copy %d holds %q: %t, want %t: %s", i, want, whole, row.whole, s.copies[i].Body)
+				}
+			}
+		})
+	}
+}
+
+func TestAnEventThatCannotBeCutWaitsWhileNobodyKnowsWhatToCut(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
 	s.holds(a)
-	s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", `{"reply_block":{"node":"comment/7","text":"said elsewhere"}}`))
-	if s.read(a); len(s.copies) != 1 || strings.Contains(s.copies[0].Body, "elsewhere") {
-		t.Errorf("the holder reads %+v, want one copy without the quoted text", s.copies)
+	s.world.Private("SECRET", rolelease.Unknown)
+	s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", `{"reply_block":7}`))
+	s.send(dispatch, "m-2", nil)
+	if page := s.page(a, 0); page.Result != native.RoleCatchupResultPage || len(page.Copies) != 0 || page.Next != 0 || page.More {
+		t.Fatalf("while nobody can say which projects are private the page = %+v, want an empty one that goes past nothing", page)
+	}
+	s.world.Private("SECRET", rolelease.Yes)
+	s.engine = s.world.Engine()
+	page := s.page(a, 0)
+	if len(page.Copies) != 2 || eventOf(t, page.Copies[0].Body) != "event-of-m-1" || eventOf(t, page.Copies[1].Body) != "event-of-m-2" || page.Next != 2 {
+		t.Errorf("once no project is private the page = %+v, want both in their order", page)
 	}
 }
 
@@ -139,6 +202,43 @@ func TestAnEventTellsItsReaderNoMoreThanTheListenerWould(t *testing.T) {
 			}
 			if read := string(frameprojects.Read([]byte(s.copies[0].Body)).Event["payload"]); read != row.want {
 				t.Errorf("the holder reads %s, want %s", read, row.want)
+			}
+		})
+	}
+}
+
+func TestWhileNoProjectIsPrivateAnEventIsReadWhole(t *testing.T) {
+	const (
+		results = `{"check":"b1","state":"passing","results":["r1","r2"],"roles":["tester","reviewer"]}`
+		step    = `{"step":"spec","session":"` + sessionB + `"}`
+	)
+	for _, row := range []struct {
+		what    string
+		private map[string]rolelease.Answer
+		want    []string
+	}{
+		{"no project was ever private", nil, []string{results, step}},
+		{"each project is public again", map[string]rolelease.Answer{"SECRET": rolelease.Yes, "OTHER": rolelease.Yes}, []string{results, step}},
+		{"one project is private", map[string]rolelease.Answer{"SECRET": rolelease.No, "OTHER": rolelease.Yes},
+			[]string{`{"check":"b1","state":"passing","results":[],"roles":[]}`, `{"step":"spec","session":""}`}},
+		{"nobody can say which projects are private", map[string]rolelease.Answer{"SECRET": rolelease.Unknown}, nil},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s, a := plainScene(t), agent(sessionA)
+			a.Projects = []string{"ACME"}
+			s.holds(a)
+			for project, public := range row.private {
+				s.world.Private(project, public)
+			}
+			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "check.state_changed", results))
+			s.send(dispatch, "m-2", eventIn(t, "m-2", "ACME-2", "step.recorded", step))
+			s.read(a)
+			var read []string
+			for _, c := range s.copies {
+				read = append(read, string(frameprojects.Read([]byte(c.Body)).Event["payload"]))
+			}
+			if !slices.Equal(read, row.want) {
+				t.Errorf("the holder reads %q, want %q", read, row.want)
 			}
 		})
 	}

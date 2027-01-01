@@ -15,7 +15,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
@@ -89,10 +90,10 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	for _, project := range []string{"", fixture.Project} {
 		for _, kind := range []struct {
 			names []string
-			set   core.SearchKindsForTest
+			set   searchkit.SearchKindsForTest
 		}{
-			{[]string{"document"}, core.SearchNoKindForTest &^ (1 << core.SearchDocumentKindForTest)},
-			{[]string{"document", "comment"}, core.SearchNoKindForTest &^ core.SearchMeaningUnindexedKindsForTest},
+			{[]string{"document"}, searchkit.SearchNoKindForTest &^ (1 << searchkit.SearchDocumentKindForTest)},
+			{[]string{"document", "comment"}, searchkit.SearchNoKindForTest &^ searchkit.SearchMeaningUnindexedKindsForTest},
 		} {
 			t.Run(fmt.Sprintf("project=%s/kinds=%s", project, strings.Join(kind.names, "+")), func(t *testing.T) {
 				var oldKeyword explaintest.Statement
@@ -116,24 +117,24 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 							SQL:  bind(mainAt8853AsOfStatement(mainAt8853AsOfText(false, true, false, set), false, cut.Time(), set)),
 							Args: slices.Clone(live.Args),
 						}
-						meaningArgs := append(slices.Clone(live.Args[:8]), embed.Literal(apitest.QueryVector()), core.SearchMeaningFloorForTest, fixture.Embedder.Identity())
+						meaningArgs := append(slices.Clone(live.Args[:8]), embed.Literal(apitest.QueryVector()), searchkit.SearchMeaningFloorForTest, fixture.Embedder.Identity())
 						meaningArgs = append(meaningArgs, live.Args[8:]...)
 						mainMeaning := explaintest.Statement{
 							SQL:  bind(mainAt8853AsOfStatement(mainAt8853AsOfText(true, true, project != "", set), true, cut.Time(), set)),
 							Args: meaningArgs,
 						}
-						mainArtifacts, mainTotal = artifactReads(mainMeaning, (*core.SearchMeaningScanForTest), target+" frozen main full")
-						oldArtifacts, oldTotal = artifactReads(oldKeyword, (*core.SearchKeywordScanForTest), target+" frozen main keyword")
+						mainArtifacts, mainTotal = artifactReads(mainMeaning, (*searchkit.SearchMeaningScanForTest), target+" frozen main full")
+						oldArtifacts, oldTotal = artifactReads(oldKeyword, (*searchkit.SearchKeywordScanForTest), target+" frozen main keyword")
 						if oldArtifacts <= mainArtifacts {
 							t.Fatalf("the control reads %.0f artifact buffers, not more than main full's %.0f; the corpus does not expose repeated candidate probes", oldArtifacts, mainArtifacts)
 						}
 					}
-					want := apitest.ReadStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), time.Minute))
-					got := apitest.ReadStatementAnswer(t, context.Background(), database, live.SQL, live.Args, core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), time.Minute))
+					want := apitest.ReadStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), time.Minute))
+					got := apitest.ReadStatementAnswer(t, context.Background(), database, live.SQL, live.Args, searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), time.Minute))
 					if !slices.Equal(got.Rows, want.Rows) {
 						t.Errorf("%s changed ordered rows, scores or totals from main's keyword answer", target)
 					}
-					artifacts, total := artifactReads(live, (*core.SearchKeywordScanForTest), target)
+					artifacts, total := artifactReads(live, (*searchkit.SearchKeywordScanForTest), target)
 					artifactBound, totalBound := mainArtifacts, mainTotal
 					if explicit {
 						artifactBound, totalBound = oldArtifacts, oldTotal

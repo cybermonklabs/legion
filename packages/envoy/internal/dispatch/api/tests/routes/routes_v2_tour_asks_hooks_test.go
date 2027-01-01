@@ -15,6 +15,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	askroutes "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/routes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -35,11 +36,8 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 	`, blockAsk, issue.Key, apitest.IdPrefixAuthor, issue.Document)
 	apitest.SeedAskOpenedEvent(t, tour.Database, issue.Key, blockAsk)
 	answered := tour.Ask(t, issue)
-	apitest.SeedExec(t, tour.Database, "an answered ask of a third block", `
-		update asks set state = 'answered', block_artifact_id = $2::uuid, block_id = 'q3',
-			answer = '{"user":"alice","selected":[],"text":"Left.","at":"2026-11-17T09:00:00Z"}'::jsonb
-		where id = $1::uuid
-	`, answered, issue.Document)
+	facts.ExecItems(t, tour.Database.Pool, `update asks set block_artifact_id = $2::uuid, block_id = 'q3' where id = $1::uuid`, answered, issue.Document)
+	facts.Settle(t, tour.Database.Pool, answered, "answered", `{"user":"alice","selected":[],"text":"Left.","at":"2026-11-17T09:00:00Z"}`, nil)
 	apitest.SeedExec(t, tour.Database, "the third block", `
 		update artifact_versions set markdown = markdown || $2
 		where artifact_id = $1::uuid and number = (select max(number) from artifact_versions where artifact_id = $1::uuid)

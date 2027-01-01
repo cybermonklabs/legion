@@ -13,7 +13,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
@@ -323,10 +322,8 @@ func TestDeliveryTranscriptServerRedelivery(t *testing.T) {
 			rig.relays.privateWithheld = newPrivateWithheldCounter(metrics.New())
 			rig.subscribe(t, consumerRegistration(session, "epoch-1", "notifications.github.acme.widgets.ci.>"))
 			_, deleted := storeAs(t, rig.relayRig, session, "done-")
-			if _, err := rig.harness.client.JS().AddStream(&natsgo.StreamConfig{Name: cievidence.CopiesStream, Subjects: []string{"envoy.ci.copies.>"}}); err != nil {
-				t.Fatalf("make the stream that holds no CI copy: %v", err)
-			}
 			copyGone, _ := expiryCIMail(t)
+			copyGone.SourceEventID = "another-delivery"
 			storeData(t, rig.relayRig, copyGone.Topic, marshalListenerEnvelope(t, copyGone))
 			_, left := storeAs(t, rig.relayRig, session, "done-")
 			if err := rig.harness.client.JS().DeleteMsg(bus.Stream, deleted); err != nil {

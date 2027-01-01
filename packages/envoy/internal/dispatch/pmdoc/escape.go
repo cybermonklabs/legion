@@ -8,6 +8,8 @@ import (
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 type escapeContext struct {
@@ -269,7 +271,7 @@ func taskCheckboxText(value string, offset int) bool {
 }
 
 func closesTypedBlock(line, prefix string) bool {
-	return fenceColons(strings.TrimPrefix(line, prefix)) == 3
+	return text.ClosingColons(strings.TrimPrefix(line, prefix)) == 3
 }
 
 func typedFenceReach(typed, prefix string) bool {

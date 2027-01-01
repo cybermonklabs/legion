@@ -17,6 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type treeOrderRig struct {
@@ -67,10 +68,8 @@ func (r treeOrderRig) held(address string) nodeOperationAnswer {
 
 func (r treeOrderRig) madeAt(address, at string, arg any) {
 	r.t.Helper()
-	if _, err := r.database.Pool.Exec(context.Background(), `update comments set created_at = `+at+` where id = $1::uuid`,
-		address[strings.LastIndex(address, "/")+1:], arg); err != nil {
-		r.t.Fatalf("set the time %s was made to %s: %v", address, at, err)
-	}
+	facts.ExecItems(r.t, r.database.Pool, `update comments set created_at = `+at+` where id = $1::uuid`,
+		address[strings.LastIndex(address, "/")+1:], arg)
 }
 
 func treeKeyOf(issue, address string) (kind, id string) {

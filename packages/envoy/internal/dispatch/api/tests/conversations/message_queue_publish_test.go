@@ -19,9 +19,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
@@ -218,7 +218,7 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 
 	t.Run("a publish that is refused settles failed with both reasons", func(t *testing.T) {
 		listener, _ := sendFindsNoSessionListener(t)
-		refusal := &bus.MessageTooLargeError{Size: 2 << 20, MaxPayload: 1 << 20}
+		refusal := &envoybustest.MessageTooLargeError{Size: 2 << 20, MaxPayload: 1 << 20}
 		handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
 			EnvoyURL: listener.URL, AgentPublisher: failingAgentPublisher{err: refusal}, Relay: true,
 		})
@@ -240,12 +240,12 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 func TestAQueuedCopyWithNoAnswerAndTheListenersLaterSendAreStoredOnce(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the bus client: %v", err)
 	}
-	testcleanup.Add(t, func() { bustest.Close(t, client) })
+	testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -253,11 +253,11 @@ func TestAQueuedCopyWithNoAnswerAndTheListenersLaterSendAreStoredOnce(t *testing
 	subject := contracts.LegacyAgentSubject("ghost")
 	stored := func() (copies uint64, last *natsgo.RawStreamMsg) {
 		t.Helper()
-		info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+		info, err := js.StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 		if err != nil {
 			t.Fatalf("read the stream: %v", err)
 		}
-		if last, err = js.GetLastMsg(bus.Stream, subject); err != nil {
+		if last, err = js.GetLastMsg(testnatsstream.NotificationsStream, subject); err != nil {
 			t.Fatalf("read the newest copy on %s: %v", subject, err)
 		}
 		return info.State.Subjects[subject], last
@@ -282,7 +282,7 @@ func TestAQueuedCopyWithNoAnswerAndTheListenersLaterSendAreStoredOnce(t *testing
 			if err != nil {
 				t.Error(err)
 			}
-			ack, err := client.PublishEnrolledDirectSend(r.Context(), item.Topic, item, bus.StoredMsgID(item), sent.DirectSend, "epoch")
+			ack, err := client.PublishEnrolledDirectSend(r.Context(), item.Topic, item, envoybustest.StoredMsgID(item), sent.DirectSend, "epoch")
 			if err != nil {
 				t.Errorf("store the listener's send: %v", err)
 			}
@@ -300,7 +300,7 @@ func TestAQueuedCopyWithNoAnswerAndTheListenersLaterSendAreStoredOnce(t *testing
 			if _, err := client.PublishReportingDuplicateWithin(ctx, envelope); err != nil {
 				t.Errorf("store Dispatch's own copy: %v", err)
 			}
-			return false, bus.ErrUnacknowledged
+			return false, envoybustest.ErrUnacknowledged
 		}),
 	})
 	message := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "ghost", map[string]any{"body": "Anyone there?", "delivery": "steer"}, "alice"))
@@ -466,7 +466,7 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: time.Nanosecond, Relay: true,
+		EnvoyURL: listener.URL, Clock: clock.Real(), TakeoverWindow: time.Nanosecond, Relay: true,
 	})
 	answerSend := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, answerSend)
@@ -485,6 +485,13 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 
 	if answer := testwait.Receive(t, "the message's answer once its held send was answered", created); answer.Code != http.StatusCreated {
 		t.Fatalf("the message: status=%d body=%s", answer.Code, answer.Body.String())
+	}
+	testserver.AwaitIntentsSettled(t, database, messageID)
+	var backedOff int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select attempt_count from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1
+	`, messageID).Scan(&backedOff); err != nil || backedOff != 0 {
+		t.Fatalf("%d tries of the deleted message backed off (%v), want none: its one try is its last", backedOff, err)
 	}
 	if published := publishedBy(t, deps); len(published) != 0 {
 		t.Fatalf("published %d envelopes for a message deleted during its last try, want none: the queued copy "+
@@ -938,7 +945,7 @@ func TestAQueuedMessageRefusedForItsSizeIsQueuedWithoutItsPayload(t *testing.T) 
 				AgentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 					copies <- envelope
 					if len(copies) <= tc.refusals {
-						return false, fmt.Errorf("a queued copy: %w", bus.ErrTooLarge)
+						return false, fmt.Errorf("a queued copy: %w", envoybustest.ErrTooLarge)
 					}
 					return false, nil
 				}),
@@ -1060,7 +1067,7 @@ func TestAQueueStandInPastTheIntentBoundIsNotPublished(t *testing.T) {
 	publisher := agentPublisherFunc(func(context.Context, contracts.Envelope) (bool, error) {
 		calls.Add(1)
 		fake.Set(bound.Add(time.Second))
-		return false, bus.ErrTooLarge
+		return false, envoybustest.ErrTooLarge
 	})
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: fake, TakeoverWindow: time.Nanosecond, AgentPublisher: publisher,
@@ -1079,7 +1086,7 @@ func TestAQueueStandInPastTheIntentBoundIsNotPublished(t *testing.T) {
 		t.Errorf("the queue made %d publishes, want only the original before the bound", got)
 	}
 	attempts := testserver.MessageAttempts(t, database, message.ID)
-	if len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed || !strings.Contains(core.DerefForTest(attempts[0].Error), bus.ErrTooLarge.Error()) {
+	if len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed || !strings.Contains(core.DerefForTest(attempts[0].Error), envoybustest.ErrTooLarge.Error()) {
 		t.Errorf("attempts = %+v, want one failed attempt naming its size refusal", attempts)
 	}
 	settled, err := testserver.ReadDeliveryIntents(t.Context(), database.Pool, `post_id = $1::uuid`, message.ID)

@@ -20,12 +20,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/appauth"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghbranch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/githubtest"
@@ -36,6 +38,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/treelifecycle"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
@@ -437,6 +440,65 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	if spec.Repository.String() != renameTo || spec.DefaultBranch != "main" {
 		t.Errorf("the next launch's spec works %s at %s, want %s at main: the pod after the rename works the new name",
 			spec.Repository, spec.DefaultBranch, renameTo)
+	}
+}
+
+func TestALaunchWhoseRecordKeepsTheOldNameNamesTheCurrentRepository(t *testing.T) {
+	t.Parallel()
+	rig := noRoleRig(t)
+	ctx := context.Background()
+	key := rig.issue.Key
+	if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", key, renameFrom); err != nil {
+		t.Fatal(err)
+	}
+	rig.podBuiltFrom(renameFrom)
+	rig.w.repositories = transferredRepositories()
+	rig.w.launched = map[string]ghbranch.Repository{strings.ToLower(key): {Name: ghrepo.MustParse(renameFrom), DefaultBranch: "main"}}
+	rt := renamePodRuntime{rig.rt}
+	rig.runner.podEnded = rig.w.podEndsOn(rt)
+	rig.w.renameAtBoot(ctx, rt)
+	if names := storedRepositoryNames(t, rig.pool, key); !namedAll(names, renameFrom) {
+		t.Fatalf("%s's stored names after the boot = %v, want them left on %s under its retained Sandbox", key, names, renameFrom)
+	}
+	if _, err := rig.pool.Exec(ctx, "update issues set status = 'todo', dispatch_status = 'todo' where key = $1", key); err != nil {
+		t.Fatalf("bring %s back to work for its launch: %v", key, err)
+	}
+	rig.w.records = rig.issues
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error { return rig.w.refreshCacheRepositories(ctx, tx) }); err != nil {
+		t.Fatalf("read the live records: %v", err)
+	}
+
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	launches := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners,
+		repository: rig.w.issueLaunchRepository, currentRepository: rig.w.currentRepository}
+	implementer := supervise.Claim{Token: mustClaimToken(t, key, claim.RoleImplementer), Project: "legion", Tree: rig.issue.Tree, Issue: key,
+		Role: claim.RoleImplementer, Generation: 2}
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{"a launch without a task, which works the issue's record", ctx},
+		{"a task launch whose placement names the old name", withTaskLaunch(ctx, taskLaunchSpec{
+			Definition: dispatch.WorkflowTask{ID: "build", Role: string(claim.RoleImplementer)},
+			Placement:  report.Placement{Repository: renameFrom}})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, err := launches.SpawnSpec(tc.ctx, implementer)
+			if err != nil {
+				t.Fatalf("build a launch of %s in its retained Sandbox: %v", implementer.Token, err)
+			}
+			if spec.Repository.String() != renameFrom {
+				t.Errorf("the launch works %s, want %s, the name its kept checkout is under", spec.Repository, renameFrom)
+			}
+			attributes := runtime.SpendResourceAttributes("", spec)
+			if want := "legion.repository=cybermonklabs%2Flegion"; !strings.Contains(attributes, want) || strings.Contains(attributes, "sjawhar") {
+				t.Errorf("the launch's %s = %q, want %s, GitHub's current name, and no member that names %s",
+					runtime.SpendAttributesVariable, attributes, want, renameFrom)
+			}
+		})
 	}
 }
 

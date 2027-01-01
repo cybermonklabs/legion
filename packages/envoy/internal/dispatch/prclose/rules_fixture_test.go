@@ -24,6 +24,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/legionseed"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/prioritystore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -155,7 +156,7 @@ func (r *rulesRig) observe(key, field string, value any) {
 	}
 	raw, err := json.Marshal(value)
 	must(r.t, err)
-	r.exec(`insert into legion_observations (project, issue_key, field, value, observed_at) values ($1, $2, $3, $4::jsonb, $5)`, project, key, field, raw, r.now)
+	r.exec(legionseed.One, project, key, field, raw, r.now)
 }
 
 func (r *rulesRig) admission(key string, admission legion.Admission) {

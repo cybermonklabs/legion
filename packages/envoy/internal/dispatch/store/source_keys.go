@@ -48,7 +48,7 @@ func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchPr
 	if len(sources) == 0 {
 		return nil, nil
 	}
-	ctx = WithSystemWork(WithoutBeforeCommit(ctx))
+	ctx = WithSystemWork(AsideFromRequest(ctx))
 	places := map[string][]int{}
 	named := map[string][]string{}
 	for place, source := range sources {

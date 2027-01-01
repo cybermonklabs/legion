@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
@@ -20,19 +21,19 @@ import (
 func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 	t.Parallel()
 	repo := "o/" + strings.Repeat("r", 36)
-	own := core.RepoLabelPrefixForTest + repo
+	own := issuekit.RepoLabelPrefixForTest + repo
 	others := make([]string, 0, 20)
 	for index := 1; index <= 20; index++ {
 		others = append(others, fmt.Sprintf("label-%02d", index))
 	}
 	tooLong := strings.Repeat("x", 41)
-	longestRepoFilter := core.RepoLabelPrefixForTest + strings.Repeat("o", 39) + "/" + strings.Repeat("r", 101)
+	longestRepoFilter := issuekit.RepoLabelPrefixForTest + strings.Repeat("o", 39) + "/" + strings.Repeat("r", 101)
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
 			handler, database := testserver.NewTestHandlerWithStore(t)
-			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 				"key": "DEFAULT", "name": "Default project",
 			}, "alice"); response.Code != http.StatusCreated {
 				t.Fatalf("create the default project: status=%d body=%s", response.Code, response.Body.String())

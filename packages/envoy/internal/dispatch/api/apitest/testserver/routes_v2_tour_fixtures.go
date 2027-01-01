@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,11 +27,13 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files/filestest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modeltest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/reviewer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/sidebyside"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
@@ -56,6 +59,8 @@ type RouteTour struct {
 	Statements                  *apitest.StatementCounter
 	Keys                        atomic.Int32
 	RouteRequests               *apitest.RouteRequests
+	EventStore                  *SightEventStore
+	Note                        func(state sidebyside.State)
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {
@@ -161,6 +166,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	principals := &apitest.OnePrincipalIdentity{LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal}
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()
+	eventStore := NewSightEventStore(t)
 	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
@@ -177,12 +183,13 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		ExclusionRosterReaders:   map[string]string{apitest.TourExclusionProject: apitest.TourExclusionService, "NOROSTER": apitest.TourExclusionService},
 		AgentStream:              agentStream,
 		PodView:                  &apitest.FakePodReader{},
-		RewriteDefine:            api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		DashboardAssets:          HoldingSourceMap(apitest.TourSourceMap),
 		Identity:                 principals,
 		Admins:                   []string{"alice"},
 		Tracer:                   tracer,
 		Metrics:                  metrics.New(),
+		Telemetry:                eventStore.Reader(),
 		CiStamps:                 StampedCIStamps{},
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
@@ -199,6 +206,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		RewriteModel:   stand,
 		Statements:     statements,
 		RouteRequests:  requests,
+		EventStore:     eventStore,
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", apitest.RunLeft(t).Seconds()); err != nil {
 		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
@@ -240,7 +248,7 @@ func (tour *RouteTour) Project(t *testing.T) string {
 
 func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	t.Helper()
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": tour.Project(t), "title": "A toured issue", "spec": "# Spec\n\nA passage the tour reads.",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -357,7 +365,9 @@ func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 	}
 	forward := httputil.NewSingleHostReverseProxy(target)
 	recipients := `[{"session_id":"` + apitest.TourRecipient + `","title":"tour recipient","dir":"/w/tour","machine_id":"m1",` +
-		`"roles":[],"capabilities":["aside","btw","steer"]}]`
+		`"roles":[],"capabilities":["aside","btw","steer"]},{"session_id":"` + apitest.SightHiddenSession + `","title":"` + SightHiddenSessionTitle +
+		`","dir":"/w/hidden","machine_id":"m2","roles":[],"capabilities":["aside","btw","steer"]},{"session_id":"` + SightHiddenAgentSession +
+		`","title":"` + SightHiddenAgentTitle + `","dir":"/w/hidden","machine_id":"m3","roles":[],"capabilities":["aside","btw","steer"]}]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Query().Get("view") == "live-move-registration":
@@ -370,7 +380,14 @@ func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			apitest.WriteSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			core.WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": apitest.TourRecipient})
+			var sent struct {
+				TargetSession string `json:"target_session"`
+			}
+			reached := apitest.TourRecipient
+			if err := json.NewDecoder(r.Body).Decode(&sent); err == nil && slices.Contains([]string{apitest.SightHiddenSession, SightHiddenAgentSession}, sent.TargetSession) {
+				reached = sent.TargetSession
+			}
+			core.WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": reached})
 		default:
 			forward.ServeHTTP(w, r)
 		}

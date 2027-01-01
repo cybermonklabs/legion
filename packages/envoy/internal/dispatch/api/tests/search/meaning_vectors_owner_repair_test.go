@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/usecases"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -37,7 +37,7 @@ func TestMaintenancePassRepairsMeaningVectorOwner(t *testing.T) {
 		t.Fatalf("control: queued owners = %d, error %v; want 1", pending, err)
 	}
 
-	api.MaintenancePassForTest(ctx, database.Pool)
+	usecases.MaintenancePassForTest(ctx, database.Pool)
 
 	var newRows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where project_key='MVFROM'), count(*) filter (where project_key='MVTO') from meaning_vectors where kind='issue' and id='MVFROM-1'`).Scan(&oldRows, &newRows); err != nil || oldRows != 0 || newRows != 1 {
@@ -54,12 +54,12 @@ func TestMaintenancePassBoundsMeaningVectorOwnerRepair(t *testing.T) {
 	ctx := context.Background()
 	apitest.SeedExec(t, database, "101 queued owners", `insert into meaning_vectors_owner_repairs (kind, owner_id)
 		select 'issue', 'missing-' || n from generate_series(1, 101) n`)
-	api.MaintenancePassForTest(ctx, database.Pool)
+	usecases.MaintenancePassForTest(ctx, database.Pool)
 	var pending int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&pending); err != nil || pending != 1 {
 		t.Fatalf("after one pass: queued owners = %d, error %v; want 1", pending, err)
 	}
-	api.MaintenancePassForTest(ctx, database.Pool)
+	usecases.MaintenancePassForTest(ctx, database.Pool)
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("after two passes: queued owners = %d, error %v; want 0", pending, err)
 	}
@@ -71,7 +71,7 @@ func TestMaintenancePassContinuesAfterMeaningVectorRepairFailure(t *testing.T) {
 	records := apitest.SeedSearchRecords(t, database, apitest.SeededSearchRecord{CallerID: "alice"})
 	apitest.AgeSearchRecord(t, database, records[0], "90 days 1 second")
 	apitest.SeedExec(t, database, "make repair queue unavailable", `alter table meaning_vectors_owner_repairs rename to meaning_vectors_owner_repairs_unavailable`)
-	api.MaintenancePassForTest(context.Background(), database.Pool)
+	usecases.MaintenancePassForTest(context.Background(), database.Pool)
 	if left := testserver.SearchRecordsLeft(t, database); len(left) != 0 {
 		t.Fatalf("search sweep did not run after repair failed: %v", left)
 	}
@@ -95,7 +95,7 @@ func TestMaintenancePassWarnsWhenRepairStatisticsAreUnavailable(t *testing.T) {
 	}
 	records := apitest.SeedSearchRecords(t, database, apitest.SeededSearchRecord{CallerID: "alice"})
 	apitest.AgeSearchRecord(t, database, records[0], "90 days 1 second")
-	api.MaintenancePassForTest(ctx, database.Pool)
+	usecases.MaintenancePassForTest(ctx, database.Pool)
 	if left := testserver.SearchRecordsLeft(t, database); len(left) != 0 {
 		t.Fatalf("other maintenance after unavailable statistics: search records %v", left)
 	}
@@ -128,7 +128,7 @@ func TestMaintenancePassTellsAFailedOwnerBesideUnavailableStatisticsAsAnError(t 
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		api.MaintenancePassForTest(ctx, pool)
+		usecases.MaintenancePassForTest(ctx, pool)
 	}()
 	testwait.Receive(t, "the first owner's copy to fail", refused.Reached)
 	hidden, err := database.Pool.Begin(ctx)

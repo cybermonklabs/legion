@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
@@ -777,7 +776,7 @@ type laterRoleExpiries struct {
 	last    uint64
 }
 
-func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) laterRoleExpiries {
+func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *envoybustest.Client) laterRoleExpiries {
 	t.Helper()
 	laterExec(t, db, "issue "+laterOwnedIssue, `
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -785,7 +784,7 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) la
 	`, laterOwnedIssue)
 	rig := &roleRig{client: client}
 	expiries := laterRoleExpiries{ends: map[string]keptDeliveryExpiryRow{}}
-	var behindCopies []bus.StoredMessage
+	var behindCopies []envoybustest.StoredMessage
 	for _, carried := range []struct {
 		issue   *string
 		forward bool
@@ -837,11 +836,11 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) la
 	for _, behindCopy := range behindCopies {
 		expire(t, client, laterRole, behindCopy)
 	}
-	expiries.last = lastNotice(t, rig, bus.KeptExpiredSubject(laterRole))
+	expiries.last = lastNotice(t, rig, envoybustest.KeptExpiredSubject(laterRole))
 	return expiries
 }
 
-func streamClient(t *testing.T) (string, *bus.Client) {
+func streamClient(t *testing.T) (string, *envoybustest.Client) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})

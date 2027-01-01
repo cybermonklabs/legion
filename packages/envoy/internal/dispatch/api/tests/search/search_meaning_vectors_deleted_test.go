@@ -12,7 +12,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
@@ -54,7 +55,7 @@ func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 			query := url.Values{"q": {searchAtCutQuery}, "project": {project}, "kind": {kind}}
 			target := "/api/v1/search/results?" + query.Encode()
 			before := searchUnindexedKinds(t, w.handler, target)
-			if !slices.Contains(before.hits[kind], id) || !strings.HasSuffix(w.recordedShape(t, before), core.SearchShapeVectorsForTest) {
+			if !slices.Contains(before.hits[kind], id) || !strings.HasSuffix(w.recordedShape(t, before), searchkit.SearchShapeVectorsForTest) {
 				t.Fatalf("before the delete the vector search found %v with shape %q, want %s", before.hits, w.recordedShape(t, before), id)
 			}
 			w.Fill(t, w.Cut(t))
@@ -70,7 +71,7 @@ func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 				t.Fatalf("leftover copies %d, error %v; want at least one", copies, err)
 			}
 			for _, form := range countForms(t) {
-				read, err := core.ServerSearchReadForTest(w.served.Server, t.Context(), w.database.Pool)
+				read, err := searchkit.ServerSearchReadForTest(w.served.Server, t.Context(), w.database.Pool)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -85,7 +86,7 @@ func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 				cut := w.Cut(t)
 				w.Fill(t, cut)
 				answer := w.searchAt(t, query, cut)
-				if shape := searchShapeOf(t, w.served, w.database, answer.SearchID); !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
+				if shape := searchShapeOf(t, w.served, w.database, answer.SearchID); !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 					t.Errorf("past-time search ran as %q, without vector arms", shape)
 				}
 				if answer.hit(kind, id) != nil || answer.Total != before.total-1 || answer.Reachable != before.reachable-1 {

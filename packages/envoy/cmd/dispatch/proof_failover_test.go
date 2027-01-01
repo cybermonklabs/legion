@@ -28,6 +28,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cipher"
@@ -421,6 +422,7 @@ func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	primary, standby := startFailoverPair(t)
 	rig := startFailoverBroker(t)
 	options := failoverDispatchOptions(t, rig)
+	options.Env["DISPATCH_TEST_BROKER_TOKEN_GIVE_UP"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	before := startDispatchProcessWith(t, primary.url(), options)
 	before.waitHealthy(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

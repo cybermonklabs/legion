@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -155,7 +157,7 @@ func restartStateOf(id uint64) restartState {
 			if strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "runtime.") {
 				continue
 			}
-			state.inConnectionWait = state.parked && state.underWaitConnected && strings.HasPrefix(line, "github.com/cybermonklabs/legion/packages/envoy/internal/bus.(*Client).ensureConnWithContext(")
+			state.inConnectionWait = state.parked && state.underWaitConnected && strings.HasPrefix(line, "github.com/cybermonklabs/legion/packages/envoy/internal/bus.(*Client).awaitConnChange(")
 			break
 		}
 		return state

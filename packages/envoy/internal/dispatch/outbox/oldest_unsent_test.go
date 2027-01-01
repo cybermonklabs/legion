@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -92,7 +92,7 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 
 	registry := metrics.New()
 	_, url := testnats.Start(t)
-	process := startProcessWith(t, "holder", database, url, &sendCounter{}, func(_ *bus.Client, deps *Deps) {
+	process := startProcessWith(t, "holder", database, url, &sendCounter{}, func(_ *envoybustest.Client, deps *Deps) {
 		deps.Metrics, deps.UnsentReads = registry, database.Pool
 	}, nil)
 	waitFor(t, "the outbox taking the publisher hold", process.outbox.Publishing)
@@ -309,7 +309,7 @@ func TestTheOldestUnsentAgeCountsAnExpiredRoleCopyStillOwed(t *testing.T) {
 	const role = "oldest-unsent-expired"
 	event := expiredOnce(t, rig, holding(t, rig.deps()), role)
 	deps := rig.deps()
-	deps.Publisher = failingKeeps{Client: rig.client, role: role, err: bus.ErrUnavailable}
+	deps.Publisher = failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrUnavailable}
 	holding(t, deps).passKeptExpiries(ctx, unfenced{})
 	if publishedAt(t, rig.database, event.ID) == nil {
 		t.Fatal("the event is not published, want its first keep to have published it")

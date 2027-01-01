@@ -1,0 +1,74 @@
+// Package refsindex indexes a stored version's blocks at once, for a writer with no write phase to
+// queue them on: the seeds, and a test that indexes a version itself.
+package refsindex
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
+)
+
+// IndexBlocks indexes version's blocks of artifactID in tx at this build's marking rule
+// (refs.BlockIndexMarkingRule), as docs' planBlockIndex plans them, and sends the index's
+// statements as a batch of their own. form is the database's form, as refs.PlanBlocks takes it. It
+// answers the targets the indexing moves, the cited blocks among them, whether it won the revision
+// fence, and what it states in the node and tuple store, for the caller to append under its cause
+// (graphstore.Caused).
+func IndexBlocks(
+	ctx context.Context,
+	tx pgx.Tx,
+	form versions.Form,
+	artifactID string,
+	version int,
+	versionAt time.Time,
+	markdown string,
+	blocks []pmdoc.BlockOffset,
+	located []text.Located,
+	pointers []refs.Pointer,
+	origins text.Origins,
+	typed refs.TypedFacts,
+) ([]refs.Target, bool, graphstore.Uncaused, error) {
+	index, err := refs.ReadBlockIndex(ctx, tx, artifactID)
+	if err != nil {
+		return nil, false, graphstore.Uncaused{}, err
+	}
+	record, err := refs.ReadIndexedVersion(ctx, tx, artifactID, version)
+	if err != nil {
+		return nil, false, graphstore.Uncaused{}, err
+	}
+	var now time.Time
+	if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+		return nil, false, graphstore.Uncaused{}, fmt.Errorf("read the transaction's time: %w", err)
+	}
+	indexing, err := refs.PlanBlocks(ctx, tx, form, index, refs.BlockIndexMarkingRule, now, refs.VersionBlocks{
+		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
+		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers, Origins: origins, Typed: typed,
+	})
+	if err != nil {
+		return nil, false, graphstore.Uncaused{}, err
+	}
+	if err := indexing.KeepRespelled(ctx, tx); err != nil {
+		return nil, false, graphstore.Uncaused{}, err
+	}
+	cited, err := indexing.Cited(ctx, tx)
+	if err != nil {
+		return nil, false, graphstore.Uncaused{}, err
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		indexing.Queue(b)
+		return nil
+	}); err != nil {
+		return nil, false, graphstore.Uncaused{}, err
+	}
+	return slices.Concat(indexing.Moved(), cited), indexing.Won(), indexing.Stated(), nil
+}

@@ -231,8 +231,8 @@ func boundTo(urls map[string]string, setting Settings) error {
 
 // tokenNotBound is the failure of a read whose project's token is bound to no URL ("" bound) by
 // DISPATCH_LEGION_STATE_TOKEN_URLS, or to another URL than the setting names. Its text is the read's
-// stored failure, which legion_reads.error keeps and the board serves as read_error to every
-// reader of the board, so it names the project and the setting and no URL, as client.go keeps
+// stored failure, which legion_reads.error keeps and the board serves as read_error to a reader of
+// every project, so it names the project and the setting and no URL, as client.go keeps
 // daemon addresses out of a read's stored failure; the read's log line adds both URLs
 // (wholeReadAttributes). It is ErrUnavailable, and it never names the bearer.
 type tokenNotBound struct {
@@ -361,7 +361,7 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 // wholeReadAttributes are the attributes of the whole read line (wholeReadLine) of read, made for
 // owed, which wrote written rows. A read whose bearer is not bound to the URL its setting names
 // (tokenNotBound) also carries both URLs, through redact.URL: the line is the one place they are
-// written, since the read's stored failure, which every reader of the board reads, names none.
+// written, since the read's stored failure, which the board serves, names none.
 func wholeReadAttributes(owed owedRead, read *wholeRead, written int64) []any {
 	attributes := []any{"project", owed.setting.Project, "reason", owed.reason, "reasons", strings.Join(owed.joined, ","),
 		"stateSeq", logValue(read.stateSeq), "stateId", logValue(read.stateID), "stateRun", logValue(read.stateRun),

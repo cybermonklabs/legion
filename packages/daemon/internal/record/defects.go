@@ -49,6 +49,7 @@ type Defect struct {
 	MergedAt       *time.Time
 	WithdrawnAt    *time.Time
 	WithdrawReason string
+	HeadProvedAt   *time.Time
 }
 
 func (d Defect) Open() bool { return d.WithdrawnAt == nil && d.MergedAt == nil }
@@ -63,7 +64,7 @@ type CheckRead struct {
 }
 
 const defectColumns = `id, issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, coalesce(carried_by, 0),
-	carried_task, merged_at, withdrawn_at, withdraw_reason, unmerged_task`
+	carried_task, merged_at, withdrawn_at, withdraw_reason, unmerged_task, unmerged_head_proved_at`
 
 const openDefect = `withdrawn_at is null and merged_at is null`
 
@@ -118,6 +119,13 @@ func queryDefects(ctx context.Context, tx pgx.Tx, describe, query string, args .
 func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error) {
 	return queryDefects(ctx, tx, fmt.Sprintf("read the open defects of %s", issue),
 		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
+}
+
+// LiveDefects reads the issue's open defects and its live unmerged_head reasons, which the merge of
+// the change that carried them leaves live: every defect a withdrawal can name.
+func (s *Postgres) LiveDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error) {
+	return queryDefects(ctx, tx, fmt.Sprintf("read the live defects of %s", issue),
+		"select "+defectColumns+" from defects where issue = $1 and (("+openDefect+") or "+liveUnmergedHead+") order by id", issue)
 }
 
 func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error) {
@@ -213,12 +221,15 @@ func (s *Postgres) ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, 
 	return nil
 }
 
+// WithdrawDefect ends an open reported defect or request, or a live unmerged_head reason, with the
+// owning architect's reason. The workflow decides which unmerged_head reason may end.
 func (s *Postgres) WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, id int64, reason string, at time.Time) (bool, error) {
 	if strings.TrimSpace(reason) == "" {
 		return false, fmt.Errorf("withdraw defect %d of %s: a withdrawal says why", id, issue)
 	}
 	tag, err := tx.Exec(ctx, `update defects set withdrawn_at = $4, withdraw_reason = $3
-		where issue = $1 and id = $2 and kind in ('`+string(DefectKindDefect)+`', '`+string(DefectKindRequest)+`') and `+openDefect,
+		where issue = $1 and id = $2 and ((kind in ('`+string(DefectKindDefect)+`', '`+string(DefectKindRequest)+`') and `+openDefect+`)
+			or (`+liveUnmergedHead+`))`,
 		issue, id, reason, at)
 	if err != nil {
 		return false, fmt.Errorf("withdraw defect %d of %s: %w", id, issue, err)
@@ -226,13 +237,14 @@ func (s *Postgres) WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, 
 	return tag.RowsAffected() == 1, nil
 }
 
-// RetractCheckResultDefect withdraws the check defect with the same result identity.
+// RetractCheckResultDefect withdraws the check defect with the same result identity. An empty head withdraws it at any commit: Dispatch
+// gives the withdrawal without its commit to a reader who may not see the issue that recorded the result.
 func (s *Postgres) RetractCheckResultDefect(ctx context.Context, tx pgx.Tx, issue, check, result, head string, at time.Time) error {
 	if issue == "" || check == "" || result == "" || at.IsZero() {
 		return fmt.Errorf("the check result retraction requires its issue, check, receipt and time")
 	}
 	tag, err := tx.Exec(ctx, `update defects set withdrawn_at = $5, withdraw_reason = 'Dispatch retracted result ' || $3
-		where issue = $1 and check_block = $2 and result_id = $3 and head = $4 and kind = 'check' and `+openDefect,
+		where issue = $1 and check_block = $2 and result_id = $3 and $4 in ('', head) and kind = 'check' and `+openDefect,
 		issue, check, result, head, at)
 	if err != nil {
 		return fmt.Errorf("withdraw check %s result %s of %s: %w", check, result, issue, err)
@@ -303,7 +315,8 @@ func scanDefect(row scanner) (Defect, error) {
 	var generation, carriedBy int64
 	var kind, role string
 	if err := row.Scan(&defect.ID, &defect.Issue, &generation, &kind, &defect.Text, &role, &defect.Head, &defect.Check, &defect.Result,
-		&defect.Person, &defect.ReportedAt, &carriedBy, &defect.CarriedTask, &defect.MergedAt, &defect.WithdrawnAt, &defect.WithdrawReason, &defect.UnmergedTask); err != nil {
+		&defect.Person, &defect.ReportedAt, &carriedBy, &defect.CarriedTask, &defect.MergedAt, &defect.WithdrawnAt, &defect.WithdrawReason, &defect.UnmergedTask,
+		&defect.HeadProvedAt); err != nil {
 		return Defect{}, err
 	}
 	if generation < 0 || carriedBy < 0 {
@@ -314,6 +327,7 @@ func scanDefect(row scanner) (Defect, error) {
 	defect.ReportedAt = defect.ReportedAt.UTC()
 	inUTC(defect.MergedAt)
 	inUTC(defect.WithdrawnAt)
+	inUTC(defect.HeadProvedAt)
 	return defect, nil
 }
 

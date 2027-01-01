@@ -59,11 +59,12 @@ func chainKeys(t *testing.T, database *Store, table string) (filled, copying int
 	return filled, copying
 }
 
-func fillClock(t *testing.T, database *Store) {
+func fillClock(t *testing.T, database *Store) *clocktest.Fake {
 	t.Helper()
 	clock := clocktest.New(time.Unix(0, 0))
 	clock.MoveAtEachArm(t)
 	database.locking.Clock = clock
+	return clock
 }
 
 // TestTheKeyFillFinishesAChainOfAnswersInWhateverOrderItIsStored: a fill's transaction ends after half the server's

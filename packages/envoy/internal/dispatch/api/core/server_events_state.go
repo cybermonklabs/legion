@@ -5,9 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
-	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -16,7 +15,7 @@ import (
 type ServerEventState struct {
 	HorizonOnce     sync.Once         `json:"-" dispatch:"private"`
 	EventHorizon    *events.Horizon   `json:"-" dispatch:"private"`
-	HorizonObserver sync.WaitGroup    `json:"-" dispatch:"private"`
+	HorizonObserver duty.Work         `json:"-" dispatch:"private"`
 	BootMark        chan struct{}     `json:"-" dispatch:"private"`
 	EventMarks      events.EventMarks `json:"-" dispatch:"private"`
 }
@@ -26,13 +25,16 @@ func NewEventStreamRelay(s *Server, lifetime context.Context) *events.EventStrea
 		Horizon:  s.Horizon,
 		Marks:    &s.EventMarks,
 		BootMark: s.BootMark,
-		ReadLog: func(ctx context.Context, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-			return s.readEventsAfterIDOnLog(ctx, model.Actor{}, after, afterAt, through, limit)
+		ReadLog: func(ctx context.Context, after, through int64, limit int) (page, stored []model.Event, log string, err error) {
+			return s.readEventsAfterIDOnLog(ctx, model.Actor{}, after, through, limit)
+		},
+		ReadAhead: func(ctx context.Context, after int64, ids []int64, limit int) (found []model.Event, log string, err error) {
+			return s.readEventsAhead(ctx, lifetime, after, ids, limit)
 		},
 		Encode:       EncodeLiveEvent,
 		PageLimit:    MaxEventReplay,
 		Log:          s.Log,
-		ShuttingDown: Errorf(apicode.ShuttingDown, "the server is shutting down"),
+		ShuttingDown: ErrShuttingDown,
 	}
 	if s.Deps.Store != nil {
 		deps.Pool = s.Deps.Store.Pool

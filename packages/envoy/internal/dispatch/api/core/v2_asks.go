@@ -9,32 +9,11 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
-)
-
-var (
-	AskMarkAuthority = AuthorityRuleForAPI{
-		Where: AuthorityWhereForAPI{In: PartQueryForAPI, Name: "include"}, Value: "mark", Scopes: RouteScopeSet{model.ScopePerson},
-	}
 )
 
 var (
 	AskInvalidRefusal = apicode.Refusal{Condition: apicode.AskInvalid, Code: apicode.InvalidAsk}
 )
-
-func AskOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(anchorRefusals([]apicode.Refusal{
-		UndeclaredKeyRefusal, OwnerBusyRefusal, ValuePastBoundRefusal, anchorInvalidRefusal, ArtifactNotDocumentRefusal,
-		AskInvalidRefusal, AssigneeNotSignedInRefusal, retiredDocumentWrittenRefusal,
-		{Condition: apicode.AskKindRefused, Code: apicode.AskKindInput},
-	}...), more...)
-}
-
-const AskRowText = "The ask's own fields at top level, ref (its dispatch:// address, " +
-	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
-	"caller's mark on it."
-
-var V2AskList = ListBoundsForAPI{}
 
 func (s *Server) RequireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
 	err := pgx.ErrNoRows

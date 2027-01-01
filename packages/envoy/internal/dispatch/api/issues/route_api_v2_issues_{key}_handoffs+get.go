@@ -6,6 +6,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -30,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:       issueHandoffsV2Query{},
 		List:        v2HandoffList,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[handoffV2]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal, handoffInputRefusal),
+		Refusals:    core.ListRefusals(documentkit.IssueMissingRefusal, handoffInputRefusal),
 		RefusalForm: core.RefusalProblem,
 	}
 })

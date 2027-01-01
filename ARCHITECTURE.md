@@ -123,7 +123,9 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - The TypeScript packages are one Bun workspace.
   The Go code is one module, `github.com/cybermonklabs/legion`, whose `go.mod` lies at the root, so Go and Bazel resolve one version of each dependency for the daemon, Envoy, its infrastructure and the tools.
-  These modules stay apart: the test-only `packages/atefake`, whose own workspace keeps the Agent Substrate fork from raising dependency versions in shipped modules; `scripts/red-at-base`, whose programs run inside worktrees of older commits; `packages/envoy/infra/frontdoor-tailscale/servetest`, which builds with Tailscale's Go; the pins of released versions under `bazel/tools/nats-server-modules` and `bazel/tools/served-modules`; and the fixtures under `testdata`.
+  `packages/atefake` is test-only, and no shipped program links it.
+  But the module requires the Agent Substrate fork for it, so the fork sets the least version of each library that it shares with a shipped program.
+  These modules stay apart: `scripts/red-at-base`, whose programs run inside worktrees of older commits; `packages/envoy/infra/frontdoor-tailscale/servetest`, which builds with Tailscale's Go; the pins of released versions under `bazel/tools/nats-server-modules` and `bazel/tools/served-modules`; and the fixtures under `testdata`.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.
 
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
@@ -146,8 +148,8 @@ Each package below belongs to one part or is shared by several; its line names t
   The fixed-version AWS provider reserves before preparing its source and treats every refusal as fatal.
   Only the Listener's comparison-pin writer receives the deploy key.
 
-- Each project runs one daemon: on a shared box, with its tmux server (`docs/deployment.md`), or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
-  A host runs one Envoy listener for its sessions (`packages/envoy/docs/architecture.md`); a pod reaches the listener at the deployment's `envoy_url`.
+- Each project runs one daemon: on a shared box, with its tmux server, or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
+  A host runs one Envoy listener for its sessions; a pod reaches the listener at the deployment's `envoy_url`.
   The Dispatch server's processes share one Postgres database, and NATS JetStream hubs carry Envoy's streams.
 
 ## Component notes

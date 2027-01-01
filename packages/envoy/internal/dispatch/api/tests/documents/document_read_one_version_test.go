@@ -215,7 +215,7 @@ func (f *oneVersionReadFixture) Document(t *testing.T, spec readDocumentSpec) te
 }
 
 func (f *oneVersionReadFixture) Edit(artifactID string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
+	request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits",
 		strings.NewReader(`{"ops":[{"op":"replace","find":"old line","with":"new line"}]}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "bob")

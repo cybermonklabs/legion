@@ -17,6 +17,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingplan"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingtools"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
@@ -67,7 +69,7 @@ func newUndoDeployRig(t *testing.T, closing func()) undoDeployRig {
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.created, "verification.md", testserver.LiveDeployCheck(""))
 	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 32, undoDeployHead, rig.created, "main", apitest.AfterMergeM)
 	rig.Record(t, rig.created, "live", "tester", "pass", apitest.AfterMergeC1)
-	read, err := rig.Served.ReadCloseChecks(t.Context(), rig.created, nil, false)
+	read, err := issuekit.Of(rig.Served.Server).ReadCloseChecks(t.Context(), rig.created, nil, false)
 	if err != nil || read == nil {
 		t.Fatalf("read the created issue's live check: %+v, %v", read, err)
 	}
@@ -113,7 +115,7 @@ func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 	t.Parallel()
 	rig := newUndoDeployRig(t, func() {})
 	rig.stop(t)
-	guard, err := core.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
+	guard, err := going.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
 	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 	"github.com/jackc/pgx/v5"
 
@@ -140,8 +141,8 @@ func (d *repositoryDispatch) WebhookAppInstalled(_ context.Context, repo string)
 	d.webhookAsked = append(d.webhookAsked, repo)
 	return !d.webhookMissing[strings.ToLower(repo)], nil
 }
-func (d *repositoryDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *repositoryDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *repositoryDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil

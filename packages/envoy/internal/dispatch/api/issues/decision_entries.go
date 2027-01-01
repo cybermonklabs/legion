@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 	askrows "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/decisionread"
@@ -35,19 +37,20 @@ type decisionEntry struct {
 	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
 	TextSHA256 string                   `json:"text_sha256"`
 
-	Question     *string                             `json:"question"`
-	Options      []displaymodel.AskOptionRead        `json:"options"`
-	Urgency      *string                             `json:"urgency"`
-	Multiple     *bool                               `json:"multiple"`
-	AnswerState  *string                             `json:"answer_state"`
-	Answer       *string                             `json:"answer"`
-	AnswerTree   displaymodel.DisplayTree            `json:"answer_tree,omitempty"`
-	Selected     []string                            `json:"selected"`
-	AnsweredBy   *string                             `json:"answered_by"`
-	AnsweredAt   *time.Time                          `json:"answered_at"`
-	Resolution   *displaymodel.AskResolutionWithTree `json:"resolution"`
-	Declined     bool                                `json:"declined"`
-	DeclinedNote *string                             `json:"declined_note"`
+	Question      *string                             `json:"question"`
+	Options       []displaymodel.AskOptionRead        `json:"options"`
+	Urgency       *string                             `json:"urgency" closedset:"urgency"`
+	Multiple      *bool                               `json:"multiple"`
+	AnswerState   *string                             `json:"answer_state" closedset:"ask_state"`
+	Answer        *string                             `json:"answer"`
+	AnswerTree    displaymodel.DisplayTree            `json:"answer_tree,omitempty"`
+	Selected      []string                            `json:"selected"`
+	SelectedTrees []displaymodel.DisplayTree          `json:"selected_trees,omitempty"`
+	AnsweredBy    *string                             `json:"answered_by"`
+	AnsweredAt    *time.Time                          `json:"answered_at"`
+	Resolution    *displaymodel.AskResolutionWithTree `json:"resolution"`
+	Declined      bool                                `json:"declined"`
+	DeclinedNote  *string                             `json:"declined_note"`
 
 	Uncertainty       *string          `json:"uncertainty"`
 	UncertaintyReason *string          `json:"uncertainty_reason"`
@@ -55,14 +58,14 @@ type decisionEntry struct {
 	KeptBy            *string          `json:"kept_by"`
 	KeptTextSum       *string          `json:"kept_text_sum"`
 
-	Replaced       bool                 `json:"replaced"`
-	Kept           *model.DecisionKeep  `json:"kept"`
-	WaitingReview  bool                 `json:"waiting_review"`
-	ChangedVersion int                  `json:"changed_version"`
-	ChangedAt      *time.Time           `json:"changed_at"`
-	Shaped         []model.DecisionLink `json:"shaped"`
-	FromAsk        []string             `json:"from_ask"`
-	Readings       []decisionReading    `json:"readings"`
+	Replaced       bool                        `json:"replaced"`
+	Kept           *model.DecisionKeep         `json:"kept"`
+	WaitingReview  bool                        `json:"waiting_review"`
+	ChangedVersion int                         `json:"changed_version"`
+	ChangedAt      *time.Time                  `json:"changed_at"`
+	Shaped         []displaymodel.DecisionLink `json:"shaped"`
+	FromAsk        []string                    `json:"from_ask"`
+	Readings       []decisionReading           `json:"readings"`
 	model.NamedDocument
 
 	openedAt time.Time
@@ -87,12 +90,13 @@ type decisionEntryDocument struct {
 }
 
 type decisionReading struct {
-	Node       decisionEntryNode  `json:"node"`
-	State      string             `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
-	ArtifactID *string            `json:"artifact_id"`
-	BlockID    string             `json:"block_id"`
-	Text       *string            `json:"text"`
-	AuthoredBy *decisionEntryNode `json:"authored_by"`
+	Node       decisionEntryNode        `json:"node"`
+	State      string                   `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
+	ArtifactID *string                  `json:"artifact_id"`
+	BlockID    string                   `json:"block_id"`
+	Text       *string                  `json:"text"`
+	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	AuthoredBy *decisionEntryNode       `json:"authored_by"`
 }
 
 var entryFactKinds = []string{
@@ -216,7 +220,7 @@ func (s *Server) DecisionEntries(ctx context.Context, who model.Actor, key strin
 }
 
 func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader, specRefKey string) ([]decisionEntry, []displaymodel.Decision, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
 	}
@@ -344,6 +348,9 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		read = append(read, entry)
 	}
 	entries = read
+	if specRefKey != "" {
+		entries = slices.DeleteFunc(entries, func(entry decisionEntry) bool { return !entry.shapedSpec(specRefKey) })
+	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].before(entries[j]) })
 	// kept for one release: compat-objects
 	decisions := []displaymodel.Decision{}
@@ -356,15 +363,32 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 			compatNodes = append(compatNodes, entry.Node)
 		}
 	}
-	called, err := s.entryFootnotes(ctx, entries, reader)
+	called, prefixes, err := s.entryBlockSources(ctx, entries, reader)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("place the block texts of the decisions of %s: %w", key, err)
 	}
 	for index := range entries {
 		entry := &entries[index]
 		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text, called[entry.Node])
 		texttrees.RegisterAskTexts(reader, entry.askContent(), entry.treeField)
+		texttrees.RegisterSelectedLabels(reader, entry.Selected, &entry.SelectedTrees)
+		for at := range entry.Readings {
+			reading := &entry.Readings[at]
+			source := called[reading.Node]
+			source.Piece = true
+			core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &reading.TextTree, core.WithoutPrefix(core.Deref(reading.Text), prefixes[reading.Node]), source)
+		}
 	}
+	texttrees.ShapeBuilt(reader != nil, func(cuts *texttrees.Reader) {
+		for _, entry := range entries {
+			for at := range entry.Shaped {
+				to := &entry.Shaped[at].To
+				source := called[linkedNode(entry.Shaped[at])]
+				source.Piece = true
+				core.RegisterBlockTree(cuts, pmdoc.DisplayLatest, &to.TextTree, to.Text, source)
+			}
+		}
+	})
 	// kept for one release: compat-objects
 	for index := range decisions {
 		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
@@ -372,32 +396,89 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	return entries, decisions, nil
 }
 
-func (s *Server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *texttrees.Reader) (map[decisionEntryNode]core.BlockTreeSource, error) {
+func (entry decisionEntry) shapedSpec(refKey string) bool {
+	if entry.Kind != "agent" && (entry.AnswerState == nil || *entry.AnswerState != asks.StateAnswered) {
+		return false
+	}
+	return slices.ContainsFunc(entry.Shaped, func(link displaymodel.DecisionLink) bool {
+		return strings.HasPrefix(link.To.ID, refKey+"#")
+	})
+}
+
+func linkedNode(link displaymodel.DecisionLink) decisionEntryNode {
+	return decisionEntryNode{Kind: link.To.Kind, ID: link.To.ID}
+}
+
+func (s *Server) entryBlockSources(
+	ctx context.Context, entries []decisionEntry, reader *texttrees.Reader,
+) (map[decisionEntryNode]core.BlockTreeSource, map[decisionEntryNode]string, error) {
 	if reader == nil {
-		return nil, nil
+		return nil, nil, nil
+	}
+	var readings []decisionEntryNode
+	var blocks []refs.DocumentBlock
+	var wholes []string
+	for _, entry := range entries {
+		for _, reading := range entry.Readings {
+			if reading.ArtifactID == nil || reading.Text == nil {
+				continue
+			}
+			readings = append(readings, reading.Node)
+			blocks = append(blocks, refs.DocumentBlock{ArtifactID: *reading.ArtifactID, BlockID: reading.BlockID})
+			wholes = append(wholes, *reading.Text)
+		}
+	}
+	placements, err := graphkit.Of(s.Server).DocumentBlockPlacements(ctx, blocks, wholes)
+	if err != nil {
+		return nil, nil, err
 	}
 	var keys []decisionEntryNode
-	var texts map[decisionEntryNode]core.DrawnText
-	for _, entry := range entries {
-		if entry.Document == nil || !strings.Contains(entry.Text, "[^") {
-			continue
+	var texts map[decisionEntryNode]graphkit.DrawnText
+	hold := func(node decisionEntryNode, text graphkit.DrawnText) {
+		if _, held := texts[node]; held || !text.Ambiguous && !text.Unplaced && !strings.Contains(text.Text, "[^") {
+			return
 		}
 		if texts == nil {
-			texts = map[decisionEntryNode]core.DrawnText{}
+			texts = map[decisionEntryNode]graphkit.DrawnText{}
 		}
-		keys = append(keys, entry.Node)
-		texts[entry.Node] = core.DrawnText{
-			Block: refs.DocumentBlock{ArtifactID: entry.Document.ArtifactID, BlockID: entry.Document.BlockID},
-			Text:  entry.Text,
+		keys = append(keys, node)
+		texts[node] = text
+	}
+	for _, entry := range entries {
+		if entry.Document != nil {
+			hold(entry.Node, graphkit.DrawnText{
+				Block: refs.DocumentBlock{ArtifactID: entry.Document.ArtifactID, BlockID: entry.Document.BlockID},
+				Text:  entry.Text,
+			})
+		}
+	}
+	prefixes := make(map[decisionEntryNode]string, len(readings))
+	for at, node := range readings {
+		placement := placements[at]
+		prefixes[node] = placement.Prefix
+		hold(node, graphkit.DrawnText{Block: blocks[at], Text: wholes[at], Ambiguous: placement.Ambiguous, Unplaced: placement.Unplaced})
+	}
+	for _, entry := range entries {
+		for _, link := range entry.Shaped {
+			if link.ToArtifactID != "" {
+				hold(linkedNode(link), graphkit.DrawnText{
+					Block: refs.DocumentBlock{ArtifactID: link.ToArtifactID, BlockID: link.To.BlockID},
+					Text:  link.To.Text,
+				})
+			}
 		}
 	}
 	if len(keys) == 0 {
-		return nil, nil
+		return nil, prefixes, nil
 	}
-	var budget core.FootnoteDocuments
-	called, _, err := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
+	var budget graphkit.FootnoteDocuments
+	called, placed, err := graphkit.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
 	budget.WarnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
-	return called, err
+	if err != nil {
+		return nil, nil, err
+	}
+	maps.Copy(prefixes, placed)
+	return called, prefixes, nil
 }
 
 // kept for one release: compat-objects

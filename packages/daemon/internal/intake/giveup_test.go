@@ -21,8 +21,10 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/dispatchtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record/recordtest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
@@ -357,14 +359,41 @@ func registerCaptureController(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-func giveUpNotices(t *testing.T, pool *pgxpool.Pool) (notices, count int) {
+// recordCaptureIssue records key as a Legion tree root of CAPTURE. A give-up of the issue's event then
+// keeps its record and is told to its architect; a give-up of an event of an issue no one records
+// keeps no record.
+func recordCaptureIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
-	if err := pool.QueryRow(context.Background(), `select count(*), coalesce(max((payload->>'count')::int), 0) from outbox
-		where kind = $1 and payload->>'kind' = $2`, string(record.OutboxKindControllerNotice), string(record.IntakeGaveUpNotice)).
-		Scan(&notices, &count); err != nil {
-		t.Fatalf("read the intake-gave-up notices: %v", err)
+	recordIssue(t, pool, "CAPTURE", key)
+}
+
+func recordIssue(t *testing.T, pool *pgxpool.Pool, project, key string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		_, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: key, Tree: key, Project: project, Title: "the root",
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "M", HandedOver: true,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Implementing)
+		return err
+	}); err != nil {
+		t.Fatalf("record %s: %v", key, err)
 	}
-	return notices, count
+}
+
+// queuedNotices names each notice and controller notice row the outbox holds, as its row kind and
+// notice kind, in queue order.
+func queuedNotices(t *testing.T, pool *pgxpool.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select kind || ' ' || coalesce(payload->>'kind', '') from outbox
+		where kind in ($1, $2) order by id`, string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice))
+	if err != nil {
+		t.Fatalf("read the queued notices: %v", err)
+	}
+	queued, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the queued notices: %v", err)
+	}
+	return queued
 }
 
 func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
@@ -410,6 +439,7 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
 	feed := capturedFeed(t)
+	recordCaptureIssue(t, pool, "CAPTURE-3")
 	for i, row := range []struct {
 		name       string
 		data       []byte
@@ -464,7 +494,7 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	registerCaptureController(t, pool)
+	recordCaptureIssue(t, pool, "CAPTURE-3")
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
@@ -480,8 +510,8 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 		t.Fatalf("intake_failures after the failed termination = %+v, want the one give-up", records)
 	}
 	given := records[0]
-	if notices, count := giveUpNotices(t, pool); notices != 1 || count != 1 {
-		t.Fatalf("the outbox holds %d intake-gave-up notices counting %d, want one counting 1", notices, count)
+	if queued := queuedNotices(t, pool); !slices.Equal(queued, []string{"notice message-refused"}) {
+		t.Fatalf("the outbox holds the notices %q, want the one to CAPTURE-3's architect", queued)
 	}
 
 	for _, delivery := range []struct {
@@ -499,8 +529,8 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 		if records := intakeRecords(t, pool); len(records) != 1 || !reflect.DeepEqual(records[0], given) {
 			t.Fatalf("%s: intake_failures = %+v, want the one give-up as it was: %+v", delivery.name, records, given)
 		}
-		if notices, count := giveUpNotices(t, pool); notices != 1 || count != 1 {
-			t.Fatalf("%s: the outbox holds %d intake-gave-up notices counting %d, want one counting 1", delivery.name, notices, count)
+		if queued := queuedNotices(t, pool); !slices.Equal(queued, []string{"notice message-refused"}) {
+			t.Fatalf("%s: the outbox holds the notices %q, want the one to CAPTURE-3's architect", delivery.name, queued)
 		}
 	}
 }
@@ -518,6 +548,7 @@ func TestWhileTheRecordCannotBeWrittenTheMessageIsNakedAndRecordedLater(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)
+			recordCaptureIssue(t, raw, "CAPTURE-3")
 			pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 			pool.refuse.Store(true)
 			run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
@@ -556,6 +587,7 @@ func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	raw := migratedPool(t)
+	recordCaptureIssue(t, raw, "CAPTURE-3")
 	pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	calls := 0
@@ -587,6 +619,7 @@ func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 func TestAGiveUpIsLoggedOnceAtError(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	recordCaptureIssue(t, pool, "CAPTURE-3")
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	logs := &lockedBuffer{}
 	run := boundRun(t, pool, logs, clocktest.New(now))

@@ -6,6 +6,11 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
@@ -20,37 +25,82 @@ func TestCommitEmbeddingsStoresAtMostAChunkPerTransaction(t *testing.T) {
 	if err != nil || len(pending) != rows {
 		t.Fatalf("scanPending = %d rows, %v; want %d rows", len(pending), err, rows)
 	}
-	mustExec(t, database.Pool, `create table commit_chunk_vectors (at bigint generated always as identity, xid xid8 not null)`)
-	mustExec(t, database.Pool, `create function record_commit_chunk_vector() returns trigger language plpgsql as $$
-		begin
-		  insert into commit_chunk_vectors (xid) values (pg_current_xact_id());
-		  return null;
-		end $$`)
-	mustExec(t, database.Pool, `create trigger record_commit_chunk_vector after insert or update of embedding on embeddings
-		for each row when (new.embedding is not null) execute function record_commit_chunk_vector()`)
+	storetest.WitnessVectorWrites(t, database)
 	succeeded, permanent, err := commitEmbeddings(ctx, deps, pending, fakeVectors(len(pending)))
 	if err != nil || len(permanent) != 0 || succeeded != rows {
 		t.Fatalf("commitEmbeddings = %d, %d permanent, %v; want all %d stored", succeeded, len(permanent), err, rows)
 	}
-	transactions, err := database.Pool.Query(ctx, `select count(*) from commit_chunk_vectors group by xid order by min(at)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stored []int
-	for transactions.Next() {
-		var n int
-		if err := transactions.Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		stored = append(stored, n)
-	}
-	if err := transactions.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if want := []int{commitChunkRows, commitChunkRows, 1}; !slices.Equal(stored, want) {
-		t.Fatalf("the store's transactions stored %v vectors each, want %v", stored, want)
+	if got, want := vectorRowsOfEachTransaction(t, database), []int{commitChunkRows, commitChunkRows, 1}; !slices.Equal(got, want) {
+		t.Fatalf("the store's transactions stored %v vectors each, want %v", got, want)
 	}
 	if n := pendingCount(t, database); n != 0 {
 		t.Fatalf("%d rows still queued after the store, want none", n)
 	}
+}
+
+func TestSettlingAQueuedTextRestoresAtMostAChunkPerTransaction(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustExec(t, database.Pool, kepttriggers.DropSQL)
+	activateTestQueue(t, database)
+	rows := 2*commitChunkRows + 1
+	mustExec(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
+		select 'document_block', 'restored-' || n || '#b1', 'The text between', `+contentHash("'The text between'")+`,
+			`+contentHash("'The text of ' || n")+`, $1, $2::vector from generate_series(1, $3::int) n`,
+		configuredIdentity, embed.Literal(oneVector()), rows)
+	mustExec(t, database.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash)
+		select 'document_block', 'restored-' || n || '#b1', 'The text of ' || n, `+contentHash("'The text of ' || n")+`
+		from generate_series(1, $1::int) n`, rows)
+	model := newPlaceEmbedder(configuredIdentity)
+	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: model})
+	storetest.WitnessVectorWrites(t, database)
+	if n, failed, blocked, _, err := ProcessBatch(t.Context(), deps); err != nil || n != rows || failed != 0 || blocked || len(model.calls) != 0 {
+		t.Fatalf("the take settled %d, failed %d, blocked %t in %d model calls: %v; want all %d settled in none", n, failed, blocked, len(model.calls), err, rows)
+	}
+	if got, want := vectorRowsOfEachTransaction(t, database), []int{commitChunkRows, commitChunkRows, 1}; !slices.Equal(got, want) {
+		t.Fatalf("the settling transactions restored %v vector rows each, want %v", got, want)
+	}
+	if n := pendingCount(t, database); n != 0 {
+		t.Fatalf("%d rows still queued after they were settled, want none", n)
+	}
+}
+
+func TestTheRecountRestoresAtMostAChunkOfWindowsPerTransaction(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustExec(t, database.Pool, kepttriggers.DropSQL)
+	stop := headCoverageWorker(t, database, nil)()
+	waitForHeadCoverage(t, database)
+	stop()
+	rows := 2*commitChunkRows + 1
+	for i := range rows {
+		id := fmt.Sprintf("recounted-%d#b1", i)
+		headWindowVector(t, database.Pool, id, configuredIdentity, "The stored text", "2025-01-01")
+		mustExec(t, database.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers)
+			values ('document_block', $1, 'The stored text', `+contentHash("'The stored text'")+`, array['new-block'])`, id)
+	}
+	storetest.WitnessVectorWrites(t, database)
+	if active, err := (CountsDeps{Store: database}).recountUpkeep(t.Context()); err != nil || !active {
+		t.Fatalf("recount: active %t, %v", active, err)
+	}
+	if got, want := vectorRowsOfEachTransaction(t, database), []int{commitChunkRows, commitChunkRows, 1}; !slices.Equal(got, want) {
+		t.Fatalf("the recount's transactions restored %v vector rows each, want %v", got, want)
+	}
+	if n := pendingCount(t, database); n != 0 {
+		t.Fatalf("%d windows still queued after the recount settled them, want none", n)
+	}
+}
+
+func vectorRowsOfEachTransaction(t *testing.T, database *store.Store) []int {
+	t.Helper()
+	found, err := database.Pool.Query(t.Context(), `select count(*)::int from vector_writes where embedded
+		group by transaction order by min(at)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := pgx.CollectRows(found, pgx.RowTo[int])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
 }

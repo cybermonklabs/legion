@@ -26,6 +26,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/treelifecycle"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow/workflowtest"
@@ -189,11 +190,19 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	if r.pane != nil {
 		r.awaitStatesTesterPane()
 	}
-	r.github.awaitReconcileToken(time.Time{}, statesWait)
-	r.note("the stand-in of GitHub was sent the CI-results repair's listing of the CI-results runs")
+	r.awaitDeliveryPass()
 	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, delivery reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
 		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
 	return r
+}
+
+func (r *statesProof) awaitDeliveryPass() {
+	r.t.Helper()
+	if !testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
+		return strings.Contains(r.dispatch.output.String(), "dispatch delivery: delivery is not configured")
+	}) {
+		r.t.Fatalf("Dispatch did not complete a delivery reconcile pass:\n%s", r.dispatch.output.String())
+	}
 }
 
 func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, env []string) *handoffDispatch {
@@ -214,11 +223,15 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, e
 }
 
 func (r *statesProof) backfill(assertion string) string {
+	return r.dispatchCommand(assertion, "ci-backfill", "--steady-hour", statesBackfillReading)
+}
+
+func (r *statesProof) dispatchCommand(assertion string, args ...string) string {
 	r.t.Helper()
 	d := r.dispatch.scratchDispatch
 	ctx, cancel := context.WithTimeout(r.t.Context(), 2*statesWait)
 	defer cancel()
-	command := exec.CommandContext(ctx, d.binary, "ci-backfill", "--steady-hour", statesBackfillReading)
+	command := exec.CommandContext(ctx, d.binary, args...)
 	command.Dir = d.dir
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "DISPATCH_") && !strings.HasPrefix(entry, "ENVOY_") && !strings.HasPrefix(entry, "NATS_") && !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "XDG_CONFIG_HOME=") {
@@ -229,7 +242,7 @@ func (r *statesProof) backfill(assertion string) string {
 	command.Env = append(command.Env, d.env...)
 	output, err := command.CombinedOutput()
 	if err != nil {
-		r.fail(assertion, "envoy-dispatch ci-backfill --steady-hour %s ended %v:\n%s", statesBackfillReading, err, output)
+		r.fail(assertion, "envoy-dispatch %s ended %v:\n%s", strings.Join(args, " "), err, output)
 	}
 	return string(output)
 }
@@ -237,8 +250,8 @@ func (r *statesProof) backfill(assertion string) string {
 func (r *statesProof) setUpDispatch() {
 	t := r.t
 	t.Helper()
-	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Check states live proof"}, http.StatusCreated, nil)
-	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": r.cases[0].Repo}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Check states live proof"}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": r.cases[0].Repo}, http.StatusOK, nil)
 	base, err := strconv.ParseInt(randomSuffix(t)[:5], 16, 64)
 	if err != nil {
 		t.Fatal(err)

@@ -442,7 +442,7 @@ func (c *claimsCall) failedClaimTokens(ctx context.Context, op clicmd.Operator) 
 			return "", err
 		}
 		for _, held := range list.Claims {
-			if held.State == string(api.ClaimFailedToStart) || held.State == "failed" {
+			if held.State == string(api.ClaimFailedToStart) || held.State == string(api.ClaimExhausted) || held.State == "failed" || held.State == "exhausted" {
 				tokens = append(tokens, held.Token)
 			}
 		}

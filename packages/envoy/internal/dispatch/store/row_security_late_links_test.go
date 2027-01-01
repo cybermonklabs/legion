@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -35,6 +36,7 @@ var lateLinks = []struct{ table, insert string }{
 func openLateLinkStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
 	database, classes := openTestStore(t), graphPropagationClasses()
+	facts.LoadHandWrittenRows(t, database.Pool)
 	installPropagation(t, database, classes, graphRowSecurityTables...)
 	const writer = `{"kind":"user","id":"carol"}`
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values
@@ -44,8 +46,6 @@ func openLateLinkStore(t *testing.T) (*Store, RowSecurityList) {
 	changeRow(t, database, `insert into comments (id, issue_key, author, body) values ($1, 'OPEN-1', $2, 'A comment.')`, linkingPost, writer)
 	changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'OPEN-1', $2, 'A message.')`, linkingMessage, writer)
 	changeRow(t, database, `insert into asks (id, issue_key, author, question, options, urgency) values ($1, 'OPEN-1', $2, 'A question?', '[]', 'med')`, linkingAsk, writer)
-	changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('comment', $1, 'comment', 'project', 'live', now(), $2, 0)`, linkingPost, writer)
 	return database, classes
 }
 

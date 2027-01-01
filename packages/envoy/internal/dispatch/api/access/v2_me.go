@@ -3,12 +3,14 @@ package access
 import (
 	"net/http"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 var (
@@ -31,6 +33,7 @@ type MeV2 struct {
 	MemberKind     *string  `json:"member_kind" enum:"full,restricted"`
 	SignInRequired bool     `json:"sign_in_required"`
 	Admin          bool     `json:"admin"`
+	Origins        []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
 }
 
 func (s *Server) GetMeV2(w http.ResponseWriter, r *http.Request) {
@@ -44,13 +47,14 @@ func (s *Server) GetMeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	me := MeOf(r, actor, human)
-	me.MemberKind = core.MemberKindOf(viewer, resolved)
+	me.MemberKind = MemberKindOf(viewer, resolved)
 	me.Admin = s.AdminReaches(r, viewer, "")
+	me.Origins = s.Deps.WhoamiOrigins
 	core.WriteJSON(w, http.StatusOK, me)
 }
 
 func MeOf(r *http.Request, actor model.Actor, human bool) MeV2 {
-	me := MeV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: core.WhoamiScopes(actor.Credential)}
+	me := MeV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: WhoamiScopes(actor.Credential)}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
@@ -113,13 +117,62 @@ func (s *Server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	if !held {
 		return
 	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), r.PathValue("id"), actor.ID, reach)
+	revoked, err := s.revokeAgentTokenOf(r.Context(), store.OwnerManagesPersonalTokens, r.PathValue("id"), actor.ID, reach)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !revoked {
 		s.WriteHandlerError(w, r, missingAgentTokenV2(r.PathValue("id")))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func noRevocableAgentTokenV2(id string) error {
+	return core.Errorf(apicode.AgentTokenNotFound, "you can revoke no agent token %s here", id)
+}
+
+func (s *Server) authorizeAgentTokenRevokeKey(w http.ResponseWriter, r *http.Request) bool {
+	_, ok := s.agentTokenRevokerV2(w, r)
+	return ok
+}
+
+func (s *Server) agentTokenRevokerV2(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	viewer, err := s.CallerViewer(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return model.Actor{}, false
+	}
+	if credentialListsProjects(r) || !core.Administers(viewer, s.Deps.Admins) {
+		s.WriteHandlerError(w, r, noRevocableAgentTokenV2(r.PathValue("id")))
+		return model.Actor{}, false
+	}
+	return actor, true
+}
+
+func (s *Server) revokeAnyAgentTokenV2(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.agentTokenRevokerV2(w, r)
+	if !ok {
+		return
+	}
+	missing := noRevocableAgentTokenV2(r.PathValue("id"))
+	id, named := access.CanonicalID(r.PathValue("id"))
+	if !named {
+		s.WriteHandlerError(w, r, missing)
+		return
+	}
+	revoked, err := s.revokeAgentTokenOf(r.Context(), store.OwnerRevokesAnyPersonalToken, id, actor.ID, agentTokenReach{every: true})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !revoked {
+		s.WriteHandlerError(w, r, missing)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

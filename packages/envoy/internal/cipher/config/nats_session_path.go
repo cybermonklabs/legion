@@ -7,7 +7,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath"
-	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // The settings of the sessions' mail paths (NATSSessionPaths).
@@ -42,8 +42,8 @@ func loadNATSSessionPaths(getenv func(string) string) (NATSSessionPaths, error) 
 		return NATSSessionPaths{}, fmt.Errorf("%s must be legacy, legacy,native or restore, got %q", NATSSessionProfilesVariable, profiles)
 	}
 	for _, session := range strings.Fields(getenv(NATSNativeSessionsVariable)) {
-		if !natsgrant.SessionToken(session) || !exchange.ValidStoredSession(session) {
-			return NATSSessionPaths{}, fmt.Errorf("%s must be session ids parted by spaces, got %q", NATSNativeSessionsVariable, session)
+		if !native.ValidNativeSessionID(session) || !exchange.ValidStoredSession(session) {
+			return NATSSessionPaths{}, fmt.Errorf("%s must be session ids of letters, digits, \"-\", \"_\", \"=\" and \"/\", parted by spaces, got %q", NATSNativeSessionsVariable, session)
 		}
 		paths.Rules.OfferedTo = append(paths.Rules.OfferedTo, session)
 	}

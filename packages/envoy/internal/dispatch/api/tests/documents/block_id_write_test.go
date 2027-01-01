@@ -3,22 +3,15 @@
 package documents_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
 func TestAWriteRepeatingAHeldBlockIDIsRefused(t *testing.T) {
@@ -26,7 +19,7 @@ func TestAWriteRepeatingAHeldBlockIDIsRefused(t *testing.T) {
 	const callout = ":::callout{#decision}\nA note.\n:::\n"
 	insert := func(markdown string) func(*testing.T, http.Handler, string, string) *httptest.ResponseRecorder {
 		return func(t *testing.T, handler http.Handler, _, artifactID string) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "start", "markdown": markdown}},
 			}, "alice")
 		}
@@ -65,7 +58,7 @@ func TestAWriteRepeatingAHeldBlockIDIsRefused(t *testing.T) {
 			}},
 		{name: "an uploaded version", code: "INVALID_MARKDOWN",
 			write: func(t *testing.T, handler http.Handler, issueKey, artifactID string) *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]any{
+				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/artifacts", map[string]any{
 					"name": "spec.md", "content": callout + "\n" + testserver.DocumentMarkdown(t, handler, artifactID),
 					"precondition": apitest.UploadBase(t, handler, artifactID),
 				}, "alice")
@@ -185,7 +178,7 @@ func TestAnAcceptOverAHeadingsWholeTextGivesItsIDToNoWrittenBlock(t *testing.T) 
 	t.Parallel()
 	handler, _ := testserver.NewInteractionHandler(t, nil)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Blocks over a heading", "# T\n\n## Summary\n\nText.\n")
-	before := apitest.ReadVersionBlocks(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text?blocks=true")
+	before := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text,blocks")
 	heading := blockWriting(t, before, "## Summary")
 	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "an introduction first", "anchor": map[string]any{"artifact": "spec", "quote": "Summary"},
@@ -201,7 +194,7 @@ func TestAnAcceptOverAHeadingsWholeTextGivesItsIDToNoWrittenBlock(t *testing.T) 
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept the blocks over the heading's text: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
-	after := apitest.ReadVersionBlocks(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text?blocks=true")
+	after := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text,blocks")
 	written := []model.ArtifactBlock{blockWriting(t, after, "New introduction."), blockWriting(t, after, "## Summary")}
 	for _, block := range written {
 		if block.ID == "" {
@@ -258,50 +251,5 @@ func TestASeededSpecRepeatingABlockIDIsRefused(t *testing.T) {
 	if seeded.Code != http.StatusBadRequest || !strings.Contains(seeded.Body.String(), `"code":"INVALID_MARKDOWN"`) ||
 		!strings.Contains(seeded.Body.String(), `block id \"decision\" would name two blocks`) {
 		t.Fatalf("seed a spec repeating an id: status=%d body=%s", seeded.Code, seeded.Body.String())
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAWriteNamingEachBlockIDOnceIsStoredAsBefore(t *testing.T) {
-	t.Parallel()
-	minted := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	for _, test := range []struct{ name, markdown string }{
-		{name: "no explicit ids", markdown: "# Plan\n\nSome text.\n\n:::callout{kind=\"note\"}\nA note.\n:::\n\n" +
-			":::ask{urgency=\"med\" multiple=\"false\"}\nWhich one?\n\n- A\n- B\n:::\n\n- one\n- two\n"},
-		{name: "distinct explicit ids", markdown: "# Plan\n\n:::callout{#note-1}\nA note.\n:::\n\n" +
-			":::ask{#q-1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n\n:::callout{#note-2 kind=\"warning\"}\nCareful.\n:::\n"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			parsed, err := pmdoc.Parse(test.markdown)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want, err := pmdoc.Render(parsed)
-			if err != nil {
-				t.Fatal(err)
-			}
-			handler, _ := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService := docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
-				return documentService
-			})
-
-			seeded := apitest.CreateInteractionIssue(t, handler, "TEST", "Seeded once", test.markdown)
-			if got := testserver.DocumentMarkdown(t, handler, seeded.PrimaryArtifactID); minted.ReplaceAllString(got, "<minted>") != minted.ReplaceAllString(want, "<minted>") {
-				t.Fatalf("seeded spec = %q, want %q", got, want)
-			}
-			uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+seeded.Key+"/artifacts", map[string]any{
-				"name": "notes.md", "content": test.markdown,
-			}, "alice")
-			if uploaded.Code != http.StatusCreated {
-				t.Fatalf("upload: status=%d body=%s", uploaded.Code, uploaded.Body.String())
-			}
-			artifact := apitest.DecodeBody[struct {
-				Artifact model.Artifact `json:"artifact"`
-			}](t, uploaded).Artifact
-			if got := testserver.DocumentMarkdown(t, handler, artifact.ID); minted.ReplaceAllString(got, "<minted>") != minted.ReplaceAllString(want, "<minted>") {
-				t.Fatalf("uploaded document = %q, want %q", got, want)
-			}
-		})
 	}
 }

@@ -177,7 +177,7 @@ func newCadenceRelay(t *testing.T, database *store.Store) (*EventStreamRelay, *r
 	relay.clock = fake
 	relay.gapFallback = time.Hour
 	reads := make(chan relayRead, 64)
-	relay.afterRead = func(safe int64, gap Gap) {
+	relay.hooks.afterRead = func(safe int64, gap Gap) {
 		select {
 		case reads <- relayRead{safe: safe, gap: gap}:
 		case <-lifetime.Done():

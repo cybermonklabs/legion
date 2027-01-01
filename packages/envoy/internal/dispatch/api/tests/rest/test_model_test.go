@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modeltest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/reviewer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -24,7 +26,7 @@ const testModelName = "candidate-x"
 func testModelRequest(t *testing.T, handler http.Handler, method, target string, body any, login, model string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := apitest.NewDispatchRequest(t, method, target, body, login)
-	request.Header.Set(core.TestModelHeader, model)
+	request.Header.Set(graphkit.TestModelHeader, model)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
@@ -51,7 +53,7 @@ func newTestModelRig(t *testing.T, hooks bool) *testModelRig {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		TestHooks:     hooks,
 		TestModels:    map[string]reviewer.Model{testModelName: candidate},
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		EnvoyURL:      listenerURL, EnvoyTimeout: 2 * time.Second,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TMH", "Test model issue", "The store holds the held texts.\n").Key

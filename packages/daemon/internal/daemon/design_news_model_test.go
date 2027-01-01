@@ -19,7 +19,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	stepplan "github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
@@ -27,6 +26,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
 )
 
 func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
@@ -611,11 +611,11 @@ func (m *newsModel) gens(row *newsModelRow) (uint64, uint64) {
 	return m.rootGen, m.rootGen
 }
 
-func (m *newsModel) answer(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-	changes := dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}
+func (m *newsModel) answer(pair record.VersionPair) (documents.ArtifactChanges, error) {
+	changes := documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}
 	if !m.workUnchanged(pair.From, pair.To) {
 		changes.DecisionOnly = false
-		changes.Sections = []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}
+		changes.Sections = []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}}
 	}
 	return changes, nil
 }

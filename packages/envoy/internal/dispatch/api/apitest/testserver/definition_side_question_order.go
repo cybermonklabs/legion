@@ -8,6 +8,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
 )
 
 func (rig *RewriteRig) StoredSideQuestion(id string) apitest.StoredSideQuestion {
@@ -32,21 +34,21 @@ func (rig *RewriteRig) EndSideQuestionWait(id string) {
 	rig.T.Helper()
 	if _, err := rig.Database.Pool.Exec(context.Background(), `
 		update definitions set created_at = now() - $2::interval - interval '1 second' where id = $1::uuid`,
-		id, core.IntervalOfForTest(core.SideQuestionWaitForTest)); err != nil {
+		id, conversationkit.IntervalOfForTest(core.SideQuestionWaitForTest)); err != nil {
 		rig.T.Fatalf("end definition %s's wait: %v", id, err)
 	}
 }
 
-func (rig *RewriteRig) AgentOf(id string) core.DefinitionAgentForTest {
+func (rig *RewriteRig) AgentOf(id string) graphkit.DefinitionAgentForTest {
 	rig.T.Helper()
 	response := apitest.DispatchRequest(rig.T, rig.Handler, http.MethodGet, "/api/v2/definitions/"+id, nil, "alice")
 	if response.Code != http.StatusOK {
 		rig.T.Fatalf("alice's read of definition %s: %d %s", id, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[core.DefinitionReadForTest](rig.T, response).Agent
+	return apitest.DecodeBody[graphkit.DefinitionReadForTest](rig.T, response).Agent
 }
 
-func (rig *RewriteRig) SentSideQuestion(askID string) (core.DefinitionReadForTest, string) {
+func (rig *RewriteRig) SentSideQuestion(askID string) (graphkit.DefinitionReadForTest, string) {
 	rig.T.Helper()
 	defined, asked := rig.DefineAsks(map[string]any{"ask_id": askID, "words": []string{"store"}})
 	if !asked {

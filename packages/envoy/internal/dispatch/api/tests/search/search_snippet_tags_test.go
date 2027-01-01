@@ -12,7 +12,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
@@ -177,7 +178,7 @@ func TestSearchScanMarksAMatchInsideABlockOfHTMLTags(t *testing.T) {
 		t.Fatalf("query the headline row: %v", err)
 	}
 	defer rows.Close()
-	response, err := core.ScanSearchRowsForTest(rows, "zqai", 20, 0, true)
+	response, err := searchkit.ScanSearchRowsForTest(rows, "zqai", 20, 0, true)
 	if err != nil {
 		t.Fatalf("scan the headline row: %v", err)
 	}

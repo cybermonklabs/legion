@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -38,7 +40,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
-	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -197,23 +198,6 @@ func (h *mergeBotRuntime) writerApp() (int64, string) {
 		return brokertokens.WriterAppID, brokertokens.WriterAppSlug
 	}
 	return 1, "runtime"
-}
-
-func runtimeSource(t *testing.T) string {
-	t.Helper()
-	dir, err := testcheckout.Find()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Clean(filepath.Join(dir, "../../../.."))
-}
-
-func runtimeFixture(t *testing.T, path string) string {
-	t.Helper()
-	if os.Getenv("TEST_SRCDIR") != "" {
-		return testcheckout.Runfile(path)
-	}
-	return filepath.Join(runtimeSource(t), path)
 }
 
 func runtimeDeclaredBinary(t *testing.T, variable, name string) (string, bool) {
@@ -892,11 +876,11 @@ func (h *mergeBotRuntime) nextRecord() {
 	}
 	defer func() { _ = row.Rollback(ctx) }()
 	var held bool
-	if err := row.QueryRow(ctx, `select true from merge_bot_judgements where repo = $1 for update`, runtimeRepo).Scan(&held); err != nil {
+	if err := row.QueryRow(ctx, `select true from merge_bot_marks where repo = $1 and kind = 'judgement' for update`, runtimeRepo).Scan(&held); err != nil {
 		t.Fatalf("hold the bot's judgement row: %v", err)
 	}
 	h.wakeWindow()
-	record := storetest.WaitForStatementBehind(t, h.database, row, `select judgement from merge_bot_judgements where repo = $1 for update`)
+	record := storetest.WaitForStatementBehind(t, h.database, row, `select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update`)
 	groups, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the hold of the table of groups: %v", err)
@@ -913,7 +897,7 @@ func (h *mergeBotRuntime) nextRecord() {
 		h.alive()
 		var err error
 		if queued, err = storetest.QueuedBehind(reading, groups, record); err == nil && !queued {
-			err = pool.QueryRow(reading, `select exists (select from pg_locks where pid = $1 and relation = to_regclass('merge_bot_judgements'))`, record).Scan(&open)
+			err = pool.QueryRow(reading, `select exists (select from pg_locks where pid = $1 and relation = to_regclass('merge_bot_marks'))`, record).Scan(&open)
 		}
 		return readWith(fmt.Sprintf("record %d: queued %t, in its transaction %t, error %v", record, queued, open, err), h.process.Output), err == nil && (queued || !open)
 	})

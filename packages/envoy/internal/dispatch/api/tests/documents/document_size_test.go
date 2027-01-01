@@ -12,6 +12,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -35,7 +37,7 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Document sizes", spec)
 	nearCap := strings.Repeat("word ", (pmdoc.MaxDocumentBytes-100)/5)
 	nearCap = nearCap[:len(nearCap)-1] + "\n"
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "near-cap.md", "content": nearCap,
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -97,15 +99,15 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 	}](t, read(issueRead))
 	apitest.RequireSize(t, issueRead, only(issueRead, find(issueRead, detail.Artifacts, document.ID)), len(nearCap))
 
-	for _, path := range []string{
-		"/api/v1/artifacts/" + document.ID,
-		"/api/v1/issues/" + issue.Key + "/artifacts/" + document.Slug,
-	} {
-		apitest.RequireSize(t, path, only(path, apitest.DecodeBody[model.Artifact](t, read(path))), len(nearCap))
+	byID := "/api/v2/artifacts/" + document.ID
+	if row := apitest.DecodeBody[documentkit.ArtifactV2ForTest](t, read(byID)); row.VersionCount != 1 || row.LatestVersionSize == nil || *row.LatestVersionSize != len(nearCap) {
+		t.Fatalf("GET %s: version_count=%d latest_version_size=%s, want 1 version of %d bytes", byID, row.VersionCount, apitest.AsJSON(t, row.LatestVersionSize), len(nearCap))
 	}
+	bySlug := "/api/v1/issues/" + issue.Key + "/artifacts/" + document.Slug
+	apitest.RequireSize(t, bySlug, only(bySlug, apitest.DecodeBody[model.Artifact](t, read(bySlug))), len(nearCap))
 
 	for _, path := range []string{
-		"/api/v1/artifacts/" + document.ID + "/versions/1",
+		"/api/v2/artifacts/" + document.ID + "/versions/1",
 		"/api/v1/issues/" + issue.Key + "/artifacts/" + document.Slug + "/versions/1",
 	} {
 		apitest.RequireSize(t, path, apitest.DecodeBody[model.Version](t, read(path)), len(nearCap))
@@ -115,7 +117,7 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 	if len(watch.Renders) != 0 {
 		t.Fatalf("reading the documents' sizes rendered them: %v", watch.Renders)
 	}
-	unloadable := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, "alice")
+	unloadable := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"?include=text", nil, "alice")
 	if unloadable.Code != http.StatusConflict || !strings.Contains(unloadable.Body.String(), `"code":"DOCUMENT_UNLOADABLE"`) {
 		t.Fatalf("the first read that loads the document: status=%d body=%.300s, want the load failure armed before the size reads, 409 DOCUMENT_UNLOADABLE", unloadable.Code, unloadable.Body.String())
 	}
@@ -138,7 +140,7 @@ func TestEveryVersionAWriteOrAReferenceReadAnswersCarriesItsStoredSize(t *testin
 	}](t, citing)
 
 	const notes = "# Notes\n"
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+target.Key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+target.Key+"/artifacts", map[string]string{
 		"name": "notes.md", "content": notes,
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -150,7 +152,7 @@ func TestEveryVersionAWriteOrAReferenceReadAnswersCarriesItsStoredSize(t *testin
 	}](t, uploaded)
 	apitest.RequireSize(t, "the upload's answer", upload.Version, len(notes))
 
-	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+upload.Artifact.ID+"/versions", map[string]string{
+	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+upload.Artifact.ID+"/versions", map[string]string{
 		"summary": "Named",
 	}, "alice")
 	if named.Code != http.StatusCreated {
@@ -158,7 +160,7 @@ func TestEveryVersionAWriteOrAReferenceReadAnswersCarriesItsStoredSize(t *testin
 	}
 	apitest.RequireSize(t, "the named version's answer", apitest.DecodeBody[model.Version](t, named), len(notes))
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+upload.Artifact.ID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+upload.Artifact.ID+"/edits", map[string]any{
 		"actor":   apitest.SessionActor(),
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "More.\n"}},
 		"summary": "Grew",

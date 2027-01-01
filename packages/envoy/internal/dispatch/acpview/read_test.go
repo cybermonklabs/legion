@@ -17,6 +17,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/agentstream"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -1029,6 +1030,10 @@ func TestLinesWithoutATimeStandWhereTheyCame(t *testing.T) {
 	}
 }
 
+func endWaits(v *view, reason string) bool {
+	return len(goroutinetest.ParkedIn(reason, fmt.Sprintf("acpview.(*view).waitForLoss(%p", v))) > 0
+}
+
 func TestTheEndDoesNotOvertakeTheLastWords(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -1064,7 +1069,9 @@ func TestTheEndDoesNotOvertakeTheLastWords(t *testing.T) {
 	testwait.Receive(t, "the last words are on their way", arrived)
 	l.dropClients()
 	testwait.Receive(t, "the end of the connection", conn.Drained())
-	time.Sleep(100 * time.Millisecond)
+	testwait.Eventually(t, "the end to wait for the last words, or to overtake them", func() bool {
+		return len(came) > 0 || endWaits(view, "sync.Mutex.Lock")
+	})
 	close(taken)
 	if first := testwait.Receive(t, "a frame", came); first != "the words" {
 		t.Errorf("%s came before the last words", first)
@@ -1092,7 +1099,11 @@ func TestTheLastWordsBeforeTheConnectionEndsAreShown(t *testing.T) {
 		said("m2", "Goodbye."), turnEnded("t1", "end_turn"))
 	l.dropClients()
 	testwait.Receive(t, "the end of the connection", agent.conn.Done())
-	time.Sleep(100 * time.Millisecond)
+	testwait.Eventually(t, "the view to wait for the lines that came, or to end without them", func() bool {
+		viewer.mu.Lock()
+		defer viewer.mu.Unlock()
+		return viewer.ended > 0 || endWaits(view, "chan receive")
+	})
 	agent.mu.Unlock()
 	testwait.Eventually(t, "the view ends", func() bool {
 		viewer.mu.Lock()

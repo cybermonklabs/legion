@@ -11,8 +11,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
-const DocumentSearchWord = "zebra"
-
 const (
 	DocumentSearchTitle     = "Zebra census plan"
 	DocumentSearchSpec      = "The herd crosses the plateau in spring."
@@ -34,7 +32,11 @@ func RunSearchStatement(t *testing.T, ctx context.Context, database *store.Store
 func RunSearchStatementIn(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, arguments []any, settings []string, read func(pgx.CollectableRow) error) {
 	t.Helper()
 	for _, setting := range settings {
-		if _, err := tx.Exec(ctx, setting); err != nil {
+		exec := tx.Exec
+		if setting == SearchWithoutApproximateIndexes {
+			exec = store.ConnForTest(tx).Exec
+		}
+		if _, err := exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}

@@ -15,6 +15,7 @@ var RoutePostV1IssuesKeyConstraints = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).writeConstraint(arg0, arg1)
 	},
+	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/constraints"),
 	WriteClass: core.ScopeProjectForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: constraintRead{}, Request: constraintInput{},

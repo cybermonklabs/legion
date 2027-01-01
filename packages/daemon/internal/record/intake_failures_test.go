@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store/storetext"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/pgplan"
@@ -174,6 +175,52 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			}
 			holds(t, st, "NoteFailure", gave)
 		}},
+		{"NoteOpenFailure of a message with no row", func(t *testing.T, st *store.Store) {
+			message := failingMessage("LEGION", 41)
+			other := opened(t, st, failingMessage("LEGION", 42), 1, at)
+			inTx(t, st, func(tx pgx.Tx) {
+				got, err := records.NoteOpenFailure(ctx, tx, message, 2, failure, later)
+				must(t, err)
+				if !reflect.DeepEqual(got, IntakeFailure{}) {
+					t.Errorf("NoteOpenFailure of a message with no row answered %#v, want the zero record", got)
+				}
+				var rows int
+				must(t, tx.QueryRow(ctx, `select count(*) from intake_failures`).Scan(&rows))
+				if rows != 1 {
+					t.Errorf("after NoteOpenFailure of a message with no row the table holds %d rows, want the other message's one", rows)
+				}
+			})
+			holds(t, st, "NoteOpenFailure", other)
+		}},
+		{"NoteOpenFailure of an open failure", func(t *testing.T, st *store.Store) {
+			message := failingMessage("LEGION", 41)
+			first := opened(t, st, message, 1, at)
+			var got IntakeFailure
+			inTx(t, st, func(tx pgx.Tx) {
+				var err error
+				got, err = records.NoteOpenFailure(ctx, tx, message, 3, "a later failure", later)
+				must(t, err)
+			})
+			want := first
+			want.UpdatedAt, want.Deliveries, want.EndedDelivery, want.LastError = later, 3, 3, "a later failure"
+			if !reflect.DeepEqual(got, asAnswered(want)) {
+				t.Fatalf("NoteOpenFailure answered %#v, want %#v", got, want)
+			}
+			holds(t, st, "NoteOpenFailure", want)
+		}},
+		{"NoteOpenFailure of a given-up record", func(t *testing.T, st *store.Store) {
+			gave := givenUp(t, st, failingMessage("LEGION", 41))
+			var got IntakeFailure
+			inTx(t, st, func(tx pgx.Tx) {
+				var err error
+				got, err = records.NoteOpenFailure(ctx, tx, failingMessage("LEGION", 41), 22, "a later failure", later)
+				must(t, err)
+			})
+			if !reflect.DeepEqual(got, asAnswered(gave)) {
+				t.Fatalf("NoteOpenFailure of a given-up record answered %#v, want the record as it stood, %#v", got, gave)
+			}
+			holds(t, st, "NoteOpenFailure", gave)
+		}},
 		{"GiveUpIntakeMessage", func(t *testing.T, st *store.Store) {
 			first := opened(t, st, failingMessage("LEGION", 41), 21, at)
 			const sentence = "delivery 22 did not end in a recorded failure: the daemon stopped or crashed while it ran, or the record of its failure was not written; " + failure
@@ -192,6 +239,7 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			})
 			want := first
 			want.GivenUpAt, want.GiveUpReason, want.LastError, want.UpdatedAt = later, GiveUpDidNotEnd, sentence, later
+			want.NoticeID = max(got.NoticeID, 1)
 			if !reflect.DeepEqual(got, asAnswered(want)) {
 				t.Fatalf("GiveUpIntakeMessage answered %#v, want %#v", got, want)
 			}
@@ -213,7 +261,7 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			undecoded := message
 			undecoded.EventSource, undecoded.EventID = "", ""
 			want := IntakeFailure{ID: got.ID, IntakeMessage: undecoded, FirstFailedAt: at, UpdatedAt: at, Deliveries: 1, EndedDelivery: 1,
-				LastError: decode, GivenUpAt: at, GiveUpReason: GiveUpUndecodable}
+				LastError: decode, GivenUpAt: at, GiveUpReason: GiveUpUndecodable, NoticeID: max(got.NoticeID, 1)}
 			if !reflect.DeepEqual(got, asAnswered(want)) {
 				t.Fatalf("RecordUndecodable answered %#v, want %#v", got, want)
 			}
@@ -270,6 +318,9 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			})
 			want := passed
 			want.GivenUpAt, want.GiveUpReason, want.LastError, want.UpdatedAt = later, GiveUpConsumerMovedPast, ConsumerMovedPastError, later
+			if len(got) == 1 && got[0].NoticeID != 0 {
+				want.NoticeID = got[0].NoticeID
+			}
 			if !reflect.DeepEqual(got, []IntakeFailure{asAnswered(want)}) {
 				t.Fatalf("SweepPassedFailures answered %#v, want the one record no statement touched since the listing, %#v", got, want)
 			}
@@ -396,25 +447,28 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			want.DiscardedAt, want.DiscardedBy, want.DiscardReason = later, "operator", "another copy of this message was discarded with give-up 7"
 			holds(t, st, "FollowIntakeDiscard", want)
 		}},
-		{"countIntakeGiveUp", func(t *testing.T, st *store.Store) {
-			giveUp := NoticeGiveUp{ID: 41, Consumer: "legion-go-LEGION-dispatch", Subject: "notifications.dispatch.issue.LEGION-208.issue.updated"}
+		{"tellGiveUp", func(t *testing.T, st *store.Store) {
+			gave := givenUp(t, st, failingMessage("LEGION", 41))
 			var id int64
 			inTx(t, st, func(tx pgx.Tx) {
 				var err error
-				id, err = records.countIntakeGiveUp(ctx, tx, "LEGION", giveUp, at)
+				id, err = records.tellGiveUp(ctx, tx, "LEGION-208", gave.ID, later)
 				must(t, err)
 			})
 			notices := intakeNotices(t, st)
-			if len(notices) != 1 || notices[0].row.ID != id {
-				t.Fatalf("countIntakeGiveUp answered row %d and the outbox holds %#v, want that one row", id, notices)
+			if id != gave.NoticeID || len(notices) != 1 || notices[0].row.ID != id {
+				t.Fatalf("tellGiveUp answered row %d for the record that names %d, and the outbox holds %#v, want that one row", id, gave.NoticeID, notices)
 			}
-			if want := (ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{giveUp}}); !reflect.DeepEqual(notices[0].notice, want) {
+			if want := architectGiveUps("LEGION-208", 1, gave); !reflect.DeepEqual(notices[0].notice, want) {
 				t.Fatalf("the notice reads %#v, want %#v", notices[0].notice, want)
 			}
+			holds(t, st, "tellGiveUp", gave)
 		}},
 	} {
 		t.Run(row.statement, func(t *testing.T) {
-			row.run(t, migratedStore(t))
+			st := migratedStore(t)
+			seedGiveUpIssue(t, st, "LEGION", "LEGION-208")
+			row.run(t, st)
 		})
 	}
 }
@@ -776,6 +830,46 @@ func TestAFailureOfAnEarlierStreamStaysApartFromTheMessageNowAtItsSequence(t *te
 	})
 }
 
+func TestAClearWithNoOpenFailureSendsNoDelete(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
+	open := noteFailureAt(t, st, failingMessage("LEGION", 41), 1, "the handler failed", at)
+	gave := giveUpAt(t, st, failingMessage("LEGION", 42), at)
+	theirs := noteFailureAt(t, st, failingMessage("OTHER", 43), 1, "the handler failed", at)
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, `create function refuse_deletes() returns trigger language plpgsql as $$
+			begin raise exception 'a delete reached intake_failures'; end $$;
+			create trigger refuse_deletes before delete on intake_failures for each statement execute function refuse_deletes()`)
+		must(t, err)
+	})
+	clearOf := func(message IntakeMessage) (bool, error) {
+		cleared := false
+		err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			cleared, err = records.ClearIntakeFailure(ctx, tx, "LEGION", message.Consumer, message.StreamSeq, message.StoredAt)
+			return err
+		})
+		return cleared, err
+	}
+
+	for name, message := range map[string]IntakeMessage{
+		"a message with no record":         failingMessage("LEGION", 44),
+		"a message given up":               gave.IntakeMessage,
+		"another project's open failure":   theirs.IntakeMessage,
+		"a message stored at another time": {Consumer: open.Consumer, StreamSeq: open.StreamSeq, StoredAt: open.StoredAt.Add(time.Second)},
+	} {
+		if cleared, err := clearOf(message); err != nil || cleared {
+			t.Errorf("the clear of %s = %t, %v; want nothing cleared and no delete sent", name, cleared, err)
+		}
+	}
+	if cleared, err := clearOf(open.IntakeMessage); err == nil || !strings.Contains(err.Error(), "a delete reached intake_failures") {
+		t.Errorf("control: the clear of an open failure = %t, %v; want its delete refused", cleared, err)
+	}
+}
+
 func TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -813,6 +907,11 @@ func TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten(t *testing.T) {
 		}
 		if cleared, err := records.ClearIntakeFailure(ctx, tx, "LEGION", open.Consumer, open.StreamSeq, open.StoredAt); err != nil || cleared {
 			t.Errorf("LEGION's clear of OTHER's open failure = %t, %v; want nothing cleared", cleared, err)
+		}
+		ours := open.IntakeMessage
+		ours.Project = "LEGION"
+		if noted, err := records.NoteOpenFailure(ctx, tx, ours, 2, "not ours", later); err != nil || !reflect.DeepEqual(noted, IntakeFailure{}) {
+			t.Errorf("LEGION's later failure of OTHER's message = %#v, %v; want nothing noted", noted, err)
 		}
 		giveUps, err := records.OpenIntakeGiveUps(ctx, tx, "LEGION", 50)
 		must(t, err)

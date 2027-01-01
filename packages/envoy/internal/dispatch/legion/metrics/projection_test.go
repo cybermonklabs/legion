@@ -13,8 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/measures"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
@@ -221,8 +220,8 @@ func TestProjectionHistoryProducesTheCommittedMetrics(t *testing.T) {
 	}
 	_, url := testnats.Start(t)
 	urls := []string{url}
-	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
-	publisher, err := bus.Connect(urls)
+	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{})
+	publisher, err := envoybustest.Connect(urls)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,14 +235,16 @@ func TestProjectionHistoryProducesTheCommittedMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	stop, err := legion.StartIntake(ctx, func(name string) (*bus.Client, error) { return bus.Connect(urls, bus.WithName(name)) }, actual.Pool, leases, nil, legion.StateReaders{})
+	stop, err := legion.StartIntake(ctx, func(name string) (*envoybustest.Client, error) {
+		return envoybustest.Connect(urls, envoybustest.WithName(name))
+	}, actual.Pool, leases, nil, legion.StateReaders{})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cancel(); stop() })
 	testwait.Eventually(t, "projection metric intake binds its durable", func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
 		return err == nil && info.PushBound
 	})
 	for _, commit := range fixture.Commits {
@@ -256,7 +257,7 @@ func TestProjectionHistoryProducesTheCommittedMetrics(t *testing.T) {
 				t.Fatal("producer message bypassed JetStream")
 			}
 			testwait.Eventually(t, "projection metric intake acknowledges the producer commit", func() bool {
-				info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+				info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
 				return err == nil && info.AckFloor.Stream >= ack.Sequence && info.NumAckPending == 0 && info.NumPending == 0
 			})
 		}

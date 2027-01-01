@@ -16,7 +16,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
-// token (apiRoute.ResultsScope, a route file's routeDecl.ResultsScope), which refuseLimitedToken
 type LimitedToken struct {
 	Kind        string
 	Answer      func(jkt string) ciphertoken.Introspection

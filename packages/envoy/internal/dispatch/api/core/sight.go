@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 
@@ -15,8 +16,9 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
@@ -75,22 +77,27 @@ func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer
 	return lazy.Viewer, true
 }
 
-func HoldListed(lazy *LazyViewer, viewer model.Viewer, listed string) {
+func HoldListed(lazy *LazyViewer, token *model.Credential, viewer model.Viewer, listed string) {
 	lazy.listed.Store(&listed)
 	if access.SeesEveryRow(viewer) {
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
-	if seen {
+	if seen || !viewer.Restricted && !access.WritesByItsListAlone(token) {
 		return
 	}
 	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
 	lazy.hold.Store(&viewer)
 }
 
-func ListedCredential(ctx context.Context, caller string) access.Credential {
-	viewer, _ := ViewerFrom(ctx)
-	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
+// ListedCredential is what caller covers for the request's viewer. A request that carries none has no
+// person whose sight could narrow it.
+func ListedCredential(ctx context.Context, caller ProjectTie) access.Credential {
+	viewer, held := ViewerFrom(ctx)
+	if !held {
+		viewer = *model.ServerViewer
+	}
+	return caller.Credential(viewer, nil)
 }
 
 func ViewerHidesRows(ctx context.Context) bool {
@@ -114,6 +121,11 @@ func ProjectSeen(ctx context.Context) func(project string) bool {
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
+func IssueKeySeen(ctx context.Context) func(key string) bool {
+	seen := ProjectSeen(ctx)
+	return func(key string) bool { return seen(LegionProjectOf(key)) }
+}
+
 // SeenProjects narrows a read's project filter, nil for every project, to the projects the caller
 // sees. It answers a filter that withholds nothing unchanged, and never nil where rows are hidden.
 func SeenProjects(ctx context.Context, named []string) []string {
@@ -125,6 +137,15 @@ func SeenProjects(ctx context.Context, named []string) []string {
 		return append([]string{}, viewer.Sees...)
 	}
 	return slices.DeleteFunc(append([]string{}, named...), func(project string) bool { return !slices.Contains(viewer.Sees, project) })
+}
+
+// ShownIssueKey is key, the key of an issue that a row names beside its own, or nil where the request's
+// viewer does not read that issue's project.
+func ShownIssueKey(ctx context.Context, key *string) *string {
+	if key == nil || IssueKeySeen(ctx)(*key) {
+		return key
+	}
+	return nil
 }
 
 // ProjectRowsSeen is what a statement that binds no argument adds to its where clause to keep only the rows whose
@@ -161,43 +182,39 @@ func seenIssueKeysOf(ctx context.Context, q store.Queryer, viewer model.Viewer, 
 	return seen, nil
 }
 
-func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
-	viewer, held := ViewerFrom(ctx)
-	if !held || access.SeesEveryRow(viewer) {
-		return true, nil
+// LegionWaitsSeen reads which of the questions and documents that waits name the reader sees. The function that it
+// answers says of one of waits whether they see the question and the document that it names.
+func LegionWaitsSeen(ctx context.Context, q store.Queryer, reader model.Viewer, waits []*legion.WaitDetail) (func(*legion.WaitDetail) bool, error) {
+	var asks, documents []string
+	for _, wait := range waits {
+		if wait.Ask != "" {
+			asks = append(asks, wait.Ask)
+		}
+		if wait.ArtifactID != "" {
+			documents = append(documents, wait.ArtifactID)
+		}
 	}
-	defer AuthTimeOf(ctx).Span()()
-	var sees bool
-	err := q.QueryRow(ctx, `select a.sees from `+askrows.Sight("$2")+` a where a.id::text = $1`,
-		id, access.VisibilityArgument(viewer)).Scan(&sees)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+	seen := map[string]bool{"": true}
+	if len(asks)+len(documents) != 0 {
+		defer AuthTimeOf(ctx).Span()()
+		rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id)
+				join `+askrows.Sight("$3")+` a on a.id = `+store.CastableUUID("named.id")+` where a.sees
+			union all
+			select named.id from unnest($2::text[]) named(id)
+				join artifacts a on a.id = `+store.CastableUUID("named.id")+` where `+access.DocumentClause("a", "$3"),
+			asks, documents, access.VisibilityArgument(reader))
+		if err != nil {
+			return nil, fmt.Errorf("read which asks and documents the caller sees: %w", err)
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, fmt.Errorf("read which asks and documents the caller sees: %w", err)
+		}
+		for _, id := range found {
+			seen[id] = true
+		}
 	}
-	if err != nil {
-		return false, fmt.Errorf("read whether the caller sees the ask %s: %w", id, err)
-	}
-	return sees, nil
-}
-
-func AsksSeen(ctx context.Context, q store.Queryer, reader model.Viewer, ids []string) (map[string]bool, error) {
-	seen := make(map[string]bool, len(ids))
-	if len(ids) == 0 {
-		return seen, nil
-	}
-	defer AuthTimeOf(ctx).Span()()
-	rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id) join `+askrows.Sight("$2")+` a on a.id = `+store.CastableUUID("named.id")+`
-		where a.sees`, ids, access.VisibilityArgument(reader))
-	if err != nil {
-		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
-	}
-	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
-	}
-	for _, id := range found {
-		seen[id] = true
-	}
-	return seen, nil
+	return func(wait *legion.WaitDetail) bool { return seen[wait.Ask] && seen[wait.ArtifactID] }, nil
 }
 
 func SeenIssues(ctx context.Context, q store.Queryer, keys []string) (map[string]bool, error) {
@@ -313,32 +330,14 @@ func HiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 	return hidden, nil
 }
 
-func seenDescendants(ctx context.Context, q store.Queryer, root string, descendants []string) ([]string, error) {
-	viewer, held := ViewerFrom(ctx)
-	if !held || access.SeesEveryRow(viewer) || len(descendants) == 0 {
-		return descendants, nil
-	}
-	defer AuthTimeOf(ctx).Span()()
-	rows, err := q.Query(ctx, `
-		with recursive seen as (
-			select c.key, 1 as depth from issues c where c.parent_key = $1 and `+access.IssueProjectClause("c.key", "$3")+`
-			union
-			select c.key, s.depth + 1 from issues c join seen s on c.parent_key = s.key
-			where s.depth < $4 and `+access.IssueProjectClause("c.key", "$3")+`
-		)
-		select key from seen where key = any($2)`, root, descendants, access.VisibilityArgument(viewer), refs.IssueDepthCap)
+// WithheldIssueKeys tells which of keys an answer leaves out: the ones the request's viewer does not
+// see, and every key where that read fails.
+func WithheldIssueKeys(ctx context.Context, q store.Queryer, keys []string) func(string) bool {
+	hidden, err := HiddenIssueKeys(ctx, q, keys)
 	if err != nil {
-		return nil, fmt.Errorf("read which issues below %s the caller sees: %w", root, err)
+		slog.WarnContext(ctx, "dispatch: omit unverified issue keys from an answer", "route", RouteName(ctx), "error", err)
 	}
-	reached, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read which issues below %s the caller sees: %w", root, err)
-	}
-	seen := make(map[string]bool, len(reached))
-	for _, key := range reached {
-		seen[key] = true
-	}
-	return slices.DeleteFunc(slices.Clone(descendants), func(key string) bool { return !seen[key] }), nil
+	return func(key string) bool { return err != nil || hidden[key] }
 }
 
 func ReferenceSeen(ctx context.Context) func(project string) bool {
@@ -405,22 +404,27 @@ func FullMemberRefusal(message string, viewer model.Viewer) error {
 	return nil
 }
 
+// Administers reports whether viewer is one of admins and no limited member.
+func Administers(viewer model.Viewer, admins []string) bool {
+	return !viewer.Restricted && viewer.Person != "" && slices.Contains(admins, viewer.Person)
+}
+
 func AdminReachesCaller(viewer model.Viewer, caller model.Actor, ownSignIn bool, key string, admins []string) bool {
-	if viewer.Restricted || viewer.Person == "" || !slices.Contains(admins, viewer.Person) {
+	if !Administers(viewer, admins) {
 		return false
 	}
 	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)
 }
 
 var SightRows = map[ProjectPathForAPI]sightRow{
-	ProjectPathIssueForAPI:    {value: "key", code: apicode.IssueNotFound, noun: "issue"},
-	ProjectPathProjectForAPI:  {value: "key", code: apicode.ProjectNotFound, noun: "project"},
-	ProjectPathArtifactForAPI: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document"},
-	ProjectPathAskForAPI:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask"},
-	ProjectPathCommentForAPI:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment"},
-	ProjectPathMessageForAPI:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message"},
-	ProjectPathSessionForAPI:  {value: "session_id", code: apicode.NotFound, noun: "session"},
-	ProjectPathResultForAPI:   {value: "id", code: apicode.ResultNotFound, noun: "result"},
+	ProjectPathIssueForAPI:    {value: "key", Code: apicode.IssueNotFound, Noun: "issue"},
+	ProjectPathProjectForAPI:  {value: "key", Code: apicode.ProjectNotFound, Noun: "project"},
+	ProjectPathArtifactForAPI: {value: "id", Kind: "artifact", Code: apicode.ArtifactNotFound, Noun: "document"},
+	ProjectPathAskForAPI:      {value: "id", Kind: "ask", Code: apicode.NotFound, Noun: "ask"},
+	ProjectPathCommentForAPI:  {value: "id", Kind: "comment", Code: apicode.CommentNotFound, Noun: "comment"},
+	ProjectPathMessageForAPI:  {value: "id", Kind: "message", Code: apicode.MessageNotFound, Noun: "message"},
+	ProjectPathSessionForAPI:  {value: "session_id", Code: apicode.NotFound, Noun: "session"},
+	ProjectPathResultForAPI:   {value: "id", Code: apicode.ResultNotFound, Noun: "result"},
 }
 
 var (
@@ -430,41 +434,17 @@ var (
 	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
 	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
 	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
-	sightDefinitionQuery   = `select ` + DefinitionVisible("d", "$2") + ` from definitions d where d.id = $1`
-	sightResultStatement   = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
+
+	sightResultStatement = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
 )
 
 type sightRow struct {
-	value, kind string
-	code        apicode.Code
-	noun        string
+	value, Kind string       `json:"-" dispatch:"private"`
+	Code        apicode.Code `json:"-" dispatch:"private"`
+	Noun        string       `json:"-" dispatch:"private"`
 }
 
-func SightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
-	row, held := SightRows[of]
-	if !held {
-		return apicode.NotFound, "row not found"
-	}
-	code, message := row.code, row.noun+" not found"
-	if ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
-		code = ids.NotFound
-		if ids.NotFoundMessage != "" {
-			message = ids.NotFoundMessage
-		}
-	}
-	return code, message
-}
-
-func ReadSightDefinition(ctx context.Context, q Queryer, id string, viewer model.Viewer) (found, sees bool, err error) {
-	defer AuthTimeOf(ctx).Span()()
-	canonical, valid := access.CanonicalID(id)
-	if !valid {
-		return false, false, nil
-	}
-	return ScanSeen(q.QueryRow(ctx, sightDefinitionQuery, canonical, access.VisibilityArgument(viewer)), "the definition "+canonical)
-}
-
-func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
+func ReadSightRow(ctx context.Context, q store.Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
 	defer AuthTimeOf(ctx).Span()()
 	read, held := SightRows[of]
 	if !held {
@@ -502,7 +482,14 @@ func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path Pat
 	default:
 		return false, false, fmt.Errorf("api: no sight statement for row kind %d", of)
 	}
-	return ScanSeen(row, "the "+read.noun+" "+value)
+	return ScanSeen(row, "the "+read.Noun+" "+value)
+}
+
+func StatusProjectSeen(ctx context.Context) func(project string) bool {
+	if !ViewerHidesRows(ctx) {
+		return nil
+	}
+	return ProjectSeen(ctx)
 }
 
 // ReadsRow reports whether the request's viewer may read the row that path names. While no project

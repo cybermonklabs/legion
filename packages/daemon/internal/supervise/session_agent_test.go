@@ -219,9 +219,9 @@ func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 	if err := r.handle(RequestRetry{Claim: testToken, Start: StartWork{Agent: stepAgentA}}); !errors.Is(err, errBoom) {
 		t.Fatalf("the retry of %s whose fresh spawns the runtime refused = %v; want the runtime's last refusal", stepAgentA, err)
 	}
-	r.wantState(StateFailed)
+	r.wantState(StateExhausted)
 	if got := r.claim(); got.Abandoned.Session != idSession || got.Session != "" || got.SessionAgent != stepAgentA {
-		t.Fatalf("the failed claim abandoned %q, records session %q of agent %q; want %s abandoned, no session, and %s's",
+		t.Fatalf("the exhausted claim abandoned %q, records session %q of agent %q; want %s abandoned, no session, and %s's",
 			got.Abandoned.Session, got.Session, got.SessionAgent, idSession, stepAgentA)
 	}
 	r.advance(time.Hour)

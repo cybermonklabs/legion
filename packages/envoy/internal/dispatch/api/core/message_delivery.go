@@ -2,103 +2,44 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 
-	"fmt"
-
-	"github.com/jackc/pgx/v5"
-
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
-var ErrMessageMissing = Errorf(apicode.MessageNotFound, "message not found")
+const AttemptVisibility = `(select arg from attempt_visibility)`
 
-type AcceptedDelivery struct {
-	model.MessageDelivery
-	Body string `json:"body"`
-}
+var WithheldAttemptsSQL = `
+		with attempt_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg),
+		withheld as materialized (
+			select m.id from messages m
+			where m.id = any($1::uuid[]) and ` + access.ViewerFlag(AttemptVisibility, "private") + ` and not ` + access.AttemptClause("m", AttemptVisibility) + `
+		)
+	`
 
-type ReplyRead struct {
-	ShapedMessage `dispatch:"private"`
-	Duplicate     bool `json:"duplicate,omitempty"`
-}
-
-const MessageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at`
-
-func ScanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, error) {
-	var delivery model.MessageDelivery
-	var requestedBy []byte
-	fields := []any{
-		&delivery.MessageID, &delivery.Attempt, &delivery.Delivery, &delivery.SessionID, &delivery.EnvelopeID,
-		&delivery.Duplicate, &delivery.State, &delivery.Error, &delivery.ReplyID, &delivery.CreatedAt,
-		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs, &delivery.WithdrawnAt,
-	}
-	if err := row.Scan(append(fields, extra...)...); err != nil {
-		return model.MessageDelivery{}, err
-	}
-	if requestedBy != nil {
-		delivery.RequestedBy = &model.Actor{}
-		if err := json.Unmarshal(requestedBy, delivery.RequestedBy); err != nil {
-			return model.MessageDelivery{}, fmt.Errorf("decode delivery requester: %w", err)
-		}
-	}
-	return delivery, nil
-}
-
-func LoadMessageDeliveryAttempt(ctx context.Context, q Queryer, messageID string, attempt int) (model.MessageDelivery, error) {
-	read, err := ScanMessageDelivery(q.QueryRow(ctx, `
-		select `+MessageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
-	`, messageID, attempt))
+// AttemptsWithheld tells whether the caller gets the attempts of the message id only as they were committed
+// (access.AttemptClause).
+func AttemptsWithheld(ctx context.Context, q Queryer, id string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
+	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
-		return model.MessageDelivery{}, err
+		return false, err
 	}
-	return TimedMessageAttempt(ctx, q, read)
+	var withheld bool
+	err = q.QueryRow(ctx, WithheldAttemptsSQL+`select exists (select 1 from withheld)`, []string{id}, credential).Scan(&withheld)
+	return withheld, err
 }
 
-func (s *Server) LoadMessageDeliveries(ctx context.Context, q Queryer, messageIDs []string) (map[string][]model.MessageDelivery, error) {
-	deliveries := make(map[string][]model.MessageDelivery, len(messageIDs))
-	for _, id := range messageIDs {
-		deliveries[id] = []model.MessageDelivery{}
+// AttemptsAsCommitted is what the writer of a message knew of its attempts when the message was stored. It tells nothing of the
+// agent that it went to, not even whether there is one.
+func AttemptsAsCommitted(deliveries []model.MessageDelivery) []model.MessageDelivery {
+	if len(deliveries) == 0 {
+		return deliveries
 	}
-	if len(messageIDs) == 0 {
-		return deliveries, nil
-	}
-	rows, err := q.Query(ctx, `
-		select `+MessageDeliveryColumns+`
-		from message_deliveries where message_id = any($1::uuid[]) order by message_id, attempt
-	`, messageIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		delivery, err := ScanMessageDelivery(rows)
-		if err != nil {
-			return nil, err
-		}
-		deliveries[delivery.MessageID] = append(deliveries[delivery.MessageID], delivery)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
-	var failed []FailedAttempt
-	for _, attempts := range deliveries {
-		failed = appendFailedMessageAttempts(failed, attempts)
-	}
-	if err := loadMessageAttemptTimes(ctx, q, failed); err != nil {
-		return nil, err
-	}
-	return deliveries, nil
-}
-
-func (s *Server) HydrateWrittenMessage(ctx context.Context, q Queryer, message *model.Message) error {
-	deliveries, err := s.LoadMessageDeliveries(ctx, q, []string{message.ID})
-	if err != nil {
-		return err
-	}
-	message.Deliveries = deliveries[message.ID]
-	return nil
+	first := deliveries[0]
+	return []model.MessageDelivery{{
+		MessageID: first.MessageID, Attempt: first.Attempt, Delivery: first.Delivery, State: model.DeliveryStatePending,
+		CreatedAt: first.CreatedAt, RequestedBy: first.RequestedBy,
+	}}
 }

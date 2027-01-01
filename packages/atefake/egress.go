@@ -3,11 +3,11 @@ package atefake
 import (
 	"context"
 
-	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
-	"github.com/sjawhar/legion/atefake/internal/fork/apivalidation"
-	"github.com/sjawhar/legion/atefake/internal/fork/defaults"
-	"github.com/sjawhar/legion/atefake/internal/fork/resources"
-	"github.com/sjawhar/legion/atefake/internal/fork/store"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/apierror"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/apivalidation"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/defaults"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/resources"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/store"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -55,7 +55,7 @@ func (s *Server) updatePolicy(ctx context.Context, ref *ateapi.ObjectRef, p *ate
 	updated := proto.CloneOf(p)
 	updated.Metadata = a.policy.Metadata
 	defaults.Apply(updated)
-	if errs := apivalidation.ValidateEgressPolicyUpdate(ctx, s.gates, field.NewPath("egress_policy"), updated, a.policy); len(errs) > 0 {
+	if errs := apivalidation.ValidateEgressPolicyUpdate(previewContext(ctx, s.gates), s.gates, field.NewPath("egress_policy"), updated, a.policy); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	updated.Metadata = proto.CloneOf(a.policy.Metadata)

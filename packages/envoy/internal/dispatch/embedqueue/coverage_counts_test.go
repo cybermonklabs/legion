@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
@@ -1127,6 +1128,8 @@ var countsHolds = []struct{ group, kind string }{
 	{"a not-indexed group", "component"},
 }
 
+const countsBaseWrite = "insert into search_coverage_counts (kind, model, matched, dead, items)"
+
 func requireCountsBesideLiveWrites(t *testing.T, empty bool, run func(CountsDeps, context.Context) error) {
 	t.Helper()
 	for _, held := range countsHolds {
@@ -1158,6 +1161,8 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, empty bool, run func(Counts
 		deleteWindow: [2]string{"ask_part", "ask_part/oracle#current"},
 		editIssue:    "ORCL-2", embedIssue: "ORCL-12", deleteIssue: "LIVE-00", deleteComponent: "live-00"}
 
+	statements := storetest.NewRunningStatements(countsBaseWrite)
+	runStore := storetest.TracedStore(t, database, statements)
 	begin := func(what string) pgx.Tx {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
@@ -1185,8 +1190,10 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, empty bool, run func(Counts
 	}
 
 	ran := make(chan error, 1)
-	go func() { ran <- run(CountsDeps{Store: database}, ctx) }()
-	storetest.WaitForLockWaiters(t, hold, 1)
+	go func() { ran <- run(CountsDeps{Store: runStore}, ctx) }()
+	if _, err, early := storetest.WaitForRunningQueuedBehind(t, hold, statements, ran); early {
+		t.Fatalf("the statement ended (%v) before it queued behind the hold", err)
+	}
 	committed := make(chan error, 1)
 	go func() { committed <- open.Commit(ctx) }()
 	if err := testwait.Receive(t, "the second writer's commit, which waits on neither the statement nor the hold", committed); err != nil {
@@ -1246,6 +1253,8 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 			seedComponentsArchitecture(t, database.Pool, "TURN", 904)
 			recountCounts(t, database)
 			insertComponent(t, database.Pool, "TURN", "turns", 904)
+			first := storetest.NewRunningStatements(countsBaseWrite)
+			firstStore := storetest.TracedStore(t, database, first)
 			hold, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the hold: %v", err)
@@ -1254,18 +1263,16 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 			mustExec(t, hold, `select 1 from search_coverage_counts where kind = 'component' for update`)
 
 			ended := make(chan error, 2)
-			go func() { ended <- ops[order[0]](CountsDeps{Store: database}, ctx) }()
-			storetest.WaitForLockWaiters(t, hold, 1)
+			go func() { ended <- ops[order[0]](CountsDeps{Store: firstStore}, ctx) }()
+			firstPID, err, early := storetest.WaitForRunningQueuedBehind(t, hold, first, ended)
+			if early {
+				t.Fatalf("the %s ended (%v) before it queued behind the hold", order[0], err)
+			}
 			var waiting, blockers []int32
 			var holders int
 			if err := database.Pool.QueryRow(ctx, countsLockWaits).Scan(&waiting, &blockers, &holders); err != nil || holders != 1 || len(waiting) != 0 {
 				t.Fatalf("while the %s is held, the counts lock is held by %d sessions and waited for by %v (%v), want held by it alone",
 					order[0], holders, waiting, err)
-			}
-			var holderPID int32
-			if err := database.Pool.QueryRow(ctx, `select pid from pg_locks where locktype = 'advisory' and granted
-				and database = (select oid from pg_database where datname = current_database())`).Scan(&holderPID); err != nil {
-				t.Fatalf("read the counts lock's holder: %v", err)
 			}
 			go func() { ended <- ops[order[1]](CountsDeps{Store: database}, ctx) }()
 			testwait.Until(t, "the "+order[1]+" waiting for the counts lock (the waiting backends last read)", func() ([]int32, bool) {
@@ -1274,8 +1281,8 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 				}
 				return waiting, len(waiting) == 1
 			})
-			if blockers[0] != holderPID {
-				t.Errorf("the %s waits for the counts lock on backend %d, want the %s's backend %d", order[1], blockers[0], order[0], holderPID)
+			if uint32(blockers[0]) != firstPID {
+				t.Errorf("the %s waits for the counts lock on backend %d, want the %s's backend %d", order[1], blockers[0], order[0], firstPID)
 			}
 			if err := hold.Rollback(ctx); err != nil {
 				t.Fatalf("end the hold: %v", err)
@@ -1387,7 +1394,8 @@ func TestAFailedRecountBacksOffExponentiallyWithFullJitter(t *testing.T) {
 	const failures = backoffWaitsThroughTheCapTwice
 	fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
 	statements := &clockedStatements{clock: fake}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
+	finds := storetest.NewRunningStatements(staleIssueKeys)
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, multitracer.New(statements, finds), nil)}
 	hold, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the hold: %v", err)
@@ -1401,7 +1409,7 @@ func TestAFailedRecountBacksOffExponentiallyWithFullJitter(t *testing.T) {
 		event := loop.next(t)
 		if event.recount {
 			if held {
-				storetest.WaitForLockWaiters(t, hold, 1)
+				storetest.WaitForRunningQueuedBehind[struct{}](t, hold, finds, nil)
 				deadline := event.at.Add(coverageRecountTimeout)
 				fake.AwaitArmedAt(t, "the recount's bound", deadline)
 				fake.Set(deadline)

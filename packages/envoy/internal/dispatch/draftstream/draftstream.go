@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/httpanswer"
 )
 
 // Source reads the run's draft so far (JSON null for none) and whether the run is done.
@@ -38,12 +39,14 @@ type Options struct {
 // no end frame, so the reader reads the run's row itself.
 func Serve(w http.ResponseWriter, r *http.Request, o Options, read Source) {
 	stream := http.NewResponseController(w)
+	httpanswer.Declare(w, httpanswer.EventStream)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	// A proxy that buffers the response holds the words back until the run ends.
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	send := func(event string, data []byte) bool {
+		httpanswer.BeginFrame(w)
 		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data); err != nil {
 			return false
 		}

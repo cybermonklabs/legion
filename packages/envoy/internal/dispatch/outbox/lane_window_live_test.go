@@ -12,8 +12,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -45,8 +44,8 @@ func TestAnOldServerGetsNoFastBatchOnA210Server(t *testing.T) {
 	if version := conn.ConnectedServerVersion(); version != "2.10.29" {
 		t.Fatalf("the pinned broker reports %q, want 2.10.29", version)
 	}
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	message, err := conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	message, err := conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+testnatsstream.NotificationsStream, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,5 +60,5 @@ func TestAnOldServerGetsNoFastBatchOnA210Server(t *testing.T) {
 	}
 	proxy := testnats.StartProxy(t, url)
 	acknowledgements := clocktest.New(time.Now())
-	laneOldServer(t, laneSceneOn(t, url, conn, proxy, bus.WithPublishAcknowledgementClock(acknowledgements)), acknowledgements)
+	laneOldServer(t, laneSceneOn(t, url, conn, proxy, envoybustest.WithPublishAcknowledgementClock(acknowledgements)), acknowledgements)
 }

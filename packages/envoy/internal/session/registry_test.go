@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	natsgo "github.com/nats-io/nats.go"
@@ -121,6 +122,55 @@ func TestSessionEntryTmuxPlaceSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T)
 	}
 	if bytes.Contains(encoded, []byte("layout")) {
 		t.Fatalf("place with no layout = %s, want no layout key", encoded)
+	}
+}
+
+func TestTheConsumersCreationTimeSurvivesTheBucketAndIsAbsentWhereUnknown(t *testing.T) {
+	t.Parallel()
+	const sessionID, field = "ses_consumer_created", "consumer_created_at"
+	created := time.Date(2026, 12, 29, 4, 5, 6, 123456789, time.UTC)
+	named := SessionEntry{SessionID: sessionID, MachineID: "example-listener", UpdatedAt: created.UnixMilli(), Projects: []string{}, ConsumerStart: 3, ConsumerCreatedAt: created}
+	stored, err := encodeSessionEntry(named)
+	if err != nil {
+		t.Fatalf("encode the entry: %v", err)
+	}
+	if read, err := DecodeEntry(sessionID, stored); err != nil || !read.ConsumerCreatedAt.Equal(created) {
+		t.Fatalf("DecodeEntry(%s) = %+v, %v; want the consumer created at %v", stored, read, err, created)
+	}
+
+	unknown := named
+	unknown.ConsumerCreatedAt = time.Time{}
+	without, err := encodeSessionEntry(unknown)
+	if err != nil {
+		t.Fatalf("encode the entry with no creation time: %v", err)
+	}
+	if bytes.Contains(without, []byte(field)) {
+		t.Fatalf("an entry with no creation time encodes as %s, want no %s key", without, field)
+	}
+	if read, err := DecodeEntry(sessionID, without); err != nil || !read.ConsumerCreatedAt.IsZero() {
+		t.Fatalf("DecodeEntry(%s) = %+v, %v; want no creation time", without, read, err)
+	}
+
+	type earlierEntry struct {
+		SessionID     string   `json:"session_id"`
+		MachineID     string   `json:"machine_id"`
+		Title         string   `json:"title"`
+		UpdatedAt     int64    `json:"updated_at"`
+		ConsumerStart uint64   `json:"consumer_start"`
+		Projects      []string `json:"projects"`
+	}
+	var earlier earlierEntry
+	kept, err := store.DecodeKeeping(stored, &earlier, store.JSONKeys(reflect.TypeFor[earlierEntry]()))
+	if err != nil || earlier.SessionID != sessionID || earlier.ConsumerStart != named.ConsumerStart {
+		t.Fatalf("an earlier release reads %s as %+v, %v; want its record", stored, earlier, err)
+	}
+	earlier.Title = "an earlier release's heartbeat"
+	rewritten, err := store.EncodeKeeping(earlier, kept)
+	if err != nil {
+		t.Fatalf("an earlier release writes the entry back: %v", err)
+	}
+	if back, err := DecodeEntry(sessionID, rewritten); err != nil || back.Title != earlier.Title || !back.ConsumerCreatedAt.Equal(created) {
+		t.Fatalf("the earlier release's write %s reads as %+v, %v; want its title and the consumer created at %v", rewritten, back, err, created)
 	}
 }
 

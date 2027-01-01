@@ -29,6 +29,9 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apptest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -144,7 +147,7 @@ func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
 		Register:      apptest.RegisterModules,
 		Store:         storetest.TracedStore(t, storetest.Open(t), reads),
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	world := &accessCaseWorld{PrivateDocumentRig: rig, reads: reads}
 	world.absent = accessCasePlace{
@@ -411,7 +414,7 @@ func (world *accessCaseWorld) seedShortItems(t *testing.T) {
 func (world *accessCaseWorld) seedLens(t *testing.T) {
 	t.Helper()
 	testserver.WriteReasoningAs(t, world.Database, world.hidden.issue, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson},
-		core.NewLensForTest(accessCasePrivateLens, "trade-off", *core.NewStoredEndForTest(core.StoredEndFieldsForTest{Kind: graphstore.KindIssue, Id: world.hidden.issue}), "", nil))
+		issuekit.NewLensForTest(accessCasePrivateLens, "trade-off", *graphkit.NewStoredEndForTest(core.StoredEndFieldsForTest{Kind: graphstore.KindIssue, Id: world.hidden.issue}), "", nil))
 }
 
 func (world *accessCaseWorld) writeVersion(t *testing.T, document, secret, summary string) {
@@ -431,7 +434,7 @@ func (world *accessCaseWorld) writeHiddenVersion(t *testing.T, summary string) {
 func (world *accessCaseWorld) seedCase12(t *testing.T) {
 	t.Helper()
 	for _, project := range []string{accessCasePublicX, accessCasePrivateX} {
-		created := world.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project})
+		created := world.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project})
 		apitest.RequireTaken(t, "create project "+project, created, http.StatusCreated)
 		for nth := 1; nth <= 3; nth++ {
 			key := world.Issue(t, project, fmt.Sprintf("The %s issue %d", project, nth), nil)

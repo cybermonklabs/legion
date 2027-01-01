@@ -14,6 +14,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -106,7 +108,7 @@ func TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee(t *testin
 		t.Fatalf("record the run alice's cookie asked: %v", err)
 	}
 	token := testserver.PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson)
-	resolving := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/people/alice/nodes", nil)
+	resolving := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v2/nodes?person=alice", nil)
 	resolving.Header.Set("Authorization", "Bearer "+token)
 	tokenActor, _, err := api.ServerOptionalActorForTest(server, resolving)
 	if err != nil || tokenActor.Owner == nil || *tokenActor.Owner != "alice" {
@@ -118,15 +120,15 @@ func TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee(t *testin
 	}
 	page := func(person, reader string) *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/people/"+person+"/nodes", nil, reader)
+		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/nodes?person="+person, nil, reader)
 	}
 
 	nobody := page("nobody-at-all", "bob")
-	if nobody.Code != http.StatusNotFound {
-		t.Fatalf("a login nobody holds answers %d %s, want 404, so the comparison proves nothing", nobody.Code, nobody.Body.String())
+	if listed := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, nobody); nobody.Code != http.StatusOK || listed.Total != 0 || len(listed.Items) != 0 {
+		t.Fatalf("a login nobody holds answers %d %s, want 200 with no row, so the comparison proves nothing", nobody.Code, nobody.Body.String())
 	}
 	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindPerson, "carol"); err != nil || !found {
-		t.Fatalf("the store holds no person node of carol (%v), so her page would be a 404 for that alone and the comparison would prove nothing", err)
+		t.Fatalf("the store holds no person node of carol (%v), so her page would list no row for that alone and the comparison would prove nothing", err)
 	}
 	hidden := page("carol", "bob")
 	t.Logf("bob reads carol's page: %d %s; and a login nobody holds: %d %s", hidden.Code, hidden.Body.String(), nobody.Code, nobody.Body.String())
@@ -148,7 +150,7 @@ func TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee(t *testin
 		cookieRun.ID: {kind: graphstore.KindInteraction, visibility: graphstore.VisibilityAuthor,
 			title: "Which risk did alice's cookie ask about?", opensNothing: true},
 	})
-	requirePage(t, apitest.PersonPageRequest(t, handler, "/api/v1/people/alice/nodes", token), "alice", map[string]personPageRow{
+	requirePage(t, apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=alice", token), "alice", map[string]personPageRow{
 		public.ID: comment(graphstore.VisibilityProject), alicesPrivate: comment(graphstore.VisibilityAuthor), alicesLens: lens,
 		tokenRun.ID: {kind: graphstore.KindInteraction, visibility: graphstore.VisibilityAuthor,
 			title: "Which risk did alice's token ask about?", opensNothing: true},
@@ -166,12 +168,12 @@ func requirePage(t *testing.T, response *httptest.ResponseRecorder, person strin
 	if response.Code != http.StatusOK {
 		t.Fatalf("the page of %s answers %d %s, want 200", person, response.Code, response.Body.String())
 	}
-	read := apitest.DecodeBody[core.PersonNodesForTest](t, response)
+	read := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, response)
 	t.Logf("the page of %s: %+v", person, read)
-	if read.Person != person || read.Total != len(want) || len(read.Rows) != len(want) {
+	if read.Total != len(want) || len(read.Items) != len(want) {
 		t.Fatalf("the page of %s = %+v, want %d rows", person, read, len(want))
 	}
-	for _, row := range read.Rows {
+	for _, row := range read.Items {
 		wanted, listed := want[row.ID]
 		if !listed || row.Kind != wanted.kind {
 			t.Errorf("the page of %s lists %+v, which is none of %v", person, row, want)
@@ -192,7 +194,7 @@ func requirePage(t *testing.T, response *httptest.ResponseRecorder, person strin
 func writeAuthorOnlyLens(t *testing.T, database *store.Store, issue string, author model.Actor, verdict string) string {
 	t.Helper()
 	id := uuid.NewString()
-	testserver.WriteReasoningAs(t, database, issue, author, *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
+	testserver.WriteReasoningAs(t, database, issue, author, *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
 		Kind: graphstore.KindLens, Id: id, Visibility: graphstore.VisibilityAuthor,
 		ParentKind: graphstore.KindIssue, ParentID: issue,
 		Attributes: graphstore.LensAttributes{Verdict: verdict},

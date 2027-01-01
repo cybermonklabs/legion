@@ -25,7 +25,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
@@ -38,6 +37,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/horizontest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -540,8 +540,8 @@ func removalRow18(t *testing.T, rig *removalRig) {
 	left := apitest.WantStatus(t, "read the subscribers after every report",
 		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/subscribers?limit=200", nil, issue.Login), http.StatusOK)
 	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/issues/{key}/subscribers"), left)
-	subscribers := apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, left)
-	if subscribers.Total != len(subscribers.Items) || slices.ContainsFunc(subscribers.Items, func(row core.SubscriberForTest) bool { return row.SessionID == program.Session }) {
+	subscribers := apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, left)
+	if subscribers.Total != len(subscribers.Items) || slices.ContainsFunc(subscribers.Items, func(row conversationkit.SubscriberForTest) bool { return row.SessionID == program.Session }) {
 		t.Fatalf("after every report the subscribers are %+v, want them all on one page and no %s", subscribers, program.Session)
 	}
 }
@@ -829,21 +829,7 @@ func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (apitest.
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	testwait.UntilChanged(t, "Dispatch to log that it listens on "+held.Addr, func() (string, bool, <-chan struct{}) {
-		output, changed := process.Output.Snapshot()
-		if slices.ContainsFunc(dispatchlog.ServerLines(output), func(line dispatchlog.Line) bool {
-			addr, _ := line.Field("addr")
-			return line.Message == "dispatch: listening" && addr == held.Addr
-		}) {
-			return "", true, nil
-		}
-		select {
-		case <-process.Exited:
-			t.Fatalf("Dispatch exited before it logged that it listens on %s", held.Addr)
-		default:
-		}
-		return output, false, changed
-	})
+	process.WaitForOutput(t, `"message":"dispatch: listening","addr":"`+held.Addr+`"`)
 	server := apitest.UnsubscribeIssue{Dispatch: "http://" + held.Addr, Database: database, NATS: rig.conn, Login: "alice"}
 	testwait.Until(t, "Dispatch to serve", func() (string, bool) {
 		status := server.Health(t)
@@ -902,11 +888,17 @@ func moveEventIDs(t *testing.T, database *store.Store, fromTheClock time.Duratio
 func copyTables(t *testing.T, database *store.Store) (restore func()) {
 	t.Helper()
 	const plainTables = `select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r'`
+	script := func(what, statements string) {
+		t.Helper()
+		if err := storetest.RunScript(context.Background(), database.Pool, "begin; set local statement_timeout = 0; "+statements+"; commit"); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
 	var newest int64
 	if err := database.Pool.QueryRow(t.Context(), `select last_value from public.events_id_seq`).Scan(&newest); err != nil {
 		t.Fatalf("copy the event ids: %v", err)
 	}
-	apitest.SeedExec(t, database, "a copy of every table", `
+	script("a copy of every table", `
 		create schema backup;
 		do $$ declare name text; begin
 			for name in `+plainTables+` loop
@@ -915,7 +907,7 @@ func copyTables(t *testing.T, database *store.Store) (restore func()) {
 		end $$`)
 	return func() {
 		t.Helper()
-		apitest.SeedExec(t, database, "every table as the copy has it", `
+		script("every table as the copy has it", `
 			do $$ declare name text; columns text; switch text; switches text[]; begin
 				perform set_config('session_replication_role', 'replica', true);
 				switches := array(select format('alter table %s %%s trigger %I', tgrelid::regclass, tgname)

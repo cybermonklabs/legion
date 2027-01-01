@@ -11,7 +11,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
@@ -30,7 +31,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		testserver.SafeHorizon(t, served)
 	}
 	const project = "ASOA"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The answer at a cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The answer at a cut"}, "alice")
 	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
 	issue := apitest.AsOfIssue(t, handler, map[string]any{
 		"project": project, "title": "Name the cut",
@@ -143,7 +144,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue.Key, nil)
 		refusal := func() (refused any) {
 			defer func() { refused = recover() }()
-			api.ServeAtCutForTest(recorder, request, route, testserver.DeclaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
+			requestkit.ServeAtCutForTest(recorder, request, route, testserver.DeclaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
 				asof.LeaveOut(r.Context(), "/route_status", "/title")
 				core.WriteJSON(w, http.StatusOK, map[string]string{"title": "Name the cut"})
 			})

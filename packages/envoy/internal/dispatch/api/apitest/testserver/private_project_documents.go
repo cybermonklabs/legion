@@ -13,7 +13,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/usecases"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
@@ -73,7 +74,7 @@ func NewPrivateDocumentRig(t *testing.T, serving TestServerOptions, options ...f
 func (rig *PrivateDocumentRig) Place(t *testing.T, project string) DocumentPlace {
 	t.Helper()
 	key := rig.Issue(t, project, "The documents of "+project, map[string]any{"spec": "# Spec\n\nThe spec of " + project + ".\n"})
-	issue := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+key, nil, apitest.BrokerTestPerson)
+	issue := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+key, nil, apitest.BrokerTestPerson)
 	apitest.RequireTaken(t, "read "+key, issue, http.StatusOK)
 	spec := apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
 		"/api/v1/artifacts/"+apitest.DecodeBody[struct {
@@ -87,9 +88,9 @@ func (rig *PrivateDocumentRig) Place(t *testing.T, project string) DocumentPlace
 	}](t, spec).Slug, Document: document.ID, DocumentSlug: document.Slug}
 }
 
-// gate holds each such route on that row (sightPath), or the document check does (withinSeenDocument).
+// gate holds each such route on that row (sightPath), or the document check does (WithinSeenDocument).
 func DocumentPathOf(route core.ApiRouteForTest) core.ProjectPathForTest {
-	switch of := api.DocumentRowOfForTest(route); {
+	switch of := usecases.DocumentRowOfForTest(route); {
 	case of == core.ProjectPathArtifactForTest:
 		return of
 	case access.HoldsSegmentsForTest(route.Pattern, "/issues/{key}/artifacts"):

@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 type inboxReaderSizes struct {
@@ -53,6 +56,7 @@ type readerPlan struct {
 	firstAsk, firstComment                    int
 	questions, decisions, approvals, answered []int
 	roots                                     []int
+	agentProject                              string
 }
 
 func (reader readerPlan) holdsAsk(index int) bool {
@@ -106,7 +110,8 @@ func (p *seedPlan) planInboxReader(sizes inboxReaderSizes) error {
 		return fmt.Errorf("--inbox-reader needs %d free paragraphs of public briefs and notes for its decisions, and this scale plans %d", sizes.AsksOfEachType, len(blocks))
 	}
 	total := len(p.asks) + sizes.asks()
-	p.reader = readerPlan{inboxReaderSizes: sizes, firstAsk: len(p.asks), firstComment: len(p.comments)}
+	p.reader = readerPlan{inboxReaderSizes: sizes, firstAsk: len(p.asks), firstComment: len(p.comments),
+		agentProject: p.projects[p.issues[open[0]].Project].Key}
 	for k := range sizes.asks() {
 		index := len(p.asks)
 		ask := askPlan{
@@ -236,7 +241,11 @@ func (r *seedRun) writeReaderThreads(ctx context.Context, tx pgx.Tx) error {
 
 func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error {
 	reader := r.plan.reader
-	author, err := json.Marshal(map[string]string{"kind": "user", "id": reader.Login})
+	if err := r.writeReaderAgents(ctx, tx); err != nil {
+		return err
+	}
+	person := model.Actor{Kind: "user", ID: reader.Login}
+	author, err := json.Marshal(person)
 	if err != nil {
 		return err
 	}
@@ -248,15 +257,23 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 		}
 		at := timeAt(k, reader.Conversations)
 		root, reply := uuidFor("inbox-reader-message", 2*k), uuidFor("inbox-reader-message", 2*k+1)
-		replyAuthor, err := json.Marshal(map[string]string{"kind": "session", "id": session})
+		agent, target := model.Actor{Kind: "session", ID: session}, "session:"+session
+		replyAuthor, err := json.Marshal(agent)
 		if err != nil {
 			return err
 		}
+		parties := graphstore.ThreadParties(person, &target)
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{
+			graphstore.MessageNode(root, "", parties, person, at),
+			graphstore.MessageNode(reply, "", parties, agent, at.Add(time.Minute)),
+		}, nil); err != nil {
+			return fmt.Errorf("the nodes of the reader's message %s and its reply: %w", root, err)
+		}
 		if _, err := tx.Exec(ctx, `
 			insert into messages (id, author, body, created_at, target, in_reply_to)
-			values ($1, $2::jsonb, $3, $4, 'session:' || $5, null),
-			       ($6, $7::jsonb, $8, $9, 'session:' || $5, $1::uuid)
-		`, root, string(author), r.plan.vocabulary.phrase(r.random, 8)+".", at, session,
+			values ($1, $2::jsonb, $3, $4, $5, null),
+			       ($6, $7::jsonb, $8, $9, $5, $1::uuid)
+		`, root, string(author), r.plan.vocabulary.phrase(r.random, 8)+".", at, target,
 			reply, string(replyAuthor), r.plan.vocabulary.phrase(r.random, 8)+".", at.Add(time.Minute)); err != nil {
 			return fmt.Errorf("the reader's message %s and its reply: %w", root, err)
 		}
@@ -265,6 +282,25 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 	if _, err := tx.Exec(ctx, `insert into user_agent_read (login, session_id, read_through) values ($1, $2, $3)`,
 		reader.Login, inboxReaderReadSession, newest.Add(time.Minute)); err != nil {
 		return fmt.Errorf("the reader's read mark: %w", err)
+	}
+	return nil
+}
+
+func (r *seedRun) writeReaderAgents(ctx context.Context, tx pgx.Tx) error {
+	reader := r.plan.reader
+	sessions := []string{inboxReaderReadSession, inboxReaderUnreadSession}
+	if _, err := tx.Exec(ctx, `
+		with placed as (
+			insert into session_projects (session_id, project_key, first_at)
+			select session, $2, $4 from unnest($1::text[]) session
+		), tied as (
+			insert into session_owners (session_id, login, first_at)
+			select session, $3, $4 from unnest($1::text[]) session
+		)
+		insert into session_projects_filled (filled_at)
+		select $4 where not exists (select from session_projects_filled)
+	`, sessions, reader.agentProject, reader.Login, baseTime); err != nil {
+		return fmt.Errorf("the project and the person of the reader's agents: %w", err)
 	}
 	return nil
 }

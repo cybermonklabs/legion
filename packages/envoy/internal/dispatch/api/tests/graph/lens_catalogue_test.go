@@ -15,7 +15,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -60,7 +61,7 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 			continue
 		}
 		found = true
-		want := core.LensKindSourceReadForTest{ID: source, Ref: "dispatch://constraint/" + source, Standard: added.Source, Reference: added.Reference}
+		want := graphkit.LensKindSourceReadForTest{ID: source, Ref: "dispatch://constraint/" + source, Standard: added.Source, Reference: added.Reference}
 		if kind.Words != added.Words || len(kind.Sources) != 1 || !reflect.DeepEqual(kind.Sources[0], want) {
 			t.Errorf("the added kind reads %+v, want its words %q and its one source %+v", kind, added.Words, want)
 		}

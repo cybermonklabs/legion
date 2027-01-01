@@ -88,8 +88,8 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 		want   []string
 	}{
 		{"bob", user("bob"), true, every},
-		{"bob's personal token with the person scope", personal(model.ScopePerson), true, every},
-		{"bob's broker token with the person scope", broker(bobSessionToken), true, every},
+		{"bob's personal token with the person scope", personal(model.ScopePerson), false, []string{visible}},
+		{"bob's broker token with the person scope", broker(bobSessionToken), false, []string{visible}},
 		{"bob's agent without the person scope", personal(), false, []string{visible}},
 		{"dave", user("dave"), false, []string{visible}},
 		{"alice, who sees every project", user("alice"), false, []string{hidden, visible}},

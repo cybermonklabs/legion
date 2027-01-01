@@ -13,6 +13,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/copyrules"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/id"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/roleframe"
 	"github.com/nats-io/nats.go"
@@ -202,7 +203,7 @@ func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) n
 		role:           original.Role,
 		traceID:        original.TraceID,
 	}
-	owner, name, named, err := eventRepository(subject, data)
+	owner, name, named, err := copyrules.EventRepository(subject, data)
 	switch {
 	case err != nil:
 		held.repoUnread = true

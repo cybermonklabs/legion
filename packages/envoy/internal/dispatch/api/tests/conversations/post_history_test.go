@@ -19,7 +19,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -266,7 +267,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 					t.Fatalf("read the pending attempts of comment %s: %v", id, err)
 				}
 				pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
-					return core.ScanCommentDeliveryForTest(row)
+					return conversationkit.ScanCommentDeliveryForTest(row)
 				})
 				if err != nil {
 					t.Fatalf("read the pending attempts of comment %s: %v", id, err)
@@ -287,13 +288,13 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 			read: func(t *testing.T, id string) conversations.PendingAttemptsReadForTest {
 				t.Helper()
 				rows, err := database.Pool.Query(ctx, `
-					select `+core.MessageDeliveryColumnsForTest+` from message_deliveries where message_id = $1 and state = 'pending'
+					select `+conversationkit.MessageDeliveryColumnsForTest+` from message_deliveries where message_id = $1 and state = 'pending'
 				`, id)
 				if err != nil {
 					t.Fatalf("read the pending attempts of message %s: %v", id, err)
 				}
 				pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.MessageDelivery, error) {
-					return core.ScanMessageDeliveryForTest(row)
+					return conversationkit.ScanMessageDeliveryForTest(row)
 				})
 				if err != nil {
 					t.Fatalf("read the pending attempts of message %s: %v", id, err)

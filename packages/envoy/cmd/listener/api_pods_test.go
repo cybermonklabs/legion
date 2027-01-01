@@ -6,17 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
@@ -167,24 +164,12 @@ func (kv racedInterestKV) Update(key string, value []byte, last uint64) (uint64,
 
 func raceInterestWrites(t *testing.T, registry *store.Registry, spared int64) {
 	t.Helper()
-	field := reflect.ValueOf(registry).Elem().FieldByName("watcher")
-	watcher := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
-	stopped := watcher.Interface().(*kvwatch.Watcher)
-	current := stopped.KV()
-	stopped.Stop()
 	left := new(atomic.Int64)
 	left.Store(spared)
-	racing := racedInterestKV{KeyValue: current.Legacy(), spared: left}
-	raced := bus.NewKeyValue(racing, watchHandleFor(racing, current.WatchHandle()), current.Streams())
-	replacement := kvwatch.New("interest registry", raced, feedsNothing{})
-	watcher.Set(reflect.ValueOf(replacement))
-	t.Cleanup(replacement.Stop)
-	replacement.Start()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := replacement.WaitComplete(ctx); err != nil {
-		t.Fatalf("the watcher reading through the raced handle never completed a read of the bucket: %v", err)
-	}
+	swapRegistryInterestHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
+		racing := racedInterestKV{KeyValue: current.Legacy(), spared: left}
+		return bus.NewKeyValue(racing, watchHandleFor(racing, current.WatchHandle()), current.Streams())
+	})
 }
 
 type racedRoleKV struct {

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"sync/atomic"
 	"testing"
 
@@ -15,11 +14,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
-
-// BodyTypes is the types that route's body can have, one for each arm of a union.
-func BodyTypes(route core.Route) []reflect.Type {
-	return core.BodyTypesForTest(core.RouteRouteForTest(&route).Body)
-}
 
 // Errorf is a refusal of the server's own, as a body's check gives one.
 func Errorf(code apicode.Code, format string, args ...any) error {

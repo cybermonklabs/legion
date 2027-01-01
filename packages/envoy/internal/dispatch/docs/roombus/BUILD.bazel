@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
 
@@ -170,4 +170,36 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The bus as the production build compiles it (faults_nohooks.go).
+# keep
+go_test_part(
+    name = "roombus_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "roombus_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestADroppedSignalIsReread",
+            "TestAFloodPastEachReceiveBoundIsDroppedAndCounted",
+            "TestAFloodPastTheSendingBoundIsDroppedAndCounted",
+            "TestAFrozenServerHoldsNoPublishAndNoAsk",
+            "TestALossBelowTheQueueIsReread",
+            "TestAServerThatComesBackIsReread",
+            "TestAnAskEndsAtItsOwnersAnswer",
+            "TestAnAskOfAGoneOwnerEndsAtOnce",
+            "TestAnAskTakesOnlyItsOwnAnswers",
+            "TestEachProcessHearsTheOthersAndNotItself",
+            "TestFlushEndsWithItsContext",
+            "TestFlushSendsWhatIsQueued",
+            "TestOnlyADeploymentWithoutABusHasNoOwners",
+            "TestRowsPastThePayloadLimitGoAsTheirHead",
+        ]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
+    tags = [],
 )

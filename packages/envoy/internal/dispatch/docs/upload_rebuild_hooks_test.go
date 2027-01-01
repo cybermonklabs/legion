@@ -5,11 +5,15 @@ package docs
 import (
 	"testing"
 
-	"github.com/google/uuid"
-
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/google/uuid"
 )
+
+func silentMember(t *testing.T, service *Service) func() {
+	t.Helper()
+	return listenerConnection(t, service, uuid.NewString())
+}
 
 func TestAnUploadsRebuildRefusesABrowserHeardWithoutLocalOwnership(t *testing.T) {
 	t.Parallel()

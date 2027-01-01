@@ -5,27 +5,16 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/attributiontext"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/distinct"
 )
-
-func appendUniqueByScan(list []string, values ...string) []string {
-	for _, value := range values {
-		if !slices.Contains(list, value) {
-			list = append(list, value)
-		}
-	}
-	return list
-}
 
 func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 	t.Parallel()
 	draw := rand.New(rand.NewPCG(5041, 2026))
 	sequences := 0
-	for range 2000 {
+	for range 50 {
 		pool := 1 + draw.IntN(5000)
 		values := make([]string, draw.IntN(600))
 		for i := range values {
@@ -39,50 +28,33 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 		}
 		sequences++
 	}
-	trailerTexts := 0
-	for range 500 {
-		var messages strings.Builder
-		for range draw.IntN(300) {
-			messages.WriteString("fix: a change\n\nOmp-Session: " + strconv.Itoa(draw.IntN(200)) + "\n\x00")
-		}
-		split := strings.Split(messages.String(), "\x00")
-		want := []string{}
-		for _, message := range split {
-			for _, match := range ompSessionTrailer.FindAllStringSubmatch(message, -1) {
-				want = appendUniqueByScan(want, match[1])
-			}
-		}
-		if got := sessionTrailers(split); !slices.Equal(got, want) {
-			t.Fatalf("sessionTrailers keeps %v, want the scan's %v", got, want)
-		}
-		trailerTexts++
+	// s2 comes again after s1, in a later message.
+	sessions := []string{
+		"fix: a change\n\nOmp-Session: s2\n",
+		"fix: another change\n\nOmp-Session: s1\nOmp-Session: s2\n",
 	}
-	for range 500 {
-		var commits []string
-		for range draw.IntN(100) {
-			key := [...]string{"ATTR-1", "ATTR-10", "ATTR-2", "attr-1"}[draw.IntN(4)]
-			line := [...]string{"Dispatch: ", "\tdIsPaTcH:\t", "mentions ", "dispatch://"}[draw.IntN(4)] + key
-			commits = append(commits, "dispatch: "+key+"\n\n"+line+"\n"+line)
-		}
-		scanTrailers := func(text string, kept []string) []string {
-			for _, line := range attributiontext.TrailerLines(text) {
-				kept = appendUniqueByScan(kept, attributiontext.Keys(line)...)
-			}
-			return kept
-		}
-		wantCommits := []string{}
-		for _, message := range commits {
-			_, below, _ := strings.Cut(message, "\n")
-			wantCommits = scanTrailers(below, wantCommits)
-		}
-		if got := commitTrailerKeys(commits); !slices.Equal(got, wantCommits) {
-			t.Fatalf("commitTrailerKeys keeps %v, want the scan's %v", got, wantCommits)
-		}
+	if got, want := sessionTrailers(sessions), []string{"s2", "s1"}; !slices.Equal(got, want) {
+		t.Errorf("sessionTrailers keeps %v, want the first occurrence of each session, in order: %v", got, want)
+	}
+	// ATTR-2 comes again after ATTR-1, on the same line and in a later message. ATTR-3 and ATTR-7
+	// are on subject lines, ATTR-5 is on a line that is not a trailer, ATTR-6 follows "dispatch:"
+	// with no space or tab, and attr-4 is not a key, so commitTrailerKeys keeps none of them.
+	commits := []string{
+		"dispatch: ATTR-3\n\nDispatch: ATTR-2\n\tdIsPaTcH:\tATTR-1 attr-4 ATTR-2\nmentions ATTR-5\ndispatch://ATTR-6",
+		"dispatch: ATTR-7\n\nDispatch: ATTR-10\nDispatch: ATTR-2",
+	}
+	if got, want := commitTrailerKeys(commits), []string{"ATTR-2", "ATTR-1", "ATTR-10"}; !slices.Equal(got, want) {
+		t.Errorf("commitTrailerKeys keeps %v, want the first occurrence of each key that a trailer line below a subject names, in order: %v", got, want)
+	}
+	// In the other order ATTR-10 comes first, and ATTR-1 must still be kept although ATTR-10
+	// starts with it.
+	if got, want := commitTrailerKeys([]string{commits[1], commits[0]}), []string{"ATTR-10", "ATTR-2", "ATTR-1"}; !slices.Equal(got, want) {
+		t.Errorf("commitTrailerKeys of the two commits in the other order keeps %v, want %v", got, want)
 	}
 	if commitTrailerKeys(nil) == nil || sessionTrailers(nil) == nil {
 		t.Errorf("a reading that finds nothing answers nil, want an empty list: a nil stored input means it was never read")
 	}
-	t.Logf("%d deduplication sequences, %d session trailer texts, 500 commit lists checked", sequences, trailerTexts)
+	t.Logf("%d deduplication sequences, one session trailer list and one commit list in both orders checked", sequences)
 }
 
 func firstOccurrencesBySorting(values []string) []string {

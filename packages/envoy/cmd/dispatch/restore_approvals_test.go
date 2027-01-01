@@ -208,9 +208,9 @@ func keptBlockOf(t *testing.T, ctx context.Context, database *pgx.Conn, document
 	}
 	switch {
 	case own != "":
-		return keptBlock{block: blockID, ask: own}, true
+		return keptBlock{block: blockID, ask: own, mayLackNode: true}, true
 	case source != "":
-		return keptBlock{block: blockID, ask: source, copied: copied}, true
+		return keptBlock{block: blockID, ask: source, copied: copied, mayLackNode: true}, true
 	}
 	return keptBlock{block: blockID}, false
 }
@@ -338,7 +338,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	if err := database.QueryRow(ctx, `select slug from artifacts where id = $1::uuid`, questionsC).Scan(&questionsSlug); err != nil {
 		t.Fatalf("read the slug of questions.md of %s: %v", issueC, err)
 	}
-	copySource := keptBlock{block: copyBlock, ask: copiedAsk, copied: "dispatch://" + issueC + "/artifact/" + questionsSlug}
+	copySource := keptBlock{block: copyBlock, ask: copiedAsk, copied: "dispatch://" + issueC + "/artifact/" + questionsSlug, mayLackNode: true}
 
 	issueD, specD := createCensusIssue(t, previous, "RST", "Collisions", "# Collisions\n\n"+restoreAsk("q-dmain", "Which line names a move?"))
 	answerAsk(t, previous, blockAskOf(t, previous, issueD, "q-dmain"), "First", "One line a move.")

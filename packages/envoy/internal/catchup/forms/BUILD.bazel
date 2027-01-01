@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "forms",
+    srcs = [
+        "list.go",
+        "record.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/catchup/forms",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/jsonobject",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/mailrules",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "forms_test",
+    size = "small",
+    srcs = [
+        "list_test.go",
+        "record_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":forms",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/mailrules",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_stretchr_testify//require",
+    ],
+)

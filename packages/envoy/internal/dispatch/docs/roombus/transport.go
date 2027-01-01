@@ -8,7 +8,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus"
 )
 
-// SealWindow is the age, by its sender's clock, past which a query is dropped unanswered.
+// SealWindow bounds clock skew on a room message, so replay records must last twice as long.
 const SealWindow = envoybus.RoomSealWindow
 
 // Transport carries room messages. Over, None and Unreachable make one, and each of its methods acts

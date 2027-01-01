@@ -114,7 +114,7 @@ func routeAsTheBroker(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	out := &logtest.Buffer{}
 	logtest.Keep(t)
-	logmask.SetDefault(logging.NewCloudHandler(logmask.Writer(out)))
+	logmask.SetDefault(logging.NewCloudHandlerThrough(out, logmask.Writer))
 	return out
 }
 

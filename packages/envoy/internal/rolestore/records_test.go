@@ -1,9 +1,10 @@
 package rolestore_test
 
 import (
-	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"encoding/json"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline/eventlinetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice/storetest"
@@ -19,6 +22,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/rolestore/rolestoretest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
@@ -31,10 +35,26 @@ func TestRecordsOfOthers(t *testing.T) {
 	client := r.client(t, r.cluster.URL())
 	t.Run("groups", func(t *testing.T) { groupRecords(t, r, r.open(t, client).Groups) })
 	t.Run("projects", func(t *testing.T) { projectsWithoutAWholeList(t, r, client) })
+	t.Run("a list without its mark", func(t *testing.T) { projectsWithoutTheirMark(t, r) })
 	t.Run("changed while it is read", func(t *testing.T) { changedWhileRead(t, r) })
 	t.Run("a kept answer", func(t *testing.T) { answerIsKept(t, r) })
 	t.Run("notices", func(t *testing.T) { noticeWithoutItsStream(t, r, r.open(t, client).Notices) })
 	t.Run("open", func(t *testing.T) { openRefuses(t, r, client) })
+	t.Run("a stream that is away", func(t *testing.T) { refusalWritesItsLine(t, r) })
+}
+
+func refusalWritesItsLine(t *testing.T, r *rig) {
+	rolestoretest.Delete(t, r.conn, native.RoleMailboxStream)
+	lines := eventlinetest.Install(t, eventline.RoleService, "stores", time.Hour)
+	_, end, err := rolestore.Open(testwait.Context(t), r.client(t, r.cluster.URL()), &rolestore.SeenLeases{}, nil, slog.New(slog.DiscardHandler))
+	if err == nil {
+		end()
+		t.Fatal("the stores open without the stream of the mailboxes")
+	}
+	want := []eventlinetest.APIError{{Family: "STREAM.INFO", Caller: "streamInfo", Code: 10059}}
+	if got := lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Errorf("the refused question wrote the lines %+v, want %+v (%v)", got, want, err)
+	}
 }
 
 func groupRecords(t *testing.T, r *rig, records roleservice.GroupRecords) {
@@ -78,9 +98,16 @@ func groupRecords(t *testing.T, r *rig, records roleservice.GroupRecords) {
 }
 
 func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
+	marker := func(value string) func(t *testing.T) {
+		return func(t *testing.T) {
+			r.put(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte(value))
+		}
+	}
 	for name, set := range map[string]func(t *testing.T){
-		"Dispatch never wrote a list": func(*testing.T) {},
-		"the marker was deleted":      func(t *testing.T) { r.drop(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey) },
+		"Dispatch never wrote a list":  func(*testing.T) {},
+		"the marker was deleted":       func(t *testing.T) { r.drop(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey) },
+		"the marker has another text":  marker("private"),
+		"the marker is an empty value": marker(""),
 	} {
 		t.Run(name, func(t *testing.T) {
 			r.empty(t, projectsStream)
@@ -92,7 +119,40 @@ func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
 					t.Errorf("without a whole list %s is read as %d", project, got)
 				}
 			}
+			if named, err := projects.Named(t.Context()); err == nil {
+				t.Errorf("a list that is not whole is given as %v", named)
+			}
 		})
+	}
+}
+
+func projectsWithoutTheirMark(t *testing.T, r *rig) {
+	r.empty(t, projectsStream)
+	rolestoretest.Private(t, r.conn, "ACME", "CORE")
+	const every, prefix = "$KV." + bus.PrivateProjectsBucket + ".>", "$KV." + bus.PrivateProjectsBucket + "."
+	var only atomic.Pointer[string]
+	relay := testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+projectsStream, func(request []byte) ([]byte, error) {
+		var ask map[string]any
+		if key := only.Load(); key == nil || json.Unmarshal(request, &ask) != nil || ask["subjects_filter"] != every {
+			return request, nil
+		}
+		ask["subjects_filter"] = prefix + *only.Load()
+		return json.Marshal(ask)
+	})
+	projects := r.open(t, r.client(t, relay.URL())).Projects
+	named, err := projects.Named(t.Context())
+	if slices.Sort(named); err != nil || !slices.Equal(named, []string{"ACME", "CORE"}) {
+		t.Fatalf("the private projects are read as %v (%v)", named, err)
+	}
+	for what, key := range map[string]string{"a list with a project alone": "ACME", "a list with nothing": "NOBODY", "a list with its mark alone": bus.PrivateProjectsSyncedKey} {
+		only.Store(&key)
+		if named, err := projects.Named(t.Context()); err == nil {
+			t.Errorf("%s, while the stream holds two projects and the mark, is given as %v", what, named)
+		}
+	}
+	only.Store(nil)
+	if named, err := projects.Named(t.Context()); err != nil || len(named) != 2 {
+		t.Errorf("the whole list is read as %v (%v) again", named, err)
 	}
 }
 

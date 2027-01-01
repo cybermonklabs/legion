@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	shared "github.com/cybermonklabs/legion/packages/envoy/testwait"
 )
 
@@ -63,10 +64,11 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 
 func UntilBeforeAnswer[T, A any](t testing.TB, fact, call string, answered <-chan A, read func() (T, bool)) T {
 	t.Helper()
+	end, bounded := GiveUpAt(t)
 	early := false
 	value := Until(t, fact, func() (T, bool) {
 		value, holds := read()
-		if !holds && len(answered) > 0 {
+		if !holds && len(answered) > 0 && (!bounded || time.Now().Before(end)) {
 			value, holds = read()
 			early = !holds
 		}
@@ -240,17 +242,39 @@ func deadlineOf(t testing.TB) (time.Time, bool) {
 	return flagDeadline()
 }
 
+// Context ends at the test's give-up. Under go test -timeout 0, where the test has none, it ends
+// with the test but still reports a deadline (clock.WithShownDeadline), since nats.go refuses
+// FlushWithContext on a context that reports none and puts its own fixed wait on its other calls.
 func Context(t testing.TB) context.Context {
+	shown, _ := clock.WithShownDeadline(contextAtGiveUp(t, "Context"))
+	return shown
+}
+
+// GiveUpContext is Context without the deadline Context shows under go test -timeout 0: it ends
+// where Context ends, and reports the test's give-up (GiveUpAt) as its deadline where the test
+// has one, and no deadline where it has none. Pass it to code that takes a reported deadline for
+// the test's bound, such as a document service's IdleForTest, which counts each settlement armed
+// to run before that deadline as work still running.
+func GiveUpContext(t testing.TB) context.Context {
+	return contextAtGiveUp(t, "GiveUpContext")
+}
+
+func contextAtGiveUp(t testing.TB, function string) context.Context {
 	end, bounded := GiveUpAt(t)
 	if !bounded {
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 		return ctx
 	}
-	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(Margin()), Caller: packagePrefix})
+	shared.Watch(t, shared.Bound{Function: function, End: end, EndDescription: shared.DeadlineLess(Margin()), Caller: packagePrefix})
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+func PastGiveUp(ctx context.Context) bool {
+	deadline, bounded := ctx.Deadline()
+	return bounded && !time.Now().Before(deadline)
 }
 
 // ReadingContext gives the context a wait's readings run under. A wait asks once more after the

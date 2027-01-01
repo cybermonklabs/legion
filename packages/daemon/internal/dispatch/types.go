@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/issues"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
 )
 
@@ -39,17 +42,17 @@ type Client interface {
 	Reviews(ctx context.Context, artifactID string) ([]Review, error)
 	VersionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error)
 	PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error)
-	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (ArtifactChanges, error)
+	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (documents.ArtifactChanges, error)
 	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error)
 	PutGatedSteps(ctx context.Context, project string, steps []string) error
 	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
 	PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error
-	PutStep(ctx context.Context, key, id string, write StepWrite) error
-	PutStepRating(ctx context.Context, key, id string, write StepWrite, rating PlanRating) error
-	PutStepExperiment(ctx context.Context, key, id string, write StepWrite, experiment StepExperiment) error
-	PutStepCommits(ctx context.Context, key, id string, write StepWrite, commits StepCommits) error
-	PutPlan(ctx context.Context, key, id string, plan PlanWrite) error
-	PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error
+	PutStep(ctx context.Context, key, id string, write report.StepWrite) error
+	PutStepRating(ctx context.Context, key, id string, write report.StepRatingWrite) error
+	PutStepExperiment(ctx context.Context, key, id string, write report.StepExperimentWrite) error
+	PutStepCommits(ctx context.Context, key, id string, write report.StepCommitsWrite) error
+	PutPlan(ctx context.Context, key, id string, plan report.PlanWrite) error
+	PutAttestation(ctx context.Context, issue string, key AttestationKey, write report.AttestationWrite) error
 	WebhookAppInstalled(ctx context.Context, repo string) (bool, error)
 	OutageJoin(ctx context.Context, join OutageJoin) (string, error)
 	OutageEnd(ctx context.Context, project string, item, effect int64) error
@@ -68,91 +71,9 @@ type RoleHolder struct {
 	WorksStep bool   `json:"works_step,omitempty"`
 }
 
-type StepWrite struct {
-	Task       string        `json:"task"`
-	Step       int           `json:"step"`
-	Kind       string        `json:"kind"`
-	Role       string        `json:"role"`
-	Type       string        `json:"type"`
-	Agent      string        `json:"agent"`
-	Generation uint64        `json:"generation"`
-	Session    *string       `json:"session,omitempty"`
-	Model      *string       `json:"model,omitempty"`
-	SetModel   *string       `json:"set_model,omitempty"`
-	Answers    *[]ModelCalls `json:"answers,omitempty"`
-	Profile    *string       `json:"profile,omitempty"`
-	StartedAt  *time.Time    `json:"started_at,omitempty"`
-	EndedAt    *time.Time    `json:"ended_at,omitempty"`
-	Result     *string       `json:"result,omitempty"`
-	ReturnedTo *int          `json:"returned_to,omitempty"`
-	Report     *string       `json:"report,omitempty"`
-	*StepPullRequest
-}
-
-func (w StepWrite) identity() StepWrite {
-	return StepWrite{Task: w.Task, Step: w.Step, Kind: w.Kind, Role: w.Role, Type: w.Type, Agent: w.Agent, Generation: w.Generation}
-}
-
-type ModelCalls struct {
-	Model string `json:"model"`
-	Calls uint64 `json:"calls"`
-}
-
-type PlanRating struct {
-	Rating int    `json:"rating"`
-	Reason string `json:"rating_reason"`
-}
-
-type StepExperiment struct {
-	Experiment string `json:"experiment"`
-	Variant    string `json:"variant"`
-}
-
-type StepPullRequest struct {
-	Repo   string `json:"repo"`
-	Number int    `json:"pull_request"`
-}
-
-type StepCommits struct {
-	StartCommit string `json:"start_commit,omitempty"`
-	EndCommit   string `json:"end_commit,omitempty"`
-}
-
-type PlanWrite struct {
-	Generation uint64 `json:"generation"`
-	Source     string `json:"source"`
-	*PlanDocument
-	Tasks []PlanTask `json:"tasks"`
-}
-
 type PlanDocument struct {
 	ArtifactID string `json:"artifact_id"`
 	Version    int    `json:"version"`
-}
-
-type PlanTask struct {
-	ID        string          `json:"id"`
-	BlockID   string          `json:"block_id,omitempty"`
-	Steps     []string        `json:"steps"`
-	Needs     *[]string       `json:"needs,omitempty"`
-	Attesters *[]PlanAttester `json:"attesters,omitempty"`
-}
-
-type PlanAttester struct {
-	Task  string `json:"task"`
-	Place int    `json:"place"`
-}
-
-type AttestationWrite struct {
-	Step            string `json:"step"`
-	TaskBlockID     string `json:"task_block_id,omitempty"`
-	AttesterBlockID string `json:"attester_block_id,omitempty"`
-	Entry           int64  `json:"entry"`
-	Attempt         int    `json:"attempt"`
-	SourceHead      string `json:"source_head"`
-	ReadHead        string `json:"read_head"`
-	Verdict         string `json:"verdict"`
-	Report          string `json:"report,omitempty"`
 }
 
 type AttestationKey struct {
@@ -598,43 +519,6 @@ func WithoutBlocks(err error) (string, bool) {
 	return "", false
 }
 
-type ArtifactChanges struct {
-	ArtifactID   string          `json:"artifact_id"`
-	From         int             `json:"from"`
-	To           int             `json:"to"`
-	DecisionOnly bool            `json:"decision_only"`
-	Unchanged    bool            `json:"unchanged"`
-	Sections     []SectionChange `json:"sections"`
-	Blocks       []BlockChange   `json:"blocks"`
-}
-
-type SectionChange struct {
-	Heading         string `json:"heading"`
-	Occurrence      int    `json:"occurrence"`
-	Change          string `json:"change"`
-	Place           string `json:"place,omitempty"`
-	AfterHeading    string `json:"after_heading,omitempty"`
-	AfterOccurrence int    `json:"after_occurrence,omitempty"`
-}
-
-const (
-	PlaceBeforeFirstSection = "before_first_section"
-	PlaceAfterSection       = "after_section"
-)
-
-type BlockChange struct {
-	ID     string `json:"id"`
-	Type   string `json:"type"`
-	Change string `json:"change"`
-}
-
-const (
-	ChangeChanged = "changed"
-	ChangeAdded   = "added"
-	ChangeRemoved = "removed"
-	ChangeMoved   = "moved"
-)
-
 type RankOrderClient interface {
 	RankOrder(ctx context.Context, project string) (RankOrder, error)
 }
@@ -646,46 +530,8 @@ type RankOrder struct {
 }
 
 type DeliveryRankAnswer struct {
-	Decision *RankDecision
-	Unread   *RankUnread
-}
-
-type RankDecision struct {
-	Project      string       `json:"project"`
-	Setting      string       `json:"rank_order"`
-	Bands        []RankBand   `json:"bands"`
-	First        string       `json:"first"`
-	Holders      []RankHolder `json:"holders"`
-	ReadSet      RankReadSet  `json:"read_set"`
-	Revisions    *RankReadSet `json:"rank_revisions,omitempty"`
-	HiddenInputs bool         `json:"hidden_inputs"`
-	ReadAt       time.Time    `json:"read_at"`
-}
-
-type RankBand struct {
-	Band     string   `json:"band"`
-	Returned []string `json:"returned"`
-	Starting []string `json:"starting"`
-}
-
-type RankHolder struct {
-	Issue      string `json:"issue"`
-	BelowFirst bool   `json:"below_first"`
-}
-
-type RankReadSet struct {
-	Issues   map[string]int64 `json:"issues"`
-	Projects map[string]int64 `json:"projects"`
-}
-
-type deliveryRankResponse struct {
-	RankDecision
-	Unread *RankUnread `json:"unread"`
-}
-
-type RankUnread struct {
-	Code   string `json:"code"`
-	Reason string `json:"reason"`
+	Decision *issues.DeliveryRankDecision
+	Unread   *issues.RankUnread
 }
 
 var ErrNoDeliveryRankRoute = errors.New("dispatch has no delivery-rank route")
@@ -705,7 +551,7 @@ func artifactNotFound(refusal *Error) bool {
 type Caller struct {
 	Session *string `json:"session"`
 	Project *string `json:"project"`
-	Owner   *string `json:"owner"`
+	Person  *string `json:"person"`
 }
 
 type Error struct {
@@ -733,9 +579,16 @@ func Contended(err error) bool {
 
 const ParentContended = "PARENT_CONTENDED"
 
+// IssueClosed reports Dispatch's refusal of a write that an open issue needs.
+func IssueClosed(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == IssueClosedCode
+}
+
 const (
-	IssueClaimed   = "ISSUE_CLAIMED"
-	ClaimContended = "CLAIM_CONTENDED"
+	IssueClaimed    = "ISSUE_CLAIMED"
+	ClaimContended  = "CLAIM_CONTENDED"
+	IssueClosedCode = "ISSUE_CLOSED"
 )
 
 type StatusKept struct {
@@ -752,7 +605,10 @@ func Kept(err error) bool {
 	return errors.As(err, &kept)
 }
 
-const IssueNotFound = "ISSUE_NOT_FOUND"
+const (
+	IssueNotFound = "ISSUE_NOT_FOUND"
+	StepNotFound  = "STEP_NOT_FOUND"
+)
 
 const ProjectNotFound = "PROJECT_NOT_FOUND"
 
@@ -786,22 +642,10 @@ func PermanentRefusal(err error) (*Error, bool) {
 		refusal.Status == http.StatusUnauthorized,
 		refusal.Status == http.StatusForbidden,
 		refusal.Status == http.StatusConflict && refusal.Code == ParentContended,
-		refusal.Status == http.StatusConflict && (refusal.Code == IdempotencyKeyInFlight || refusal.Code == IdempotencyKeyCommitted),
-		refusal.Status == http.StatusBadRequest && refusal.Code == "INVALID_JSON" && unknownNewerField(refusal.Message):
+		refusal.Status == http.StatusConflict && (refusal.Code == IdempotencyKeyInFlight || refusal.Code == IdempotencyKeyCommitted):
 		return nil, false
 	}
 	return refusal, true
-}
-
-var newerFields = []string{"labels_add", "expected_sequence"}
-
-func unknownNewerField(message string) bool {
-	for _, field := range newerFields {
-		if strings.Contains(message, `unknown field "`+field+`"`) {
-			return true
-		}
-	}
-	return false
 }
 
 type TransientError struct{ Err error }

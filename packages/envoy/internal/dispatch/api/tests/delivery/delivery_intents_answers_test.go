@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -132,7 +133,7 @@ func (rig *answersRig) checkSendCapability(t *testing.T) {
 			committed := make(chan core.DeliveryWriteForTest, 1)
 			(*api.ServerAfterDeliveryCommitForTest(rig.served)) = func(_ context.Context, write core.DeliveryWriteForTest) { committed <- write }
 			defer func() { (*api.ServerAfterDeliveryCommitForTest(rig.served)) = nil }()
-			bound := rig.fake.Now().Add(core.RelayOutcomeBoundForTest)
+			bound := rig.fake.Now().Add(conversationkit.RelayOutcomeBoundForTest)
 			rig.Send(t, ctx, request)
 			rig.awaitIntentOf(t, request)
 			answer := testwait.Until(t, "Send to answer while its relay is held", func() (*httptest.ResponseRecorder, bool) {

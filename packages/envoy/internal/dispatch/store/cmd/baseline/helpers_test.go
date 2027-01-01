@@ -20,7 +20,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
-// databaseURLEnv names the server the target's postgres service starts (bazel/go/services.bzl).
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 // TestMain takes every GIT_ variable out of the process's environment and names no git
@@ -106,7 +105,6 @@ func testDatabase(t *testing.T, server string) testdb.Scratch {
 	return copyOf(t, server, "template1")
 }
 
-// copyDatabase is a file copy of from, which no session may hold, dropped when the test ends.
 func copyDatabase(t *testing.T, server string, from testdb.Scratch) testdb.Scratch {
 	t.Helper()
 	return copyOf(t, server, from.Name)
@@ -135,7 +133,7 @@ func migrateWithTexts(t *testing.T, databaseURL string, set crafted) error {
 	}
 	storetest.WithTestDeadline(t, opened)
 	defer opened.Pool.Close()
-	return opened.MigrateSetWithAppliedTexts(ctx, set.fs(), set.appliedTexts(t))
+	return migrateSet(ctx, opened, set.fs(), set.appliedTexts(t))
 }
 
 func migrated(t *testing.T, server string, set crafted) testdb.Scratch {
@@ -171,7 +169,6 @@ func (c crafted) fs() fstest.MapFS {
 	return files
 }
 
-// The fixture's recording rule is independent of this head's policy for shipped migrations.
 func (c crafted) load(t *testing.T) []pgmigrate.Migration {
 	t.Helper()
 	set, err := pgmigrate.Load(c.fs(), "migrations")
@@ -212,14 +209,16 @@ func editedFixtureFile() crafted {
 }
 
 type scratchRepo struct {
-	t   *testing.T
-	dir string
+	t           *testing.T
+	dir, origin string
 }
 
 func newScratchRepo(t *testing.T) *scratchRepo {
 	t.Helper()
-	repo := &scratchRepo{t: t, dir: t.TempDir()}
+	repo := &scratchRepo{t: t, dir: t.TempDir(), origin: filepath.Join(t.TempDir(), "origin.git")}
 	repo.git("init", "-q", "-b", "main")
+	repo.git("init", "-q", "--bare", "-b", "main", repo.origin)
+	repo.git("remote", "add", "origin", "file://"+repo.origin)
 	if err := writeFixtureModule(repo.dir, true); err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +258,14 @@ func (r *scratchRepo) commit(set crafted) string {
 
 func (r *scratchRepo) setMain(commit string) {
 	r.t.Helper()
-	r.git("update-ref", "refs/remotes/origin/main", commit)
+	r.git("push", "-q", "--force", "origin", commit+":refs/heads/main", "refs/tags/*:refs/tags/*")
+}
+
+func (r *scratchRepo) clone(args ...string) *scratchRepo {
+	r.t.Helper()
+	clone := &scratchRepo{t: r.t, dir: filepath.Join(r.t.TempDir(), "clone"), origin: r.origin}
+	r.git(append(append([]string{"clone", "-q"}, args...), "file://"+r.origin, clone.dir)...)
+	return clone
 }
 
 func (r *scratchRepo) sideCommit(parent string, set crafted) string {
@@ -340,8 +346,6 @@ func updatesBeforeThePostData(t *testing.T, text string) string {
 	return kept[:at] + updates.String() + kept[at:]
 }
 
-// indexesWithCheckXmin is the name of each index of the database databaseURL names that has
-// pg_index.indcheckxmin, in name order.
 func indexesWithCheckXmin(t *testing.T, databaseURL string) []string {
 	t.Helper()
 	names, err := indexesHoldingXmin(context.Background(), databaseURL)

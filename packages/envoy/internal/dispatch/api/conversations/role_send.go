@@ -5,12 +5,38 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/rolesend"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/subjectnames"
 )
 
-func (s *Server) throughRoleService(d resolvedDelivery) bool {
-	return s.Deps.RoleSender != nil && routeRole(d.route) != "" && !d.checked
+// throughRoleService is whether a post for route goes to Envoy's role service, by the setting and not by who
+// asks: a process that serves the API alone has no RoleSender.
+func (s *Server) throughRoleService(route string, checked bool) bool {
+	return s.Deps.RolesAtService && routeRole(route) != "" && !checked
+}
+
+// naming is m for an attempt that names session, or nobody where session is empty. The role service
+// chooses the holder itself, so what Dispatch reads before a send decides nothing, and the attempt keeps
+// none of it. The listener's way sends to the session that an attempt names and to no other, so one that
+// was named for a read alone would lose the post at a turn to it, where that session has gone.
+func (m ResolvedMention) naming(session string) ResolvedMention {
+	if m.attemptSessionID != session {
+		m.title = ""
+	}
+	m.SessionID, m.attemptSessionID, m.namesExactly = nil, session, true
+	if session != "" {
+		m.SessionID = &session
+	}
+	return m
+}
+
+// holder is the session that the read behind m found to send to, and empty where it refused one.
+func (m ResolvedMention) holder() string {
+	if m.ResolveError != "" {
+		return ""
+	}
+	return core.Deref(m.SessionID)
 }
 
 func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome {
@@ -20,14 +46,15 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 		Role: role, Envelope: envelope, PublicationID: envelope.DedupeKey,
 		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
 	})
-	outcome := SendOutcome{answer: &answer, sendMade: answer.Outcome != rolesend.NotSent}
+	notSent := answer.Outcome == rolesend.NotSent
+	outcome := SendOutcome{answer: &answer, notSent: notSent, sendMade: !notSent}
 	switch {
 	case answer.Outcome == rolesend.Delivered:
 		outcome.envelopeID, outcome.reached, outcome.destination = &answer.EventID, answer.Holder, "role_forward"
 	case answer.Outcome == rolesend.Stored:
 		outcome.envelopeID, outcome.queued, outcome.destination = &answer.EventID, true, "role_kept"
 	case answer.Reason == rolesend.ForbiddenMode && d.target.lacksMode():
-		outcome.failure = d.target.ResolveError
+		outcome.failure, outcome.refused = d.target.ResolveError, &d.target
 	default:
 		outcome.failure = rolesend.TellAnswer("", answer).Failure
 	}
@@ -45,8 +72,10 @@ func (m ResolvedMention) lacksMode() bool {
 	return m.ResolveError == modeRefusalText(m.attemptSessionID, m.title, m.Delivery)
 }
 
-func (outcome SendOutcome) leftUnsent() bool {
-	return outcome.notSent || outcome.answer != nil && outcome.answer.Outcome == rolesend.NotSent
+// answerLost says that the role service may have taken this try. The attempt then names the holder that
+// Dispatch read, since that session may have the post and may answer it.
+func (outcome SendOutcome) answerLost() bool {
+	return outcome.answer != nil && outcome.answer.Reason == rolesend.MaybeStored
 }
 
 func (outcome SendOutcome) takenByRoleService() bool {

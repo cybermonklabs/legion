@@ -3,10 +3,13 @@ package daemon
 import (
 	"context"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/pause"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
@@ -29,6 +32,27 @@ func TestAConvertedCopyThatHoldsAControllersPauseLaunchesNothingUntilThePauseEnd
 	}
 	r.meet(claim.RoleArchitect)
 	r.resumedInItsSession(claim.RoleArchitect)
+	reviewer := r.token(claim.RoleReviewer)
+	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "the recorded reviewer to launch after the resume", func() bool {
+		r.attach()
+		return r.claims[reviewer] != nil
+	})
+	r.resumedInItsSession(claim.RoleReviewer)
+	r.resumedStep("the reviewer's imported task")
+	r.wentOnFromItsStep(reviewer)
+
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true); status != http.StatusConflict ||
+		!strings.Contains(string(body), pause.CodeNotPaused) {
+		t.Fatalf("second resume %s = %d %s, want 409 %s", r.cfg.Project, status, body, pause.CodeNotPaused)
+	}
+	want := []string{"Resume " + string(r.token(claim.RoleArchitect)), "Resume " + string(reviewer)}
+	if testwait.Holds(time.Second, 50*time.Millisecond, func() bool {
+		launched := r.launchesSince(0)
+		slices.Sort(launched)
+		return !slices.Equal(launched, want)
+	}) {
+		t.Fatalf("initial and repeated resumes launched %v, want %v once", r.launchesSince(0), want)
+	}
 }
 
 func (r *leftIssueRig) converted() {

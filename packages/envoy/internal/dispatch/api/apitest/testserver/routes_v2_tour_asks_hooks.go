@@ -12,6 +12,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 )
 
 func init() { addTourSteps("asks", asksTourSteps) }
@@ -34,6 +35,25 @@ func asksTourSteps() []TourStep {
 		return TourStep{
 			Method: http.MethodPut, Pattern: "/asks/{id}/state", Name: name, Status: http.StatusOK,
 			Setup: onAsk(nil, body), Missing: askMissing,
+		}
+	}
+	decision := func(name string, body map[string]any) TourStep {
+		return TourStep{
+			Method: http.MethodPut, Pattern: "/asks/{id}/state", Name: name, Status: http.StatusOK, Missing: askMissing,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				t.Helper()
+				requested := apitest.SessionRequest(t, tour.Handler, http.MethodPost, "/api/v2/artifacts/"+tour.Issue(t).Document+"/approval-requests",
+					map[string]any{"summary": "The tour's spec, to decide on.", "actor": map[string]any{"kind": "session", "id": apitest.TourSession}})
+				if requested.Code != http.StatusCreated {
+					t.Fatalf("request the spec's approval: %d %s", requested.Code, requested.Body.String())
+				}
+				ask := apitest.DecodeBody[struct {
+					Ask struct {
+						ID string `json:"id"`
+					} `json:"ask"`
+				}](t, requested).Ask.ID
+				return TourRequest{Path: map[string]string{"id": ask}, Body: body, As: alice}
+			},
 		}
 	}
 	return []TourStep{
@@ -92,6 +112,10 @@ func asksTourSteps() []TourStep {
 		state("resolved", map[string]any{"state": "resolved", "reason": "Settled on the issue."}),
 		state("retracted", map[string]any{"state": "retracted", "reason": "Asked in the wrong place."}),
 		state("declined", map[string]any{"state": "declined", "reason": "Decide it yourself."}),
+		decision("the approval of a request", map[string]any{"state": "answered", "selected": []string{docs.ApprovalOptionApprove}, "expected_edited_at": nil}),
+		decision("the return of a request", map[string]any{
+			"state": "answered", "selected": []string{docs.ApprovalOptionRequestChanges}, "text": "Say which way.", "expected_edited_at": nil,
+		}),
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/asks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {

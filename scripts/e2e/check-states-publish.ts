@@ -697,7 +697,7 @@ async function runCase(name: CaseName, body: () => Promise<void>): Promise<void>
   if (!seeded.ok) setupFailed("fake GitHub seed", `${seeded.status} ${await seeded.text()}`);
 }
 
-await asPerson("POST", "/api/v1/projects", { key: project, name: "Check states" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: project, name: "Check states" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
 await asPerson("PATCH", `/api/v2/projects/${project}`, { default_repository: repo }).catch(

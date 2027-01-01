@@ -12,8 +12,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
-const meaningVectorRepeatPassBudget = 50 * time.Second
-
 const meaningVectorRepeatBatch = 100
 
 const meaningVectorRepeatStatementBound = 5 * time.Second
@@ -40,8 +38,12 @@ type queuedRepeatOwner struct {
 }
 
 // MarkMeaningVectorRepeats keeps text_repeat for each owner meaning_vectors_repeat_queue names,
-// in a short transaction of its own (meaning_vectors_set_repeats, migration 20261223070001), for up
-// to meaningVectorRepeatPassBudget, and answers how many owners it marked. It takes only owners of
+// in a short transaction of its own (meaning_vectors_set_repeats, migration 20261223070001), until
+// the queue holds none it takes or less than meaningVectorRepeatStatementBound is left before ctx's
+// deadline, and answers how many owners it marked. So it can take all the time ctx has, and the
+// maintenance pass runs it last. It answers no error where that time ends it, so the maintenance
+// pass logs no cut-off sweep for a queue that is still full, and the gauge
+// envoy_dispatch_meaning_vector_repeat_queue_rows shows the rows. It takes only owners of
 // a partition that has had its first graph build, owners of a hidden project (HiddenProjectSQL),
 // which has no graph, and owners the queue names with no project: before a partition's first build,
 // BuildMeaningVectorIndexes sets the partition's marks and leaves queued only the owners a writer
@@ -50,8 +52,6 @@ type queuedRepeatOwner struct {
 // The pass records on pool how many rows still wait, for the gauge
 // RegisterMeaningVectorRepeatMetrics registers.
 func MarkMeaningVectorRepeats(ctx context.Context, pool *Pool) (marked int, err error) {
-	ctx, cancel := context.WithTimeout(ctx, meaningVectorRepeatPassBudget)
-	defer cancel()
 	var owed []string
 	if err := pool.QueryRow(ctx, meaningVectorRepeatOwedSQL).Scan(&owed); err != nil {
 		return 0, fmt.Errorf("read the partitions the repeat pass keeps: %w", err)

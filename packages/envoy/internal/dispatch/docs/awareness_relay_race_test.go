@@ -564,7 +564,7 @@ func relayedClientClock(service *Service, room string, client uint64) (uint64, b
 	relay := service.awarenessRelay
 	relay.mu.Lock()
 	defer relay.mu.Unlock()
-	clock, listed := relay.local[room][client]
+	clock, listed := relay.roomIn(room).local[client]
 	return clock, listed
 }
 

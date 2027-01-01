@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
@@ -25,7 +26,7 @@ func refuseListingFilterAtCut(w http.ResponseWriter, r *http.Request) bool {
 		apiform.RefuseAtCut(r, "pinned", "the pins of a person keeps no history, so a listing at a past time cannot filter by pinned"))
 }
 
-func (s *Server) issueAtTheCut(ctx context.Context, read *core.IssueDetail, trees bool) error {
+func (s *Server) issueAtTheCut(ctx context.Context, read *IssueDetail, trees bool) error {
 	asof.LeaveOut(ctx, "/design_gates", "/"+model.ReferencedByCountKey, "/conversation_nodes")
 	asof.LeaveOut(ctx, "/pull_request")
 	asof.LeaveOut(ctx, "/plan_needs", "/plan_needed_by")
@@ -54,10 +55,10 @@ func (s *Server) issueAtTheCut(ctx context.Context, read *core.IssueDetail, tree
 	artifact := asof.ElementsOf("/artifacts")
 	for index := range read.Artifacts {
 		if approval := read.Artifacts[index].Approval; approval != nil {
-			core.ApprovalAtTheCut(ctx, &approval.ArtifactApproval, artifact(index))
+			documentkit.ApprovalAtTheCut(ctx, &approval.ArtifactApproval, artifact(index))
 		}
 	}
-	core.ApprovalGateAtTheCut(ctx, read.ApprovalGate, "")
+	documentkit.ApprovalGateAtTheCut(ctx, read.ApprovalGate, "")
 	return s.AskReads().LeaveOut(ctx, asks, asof.ElementsOf("/open_asks"), trees)
 }
 

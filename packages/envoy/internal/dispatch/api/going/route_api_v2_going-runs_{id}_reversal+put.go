@@ -5,6 +5,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingplan"
 )
 
@@ -25,8 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.GoingReversalBeforeEnd, Code: apicode.GoingRunNotEnded},
 			{Condition: apicode.GoingPlanReviewMalformed, Code: apicode.GoingPlanReviewInput},
 			{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged},
-			{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired}, core.GraphMovedRefusal,
+			{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired}, issues.GraphMovedRefusal,
 			core.DocumentServiceDownRefusal},
-		RefusalForm: core.RefusalProblem,
 	}
 })

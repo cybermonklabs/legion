@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/usecases"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -303,7 +304,7 @@ func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 	rig := newGoingRig(t)
 	abandoned := rig.Record(t, "nobody is answering this")
 	rig.Age(t, abandoned.ID, time.Minute, time.Second)
-	api.MaintenancePassForTest(context.Background(), rig.Database.Pool)
+	usecases.MaintenancePassForTest(context.Background(), rig.Database.Pool)
 	if _, state, err := api.ServerReadGoingStreamForTest(rig.Server, context.Background(), abandoned.ID, 0); err != nil || state.Terminal == 0 {
 		t.Fatalf("after a maintenance pass the abandoned run reads %+v (%v), want it ended", state, err)
 	}

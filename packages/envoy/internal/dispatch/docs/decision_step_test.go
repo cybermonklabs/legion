@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
@@ -21,6 +22,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -50,10 +52,14 @@ func seedUnmarkedAsk(t *testing.T, database *store.Store, project string) (strin
 	}
 	var ask string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Ship it?')
+		insert into asks (issue_key, author, question, node_kind, node_address)
+		values ($1, '{"kind":"user","id":"alice"}', 'Ship it?', null, null)
 		returning id::text
 	`, issue).Scan(&ask); err != nil {
 		t.Fatalf("seed the ask of %s: %v", issue, err)
+	}
+	if askNodeStands(t, database, ask) {
+		t.Fatalf("the ask of %s has a node before the step ran, want none, as the release before left it", issue)
 	}
 	return ask, issue
 }
@@ -159,6 +165,55 @@ func TestDecisionStepRunRefusesNonpositiveInterval(t *testing.T) {
 			}()
 			new(DecisionStep).Run(context.Background(), interval)
 		})
+	}
+}
+
+func TestATickGivesEachConnectionBackAsNew(t *testing.T) {
+	t.Parallel()
+	for name, held := range map[string]bool{"with the step's lock": false, "while another session holds the step's lock": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			database := storetest.Open(t)
+			if held {
+				holder, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+				if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, advisorystore.DecisionStepKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ticking := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+				config.MaxConns, config.MinConns, config.MinIdleConns = 3, 0, 0
+			})
+			storetest.RequireSameConnections(t, ticking.Pool, func() {
+				if err := NewDecisionStep(ticking, catchUpCommit, nil).Tick(ctx); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+//nolint:paralleltest // it installs the process's lock timers (advisorystore.Instrument), which every registry take of the test binary reaches.
+func TestATickEndsItsLocksHoldOnTheConnectionItGivesBack(t *testing.T) {
+	database := storetest.Open(t)
+	ticking := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 3, 0, 0
+	})
+	registry := metrics.New()
+	advisorystore.Instrument(registry)
+	storetest.RequireSameConnections(t, ticking.Pool, func() {
+		if err := NewDecisionStep(ticking, catchUpCommit, nil).Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	const metric = "envoy_dispatch_advisory_lock_hold_seconds"
+	want := metric + `_count{lock="decision-step"} 1`
+	if text := string(registry.Text(metric)); !strings.Contains(text, want+"\n") {
+		t.Errorf("%s has no line %q after one tick; it reads:\n%s", metric, want, text)
 	}
 }
 
@@ -431,7 +486,7 @@ func TestAFailedTakeOfTheDecisionStepsLockClosesItsSession(t *testing.T) {
 		if !conn.conn.Conn().IsClosed() {
 			t.Errorf("%s left its connection's session open, so the pool could take it back holding the lock", take.name)
 		}
-		conn.release(nil)
+		conn.release(ctx, nil)
 	}
 }
 

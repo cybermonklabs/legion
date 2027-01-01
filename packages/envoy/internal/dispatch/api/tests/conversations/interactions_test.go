@@ -24,6 +24,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -1350,7 +1351,7 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1`, issue.PrimaryArtifactID).Scan(&nextNumber); err != nil {
 		t.Fatalf("read next upload version number: %v", err)
 	}
-	uploadVersion, err := ledger.QueueVersion(ctx, issue.PrimaryArtifactID, uploaded.Markdown, []model.Actor{alice}, nil, ledger.SchemaVersionOf(issue.PrimaryArtifactID, uploaded.Markdown))
+	uploadVersion, err := ledger.QueueVersion(ctx, issue.PrimaryArtifactID, uploaded, []model.Actor{alice}, nil)
 	if err != nil {
 		t.Fatalf("write the upload version: %v", err)
 	}
@@ -1372,7 +1373,7 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 //
 // The three rows share one server and run beside each other. Each row files its issue in a project
 // of its own, since the near-copy gate compares an issue with the open issues of its project
-// (duplicateGate), and each reads only its own document: a pending credit belongs to one document
+// (DuplicateGate), and each reads only its own document: a pending credit belongs to one document
 // (its room and its stored pending authors), and the version a row checks is the answer to its
 // own edit.
 func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
@@ -1603,9 +1604,7 @@ func TestInboxOrdersOpenAsksAcrossIssues(t *testing.T) {
 	firstAskBody := apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, firstAsk)
-	if _, err := database.Pool.Exec(context.Background(), `update asks set created_at = created_at - interval '1 minute' where id = $1`, firstAskBody.ID); err != nil {
-		t.Fatalf("move first ask earlier: %v", err)
-	}
+	facts.ExecItems(t, database.Pool, `update asks set created_at = created_at - interval '1 minute' where id = $1`, firstAskBody.ID)
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Second", "spec": "second"}, "alice")
 	second := apitest.DecodeBody[struct {
 		Key string `json:"key"`
@@ -1753,11 +1752,9 @@ func TestAskThreadRepliesStoredAndReturnedInOrder(t *testing.T) {
 
 	base := time.Date(2026, time.September, 9, 12, 0, 0, 0, time.UTC)
 	for index, comment := range []model.Comment{firstReply, nestedReply, secondReply} {
-		if _, err := database.Pool.Exec(context.Background(), `
+		facts.ExecItems(t, database.Pool, `
 			update comments set created_at = $2 where id = $1
-		`, comment.ID, base.Add(time.Duration(index)*time.Second)); err != nil {
-			t.Fatalf("set reply timestamp: %v", err)
-		}
+		`, comment.ID, base.Add(time.Duration(index)*time.Second))
 	}
 
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice")
@@ -2320,11 +2317,9 @@ func TestGetCommentReturnsReplyChain(t *testing.T) {
 	second := createComment("second reply", &root.ID)
 	base := time.Date(2026, time.September, 9, 12, 0, 0, 0, time.UTC)
 	for index, comment := range []model.Comment{root, first, nested, second} {
-		if _, err := database.Pool.Exec(context.Background(), `
+		facts.ExecItems(t, database.Pool, `
 			update comments set created_at = $2 where id = $1
-		`, comment.ID, base.Add(time.Duration(index)*time.Second)); err != nil {
-			t.Fatalf("set comment timestamp: %v", err)
-		}
+		`, comment.ID, base.Add(time.Duration(index)*time.Second))
 	}
 	thread := apitest.ReadCommentThread(t, handler, root.ID)
 	if thread.Comment.ID != root.ID {
@@ -2552,9 +2547,7 @@ func TestInboxGroupsAsksWaitingOnTheirAskerAfterThoseNeedingAHuman(t *testing.T)
 	fresh := open("Fresh")
 	answeredBack := open("Answered back")
 	for index, id := range []string{clarifying, fresh, answeredBack} {
-		if _, err := database.Pool.Exec(context.Background(), `update asks set created_at = created_at - ($2::int * interval '1 minute') where id = $1`, id, 3-index); err != nil {
-			t.Fatalf("stagger ask %q: %v", id, err)
-		}
+		facts.ExecItems(t, database.Pool, `update asks set created_at = created_at - ($2::int * interval '1 minute') where id = $1`, id, 3-index)
 	}
 	human := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "What do you mean?", "ask_id": clarifying,

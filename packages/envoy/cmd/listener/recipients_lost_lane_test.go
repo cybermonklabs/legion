@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -110,8 +109,7 @@ func publishLaneNotice(t *testing.T, rig *relayRig) laneNotice {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := httptest.NewRecorder()
-	rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", string(body)))
+	recorder := answeredByTheGiveUp(t, rig.mux, postJSON("/v1/messages/publish", string(body)))
 	notice := laneNotice{status: recorder.Code, body: recorder.Body.String()}
 	var answer listenerwire.PublishResponse
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {

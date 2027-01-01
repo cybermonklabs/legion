@@ -3,13 +3,16 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "coldmigration_lib",
     srcs = [
-        "calibration.go",
+        "calibrate.go",
         "main.go",
+        "race_off.go",
+        "race_on.go",
     ],
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/cmd/coldmigration",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
     ],
@@ -29,14 +32,11 @@ go_test(
         "main_test.go",
         "testmain_test.go",
     ],
-    # The server's start, a migration and the drop.
     deadline = 60,  # keep
     embed = [":coldmigration_lib"],
-    # The test counts the migration's shared-buffer blocks (main.go), which other tests running
-    # beside it leave about as they are, so it needs neither the runner to itself nor a fresh reading
-    # on each run: its result is reused until the migrations or the store change.
     services = ["postgres"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",

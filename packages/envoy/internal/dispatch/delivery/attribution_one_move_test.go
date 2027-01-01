@@ -8,6 +8,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func TestAFirstHeadWriteDuringAWalkStopsItsMoveOfTheRowWithNoHeadRow(t *testing.T) {
@@ -70,6 +71,43 @@ func (m *everyMove) spelledIssue(number int, spelling string) string {
 		return ""
 	}
 	return got
+}
+
+func TestAStoredPassThatWaitedMovesNothingOnceTheCauseIsGone(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number = 2321
+	storeFirstSourceDelivery(t, m.ctx, m.pool, number, firstSourcePull{
+		title: "feat: the work", body: "Works on it.", branch: "legion/gdgt-48", commits: []string{"Do the work"}, merged: true,
+	}, &m.issues.own)
+	before := m.moves()
+	m.defaultRepository(nil)
+	holder := holdIssueOwnerLock(t, m.ctx, m.pool, m.issues.own)
+	passed := make(chan error, 1)
+	go func() {
+		_, err := NewAttributor().AttributePullRequests(m.ctx, m.pool, m.broker, AttributionResolveBatch)
+		passed <- err
+	}()
+	testwait.Eventually(t, "the pass to wait for the issue that it moves the pull request from", func() bool {
+		select {
+		case err := <-passed:
+			t.Fatalf("the pass ended (%v) while the test held %s", err, m.issues.own)
+		default:
+		}
+		return advisoryWaiter(t, m.ctx, m.pool)
+	})
+	gadgets := "acme/gadgets"
+	m.defaultRepository(&gadgets)
+	if err := holder.Commit(m.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the pass", passed); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.spelledIssue(number, gadgets); got != m.issues.own || !sameCounts(m.moves(), before) {
+		t.Errorf("after the pass the pull request is credited to %q with %v events, want %s and %v: its project has its repository again",
+			got, m.moves(), m.issues.own, before)
+	}
 }
 
 func TestAPullRequestStoredUnderTwoSpellingsRecordsOneMove(t *testing.T) {

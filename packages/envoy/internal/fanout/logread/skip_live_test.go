@@ -1,0 +1,148 @@
+//go:build natslive
+
+package logread
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/unanswered"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+)
+
+func plantConsumerSkip(t *testing.T, rig liveRig, r *Reader, from uint64) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if err := rig.js.DeleteConsumer(ctx, "LOG", r.consumer); err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := rig.js.CreateConsumer(ctx, "LOG", jetstream.ConsumerConfig{
+		DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
+		OptStartSeq:   from,
+		AckPolicy:     jetstream.AckNonePolicy,
+		MemoryStorage: true,
+		Replicas:      1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.handle, r.consumer = consumer, consumer.CachedInfo().Name
+	r.deliverySeq = 0
+}
+
+func TestLiveReaderFillsConsumerSkipFromLeader(t *testing.T) {
+	for _, from := range []uint64{1, 3} {
+		t.Run(fmt.Sprintf("from_%d", from), func(t *testing.T) {
+			rig := newLiveRig(t)
+			rig.publish(t, 6)
+			r := openReader(t, rig, from)
+			if from == 3 {
+				got, err := r.Next(testwait.Context(t))
+				if err != nil || got.Seq != 3 {
+					t.Fatalf("first: %+v %v", got, err)
+				}
+				r.endBatch()
+				from++
+			}
+			plantConsumerSkip(t, rig, r, 6)
+			for seq := from; seq <= 6; seq++ {
+				got, err := r.Next(testwait.Context(t))
+				if err != nil || got.Seq != seq || got.StoredAt == 0 {
+					t.Fatalf("recovered %d: %+v %v", seq, got, err)
+				}
+			}
+			if r.Dropped() != 0 {
+				t.Fatalf("own skip counted as dropped: %d", r.Dropped())
+			}
+		})
+	}
+}
+
+func TestLiveReaderReportsOnlyLeaderConfirmedHole(t *testing.T) {
+	rig := newLiveRig(t)
+	rig.publish(t, 6)
+	for _, seq := range []uint64{3, 4} {
+		if err := rig.stream.DeleteMsg(testwait.Context(t), seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := openReader(t, rig, 2)
+	plantConsumerSkip(t, rig, r, 6)
+	got, err := r.Next(testwait.Context(t))
+	if err != nil || got.Seq != 2 {
+		t.Fatalf("retained skipped message: %+v %v", got, err)
+	}
+	_, err = r.Next(testwait.Context(t))
+	var hole *Hole
+	if !errors.As(err, &hole) || hole.First != 3 || hole.Last != 4 {
+		t.Fatalf("leader-confirmed hole: %+v %v", hole, err)
+	}
+}
+
+func TestLiveAMessageThatTheServerCannotLoadIsAHole(t *testing.T) {
+	rig := newOneServerRig(t)
+	rig.publish(t, 6)
+	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
+		if target != apiGet+"LOG" || string(req.Data) != `{"seq":4}` {
+			return false
+		}
+		_ = req.Respond([]byte(`{"error":{"code":500,"err_code":10051,"description":"the message block does not open"}}`))
+		return true
+	})
+	r := openReader(t, rig, 3)
+	plantConsumerSkip(t, rig, r, 6)
+	if got, err := r.Next(testwait.Context(t)); err != nil || got.Seq != 3 {
+		t.Fatalf("the message before it: %d, %v", got.Seq, err)
+	}
+	_, err := r.Next(testwait.Context(t))
+	var hole *Hole
+	if !errors.As(err, &hole) || hole.First != 4 || hole.Last != 4 {
+		t.Fatalf("a message that the server cannot load ends the read with %v, want a hole at 4", err)
+	}
+}
+
+func TestLiveAReadThatGetsAnotherReadsAnswerIsAskedAgain(t *testing.T) {
+	rig := newOneServerRig(t)
+	rig.publish(t, 6)
+	rig.crossFirst(t, apiGet+"LOG", apiGet+"LOG", `{"seq":5}`)
+	r := openReader(t, rig, 3)
+	plantConsumerSkip(t, rig, r, 6)
+	for seq := uint64(3); seq <= 6; seq++ {
+		if got, err := r.Next(testwait.Context(t)); err != nil || got.Seq != seq {
+			t.Fatalf("the reader gave message %d (%v), want %d after a read that got the answer to a read of 5", got.Seq, err, seq)
+		}
+	}
+}
+
+func TestLiveAReaderTakesNoOtherStreamForItsLog(t *testing.T) {
+	rig := newOneServerRig(t)
+	if _, err := rig.js.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: "OTHER", Subjects: []string{"other"}, Metadata: map[string]string{bus.StreamIDMetadataKey: "another-identity"}}); err != nil {
+		t.Fatal(err)
+	}
+	rig.crossFirst(t, "$JS.API.STREAM.INFO.LOG", "$JS.API.STREAM.INFO.OTHER", "")
+	if _, err := Open(testwait.Context(t), rig.js, "LOG", 1); !unanswered.Is(err) {
+		t.Fatalf("Open got another stream's state and answers %v, want a missing answer", err)
+	}
+	if info, err := openReader(t, rig, 1).Info(testwait.Context(t)); err != nil || info.LogID != "log-identity" {
+		t.Fatalf("the log's state: %+v, %v", info, err)
+	}
+}
+
+func TestLiveAReaderTakesNoOtherConsumerForItsOwn(t *testing.T) {
+	rig := newOneServerRig(t)
+	rig.publish(t, 2)
+	if _, err := rig.js.CreateConsumer(testwait.Context(t), "LOG", jetstream.ConsumerConfig{Name: "other", AckPolicy: jetstream.AckNonePolicy}); err != nil {
+		t.Fatal(err)
+	}
+	rig.crossFirst(t, "$JS.API.CONSUMER.CREATE.LOG.", "$JS.API.CONSUMER.INFO.LOG.other", "")
+	if _, err := Open(testwait.Context(t), rig.js, "LOG", 1); !unanswered.Is(err) {
+		t.Fatalf("Open got another reader's consumer and answers %v, want a missing answer", err)
+	}
+	if got, err := openReader(t, rig, 1).Next(testwait.Context(t)); err != nil || got.Seq != 1 {
+		t.Fatalf("the next reader's first message: %d, %v", got.Seq, err)
+	}
+}

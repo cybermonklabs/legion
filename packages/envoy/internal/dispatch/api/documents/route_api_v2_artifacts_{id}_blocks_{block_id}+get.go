@@ -5,6 +5,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
@@ -24,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs: &core.IdRoute{
 			Kind: "artifact", Blocks: true, NotFound: apicode.ArtifactNotFound, BlockNotFound: apicode.BlockNotFound,
 		},
-		Refusals:    core.DocumentRefusals(core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.BlockMissingRefusal, core.ArtifactNotDocumentRefusal),
+		Refusals:    core.DocumentRefusals(core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, documentkit.BlockMissingRefusal, core.ArtifactNotDocumentRefusal),
 		RefusalForm: core.RefusalProblem,
 	}
 })

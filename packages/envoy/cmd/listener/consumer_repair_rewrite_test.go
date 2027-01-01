@@ -33,10 +33,11 @@ func TestAConsumerAnotherListenerDeletesAndCreatesAgainSendsTheNextHeartbeatToTh
 		{"PullAfterDeleteBeforeRepair", repairRewritePullAfterDelete},
 		{"BetweenPulls", repairRewriteBetweenPulls},
 		{"RepairTargetReadFails", func(t *testing.T) { repairRewriteTargetRead(t, errCausePlantedRead) }},
-		{"RepairTargetReplicaFindsNoRecord", func(t *testing.T) { repairRewriteTargetRead(t, natsgo.ErrKeyNotFound) }},
+		{"RepairTargetFindsNoRecord", func(t *testing.T) { repairRewriteTargetRead(t, natsgo.ErrKeyNotFound) }},
 		{"StopCancelHandsOver", repairRewriteStop},
 		{"DeleteDeadlineHandsOver", repairRewriteDeadline},
-		{"ClosedConnectionHandsOverAfterOneAttempt", repairRewriteClosed},
+		{"ClosedConnectionHandsOverAfterOneAttempt", func(t *testing.T) { repairRewriteClosed(t, false) }},
+		{"ReplacedConnectionHandsOverAfterOneAttempt", func(t *testing.T) { repairRewriteClosed(t, true) }},
 		{"UnchangedHeartbeatWinsFirstCAS", repairRewriteRefused},
 		{"AnswerLostAfterCommit", repairRewriteLostAnswer},
 		{"EntryGoneSendsNothing", repairRewriteEntryGone},
@@ -281,7 +282,7 @@ func repairRewriteBetweenPulls(t *testing.T) {
 func repairRewriteTargetRead(t *testing.T, fault error) {
 	r := newRepairRewriteRow(t, shortRepairPulls)
 	var armed, taken atomic.Bool
-	r.deleter.sends.read = func(key string) error {
+	r.deleter.sends.readLeader = func(key string) error {
 		if key == r.s.id && armed.CompareAndSwap(true, false) {
 			taken.Store(true)
 			return fault
@@ -377,7 +378,7 @@ func repairRewriteDeadline(t *testing.T) {
 	r.next(t, "B's delete-deadline handoff", true)
 }
 
-func repairRewriteClosed(t *testing.T) {
+func repairRewriteClosed(t *testing.T, replace bool) {
 	r := newRepairRewriteRow(t, shortRepairPulls)
 	rewrites := r.deleter.rewrites
 	rewrites.clock = r.clock
@@ -395,7 +396,31 @@ func repairRewriteClosed(t *testing.T) {
 	if r.deleter.logCount(causeFilterUnjudged, r.s.id) != 0 || r.deleter.logCount(fenceExhaustionLine, r.s.id) != 0 {
 		t.Fatal("the repair fence was not settled before the close")
 	}
-	r.deleter.harness.client.Close()
+	client := r.deleter.harness.client
+	if replace {
+		old := client.Connection()
+		entered, release := make(chan struct{}, 1), make(chan struct{})
+		defer close(release)
+		client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
+			if conn == old {
+				return nil
+			}
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		old.Close()
+		testwait.Receive(t, "the reconnect hook to hold the stores on the replaced connection", entered)
+	} else {
+		client.Close()
+	}
 	fence.release()
 	attempts := testwait.Until(t, "the delete's rewrite on the closed connection to hand over and the delete to return", func() (int, bool) {
 		select {
@@ -407,6 +432,11 @@ func repairRewriteClosed(t *testing.T) {
 		return n, n > 2
 	})
 	if attempts > 2 {
+		cancelPass()
+		testwait.Receive(t, "the cancelled spinning delete to return", done)
+		ended, end := context.WithCancel(context.Background())
+		end()
+		rewrites.await(ended)
 		t.Fatalf("the delete's rewrite wrote %d lines %q naming %s before the delete returned, want at most 2: it tried the closed connection again instead of handing the rewrite over", attempts, sessionRewriteRetryLine, r.s.id)
 	}
 	rewrites.mu.Lock()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,7 +15,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -144,10 +144,12 @@ func delayRepositoryRead(ctx context.Context, pool *store.Pool, repo string, ret
 	return nil
 }
 
-// recordProjectRepositoryIDs records GitHub's id of repo, from its repository read, for each project
+// recordProjectRepositoryIDs records GitHub's id of repo, from a GitHub answer that names repo, for each project
 // that names repo as its default repository or as an issue's own. A recorded id never changes, so
 // a rename keeps it and a repository that later reuses the name is not the project's.
 func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo string, id int64) error {
+	ctx, cancel := context.WithTimeout(store.WithSystemWork(ctx), repositoryBranchWriteLimit)
+	defer cancel()
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin recording the GitHub id of %s: %w", repo, err)
@@ -155,7 +157,7 @@ func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo stri
 	defer rollbackOnItsOwnContext(ctx, tx)
 	_, err = tx.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id)
 		select n.project, lower($1), nullif($2::bigint, 0) from (select key from projects where lower(default_repo) = lower($1)
-			union select project_key from issues where lower(repo) = lower($1)) n(project)
+			union select project_key from issues where lower(repo) = lower($1)) n(project) order by n.project
 		on conflict (project, repo) do update set repository_id = excluded.repository_id, recorded_at = excluded.recorded_at
 		where project_repository_ids.repository_id is null and excluded.repository_id is not null`, repo, id)
 	if err != nil {
@@ -176,13 +178,18 @@ func RecordProjectRepository(ctx context.Context, pool *store.Pool, broker *even
 	return err
 }
 
+const repositoryBranchLockKey = `hashtextextended('dispatch.repository-default-branch:' || lower($1), 0)`
+
 // LockRepositoryHeadWrites takes, in tx, the lock of each of repositories that a write of a pull
 // request's head shares and the write of the repository's default branch holds alone, to tx's end.
 // The default branch's write then takes owner locks, so a transaction that takes this lock and owner
 // locks takes this lock first, and before LockPullRequestHead's.
 func LockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
-	_, err := advisorystore.LockRepositoryHeadWrites(repositories).Exec(ctx, tx)
-	return err
+	names := make([]string, len(repositories))
+	for index, repository := range repositories {
+		names[index] = strings.ToLower(repository)
+	}
+	return store.LockAdvisoriesShared(ctx, tx, repositoryBranchLockKey, names)
 }
 
 const recordRepositoryBranchQuery = `
@@ -248,7 +255,7 @@ func inRepositoryBranchWrite(ctx context.Context, pool *store.Pool, broker *even
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := advisorystore.LockRepositoryDefaultBranch(repo).Exec(ctx, tx); err != nil {
+	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: strings.ToLower(repo)}); err != nil {
 		return err
 	}
 	written, err := write(tx)

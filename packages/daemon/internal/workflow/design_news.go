@@ -5,9 +5,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
+
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/classify"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
@@ -397,9 +398,9 @@ func sectionName(section record.SectionChange) string {
 		return headingName(section.Heading, section.Occurrence)
 	}
 	switch section.Place {
-	case dispatch.PlaceBeforeFirstSection:
+	case documents.PlaceBeforeFirstSection:
 		return "the text before the first section"
-	case dispatch.PlaceAfterSection:
+	case documents.PlaceAfterSection:
 		return "the text after " + headingName(section.AfterHeading, section.AfterOccurrence)
 	}
 	return "the text outside every section"

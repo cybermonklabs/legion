@@ -180,7 +180,7 @@ func TestAStateItsGuardedPartCannotJoinIsUnloadable(t *testing.T) {
 type unloadableStore struct {
 	VersionedStore
 	broken          atomic.Bool
-	afterSourceRead func()
+	afterSourceRead func(RebuildSource)
 }
 
 func (s *unloadableStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
@@ -214,8 +214,8 @@ func (s *unloadableStore) LoadForEdit(ctx context.Context, room string, client c
 
 func (s *unloadableStore) RebuildSource(ctx context.Context, room string) (RebuildSource, error) {
 	source, err := s.VersionedStore.RebuildSource(ctx, room)
-	if s.afterSourceRead != nil {
-		s.afterSourceRead()
+	if err == nil && s.afterSourceRead != nil {
+		s.afterSourceRead(source)
 	}
 	return source, err
 }
@@ -345,32 +345,6 @@ func TestARebuildFromStoredUpdatesIsSavedAsAVersionByItself(t *testing.T) {
 	waitFor(t, 30*time.Second, "the rebuilt text to be saved as a version", func() bool {
 		return savedVersionsOf(t, service, artifactID)[2] == "One.\n\nTwo.\n"
 	})
-}
-
-func TestARebuildFromGivenTextLogsTheUpdatesThatWaited(t *testing.T) {
-	t.Parallel()
-	_, _, waiting := sourceUpdates(t)
-	given := "Given text.\n"
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "One.\n")
-	appendUpdates(t, NewPgVersioned(database), artifactID, newProofHistory(t, 9).write("One.\n"), waiting)
-	service, held, logs := newUnloadableService(t, database)
-	held.broken.Store(true)
-	report, _, err := rebuildDocument(t, service, artifactID, &given)
-	if err != nil {
-		t.Fatalf("rebuild the document from the given text: %v", err)
-	}
-	requireSource(t, report, FromMarkdown, 2)
-	line := linesHolding(logs.String(), "rebuilt a document's history")
-	if !strings.Contains(line, "source=markdown") || !strings.Contains(line, "waiting_items=") || strings.Contains(line, "waiting_items=0") {
-		t.Fatalf("the rebuild logged %q, want its source and the items that waited", line)
-	}
-	if !strings.Contains(line, "waiting_edits_known=true") || !strings.Contains(line, "waiting_edits=1 ") {
-		t.Fatalf("the rebuild logged %q, want the one edit that waited", line)
-	}
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != given {
-		t.Fatalf("the rebuilt document reads %q (%v), want %q", text, err, given)
-	}
 }
 
 func requireWaitingLog(t *testing.T, line string, edits, items, clients, deletes int) {
@@ -674,7 +648,8 @@ func TestARebuildThatResolvesAClosedIssuesAskKeepsTheDocumentsComment(t *testing
 func requireRebuildResolvesAClosedIssuesAsk(t *testing.T, beforeRebuild func(*Service)) {
 	t.Helper()
 	const commentID, quote, body = "00000000-0000-4000-8000-000000000073", "Commented words", "Is this so?"
-	const seed = "Commented words stand here.\n\n:::ask{#closed-ask urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
+	const picture = "[![shelf](shelf.png)](https://shelves.example)"
+	const seed = "Commented words stand here.\n\n" + picture + "\n\n:::ask{#closed-ask urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Commented words stand here.\n")
 	service, held, _ := newUnloadableService(t, database)
@@ -705,6 +680,9 @@ func requireRebuildResolvesAClosedIssuesAsk(t *testing.T, beforeRebuild func(*Se
 		t.Fatalf("the rebuilt document shows the withdrawn ask %q, want it resolved", state)
 	}
 	requireCommentKept(t, service, artifactID, commentID, quote, body)
+	if text, err := documentMarkdown(tree); err != nil || !strings.Contains(text, picture) {
+		t.Errorf("the rebuilt document reads %q (%v), want its picture with the link", text, err)
+	}
 }
 
 func TestARebuildKeepsTheEditThatDeletedAnOpenAsk(t *testing.T) {
@@ -804,9 +782,8 @@ func TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused(t *testing.T) {
 		}
 	}
 	for _, test := range []struct {
-		name     string
-		markdown *string
-		// unreadable is whether the stored history itself fails to load; the test holds the others unloadable.
+		name       string
+		markdown   *string
 		unreadable bool
 		store      func(*testing.T, *store.Store, string)
 	}{

@@ -85,6 +85,21 @@ func (r *statusRecorder) WorkflowSnapshot(ctx context.Context, issue string) (di
 	return r.dispatchTaskPlans().WorkflowSnapshot(ctx, issue)
 }
 
+func (r *statusRecorder) IssuePullRequests(ctx context.Context, issue string) ([]dispatch.IssuePullRequest, error) {
+	return r.dispatchTaskPlans().IssuePullRequests(ctx, issue)
+}
+
+func (r *statusRecorder) creditedPulls(issue string) []dispatch.IssuePullRequest {
+	if pulls, held := r.credited[issue]; held {
+		return pulls
+	}
+	var pulls []dispatch.IssuePullRequest
+	for _, pull := range r.workflows[issue].PullRequests {
+		pulls = append(pulls, dispatch.IssuePullRequest{Repo: pull.Repository, Number: pull.Number, State: pull.State})
+	}
+	return pulls
+}
+
 func (r *statusRecorder) PutTaskPlan(ctx context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
 	return r.dispatchTaskPlans().PutTaskPlan(ctx, issue, id, write)
 }
@@ -100,7 +115,8 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 	issue, operation, _ := strings.Cut(path, "/")
 	id, writes := strings.CutPrefix(operation, "plans/")
 	reads := r.Method == http.MethodGet && operation == "workflow"
-	if !routed || !reads && (!writes || r.Method != http.MethodPut) {
+	lists := r.Method == http.MethodGet && operation == "pull-requests"
+	if !routed || !reads && !lists && (!writes || r.Method != http.MethodPut) {
 		return nil, fmt.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
 	}
 	var answer any
@@ -110,7 +126,11 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 	case !found:
 		err = &dispatch.Error{Status: http.StatusNotFound, Code: "ISSUE_NOT_FOUND", Message: "no issue " + issue}
 	case reads:
-		answer = dispatch.WorkflowSnapshot{Issue: issue, Project: claim.ProjectOfKey(issue), Status: shown.Status, Plan: d.recorder.taskPlans[issue]}
+		snapshot := d.recorder.workflows[issue]
+		snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Plan = issue, claim.ProjectOfKey(issue), shown.Status, d.recorder.taskPlans[issue]
+		answer = snapshot
+	case lists:
+		answer = dispatchtest.Page(r.URL.Query(), d.recorder.creditedPulls(issue))
 	default:
 		var write dispatch.TaskPlanWrite
 		defer r.Body.Close()
@@ -1064,7 +1084,7 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 		issueRead    = "GET /api/v2/issues/LEGION-209?exclude=artifacts"
 		approvalRead = "GET /api/v2/artifacts/" + planDoc
 		versionRead  = approvalRead + "/versions/1?include=blocks&task-identities=true"
-		listRead     = "GET /api/v1/issues?project=LEGION"
+		listRead     = "GET /api/v2/issues?continuation=true&limit=250&project=LEGION"
 		marker       = "SYNTHETIC-TEST-CREDENTIAL-ownership-response"
 	)
 	const versionBody = `{"number":1,"markdown":":::plan_task{#default}\nShip the parser.\n:::","blocks":[{"id":"default","type":"plan_task","from":0,"to":43}]}`
@@ -1092,10 +1112,10 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 				case listRead:
 					if row.listStatus == http.StatusOK {
 						if row.issueInList {
-							_, _ = w.Write([]byte(`[{"key":"LEGION-209","parent":"LEGION-208","status":"todo"}]`))
+							_, _ = w.Write(dispatchtest.RawPage([]byte(`[{"key":"LEGION-209","parent":"LEGION-208","status":"todo"}]`)))
 							return
 						}
-						_, _ = w.Write([]byte(`[{"key":"LEGION-208","status":"in_progress"}]`))
+						_, _ = w.Write(dispatchtest.RawPage([]byte(`[{"key":"LEGION-208","status":"in_progress"}]`)))
 						return
 					}
 					w.WriteHeader(row.listStatus)

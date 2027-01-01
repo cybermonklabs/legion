@@ -16,7 +16,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/redeliver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
@@ -59,14 +58,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"ENVOY_MESSAGE_ID_KEY_FILE": func(t *testing.T) {
 		path := writeFile(t, "public-message-id-key", strings.Repeat("a", 64))
-		key, err := bus.LoadMessageIDKey(envGetter(map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": path}).lookup)
+		key, err := envoybustest.LoadMessageIDKey(envGetter(map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": path}).lookup)
 		if err != nil || key == nil {
 			t.Fatalf("configured key: key present = %t, err = %v", key != nil, err)
 		}
 		if got := key.Fingerprint(); got != "ffe054fe7ae0" {
 			t.Errorf("configured key fingerprint = %q, want the public fixture's fingerprint", got)
 		}
-		key, err = bus.LoadMessageIDKey(envGetter(nil).lookup)
+		key, err = envoybustest.LoadMessageIDKey(envGetter(nil).lookup)
 		if err != nil || key != nil {
 			t.Errorf("unset: key present = %t, err = %v; want no key and no error", key != nil, err)
 		}
@@ -250,8 +249,25 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{machineIDSetting: " "}); boot.MachineID != "" {
 			t.Errorf("%s blank: MachineID = %q, want none", machineIDSetting, boot.MachineID)
 		}
-		for _, id := range []string{"dispatch.*", `host"1`, "host\u200b1"} {
-			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+" holds a wildcard")
+		for id, refusal := range map[string]string{
+			"dispatch.*":  " holds a wildcard",
+			`host"1`:      " holds a double quote",
+			"host\u200b1": " holds a double quote, a character that does not print",
+			"host%2e1":    " holds '%'",
+			"ci-repairs":  " makes the durable name listener-ci-repairs, which the CI repair reader owns",
+		} {
+			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+refusal)
+		}
+		boot := resolveWith(t, map[string]string{roleDeliverySetting: "service", machineIDSetting: " a/b "})
+		if got, want := boot.RoleCaller.Subject, "envoy.roles.v1.send.dispatch.a/b"; got != want {
+			t.Errorf("%s: Dispatch asks the role service on %q, want %q", machineIDSetting, got, want)
+		}
+	},
+	roleDeliverySetting: func(t *testing.T) {
+		for value, want := range map[string]string{"": roleDeliveryListener, "listener": roleDeliveryListener, "service": roleDeliveryService} {
+			if boot := resolveWith(t, map[string]string{roleDeliverySetting: value, machineIDSetting: "dispatch"}); boot.RoleDelivery != want {
+				t.Errorf("%s=%q: RoleDelivery = %q, want %q", roleDeliverySetting, value, boot.RoleDelivery, want)
+			}
 		}
 	},
 })

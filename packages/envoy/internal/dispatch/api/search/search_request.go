@@ -10,6 +10,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
@@ -20,7 +21,7 @@ var (
 	searchAuthorPattern = regexp.MustCompile(`^\S+$`)
 )
 
-func searchAppliedFilters(parameters core.SearchParameters) model.SearchFilters {
+func searchAppliedFilters(parameters searchkit.SearchParameters) model.SearchFilters {
 	filters := model.SearchFilters{Project: parameters.Project, Status: parameters.Status, Author: parameters.Author}
 	if parameters.Since != nil {
 		filters.UpdatedSince = parameters.Since.Format(time.RFC3339Nano)
@@ -68,4 +69,11 @@ func searchAuthorRefusal() *apicode.Refused {
 	return core.Errorf(apicode.InvalidAuthor,
 		"author must be one actor id - a person's login or a session id, with no whitespace - of at most %d characters",
 		searchAuthorMax)
+}
+
+func SearchKeyProjectsSQL(words string) string {
+	project, number := `left(`+words+`, cut.at)`, `substr(`+words+`, cut.at + 1)`
+	return `(select upper(` + project + `) from generate_series(2, 10) as cut (at)
+		where ` + number + ` ~ '^` + text.WrittenKeyGapShape + `*` + text.WrittenNumberShape + `$' and ` + number + ` ~ '[1-9]'
+		  and ` + project + ` ~ '^` + text.WrittenProjectShape + `$')`
 }

@@ -51,12 +51,18 @@ type MicroVM struct {
 	RuntimeClass               string
 	DefaultMemory              int
 	KeepVolume                 bool
+	KeepVolumeLimit            *int
 	BlockWork                  *BlockWork
 	Metadata                   *MetadataEndpoint
 }
 
 func (m MicroVM) retainingVolume() *MicroVM {
 	m.KeepVolume = true
+	return &m
+}
+
+func (m MicroVM) withoutKeptVolume() *MicroVM {
+	m.KeepVolume = false
 	return &m
 }
 

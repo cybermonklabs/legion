@@ -8,6 +8,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
@@ -23,7 +24,7 @@ type storedVersionAnswer struct {
 }
 
 func (s *Server) seedStoredVersion(w http.ResponseWriter, r *http.Request) {
-	artifact, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

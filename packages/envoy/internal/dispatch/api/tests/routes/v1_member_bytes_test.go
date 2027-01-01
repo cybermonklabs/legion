@@ -25,6 +25,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -726,6 +727,7 @@ func v1MemberSeedGraph(t *testing.T, f *v1MemberFixture) {
 
 func v1MemberSeedPrefixes(t *testing.T, f *v1MemberFixture) {
 	t.Helper()
+	facts.LetRowsDiffer(t, f.database.Pool)
 	for nth := 1; nth <= 2; nth++ {
 		comment := f.bind(apitest.ChosenID("c7292001", nth), fmt.Sprintf("PREFIX_COMMENT_%d", nth))
 		apitest.SeedExec(t, f.database, "an ambiguous comment", `

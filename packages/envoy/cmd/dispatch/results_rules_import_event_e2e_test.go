@@ -317,7 +317,7 @@ func TestResultsRulesImportTheMapInEventMode(t *testing.T) {
 
 	t.Run("once no source imports main, a sync of release retires the head row until a sync of main writes it again", func(t *testing.T) {
 		before := retiredLines()
-		server.process.call(t, http.MethodDelete, "/api/v1/projects/RRI/architecture-sources/"+rulesRepoEvent, "", http.StatusNoContent)
+		server.process.call(t, http.MethodDelete, "/api/v2/projects/RRI/architecture-sources/"+rulesRepoEvent, "", http.StatusNoContent)
 		server.syncRepo(t, "RRR", rulesRepoEvent, "release", releaseCommit)
 		server.requireMap(t, stored, rulesStoredVersionEvent{blob: "(no version)"})
 		if retired := retiredLines() - before; retired != 1 {

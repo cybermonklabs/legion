@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cybermonklabs/legion/packages/envoy/githubbody"
 	"github.com/cybermonklabs/legion/packages/envoy/webhooksig"
 )
 
@@ -39,6 +40,7 @@ const defaultConcurrency = 512
 type sentLine struct {
 	GUID         string    `json:"guid"`
 	SHA256       string    `json:"sha256"`
+	CopySHA256   string    `json:"copy_sha256,omitempty"`
 	Event        string    `json:"event"`
 	Action       string    `json:"action,omitempty"`
 	Class        string    `json:"class"`
@@ -524,6 +526,11 @@ func (r *replayer) post(ctx context.Context, class string, d delivery, due time.
 	id := uuid.NewString()
 	sum := sha256.Sum256(d.Body)
 	line := sentLine{GUID: id, SHA256: hex.EncodeToString(sum[:]), Event: d.Event, Action: d.Action, Class: class, Due: due.UTC()}
+	// The listener stores the fields of a CI body that Dispatch reads, not the body.
+	if copied, err := githubbody.ProjectCICopy(d.Event, d.Body); err == nil {
+		sum = sha256.Sum256([]byte(copied))
+		line.CopySHA256 = hex.EncodeToString(sum[:])
+	}
 	signature := webhooksig.GithubSignature(r.secret, d.Body)
 	if r.sends.Add(1) == r.badAt {
 		signature = breakSignature(signature)

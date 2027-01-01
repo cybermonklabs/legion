@@ -21,7 +21,8 @@ import (
 
 type openHub func(sessionmail.Hub) (*sessionmail.Client, error)
 
-const usage = `usage: envoy-admin session <report|give-again> <session> [flags]
+const usage = `usage: envoy-admin session <report|give-again|move> <session> [flags]
+"envoy-admin session move --help" says what move takes. The others take:
   --servers <urls>      The hub's NATS URLs, comma-separated (required).
   --token-file <path>   The operator's platform identity token (required).
   give-again also takes:
@@ -55,8 +56,10 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 	}
 	switch args[1] {
 	case "report", "give-again":
+	case "move":
+		return move(ctx, args[2:], stdout, stderr)
 	default:
-		return wrong("name report or give-again")
+		return wrong("name report, give-again or move")
 	}
 	action := args[1]
 	args = args[2:]
@@ -72,11 +75,7 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 		flags.StringVar(&mailbox, "mailbox", "", "a replaced session's mailbox")
 		flags.StringVar(&requestID, "request-id", "", "the id of a pending request")
 	}
-	session := ""
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		session = args[0]
-		args = args[1:]
-	}
+	session, args := leadingSession(args)
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stdout, usage)
@@ -84,22 +83,9 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 		}
 		return wrong("a flag or its value cannot be read")
 	}
-	empty := ""
-	flags.Visit(func(option *flag.Flag) {
-		if option.Value.String() == "" {
-			empty = option.Name
-		}
-	})
-	if empty != "" {
-		return wrong("--" + empty + " needs a value")
-	}
-	if session == "" && flags.NArg() == 1 {
-		session = flags.Arg(0)
-	} else if flags.NArg() != 0 {
-		return wrong("name exactly one session")
-	}
-	if !native.ValidNativeSessionID(session) {
-		return wrong("name one valid session id")
+	session, why := namedSession(flags, session)
+	if why != "" {
+		return wrong(why)
 	}
 	request := sessionmail.GiveRequest{RequestID: requestID, Session: session, Mailbox: mailbox}
 	if action == "give-again" {
@@ -120,13 +106,8 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 	if servers == "" || hub.TokenFile == "" {
 		return wrong("--servers and --token-file are required")
 	}
-	if strings.ContainsAny(servers, "@?") {
-		return wrong("--servers must hold no credential and no query; --token-file names the token")
-	}
-	var why string
-	hub.Servers, _, why = natsurl.Check(strings.Split(servers, ","))
-	if why != "" || !sessionmail.NamesHub(hub.Servers) {
-		return wrong("--servers must name the hub's hosts as nats, tls, ws or wss URLs")
+	if hub.Servers, why = hubServers(servers); why != "" {
+		return wrong(why)
 	}
 	failed := func(err error) int {
 		fmt.Fprintln(stderr, "envoy-admin:", err)
@@ -161,6 +142,45 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 		fmt.Fprintln(stderr, "envoy-admin: the report after the mark:", outcome.ReportErr)
 	}
 	return outcome.ExitCode()
+}
+
+func leadingSession(args []string) (session string, rest []string) {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return args[0], args[1:]
+	}
+	return "", args
+}
+
+func namedSession(flags *flag.FlagSet, session string) (named, why string) {
+	empty := ""
+	flags.Visit(func(option *flag.Flag) {
+		if option.Value.String() == "" {
+			empty = option.Name
+		}
+	})
+	if empty != "" {
+		return "", "--" + empty + " needs a value"
+	}
+	if session == "" && flags.NArg() == 1 {
+		session = flags.Arg(0)
+	} else if flags.NArg() != 0 {
+		return "", "name exactly one session"
+	}
+	if !native.ValidNativeSessionID(session) {
+		return "", "name one valid session id"
+	}
+	return session, ""
+}
+
+func hubServers(servers string) (named []string, why string) {
+	if strings.ContainsAny(servers, "@?") {
+		return nil, "--servers must hold no credential and no query; --token-file names the token"
+	}
+	named, _, why = natsurl.Check(strings.Split(servers, ","))
+	if why != "" || !sessionmail.NamesHub(named) {
+		return nil, "--servers must name the hub's hosts as nats, tls, ws or wss URLs"
+	}
+	return named, ""
 }
 
 func repeatCommand(request sessionmail.GiveRequest, hub sessionmail.Hub) string {

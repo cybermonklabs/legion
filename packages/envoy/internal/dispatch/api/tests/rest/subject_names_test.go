@@ -4,7 +4,6 @@ package rest_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
@@ -27,14 +27,14 @@ import (
 // TestEachReaderOfARecordedNameReadsBothForms plants one session's delivery on each form of its
 // name, each on a server of its own: a person's comment whose comment.created event the outbox
 // recorded under the session's old-form agent subject, under its form under project TEST or on
-// Dispatch's form. GET /api/v1/agents/{session_id}/answers lists the comment and answers each the
+// Dispatch's form. GET /api/v2/agents/{session_id}/answers lists the comment and answers each the
 // same.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	const session = "s-named"
 	comment := uuid.NewString()
 	now := time.Now().UTC().Truncate(time.Second)
-	since, at := now.Add(-24*time.Hour), now.Add(-time.Hour)
+	from, at := now.Add(-24*time.Hour), now.Add(-time.Hour)
 	var readings []string
 	forms := []string{contracts.LegacyAgentSubject(session), contracts.AgentSubject("TEST", session), native.DispatchAgentPrefix + "TEST." + session}
 	for _, form := range forms {
@@ -57,14 +57,11 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			}
 		}
 		answers := apitest.DispatchRequest(t, handler, http.MethodGet,
-			"/api/v1/agents/"+session+"/answers?since="+since.Format(time.RFC3339), nil, "alice")
+			"/api/v2/agents/"+session+"/answers?from="+from.Format(time.RFC3339), nil, "alice")
 		if answers.Code != http.StatusOK {
 			t.Fatalf("with the comment recorded under %s: answers %d %s, want 200", form, answers.Code, answers.Body.String())
 		}
-		var listed displaymodel.SessionAnswersResponse
-		if err := json.Unmarshal(answers.Body.Bytes(), &listed); err != nil {
-			t.Fatalf("decode the answers: %v", err)
-		}
+		listed := apitest.DecodeBody[core.PageForTest[displaymodel.SessionAnswerWithTrees]](t, answers)
 		if len(listed.Items) != 1 || listed.Items[0].ID != comment {
 			t.Errorf("with the comment recorded under %s, the answers of %s list %+v, want comment %s alone", form, session, listed.Items, comment)
 		}

@@ -14,12 +14,12 @@ func TestListAndDetailCarryTheIssuesOwnPriority(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch {
-		case r.URL.Path == "/api/v1/issues":
-			writeJSON(t, w, []map[string]any{
+		case r.URL.Path == "/api/v2/issues":
+			writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 				{"key": "LEGION-1", "status": "todo", "rank": "a", "priority": 0},
 				{"key": "LEGION-2", "status": "todo", "rank": "b", "priority": nil},
 				{"key": "LEGION-3", "status": "todo", "rank": "c", "priority": 3},
-			})
+			}))
 		case r.URL.Path == "/api/v2/issues/LEGION-4" && r.URL.RawQuery == "exclude=artifacts":
 			writeJSON(t, w, map[string]any{"key": "LEGION-4", "status": "todo", "rank": "d", "priority": 1})
 		default:

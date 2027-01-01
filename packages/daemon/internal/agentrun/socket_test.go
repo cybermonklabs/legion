@@ -11,7 +11,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/agentruntest"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/testtmp"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 )
@@ -20,7 +19,8 @@ func TestSocketAnswersEachExampleRequest(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.settings.Run = "g1"
-	r.settings.Socket = testtmp.Socket(t, "agent.sock")
+	r.settings.Socket = socketPath(t)
+	r.settings.Clients = filepath.Join(filepath.Dir(r.settings.Socket), "acp.sock")
 	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 		turn.Show()
 		return turn.Hold()

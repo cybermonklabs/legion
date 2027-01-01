@@ -13,7 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
-const word = `(?:(?:[^\s\pC\pZ\x{FFFD}.*>$%{}"\\]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
+const word = `(?:(?:[^\pC\pZ\x{FFFD}.*>$%{}"\\]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
 
 var (
 	nameForm    = regexp.MustCompile(`^(?:\$G|[A-Za-z0-9_-]+)$`)

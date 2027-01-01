@@ -17,6 +17,7 @@ import { pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { rows, textBoxes } from "../../__tests__/list-picks";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import {
@@ -69,6 +70,8 @@ import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { replyDraft, setReplyDraft } from "./reply-drafts";
 import { ThreadBody } from "./ThreadBody";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -2675,7 +2678,7 @@ for (const note of ["", "Looks right to me."]) {
   });
 }
 
-test("the approval's foot holds Approve while a picture pasted into the note uploads, then sends the note with it", async () => {
+test("the approval's foot holds Approve while a picture pasted into the note uploads, takes no click like the one on it while held as it frees, and Enter sends the note with it", async () => {
   const user = userEvent.setup();
   const open = { ...approvalAsk(), id: "ask-upload-holds-approve" };
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
@@ -2706,6 +2709,9 @@ test("the approval's foot holds Approve while a picture pasted into the note upl
     const withPicture = `${APPROVAL_NOTE} ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)`;
     await waitFor(() => expect(box.value).toBe(withPicture));
     await user.click(scope.getByRole("button", { name: "Approve" }));
+    await afterFrameAndTasks();
+    expect(answer).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
     await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
     expect(answer.mock.calls[0]?.[1]).toMatchObject({
       selected: ["Approve"],

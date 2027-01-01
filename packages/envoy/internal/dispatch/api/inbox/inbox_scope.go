@@ -39,16 +39,16 @@ type inboxTypedThreadFilters struct {
 }
 
 type inboxReadScope struct {
-	reply, agent    bool
-	replyCredential []byte
-	types           []string
-	priorities      []int32
-	priorityNone    bool
-	projects        []string
-	projectNone     bool
-	urgencyNone     bool
-	issue           string
-	artifact        *string
+	reply, agent bool
+	credential   []byte
+	types        []string
+	priorities   []int32
+	priorityNone bool
+	projects     []string
+	projectNone  bool
+	urgencyNone  bool
+	issue        string
+	artifact     *string
 }
 
 var inboxThreadTypes = []string{"question", "decision", "approval", "comment", "message", myReplyKindAgent}

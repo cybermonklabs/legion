@@ -28,7 +28,7 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 	rig := testserver.NewBrokerTokenRigOn(t, options)
 	ctx := context.Background()
 
-	if created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "BOOT", "name": "Boot Read",
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create project BOOT: status=%d body=%s", created.Code, created.Body.String())

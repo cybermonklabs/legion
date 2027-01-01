@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
 )
 
 const (
@@ -42,7 +43,7 @@ type fakeDispatch struct {
 	events    []json.RawMessage
 	eventsErr error
 	closeWait map[int]string
-	changes   map[int]dispatch.ArtifactChanges
+	changes   map[int]documents.ArtifactChanges
 	first     []dispatch.DocumentBlock
 	todo      int64
 	done      int64
@@ -73,10 +74,10 @@ func (f *fakeDispatch) DocumentVersion(_ context.Context, id string, version int
 	return markdown, nil
 }
 
-func (f *fakeDispatch) ArtifactChanges(_ context.Context, id string, from, to int) (dispatch.ArtifactChanges, error) {
+func (f *fakeDispatch) ArtifactChanges(_ context.Context, id string, from, to int) (documents.ArtifactChanges, error) {
 	changes, ok := f.changes[to]
 	if id != verificationID || from != to-1 || !ok {
-		return dispatch.ArtifactChanges{}, fmt.Errorf("no changes of %s from %d to %d", id, from, to)
+		return documents.ArtifactChanges{}, fmt.Errorf("no changes of %s from %d to %d", id, from, to)
 	}
 	return changes, nil
 }
@@ -140,20 +141,20 @@ func (s *schedule) versionEvent(actor dispatch.Actor, at time.Time, document str
 	s.event("artifact.version", actor, at, map[string]any{"artifact_id": document, "version": map[string]any{"number": number}})
 }
 
-func (s *schedule) verification(actor dispatch.Actor, at time.Time, number int, changes dispatch.ArtifactChanges) {
+func (s *schedule) verification(actor dispatch.Actor, at time.Time, number int, changes documents.ArtifactChanges) {
 	changes.ArtifactID, changes.From, changes.To = verificationID, number-1, number
 	s.fake.changes[number] = changes
 	s.versionEvent(actor, at, verificationID, number)
 }
 
-func checkAdded(id string) dispatch.ArtifactChanges {
-	return dispatch.ArtifactChanges{Blocks: []dispatch.BlockChange{{ID: id, Type: "check", Change: dispatch.ChangeAdded}}}
+func checkAdded(id string) documents.ArtifactChanges {
+	return documents.ArtifactChanges{Blocks: []documents.ArtifactBlockChange{{ID: id, Type: "check", Change: documents.ChangeAdded}}}
 }
 
-func unrelated() dispatch.ArtifactChanges {
-	return dispatch.ArtifactChanges{
-		Sections: []dispatch.SectionChange{{Heading: "Notes", Change: dispatch.ChangeChanged}},
-		Blocks:   []dispatch.BlockChange{{ID: "r-widgets", Type: "requirement", Change: dispatch.ChangeChanged}},
+func unrelated() documents.ArtifactChanges {
+	return documents.ArtifactChanges{
+		Sections: []documents.ArtifactSectionChange{{Heading: "Notes", Change: documents.ChangeChanged}},
+		Blocks:   []documents.ArtifactBlockChange{{ID: "r-widgets", Type: "requirement", Change: documents.ChangeChanged}},
 	}
 }
 
@@ -166,7 +167,7 @@ func openWait(since time.Time) record.StoredWait {
 
 func reopened(t *testing.T, key string) *schedule {
 	t.Helper()
-	s := &schedule{t: t, key: key, fake: &fakeDispatch{closeWait: map[int]string{}, changes: map[int]dispatch.ArtifactChanges{}}}
+	s := &schedule{t: t, key: key, fake: &fakeDispatch{closeWait: map[int]string{}, changes: map[int]documents.ArtifactChanges{}}}
 	s.status("issue.created", person, requested.Add(-96*time.Hour), "todo")
 	s.status("issue.updated", daemonOf(key), requested.Add(-95*time.Hour), "in_progress")
 	s.verification(owner, requested.Add(-90*time.Hour), 3, checkAdded("c-widgets"))
@@ -195,10 +196,10 @@ func TestReopenInstructionCountUsesTheChangeEnd(t *testing.T) {
 		start      bool
 		end        *End
 		versions   []int
-		checks     map[int][]dispatch.BlockChange
+		checks     map[int][]documents.ArtifactBlockChange
 		withdrawal *Withdrawal
 	}
-	added := map[int][]dispatch.BlockChange{4: checkAdded("c-widget-export").Blocks}
+	added := map[int][]documents.ArtifactBlockChange{4: checkAdded("c-widget-export").Blocks}
 	cases := []struct {
 		name  string
 		build func(t *testing.T, key string) *fakeDispatch
@@ -235,7 +236,7 @@ func TestReopenInstructionCountUsesTheChangeEnd(t *testing.T) {
 				return s.fake
 			},
 			want: want{category: NotFollowed, start: true, end: &End{PullRequest: pullRequest, At: mergedAt}, versions: []int{4},
-				checks: map[int][]dispatch.BlockChange{}},
+				checks: map[int][]documents.ArtifactBlockChange{}},
 		},
 		{
 			name: "the request withdrawn with evidence and no pull request",
@@ -274,7 +275,7 @@ func TestReopenInstructionCountUsesTheChangeEnd(t *testing.T) {
 		{
 			name: "a Verification document first written during the first phase",
 			build: func(t *testing.T, key string) *fakeDispatch {
-				s := &schedule{t: t, key: key, fake: &fakeDispatch{closeWait: map[int]string{}, changes: map[int]dispatch.ArtifactChanges{}}}
+				s := &schedule{t: t, key: key, fake: &fakeDispatch{closeWait: map[int]string{}, changes: map[int]documents.ArtifactChanges{}}}
 				s.status("issue.created", person, requested.Add(-96*time.Hour), "todo")
 				closed := requested.Add(-72 * time.Hour)
 				s.wait(closed, record.StoredWait{Entered: closed, Closed: &closed})
@@ -291,7 +292,7 @@ func TestReopenInstructionCountUsesTheChangeEnd(t *testing.T) {
 				return s.fake
 			},
 			want: want{category: ChecksWritten, start: true, end: &End{PullRequest: pullRequest, At: mergedAt}, versions: []int{1},
-				checks: map[int][]dispatch.BlockChange{1: checkAdded("c-widget-export").Blocks}},
+				checks: map[int][]documents.ArtifactBlockChange{1: checkAdded("c-widget-export").Blocks}},
 		},
 		{
 			name: "a change that stopped being open with no version saying its end is not assessable",

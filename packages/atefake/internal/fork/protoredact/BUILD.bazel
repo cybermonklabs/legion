@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "protoredact",
     srcs = ["protoredact.go"],
-    importpath = "github.com/sjawhar/legion/atefake/internal/fork/protoredact",
+    importpath = "github.com/cybermonklabs/legion/packages/atefake/internal/fork/protoredact",
     visibility = ["//packages/atefake:__subpackages__"],
     deps = [
         "@org_golang_google_protobuf//proto",

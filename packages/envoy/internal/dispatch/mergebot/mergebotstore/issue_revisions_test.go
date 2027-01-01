@@ -78,8 +78,8 @@ func TestIssueRevisionsReadsOnlyRequestedIssuesAndTheirHeads(t *testing.T) {
 	}
 	_, foundMissing := got["ACME-9999"]
 	_, foundUnrequested := got["ACME-52"]
-	if len(got) != 51 || got["ACME-51"] != "0/0/0/" || foundMissing || foundUnrequested ||
-		!strings.HasPrefix(got["ACME-1"], "19/17/101/") || len(got["ACME-1"]) != 42 {
+	if len(got) != 51 || got["ACME-51"] != "0/0/0//" || foundMissing || foundUnrequested ||
+		!strings.HasPrefix(got["ACME-1"], "19/17/101/") || !strings.HasSuffix(got["ACME-1"], "/") || len(got["ACME-1"]) != 43 {
 		t.Fatalf("unexpected revision data: %v", got)
 	}
 	if sent.SQL == "" {

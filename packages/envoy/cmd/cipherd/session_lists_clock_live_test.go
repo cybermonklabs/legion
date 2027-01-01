@@ -23,6 +23,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 	"github.com/cybermonklabs/legion/packages/envoy/testpool"
 )
@@ -66,9 +67,13 @@ func TestAListEndsWithItsLoginWhateverTheAuthServicesClockSays(t *testing.T) {
 			moved := func() time.Time { return time.Now().Add(ahead) }
 			answers := map[string]oauthwire.Introspection{}
 			for token, key := range map[string]string{"first": project, "other": otherProject} {
+				authority, err := native.EncodeTokenAnswer(native.TokenAnswer{Scope: oauthwire.ProjectScopeNamed, Projects: []string{key}, OnBehalfOf: "person:" + person})
+				if err != nil {
+					t.Fatal(err)
+				}
 				answers[token] = oauthwire.Introspection{Active: true, Session: session, Person: person, ClientID: oauthwire.ExchangeClientID,
 					ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{key}, Thumbprint: thumbprint,
-					ExpiresAt: moved().Add(tokenLasts).Unix(), ValidFor: new(int64(8)),
+					ExpiresAt: moved().Add(tokenLasts).Unix(), ValidFor: new(int64(8)), Authority: authority,
 					Path: oauthwire.SessionPath{Path: "native", Programs: []string{"legacy", "native"}}}
 			}
 			var unread atomic.Int64
@@ -91,7 +96,7 @@ func TestAListEndsWithItsLoginWhateverTheAuthServicesClockSays(t *testing.T) {
 					}
 					return id, differs, err
 				},
-				NativeGrant: natsgrant.Session, Now: moved,
+				NativeGrant: natsgrant.NativeSession, Now: moved,
 			})
 			if err != nil {
 				t.Fatal(err)

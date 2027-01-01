@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/deliveryrank"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -75,7 +76,7 @@ func (s *Server) publishPendingRankOrder(ctx context.Context) (bool, error) {
 		if slices.Equal(previous, order.Keys) {
 			return nil
 		}
-		event, err := s.RankOrderEvent(ctx, tx, project, model.Actor{Kind: "system", ID: "dispatch"}, order)
+		event, err := issuekit.Of(s.Server).RankOrderEvent(ctx, tx, project, model.Actor{Kind: "system", ID: "dispatch"}, order)
 		if err != nil {
 			return err
 		}

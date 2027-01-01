@@ -606,7 +606,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 			return trace, false
 		})
 		passCallWait(t, row.callClock, callWait(t), "the drain wait's read of the connection")
-		passCallWaitOnceParked(t, row.callClock, stopping, "the unsubscribe that ends the drain wait", drainUnsubscribe...)
+		passCallWaitOnceParked(t, row.callClock, stopping, "the unsubscribe that ends the drain wait", 1, drainUnsubscribe...)
 		testwait.Returns(t, "the stop to return once the call clock passed its drain wait's read and unsubscribe", func() { <-stopped })
 		testnats.RequireLockHeld(t, row.conn)
 	})
@@ -791,10 +791,11 @@ var (
 	handBackPublish  = []string{"(*intakeDelivery).publishHandBack."}
 )
 
-func parkedCall(caller uint64, frames ...string) (string, bool) {
+func parkedCalls(caller uint64, want int, frames ...string) (string, bool) {
 	header := fmt.Sprintf("goroutine %d ", caller)
 	createdBy := fmt.Sprintf("\ncreated by github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery.callNATS[...] in goroutine %d\n", caller)
 	var reading []string
+	parked := 0
 	for _, trace := range goroutinetest.Traces() {
 		switch {
 		case strings.HasPrefix(trace, header):
@@ -802,7 +803,7 @@ func parkedCall(caller uint64, frames ...string) (string, bool) {
 		case strings.Contains(trace, createdBy):
 			named := !slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(trace, frame) })
 			if named && parkedOnALock(trace) {
-				return trace, true
+				parked++
 			}
 			reading = append(reading, trace)
 		}
@@ -810,13 +811,13 @@ func parkedCall(caller uint64, frames ...string) (string, bool) {
 	if len(reading) == 0 {
 		return fmt.Sprintf("goroutine %d has returned, and no call to NATS it made still runs", caller), false
 	}
-	return strings.Join(reading, "\n\n"), false
+	return fmt.Sprintf("%d of %d such calls wait for a lock:\n%s", parked, want, strings.Join(reading, "\n\n")), parked >= want
 }
 
-func passCallWaitOnceParked(t *testing.T, c *clocktest.Fake, caller uint64, what string, frames ...string) {
+func passCallWaitOnceParked(t *testing.T, c *clocktest.Fake, caller uint64, what string, parked int, frames ...string) {
 	t.Helper()
-	testwait.Until(t, what+" to wait for a lock on the goroutine callNATS started for it", func() (string, bool) {
-		return parkedCall(caller, frames...)
+	testwait.Until(t, fmt.Sprintf("%s to wait for a lock on the goroutine callNATS started for it, %d such call(s) in all", what, parked), func() (string, bool) {
+		return parkedCalls(caller, parked, frames...)
 	})
 	passCallWait(t, c, callWait(t), what)
 }

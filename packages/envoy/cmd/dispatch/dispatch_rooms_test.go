@@ -5,10 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
-	"reflect"
-	"runtime"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
@@ -55,15 +51,6 @@ func (p *dispatchProcess) profiled(t *testing.T, path string) []byte {
 	return body
 }
 
-func (p *dispatchProcess) goroutines(t *testing.T) []string {
-	t.Helper()
-	stacks := string(p.profiled(t, "/debug/pprof/goroutine?debug=2"))
-	if !strings.HasPrefix(stacks, "goroutine ") {
-		t.Fatalf("Dispatch's profiler answered no goroutine stacks: %.300q", stacks)
-	}
-	return strings.Split(strings.TrimSpace(stacks), "\n\n")
-}
-
 func (p *dispatchProcess) roomFigures(t *testing.T) docs.RoomFigures {
 	t.Helper()
 	body := p.profiled(t, "/debug/vars")
@@ -74,29 +61,6 @@ func (p *dispatchProcess) roomFigures(t *testing.T) docs.RoomFigures {
 		t.Fatalf("read the rooms Dispatch holds: %v: %.200q", err, body)
 	}
 	return *vars.Rooms
-}
-
-func (p *dispatchProcess) goroutinesIn(t *testing.T, frames ...string) []string {
-	t.Helper()
-	return holding(p.goroutines(t), frames...)
-}
-
-func holding(traces []string, frames ...string) []string {
-	var held []string
-	for _, trace := range traces {
-		if !slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(trace, frame) }) {
-			held = append(held, trace)
-		}
-	}
-	return held
-}
-
-func functionName(function any) string {
-	named := func(function any) string { return runtime.FuncForPC(reflect.ValueOf(function).Pointer()).Name() }
-	if own, ours := strings.CutPrefix(named(function), strings.TrimSuffix(named(functionName), "functionName")); ours {
-		return "main." + own
-	}
-	return named(function)
 }
 
 func TestDispatchRoomsReportsTheRoomsHeld(t *testing.T) {

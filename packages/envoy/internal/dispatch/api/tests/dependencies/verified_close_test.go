@@ -5,6 +5,7 @@ package dependencies_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -46,6 +48,8 @@ func aCloseRepeatsWhileItsTreeIsHeld(t *testing.T) {
 		return hold(t, rig.Database, func(ctx context.Context, tx pgx.Tx) error { return exclusive(issue).take(ctx, tx) })
 	}
 	const askedByAnAttempt = 2
+	registry := metrics.New()
+	api.ServerDepsForTest(rig.Served).TreeLocks.Trees = registry.NewFixedHistogram("trees", "The issue trees that each write needed.", []float64{1})
 
 	held := holding()
 	refused := start(t, rig.Handler, closes(), nil).answers(t)
@@ -53,6 +57,9 @@ func aCloseRepeatsWhileItsTreeIsHeld(t *testing.T) {
 	apitest.CloseCheckStatus(t, rig.Database, issue, "triage", false)
 	if attempts := asked.Load() / askedByAnAttempt; attempts < 2 {
 		t.Errorf("the close gave up after %d attempts, want one repeat at least", attempts)
+	}
+	if counted := string(registry.Text("trees")); !strings.Contains(counted, "\ntrees_sum 1\ntrees_count 1\n") {
+		t.Errorf("the refused close, which needed one tree, is counted as:\n%s", counted)
 	}
 	held.release(t)
 

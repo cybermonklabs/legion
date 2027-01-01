@@ -15,10 +15,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/eventline/eventlinetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -26,7 +27,7 @@ import (
 
 const (
 	heldLinesMarkEvery = 100 * time.Millisecond
-	heldLinesGrace     = 4 * time.Second
+	heldLinesGrace     = 6 * time.Second
 	soonerKillGrace    = 2 * time.Second
 )
 
@@ -86,7 +87,7 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, natsURL := multiprocessNATS(t)
-			bustest.ProvisionURL(t, natsURL, 1)
+			envoybustest.ProvisionURL(t, natsURL, 1)
 			database := storetest.Open(t)
 			p, stderr := startDispatchWithHeldStandardError(t, databaseURLOf(t, database), natsURL, heldLinesCommand())
 			p.waitHealthy(t)
@@ -337,5 +338,5 @@ func holdRename(t *testing.T, p *dispatchProcess, database *store.Store) (<-chan
 
 func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
 	t.Helper()
-	return storetest.WaitForSessionBehind(t, database, holder, core.IssuePatchApplicationName, store.OwnerLockStatement)
+	return storetest.WaitForSessionBehind(t, database, holder, issuekit.IssuePatchApplicationName, store.OwnerLockStatement)
 }

@@ -24,7 +24,7 @@ func (s *Server) postRelatedSearchV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
-	request := core.V2Body[core.RelatedRequest](r)
+	request := core.V2Body[RelatedRequest](r)
 	if length := text.Units16(request.Title); length > contracts.IssueTitleMax {
 		core.CapExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return

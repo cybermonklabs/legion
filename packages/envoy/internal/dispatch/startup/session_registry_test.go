@@ -12,6 +12,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -106,6 +107,56 @@ func TestPublisherSessionExcludesAnnouncersWithoutATransactionAndMarksOnItsOwnin
 	}
 	if held, err := announcer.publish(ctx); err != nil || held || len(publisher.items) != 1 {
 		t.Fatalf("publish while another transaction holds the key: held %t, envelopes %d, %v", held, len(publisher.items), err)
+	}
+}
+
+func TestPublisherGivesItsConnectionBackAsNew(t *testing.T) {
+	t.Parallel()
+	for name, elsewhere := range map[string]bool{"with its lock": false, "while another process holds its lock": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := storetest.Open(t)
+			if _, err := database.Pool.Exec(ctx, `insert into server_build_announcements (commit, tuple_kinds) values ($1, $2)`, c1, buildKinds[c1]); err != nil {
+				t.Fatal(err)
+			}
+			if elsewhere {
+				holder, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+				if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, advisorystore.BuildAnnounceKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pool := storetest.SingleConnection(t, database).Pool
+			announcer := New(serving(pool, &recordingPublisher{}, c1))
+			storetest.RequireSameConnections(t, pool, func() {
+				if held, err := announcer.publish(ctx); err != nil || held == elsewhere {
+					t.Fatalf("publish: held %t, %v; want held %t", held, err, !elsewhere)
+				}
+			})
+		})
+	}
+}
+
+//nolint:paralleltest // it installs the process's lock timers (advisorystore.Instrument), which every registry take of the test binary reaches.
+func TestPublisherEndsItsLocksHoldOnTheConnectionItGivesBack(t *testing.T) {
+	ctx := testwait.Context(t)
+	pool := storetest.SingleConnection(t, storetest.Open(t)).Pool
+	announcer := New(serving(pool, &recordingPublisher{}, c1))
+	registry := metrics.New()
+	advisorystore.Instrument(registry)
+	storetest.RequireSameConnections(t, pool, func() {
+		if held, err := announcer.publish(ctx); err != nil || !held {
+			t.Fatalf("publish: held %t, %v", held, err)
+		}
+	})
+	const metric = "envoy_dispatch_advisory_lock_hold_seconds"
+	want := metric + `_count{lock="build-announce"} 1`
+	if text := string(registry.Text(metric)); !strings.Contains(text, want+"\n") {
+		t.Errorf("%s has no line %q after one pass; it reads:\n%s", metric, want, text)
 	}
 }
 

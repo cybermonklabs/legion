@@ -118,7 +118,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	for _, m := range migrations {
 		var sql strings.Builder
 		sql.WriteString("create table if not exists schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), name text, checksum text, applied_checksum text);\n")
-		sql.WriteString(m.SQL)
+		if !strings.HasPrefix(m.SQL, "-- pgmigrate:baseline") { sql.WriteString(m.SQL) }
 		fmt.Fprintf(&sql, "\ninsert into schema_migrations (version, name, checksum, applied_checksum) values (%d, '%s', '%s', '%s');\n", m.Version, m.RecordedName, m.RecordedChecksum, m.Applied)
 		command := psql(ctx, s.databaseURL, "--no-psqlrc", "--quiet", "--single-transaction", "-v", "ON_ERROR_STOP=1")
 		command.Stdin = strings.NewReader(sql.String())

@@ -4,6 +4,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerAskDeclines } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Ask, AskRead, InboxRow } from "../../api/types";
@@ -20,6 +21,8 @@ import {
   shortRow,
   widenToReadingPane,
 } from "./inbox-page-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

@@ -5,15 +5,15 @@
 # must fail: TestTheVerifierRefuses/fanout-lane-residual-operator-grant
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -17,7 +17,6 @@
+@@ -16,7 +16,6 @@
+ 
  	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
  	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/stores"
- 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 -	"github.com/cybermonklabs/legion/packages/envoy/natscred"
  	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
  	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
  	"github.com/cybermonklabs/legion/packages/envoy/natslayout/reviewed"
-@@ -430,7 +429,7 @@
+@@ -510,7 +509,7 @@
  }
  
  func heldOperator(o natslayout.Occupant) bool {

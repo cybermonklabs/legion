@@ -9,8 +9,10 @@
 # host_compatible_toolchain; Gazelle reads the same file). This script finds that repository and
 # the SDK's through `bazel mod dump_repo_mapping`, fetches both with `bazel fetch --repo` and reads
 # the output base with `bazel info`: none of the three loads or analyses a target, so they add no
-# analysis that a later command would discard. They pass no startup option, so the server they
-# start takes the rc startup line every later Bazel command of the job takes, and none replaces it.
+# analysis that a later command would discard. Their server serves the job's later commands, so they
+# give the startup option Build and test gives: an 8 GiB heap where LEGION_TESTED_BUILD_SERVICE is
+# true and the job may request an OIDC token, since Build and test signs in to the build service
+# there (ci-build-and-test.sh). A different option would make Bazel restart the server later.
 #
 # Then, as setup-go does: GOTOOLCHAIN=local into $GITHUB_ENV, and the SDK's bin and `go env
 # GOPATH`'s bin onto $GITHUB_PATH (the GOPATH bin first, as setup-go leaves them). GOROOT goes into
@@ -32,6 +34,12 @@ fail() {
 started=$(date +%s%N)
 want=$(bash "$(dirname "${BASH_SOURCE[0]}")/go-version.sh")
 
+startup=()
+if [[ ${LEGION_TESTED_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} &&
+      -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]]; then
+  startup=(--host_jvm_args=-Xmx8g)
+fi
+
 # Bazel writes its client's environment into the build events of a command that writes them, and
 # a server these commands start serves the job's later commands: neither holds the OIDC request.
 unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
@@ -40,7 +48,7 @@ unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 # The map is one JSON object of names to canonical names, neither of which holds a quote.
 mapped() {
   local map
-  map=$(bazel mod --lockfile_mode=error dump_repo_mapping "$1") ||
+  map=$(bazel "${startup[@]}" mod --lockfile_mode=error dump_repo_mapping "$1") ||
     fail "bazel mod dump_repo_mapping '$1' failed (its output is above)"
   [[ $map =~ \"$2\":\"([^\"]+)\" ]] ||
     fail "the repository map of '${1:-the main repository}' names no $2"
@@ -48,14 +56,14 @@ mapped() {
 }
 
 fetch() {
-  bazel fetch --config=ci --repo="@@$1" ||
+  bazel "${startup[@]}" fetch --config=ci --repo="@@$1" ||
     fail "bazel fetch --repo=@@$1 failed (its output is above)"
 }
 
 rules_go=$(mapped '' rules_go)
 label_repo=$(mapped "$rules_go" go_host_compatible_sdk_label)
 fetch "$label_repo"
-output_base=$(bazel info --config=ci output_base) ||
+output_base=$(bazel "${startup[@]}" info --config=ci output_base) ||
   fail "bazel info output_base failed (its output is above)"
 defs="$output_base/external/$label_repo/defs.bzl"
 [ -f "$defs" ] || fail "bazel fetch --repo=@@$label_repo left no $defs"

@@ -10,8 +10,8 @@
  			return fmt.Errorf("natslayout: the catch-up storage call %s is no read of %s, whose records the move tool alone writes", c.Call, c.Target)
  		}
  		if strings.HasPrefix(c.Call, jsAPI) || strings.HasPrefix(c.Call, jsAck) {
--			if stream, consumer := jsNames(c.Call); stream != target.stream || (target.durable != "" && consumer != target.durable) {
-+			if stream, consumer := jsNames(c.Call); target.durable != "" && (stream != target.stream || consumer != target.durable) {
+-			if stream, _ := jsNames(c.Call); stream != target {
++			if false {
  				return fmt.Errorf("natslayout: the catch-up storage call %s does not name its target %s", c.Call, c.Target)
  			}
  			continue

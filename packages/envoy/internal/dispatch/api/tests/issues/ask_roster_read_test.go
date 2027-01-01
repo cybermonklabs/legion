@@ -95,14 +95,14 @@ func TestAnAskListAnswersTheNewerRosterAnotherProcessStoredWhileItHeldItsSnapsho
 			served.Rosters.Ttl = apitest.PastTheRun
 			other, _ := secondRouteStatusServer(t, served)
 			testserver.OpenAskAs(t, handler, apitest.RoutedIssueKey(t, handler, "session:s1"), "s1", "Routed question?")
-			apitest.RoundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
+			apitest.RoundTripSeedRead[json.RawMessage](t, handler, "/api/v2/agents")
 			testserver.ExpireStoredRoster(t, served)
 			before := roster.Lookups.Load()
 			snapshot.Act = func() {
-				apitest.RoundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
+				apitest.RoundTripSeedRead[json.RawMessage](t, handler, "/api/v2/agents")
 				testserver.ExpireStoredRoster(t, served)
 				roster.End("s1")
-				apitest.RoundTripSeedRead[json.RawMessage](t, other, "/api/v1/agents")
+				apitest.RoundTripSeedRead[json.RawMessage](t, other, "/api/v2/agents")
 			}
 			snapshot.Armed.Store(true)
 			read := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.RoutedListTargets[index], nil, "alice")

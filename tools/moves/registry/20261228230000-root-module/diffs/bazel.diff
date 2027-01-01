@@ -1,36 +1,8 @@
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 53e07bbb51981ddaac866b634873d76bb16df140..e29bb0c3ce17f09b94e44d1be43a298ba4680995 100644
+index 353cffd24f533b2f8d6f11885ea6bea68e1e044f..778c4c2ce823cf6e937dbdbca3feae6255ceea93 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -127,7 +127,7 @@ harness_test(
-     src = ".github/scripts/check-gitleaks-version.sh",
-     data = [
-         ".github/scripts/release-push.sh",
--        "//packages/daemon:go.mod",
-+        "go.mod",
-     ],
- )
- 
-@@ -357,8 +357,8 @@ _CI_REQUIRED_PARTS = [
-         ["ci_required_test.NativeVetTest"],
-     ),
-     (
--        "ci_required_workspace_test",
--        ["ci_required_test.WorkspaceInputsTest"],
-+        "ci_required_module_test",
-+        ["ci_required_module_test"],
-     ),
-     (
-         "ci_required_guards_test",
-@@ -384,6 +384,7 @@ _CI_REQUIRED_PARTS = [
-             ".github/scripts/ci-required.py",
-             ".github/scripts/ci-steps/select-affected-targets.sh",
-             ".github/scripts/ci_package_parts_test.py",
-+            ".github/scripts/ci_required_module_test.py",
-             ".github/scripts/ci_required_test.py",
-             ".github/scripts/full-ci-earlier-run.py",
-             ".github/workflows/ci.yaml",
-@@ -497,6 +498,38 @@ tool_harness_test(
+@@ -398,6 +398,39 @@ tool_harness_test(
      tools = ["git"],
  )
  
@@ -56,6 +28,7 @@ index 53e07bbb51981ddaac866b634873d76bb16df140..e29bb0c3ce17f09b94e44d1be43a298b
 +        ".github/scripts/release-bump.sh",
 +        ".github/scripts/release-plan.sh",
 +        ".github/scripts/release-plan-envoy-infra.sh",
++        ".github/scripts/release-push.sh",
 +        "//bazel/sh:test-lib.sh",
 +    ],
 +    tags = ["block-network"],
@@ -69,7 +42,7 @@ index 53e07bbb51981ddaac866b634873d76bb16df140..e29bb0c3ce17f09b94e44d1be43a298b
  # keep
  harness_test(
      name = "bazel_cache_reuse_test",
-@@ -1059,6 +1092,11 @@ workspace_sources(
+@@ -872,6 +905,11 @@ workspace_sources(
      kind = "gazelle",
  )
  
@@ -81,12 +54,14 @@ index 53e07bbb51981ddaac866b634873d76bb16df140..e29bb0c3ce17f09b94e44d1be43a298b
  filegroup(
      name = "bazel_pins",
      srcs = [".bazelversion"],
-@@ -1119,17 +1157,8 @@ genrule(
+@@ -932,19 +970,8 @@ genrule(
  filegroup(
      name = "go_work",
      srcs = [
 -        "go.work",
 -        "go.work.sum",
+-        "//packages/atefake:go.mod",
+-        "//packages/atefake:go.sum",
 -        "//packages/daemon:go.mod",
 -        "//packages/daemon:go.sum",
 -        "//packages/daemon/stockgit:go.mod",
@@ -102,7 +77,7 @@ index 53e07bbb51981ddaac866b634873d76bb16df140..e29bb0c3ce17f09b94e44d1be43a298b
      visibility = ["//visibility:public"],
  )
 diff --git a/MODULE.bazel b/MODULE.bazel
-index b83385991c9e892bab6dc3c53084f12128d38a97..b5e1dd975ef8f64c4294c352e725c79cffdc98f7 100644
+index d3b4ed55bead23f2f184a417e7d0a2a5d2c538a2..b301af25fd85e670f6dd68f5c09585e070a8110d 100644
 --- a/MODULE.bazel
 +++ b/MODULE.bazel
 @@ -6,6 +6,7 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
@@ -176,18 +151,18 @@ index b83385991c9e892bab6dc3c53084f12128d38a97..b5e1dd975ef8f64c4294c352e725c79c
 -go_deps.from_file(go_work = "//:go.work")
 -
 +go_deps.from_file(go_mod = "//:go.mod")
- go_deps.module(
-     path = "go.ate.dev/substrate",
-     version = "v0.0.0-20261222091443-ef10c1dfc027",
-@@ -176,7 +150,6 @@ go_deps.module(
-     sum = "h1:eXZMLsu+3MLEPJyGJkolqtVrteZfQdUpOWj6LTiDl/E=",
-     version = "v2.8.1",
+ go_deps.archive_override(
+     patch_strip = 1,
+     patches = ["//patches:substrate-fork-sources.patch"],
+@@ -167,7 +141,6 @@ go_deps.archive_override(
+     strip_prefix = "github.com/sjawhar/substrate@v0.0.0-20261222091443-ef10c1dfc027",
+     urls = ["https://proxy.golang.org/github.com/sjawhar/substrate/@v/v0.0.0-20261222091443-ef10c1dfc027.zip"],
  )
 -
  go_deps.gazelle_override(
      directives = [
          "gazelle:build_file_name BUILD.bazel",
-@@ -222,6 +195,7 @@ go_deps.module_override(
+@@ -213,6 +186,7 @@ go_deps.module_override(
      patches = ["//patches:nats-server-stamp.patch"],
      path = "github.com/nats-io/nats-server/v2",
  )
@@ -195,7 +170,7 @@ index b83385991c9e892bab6dc3c53084f12128d38a97..b5e1dd975ef8f64c4294c352e725c79c
  # The upstream native parser tests need HuJSON; no workspace package imports it.
  go_deps.module(
      indirect = True,
-@@ -235,6 +209,7 @@ use_repo(
+@@ -226,6 +200,7 @@ use_repo(
      "com_authelia_provider_oauth2",
      "com_github_1password_onepassword_sdk_go",
      "com_github_anthropics_anthropic_sdk_go",
@@ -203,7 +178,7 @@ index b83385991c9e892bab6dc3c53084f12128d38a97..b5e1dd975ef8f64c4294c352e725c79c
      "com_github_aws_aws_sdk_go_v2",
      "com_github_aws_aws_sdk_go_v2_config",
      "com_github_aws_aws_sdk_go_v2_credentials",
-@@ -257,8 +232,10 @@ use_repo(
+@@ -249,8 +224,10 @@ use_repo(
      "com_github_go_jose_go_jose_v4",
      "com_github_go_logr_logr",
      "com_github_go_logr_stdr",
@@ -214,15 +189,15 @@ index b83385991c9e892bab6dc3c53084f12128d38a97..b5e1dd975ef8f64c4294c352e725c79c
      "com_github_google_pprof",
      "com_github_google_uuid",
      "com_github_googleapis_enterprise_certificate_proxy",
-@@ -275,6 +252,7 @@ use_repo(
-     "com_github_jackc_puddle_v2",
-     "com_github_klauspost_compress",
+@@ -269,6 +246,7 @@ use_repo(
+     "com_github_moby_moby_api",
+     "com_github_moby_moby_client",
      "com_github_nats_io_jwt_v2",
 +    "com_github_nats_io_nack",
      "com_github_nats_io_nats_go",
      "com_github_nats_io_nats_server_v2",
      "com_github_nats_io_nkeys",
-@@ -283,6 +261,8 @@ use_repo(
+@@ -277,6 +255,8 @@ use_repo(
      "com_github_pganalyze_pg_query_go_v6",
      "com_github_pires_go_proxyproto",
      "com_github_pmezard_go_difflib",
@@ -231,7 +206,7 @@ index b83385991c9e892bab6dc3c53084f12128d38a97..b5e1dd975ef8f64c4294c352e725c79c
      "com_github_pulumi_pulumi_aws_sdk_v7",
      "com_github_pulumi_pulumi_command_sdk",
      "com_github_pulumi_pulumi_docker_sdk_v5",
-@@ -553,6 +533,8 @@ change_base(
+@@ -548,6 +528,8 @@ change_base(
      name = "pmdoc_base",
      archive = True,
      paths = [
@@ -239,8 +214,8 @@ index b83385991c9e892bab6dc3c53084f12128d38a97..b5e1dd975ef8f64c4294c352e725c79c
 +        "go.sum",
          "packages/envoy/checknames/",
          "packages/envoy/cievidence/",
-         "packages/envoy/commitid/",
-@@ -586,6 +568,8 @@ change_base(
+         "packages/envoy/clock/",
+@@ -582,6 +564,8 @@ change_base(
  change_base(
      name = "pmdoc_base_modules",
      paths = [
@@ -249,8 +224,18 @@ index b83385991c9e892bab6dc3c53084f12128d38a97..b5e1dd975ef8f64c4294c352e725c79c
          "packages/envoy/go.mod",
          "packages/envoy/go.sum",
      ],
+@@ -692,8 +676,8 @@ use_repo(
+     "dispatch_previous_release_source",
+     "dispatch_release_recipes",
+     "dispatch_rollback_floor_release_source",
+-    "dispatch_upgrade_older_writer_source",
+     "dispatch_upgrade_newer_writer_source",
++    "dispatch_upgrade_older_writer_source",
+ )
+ 
+ workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
 diff --git a/bazel/casecap/BUILD.bazel b/bazel/casecap/BUILD.bazel
-index cf91adb108bc40c8b9c130a09d71a15aa923be59..817a400bfe6c864b3b9ddc84a688347f6632aa23 100644
+index 711da532144661d69c002925ba890fb85d395ccc..111c1fd1dcda73feda3c92f6e732bcea7151f308 100644
 --- a/bazel/casecap/BUILD.bazel
 +++ b/bazel/casecap/BUILD.bazel
 @@ -23,7 +23,7 @@ exports_files(
@@ -305,7 +290,7 @@ index 291f11f79313f325e02f03c670da0808e45e0c32..ed9e677fcecbe630d04bce6aae0b18fe
  
  func main() {}
 diff --git a/bazel/go/BUILD.bazel b/bazel/go/BUILD.bazel
-index 8217a3397943f45696ae67c1370ae23a5a20396f..69624b9af8288279d0cd11f1c322369fb00813ff 100644
+index 462e39f3608dfd7a2f55b8c04e6f4392e4e7661b..18663789b5fea4c6616aa41ea9352fa4607c0d2e 100644
 --- a/bazel/go/BUILD.bazel
 +++ b/bazel/go/BUILD.bazel
 @@ -4,9 +4,8 @@ load("//bazel:tree_files.bzl", "tree_files")
@@ -319,7 +304,7 @@ index 8217a3397943f45696ae67c1370ae23a5a20396f..69624b9af8288279d0cd11f1c322369f
  load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test")
  
  _TRACKED_GO_MOD_FILES = "@legion_workspace_packages//:tracked-go-mod-files"
-@@ -174,7 +173,7 @@ harness_test(
+@@ -175,7 +174,7 @@ harness_test(
      size = "small",
      src = "module-proxy.test.sh",
      data = [
@@ -328,7 +313,7 @@ index 8217a3397943f45696ae67c1370ae23a5a20396f..69624b9af8288279d0cd11f1c322369f
          "module-proxy.sh",
          "//bazel/tools:go-module-pinned.sh",
      ],
-@@ -255,39 +254,18 @@ exports_files(
+@@ -248,40 +247,18 @@ exports_files(
      visibility = ["//visibility:public"],
  )
  
@@ -336,6 +321,7 @@ index 8217a3397943f45696ae67c1370ae23a5a20396f..69624b9af8288279d0cd11f1c322369f
 +go_import_skeleton(
      name = "workspace_import_skeleton",
 -    srcs = [
+-        "//packages/atefake:go_import_tree",
 -        "//packages/daemon:go_import_tree",
 -        "//packages/envoy:go_import_tree",
 -        "//tools:go_import_tree",
@@ -374,7 +360,26 @@ index 8217a3397943f45696ae67c1370ae23a5a20396f..69624b9af8288279d0cd11f1c322369f
      env = {"LEGION_HARNESS_READONLY_RUNFILES": "yes"},
      tags = ["block-network"],
  )
-@@ -299,17 +277,16 @@ tree_files(
+@@ -296,11 +273,6 @@ tree_files(
+     name = "go_pins",
+     srcs = ["//:tree"],
+     name_suffixes = ["Dockerfile"],
+-    paths = [
+-        "packages/daemon/go.mod",
+-        "packages/envoy/go.mod",
+-        "packages/envoy/infra/go.mod",
+-    ],
+ )
+ 
+ harness_test(
+@@ -311,23 +283,22 @@ harness_test(
+     data = [
+         ":go_pins",
+         "//:.github/actions/setup-bazel/go-version.sh",
+-        "//:go.work",
++        "//:go.mod",
+     ],
+     tags = ["block-network"],
  )
  
  tool_harness_test(
@@ -396,7 +401,7 @@ index 8217a3397943f45696ae67c1370ae23a5a20396f..69624b9af8288279d0cd11f1c322369f
      ],
      tags = ["block-network"],
      tools = [
-@@ -319,16 +296,16 @@ tool_harness_test(
+@@ -337,16 +308,16 @@ tool_harness_test(
  )
  
  tool_harness_test(
@@ -416,7 +421,7 @@ index 8217a3397943f45696ae67c1370ae23a5a20396f..69624b9af8288279d0cd11f1c322369f
          "testdata/node_modules/hidden/go.mod",
          ":go_mod_files",
      ],
-@@ -338,34 +315,3 @@ tool_harness_test(
+@@ -356,34 +327,3 @@ tool_harness_test(
          "jq",
      ],
  )
@@ -769,14 +774,62 @@ index 0000000000000000000000000000000000000000..1327db695e7cfb0aad6ea9bac6cb9742
 +refuses 'node_modules/hidden/go.mod: replace example.com/dependency => ../../workspace: ' "${modules[@]}" node_modules/hidden/go.mod
 +printf '%s\0' "${modules[@]#./}" > tracked
 +"$checker" "$work/tracked" "${modules[@]}"
+diff --git a/bazel/go/check-go-pins.sh b/bazel/go/check-go-pins.sh
+index c6b56f3252b9e752ec67c9241fa5346168a82a90..0a2d21364eb37352ae23ac823a716819e2b211e7 100755
+--- a/bazel/go/check-go-pins.sh
++++ b/bazel/go/check-go-pins.sh
+@@ -1,27 +1,19 @@
+ #!/usr/bin/env bash
+-# check-go-pins.sh <go.mod or Dockerfile>...
++# check-go-pins.sh <Dockerfile>...
+ #
+-# Fails when a file names another Go than go.work does: a go.mod whose Go a release workflow builds
+-# with (go-version-file), or a Dockerfile's `FROM golang:` or `ARG GO_VERSION=`. The tests run on the
+-# Go of go.work, so a build with another Go ships what no test ran.
++# Fails when a Dockerfile's `FROM golang:` or `ARG GO_VERSION=` names another Go than the root go.mod
++# does. The tests and the release workflows run on the Go of the root go.mod, so an image built with
++# another Go ships what no test ran.
+ set -euo pipefail
+ 
+-go_of() {
+-  bash .github/actions/setup-bazel/go-version.sh "$1"
+-}
+-
+-want=$(go_of go.work)
++want=$(bash .github/actions/setup-bazel/go-version.sh go.mod)
+ status=0 images=0
+ for path in "$@"; do
+-  if [[ $path == */go.mod ]]; then
+-    pins=$(go_of "$path")
+-  else
+-    pins=$(sed -nE -e 's/^FROM (.*[ /])?golang[:@]([^-@ ]*).*$/\2/p' -e 's/^ARG GO_VERSION=(.*)$/\1/p' "$path")
+-    [[ -z $pins ]] || images=$((images + 1))
+-  fi
++  pins=$(sed -nE -e 's/^FROM (.*[ /])?golang[:@]([^-@ ]*).*$/\2/p' -e 's/^ARG GO_VERSION=(.*)$/\1/p' "$path")
++  [[ -z $pins ]] || images=$((images + 1))
+   while read -r pin; do
+     [[ -z $pin || $pin == "$want" ]] && continue
+-    printf '%s: names Go %s, and go.work names Go %s\n' "$path" "$pin" "$want" >&2
++    printf '%s: names Go %s, and the root go.mod names Go %s\n' "$path" "$pin" "$want" >&2
+     status=1
+   done <<<"$pins"
+ done
+@@ -29,5 +21,5 @@ if ((images == 0)); then
+   echo 'check-go-pins: no Dockerfile names a Go, so no image was compared' >&2
+   status=1
+ fi
+-printf 'Go %s: compared %d files, of which %d are Dockerfiles that name a Go\n' "$want" "$#" "$images"
++printf 'Go %s: compared %d Dockerfiles, of which %d name a Go\n' "$want" "$#" "$images"
+ exit "$status"
 diff --git a/bazel/go/check-go-work-sum-held-module.test.sh b/bazel/go/check-go-work-sum-held-module.test.sh
 deleted file mode 100755
-index 10e5fd52515f3380cddafe9b1c0784082aba97fe..0000000000000000000000000000000000000000
+index b84e7b4e6621cd05437a770f78c2809d9c71f4d1..0000000000000000000000000000000000000000
 --- a/bazel/go/check-go-work-sum-held-module.test.sh
 +++ /dev/null
-@@ -1,34 +0,0 @@
+@@ -1,35 +0,0 @@
 -#!/usr/bin/env bash
 -set -euo pipefail
+-echo 'check_go_work_sum_held_module_test runs the checksum check on a held module outside the three workspace source trees and verifies that tidy keeps the requirement used by its source.'
 -
 -skeleton=$PWD/$1
 -held=$2
@@ -868,7 +921,7 @@ index e7838270c0828b7beb41bbe5d3ee8a705b8fb5d1..00000000000000000000000000000000
 -done
 -exit "$status"
 diff --git a/bazel/go/deletion-check.sh b/bazel/go/deletion-check.sh
-index ee8291470fcc098d9d2f2a4e31a37ca7fe039b31..264c5c6d4efa48d7a299f3e3320b1370238dab65 100755
+index 1822c51c26f076869e13c33163d4029a36ce2f0c..55c8b0229bdb7392e11ad1d7d2c2c617521d3e71 100755
 --- a/bazel/go/deletion-check.sh
 +++ b/bazel/go/deletion-check.sh
 @@ -128,9 +128,9 @@ EOF
@@ -936,7 +989,7 @@ index 3355e07012c3274f82426b9308846d83869af03d..56b1a00a72af98a355cb799c651f12fc
  )
  
 diff --git a/bazel/go/internal/seedcache/BUILD.bazel b/bazel/go/internal/seedcache/BUILD.bazel
-index a3e043a4af208ffb99e68e845cfd924a185e3de8..6ec6d65f87500d614946f3b9c65fc93773b20f22 100644
+index 18a05a73e028b8840a6900010f9c9ce255b605cc..c23e80e470001aa5506c324b530424bf39fbeaa1 100644
 --- a/bazel/go/internal/seedcache/BUILD.bazel
 +++ b/bazel/go/internal/seedcache/BUILD.bazel
 @@ -1,11 +1,11 @@
@@ -954,7 +1007,7 @@ index a3e043a4af208ffb99e68e845cfd924a185e3de8..6ec6d65f87500d614946f3b9c65fc937
  )
  
 diff --git a/bazel/go/module-proxy.sh b/bazel/go/module-proxy.sh
-index d770828bd8fcb42ccd8042fd6087b2c46db06b71..a011abea13ee084b1154e4e932a59e6aae9d7f5d 100755
+index a1f877bda5cb3dc42c91370b8d1dc844aedf01be..cf7920b25d98f00c75ce8faed12c22679dfa3ee5 100755
 --- a/bazel/go/module-proxy.sh
 +++ b/bazel/go/module-proxy.sh
 @@ -8,7 +8,6 @@ out=$4
@@ -1033,7 +1086,7 @@ index d770828bd8fcb42ccd8042fd6087b2c46db06b71..a011abea13ee084b1154e4e932a59e6a
    exit 0
  fi
  
-@@ -202,6 +159,13 @@ else
+@@ -211,6 +168,13 @@ else
    done < "$work/unpinned"
    echo "$who: dropped $(wc -l < "$work/unpinned") zips of modules this released commit's sums do not pin" >&2
  fi
@@ -1045,10 +1098,10 @@ index d770828bd8fcb42ccd8042fd6087b2c46db06b71..a011abea13ee084b1154e4e932a59e6a
 +  (cd "$work/graph" && GOWORK=off "$go" work init "$tree" && GOWORK="$work/graph/go.work" fetch "$go" mod download all)
 +fi
  
- mkdir -p "$out"
- (cd "$download" && find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' \) -print0 |
+ # Moved, not copied: the scratch lies beside the output, on the same disk, which would hold each
+ # zip twice.
 diff --git a/bazel/go/module-proxy.test.sh b/bazel/go/module-proxy.test.sh
-index eb2421c05c9ccfb830586d8e07432cc4a722cb6e..ef5da6ab6616d59dbfc0591164f4b460020f7c78 100755
+index f86f4dfd4734d4f723e37d0c429dbf5874796d8c..33835c15f3150989466b7bccbeb7955ef27b8fb7 100755
 --- a/bazel/go/module-proxy.test.sh
 +++ b/bazel/go/module-proxy.test.sh
 @@ -3,7 +3,7 @@ set -uo pipefail
@@ -1060,7 +1113,7 @@ index eb2421c05c9ccfb830586d8e07432cc4a722cb6e..ef5da6ab6616d59dbfc0591164f4b460
  work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/module-proxy.XXXXXX")
  trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
  failures=0
-@@ -33,6 +33,17 @@ if [ -n "${GRAPH_TEST_EDIT:-}" ]; then
+@@ -36,6 +36,17 @@ if [ -n "${GRAPH_TEST_EDIT:-}" ]; then
  fi
  zip=yes named=no
  case "$*" in
@@ -1078,7 +1131,7 @@ index eb2421c05c9ccfb830586d8e07432cc4a722cb6e..ef5da6ab6616d59dbfc0591164f4b460
  "mod download")
    if [ -f go.mod ] && grep -qx 'go 1.99' go.mod; then
      echo "go: go.mod requires go >= 1.99 (running go 1.24; GOTOOLCHAIN=local)" >&2
-@@ -40,18 +51,7 @@ case "$*" in
+@@ -43,18 +54,7 @@ case "$*" in
    fi
    versions=(example.com/m@v1.0.0)
    ;;
@@ -1098,7 +1151,7 @@ index eb2421c05c9ccfb830586d8e07432cc4a722cb6e..ef5da6ab6616d59dbfc0591164f4b460
    exit 0
    ;;
  "mod download -- "*)
-@@ -168,23 +168,19 @@ run_fetch "fetch: a go.mod that ends inside a string is not tried again" \
+@@ -172,23 +172,19 @@ run_fetch "fetch: a go.mod that ends inside a string is not tried again" \
    "unexpected EOF in string" 1
  
  run_graph() {
@@ -1130,7 +1183,7 @@ index eb2421c05c9ccfb830586d8e07432cc4a722cb6e..ef5da6ab6616d59dbfc0591164f4b460
    ) || status=$?
    if [ "$status" != "$want" ] || [[ $out != *"$text"* ]]; then
      echo "FAIL: $name: exit $status, want $want and '$text'; output: $out"
-@@ -196,35 +192,11 @@ run_graph() {
+@@ -200,35 +196,11 @@ run_graph() {
  
  # shellcheck disable=SC2016
  {
@@ -1171,7 +1224,7 @@ index eb2421c05c9ccfb830586d8e07432cc4a722cb6e..ef5da6ab6616d59dbfc0591164f4b460
  }
  
  run_sums() {
-@@ -267,6 +239,25 @@ run_sums "sums: two go.sum files fetch every version either names, the one they
+@@ -271,6 +243,25 @@ run_sums "sums: two go.sum files fetch every version either names, the one they
    "example.com/m/@v/v1.0.0.zip example.com/t/@v/v1.0.0.zip example.com/t/@v/v1.1.0.zip example.com/t/@v/v1.1.0.mod" "" \
    'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\nexample.com/t v1.1.0 h1:jkl=\n'
  
@@ -1524,14 +1577,14 @@ index c93ed977a7a85167d01cd5e4377f2d3d1f93e394..6d1e1e60690f286ba8bb17696c65b8db
  service runs to that commit and release.
  
 diff --git a/bazel/go/sdk_command.bzl b/bazel/go/sdk_command.bzl
-index 1e75aed48d21e1a475e27cd43c6f0c1f4ba2ea35..f012c16b05bb62961158540a07d13d2ea66f456c 100644
+index abc26bb62171424c74eaa5d4edec130c4dd7cb5e..8341552dee432c3aa82c6503b4b460f6d40f339e 100644
 --- a/bazel/go/sdk_command.bzl
 +++ b/bazel/go/sdk_command.bzl
 @@ -1,4 +1,4 @@
 -"""go_sdk_command: a command of the Go SDK go.work selects, built from that SDK's source.
 +"""go_sdk_command: a command of the Go SDK the root go.mod selects, built from that SDK's source.
  
- The SDK ships no prebuilt test2json (go1.27.5's pkg/tool has none), so `go tool test2json` builds
+ The SDK ships no prebuilt test2json, so `go tool test2json` builds
  one before it runs it, into the go command's build cache: in a test, whose cache is empty, about
 diff --git a/bazel/go/testdata/work-sum/held/BUILD.bazel b/bazel/go/testdata/work-sum/held/BUILD.bazel
 deleted file mode 100644
@@ -2190,7 +2243,7 @@ index 27fe5ead9027ec8c0aa2f1bc26d7751a39b76d1d..32ac62ae47a73b2efe8ecbff6246a69d
  load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
  
 diff --git a/bazel/test-inventory.sh b/bazel/test-inventory.sh
-index 06b5c0f7f687fe8db3116799f78f06a855d7e24d..8f0f9139c7e217c9aa2a0e871655d8aa3df102eb 100755
+index 0fe0b50a9de4dc7fba58805fe2f09e0eb1a933be..506a8d8d3bca7034214c60a50c74ca7163fd1dff 100755
 --- a/bazel/test-inventory.sh
 +++ b/bazel/test-inventory.sh
 @@ -31,10 +31,10 @@ while read -r pattern _; do
@@ -2203,14 +2256,14 @@ index 06b5c0f7f687fe8db3116799f78f06a855d7e24d..8f0f9139c7e217c9aa2a0e871655d8aa
  packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 -packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
 +packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
+ packages/envoy/infra/gcp/clusteredhub_file_kind_test.go no CI job runs it: scripts/e2e/hub-file-restart-kind.sh builds it with go test -c -tags gcpautomation,hubkind and runs it on a kind cluster; //packages/envoy/infra/gcp:gcp_hubkind_build_test compiles it
  packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
  packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm && testhooks, which r7.sh builds with go test -c -tags farm,testhooks by hand
- packages/envoy/internal/dispatch/legionfacts/*_farm_test.go no job runs it today: measurements behind //go:build farm, which a developer runs from packages/envoy with go test -tags farm,testhooks -run <test> ./internal/dispatch/legionfacts; the touched_scope files fill a database of their own on the server that DISPATCH_TEST_DATABASE_URL names, and the others read the seeded one that DISPATCH_BENCH_DATABASE_URL names
 diff --git a/bazel/tools/BUILD.bazel b/bazel/tools/BUILD.bazel
-index d2662e5ffe0a249914a7337c1f453905a6f49d0a..38d9003bf7cb886e49ab768f1064164e2be8cb7d 100644
+index 2ffcae3d609cb6ddd999d6ca47947cc0acbaf4b9..e8d59c59ce2a13f2ec771ee663e15d39bd6ff665 100644
 --- a/bazel/tools/BUILD.bazel
 +++ b/bazel/tools/BUILD.bazel
-@@ -102,27 +102,27 @@ go_sdk_command(
+@@ -103,27 +103,27 @@ go_sdk_command(
  
  go_module_command(
      name = "nats_server_config_reloader",
@@ -2245,10 +2298,10 @@ index d2662e5ffe0a249914a7337c1f453905a6f49d0a..38d9003bf7cb886e49ab768f1064164e
  )
  
 diff --git a/bazel/tools/defs.bzl b/bazel/tools/defs.bzl
-index b06a63efb1232bc5dc0ead4673e6bb16a8becbaf..69dec0b9ed9f04cea9c39a0736f23967d02462f1 100644
+index f8388526457d6fcf5349147dc9510895280b943c..f85722b1d3c9181abb047bc3964365cbafdf8ea5 100644
 --- a/bazel/tools/defs.bzl
 +++ b/bazel/tools/defs.bzl
-@@ -525,6 +525,6 @@ def _go_sdk_tool_impl(ctx):
+@@ -526,6 +526,6 @@ def _go_sdk_tool_impl(ctx):
  go_sdk_tool = rule(
      implementation = _go_sdk_tool_impl,
      toolchains = ["@rules_go//go:toolchain"],
@@ -2311,11 +2364,37 @@ index 49a1dbe0dee9e2bc5a2b7e2e361a2fb07922daad..a8ced879bd1d10a1c6730eb9b519bc7d
  
  func main() {
  	println(greeting.Text())
+diff --git a/packages/atefake/BUILD.bazel b/packages/atefake/BUILD.bazel
+index 502c2ee7150e2accd29bbd7a9dbecb7c9b0e84e3..b6b8d8e64a6dc86b7e2eb10279dd2fdfbf5695fa 100644
+--- a/packages/atefake/BUILD.bazel
++++ b/packages/atefake/BUILD.bazel
+@@ -1,21 +1,4 @@
+ load("//bazel/go:defs.bzl", "go_library", "go_test")
+-load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+-
+-# gazelle:prefix github.com/cybermonklabs/legion/packages/atefake
+-
+-# keep
+-exports_files(
+-    [
+-        "go.mod",
+-        "go.sum",
+-    ],
+-    visibility = ["//:__pkg__"],
+-)
+-
+-workspace_sources(
+-    name = "go_import_tree",
+-    kind = "imports",
+-)
+ 
+ go_library(
+     name = "atefake",
 diff --git a/packages/daemon/BUILD.bazel b/packages/daemon/BUILD.bazel
-index 1eba9b765aed0c2bc0ae69b2fe05305f769e7005..8b06940e3c63888c973af687e284094656b716aa 100644
+index 8603c811a3e4e605b01a4c7182b3d162e68ca582..0e7a0395a00d55519dd37d90c525f0c9816ffe9b 100644
 --- a/packages/daemon/BUILD.bazel
 +++ b/packages/daemon/BUILD.bazel
-@@ -26,11 +26,6 @@ workspace_sources(
+@@ -25,11 +25,6 @@ workspace_sources(
      kind = "go_files",
  )
  
@@ -2327,7 +2406,7 @@ index 1eba9b765aed0c2bc0ae69b2fe05305f769e7005..8b06940e3c63888c973af687e2840946
  rig_binaries(
      name = "rig_test_binaries",
      testonly = True,
-@@ -289,24 +284,6 @@ filegroup(
+@@ -280,24 +275,6 @@ filegroup(
      visibility = ["//scripts/e2e/lib:__pkg__"],
  )
  
@@ -2377,10 +2456,10 @@ index 920a1a8aaea00f22695ff77e839ba65758de3816..b660d32e7ae2f08448fd7052636deb5a
 -    ],
 -)
 diff --git a/packages/envoy/BUILD.bazel b/packages/envoy/BUILD.bazel
-index 7314720602de6d2c4546df4e5afe392fbf16f4be..ddc2af238032aeb989d2e58e42ab03a2dfe6ef3c 100644
+index 5c40ae477f123797df067a9aa06fdfd9b0504c3b..aba78576abe94d232ef6a8df6af099376dddc6ae 100644
 --- a/packages/envoy/BUILD.bazel
 +++ b/packages/envoy/BUILD.bazel
-@@ -81,26 +81,6 @@ exports_files(
+@@ -80,26 +80,6 @@ exports_files(
      visibility = ["//packages/envoy/infra/host:__pkg__"],
  )
  
@@ -2407,7 +2486,7 @@ index 7314720602de6d2c4546df4e5afe392fbf16f4be..ddc2af238032aeb989d2e58e42ab03a2
  envoy_images()
  
  # keep
-@@ -335,7 +315,6 @@ with_tools_test(
+@@ -334,7 +314,6 @@ with_tools_test(
          "//packages/envoy/cmd/listener:listener_pack_linux_arm64",
          "//packages/envoy/scripts:pack-envoy-binaries.sh",
          "//scripts:go-third-party-notices.sh",
@@ -2475,7 +2554,7 @@ index a3990de62386e865f388bd4d778e0c8fea076e13..c362318eb2b0c83dc071d4a077ba1e3c
  _BUILD = """\
  set -euo pipefail
 diff --git a/packages/envoy/image_targets.bzl b/packages/envoy/image_targets.bzl
-index f78f3052221e21e93e373f5a0f9e5c59466a691c..19657348344a4aa5255ca2d09bd629a56b30b289 100644
+index e3896f0106b56dd2841b0526b8576b314b155938..2447a1d1d5fc8e7345911d587b9bd41954156080 100644
 --- a/packages/envoy/image_targets.bzl
 +++ b/packages/envoy/image_targets.bzl
 @@ -17,7 +17,7 @@ _WEB = "//packages/dispatch:envoy_image_web_dist"
@@ -2512,10 +2591,10 @@ index 2d69d64247d0bae4304b75e455190bbccbd3b294..da93797d768bd94436ae104d8f9fc800
  go_vet(
      name = "go_vet_live",
 diff --git a/packages/envoy/infra/aws/BUILD.bazel b/packages/envoy/infra/aws/BUILD.bazel
-index 727d3f0d45175ad418fa21aa7a6f314c3f5e449d..1b378942595a1f981227b01731093cf07c6e9311 100644
+index 1680a78732c864e5e568199a0afe5ba58e4ca259..6e8d339785675f2ecd69b446ca740d0f6581d664 100644
 --- a/packages/envoy/infra/aws/BUILD.bazel
 +++ b/packages/envoy/infra/aws/BUILD.bazel
-@@ -128,8 +128,8 @@ go_test(
+@@ -141,8 +141,8 @@ go_test(
      check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
      data = glob(["testdata/**"]) + [
          "//packages/envoy:docker/rds-global-bundle.pem",  # keep
@@ -2526,10 +2605,10 @@ index 727d3f0d45175ad418fa21aa7a6f314c3f5e449d..1b378942595a1f981227b01731093cf0
      ],
      deadline = 60,  # keep
 diff --git a/packages/envoy/internal/cipher/natscallout/BUILD.bazel b/packages/envoy/internal/cipher/natscallout/BUILD.bazel
-index 69ee328c767da88cddd792ffef40a23a687efac5..98738b2bc1df46f767d7ddc002a02d0541f09647 100644
+index 471dd4801db71f497baf428745485ab6b4c06eef..1c1edb94d943b83753a11e5ae07cf02ef13bdda8 100644
 --- a/packages/envoy/internal/cipher/natscallout/BUILD.bazel
 +++ b/packages/envoy/internal/cipher/natscallout/BUILD.bazel
-@@ -980,8 +980,8 @@ go_tagged_test(
+@@ -1013,8 +1013,8 @@ go_tagged_test(
      of = "natscallout_test",
      data = [
          ":hub_image_nats_server",
@@ -2626,10 +2705,10 @@ index 3b849f24769996b75102bb148159901891437088..eedbe752b9cda749dedd7d739eb4ade7
      },
      toolchains = ["@rules_go//go:toolchain"],
 diff --git a/packages/envoy/internal/testnats/BUILD.bazel b/packages/envoy/internal/testnats/BUILD.bazel
-index 7079409f2ecf12b241ed470890248f620b45916c..ce81c720ff6c71f32315cac312db5ca9f0cf2699 100644
+index 6fb9f93f3758628e8d1ca5fe20568d9c488f9ed5..2d805939b50ef2397adad44d37900a2012e881ed 100644
 --- a/packages/envoy/internal/testnats/BUILD.bazel
 +++ b/packages/envoy/internal/testnats/BUILD.bazel
-@@ -209,7 +209,6 @@ go_test(
+@@ -210,7 +210,6 @@ go_test(
          "memory_directory_linux_test.go",
          "pipe_test.go",
          "proxy_test.go",
@@ -2637,7 +2716,7 @@ index 7079409f2ecf12b241ed470890248f620b45916c..ce81c720ff6c71f32315cac312db5ca9
          "shifted_times_test.go",
          "shutdown_ownership_live_test.go",
          "snapshot_test.go",
-@@ -217,10 +216,8 @@ go_test(
+@@ -218,10 +217,8 @@ go_test(
          "stream_copies_test.go",
      ],
      data = [
@@ -2649,7 +2728,7 @@ index 7079409f2ecf12b241ed470890248f620b45916c..ce81c720ff6c71f32315cac312db5ca9
          "//packages/envoy/internal/testnats/cmd/natsd",
      ],  # keep
      embed = [":testnats"],
-@@ -293,10 +290,8 @@ go_test(
+@@ -294,10 +291,8 @@ go_test(
  _HUB_IMAGE = "//bazel/images:ci_nats_hub"
  
  _RELEASE_FILES = [
@@ -2662,11 +2741,11 @@ index 7079409f2ecf12b241ed470890248f620b45916c..ce81c720ff6c71f32315cac312db5ca9
  
  # keep
 diff --git a/packages/envoy/natslayout/verify/BUILD.bazel b/packages/envoy/natslayout/verify/BUILD.bazel
-index 5efc408b2bc2118525bd0b48564141289e5eafd9..6963b830ebda76839f9de5e13be14b5c3ac9a3db 100644
+index dc049da82360fbf353e221580e804f55926e017d..fe5b9c9ad236a43f2185aec04e2cc7efc5a2ce59 100644
 --- a/packages/envoy/natslayout/verify/BUILD.bazel
 +++ b/packages/envoy/natslayout/verify/BUILD.bazel
-@@ -32,7 +32,7 @@ go_test(
-         "verify_test.go",
+@@ -35,7 +35,7 @@ go_test(
+         "writer_accounts_test.go",
      ],
      data = glob(["testdata/**"]) + [
 -        "//packages/envoy:go.mod",  # keep
@@ -2699,7 +2778,7 @@ index 44d19147a6a5f809d45a96af90e90f5695447d03..953a81ef79d59e7644b17fa9b4ee1b2f
  def _hooked_test_binaries_resources(_os, _inputs_size):
      return {"cpu": 1, "memory": 3300}
 diff --git a/packages/pi-legion/BUILD.bazel b/packages/pi-legion/BUILD.bazel
-index d6cac71c4dd1b4a9883e0df49b8f8f312a23f44e..b8ee9612b5c99280eae84bb9e1142d5cc71166e6 100644
+index a9b8b894f78dd4a05c91239f5a91faed801b18c4..867ebc2fcc37b0a12f5b91b529ab1d45ae3ce008 100644
 --- a/packages/pi-legion/BUILD.bazel
 +++ b/packages/pi-legion/BUILD.bazel
 @@ -155,8 +155,8 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES +
@@ -2727,10 +2806,10 @@ index ea790c114e7d4aad1ec8528d1e9b14d18e2cab12..7ee11e9f3effd1f0c6c16ea451b1ee0d
  def _daemon_pane_programs_impl(ctx):
      sources = {}
 diff --git a/scripts/BUILD.bazel b/scripts/BUILD.bazel
-index 38b5c06521ce4b640c0830b1e84036c73baca768..862bf125a20efd1c110a59ce3273960e936d03dc 100644
+index 9db8a23bafe3a97930c3c2940397b94b47bcf8fd..492941bc2795986080f217f3d6c3d6c19c4cce8a 100644
 --- a/scripts/BUILD.bazel
 +++ b/scripts/BUILD.bazel
-@@ -582,6 +582,35 @@ tool_harness_test(
+@@ -606,6 +606,35 @@ tool_harness_test(
      tools = ["git"],
  )
  
@@ -2764,7 +2843,7 @@ index 38b5c06521ce4b640c0830b1e84036c73baca768..862bf125a20efd1c110a59ce3273960e
 +)
 +
  harness_test(
-     name = "daemon_contract_order_test",
+     name = "daemon_dispatch_skew_docker_test",
      size = "small",
 diff --git a/tools/BUILD.bazel b/tools/BUILD.bazel
 index 911a9c761392f469482cdc82c297e2cee1dbd327..4d085f3d5ef60ec616fbca26019b1c891d20e8e6 100644

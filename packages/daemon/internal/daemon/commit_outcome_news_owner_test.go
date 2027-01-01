@@ -6,13 +6,13 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
 )
 
 const newsSettleMatch = "coalesce($7::timestamptz, now())"
@@ -39,8 +39,8 @@ func newNewsSettleRig(t *testing.T) *newsSettleRig {
 	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 	r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
-	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
+	r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
+		return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 	}
 	faulted, fault := faultedPoolOf(t, r.pool)
 	logs, log := watchedLog()

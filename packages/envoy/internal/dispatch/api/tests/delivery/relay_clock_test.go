@@ -13,6 +13,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/rolesend"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -50,7 +51,7 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 						listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 							"s-takes": {title: "takes", capabilities: []string{"steer"}},
 						}, nil)
-						queued := api.NewAgentPublishRecorder()
+						queued := conversations.NewAgentPublishRecorder()
 						options := testserver.TestServerOptions{Tracer: gate}
 						options.AgentPublisher = queued
 						rig := newIntentRig(t, "CLK", listener, nil, options)
@@ -98,8 +99,8 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 					if !closed {
 						t.Fatal("the relay read no clock after its first-try write")
 					}
-					if route == "role sender" && atWrite.session != roleHolder {
-						t.Fatalf("at the first-try write the attempt is %+v, want the role's holder recorded", atWrite)
+					if route == "role sender" && atWrite.session != "" {
+						t.Fatalf("at the first-try write the attempt is %+v, want it to name nobody", atWrite)
 					}
 					if err == nil || outcome != (model.IntentOutcome{}) || errors.Is(err, model.ErrFencePassed) || errors.Is(err, lostHold) != row.holdLost {
 						t.Errorf("the relay answered %+v, %v; want the clock's own error, with the lost hold's only where it was lost", outcome, err)

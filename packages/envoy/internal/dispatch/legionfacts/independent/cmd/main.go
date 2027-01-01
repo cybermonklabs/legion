@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legionfacts/independent"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func main() {
@@ -64,7 +65,7 @@ func run(ctx context.Context, out io.Writer, project, database, to string) error
 		return fmt.Errorf("open the database: %w", err)
 	}
 	defer pool.Close()
-	reading, err := independent.Read(ctx, pool, independent.Scope{Project: project}, window)
+	reading, err := independent.Read(ctx, store.NewPool(pool), independent.Scope{Project: project}, window)
 	if err != nil {
 		return err
 	}

@@ -78,10 +78,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			slog.Error("dispatch: open webhook redelivery", "error", err)
 			startup.exitBoot()
 		}
-		redeliveryInterval := redeliver.Interval
-		if boot.RedeliveryInterval > 0 {
-			redeliveryInterval = boot.RedeliveryInterval
-		}
+		redeliveryInterval := cmp.Or(boot.RedeliveryInterval, redeliver.Interval)
 		if sweeper != nil {
 			sweeper.GitHubReads = recordGitHubRead
 			slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
@@ -141,6 +138,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			window.Run(ctx, windowLeases, windowLeases, windowLeases, windowRefreshWake, boot.LeaseInterval)
 		})
 	}
+	startup.waitMergeBot = func() {}
 	switch {
 	case !runner.allows(jobMergeWindowReconcile):
 	case readGitHub != nil && appCtx.GitHub() == nil && len(mergeWindow) > 0:
@@ -188,7 +186,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			"running_holder_limits", boot.MergeWindowRunningHolderLimits,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,
 			"ci_gate", boot.MergeWindowCIGate, "worker", redact.URL(boot.MergeWindowWorkerURL))
-		startMergeBotLoop(bot, mergeWindow, func() { runner.startJob(jobMergeBot, func() { bot.Run(ctx) }) })
+		startup.startMergeBot(ctx, bot, mergeWindow)
 		runner.startJob(jobMergeWindow, func() {
 			mergewindow.Run(ctx, evaluator, leases.jobs[jobMergeWindow], mergeWindowWakes...)
 		})
@@ -211,10 +209,10 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.waitMergeReads = func() { waitForJob(mergeReadsStopped) }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
-	appCtx.Architecture().ScheduledLog = slog.Default()
 	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
 	runner.startJob(jobArchitectureImport, func() {
-		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.ArchitectureImportAtStart || boot.LeaseInterval > 0, cmp.Or(boot.LeaseInterval, architecture.SyncInterval))
+		boot.beforeArchitectureImport(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.LeaseInterval)
+		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.LeaseInterval)
 	})
 
 	if runner.allows(jobGitHubRateReading) {
@@ -260,4 +258,9 @@ func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted 
 
 func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
 	return slices.DeleteFunc(slices.Clone(window), func(repo string) bool { return modes.Of(repo) == mergebot.ModeOff })
+}
+
+func (startup *startupState) startMergeBot(ctx context.Context, bot *mergebot.Bot, repos []string) {
+	stopped := startMergeBotLoop(ctx, &startup.runner, bot, repos)
+	startup.waitMergeBot = func() { waitForJob(stopped) }
 }

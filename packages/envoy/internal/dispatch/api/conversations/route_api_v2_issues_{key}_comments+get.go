@@ -2,6 +2,7 @@ package conversations
 
 import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
@@ -21,9 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no proven when the request only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueCommentsV2,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       issueCommentsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    issueCommentsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
+		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),
 	}
 })

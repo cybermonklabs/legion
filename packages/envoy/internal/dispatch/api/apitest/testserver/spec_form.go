@@ -11,7 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
-func specFormOn(t testing.TB, specRoots string, origins text.Origins, documents docs.API) *core.SpecForm {
+func SpecFormOn(t testing.TB, specRoots string, origins text.Origins, documents docs.API) *core.SpecForm {
 	t.Helper()
 	form, err := apiMoveDocuments.NewSpecForm(specRoots, origins, documents)
 	if err != nil {

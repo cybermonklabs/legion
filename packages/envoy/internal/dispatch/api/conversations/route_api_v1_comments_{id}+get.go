@@ -7,6 +7,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
@@ -34,7 +35,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor: core.SuccessorIs(http.MethodGet, "/comments/{id}"),
 	ID:        &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route reads the comment and its thread as they stood at the cut. " + core.AsOfDeletedCommentAtACut, WriteNote: "The comment's anchor block is read through the document service. " + core.DocsCompactionNote},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: core.CommentRead{}, Params: commentReadQuery{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: conversationkit.CommentRead{}, Params: commentReadQuery{}},
 	AbsentFields: slices.Concat(asof.CommentFields("/comment"), asof.CommentFields("/replies/*"), []asof.AbsentField{
 		{Pointer: "/comment/anchor_block", Reason: asof.ReasonAnchorBlock},
 	}),

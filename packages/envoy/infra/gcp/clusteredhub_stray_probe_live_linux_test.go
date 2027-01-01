@@ -61,10 +61,37 @@ func TestAStrayAddressProbeIdentifiesAPulumiMonitor(t *testing.T) {
 	port, err := strconv.Atoi(portText)
 	require.NoError(t, err)
 
+	requireNoStrayReachesANatsServer(t, port)
+}
+
+func TestAStrayAddressProbeTakesAListenerThatClosesAtOnceForAnother(t *testing.T) {
+	t.Parallel()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		require.NoError(t, listener.Close())
+		testwait.Receive(t, "the closing listener to stop", done)
+	})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	requireNoStrayReachesANatsServer(t, listener.Addr().(*net.TCPAddr).Port)
+}
+
+func requireNoStrayReachesANatsServer(t *testing.T, port int) {
+	t.Helper()
 	host := testport.LoopbackIP().String()
 	const name = "stray-probe-control"
 	natsServer := hubFixturePath(t, natsServerTool)
-	_, err = startReady(t, name, exec.Command(natsServer, "-a", host, "-p", portText, "-n", name), func(p *cmdtest.Process) error {
+	_, err := startReady(t, name, exec.Command(natsServer, "-a", host, "-p", strconv.Itoa(port), "-n", name), func(p *cmdtest.Process) error {
 		if strings.Contains(p.Output.String(), "Server is ready") {
 			return nil
 		}

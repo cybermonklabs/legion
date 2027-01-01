@@ -3,10 +3,14 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workerevent"
 )
 
 const taskwayToken claim.Token = "legion-legion-legion-301-implementer"
@@ -78,5 +82,98 @@ func TestTheEndOfATurnIsSavedOnceWithAllThatTheLauncherSaid(t *testing.T) {
 	if rows != 1 || got.Model != "a-model" || !got.NextTry.Equal(at(3)) || got.Launch == nil || *got.Launch != *ended.End.Launch ||
 		got.Error == nil || got.Error.Retryable == nil || !*got.Error.Retryable {
 		t.Fatalf("%d rows, the first holds %s; want one row with the first send whole", rows, record)
+	}
+}
+
+// Dispatch shows the model of each launch of a task. An agent that the launcher runs says it with the
+// ends of its turns, and the first model that answered in a launch stays the launch's model.
+func TestALaunchGetsTheModelOfItsFirstTurnThatNamesOne(t *testing.T) {
+	t.Parallel()
+	ctx, st := t.Context(), migratedStore(t)
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-legion-legion-209-implementer")
+	worker.Issue, worker.Tree, worker.Role = "LEGION-209", "LEGION-208", claim.RoleImplementer
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	launch := func(task string) (shimwire.LauncherTaskLaunch, string) {
+		t.Helper()
+		take, err := st.ReserveTaskTake(ctx, worker.Issue, task, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt := uuid.NewString()
+		if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: worker.Issue, Task: task, Attempt: attempt, Launch: 1}, take.TeamRun, worker.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return shimwire.LauncherTaskLaunch{TaskLaunch: saved.TaskLaunch, BindingID: saved.BindingID}, take.TeamRun
+	}
+	build, team := launch("build")
+	review, _ := launch("review")
+	foreign := build
+	foreign.BindingID = uuid.NewString()
+
+	models := func() [2]string {
+		t.Helper()
+		var got [2]string
+		for i, of := range []shimwire.LauncherTaskLaunch{build, review} {
+			if err := st.Pool().QueryRow(ctx, `select coalesce(execution_model, '') from task_agent_launches where binding_id = $1::uuid`, of.BindingID).Scan(&got[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return got
+	}
+	for i, step := range []struct {
+		name  string
+		end   shimwire.LauncherTurnEnd
+		again bool
+		want  [2]string
+	}{
+		{name: "a turn of no task", end: shimwire.LauncherTurnEnd{Turn: "turn-1", Model: "model-of-no-task"}},
+		{name: "a turn that failed before a model answered", end: shimwire.LauncherTurnEnd{Turn: "turn-2", Reason: "failed", Launch: &build}},
+		{name: "a launch that is not this one", end: shimwire.LauncherTurnEnd{Turn: "turn-3", Model: "model-of-another", Launch: &foreign}},
+		{name: "the new try", end: shimwire.LauncherTurnEnd{Turn: "turn-4", Model: "model-a", Launch: &build}, want: [2]string{"model-a"}},
+		{name: "the same end after a restart", end: shimwire.LauncherTurnEnd{Turn: "turn-4", Model: "model-a", Launch: &build}, again: true, want: [2]string{"model-a"}},
+		{name: "a later turn of the same task", end: shimwire.LauncherTurnEnd{Turn: "turn-5", Model: "model-b", Launch: &build}, want: [2]string{"model-a"}},
+		{name: "the first turn of the next task", end: shimwire.LauncherTurnEnd{Turn: "turn-6", Model: "model-b", Launch: &review}, want: [2]string{"model-a", "model-b"}},
+	} {
+		step.end.Number, step.end.At = uint64(i+1), at(i+1)
+		saved, err := st.SaveTurnEnd(ctx, worker.Token, shimwire.LauncherTurnEnded{ID: "send", Generation: worker.Generation, Session: worker.Session, End: step.end}, at(i+2))
+		if err != nil || saved == step.again {
+			t.Fatalf("%s: saved = %t, %v; want %t", step.name, saved, err, !step.again)
+		}
+		if got := models(); got != step.want {
+			t.Fatalf("after %s the launches have the models %q, want %q", step.name, got, step.want)
+		}
+	}
+
+	rows, err := st.Pool().Query(ctx, `select issue, payload from outbox where kind = $1 order by id`, workerevent.TaskLaunchExecutionKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var told []string
+	for rows.Next() {
+		var owner string
+		var body []byte
+		if err := rows.Scan(&owner, &body); err != nil {
+			t.Fatal(err)
+		}
+		var event workerevent.TaskLaunchExecution
+		if err := json.Unmarshal(body, &event); err != nil {
+			t.Fatal(err)
+		}
+		if owner != worker.Issue || event.SourceIssue != worker.Issue || event.Execution.TeamRun != team || event.Execution.ExecutionModel == nil {
+			t.Fatalf("Dispatch would hear %s for %s", body, owner)
+		}
+		told = append(told, event.Attempt+" "+event.Execution.BindingID+" "+*event.Execution.ExecutionModel)
+	}
+	want := []string{build.Attempt + " " + build.BindingID + " model-a", review.Attempt + " " + review.BindingID + " model-b"}
+	if err := rows.Err(); err != nil || !slices.Equal(told, want) {
+		t.Fatalf("Dispatch would hear %q, %v; want each launch's model once, %q", told, err, want)
 	}
 }

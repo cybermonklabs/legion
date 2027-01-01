@@ -14,6 +14,11 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
+// The delivery lock helpers wait past the role's default statement_timeout and restore it
+// before the transaction continues. The head upsert takes both a shared repository lock and
+// a pull request head lock. Head writers share the repository lock, and a default-branch
+// write takes it exclusively. A park waits behind the pull request head lock the upsert holds.
+//
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)
@@ -56,8 +61,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return LockRepositoryHeadWrites(ctx, tx, []string{repo})
 	}
 	exclusiveRepositoryLock := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := advisorystore.LockRepositoryDefaultBranch(repo).Exec(ctx, tx)
-		return err
+		return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: repo})
 	}
 	parks := func(ctx context.Context, tx pgx.Tx) error {
 		return lockParkableLinkReadsOf(ctx, tx, "example/wait", []int64{7, 8})
@@ -66,8 +70,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return lockMergedHeadCI(ctx, tx, "example/wait", "0123456789abcdef0123456789abcdef01234567")
 	}
 	storedHeads := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := advisorystore.LockPullRequestLinkReadPairs([]string{"example/wait"}, []int{7}).Exec(ctx, tx)
-		return err
+		return lockStoredPullRequestHeads(ctx, tx, []string{"example/wait"}, []int{7})
 	}
 	facts := func(ctx context.Context, tx pgx.Tx) error {
 		return lockWindowFacts(ctx, tx, "example/wait", 7)
@@ -105,7 +108,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a repository's head writers (LockRepositoryHeadWrites)", Hold: exclusiveRepositoryLock, Wait: repositoryHeadWrites},
 		{Name: "the park's link reads behind a head write (lockParkableLinkReadsOf)", Hold: headUpsert, Wait: parks},
 		{Name: "a merged head's kept CI runs (lockMergedHeadCI)", Hold: mergedHeadCI, Wait: mergedHeadCI},
-		{Name: "the stored pull requests' heads (advisorystore.LockPullRequestLinkReadPairs)", Hold: storedHeads, Wait: storedHeads},
+		{Name: "the stored pull requests' heads (lockStoredPullRequestHeads)", Hold: storedHeads, Wait: storedHeads},
 		{Name: "a pull request's facts row behind a settlement (lockWindowFacts)", Hold: facts, Wait: facts},
 		{Name: "a repository's merge-window base (lockWindowBase)", Hold: windowBase, Wait: windowBase},
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},

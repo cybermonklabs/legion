@@ -23,7 +23,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+
 	apiMoveGoing "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingplan"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -657,7 +657,7 @@ func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
 		t.Errorf("the undo whose caller left tries again at %v", left)
 	}
 	f.hold.Release()
-	f.pauses.Advance(core.GoingCallTimeForTest)
+	f.pauses.Advance(apiMoveGoing.GoingCallTimeForTest)
 	f.RequireSuggestions(t, 1, 1)
 	apitest.RequireCommandStatus(t, "undo the run for a caller who stays", apitest.ReverseCommand(f.Alice, f.run), http.StatusOK)
 	f.RequireSuggestions(t, 1, 0)
@@ -692,7 +692,7 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 		if try == 3 {
 			f.hold.Release()
 		}
-		pauses.Advance(core.GoingCallTimeForTest)
+		pauses.Advance(apiMoveGoing.GoingCallTimeForTest)
 	}
 	apitest.RequireCommandStatus(t, "undo the run once its issue is free", testwait.Receive(t, "the undo to end", undone), http.StatusOK)
 	f.RequireSuggestions(t, 1, 0)

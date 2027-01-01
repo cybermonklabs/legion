@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func askPartRefs(t *testing.T, database *store.Store, askID string) []string {
@@ -269,13 +270,11 @@ func TestAnAskOptionIsAddressable(t *testing.T) {
 		whole.Edges[0].Block.BlockID != "b2" || whole.Edges[0].Node.ID != "comment/"+citer.ID+"#b1" {
 		t.Fatalf("?to= the ask lists %#v, want the mention once, at its part b2", whole.Edges)
 	}
-	askRead := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice")
+	askRead := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+ask.ID, nil, "alice")
 	if askRead.Code != http.StatusOK {
 		t.Fatalf("read the ask: status=%d body=%s", askRead.Code, askRead.Body.String())
 	}
-	counted := apitest.DecodeBody[struct {
-		Ask apitest.AskBacklinkCount `json:"ask"`
-	}](t, askRead).Ask
+	counted := apitest.DecodeBody[apitest.AskBacklinkCount](t, askRead)
 	apitest.RequireAskBacklinkCount(t, map[string]*int{counted.ID: counted.ReferencedByCount}, ask.ID, 1)
 
 	missing := apitest.GraphRequest(t, handler, url.Values{"to": {apitest.AskPartRef(issue.Key, ask.ID, "b9")}})
@@ -600,11 +599,7 @@ func TestAListedAskCarriesThePartIDsItsOwnReadCarries(t *testing.T) {
 			open, askOptionIDs(want), want.Revision)
 	}
 
-	inbox := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
-	if inbox.Code != http.StatusOK {
-		t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
-	}
-	rows := apitest.DecodeBody[[]model.Ask](t, inbox)
+	rows := inboxAsks[model.Ask](t, handler, "alice")
 	if len(rows) != 1 || rows[0].ID != ask.ID ||
 		!reflect.DeepEqual(askOptionIDs(rows[0]), askOptionIDs(want)) || rows[0].Revision != want.Revision {
 		t.Fatalf("the inbox rows = %#v, want the ask's option ids %v at revision %d",
@@ -634,13 +629,15 @@ func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 
 	askReplies := func(step string) []model.Comment {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+ask.ID+"?include=thread", nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s", step, response.Code, response.Body.String())
 		}
 		return apitest.DecodeBody[struct {
-			Replies []model.Comment `json:"replies"`
-		}](t, response).Replies
+			Thread struct {
+				Replies []model.Comment `json:"replies"`
+			} `json:"thread"`
+		}](t, response).Thread.Replies
 	}
 	if replies := askReplies("read the ask"); len(replies) != 1 || replies[0].ID != reply.ID {
 		t.Fatalf("the ask's replies = %#v, want the reply", replies)
@@ -652,13 +649,11 @@ func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 		edges[0].Node.Kind != "comment" || edges[0].Node.ID != reply.ID {
 		t.Fatalf("?to= the option with kind=replies_to lists %#v, want the reply", edges)
 	}
-	askRead := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice")
+	askRead := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+ask.ID, nil, "alice")
 	if askRead.Code != http.StatusOK {
 		t.Fatalf("read the ask: status=%d body=%s", askRead.Code, askRead.Body.String())
 	}
-	counted := apitest.DecodeBody[struct {
-		Ask apitest.AskBacklinkCount `json:"ask"`
-	}](t, askRead).Ask
+	counted := apitest.DecodeBody[apitest.AskBacklinkCount](t, askRead)
 	apitest.RequireAskBacklinkCount(t, map[string]*int{counted.ID: counted.ReferencedByCount}, ask.ID, 0)
 
 	apitest.EditPartAskOptions(t, handler, ask.ID, "drop Monday", map[string]string{"label": "Tuesday"})
@@ -680,6 +675,7 @@ func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 	apitest.RequireRefusal(t, "a part the edit dropped", post(map[string]any{"body": "On Monday.", "ask_id": ask.ID, "reply_to_block": "b2"}),
 		"INVALID_COMMENT", "reply_to_block b2 is not a block of ask "+ask.ID)
 
+	facts.LetRowsDiffer(t, database.Pool)
 	var older string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into comments (issue_key, author, body, ask_id)

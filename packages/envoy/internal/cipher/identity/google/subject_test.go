@@ -159,3 +159,33 @@ func TestTheLauncherSubjectIsTodaysSpelling(t *testing.T) {
 		t.Errorf("LauncherSubject(a sign-in) = %q, %q; want the sign-in's subject and the machine's instance", subject, host)
 	}
 }
+
+// The first two rows read back what LauncherSubject wrote. Controls: read the host without the
+// subject, and the machine rows beside another host answer that host's project; take a host of any
+// shape, and the rows after them answer its first part.
+func TestCloudProjectIsWhatTheSubjectAndHostBothProve(t *testing.T) {
+	p := listed(t)
+	onVM := googleToken(pinnedAccount, true, cloudProject, instanceName)
+	machineSubject, machineHost := p.LauncherSubject(identity.Trade{TokenType: google.SubjectTokenType, Subject: onVM}, exchangeClaims(), "tp")
+	claims := exchangeClaims()
+	claims.Person, claims.Actor = person, pinnedAccount
+	signIn, signInHost := p.LauncherSubject(identity.Trade{TokenType: google.PersonTokenType, Subject: personToken(person, true, signInDomain), Actor: onVM}, claims, "tp")
+	for _, c := range []struct{ name, subject, host, want string }{
+		{"a machine on a VM", machineSubject, machineHost, cloudProject},
+		{"a person signed in on a VM", signIn, signInHost, cloudProject},
+		{"a machine beside a host of another project", machineSubject, "other-project/example-zone-a/" + instanceName, ""},
+		{"a machine beside a host of another zone", machineSubject, cloudProject + "/example-zone-b/" + instanceName, ""},
+		{"a machine that proved no VM beside a VM's host", poolAccount + "#tp", machineHost, ""},
+		{"a sign-in on a machine that proved no VM", signIn, pinnedAccount, ""},
+		{"no host", signIn, "", ""},
+		{"two parts", signIn, cloudProject + "/example-zone-a", ""},
+		{"four parts", signIn, signInHost + "/extra", ""},
+		{"no project", signIn, "/example-zone-a/" + instanceName, ""},
+		{"no zone", signIn, cloudProject + "//" + instanceName, ""},
+		{"no instance", signIn, cloudProject + "/example-zone-a/", ""},
+	} {
+		if got := p.CloudProject(c.subject, c.host); got != c.want {
+			t.Errorf("%s: CloudProject(%q, %q) = %q, want %q", c.name, c.subject, c.host, got, c.want)
+		}
+	}
+}

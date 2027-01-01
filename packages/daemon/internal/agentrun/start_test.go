@@ -1,10 +1,12 @@
 package agentrun_test
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,7 +18,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/agentruntest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/journal"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/testtmp"
 	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 )
 
@@ -190,7 +191,7 @@ func TestSecondLauncherLeavesTheFirstOneAlone(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.settings.Run = "g1"
-	r.settings.Socket = testtmp.Socket(t, "agent.sock")
+	r.settings.Socket = socketPath(t)
 	first, err := net.Listen("unix", r.settings.Socket)
 	if err != nil {
 		t.Fatal(err)
@@ -213,6 +214,30 @@ func TestSecondLauncherLeavesTheFirstOneAlone(t *testing.T) {
 		t.Fatalf("a second launcher took the socket of the first one, so the agent reaches nobody: %v", err)
 	}
 	_ = conn.Close()
+}
+
+func TestARunIsRefusedWhereTheDirectoryOfItsSocketIsASymlink(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.settings.Run = "g1"
+	r.settings.Socket = socketPath(t)
+	if err := os.WriteFile(r.settings.Socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(r.dir, "link")
+	if err := os.Symlink(filepath.Dir(r.settings.Socket), link); err != nil {
+		t.Fatal(err)
+	}
+	program, there := r.program(), r.settings.Socket
+	r.settings.Socket = filepath.Join(link, "agent.sock")
+	ctx, end := context.WithTimeout(t.Context(), 10*time.Second)
+	defer end()
+	if err := agentrun.Run(ctx, r.settings, program, r.host, r.daemon); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+		t.Errorf("the run returned %v, want a refusal that names the symlink %s", err, link)
+	}
+	if info, err := os.Lstat(there); err != nil || !info.Mode().IsRegular() {
+		t.Errorf("the file behind the symlink: %v, %v, want it as it was", info, err)
+	}
 }
 
 func TestJournalIsFreeAfterAFailedStart(t *testing.T) {

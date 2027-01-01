@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"reflect"
@@ -19,7 +20,52 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubreads"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
+
+func TestDeliveryReconcileReportsProjectRepositoriesWithoutTheApp(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedProjectRepository(t, ctx, pool, "PRESENT", "Present", "acme/widgets")
+	seedProjectRepository(t, ctx, pool, "MISSING", "Missing", "acme/gone")
+	fake := newFakeGitHub(t)
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	records := &logtest.Recorder{}
+	reconcile.log = slog.New(records)
+	now := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	reconcile.clock = now
+
+	warnings := func() []string {
+		var missing []string
+		for _, record := range records.Records() {
+			if record.Level != slog.LevelWarn {
+				continue
+			}
+			record.Attrs(func(attr slog.Attr) bool {
+				if attr.Key == "repositories_without_app" {
+					missing = append(missing, attr.Value.String())
+				}
+				return true
+			})
+		}
+		return missing
+	}
+
+	reconcile.runOnce(ctx)
+	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone"}) {
+		t.Fatalf("first pass reported %v, want acme/gone alone", got)
+	}
+	now.Advance(time.Hour - time.Second)
+	reconcile.runOnce(ctx)
+	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone"}) {
+		t.Fatalf("pass within the hour reported again: %v", got)
+	}
+	now.Advance(time.Second)
+	reconcile.runOnce(ctx)
+	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone", "acme/gone"}) {
+		t.Fatalf("pass after an hour reported %v, want both hourly reports", got)
+	}
+}
 
 // TestReconcileRecordsAMissingPermissionByNameAndDoesNotAdvanceLastReconcileAt proves LEGION-567's
 // acceptance bar: a missing GitHub App permission (Actions here) is reported by name in
@@ -616,13 +662,13 @@ type readRecorder struct {
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
-	cause     string
+	failure   githubreads.Failure
 }
 
-func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, cause string) error {
+func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, failure githubreads.Failure) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, cause: cause})
+	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, failure: failure})
 	return nil
 }
 
@@ -634,10 +680,7 @@ func (r *readRecorder) take() []recordedRead {
 	return taken
 }
 
-const (
-	deployRunsRoute   = "GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs"
-	prChecksRunsRoute = "GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs"
-)
+const prChecksRunsRoute = "GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs"
 
 func answerGitHub(t *testing.T, fake *fakeGitHub, handlers map[string]http.HandlerFunc) {
 	t.Helper()
@@ -736,7 +779,7 @@ func TestAReconcilePassRunsTheCloseAfterTheHeadRefresh(t *testing.T) {
 			}
 			got := reads.take()
 			if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile ||
-				got[0].succeeded != wantSucceeded || got[0].cause != wantCause {
+				got[0].succeeded != wantSucceeded || got[0].failure.Cause != wantCause {
 				t.Fatalf("the pass recorded %+v, want one %s attempt with succeeded = %v, cause = %q",
 					got, githubreads.DeliveryReconcile, wantSucceeded, wantCause)
 			}
@@ -786,13 +829,13 @@ func TestEachLeasedReconcilePassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	installation := "/repos/acme/widgets/installation"
 	got := reads.take()
 	if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || got[0].succeeded ||
-		!strings.Contains(got[0].cause, installation) || !strings.Contains(got[0].cause, "status 503") {
+		!strings.Contains(got[0].failure.Cause, installation) || !strings.Contains(got[0].failure.Cause, "status 503") {
 		t.Fatalf("the pass GitHub answered 503 recorded %+v, want one failed %s attempt whose cause is that 503", got, githubreads.DeliveryReconcile)
 	}
 
 	fake.answerInstallation("acme/widgets", 0)
 	pass()
-	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded || got[0].cause != "" {
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 		t.Fatalf("the pass GitHub answered recorded %+v, want one succeeded %s attempt with no cause", got, githubreads.DeliveryReconcile)
 	}
 	settings, err := GetSettings(ctx, pool)
@@ -816,6 +859,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		succeeded   bool
 		causeHas    []string
 		causeStarts string
+		kind        githubreads.Kind
 		after       func(t *testing.T, ctx context.Context, pool *store.Pool)
 	}{{
 		name: "a deploy repository the App is not installed on",
@@ -824,6 +868,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			return nil
 		},
 		causeHas: []string{"not installed", "acme/widgets"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "an installation lacking Actions read",
 		arrange: func(_ *testing.T, _ context.Context, _ *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc {
@@ -831,6 +876,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			return nil
 		},
 		causeHas: []string{"lacks Actions: read", "acme/widgets"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "an installation lacking Pull requests read",
 		arrange: func(_ *testing.T, _ context.Context, _ *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc {
@@ -838,12 +884,14 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			return nil
 		},
 		causeHas: []string{"lacks Pull requests: read", "acme/widgets"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a PR-checks workflow path GitHub answers 404 for",
 		arrange: func(*testing.T, context.Context, *store.Pool, *fakeGitHub) map[string]http.HandlerFunc {
 			return map[string]http.HandlerFunc{prChecksRunsRoute: answer(http.StatusNotFound, "Not Found")}
 		},
 		causeHas: []string{"reconcile PR-checks workflow runs", "status 404"},
+		kind:     githubreads.NotFound,
 	}, {
 		name: "a partial pull request GitHub answers 403 with no limit",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -859,6 +907,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"complete partial pull request acme/widgets #7"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a merged partial pull request whose commit messages GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -889,6 +938,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"complete partial pull request acme/widgets #11", "422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a pull request head whose re-read GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -898,6 +948,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"re-read the head of acme/widgets PR #8", "422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a pull request head whose commit messages GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -919,6 +970,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"attribute the head of acme/widgets PR #9 without its commit messages", "422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a stored pull request whose attribution read GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -934,6 +986,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"read attribution inputs of acme/widgets PR #10", "422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a page GitHub answers 502 on every try",
 		arrange: func(*testing.T, context.Context, *store.Pool, *fakeGitHub) map[string]http.HandlerFunc {
@@ -941,6 +994,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		},
 		causeStarts: "GET ",
 		causeHas:    []string{"pr-checks.yml", "status 502"},
+		kind:        githubreads.NoAnswer,
 	}, {
 		name: "a page GitHub answers 502 once and then reads",
 		arrange: func(t *testing.T, _ context.Context, _ *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -1010,7 +1064,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 				row.after(t, ctx, pool)
 			}
 			if row.succeeded {
-				if !got[0].succeeded || got[0].cause != "" {
+				if !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 					t.Fatalf("the pass recorded %+v, want succeeded with no cause", got[0])
 				}
 				return
@@ -1018,12 +1072,15 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			if got[0].succeeded {
 				t.Fatal("the pass recorded succeeded, want failed")
 			}
-			if !strings.HasPrefix(got[0].cause, row.causeStarts) {
-				t.Fatalf("the recorded cause %q does not begin with %q", got[0].cause, row.causeStarts)
+			if !strings.HasPrefix(got[0].failure.Cause, row.causeStarts) {
+				t.Fatalf("the recorded cause %q does not begin with %q", got[0].failure.Cause, row.causeStarts)
+			}
+			if got[0].failure.Kind != row.kind {
+				t.Errorf("the failure %q is recorded as %q, want %q", got[0].failure.Cause, got[0].failure.Kind, row.kind)
 			}
 			for _, text := range row.causeHas {
-				if !strings.Contains(got[0].cause, text) {
-					t.Fatalf("the recorded cause %q does not name %q", got[0].cause, text)
+				if !strings.Contains(got[0].failure.Cause, text) {
+					t.Fatalf("the recorded cause %q does not name %q", got[0].failure.Cause, text)
 				}
 			}
 		})
@@ -1056,7 +1113,7 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 
 	pass()
 
-	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded || got[0].cause != "" {
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 		t.Fatalf("the pass recorded %+v, want one succeeded %s attempt with no cause", got, githubreads.DeliveryReconcile)
 	}
 	pr := readStoredPullRequest(t, ctx, pool, 20)
@@ -1092,8 +1149,8 @@ func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *
 		t.Fatalf("the pass recorded %+v, want one failed %s attempt", got, githubreads.DeliveryReconcile)
 	}
 	for _, text := range []string{"/repos/acme/widgets/pulls/22/commits", fmt.Sprintf("exceeds the %d-byte limit", commitPageLimit)} {
-		if !strings.Contains(got[0].cause, text) {
-			t.Fatalf("the recorded cause %q does not name %q", got[0].cause, text)
+		if !strings.Contains(got[0].failure.Cause, text) {
+			t.Fatalf("the recorded cause %q does not name %q", got[0].failure.Cause, text)
 		}
 	}
 	if large := readStoredPullRequest(t, ctx, pool, 22); large.Attribution != nil {
@@ -1156,4 +1213,189 @@ func seedUnreadHead(t *testing.T, ctx context.Context, pool *store.Pool, number 
 	}); err != nil {
 		t.Fatalf("store the head of #%d: %v", number, err)
 	}
+}
+
+// TestThePartialRepairsRequestsOverADayOfPasses counts the requests that the repair of partial pull
+// requests sends over a day of passes, one each ReconcileInterval, on each path: no partial row, a
+// row GitHub answers, a row GitHub answers 404, and rows GitHub refuses all day. A refused row is
+// still completed once GitHub answers it.
+func TestThePartialRepairsRequestsOverADayOfPasses(t *testing.T) {
+	t.Parallel()
+	const number = 701
+	pullRoute := fmt.Sprintf("GET /repos/acme/widgets/pulls/%d", number)
+	commitsRoute := pullRoute + "/commits"
+	refuse := func(status int, message string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			fmt.Fprintf(w, `{"message":%q}`, message)
+		}
+	}
+	commits := func(t *testing.T, refused http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Query().Get("per_page") == "1":
+				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "x", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+			case refused != nil:
+				refused(w, r)
+			default:
+				encodeCommitPage(t, w, []string{"fix ATTR-701: the work"})
+			}
+		}
+	}
+	pull := func(t *testing.T, mergedAt any) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, map[string]any{
+				"number": number, "title": "feat: unread", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+				"user": map[string]any{"login": "octocat"}, "labels": []any{},
+				"created_at": "2024-01-01T00:00:00Z", "merged_at": mergedAt,
+				"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
+				"head": map[string]any{"ref": "feature", "repo": map[string]any{"full_name": "acme/widgets"}},
+			})
+		}
+	}
+	for _, path := range []struct {
+		name              string
+		partial           bool
+		refusals          func(t *testing.T) map[string]http.HandlerFunc
+		installation, app int
+		unfetchable       bool
+	}{
+		{name: "no partial row"},
+		{name: "a partial row GitHub answers", partial: true, installation: 3, app: 2},
+		{
+			name: "a partial row GitHub answers 404", partial: true, installation: 1, app: 2, unfetchable: true,
+			refusals: func(*testing.T) map[string]http.HandlerFunc {
+				return map[string]http.HandlerFunc{pullRoute: refuse(http.StatusNotFound, "Not Found")}
+			},
+		},
+		{
+			name: "a partial row GitHub answers 403 all day", partial: true, installation: 8, app: 2,
+			refusals: func(*testing.T) map[string]http.HandlerFunc {
+				return map[string]http.HandlerFunc{pullRoute: refuse(http.StatusForbidden, "Resource not accessible by integration")}
+			},
+		},
+		{
+			name: "a partial row whose commits GitHub answers 422 all day", partial: true, installation: 24, app: 2,
+			refusals: func(t *testing.T) map[string]http.HandlerFunc {
+				return map[string]http.HandlerFunc{commitsRoute: commits(t, refuse(http.StatusUnprocessableEntity, "Validation Failed"))}
+			},
+		},
+		{
+			name: "a partial row GitHub reports unmerged all day", partial: true, installation: 16, app: 2,
+			refusals: func(t *testing.T) map[string]http.HandlerFunc {
+				return map[string]http.HandlerFunc{pullRoute: pull(t, nil)}
+			},
+		},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedAttributionIssues(t, ctx, pool, []string{"ATTR-701"}, nil)
+			if path.partial {
+				merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+				if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+					Repo: "acme/widgets", Number: number, Title: "feat: unread", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+					Author: "octocat", CreatedAt: &merged, Partial: true,
+				}); err != nil {
+					t.Fatalf("seed partial #%d: %v", number, err)
+				}
+				seedHeadRowIDs(t, ctx, pool, "acme/widgets", number, "")
+			}
+			var refusals map[string]http.HandlerFunc
+			if path.refusals != nil {
+				refusals = path.refusals(t)
+			}
+			var refusing atomic.Bool
+			refusing.Store(refusals != nil)
+			fake := newFakeGitHub(t)
+			for route, answer := range map[string]http.HandlerFunc{pullRoute: pull(t, "2024-01-01T01:00:00Z"), commitsRoute: commits(t, nil)} {
+				fake.handle(route, func(w http.ResponseWriter, r *http.Request) {
+					if refused, ok := refusals[route]; ok && refusing.Load() {
+						refused(w, r)
+						return
+					}
+					answer(w, r)
+				})
+			}
+			var tally partialRepairTally
+			reconcile := NewReconcile(pool, newAppClient(t, githubtest.Spec{Handle: tally.count(fake.mux.ServeHTTP)}), events.NewBroker(), NewAttributor())
+			start := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+			passes := clocktest.New(start)
+			reconcile.clock = passes
+			for range int(24 * time.Hour / ReconcileInterval) {
+				if err := reconcile.reconcilePartialPullRequests(ctx); err != nil {
+					t.Fatalf("a pass of the partial repair at %s: %v", passes.Now().Format(time.RFC3339), err)
+				}
+				passes.Advance(ReconcileInterval)
+			}
+			day := tally.snapshot()
+			t.Logf("PARTIAL-REPAIR-REQUESTS %q over %d passes: installation %d (charged %d), App %d (charged %d)",
+				path.name, int(24*time.Hour/ReconcileInterval), day.installation, day.installationCharged, day.app, day.appCharged)
+			if day.installation > path.installation || day.installationCharged > path.installation || day.app > path.app || day.appCharged > path.app {
+				t.Errorf("%s: a day of passes sent %d installation requests (%d charged) and %d App requests (%d charged), want at most %d and %d",
+					path.name, day.installation, day.installationCharged, day.app, day.appCharged, path.installation, path.app)
+			}
+			if !path.partial {
+				return
+			}
+			if row := readStoredPullRequest(t, ctx, pool, number); (row.UnfetchableAt != nil) != path.unfetchable {
+				t.Fatalf("%s: after the day the row is unfetchable at %v, want unfetchable %v", path.name, row.UnfetchableAt, path.unfetchable)
+			}
+			if path.unfetchable {
+				return
+			}
+			refusing.Store(false)
+			passes.Set(start.Add(48 * time.Hour))
+			if err := reconcile.reconcilePartialPullRequests(ctx); err != nil {
+				t.Fatalf("the pass after GitHub answers: %v", err)
+			}
+			if row := readStoredPullRequest(t, ctx, pool, number); row.Partial || row.Attribution == nil || !reflect.DeepEqual(row.Attribution.CommitKeys, []string{"ATTR-701"}) {
+				t.Fatalf("%s: once GitHub answers, the row is partial %v with inputs %+v, unfetchable at %v; want it complete with commit keys [ATTR-701]",
+					path.name, row.Partial, row.Attribution, row.UnfetchableAt)
+			}
+		})
+	}
+}
+
+type partialRepairTally struct {
+	mu     sync.Mutex
+	counts partialRepairCounts
+}
+
+type partialRepairCounts struct {
+	installation, installationCharged, app, appCharged int
+}
+
+func (c *partialRepairTally) count(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		answered := &tallyWriter{ResponseWriter: w, status: http.StatusOK}
+		next(answered, r)
+		charged := 0
+		if answered.status != http.StatusNotModified {
+			charged = 1
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if strings.HasPrefix(r.URL.Path, "/app/") || strings.HasSuffix(r.URL.Path, "/installation") {
+			c.counts.app, c.counts.appCharged = c.counts.app+1, c.counts.appCharged+charged
+			return
+		}
+		c.counts.installation, c.counts.installationCharged = c.counts.installation+1, c.counts.installationCharged+charged
+	}
+}
+
+func (c *partialRepairTally) snapshot() partialRepairCounts {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.counts
+}
+
+type tallyWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *tallyWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
 }

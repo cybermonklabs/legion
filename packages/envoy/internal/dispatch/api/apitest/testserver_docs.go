@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
@@ -24,6 +25,7 @@ type DocsTestOptions struct {
 	NoCompactionQueue     bool
 	DocumentRoomIdle      time.Duration
 	Rooms                 roombus.Transport
+	RoomQueryDeadline     clock.Deadline
 
 	AfterSettleVersionWrite func(room string) error
 }
@@ -48,7 +50,8 @@ func DocsTestServiceDeps(options DocsTestOptions, deps docs.Deps) docs.Deps {
 	deps.NoCompactionQueue = options.NoCompactionQueue
 	deps.TestHooks = options.DocumentTestHooks
 	deps.RoomIdleTimeout = options.DocumentRoomIdle
-	deps.Rooms = options.Rooms
+	deps.Rooms = cmp.Or(options.Rooms, roombus.None())
+	deps.RoomQueryDeadline = options.RoomQueryDeadline
 	return deps
 }
 

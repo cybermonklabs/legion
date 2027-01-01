@@ -981,3 +981,14 @@ func (a StatementAnswer) Page(offset, limit int) StatementAnswer {
 	return StatementAnswer{Total: a.Total, Reachable: a.Reachable,
 		Items: a.Items[min(offset, len(a.Items)):min(offset+limit, len(a.Items))]}
 }
+
+const SearchWithoutApproximateIndexes = `do $$
+	declare approximate record;
+	begin
+		for approximate in
+			select c.oid::regclass as index from pg_class c join pg_am a on a.oid = c.relam
+			where c.relkind = 'i' and a.amname in ('hnsw', 'ivfflat')
+		loop
+			execute 'drop index ' || approximate.index;
+		end loop;
+	end $$`

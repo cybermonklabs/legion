@@ -1,5 +1,5 @@
 diff --git a/.gitattributes b/.gitattributes
-index bbc7e89a1d28eff840de417f483d092a244c19eb..2783af2b154d357f61edd6a5f5a0c16da716f957 100644
+index c4d4a21b7d21ce773eb2b4f92d1ef712483850af..1e746745bdc7f53784b8407fd9bdddfe913f512b 100644
 --- a/.gitattributes
 +++ b/.gitattributes
 @@ -8,8 +8,6 @@ packages/envoy/internal/dispatch/api/tests/*/test_membership/** quality-class=co
@@ -12,10 +12,10 @@ index bbc7e89a1d28eff840de417f483d092a244c19eb..2783af2b154d357f61edd6a5f5a0c16d
  bazel/tools/served-modules/** quality-class=config
  *.ts           quality-class=typescript
 diff --git a/go.mod b/go.mod
-index f877fdd23c56d31524eddd0e7e5e1b1d13a5da4c..720fbe0f7dd32f2975be2f60032acb963bd7ed4b 100644
+index 92e1eff5a2993f2ac53fe621fedc73ec6914bcce..3f5102bfc6188e029155058ea7f9733b4d590ec6 100644
 --- a/go.mod
 +++ b/go.mod
-@@ -545,6 +545,9 @@ require (
+@@ -544,6 +544,9 @@ require (
  	sigs.k8s.io/yaml v1.6.0 // indirect
  )
  
@@ -25,7 +25,7 @@ index f877fdd23c56d31524eddd0e7e5e1b1d13a5da4c..720fbe0f7dd32f2975be2f60032acb96
  tool (
  	github.com/atombender/go-jsonschema
  	github.com/bazelbuild/buildtools/buildifier
-@@ -556,15 +559,61 @@ tool (
+@@ -555,17 +558,69 @@ tool (
  	golang.org/x/tools/cmd/deadcode
  )
  
@@ -36,11 +36,13 @@ index f877fdd23c56d31524eddd0e7e5e1b1d13a5da4c..720fbe0f7dd32f2975be2f60032acb96
  
  replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
  
+ replace go.ate.dev/substrate => github.com/sjawhar/substrate v0.0.0-20261222091443-ef10c1dfc027
+ 
 +// The fork of ygo keeps the upstream module path. Consume its published tag through a remote
 +// versioned replacement. Releases are cut on cybermonklabs/ygo with knives as
-+// release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, and never on a
-+// personal account. RELEASE_NOTES.md in the tagged fork lists the current members and describes
-+// their features.
++// release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, or
++// v1.55.1-legion.<n>.<m> for a repair of that release alone, and never on a personal account.
++// RELEASE_NOTES.md in the tagged fork lists the current members and describes their features.
 +//
 +// This fork requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 (the fix
 +// for GO-2026-6278), so a replacement here holds it even though require selects a later version.
@@ -81,7 +83,13 @@ index f877fdd23c56d31524eddd0e7e5e1b1d13a5da4c..720fbe0f7dd32f2975be2f60032acb96
 +//   holds a commit whose observer events could not be built, marked LoggedUpdate.Unobserved: no
 +//   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
 +//   (packages/envoy/internal/dispatch/docs/websocket.go, classifyDrained).
- replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.36
++// - What a cut leaves of a text or an array holds about twice its own size at most, and a map holds
++//   room only for its own entries. So the limit on open documents counts a document's items and
++//   stored rows, and no deleted text (packages/envoy/internal/dispatch/docs/roomlimit.go).
++// - The rest of a struct that a document holds in part takes the parent of the part it holds, so an
++//   open document and a reader of its stored state hold each block in the same place
++//   (packages/envoy/internal/dispatch/docs/block_rest_page_test.go).
+ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.37.1
  
  ignore (
 -	./bazel/controltest/fixture/cmd/answer
@@ -146,11 +154,36 @@ index 52f72c945100376b92266be7ca56f41a8a97f228..66d86edd591fae5c84631a44294c277b
    return `import (\n"encoding/json"\n\n${paths.join("\n")}\n)`;
  }
  
+diff --git a/packages/daemon/docker/store-check.Dockerfile b/packages/daemon/docker/store-check.Dockerfile
+index c41e4d46db196ebd0b299e1e99988b1abbd2dc4f..7b72408aaf6da146c34b1dd76ed09f70e3064138 100644
+--- a/packages/daemon/docker/store-check.Dockerfile
++++ b/packages/daemon/docker/store-check.Dockerfile
+@@ -4,15 +4,12 @@ ENV GOPROXY=https://proxy.golang.org|direct
+ # hadolint ignore=DL3018
+ RUN apk add --no-cache git
+ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
+-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
++COPY go.mod go.sum /usr/local/
+ RUN go-third-party-notices.sh --install
+-COPY go.work go.work.sum ./
+-COPY packages/atefake/go.mod packages/atefake/go.sum packages/atefake/
+-COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
+-COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
+-COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+-COPY tools/go.mod tools/go.sum tools/
+-RUN go work edit -dropuse=./packages/envoy/infra && go mod download
++COPY go.mod go.sum ./
++# Only packages/envoy/infra links Pulumi's modules, and this image holds no program built from it.
++# hadolint ignore=SC2046
++RUN go mod download $(awk '$2 ~ /^v[0-9]/ && $1 !~ /^github\.com\/pulumi\// { print $1 }' go.mod)
+ COPY packages/daemon packages/daemon
+ COPY packages/envoy packages/envoy
+ WORKDIR /src/packages/daemon
 diff --git a/packages/daemon/docker/worker.Dockerfile b/packages/daemon/docker/worker.Dockerfile
-index 7c473fd584b34e89ced1595396dd25922b337167..18ac2211743ebdea8d17e4fdee23ae233ffe0432 100644
+index f7c50f84b014ebc328e3db14e07dbc66b483ef00..25b314be82f470dd86fbd578c7e919fccbeffccd 100644
 --- a/packages/daemon/docker/worker.Dockerfile
 +++ b/packages/daemon/docker/worker.Dockerfile
-@@ -301,7 +301,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
+@@ -302,7 +302,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
  
  FROM go-base AS go-licenses
  COPY scripts/go-third-party-notices.sh /usr/local/bin/
@@ -159,11 +192,12 @@ index 7c473fd584b34e89ced1595396dd25922b337167..18ac2211743ebdea8d17e4fdee23ae23
  RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
      sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
  
-@@ -312,19 +312,16 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
+@@ -313,20 +313,16 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
  
  FROM go-base AS go-modules
  ENV GOMODCACHE=/gomodcache
 -COPY go.work go.work.sum ./
+-COPY packages/atefake/go.mod packages/atefake/go.sum packages/atefake/
 -COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 -COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
 -COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
@@ -184,7 +218,7 @@ index 7c473fd584b34e89ced1595396dd25922b337167..18ac2211743ebdea8d17e4fdee23ae23
      github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier
  
  FROM go-modules AS go-source
-@@ -335,7 +332,7 @@ WORKDIR /src/packages/daemon
+@@ -337,7 +333,7 @@ WORKDIR /src/packages/daemon
  
  FROM go-source AS go-notices
  COPY scripts/go-third-party-notices.sh /usr/local/bin/
@@ -194,7 +228,7 @@ index 7c473fd584b34e89ced1595396dd25922b337167..18ac2211743ebdea8d17e4fdee23ae23
  RUN mkdir -p /out \
      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion ./cmd/legiond \
 diff --git a/packages/daemon/internal/notify/testdata/publish/capture.sh b/packages/daemon/internal/notify/testdata/publish/capture.sh
-index 2726f2bb721db466e4e4a076ad19556243801b1c..d8fa7e75e40be8066774770e6d22d1150676378f 100755
+index addde1249ba5d17ef130c74da371d128c730b93a..9e845226499635165357c190ce90f731bcc2a495 100755
 --- a/packages/daemon/internal/notify/testdata/publish/capture.sh
 +++ b/packages/daemon/internal/notify/testdata/publish/capture.sh
 @@ -2,7 +2,7 @@
@@ -468,7 +502,7 @@ index f55957943e73c8360dc5bc89b9aa3a62230e5018..0c8ff6f2cf1e18d090cadbb2e8d16a68
  !packages/envoy/natslayout/reviewed/*.json
  packages/envoy/**/*_test.go
 diff --git a/packages/envoy/docker/Dockerfile b/packages/envoy/docker/Dockerfile
-index 6a70ed94d43b211f8f4badfdadd8dfef2ba18c95..77d303715fdcb378395b9f9e0ed6b8976bf58b0d 100644
+index 5588d6207fcb1b36b70a489e073f94943770d465..18811db7974d98182a722dcbac05b541acead5e6 100644
 --- a/packages/envoy/docker/Dockerfile
 +++ b/packages/envoy/docker/Dockerfile
 @@ -62,13 +62,13 @@ ENV GOPROXY=https://proxy.golang.org|direct
@@ -679,6 +713,19 @@ index 677e6a33f784630614e300ddd7be5008f9298c70..73e6854bdfc4ff439bc68e895f13ae5c
      tree=$root/packages/envoy/internal/dispatch/pmdoc
      cp "$pmdoc/differential_test.go" "$tree/"
      if [ "${3:-}" = drop-judgment ]; then rm -f "$tree/differential_gate_test.go"; fi
+diff --git a/packages/envoy/internal/dispatch/specgraph/testdata/gotest/make-reports.sh b/packages/envoy/internal/dispatch/specgraph/testdata/gotest/make-reports.sh
+index cf5441148a0786e8eb891534f3e6f1ed2f9370ce..12181968a43380b3552a5629175d54fbf02b75e9 100755
+--- a/packages/envoy/internal/dispatch/specgraph/testdata/gotest/make-reports.sh
++++ b/packages/envoy/internal/dispatch/specgraph/testdata/gotest/make-reports.sh
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env bash
+ # Makes again the go test -json reports of this directory that come from the packages in cases/,
+ # each a real run in a scratch module example.com/acme/gotest. The Go is the one in version, which
+-# packages/envoy/go.mod names too, unless a report's line names another:
++# the root go.mod names too, unless a report's line names another:
+ #   - <name>.jsonl, for each package cases/<name>: `go test -json -trimpath` of the package. The
+ #     packages whose names start with kill run under -timeout 1s, count2 runs under -count=2, and
+ #     each other package under -count=1.
 diff --git a/packages/envoy/internal/lastseqfault/testdata/plants/ledger.tsv b/packages/envoy/internal/lastseqfault/testdata/plants/ledger.tsv
 index 6aa820d9afb84e5e9efabc0f6bf3565306fb8b31..e7423e964fb29d58610f78b5a95aeb2d8ac936f6 100644
 --- a/packages/envoy/internal/lastseqfault/testdata/plants/ledger.tsv
@@ -714,10 +761,10 @@ index 229826d650e6b115219d72ab7b98d999f114abec..a52aaf60b25cb7861980fe0b895f3f56
  window 24: the shipped-fix window's first plant: go.mod names NATS's first fixed release, and General or the minimum ends its window	a planner that reads the fixed base before General or the minimum	TestThePlanOfAHead	General closes the window of NATS's first fixed release
  window 24: the shipped-fix window's first plant: go.mod names NATS's first fixed release, and General or the minimum ends its window	a planner that reads the fixed base before General or the minimum	TestThePlanOfAHead	the minimum closes the window of NATS's first fixed release
 diff --git a/packages/envoy/loadtest/job/issue-list-run.sh b/packages/envoy/loadtest/job/issue-list-run.sh
-index 503575b0504a19647f8fc611edf9ecd91d024bfa..19a568ed10e07a222dd8ec6256348f31e3d28fc8 100755
+index bdc5a05b3d96741d2b319ffa916a21b158b7b1c6..01fe3c2af4bdb156d3e6b02ee6ab713f4a8ea7c1 100755
 --- a/packages/envoy/loadtest/job/issue-list-run.sh
 +++ b/packages/envoy/loadtest/job/issue-list-run.sh
-@@ -918,10 +918,20 @@ fetch_commit() {
+@@ -946,10 +946,20 @@ fetch_commit() {
  }
  
  
@@ -740,7 +787,7 @@ index 503575b0504a19647f8fc611edf9ecd91d024bfa..19a568ed10e07a222dd8ec6256348f31
  
  
 diff --git a/packages/envoy/loadtest/stack.sh b/packages/envoy/loadtest/stack.sh
-index b3f7598748fedd50742e394fa638102ecbeb33e9..946a5e05b0c5c4a737fd1933070d8c8483570bac 100755
+index fb7d66fef200910e7302b4a7e26a02f9e6116d21..46daf03f02f78ba27e2cd629aea41cd4cfb1b6f8 100755
 --- a/packages/envoy/loadtest/stack.sh
 +++ b/packages/envoy/loadtest/stack.sh
 @@ -7,7 +7,7 @@
@@ -753,7 +800,7 @@ index b3f7598748fedd50742e394fa638102ecbeb33e9..946a5e05b0c5c4a737fd1933070d8c84
  #                           Writes bin/envoy-dispatch.json, the build's record (below). envoy-dispatch
  #                           alone comes from LOADTEST_DISPATCH_SRC's checkout, or, with
 diff --git a/packages/envoy/scripts/airlock-check.sh b/packages/envoy/scripts/airlock-check.sh
-index 0c191b7fa9546077152e71e1fb881f959ca21cac..d44758f51fb2eb05041dcd3e2711571a267a6e3a 100755
+index 7ecaecf879ed1492fb1989827f44e2fbd56e7430..69ee0a1678e2a6dc0255d4858eb6f7230b6ba1ec 100755
 --- a/packages/envoy/scripts/airlock-check.sh
 +++ b/packages/envoy/scripts/airlock-check.sh
 @@ -2142,6 +2142,7 @@ k47_field() {
@@ -774,21 +821,21 @@ index 0c191b7fa9546077152e71e1fb881f959ca21cac..d44758f51fb2eb05041dcd3e2711571a
  	if ! k47_control_tree "$tree" "$1"; then
  		K47_CONTROL_WHY="the $1 edit left the text it takes out in the copy, so a broker built from it would be the stack's own"
 diff --git a/packages/envoy/scripts/airlock-mutants.sh b/packages/envoy/scripts/airlock-mutants.sh
-index e5c5ab8f2f281e02b5232c36757a1f1d1fb8ab72..e2da299c6a7b4a1e6f7e95bfac7f95864f8e1ea1 100755
+index b122bae064719db6a0148fcbaa83da42daabfe3e..5fa8ae2d52a429f3716e5ec8219f7ef097bf0e7d 100755
 --- a/packages/envoy/scripts/airlock-mutants.sh
 +++ b/packages/envoy/scripts/airlock-mutants.sh
-@@ -91,8 +91,8 @@ twice its baseline plus 30s, or AIRLOCK_MUTANT_RUN_TIMEOUT where that is longer,
+@@ -108,8 +108,8 @@ twice its baseline plus 30s, or AIRLOCK_MUTANT_RUN_TIMEOUT where that is longer,
  `DEADLINE: <package> <test> <seconds>s`, and the mutant is caught only when every named test
  fails. A named test that passes, skips or does not run there is a hole; one with no verdict, or a
  package or calloutd that does not build, leaves the mutant UNKNOWN. Once the patch is reversed,
 -the copy must equal the unpatched one again. A package under ./infra/ is built from the copy's
--infra module; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
+-infra module; the tests of the packages under ./internal/catchup/ are built with the tag natslive
 +the copy must equal the unpatched one again. A package under ./infra/ is built with no
-+build tag; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
++build tag; the tests of the packages under ./internal/catchup/ are built with the tag natslive
+ beside testhooks; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
  ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
  render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
- the script downloads; without either, a mutant that names such a test is UNKNOWN and the others run.
-@@ -496,7 +496,8 @@ trap cleanup EXIT
+@@ -519,7 +519,8 @@ trap cleanup EXIT
  copy_envoy() {
  	local dest="$1" with_lake="$2" from="${3:-$ENVOY_DIR}"
  	mkdir -p "$dest/packages" "$dest/bazel/go"
@@ -798,8 +845,8 @@ index e5c5ab8f2f281e02b5232c36757a1f1d1fb8ab72..e2da299c6a7b4a1e6f7e95bfac7f9586
  	if [[ "$with_lake" == true ]]; then
  		tar -C "$from" -cf - . | tar -C "$dest/packages" -xf - --one-top-level=envoy
  	else
-@@ -649,8 +650,6 @@ nats_build() {
- 			>>"$log" 2>&1 </dev/null || return 1
+@@ -682,8 +683,6 @@ nats_build() {
+ 		tags=(-tags testhooks,natslive)
  	fi
  	if [[ "$package" == ./infra/* ]]; then
 -		module="$module/infra"
@@ -1188,10 +1235,10 @@ index d59226ea8c4fbc90b97cb889b04346c80ededfe4..7b5cf0cd177cf1a921befe1b0ae77b24
  const PLUGIN_LISTED_FILES: readonly string[] = [
    "packages/pi-legion/README.md",
 diff --git a/scripts/e2e/controller-sweep-kind.sh b/scripts/e2e/controller-sweep-kind.sh
-index 5fd0434b355190ec019e2394864a829bca9a4ffe..8a30206b460d1ba61770a4e0d7d5cd0534d26cd6 100755
+index b9f4694d09d5c5307dbbb4771038bb5bab64c4ac..139979574cb4e2059a38d5f4a8974a3234320749 100755
 --- a/scripts/e2e/controller-sweep-kind.sh
 +++ b/scripts/e2e/controller-sweep-kind.sh
-@@ -76,10 +76,7 @@ pass
+@@ -89,10 +89,7 @@ pass
  begin drivers
  CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/controller-sweep.test" ./internal/daemon
  mkdir "$work/reverted"
@@ -1232,10 +1279,10 @@ index 15c6cad0b28bed0961815c5626a7a3c7cb6d4acf..354fb80166f71d13b092c57b35a4a008
  GOWORK=off go -C "$work/base/packages/envoy" build -o "$work/bin/envoy-listener-base" ./cmd/listener ||
    fail "the base build's ./cmd/listener did not build"
 diff --git a/scripts/e2e/gateway-class-kind.sh b/scripts/e2e/gateway-class-kind.sh
-index 2345a7455af8f9a6a7a9d488da8e6d76822755c1..0cef3a257263334ed43ac8abb9c7f8976c37e67e 100755
+index 5bb4ba30ea246e831c6830890dd88737e5314f49..7f387bdc7b0e2122250a681fa51686c39535d337 100755
 --- a/scripts/e2e/gateway-class-kind.sh
 +++ b/scripts/e2e/gateway-class-kind.sh
-@@ -67,14 +67,8 @@ worker_image() {
+@@ -78,14 +78,8 @@ worker_image() {
  }
  
  copy_checkout() {
@@ -1290,10 +1337,10 @@ index f7b9de8d32aa3fa564828c849a0a6c84103b2126..697bc66f85bef8aa8bfaef18d2368826
   *  and behind `builtin` or `command`. Text inside quotes or a heredoc is not a command. It walks the scripts
   *  in the order the shell runs them, carrying what it knows each variable, each argument of the
 diff --git a/scripts/e2e/lib/tmux-deployment.sh b/scripts/e2e/lib/tmux-deployment.sh
-index 5346d6ef894b6713ff5ab9d30ba22c5399e27d1f..4ee213f4600d54667fbe36e130f28774a957e860 100644
+index 5af45792b7c30bc8617fce794e3a59d67608ea83..ab88cbe7b2001402248dc90c0e021ac9a2a88eaf 100644
 --- a/scripts/e2e/lib/tmux-deployment.sh
 +++ b/scripts/e2e/lib/tmux-deployment.sh
-@@ -49,16 +49,16 @@ start_nats() {
+@@ -51,16 +51,16 @@ start_nats() {
    local nats_version
    claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
    nats_version=$(GOWORK=off go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
@@ -1611,10 +1658,10 @@ index c1e5102122bdb18d03f611c6aca48e5097177464..3dab5d1ec62438ba439300e25b94c67a
    exit 1
 diff --git a/scripts/old-import-paths.sh b/scripts/old-import-paths.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..256a832b43609b2ba64554856c9375f66e5da51f
+index 0000000000000000000000000000000000000000..2b088cfb089d507900a07f9b7f6e4fdd06078604
 --- /dev/null
 +++ b/scripts/old-import-paths.sh
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,59 @@
 +#!/usr/bin/env bash
 +# usage: scripts/old-import-paths.sh [--fix] <base>
 +#   names each line that this checkout adds to <base> with a Go import path from before the root
@@ -1646,6 +1693,7 @@ index 0000000000000000000000000000000000000000..256a832b43609b2ba64554856c9375f6
 +    -e 's#github\.com/sjawhar/envoy(/infra/sdk/go/envoyinfra)#github.com/sjawhar/\x01\1#g' \
 +    -e ':a' \
 +    -e 's#(^|[^A-Za-z0-9_./-])github\.com/sjawhar/envoy($|[^A-Za-z0-9_-])#\1github.com/cybermonklabs/legion/packages/envoy\2#' \
++    -e 's#(^|[^A-Za-z0-9_./-])github\.com/sjawhar/legion/atefake($|[^A-Za-z0-9_-])#\1github.com/cybermonklabs/legion/packages/atefake\2#' \
 +    -e 's#(^|[^A-Za-z0-9_./-])github\.com/sjawhar/legion/daemon($|[^A-Za-z0-9_-])#\1github.com/cybermonklabs/legion/packages/daemon\2#' \
 +    -e 's#(^|[^A-Za-z0-9_./-])github\.com/sjawhar/legion/tools($|[^A-Za-z0-9_-])#\1github.com/cybermonklabs/legion/tools\2#' \
 +    -e 'ta' \

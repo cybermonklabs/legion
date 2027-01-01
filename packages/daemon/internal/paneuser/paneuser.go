@@ -22,7 +22,7 @@ func Lookup(name string) (Account, error) {
 	var unknown user.UnknownUserError
 	switch {
 	case errors.As(err, &unknown):
-		return Account{}, fmt.Errorf("this host has no user %s: make the account and its own group first (docs/deployment.md)", userNamed(name))
+		return Account{}, fmt.Errorf("this host has no user %s: make the account and its own group first", userNamed(name))
 	case err != nil && redact.TokenShaped(name):
 		return Account{}, fmt.Errorf("look the user %s up on this host: %s", userNameShown, redact.TokenRunsShown(err.Error(), userNameShown))
 	case err != nil:

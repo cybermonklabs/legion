@@ -14,6 +14,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
@@ -46,7 +48,7 @@ func (s *Server) definitionQuestionOf(ctx context.Context, id string) (*definiti
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
 			created_at + $2::interval > now()
-		from definitions where id = $1::uuid`, id, core.IntervalOf(core.SideQuestionWait)).Scan(&asked.writer, &asked.question, &asked.answer, &asked.open)
+		from definitions where id = $1::uuid`, id, conversationkit.IntervalOf(core.SideQuestionWait)).Scan(&asked.writer, &asked.question, &asked.answer, &asked.open)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -93,14 +95,14 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		core.WriteError(w, r, apicode.ReplyForbidden, notTheDefinitionsWriter)
 		return true
 	case asked.answer != "":
-		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: asked.answer})
+		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: asked.answer})
 		return true
 	case !asked.open:
 		core.WriteError(w, r, apicode.DefinitionAnswerLate,
 			"the side question's wait has ended: a definition takes the agent's answer for "+core.SideQuestionWait.String())
 		return true
 	case input.Body == nil:
-		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentWaiting})
+		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentWaiting})
 		return true
 	}
 	tx, err := s.Begin(ctx)
@@ -129,7 +131,7 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		s.WriteHandlerError(w, r, err)
 		return true
 	}
-	core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: kept})
+	core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: kept})
 	return true
 }
 

@@ -3,6 +3,7 @@
 package documents_test
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -24,7 +26,9 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files/filestest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/httpanswer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -199,7 +203,7 @@ func createClosedIssue(t *testing.T, handler http.Handler) model.Issue {
 	return closed
 }
 
-// INFRA-258. An answer given before an upload's body is read -
+// An answer given before an upload's body is read -
 // 409 KEY_IN_FLIGHT to a repeat whose first upload still runs, 409 ISSUE_CLOSED to an upload to a
 // closed issue - reaches the client as that answer over a real connection: a client that sends its
 // whole multi-megabyte body before it reads, as WebKit and Firefox do, and net/http's own client,
@@ -249,7 +253,7 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 		if early.key != "" {
 			header.Set(contracts.IdempotencyKeyHeader, early.key)
 		}
-		target := "/api/v1/issues/" + early.issue + "/artifacts"
+		target := "/api/v2/issues/" + early.issue + "/artifacts"
 		assertAnswer := func(t *testing.T, status int, answer []byte) {
 			t.Helper()
 			var refusal struct {
@@ -283,7 +287,100 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 	}
 }
 
-// INFRA-258. An early answer drains at most the route's own limit and one byte
+// TestADrainAnswersAtOnceAfterAFailedReadOrAtItsOwnDeadline serves DrainBeforeAnswer under the
+// answer boundary on a drain clock an hour behind, so each drain deadline (readFor) has passed when
+// it is set. A handler whose own read failed on a drain deadline is answered within a second,
+// saying Connection: close, and no drain reads after it: the handler moves the drain clock two
+// hours on, so a second drain would wait on the stalled body. One that then lifted that deadline is
+// answered the same way, before net/http could read the rest of the body under the answer's own
+// due. A body sent slowly to a handler that reads none of it is answered within a second, saying
+// Connection: close, once the drain stopped at its own deadline, which the boundary keeps, so the
+// connection closes within that second too.
+func TestADrainAnswersAtOnceAfterAFailedReadOrAtItsOwnDeadline(t *testing.T) {
+	t.Parallel()
+	const margin = time.Second
+	for _, row := range []struct {
+		name   string
+		reads  bool
+		lifts  bool
+		closes bool
+	}{
+		{name: "a handler whose read failed on the drain's deadline", reads: true, closes: true},
+		{name: "a handler whose read failed on the drain's deadline and that lifted it", reads: true, lifts: true},
+		{name: "a body sent slowly whose drain stops at its own deadline", closes: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			drains := clocktest.New(time.Now().Add(-time.Hour))
+			served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{BodyDrainClock: drains, CredentialCheck: time.Hour}})
+			handler := api.ServerDrainBeforeAnswerForTest(served, core.ApiRouteForTest{RouteRow: core.RouteRowForTest{BodyLimit: core.JsonBodyLimitForTest}, Version: core.ApiV1ForTest}, func(w http.ResponseWriter, r *http.Request) {
+				if row.reads {
+					lift := api.ServerReadForForTest(served, w)
+					if _, err := io.Copy(io.Discard, r.Body); !errors.Is(err, os.ErrDeadlineExceeded) {
+						t.Errorf("the handler's read of the stalled body = %v, want the drain's deadline", err)
+					}
+					if row.lifts {
+						lift()
+					}
+					drains.Advance(2 * time.Hour)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, `{"code":"KEY_IN_FLIGHT"}`)
+			})
+			listening, _ := apitest.AnswerSocketServer(t, handler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: 5 * time.Second}})
+			connection, err := net.Dial("tcp", listening.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { _ = connection.Close() })
+			const size = 200 << 10
+			if _, err := fmt.Fprintf(connection, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n{\"title\":\"", size); err != nil {
+				t.Fatal(err)
+			}
+			sent := time.Now()
+			if !row.reads {
+				go func() {
+					chunk := bytes.Repeat([]byte("s"), 1<<10)
+					pace := time.NewTicker(20 * time.Millisecond)
+					defer pace.Stop()
+					for written := 0; written < size; written += len(chunk) {
+						select {
+						case <-t.Context().Done():
+							return
+						case <-pace.C:
+						}
+						if _, err := connection.Write(chunk); err != nil {
+							return
+						}
+					}
+				}()
+			}
+			if err := connection.SetReadDeadline(sent.Add(margin)); err != nil {
+				t.Fatal(err)
+			}
+			reader := bufio.NewReader(connection)
+			response, err := http.ReadResponse(reader, nil)
+			if err != nil {
+				t.Fatalf("no answer within %s of the request: %v", margin, err)
+			}
+			if _, err := io.Copy(io.Discard, response.Body); err != nil {
+				t.Fatalf("read the answer's body: %v", err)
+			}
+			if response.StatusCode != http.StatusConflict || !response.Close {
+				t.Fatalf("the answer was %d with Connection %q, want 409 with Connection: close", response.StatusCode, response.Header.Get("Connection"))
+			}
+			if !row.closes {
+				return
+			}
+			if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+				t.Fatalf("the connection was still open %s after the request: %v", time.Since(sent), err)
+			}
+		})
+	}
+}
+
+// An early answer drains at most the route's own limit and one byte
 // more (routeRow.BodyLimit): a body that runs past it is answered as the limit answers it, 413 with the
 // route's refusal and none of the early answer's headers, and the rest is never read. A body inside
 // the limit is read to its end and the early answer stands, whichever layer gave it: the keyed
@@ -311,7 +408,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 		return with
 	}
 	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"
-	toClosed := "/api/v1/issues/" + closed.Key + "/artifacts"
+	toClosed := "/api/v2/issues/" + closed.Key + "/artifacts"
 	message := "/api/v1/issues/" + open.Key + "/messages"
 	otherLogin := map[string]string{"Content-Type": "application/json", contracts.DispatchLoginHeader: "bob"}
 	jsonBody := map[string]string{"Content-Type": "application/json"}
@@ -335,7 +432,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 		},
 		{
 			name: "an upload to a closed issue past the upload limit", target: toClosed, header: multipartBody,
-			size: core.KeyedBodyMaxForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "CAP_EXCEEDED", wantRead: core.KeyedBodyMaxForTest + 1,
+			size: core.KeyedBodyMaxForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", wantRead: core.KeyedBodyMaxForTest + 1,
 		},
 		{
 			name: "an upload to a closed issue inside the upload limit", target: toClosed, header: multipartBody,
@@ -386,8 +483,12 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 						t.Fatalf("the 413 carries the replaced answer's %s: %q", name, value)
 					}
 				}
-				if !strings.Contains(response.Header().Get("Content-Type"), "application/json") {
-					t.Fatalf("the 413's Content-Type = %q, want JSON", response.Header().Get("Content-Type"))
+				contentType := "application/json"
+				if strings.HasPrefix(early.target, "/api/v2/") {
+					contentType = "application/problem+json"
+				}
+				if !strings.Contains(response.Header().Get("Content-Type"), contentType) {
+					t.Fatalf("the 413's Content-Type = %q, want %s", response.Header().Get("Content-Type"), contentType)
 				}
 			}
 		})
@@ -401,7 +502,7 @@ type heldFirstRun struct {
 	once    sync.Once
 }
 
-// INFRA-258. A repeat whose key a first request still holds when
+// A repeat whose key a first request still holds when
 // it arrives is judged once its body has arrived, by that body's digest, as a fresh repeat is - not
 // by what the key held before the body came, which a slow upload outlives. A first request that
 // answered while the repeat's body arrived is replayed that answer; a request whose body differs
@@ -529,10 +630,10 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 	}
 }
 
-// INFRA-258. A drain is bounded in time as well as in bytes: a body that stops arriving is waited
+// A drain is bounded in time as well as in bytes: a body that stops arriving is waited
 // for at most bodyDrainLimit, and then the answer goes out as it stood, with the connection closed
 // after it, rather than the request held open for as long as its client cares to. Both drains: the
-// one every early answer waits behind (drainBeforeAnswer), here an upload to a closed issue and a
+// one every early answer waits behind (DrainBeforeAnswer), here an upload to a closed issue and a
 // message pressed by another login, and the keyed layer's reading of a repeat found in flight.
 //
 // The drain's deadline stays on the connection once a drain ends short of the body's end, whether
@@ -558,7 +659,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	drainDeadline := start.Add(api.BodyDrainLimitForTest)
+	drainDeadline := start.Add(requestkit.BodyDrainLimitForTest)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), BodyDrainClock: clocktest.New(start)})
 	server := httptest.NewUnstartedServer(handler)
 	listener := &deadlineListener{Listener: server.Listener}
@@ -567,8 +668,8 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 	open := apitest.CreateArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
-	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"
-	toClosed := "/api/v1/issues/" + closed.Key + "/artifacts"
+	toOpen := "/api/v2/issues/" + open.Key + "/artifacts"
+	toClosed := "/api/v2/issues/" + closed.Key + "/artifacts"
 	message := "/api/v1/issues/" + open.Key + "/messages"
 	apitest.HoldKeyInFlight(t, database, "alice", "held", toOpen, "digest")
 	apitest.HoldKeyInFlight(t, database, "alice", "held-message", message, "digest")
@@ -641,10 +742,10 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	}
 }
 
-// INFRA-258. A client that asks to be told to continue before it
+// A client that asks to be told to continue before it
 // sends its body (Expect: 100-continue) and is refused early gets the refusal with none of its body
 // sent and no 100 Continue ahead of it, and the connection closes after it. Nothing of Dispatch
-// reads such a body: the drain leaves it (drainBeforeAnswer), and the keyed layer answers a repeat
+// reads such a body: the drain leaves it (DrainBeforeAnswer), and the keyed layer answers a repeat
 // found in flight at once rather than reading it to judge its digest. A read would have net/http
 // send 100 Continue and wait for the whole body before the refusal went out.
 func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
@@ -654,13 +755,13 @@ func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 	open := apitest.CreateArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
-	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"
+	toOpen := "/api/v2/issues/" + open.Key + "/artifacts"
 	apitest.HoldKeyInFlight(t, database, "alice", "held", toOpen, "digest")
 	for _, early := range []struct {
 		name, target, key, contentType, login, code string
 	}{
 		{
-			name: "an upload to a closed issue", target: "/api/v1/issues/" + closed.Key + "/artifacts",
+			name: "an upload to a closed issue", target: "/api/v2/issues/" + closed.Key + "/artifacts",
 			contentType: "multipart/form-data; boundary=x", code: "ISSUE_CLOSED",
 		},
 		{

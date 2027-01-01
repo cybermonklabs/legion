@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/experiment"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
@@ -38,7 +39,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	if choice.plan != nil && slices.ContainsFunc(choice.passed, func(v record.PlanVersion) bool { return v.Generation == choice.plan.Version.Generation }) {
 		choice.plan = nil
 	}
-	defaultGroup := takesNoPlan(choice.group)
+	defaultGroup := experiment.TakesNoPlan(choice.group)
 	if defaultGroup {
 		owners, err := record.PlansOfOwners(ctx, e.store, tx, *issue)
 		if err != nil {

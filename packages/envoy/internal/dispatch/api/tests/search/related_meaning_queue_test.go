@@ -13,6 +13,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -21,7 +23,7 @@ import (
 func TestTheRelatedCheckReachesItsNearestIssueAtItsOneProjectDepth(t *testing.T) {
 	t.Parallel()
 	const project = "HOME"
-	query := (core.RelatedRequest{Title: walkTwinCheckTitle, Text: walkTwinCheckText}).CheckText()
+	query := (search.RelatedRequest{Title: walkTwinCheckTitle, Text: walkTwinCheckText}).CheckText()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Embedder: embedder, MeaningVectorArms: true, MeaningVectorExactWindows: 1,
@@ -102,14 +104,14 @@ func TestARelatedCheckWhoseMeaningQueueLeftSlicesOutAnswersByKeywords(t *testing
 		return apitest.DecodeBody[displaymodel.Suggestions](t, apitest.WantStatus(t, what, apitest.DispatchRequest(t, handler, http.MethodPost,
 			"/api/v1/projects/HOME/related", map[string]any{"title": "Zeppelin hangar"}, "alice"), http.StatusOK))
 	}
-	if whole := check("control: the check with its queue whole"); whole.Search != core.RelatedMeaningAndKeywords || whole.SearchNote != "" {
-		t.Fatalf("control: the check with its queue whole says %q, %q, want %q and no note", whole.Search, whole.SearchNote, core.RelatedMeaningAndKeywords)
+	if whole := check("control: the check with its queue whole"); whole.Search != searchkit.RelatedMeaningAndKeywords || whole.SearchNote != "" {
+		t.Fatalf("control: the check with its queue whole says %q, %q, want %q and no note", whole.Search, whole.SearchNote, searchkit.RelatedMeaningAndKeywords)
 	}
 	byKeywords := func(what string) {
 		t.Helper()
 		partial := check(what)
-		if note := core.RelatedKeywordsOnlyNoteForTest(core.RelatedReasonMeaningFailed, ""); partial.Search != core.RelatedKeywordsOnly || partial.SearchNote != note {
-			t.Errorf("%s says %q, %q, want %q, %q", what, partial.Search, partial.SearchNote, core.RelatedKeywordsOnly, note)
+		if note := searchkit.RelatedKeywordsOnlyNoteForTest(searchkit.RelatedReasonMeaningFailed, ""); partial.Search != searchkit.RelatedKeywordsOnly || partial.SearchNote != note {
+			t.Errorf("%s says %q, %q, want %q, %q", what, partial.Search, partial.SearchNote, searchkit.RelatedKeywordsOnly, note)
 		}
 		if !slices.ContainsFunc(partial.Related, func(item displaymodel.WriteSuggestion) bool { return item.Owner.Key == key }) {
 			t.Errorf("%s offers %+v, want %s", what, partial.Related, key)
@@ -146,7 +148,7 @@ func TestACrossProjectLegWhoseMeaningQueueLeftSlicesOutFails(t *testing.T) {
 	}
 	fails := func(what string) {
 		t.Helper()
-		if partial, err := leg(); err == nil || core.CrossProjectDropReasonForTest(ctx, err) != core.CrossProjectReadFailed {
+		if partial, err := leg(); err == nil || searchkit.CrossProjectDropReasonForTest(ctx, err) != searchkit.CrossProjectReadFailed {
 			t.Errorf("%s answers %d questions and the error %v, want a failed read", what, len(partial), err)
 		}
 	}

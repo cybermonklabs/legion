@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,7 +24,9 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claudelaunch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghconfig"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/launcher"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/rolestart"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
@@ -330,9 +331,10 @@ func TestEachRoleGetsTheTrustedPrepushListFromItsSecret(t *testing.T) {
 	}
 	controller := r.podTemplate(launchOf(t, r, controllerSpec(t))).Spec
 	projected(t, controller, claim.RoleController)
-	if mount := mountHolding(containerNamed(t, controller, string(claim.RoleController)), GHConfigDir+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
-		mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != GHConfigDir || !mount.ReadOnly {
-		t.Errorf("the controller's container mounts %+v over its list, want its gh volume read-only at %s", mount, GHConfigDir)
+	gh := roleDir(claim.RoleController) + "/" + launcher.RoleGHDir
+	if mount := mountHolding(containerNamed(t, controller, string(claim.RoleController)), gh+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
+		mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != gh || !mount.ReadOnly {
+		t.Errorf("the controller's container mounts %+v over its list, want its gh volume read-only at %s", mount, gh)
 	}
 }
 
@@ -358,24 +360,6 @@ func TestRejectedLauncherHellosDoNotSpendKubernetesRequests(t *testing.T) {
 	}
 }
 
-func pythonBackgroundAssets(files map[string]string) []string {
-	var enabled []string
-	for name, contents := range files {
-		var config struct {
-			Eval struct {
-				AutoBackground struct {
-					Enabled bool `yaml:"enabled"`
-				} `yaml:"autoBackground"`
-			} `yaml:"eval"`
-		}
-		if yaml.Unmarshal([]byte(contents), &config) == nil && config.Eval.AutoBackground.Enabled {
-			enabled = append(enabled, name)
-		}
-	}
-	slices.Sort(enabled)
-	return enabled
-}
-
 func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -384,13 +368,8 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	}
 	spec := claudeWorkerSpec(t)
 	start := launcherCommand(launchOf(t, r, spec), r)
-	if enabled := pythonBackgroundAssets(start.Files); len(enabled) != 0 {
-		t.Errorf("the Claude launch carries files that enable Oh My Pi Python backgrounding: %q", enabled)
-	}
-	for _, file := range strings.Split(startEnv(start)["PI_CONFIG_FILES"], ":") {
-		if strings.HasPrefix(file, generationDir(start.Generation)+"/") {
-			t.Errorf("the Claude launch reads Oh My Pi settings from a staged generation file: %q", file)
-		}
+	if settings, carried := start.Files[runtime.OMPWorkerSettingsFile]; carried {
+		t.Errorf("the Claude launch carries Oh My Pi's settings: %q", settings)
 	}
 	raw, carried := start.Files[claudeMCPFile]
 	if !carried {
@@ -410,8 +389,8 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	slot, _ := spec.Claim.Slot()
 	if !named || server.Command != "/usr/local/bin/bun" ||
 		!slices.Equal(server.Args, []string{"/opt/legion/claude-envoy/dist/envoy-channel.js"}) ||
-		server.Env["CLAUDE_PLUGIN_DATA"] != claudeConfigDir(slot)+"/envoy-plugin-data" {
-		t.Errorf("the MCP document is %q, want the image's bun running the claude-envoy server with its data under %s", raw, claudeConfigDir(slot))
+		server.Env["CLAUDE_PLUGIN_DATA"] != rolestart.ClaudeConfigDir(slot)+"/envoy-plugin-data" {
+		t.Errorf("the MCP document is %q, want the image's bun running the claude-envoy server with its data under %s", raw, rolestart.ClaudeConfigDir(slot))
 	}
 	if got := slices.Index(start.Argv, "--mcp-config"); got < 0 || start.Argv[got+1] != generationDir(spec.Generation)+"/"+claudeMCPFile {
 		t.Errorf("the start command's argv %q does not read the document where the launcher writes it", start.Argv)
@@ -422,9 +401,6 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 		}
 	}
 	omp := launcherCommand(launchOf(t, r, workerSpec(t)), r)
-	if enabled := pythonBackgroundAssets(omp.Files); len(enabled) != 1 {
-		t.Errorf("the Oh My Pi worker launch stages %d files that enable Python backgrounding, want one", len(enabled))
-	}
 	if _, carried := omp.Files[claudeMCPFile]; carried {
 		t.Errorf("an Oh My Pi launch carries %s: %v", claudeMCPFile, slices.Sorted(maps.Keys(omp.Files)))
 	}

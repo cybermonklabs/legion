@@ -18,6 +18,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -37,11 +38,11 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 	expires := time.Now().Add(time.Hour).Truncate(time.Second)
 	mint := func(session string) string {
 		t.Helper()
-		token, err := ts.deps.OAuth.MintGrantToken(testwait.Context(t), oauthstore.MintedGrant{
+		token, err := ts.deps.OAuth.MintGrantToken(testwait.Context(t), storetest.Grant(t, ts.sessions, oauthstore.MintedGrant{
 			ID: session, Session: session, Principal: "ada@example.com", Subject: "ada@example.com", ExpiresAt: expires,
 			Claims: oauthwire.Claims{Session: session, Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{"ACME"},
 				Path: "native", PathProblem: "program_too_old", Programs: []string{"legacy"}},
-		}, "path-test-key")
+		}), "path-test-key")
 		if err != nil {
 			t.Fatalf("mint a token of %s: %v", session, err)
 		}
@@ -127,10 +128,10 @@ func TestOnlyAListenerSaysThatItServesASession(t *testing.T) {
 		d.APIAccounts[inCluster(listenerAccount)] = ciphertest.Caller(t, listenerCaller)
 		d.APIAccounts[inCluster(readerAccount)] = ciphertest.Caller(t, "token-reader")
 	})
-	token, err := ts.deps.OAuth.MintGrantToken(testwait.Context(t), oauthstore.MintedGrant{
+	token, err := ts.deps.OAuth.MintGrantToken(testwait.Context(t), storetest.Grant(t, ts.sessions, oauthstore.MintedGrant{
 		ID: "session-served", Session: "session-served", Principal: "ada@example.com", Subject: "ada@example.com", ExpiresAt: time.Now().Add(time.Hour),
 		Claims: oauthwire.Claims{Session: "session-served", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{"ACME"}},
-	}, "serves-test-key")
+	}), "serves-test-key")
 	if err != nil {
 		t.Fatalf("mint a token: %v", err)
 	}

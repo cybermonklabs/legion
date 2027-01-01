@@ -13,6 +13,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/safedeletehooks"
@@ -154,13 +155,13 @@ type socketPauseState struct {
 func socketPauseBody(parked bool) any { return socketPauseState{Parked: parked} }
 
 func (s *Server) armSocketPause(w http.ResponseWriter, r *http.Request) {
-	armPauseHook(s.Server, w, r, core.DocumentTestHooks.ArmSocketPause)
+	armPauseHook(s.Server, w, r, documentkit.DocumentTestHooks.ArmSocketPause)
 }
 
 func (s *Server) awaitSocketParked(w http.ResponseWriter, r *http.Request) {
-	awaitPauseHook(s.Server, w, r, core.DocumentTestHooks.AwaitSocketParked, socketPauseBody)
+	awaitPauseHook(s.Server, w, r, documentkit.DocumentTestHooks.AwaitSocketParked, socketPauseBody)
 }
 
 func (s *Server) releaseSocketPause(w http.ResponseWriter, r *http.Request) {
-	releasePauseHook(s.Server, w, r, core.DocumentTestHooks.ReleaseSocketPause, socketPauseBody)
+	releasePauseHook(s.Server, w, r, documentkit.DocumentTestHooks.ReleaseSocketPause, socketPauseBody)
 }

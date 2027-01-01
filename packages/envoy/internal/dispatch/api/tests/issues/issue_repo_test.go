@@ -4,19 +4,22 @@ package issues_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func TestIssueRepoResolvesThroughParentsThenTheProjectDefault(t *testing.T) {
@@ -125,27 +128,13 @@ func TestIssueRepoResolvesToNoneWithoutADefault(t *testing.T) {
 	}
 }
 
-func createChain(t *testing.T, handler http.Handler, project, parent string, length int) []string {
-	t.Helper()
-	keys := make([]string, 0, length)
-	for index := range length {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": fmt.Sprintf("%s link %d", parent, index+1), "parent": parent, "force": true}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create link %d under %s: status=%d body=%s", index+1, parent, response.Code, response.Body.String())
-		}
-		parent = apitest.DecodeBody[model.Issue](t, response).Key
-		keys = append(keys, parent)
-	}
-	return keys
-}
-
 func TestIssueCreateRefusesAParentPastTheDepthCap(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "CORE")
 	testserver.SetDefaultRepository(t, handler, "CORE", "acme/widgets")
 	root := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Root", "repo": "acme/gadgets"}, "alice"))
-	keys := append([]string{root.Key}, createChain(t, handler, "CORE", root.Key, core.ParentDepthCapForTest)...)
+	keys := append([]string{root.Key}, issuestest.CreateChain(t, handler, "CORE", root.Key, core.ParentDepthCapForTest)...)
 	listed := map[string]displaymodel.IssueSummary{}
 	for _, issue := range apitest.DecodeBody[[]displaymodel.IssueSummary](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice")) {
 		listed[issue.Key] = issue
@@ -172,11 +161,11 @@ func TestIssueCreateRefusesAParentPastTheDepthCap(t *testing.T) {
 func TestIssuePatchRefusesAReparentPastTheDepthCap(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice")
+	apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice")
 	top := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Top"}, "alice"))
-	upper := append([]string{top.Key}, createChain(t, handler, "CORE", top.Key, 20)...)
+	upper := append([]string{top.Key}, issuestest.CreateChain(t, handler, "CORE", top.Key, 20)...)
 	moved := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Moved", "force": true}, "alice"))
-	createChain(t, handler, "CORE", moved.Key, 12)
+	issuestest.CreateChain(t, handler, "CORE", moved.Key, 12)
 	refused := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moved.Key, map[string]any{"parent": upper[20]}, "alice")
 	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "PARENT_INPUT") || !strings.Contains(refused.Body.String(), "at most 32 links") {
 		t.Fatalf("move a 12-deep subtree 21 links below Top: status=%d body=%s, want 409 PARENT_INPUT naming the 32-link limit", refused.Code, refused.Body.String())
@@ -189,7 +178,7 @@ func TestIssuePatchRefusesAReparentPastTheDepthCap(t *testing.T) {
 func TestIssueParentRefusalPastTheCapSaysMoreThan32Links(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "LEG", "name": "Legacy"}, "alice")
+	apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "LEG", "name": "Legacy"}, "alice")
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		select 'LEG-' || n, 'LEG', n, 'Legacy ' || n, case when n = 1 then null else 'LEG-' || (n - 1) end,
@@ -219,14 +208,25 @@ func TestIssueRepoWalkStopsAtTheDepthCap(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "DEEP")
 	testserver.SetDefaultRepository(t, handler, "DEEP", "acme/widgets")
 	const length = 2000
-	if _, err := database.Pool.Exec(ctx, `
+	seedStarted := time.Now()
+	seedIssuesWithBatchedProjections(t, database, "DEEP", `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		select 'DEEP-' || n, 'DEEP', n, 'Deep ' || n, case when n = 1 then null else 'DEEP-' || (n - 1) end,
 		       '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
 		from generate_series(1, $1::int) n
 		order by n
-	`, length); err != nil {
-		t.Fatalf("insert a %d-issue chain: %v", length, err)
+	`, length)
+	t.Logf("seeded the %d-issue chain in %s", length, time.Since(seedStarted))
+	var projected int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*)
+		from issues i join issue_resolved r on r.issue_key = i.key
+		where i.project_key = 'DEEP' and r.repo is null and r.repo_too_deep = (i.number > $1)
+	`, core.ParentDepthCapForTest+1).Scan(&projected); err != nil {
+		t.Fatalf("read the seeded repository projection: %v", err)
+	}
+	if projected != length {
+		t.Fatalf("the seeded repository projection is correct for %d of %d issues", projected, length)
 	}
 	var steps int
 	if err := database.Pool.QueryRow(ctx, `
@@ -282,6 +282,37 @@ func TestIssueRepoWalkStopsAtTheDepthCap(t *testing.T) {
 		t.Fatalf("list a project with a chain past the cap: status=%d, want 500", listed.Code)
 	}
 	t.Logf("listed DEEP (refused) in %s", time.Since(started))
+}
+
+func seedIssuesWithBatchedProjections(t *testing.T, database *store.Store, project, statement string, args ...any) {
+	t.Helper()
+	ctx := t.Context()
+	apitest.AccessWrite(t, database, "seed issues of "+project, func(tx pgx.Tx) error {
+		return writeIssueFixtureRows(ctx, tx, project, statement, args...)
+	})
+}
+
+func writeIssueFixtureRows(ctx context.Context, tx pgx.Tx, project, statement string, args ...any) error {
+	if _, err := tx.Exec(ctx, `
+		alter table issues disable trigger issues_priority_members_insert, disable trigger issues_issue_resolved_insert
+	`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		select priority_members_recompute(keys, null, false), issue_resolved_recompute(keys, false)
+		from (select array_agg(key) as keys from issues where project_key = $1) seeded
+	`, project); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		set constraints task_progress_owe_issues immediate;
+		alter table issues enable trigger issues_priority_members_insert, enable trigger issues_issue_resolved_insert;
+		set constraints task_progress_owe_issues deferred
+	`)
+	return err
 }
 
 func TestIssueRepoRefusesToResolveALoopedParentChain(t *testing.T) {

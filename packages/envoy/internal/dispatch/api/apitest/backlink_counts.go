@@ -63,7 +63,7 @@ type WrittenRecord struct {
 
 func RequireIssueBacklinkCount(t *testing.T, handler http.Handler, key string, want int) {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?include=referenced_by_count", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read issue: status=%d body=%s", response.Code, response.Body.String())
 	}

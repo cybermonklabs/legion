@@ -21,10 +21,10 @@ index eb84181f532adb8082ab585769a81dd1374c934b..db48ed9ab43d358c45b4f0d8df900750
  		"github.com/anthropics/anthropic-sdk-go",
  		"github.com/invopop/jsonschema",
 diff --git a/packages/daemon/cmd/legiond/modules_test.go b/packages/daemon/cmd/legiond/modules_test.go
-index 0128c3f97b3578ffaa8a2748ec7f97fa429b257e..ef8af14f913ac7a40c3784826b57d7d5a573bcfb 100644
+index c37fa3ae408c65b6aaa39169c98645a6a27cc379..5994a4f90c7ce434903f183c67d66794579e6726 100644
 --- a/packages/daemon/cmd/legiond/modules_test.go
 +++ b/packages/daemon/cmd/legiond/modules_test.go
-@@ -176,7 +176,7 @@ sigs.k8s.io/yaml
+@@ -194,7 +194,7 @@ sigs.k8s.io/yaml
  
  func TestLegiondLinksOnlyItsClosure(t *testing.T) {
  	t.Parallel()
@@ -47,10 +47,10 @@ index c8c179f56df6325d5854ad381e982131ed2d8342..50d65a390ae4588ea82e95c375da3aff
  		build.Dir = testcheckout.Dir(t)
  		if out, err := build.CombinedOutput(); err != nil {
 diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
-index f15c8a4684d016540a00002aa89bfae65f80028f..f29711ee9ae268df030e9e87946d5c95de7c99fe 100644
+index 6f110e1d427035f4cca8003f6bddfb13a1cb9463..92fccf0bd3a1d2b736093c4b1cdb14fa0c74a694 100644
 --- a/packages/daemon/cmd/migration-rollback-check/replay.go
 +++ b/packages/daemon/cmd/migration-rollback-check/replay.go
-@@ -486,7 +486,7 @@ func rollbackReplayClone(t testing.TB) {
+@@ -554,7 +554,7 @@ func rollbackReplayClone(t testing.TB) {
  var replayCloneLine = "    " + replayCloneHook + ":" +
  	strconv.Itoa(strings.Count(replayCloneSource[:strings.Index(replayCloneSource, "t.Log(")], "\n")+1) + ": " + replayClone
  
@@ -59,15 +59,15 @@ index f15c8a4684d016540a00002aa89bfae65f80028f..f29711ee9ae268df030e9e87946d5c95
  
  var replayPackages = []string{
  	replayModule + "internal/store",
-@@ -508,6 +508,7 @@ type replayPiece struct {
+@@ -576,6 +576,7 @@ type replayPiece struct {
  type replayCase struct {
- 	name     string
- 	pkg      string
-+	imported string
- 	result   string
- 	elapsed  string
- 	lines    []string
-@@ -614,7 +615,7 @@ func (test *replayCase) classify(line, kind string, databases map[string]bool) {
+ 	name      string
+ 	pkg       string
++	imported  string
+ 	result    string
+ 	elapsed   string
+ 	lines     []string
+@@ -711,7 +712,7 @@ func (test *replayCase) classify(line, kind string) {
  		if line == "PASS" || line == "FAIL" {
  			return
  		}
@@ -76,7 +76,7 @@ index f15c8a4684d016540a00002aa89bfae65f80028f..f29711ee9ae268df030e9e87946d5c95
  			return
  		}
  	case kind == "frame":
-@@ -693,6 +694,11 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
+@@ -979,6 +980,11 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
  			continue
  		}
  		fmt.Fprint(out, event.Output)
@@ -88,7 +88,7 @@ index f15c8a4684d016540a00002aa89bfae65f80028f..f29711ee9ae268df030e9e87946d5c95
  		cases, key := suite.cases, event.Package+"/"+event.Test
  		if event.Test == "" {
  			cases, key = suite.packages, event.Package
-@@ -702,7 +708,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
+@@ -988,7 +994,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
  		}
  		test := cases[key]
  		if test == nil {
@@ -98,10 +98,10 @@ index f15c8a4684d016540a00002aa89bfae65f80028f..f29711ee9ae268df030e9e87946d5c95
  		}
  		switch event.Action {
 diff --git a/packages/daemon/cmd/migration-rollback-check/rollback_test.go b/packages/daemon/cmd/migration-rollback-check/rollback_test.go
-index 5c071f6a60a6406a4b30f4b9309dc818bc3a4d81..8ef351e06603f38b43a73048b1f24edcf1a904c4 100644
+index 0f4b71f45d170ed99de4ac9cee3604aadf56d030..ef0647e4256b16451a0166cbe89687a4dcaba853 100644
 --- a/packages/daemon/cmd/migration-rollback-check/rollback_test.go
 +++ b/packages/daemon/cmd/migration-rollback-check/rollback_test.go
-@@ -236,8 +236,8 @@ func TestIndexesRespectTemporaryTablesCreatedEarlierInTheMigration(t *testing.T)
+@@ -369,8 +369,8 @@ func TestIndexesRespectTemporaryTablesCreatedEarlierInTheMigration(t *testing.T)
  
  func TestComparePublishedReplayRuns(t *testing.T) {
  	t.Parallel()
@@ -112,13 +112,15 @@ index 5c071f6a60a6406a4b30f4b9309dc818bc3a4d81..8ef351e06603f38b43a73048b1f24edc
  	pass := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"pass"}` + "\n"
  	clone := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"` + cloneMarker + `\n"}` + "\n"
  	writeFailure := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"fail"}` + "\n"
-@@ -277,11 +277,17 @@ func TestComparePublishedReplayRuns(t *testing.T) {
+@@ -410,6 +410,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
  		return events.String()
  	}
  	const noStatement = "sqlcheck: no statement was sent under a tree scope, so this binary's tests checked none"
 +	ofADaemonModule := strings.NewReplacer("github.com/cybermonklabs/legion/packages/daemon/", "github.com/sjawhar/legion/daemon/").Replace
- 	for _, tc := range []struct {
- 		name, baseline, migrated, wantError, wantOutput string
+ 	flaky := func(action string) string {
+ 		return `{"Package":"` + store + `","Test":"TestFlakyRead","Action":"` + action + `"}` + "\n"
+ 	}
+@@ -418,6 +419,11 @@ func TestComparePublishedReplayRuns(t *testing.T) {
  	}{
  		{"identical failure", base, good, "", "not covered: fails on the untouched v41.11.9 schema"},
  		{"identical failure with different trace counts", base + traceSummary("12"), good + traceSummary("16"), "", "not covered: fails on the untouched v41.11.9 schema"},
@@ -128,9 +130,9 @@ index 5c071f6a60a6406a4b30f4b9309dc818bc3a4d81..8ef351e06603f38b43a73048b1f24edc
 +			"", "not covered: fails on the untouched v41.11.9 schema",
 +		},
  		{"new failure", base, clone + writeFailure + recordClone + recordPass + failure + packages, store + "/TestOldWrite", ""},
- 		{"changed failure", base, clone + pass + recordClone + recordPass + oldFailure("missing column") + packages, "failure changed", ""},
- 		{"a failure whose port and duration change", base, clone + pass + recordClone + recordPass + progress + oldFailure("missing relation at 127.0.0.1:40961 in 43.7ms") + packages, "failure changed", ""},
-@@ -340,8 +346,8 @@ func TestComparePublishedReplayRuns(t *testing.T) {
+ 		{"a test that fails on the untouched schema and passes after the migrations", pass + recordPass + failure + flaky("fail") + failedStorePackages, good + flaky("pass"), "", ""},
+ 		{"a test that skips on the untouched schema and passes after the migrations", base + flaky("skip"), good + flaky("pass"), "", ""},
+@@ -484,8 +490,8 @@ func TestComparePublishedReplayRuns(t *testing.T) {
  
  func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
  	t.Parallel()
@@ -141,7 +143,7 @@ index 5c071f6a60a6406a4b30f4b9309dc818bc3a4d81..8ef351e06603f38b43a73048b1f24edc
  	const test = "TestOutboxProjectReadsUseTheProjectIndex"
  	event := func(pkg, name, action, output string) string {
  		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
-@@ -486,7 +492,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
+@@ -700,7 +706,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
  			"\t\t"+test+" (10m0s)",
  			"",
  			"goroutine 77 ["+state+"]:",
@@ -150,7 +152,7 @@ index 5c071f6a60a6406a4b30f4b9309dc818bc3a4d81..8ef351e06603f38b43a73048b1f24edc
  		) + result(test, "fail")
  	}
  	timeout := func(state string) string {
-@@ -497,7 +503,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
+@@ -711,7 +717,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
  			"\t\t" + test + " (10m0s)",
  			"",
  			"goroutine 77 [" + state + "]:",
@@ -159,7 +161,7 @@ index 5c071f6a60a6406a4b30f4b9309dc818bc3a4d81..8ef351e06603f38b43a73048b1f24edc
  		}, "\n")
  	}
  	const parent = "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope"
-@@ -967,8 +973,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
+@@ -1524,8 +1530,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
  // or ERROR record, an outbox notice at another level, or a last line without a newline. Each still refuses.
  func TestGapAFailureStillComparesLinesTheRuleDoesNotName(t *testing.T) {
  	t.Parallel()
@@ -260,10 +262,10 @@ index 6446fa8651e0d355115525a39739edd8ea2d1e18..1af1e1caf5eafd445300a3c34a275ec2
  		}
  		sender := claimsRead{tracedStatement: tracedStatement{Callers: []string{frame}}}
 diff --git a/packages/daemon/internal/daemon/live_agent_proof_test.go b/packages/daemon/internal/daemon/live_agent_proof_test.go
-index 9a676b25bc87163433175941c375e38fedf46101..6b6276616d270ecd002b4e7091c21084449a0749 100644
+index 57da0806ced18c697939e02e53712da2c1befbf5..9c0500afd201255ab78bc73288c5828dfaa50e45 100644
 --- a/packages/daemon/internal/daemon/live_agent_proof_test.go
 +++ b/packages/daemon/internal/daemon/live_agent_proof_test.go
-@@ -255,11 +255,13 @@ func proofCheckoutRoot(t *testing.T) string {
+@@ -342,11 +342,13 @@ func proofCheckoutRoot(t *testing.T) string {
  		}
  	}
  	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
@@ -294,10 +296,10 @@ index a5f3f58f4adaadb0a7813d0b4a869c57a7f00465..241910a410f30d4a6be9c5ab2eb28215
  	}
  	settings := make(map[string]string, len(info.Settings))
 diff --git a/packages/daemon/internal/dispatch/api_coverage_test.go b/packages/daemon/internal/dispatch/api_coverage_test.go
-index c39f0a67202969e6beda7513a5e65e79d4f0f22d..a5d5957a6e96550d4bcad6f3815d97c83bb73c76 100644
+index 9727ade58ba36987126ae0da5d40f40d956527f0..2b50cf4cd2071be046221c53409a0040cbaacfe3 100644
 --- a/packages/daemon/internal/dispatch/api_coverage_test.go
 +++ b/packages/daemon/internal/dispatch/api_coverage_test.go
-@@ -22,8 +22,8 @@ import (
+@@ -21,8 +21,8 @@ import (
  )
  
  const (
@@ -334,19 +336,6 @@ index 7303f19e64e93aaf3a3219420e73a823c5fbbab2..e8f9836324d7ac62fc7718849a407eb6
  // internal rule closes to this module. `issueEventTypes` spells its types the same way, and the
  // two are kept equal by the composed proof that drives a real Dispatch, not by the compiler.
  const StopReachedEventType = "issue.stopped"
-diff --git a/packages/daemon/internal/intake/owners_test.go b/packages/daemon/internal/intake/owners_test.go
-index 7458afde3ddde3c805ffa74658827811f85a6c58..03b0b92a63c3113c7c54a29fc2f0332984731611 100644
---- a/packages/daemon/internal/intake/owners_test.go
-+++ b/packages/daemon/internal/intake/owners_test.go
-@@ -60,7 +60,7 @@ func factTypesIn(t *testing.T, fset *token.FileSet, files []*ast.File) []string
- 	return factTypeNames(t, pkg)
- }
- 
--const intakePackagePath = "github.com/sjawhar/legion/daemon/internal/intake"
-+const intakePackagePath = "github.com/cybermonklabs/legion/packages/daemon/internal/intake"
- 
- // loadFactTypes type-checks this package's sources in dir, with each file of overlay read from
- // overlay, and returns the fact types they declare. Under Bazel the imports' types come from the
 diff --git a/packages/daemon/internal/leakguard/prepush_kit_test.go b/packages/daemon/internal/leakguard/prepush_kit_test.go
 index 8cf854be7300874c5ab4a527482bedf1211b9097..27aaa05f196bc8636c3f3b0602f3d72a343dc35c 100644
 --- a/packages/daemon/internal/leakguard/prepush_kit_test.go
@@ -361,7 +350,7 @@ index 8cf854be7300874c5ab4a527482bedf1211b9097..27aaa05f196bc8636c3f3b0602f3d72a
  		if _, err := testgo.Output(command); err != nil {
  			prepushExecutable.err = fmt.Errorf("build the Legion fixture executable: %w", err)
 diff --git a/packages/daemon/internal/platform/pg/gatewalk/gatewalk_test.go b/packages/daemon/internal/platform/pg/gatewalk/gatewalk_test.go
-index b730b4a3180a9c940f393b741507a4c204077b6d..8e5aeed8b8bbab31b3bd392afb95c3de42f6f8e3 100644
+index c6581642e551a41cf53355e492835e49d04e5b00..e8a8193a3a42f66968f8aecfbf5fec91d452c9fe 100644
 --- a/packages/daemon/internal/platform/pg/gatewalk/gatewalk_test.go
 +++ b/packages/daemon/internal/platform/pg/gatewalk/gatewalk_test.go
 @@ -19,7 +19,7 @@ import (
@@ -373,7 +362,7 @@ index b730b4a3180a9c940f393b741507a4c204077b6d..8e5aeed8b8bbab31b3bd392afb95c3de
  	pgPath    = module + "/internal/platform/pg"
  	storePath = module + "/internal/store"
  	pgxPath   = "github.com/jackc/pgx/v5"
-@@ -317,8 +317,8 @@ func TestTheRuleFindsEachWayPastTheLeaderGate(t *testing.T) {
+@@ -320,8 +320,8 @@ func TestTheRuleFindsEachWayPastTheLeaderGate(t *testing.T) {
  	t.Parallel()
  	const imports = `import (
  	"github.com/jackc/pgx/v5"
@@ -384,7 +373,7 @@ index b730b4a3180a9c940f393b741507a4c204077b6d..8e5aeed8b8bbab31b3bd392afb95c3de
  )
  `
  	for _, tc := range []struct {
-@@ -329,11 +329,11 @@ func TestTheRuleFindsEachWayPastTheLeaderGate(t *testing.T) {
+@@ -332,11 +332,11 @@ func TestTheRuleFindsEachWayPastTheLeaderGate(t *testing.T) {
  			imports + `func f() { pg.Open(); store.Open(); store.NewPool() }`,
  			[]string{"internal/workflow: f uses pg.Open", "internal/workflow: f uses store.NewPool", "internal/workflow: f uses store.Open"}},
  		{"an opener under another import name", "internal/workflow",
@@ -412,10 +401,10 @@ index 6b1bbe34bf675627babe508a2715aaf0b98b4c23..1d8fb1c3267e0d1190034bdea2bf584a
  	if _, err := testgo.Output(build); err != nil {
  		t.Fatalf("build the Go legion: %v", err)
 diff --git a/packages/daemon/internal/runtime/tmux/tmux_real_test.go b/packages/daemon/internal/runtime/tmux/tmux_real_test.go
-index 8dca04bdf33693c77a8415e4e4f43fcf5b252652..8d3857e16ed6a2c9337c8ce9412bae62ddb886a1 100644
+index 0f73383b1f98507f2fdf8bfa7d438bda0684a970..68487ad7bbab891335a7e4e20774251b3226f5ce 100644
 --- a/packages/daemon/internal/runtime/tmux/tmux_real_test.go
 +++ b/packages/daemon/internal/runtime/tmux/tmux_real_test.go
-@@ -106,7 +106,7 @@ func standins(t *testing.T) (legion, omp string) {
+@@ -112,7 +112,7 @@ func standins(t *testing.T) (legion, omp string) {
  		if standinDir, standinErr = os.MkdirTemp("", "lgt-bin"); standinErr != nil {
  			return
  		}
@@ -450,21 +439,6 @@ index 347c999a5a4a659b4b0af652b3c7a1f6fe70990a..8cf677258b804d7e59ed837cc5caa9a2
  
  var plumbing = []string{
  	module + "internal/platform/pg.",
-diff --git a/packages/daemon/internal/workflow/unspent_policy_test.go b/packages/daemon/internal/workflow/unspent_policy_test.go
-index 811d5b28e3ad7628a4efc0b6e703a94dafb17604..96da5293ae7d6a9e5bdd24171bba4e2993e575c8 100644
---- a/packages/daemon/internal/workflow/unspent_policy_test.go
-+++ b/packages/daemon/internal/workflow/unspent_policy_test.go
-@@ -23,8 +23,8 @@ import (
- 	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
- )
- 
--const intakePackagePath = "github.com/sjawhar/legion/daemon/internal/intake"
--const workflowPackagePath = "github.com/sjawhar/legion/daemon/internal/workflow"
-+const intakePackagePath = "github.com/cybermonklabs/legion/packages/daemon/internal/intake"
-+const workflowPackagePath = "github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
- 
- func namedType(typ types.Type) *types.Named {
- 	if typ == nil {
 diff --git a/packages/envoy/agentloop/run.go b/packages/envoy/agentloop/run.go
 index 321695f4ec52a97e84b42555bd2acfaf008f3c0a..e75c785cc8c2a60ae28b95f356a195eadb706793 100644
 --- a/packages/envoy/agentloop/run.go
@@ -656,7 +630,7 @@ index dce7380ab6595e50263f8c0d94f6b1bfc48f2f17..de9ecb963a38e0f4a876f36e0549df88
  
  func TestVersionNamesTheStampedReleaseAndOtherwiseSaysDevel(t *testing.T) {
 diff --git a/packages/envoy/cmd/cipherd/main_test.go b/packages/envoy/cmd/cipherd/main_test.go
-index 5afdd91a53bd10b362c3d1af1765ef4451c6d291..74fa4e983461e1d1940d669468c2c4110272b6ef 100644
+index 4e8f147357637c9fcd08d64c0489bcabcb9359cc..700cfc163fa0e782fee780d8331dac5360f15183 100644
 --- a/packages/envoy/cmd/cipherd/main_test.go
 +++ b/packages/envoy/cmd/cipherd/main_test.go
 @@ -538,7 +538,7 @@ func brokerGivingUpInCluster(t *testing.T) (binary, giveUp string) {
@@ -682,41 +656,41 @@ index 7e5c3d8ac5326c5acb72ff29d606d2c35283ab7a..09322ad351d93c6df761aa5838a0efa0
  }
  
 diff --git a/packages/envoy/cmd/cipherd/session_paths_live_test.go b/packages/envoy/cmd/cipherd/session_paths_live_test.go
-index dba361a0092792218218bcd787c0771db4066ddf..85f579237e31bfb980b5be1ced9e259ff4637c82 100644
+index 6b1ce3a1279b296e91f2b6eb075e02d4da180f87..b5502a074150796bd75ed723150206b8593ee349 100644
 --- a/packages/envoy/cmd/cipherd/session_paths_live_test.go
 +++ b/packages/envoy/cmd/cipherd/session_paths_live_test.go
-@@ -65,9 +65,9 @@ func nativeBuild(times string) cmdtest.Command {
- func pathBuild(fromPathLasts string) cmdtest.Command { return timedBuild("5s", "2s", fromPathLasts) }
- 
- func timedBuild(login, reserve, fromPathLasts string) cmdtest.Command {
--	return nativeBuild(" -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=" + login +
--		" -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=" + reserve +
--		" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts)
-+	return nativeBuild(" -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild=" + login +
-+		" -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild=" + reserve +
-+		" -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts)
+@@ -63,9 +63,9 @@ func timedBuild(login, reserve, fromPathLasts string) cmdtest.Command {
+ 	return cmdtest.Command{
+ 		Name: "cipherd-test-native",
+ 		Flags: []string{"-tags", "cipher_test_time_unit", "-ldflags",
+-			"-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=" + login +
+-				" -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=" + reserve +
+-				" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts},
++			"-X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild=" + login +
++				" -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild=" + reserve +
++				" -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts},
+ 	}
  }
  
- func newPathStand(t *testing.T) *pathStand {
 diff --git a/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go b/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go
-index 9e363bccd736b65fdcc7d03193065aca90924bba..3feb536584836ffeb2d94229916e4b6f6047acbe 100644
+index 0e3ece0ca6bbb78fcf406015400312dd959f092a..c01d3189f5fb2a3ed0de1ec0f29e4e1445081c3b 100644
 --- a/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go
 +++ b/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go
-@@ -147,9 +147,9 @@ var runtimeControls = map[string]runtimeControl{
+@@ -149,9 +149,9 @@ var runtimeControls = map[string]runtimeControl{
  	if state == RunRed {`},
  	}},
  	"green-group-for-agent-result": {"group-ci-and-results", "", "server", []runtimeMutation{
--		{"packages/envoy/internal/dispatch/api/core/results_ci.go", `"github.com/sjawhar/envoy/internal/dispatch/delivery"`, `"github.com/sjawhar/envoy/internal/dispatch/delivery"
+-		{"packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go", `"github.com/sjawhar/envoy/internal/dispatch/delivery"`, `"github.com/sjawhar/envoy/internal/dispatch/delivery"
 -	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 -	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"`},
-+		{"packages/envoy/internal/dispatch/api/core/results_ci.go", `"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"`, `"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
++		{"packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go", `"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"`, `"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 +	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/mergebotgithub"
 +	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/mergebotstore"`},
- 		{"packages/envoy/internal/dispatch/api/core/results_ci.go", "var proved []provedCI", `if gate == nil && reader.at != NoCommitNamed && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
+ 		{"packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go", "var proved []provedCI", `if gate == nil && reader.at != NoCommitNamed && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
  		staged, found, err := mergebotstore.New(s.Deps.Store.Pool).LastAuthoritativeStaging(ctx, "` + runtimeRepo + `")
  		if err != nil {
 diff --git a/packages/envoy/cmd/dispatch/v1_bytes_built_test.go b/packages/envoy/cmd/dispatch/v1_bytes_built_test.go
-index dce86b4c8d1b4b58cc57f4359ae251837aff9a27..aaa49305b1156e7714b1919eeb9f3fe571c060f3 100644
+index 81efc1f6c6d252f40a8e0b3a7d7228de710b8243..c9ce8fe68bd5ba4c8c1799b6984d4a47c24c1cf9 100644
 --- a/packages/envoy/cmd/dispatch/v1_bytes_built_test.go
 +++ b/packages/envoy/cmd/dispatch/v1_bytes_built_test.go
 @@ -46,7 +46,7 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
@@ -767,15 +741,15 @@ index dd7a61b37676961a3bfbedf103342f9d0c5f15c4..bae2c0d6ffe6029b422025edbe00f7fd
  	largest := series(probe.SendToReceiptMetric+"_max", probe.PathDirect)
  	for _, row := range []struct {
 diff --git a/packages/envoy/cmd/listener/relay_detach_wait_test.go b/packages/envoy/cmd/listener/relay_detach_wait_test.go
-index 7c8c153068401656453b0f532aee21cfe8c1404d..03d1ba5f0c223d9a10b821de7fabc37bf37260dd 100644
+index a8f381ffee8d03dd450d64c5b88fb6b0b5a00d92..9c376d8aac9a4142ebe12e0fdf823a2652dc9df2 100644
 --- a/packages/envoy/cmd/listener/relay_detach_wait_test.go
 +++ b/packages/envoy/cmd/listener/relay_detach_wait_test.go
-@@ -155,7 +155,7 @@ func restartStateOf(id uint64) restartState {
+@@ -157,7 +157,7 @@ func restartStateOf(id uint64) restartState {
  			if strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "runtime.") {
  				continue
  			}
--			state.inConnectionWait = state.parked && state.underWaitConnected && strings.HasPrefix(line, "github.com/sjawhar/envoy/internal/bus.(*Client).ensureConnWithContext(")
-+			state.inConnectionWait = state.parked && state.underWaitConnected && strings.HasPrefix(line, "github.com/cybermonklabs/legion/packages/envoy/internal/bus.(*Client).ensureConnWithContext(")
+-			state.inConnectionWait = state.parked && state.underWaitConnected && strings.HasPrefix(line, "github.com/sjawhar/envoy/internal/bus.(*Client).awaitConnChange(")
++			state.inConnectionWait = state.parked && state.underWaitConnected && strings.HasPrefix(line, "github.com/cybermonklabs/legion/packages/envoy/internal/bus.(*Client).awaitConnChange(")
  			break
  		}
  		return state
@@ -860,10 +834,10 @@ index 1a91942b679e4feb7376d9e3a0adddd8e2f6743f..4cdc0758fc7743d6bb885662e12f5178
  func createGoroutines() []uint64 { return goroutinetest.Running(createInBus) }
  
 diff --git a/packages/envoy/infra/gcp/clusteredhub_live_test.go b/packages/envoy/infra/gcp/clusteredhub_live_test.go
-index eb748c2bf0e7bf9aa954754b052c032011c3ac6d..92bd53b07c6947e7141bf73168d8ebc31b78c564 100644
+index 2acccaa64c95a4ca5ddb870c6c0c7d525c68d930..8267a1ec80b163e764a4226afa462c7373274bfe 100644
 --- a/packages/envoy/infra/gcp/clusteredhub_live_test.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_live_test.go
-@@ -53,7 +53,7 @@ import (
+@@ -55,7 +55,7 @@ import (
  var (
  	helmTool       = liveTool{binary: "helm", variable: "CLUSTERED_HUB_HELM", version: "v3.20.2", fetch: "helm", versionArgs: []string{"version", "--template", "{{.Version}}"}}
  	natsServerTool = liveTool{binary: "nats-server", variable: "CLUSTERED_HUB_NATS_SERVER", version: "v2.15.4", module: "packages/envoy", path: "github.com/nats-io/nats-server/v2", pkg: "github.com/nats-io/nats-server/v2"}
@@ -911,15 +885,24 @@ index 261c0712c927185abe419b1502bf6739f276f2e2..3d5e1457c654a93ee80e81c057a9da45
  func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T) {
  	t.Parallel()
 diff --git a/packages/envoy/internal/bus/late_drop_report_test.go b/packages/envoy/internal/bus/late_drop_report_test.go
-index 89d014cf6693af6e9c895c343fb6651ba0131524..75e6a0e7c0c8dbb63e7b781aa5bb1709fc24fc0b 100644
+index 954404e1483958332173ffa6aac6f08d2399f9ec..9461ecdfba4a7af94d37fc96383730c5c4286ce7 100644
 --- a/packages/envoy/internal/bus/late_drop_report_test.go
 +++ b/packages/envoy/internal/bus/late_drop_report_test.go
-@@ -194,13 +194,13 @@ func TestALifeTakenAfterAReconnectIsNotEndedByTheDropsLateReport(t *testing.T) {
+@@ -196,20 +196,20 @@ func TestALifeTakenAfterAReconnectIsNotEndedByTheDropsLateReport(t *testing.T) {
  
  func waitsForTheDrain(id uint64) bool {
  	trace, live := goroutinetest.Trace(id)
 -	return live && blockedIn(trace, "github.com/sjawhar/envoy/internal/bus.(*connLife).settle(")
 +	return live && blockedIn(trace, "github.com/cybermonklabs/legion/packages/envoy/internal/bus.(*connLife).settle(")
+ }
+ 
+ func batchWaitsForTheDrain(asker uint64) bool {
+-	started := fmt.Sprintf("created by github.com/sjawhar/envoy/internal/bus.(*window).PublishBatchAsync in goroutine %d\n", asker)
++	started := fmt.Sprintf("created by github.com/cybermonklabs/legion/packages/envoy/internal/bus.(*window).PublishBatchAsync in goroutine %d\n", asker)
+ 	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+-		return strings.Contains(trace, started) && blockedIn(trace, "github.com/sjawhar/envoy/internal/bus.(*connLife).settle(")
++		return strings.Contains(trace, started) && blockedIn(trace, "github.com/cybermonklabs/legion/packages/envoy/internal/bus.(*connLife).settle(")
+ 	})
  }
  
  func contextWatcherWaits(taker uint64) bool {
@@ -949,23 +932,23 @@ index 41ef646f50b762f307ab42f3123e86b946e712f7..58c4875bc0ec7ee0ad705a0195ceb2cf
  			}
  			continue
 diff --git a/packages/envoy/internal/bus/settings.go b/packages/envoy/internal/bus/settings.go
-index d51286d95ea065261deeec2f3d80cfe9c1fd89a8..b70536ee034322e2755bad07efdfaefd872fc2dc 100644
+index 34944cfc640a1c73081e984372260502f43133bb..b43e97ea134f99e36c16c9d756055fd7efc08569 100644
 --- a/packages/envoy/internal/bus/settings.go
 +++ b/packages/envoy/internal/bus/settings.go
-@@ -70,7 +70,7 @@ func ParseListenerRole(value string) (bool, error) {
- // (natsgrant.Dispatch) holds none, so the listener sends none of them: every one would be refused,
- // and the hub and the listener would each log the refusal at ERROR. That user's grant holds no
- // hand-over of the role service either, so the listener takes none. It lives here because the
--// listener's parse (internal/config) and envoy-infra's rendering (github.com/sjawhar/envoy/infra),
-+// listener's parse (internal/config) and envoy-infra's rendering (github.com/cybermonklabs/legion/packages/envoy/infra),
- // which may not compile a listener package, name the same variable.
+@@ -71,7 +71,7 @@ func ParseListenerRole(value string) (bool, error) {
+ // so the listener sends none of them: every one would be refused, and the hub and the listener would
+ // each log the refusal at ERROR. Neither grant holds a hand-over of the role service, so the listener
+ // takes none. It lives here because the listener's parse (internal/config) and envoy-infra's rendering
+-// (github.com/sjawhar/envoy/infra), which may not compile a listener package, name the same variable.
++// (github.com/cybermonklabs/legion/packages/envoy/infra), which may not compile a listener package, name the same variable.
  const NoSessionConsumerGrantEnvVar = "ENVOY_NO_SESSION_CONSUMER_GRANT"
  
+ // ParseNoSessionConsumerGrant reads NoSessionConsumerGrantEnvVar exactly: unset, empty or false is
 diff --git a/packages/envoy/internal/catchup/rig_test.go b/packages/envoy/internal/catchup/rig_test.go
-index befe24f1a4d01f393b080ae971b7b44cceda2174..d77690a32fafb00ca0d34143985229e6b7cab75e 100644
+index a1ed76e4922cc544400f3640757a2e5f88f292b1..23867dd10ae6fa36360e643d3f27520cac50e049 100644
 --- a/packages/envoy/internal/catchup/rig_test.go
 +++ b/packages/envoy/internal/catchup/rig_test.go
-@@ -380,7 +380,7 @@ func awaitInWave(t *testing.T, heartbeats int) {
+@@ -393,7 +393,7 @@ func awaitInWave(t *testing.T, heartbeats int) {
  	testwait.Until(t, fmt.Sprintf("%d heartbeats to wait for their wave", heartbeats), func() (waiting int, all bool) {
  		for _, trace := range goroutinetest.Traces() {
  			header, frames, _ := strings.Cut(trace, "\n")
@@ -974,7 +957,7 @@ index befe24f1a4d01f393b080ae971b7b44cceda2174..d77690a32fafb00ca0d34143985229e6
  				waiting++
  			}
  		}
-@@ -395,7 +395,7 @@ func awaitIdle(t *testing.T) {
+@@ -408,7 +408,7 @@ func awaitIdle(t *testing.T) {
  	testwait.Until(t, "each goroutine of the replicas to wait for an event", func() (busy []string, none bool) {
  		for _, trace := range goroutinetest.Traces() {
  			header, frames, _ := strings.Cut(trace, "\n")
@@ -984,10 +967,10 @@ index befe24f1a4d01f393b080ae971b7b44cceda2174..d77690a32fafb00ca0d34143985229e6
  			}
  		}
 diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/envoy/internal/cipher/natscallout/decide.go
-index 2ff3bc2e29a9fae6fc696564d70604d48086dbed..0f3dfaf9a9a1c5858c6f32d848aa34fd4f8cef35 100644
+index cdc32cc8fa1e9940e0c04d2b8d714c45102ddd70..e61cd601d389f500205ea7e8953e3d72bfd45efe 100644
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -545,7 +545,7 @@ func parseSessionLife(value string) time.Duration {
+@@ -544,7 +544,7 @@ func parseSessionLife(value string) time.Duration {
  	}
  	life, err := time.ParseDuration(value)
  	if err != nil || life <= 0 {
@@ -1030,6 +1013,32 @@ index e205c709421c3822d9b789d67890d7c8957b970c..e4da905e1734a534707baf0af1817ecc
  			status: http.StatusOK, options: Options{Clock: &panicsOnce{Clock: clock.Real(), value: panicked}},
  			send: func(t *testing.T, r *rig) *http.Response {
  				response, conn, _ := r.connectRaw(boundHost+":443", basic(workerPlaceholder))
+diff --git a/packages/envoy/internal/cipher/settingnames/imports_test.go b/packages/envoy/internal/cipher/settingnames/imports_test.go
+index 3d9f91d41ff3f983662a684b154d319b49d64e19..06e4e068da0ba3333357d1ce6d6cbaea5fc0071d 100644
+--- a/packages/envoy/internal/cipher/settingnames/imports_test.go
++++ b/packages/envoy/internal/cipher/settingnames/imports_test.go
+@@ -14,7 +14,7 @@ import (
+ // reference generator or another repository's image check, takes no other Envoy package with it.
+ func TestThePackageReachesNoOtherEnvoyPackage(t *testing.T) {
+ 	t.Parallel()
+-	const self = "github.com/sjawhar/envoy/internal/cipher/settingnames"
++	const self = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/settingnames"
+ 	args := []string{"list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}"}
+ 	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
+ 		args = append(args, "-overlay", overlay)
+diff --git a/packages/envoy/internal/cipher/settingnames/settingnames.go b/packages/envoy/internal/cipher/settingnames/settingnames.go
+index 5fcbe81f3fa087ae30092a9f80186e790378f199..dc5c7ce4762c36196b39a56b3a539f4f2ce9c243 100644
+--- a/packages/envoy/internal/cipher/settingnames/settingnames.go
++++ b/packages/envoy/internal/cipher/settingnames/settingnames.go
+@@ -3,7 +3,7 @@
+ // imports_test.go proves it.
+ //
+ // Its readers are inside this module: Go's internal rule limits them to
+-// github.com/sjawhar/envoy/..., and Bazel's visibility to //packages/envoy:__subpackages__. No
++// github.com/cybermonklabs/legion/packages/envoy/..., and Bazel's visibility to //packages/envoy:__subpackages__. No
+ // package reads it today; A3 wires natscallout to it. A check in another repository cannot
+ // import this package at all and names the setting's string itself.
+ package settingnames
 diff --git a/packages/envoy/internal/codesurvival/imports_test.go b/packages/envoy/internal/codesurvival/imports_test.go
 index 4442e9633aa045ff250faad3d8dfa9cb71163eb4..18b5d07f43ad81a309eb0995d1dea790cefbf2ad 100644
 --- a/packages/envoy/internal/codesurvival/imports_test.go
@@ -1044,10 +1053,10 @@ index 4442e9633aa045ff250faad3d8dfa9cb71163eb4..18b5d07f43ad81a309eb0995d1dea790
  	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
  		args = append(args, "-overlay", overlay)
 diff --git a/packages/envoy/internal/contracts/generated.go b/packages/envoy/internal/contracts/generated.go
-index ae97b527d57d5dd072b8cb6105ab1bc2a91707c2..7d53ecb25f7673a22cfecdc8d9ffe9de14a6a3fc 100644
+index efed1b1e750a3ca5a8017510fb9a97c2a189c869..3797af50ccbe3ec012087571c5ee4dd5b80b3acb 100644
 --- a/packages/envoy/internal/contracts/generated.go
 +++ b/packages/envoy/internal/contracts/generated.go
-@@ -589,7 +589,7 @@ var DispatchEventTypes = []string{
+@@ -598,7 +598,7 @@ const DispatchWithheldEvent = "event.withheld"
  // which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
  // CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
  // be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
@@ -1056,7 +1065,7 @@ index ae97b527d57d5dd072b8cb6105ab1bc2a91707c2..7d53ecb25f7673a22cfecdc8d9ffe9de
  // a case is of.
  const CheckCICaseJobRecorded = "job_recorded"
  
-@@ -663,7 +663,7 @@ const GitHubSnippetValidityMSHeader = "X-Dispatch-Snippet-Validity-Ms"
+@@ -672,7 +672,7 @@ const GitHubSnippetValidityMSHeader = "X-Dispatch-Snippet-Validity-Ms"
  // counted as Unicode code points, the rating's reason holds. Generated from
  // LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST and LEGION_PLAN_REASON_MAX in
  // packages/contracts, so Dispatch's record of the retro and the Legion daemon's completion route,
@@ -1065,7 +1074,7 @@ index ae97b527d57d5dd072b8cb6105ab1bc2a91707c2..7d53ecb25f7673a22cfecdc8d9ffe9de
  // and the plugins' tools hold one scale.
  const PlanRatingLeast = 1
  const PlanRatingMost = 5
-@@ -684,7 +684,7 @@ const HandoffPhasePattern = "^[a-z][a-z0-9-]{0,31}$"
+@@ -693,7 +693,7 @@ const HandoffPhasePattern = "^[a-z][a-z0-9-]{0,31}$"
  // and the merge, which no plan names, at the place 0. The results of a run that ended. The codes of
  // the step write's refusals that no retry changes. Generated from STEP_KINDS, STEP_RESULTS and the
  // STEP_*_CODE constants in packages/contracts: Dispatch's store and route use them, and the Legion
@@ -1074,7 +1083,7 @@ index ae97b527d57d5dd072b8cb6105ab1bc2a91707c2..7d53ecb25f7673a22cfecdc8d9ffe9de
  const (
  	StepKindStep       = "step"
  	StepKindRetro      = "retro"
-@@ -717,7 +717,7 @@ const (
+@@ -726,7 +726,7 @@ const (
  // whose plan is the plan of another issue (a writer that is not the daemon's session is refused
  // StepWriterCode). Generated from PLAN_INPUT_CODE and PLAN_OTHER_ISSUE_CODE in packages/contracts:
  // Dispatch's plan route answers them, and the Legion daemon reads them through
@@ -1083,7 +1092,7 @@ index ae97b527d57d5dd072b8cb6105ab1bc2a91707c2..7d53ecb25f7673a22cfecdc8d9ffe9de
  const (
  	PlanInputCode      = "PLAN_INPUT"
  	PlanOtherIssueCode = "PLAN_OTHER_ISSUE"
-@@ -726,7 +726,7 @@ const (
+@@ -735,7 +735,7 @@ const (
  // StepAgentTextPattern is the form of the agent, the session and the model a step record names:
  // printable ASCII with no space, from 1 to 128 characters. Generated from STEP_AGENT_TEXT_PATTERN in
  // packages/contracts: Dispatch's step write refuses text outside it, and the Legion daemon, through
@@ -1092,7 +1101,7 @@ index ae97b527d57d5dd072b8cb6105ab1bc2a91707c2..7d53ecb25f7673a22cfecdc8d9ffe9de
  const StepAgentTextPattern = "^[!-~]{1,128}$"
  
  // StepAgentTextRule says StepAgentTextPattern's rule in words, which Dispatch's refusal gives.
-@@ -735,7 +735,7 @@ const StepAgentTextRule = "printable ASCII with no space, from 1 to 128 characte
+@@ -744,7 +744,7 @@ const StepAgentTextRule = "printable ASCII with no space, from 1 to 128 characte
  
  // StepAnswersMax is the most models a step record's answers names, each with its count of calls.
  // Generated from STEP_ANSWERS_MAX in packages/contracts: Dispatch's step write refuses more, and the
@@ -1101,7 +1110,7 @@ index ae97b527d57d5dd072b8cb6105ab1bc2a91707c2..7d53ecb25f7673a22cfecdc8d9ffe9de
  const StepAnswersMax = 16
  
  // StepTaskPattern is the form of the id of a task a step record names, which is also the id of a
-@@ -743,7 +743,7 @@ const StepAnswersMax = 16
+@@ -752,7 +752,7 @@ const StepAnswersMax = 16
  // a digit, at most StepTaskMax bytes. StepTaskRule says it in words, which the refusal of either
  // side gives. Generated from STEP_TASK_PATTERN, STEP_TASK_MAX and STEP_TASK_RULE_WORDS in
  // packages/contracts: Dispatch's step write and plan write refuse a task outside it, and the
@@ -1111,7 +1120,7 @@ index ae97b527d57d5dd072b8cb6105ab1bc2a91707c2..7d53ecb25f7673a22cfecdc8d9ffe9de
  const StepTaskPattern = "^[a-z0-9][a-z0-9-]{0,63}$"
  const StepTaskMax = 64
 diff --git a/packages/envoy/internal/dispatch/api/apitest/read_class_drive_rig.go b/packages/envoy/internal/dispatch/api/apitest/read_class_drive_rig.go
-index 171d7d05fcd3d131fc782b59b64d71ebe692d2b6..868e561806fdd790d8bab054ea73eebece9d3ef7 100644
+index 3f089bc093e1487ae2e9800dd4f1f53809d1f629..9299427073e4070508449a47d2e4d5929ad5bc90 100644
 --- a/packages/envoy/internal/dispatch/api/apitest/read_class_drive_rig.go
 +++ b/packages/envoy/internal/dispatch/api/apitest/read_class_drive_rig.go
 @@ -151,7 +151,7 @@ func (p *PoolStatements) Drive(t *testing.T, what string, send func()) {
@@ -1124,10 +1133,10 @@ index 171d7d05fcd3d131fc782b59b64d71ebe692d2b6..868e561806fdd790d8bab054ea73eebe
  
  func (p *PoolStatements) Settle(t *testing.T, what string) {
 diff --git a/packages/envoy/internal/dispatch/api/tests/access/identity_cache_test.go b/packages/envoy/internal/dispatch/api/tests/access/identity_cache_test.go
-index 560efbd64debee356800c131ae489263578c3176..8af1303a83fa46f7117bfb7e78b02dfea4ae7797 100644
+index 0cde1ef443dac52ae33e9675bd4cc8d019c83d02..7ded72e2eec225f2746028191024b7f53abf8fd4 100644
 --- a/packages/envoy/internal/dispatch/api/tests/access/identity_cache_test.go
 +++ b/packages/envoy/internal/dispatch/api/tests/access/identity_cache_test.go
-@@ -866,7 +866,7 @@ func (s *heldConfirmation) ConfirmJudged(ctx context.Context, email string, judg
+@@ -869,7 +869,7 @@ func (s *heldConfirmation) ConfirmJudged(ctx context.Context, email string, judg
  var refreshWait = []string{
  	"sync.(*WaitGroup).Wait",
  	"golang.org/x/sync/singleflight.(*Group).Do",
@@ -1137,10 +1146,10 @@ index 560efbd64debee356800c131ae489263578c3176..8af1303a83fa46f7117bfb7e78b02dfe
  
  func waitsOnARefresh(parent uint64) bool {
 diff --git a/packages/envoy/internal/dispatch/asof/decorator_test.go b/packages/envoy/internal/dispatch/asof/decorator_test.go
-index 3ce225300f30654b901d147c31c28caa52a5621b..68224033146ad919e1ec8f014509e0d2055f7b03 100644
+index 5449982bc0d934282ae77471ecacbb30def03571..ad4839b14e884ed3951c1be92002a0dcf6a259b5 100644
 --- a/packages/envoy/internal/dispatch/asof/decorator_test.go
 +++ b/packages/envoy/internal/dispatch/asof/decorator_test.go
-@@ -701,8 +701,8 @@ var guardRowLogged atomic.Bool
+@@ -724,8 +724,8 @@ var guardRowLogged atomic.Bool
  const nestedAcquireLine = "dispatch: second pooled connection requested while one is held"
  
  const (
@@ -1151,32 +1160,19 @@ index 3ce225300f30654b901d147c31c28caa52a5621b..68224033146ad919e1ec8f014509e0d2
  )
  
  func refusalFrames(stack string) []string {
-diff --git a/packages/envoy/internal/dispatch/delivery/ci_results_test.go b/packages/envoy/internal/dispatch/delivery/ci_results_test.go
-index 77b74c1e7a44c09ca4ec9a9d187abd75d60057b2..23daaa36db963bb1c26ff5b409a27c6ac01323c2 100644
---- a/packages/envoy/internal/dispatch/delivery/ci_results_test.go
-+++ b/packages/envoy/internal/dispatch/delivery/ci_results_test.go
-@@ -61,7 +61,7 @@ failing_example:
- const (
- 	ciResultsModelsCheckRun = 503
- 	ciResultsModelsArtifact = 9003
--	ciResultsComparison     = "github.com/sjawhar/envoy/modelreplay/fixturelock"
-+	ciResultsComparison     = "github.com/cybermonklabs/legion/packages/envoy/modelreplay/fixturelock"
- )
- 
- func ciResultsModelsCheck(id, property, thing string) string {
 diff --git a/packages/envoy/internal/dispatch/delivery/intake_stop_handshake_test.go b/packages/envoy/internal/dispatch/delivery/intake_stop_handshake_test.go
-index 83678c2f9866eafd558da960dde6b9fea1e9e890..c20d2976edeaaf37e9fae2f44c45b1d61f9f730f 100644
+index cc8bb7feede1e9c617fd073f65eab52f232f2724..a300a64efb8958ef64eead7f56586f5a90784a58 100644
 --- a/packages/envoy/internal/dispatch/delivery/intake_stop_handshake_test.go
 +++ b/packages/envoy/internal/dispatch/delivery/intake_stop_handshake_test.go
 @@ -793,7 +793,7 @@ var (
  
- func parkedCall(caller uint64, frames ...string) (string, bool) {
+ func parkedCalls(caller uint64, want int, frames ...string) (string, bool) {
  	header := fmt.Sprintf("goroutine %d ", caller)
 -	createdBy := fmt.Sprintf("\ncreated by github.com/sjawhar/envoy/internal/dispatch/delivery.callNATS[...] in goroutine %d\n", caller)
 +	createdBy := fmt.Sprintf("\ncreated by github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery.callNATS[...] in goroutine %d\n", caller)
  	var reading []string
+ 	parked := 0
  	for _, trace := range goroutinetest.Traces() {
- 		switch {
 diff --git a/packages/envoy/internal/dispatch/docs/returning_page_sync_test.go b/packages/envoy/internal/dispatch/docs/returning_page_sync_test.go
 index e91493a6fd31fb7b3c6fe755318e29d50d9aea88..22da779cab69b749fca87627d8b057b3cf007aca 100644
 --- a/packages/envoy/internal/dispatch/docs/returning_page_sync_test.go
@@ -1203,6 +1199,19 @@ index 2278069daf5638a65816791982d40fc397bc9839..eda190be8283f475594523cae4387220
  type Clock interface {
  	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
  }
+diff --git a/packages/envoy/internal/dispatch/pgchannels/calls_test.go b/packages/envoy/internal/dispatch/pgchannels/calls_test.go
+index 0a2edc687dee55000851e94a8437e1419e2f2825..125cda610ea09cc4a05ae36214e95cb5554b7449 100644
+--- a/packages/envoy/internal/dispatch/pgchannels/calls_test.go
++++ b/packages/envoy/internal/dispatch/pgchannels/calls_test.go
+@@ -285,7 +285,7 @@ func (p *goPackage) constant(file *ast.File, expression ast.Expr) (string, bool)
+ 		for _, imported := range file.Imports {
+ 			at, _ := strconv.Unquote(imported.Path.Value)
+ 			if imported.Name != nil && imported.Name.Name == from.Name || imported.Name == nil && path.Base(at) == from.Name {
+-				directory = strings.Replace(at, "github.com/sjawhar/envoy", "packages/envoy", 1)
++				directory = strings.Replace(at, "github.com/cybermonklabs/legion/packages/envoy", "packages/envoy", 1)
+ 			}
+ 		}
+ 	}
 diff --git a/packages/envoy/internal/dispatch/platform/routing/mount.go b/packages/envoy/internal/dispatch/platform/routing/mount.go
 index e258e8d524fa5ed2ebffb3a5de5175b8941fbe80..7d799d60f5b8ec2ac7ee8586b7a32c9a9d0dc853 100644
 --- a/packages/envoy/internal/dispatch/platform/routing/mount.go
@@ -1230,7 +1239,7 @@ index 0b059d38f62e8235f25a61b0fb0cfe713900262e..1f53701d0d6d10e1e48c44ecf33e68c0
  	}
  	return packages
 diff --git a/packages/envoy/internal/dispatch/store/cmd/baseline/driver.go b/packages/envoy/internal/dispatch/store/cmd/baseline/driver.go
-index f9dee16a6bbc434dc18f2d25ca4baa9916c88faa..f1f3e22cbd9fd6e782cc39564d3d3550d0ddaf8a 100644
+index 66cf4d1f7338be9a0a7f530d53ebbb520a38af47..f9f47b6e2831cf2c864df589228c214e0e227d2b 100644
 --- a/packages/envoy/internal/dispatch/store/cmd/baseline/driver.go
 +++ b/packages/envoy/internal/dispatch/store/cmd/baseline/driver.go
 @@ -32,6 +32,13 @@ var driverMain string
@@ -1266,7 +1275,7 @@ index f9dee16a6bbc434dc18f2d25ca4baa9916c88faa..f1f3e22cbd9fd6e782cc39564d3d3550
  	}
  	defer func() { _ = os.RemoveAll(src) }()
 diff --git a/packages/envoy/internal/dispatch/store/cmd/baseline/driver_fixture_test.go b/packages/envoy/internal/dispatch/store/cmd/baseline/driver_fixture_test.go
-index 33d77ca7f244895cfbae5e9d9d9697ce92548770..89e87bc9415b29e11e8d9219bb49de34ffb7d9c9 100644
+index 0b31fa6dd464fc9658b1f684917c88ec106f7c2e..5b864d372075a5f1e28a6709d149963be4890f66 100644
 --- a/packages/envoy/internal/dispatch/store/cmd/baseline/driver_fixture_test.go
 +++ b/packages/envoy/internal/dispatch/store/cmd/baseline/driver_fixture_test.go
 @@ -27,6 +27,13 @@ func writeFixtureModuleNamed(repo string, firstText, exportEmbedded bool) error
@@ -1284,7 +1293,7 @@ index 33d77ca7f244895cfbae5e9d9d9697ce92548770..89e87bc9415b29e11e8d9219bb49de34
  
  const fixtureStore = `package store
 diff --git a/packages/envoy/internal/dispatch/store/cmd/baseline/source_driver_test.go b/packages/envoy/internal/dispatch/store/cmd/baseline/source_driver_test.go
-index ecca914f975bf3c02c452d88efc375540ee2e39c..3edae41929bb02fdebfa50b5c3428c2a5230a06e 100644
+index 90458f9f83d4afd3685402692c601ba31a882b9c..ad6c207875d4b1d326804c14312fc3efe753f574 100644
 --- a/packages/envoy/internal/dispatch/store/cmd/baseline/source_driver_test.go
 +++ b/packages/envoy/internal/dispatch/store/cmd/baseline/source_driver_test.go
 @@ -47,9 +47,13 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
@@ -1320,10 +1329,10 @@ index 2f287986d2e55f88b1feae1e0fa9341b067f2577..be8a09cd6093ec38f7d6828133bbbc97
  }
  
 diff --git a/packages/envoy/internal/dispatch/store/turn_watch.go b/packages/envoy/internal/dispatch/store/turn_watch.go
-index b92ba6afda9961b56795c5dee0ca96b4a66eb76e..ea660c76eb3f9acc749e203c507ee271012e39de 100644
+index 3249f5647c5abdbc23444bfc722c45c2241e129e..4f9f5e8521957aed31ba14503e0335a6eb5b866c 100644
 --- a/packages/envoy/internal/dispatch/store/turn_watch.go
 +++ b/packages/envoy/internal/dispatch/store/turn_watch.go
-@@ -202,7 +202,7 @@ func turnOpener() (opener string, test bool) {
+@@ -208,7 +208,7 @@ func turnOpener() (opener string, test bool) {
  	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
  	for {
  		frame, more := frames.Next()
@@ -1333,7 +1342,7 @@ index b92ba6afda9961b56795c5dee0ca96b4a66eb76e..ea660c76eb3f9acc749e203c507ee271
  		if test := turnTestCode.MatchString(frame.File); test || ours && !turnFrames.MatchString(name) {
  			return name, test
 diff --git a/packages/envoy/internal/dispatch/workflowstore/write.go b/packages/envoy/internal/dispatch/workflowstore/write.go
-index 35cd8d31ce6b0bbe698b37970d201c97abf1e95b..915ef00f66553ff0f2d2e73dbff89b8a72501c51 100644
+index 7f2a944f41afad3b53f9f7200f7cd097f3c25fbd..43dd3dd5631248c6d13aa8222236a0bfa0bca206 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/write.go
 +++ b/packages/envoy/internal/dispatch/workflowstore/write.go
 @@ -25,7 +25,7 @@ import (
@@ -1652,7 +1661,7 @@ index c0abeb8d1aba15cf11d11731a4fa8efe6f497865..66bf17e6e7a11730b4a7089ea1c8986e
  	}
  }
 diff --git a/packages/envoy/internal/lastseqfault/window/cmd/plan/main.go b/packages/envoy/internal/lastseqfault/window/cmd/plan/main.go
-index 52c53530f9453adfb539520498e68e9226cef88b..f50a207428f2c43ddc4a31c687cf42620a1d114b 100644
+index 23aebf79d074f1728d4b7f3e6a248006c221c469..8107ef8fd267214acd59b2d08444a97019ada096 100644
 --- a/packages/envoy/internal/lastseqfault/window/cmd/plan/main.go
 +++ b/packages/envoy/internal/lastseqfault/window/cmd/plan/main.go
 @@ -3,7 +3,7 @@
@@ -1664,7 +1673,7 @@ index 52c53530f9453adfb539520498e68e9226cef88b..f50a207428f2c43ddc4a31c687cf4262
  // place of nats-server, as go list -m -json gives it, whose server/const.go names the cut's base;
  // a head whose go.mod replaces nats-server with a module version needs it. With -without-fix,
  // plan prints nothing and answers whether the plan takes that module as its build (2), the build
-@@ -36,7 +36,7 @@ func run(args []string, stdout, stderr io.Writer) int {
+@@ -41,7 +41,7 @@ func run(args []string, stdout, stderr io.Writer) int {
  	flags := flag.NewFlagSet("plan", flag.ContinueOnError)
  	flags.SetOutput(stderr)
  	root := flags.String("root", "", "the checkout's root")
@@ -2096,10 +2105,10 @@ index 98231ab2346b5d5fc6de585434a47e7d15ed7403..4cf057a119c975e416a24daa16950c46
  		t.Run(row.name, func(t *testing.T) {
  			t.Parallel()
 diff --git a/packages/envoy/internal/lastseqfault/window/window.go b/packages/envoy/internal/lastseqfault/window/window.go
-index cf028480c6b6648813511fc692f9a27241cea832..354bddcb62ebbc44faace72831f000fbcd8918a5 100644
+index 3d407d81a8477d1bca0f9ee21996ac5aa340a172..8ee807fb78fbb93e8fda86ab1d1fa585c3d4364b 100644
 --- a/packages/envoy/internal/lastseqfault/window/window.go
 +++ b/packages/envoy/internal/lastseqfault/window/window.go
-@@ -43,12 +43,12 @@ import (
+@@ -54,12 +54,12 @@ import (
  	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
  )
  
@@ -2410,7 +2419,7 @@ index 4ebfec2ca00c727f63f8b74c226f458a24c50e75..cc0fb1f95988fd67a0f03d8e64eb01cf
  		name      string
  		f         fixture
 diff --git a/packages/envoy/internal/measurebounds/census/callers.go b/packages/envoy/internal/measurebounds/census/callers.go
-index 56cf387fddce9f5cc9447390ad8653881f8c2e86..171c90e2051109261fc95f868df5e5d8a7f1e400 100644
+index cd21d6298495655787b0703d04726c404294151e..047001d6d0fc74f813b66f7780954d119d502bee 100644
 --- a/packages/envoy/internal/measurebounds/census/callers.go
 +++ b/packages/envoy/internal/measurebounds/census/callers.go
 @@ -9,7 +9,7 @@ import (
@@ -2423,24 +2432,24 @@ index 56cf387fddce9f5cc9447390ad8653881f8c2e86..171c90e2051109261fc95f868df5e5d8
  type helper struct {
  	pkg    string
 diff --git a/packages/envoy/internal/measurebounds/census/jsapi.go b/packages/envoy/internal/measurebounds/census/jsapi.go
-index 01b5b857c38f00392f82decd285b52c6ea766b8b..dad0c1fc09c22562d8856195da0585ca93c85933 100644
+index 37e9bc8ad3ef0c99b0133891ef159825f2bb63e2..4bbcfb5168f692c0e523d5835218f41a1977985a 100644
 --- a/packages/envoy/internal/measurebounds/census/jsapi.go
 +++ b/packages/envoy/internal/measurebounds/census/jsapi.go
 @@ -26,8 +26,8 @@ type programModule struct {
  }
  
  var programModules = []programModule{
--	{"packages/envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"}},
+-	{"packages/envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver", "./cmd/role-service"}},
 -	{"packages/daemon", "github.com/sjawhar/legion/daemon", []string{"./cmd/legion", "./cmd/legiond"}},
-+	{"packages/envoy", "github.com/cybermonklabs/legion/packages/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"}},
++	{"packages/envoy", "github.com/cybermonklabs/legion/packages/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver", "./cmd/role-service"}},
 +	{"packages/daemon", "github.com/cybermonklabs/legion/packages/daemon", []string{"./cmd/legion", "./cmd/legiond"}},
  }
  
  var jsapiSeeds = []seed{
-@@ -56,10 +56,10 @@ var forwarders = []helper{
- 	{pkg: busPackage, name: "readStreamServed"},
+@@ -55,10 +55,10 @@ var forwarders = []helper{
  	{pkg: busPackage, name: "updateStreamAllowingBatches"},
  	{pkg: busPackage, recv: "KeyReader", name: "Get"},
+ 	{pkg: busPackage, recv: "KeyValue", name: "leaderMessage"},
 -	{pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver", recv: "bucket", name: "Get"},
 +	{pkg: "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/redeliver", recv: "bucket", name: "Get"},
  }
@@ -2451,7 +2460,7 @@ index 01b5b857c38f00392f82decd285b52c6ea766b8b..dad0c1fc09c22562d8856195da0585ca
  var lineHelpers = []string{"APIError", "APIErrorCode"}
  
 diff --git a/packages/envoy/internal/measurebounds/census/jsapi_test.go b/packages/envoy/internal/measurebounds/census/jsapi_test.go
-index 558389467e947c588d9453621063d13594a7211b..8bb4ea3f829f7b5154684cbf0ac138b22ee9bc1a 100644
+index d94be14da8d50a88aeecde7a27f30c52871462fa..30aab41001dc62d4abea05d65efd8fb3786a0799 100644
 --- a/packages/envoy/internal/measurebounds/census/jsapi_test.go
 +++ b/packages/envoy/internal/measurebounds/census/jsapi_test.go
 @@ -11,8 +11,8 @@ import (
@@ -2465,7 +2474,7 @@ index 558389467e947c588d9453621063d13594a7211b..8bb4ea3f829f7b5154684cbf0ac138b2
  )
  
  // TestTheJSAPIModeNamesEachSiteAndEachHelperCall runs -jsapi over the two modules under
-@@ -150,7 +150,7 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
+@@ -154,7 +154,7 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
  		dir := t.TempDir()
  		replacement, overlay := filepath.Join(dir, "main.go"), filepath.Join(dir, "overlay.json")
  		copied := strings.NewReplacer(
@@ -2882,28 +2891,6 @@ index aaa3e1a24f408250fb8a9d075b175cdfe59fedb3..ee055ec3c56761474c7c91932c4cd3bd
  		}
  	}
  }
-diff --git a/packages/envoy/internal/textcheck/agent_secrets_env_reads_test.go b/packages/envoy/internal/textcheck/agent_secrets_env_reads_test.go
-index 4cebcb125fcb6ed0384aee63929113e229a040f1..07137ce8c43b018be954fd9bee09ac44023784da 100644
---- a/packages/envoy/internal/textcheck/agent_secrets_env_reads_test.go
-+++ b/packages/envoy/internal/textcheck/agent_secrets_env_reads_test.go
-@@ -11,7 +11,7 @@ import (
- )
- 
- const (
--	agentSecretsModule          = "github.com/sjawhar/envoy"
-+	agentSecretsModule          = "github.com/cybermonklabs/legion/packages/envoy"
- 	agentSecretsInventoryHeader = "# Checked by TestTheAgentSecretsClientEnvironmentReadsAreListed."
- )
- 
-@@ -503,7 +503,7 @@ func probe() {
- 
- 	t.Run("client source matches the fixture", func(t *testing.T) {
- 		const root = "../.."
--		form := `{{with .Module}}{{if and .Main (eq .Path "` + agentSecretsModule + `")}}{{$.ImportPath}}{{end}}{{end}}`
-+		form := `{{with .Module}}{{if .Main}}{{$.ImportPath}}{{end}}{{end}}`
- 		list := exec.CommandContext(t.Context(), "go", "list", "-deps", "-f", form, "./cmd/cipher")
- 		list.Dir = root
- 		out, err := testgo.Output(list)
 diff --git a/packages/envoy/internal/textcheck/native_role_mail_test.go b/packages/envoy/internal/textcheck/native_role_mail_test.go
 index 35293e659ff4a8553529ab552bc9112722448743..977b6809fad348c38306cd7bd6ba870ecd2cce70 100644
 --- a/packages/envoy/internal/textcheck/native_role_mail_test.go
@@ -2918,10 +2905,10 @@ index 35293e659ff4a8553529ab552bc9112722448743..977b6809fad348c38306cd7bd6ba870e
  		} {
  			if err := os.WriteFile(filepath.Join(root, name), []byte(source), 0o600); err != nil {
 diff --git a/packages/envoy/internal/textcheck/private_project_repair_test.go b/packages/envoy/internal/textcheck/private_project_repair_test.go
-index 42d12a99ab4ed002daccf9f268f3db71d7e535d9..60061be8c3efc7b26f34685ff31437b99a4466c1 100644
+index 08a7105133fd2a4921e7ad06707d07d5a5fbc0f7..a347d3de0e8986c04550edd87c2fe1776274a1df 100644
 --- a/packages/envoy/internal/textcheck/private_project_repair_test.go
 +++ b/packages/envoy/internal/textcheck/private_project_repair_test.go
-@@ -10,7 +10,7 @@ import (
+@@ -16,7 +16,7 @@ import (
  
  func TestOnlyThePassRestoresAPrivateProject(t *testing.T) {
  	t.Parallel()
@@ -2931,7 +2918,7 @@ index 42d12a99ab4ed002daccf9f268f3db71d7e535d9..60061be8c3efc7b26f34685ff31437b9
  	read, err := goFiles([]string{"../dispatch", "../../cmd/dispatch"}, false, func(at string, file *ast.File, _ *token.FileSet) {
  		names := importNames(file, accessImport)
 diff --git a/packages/envoy/loadtest/codepaths.go b/packages/envoy/loadtest/codepaths.go
-index 3fc21751d8f2c12344a46d820846503f1c34a488..4e7981f6be4ebd8b4c144a9e8eec081e795c97f9 100644
+index 341229809c63706a86ad5715dba55e7df8e30509..06b05938c5e618d2a802045b50b03b28b701f0e6 100644
 --- a/packages/envoy/loadtest/codepaths.go
 +++ b/packages/envoy/loadtest/codepaths.go
 @@ -31,7 +31,7 @@ var defaultOutageBucketsText string
@@ -2944,10 +2931,10 @@ index 3fc21751d8f2c12344a46d820846503f1c34a488..4e7981f6be4ebd8b4c144a9e8eec081e
  	apiCorePkg      = dispatchPkg + "api/core."
  	docsPkg         = dispatchPkg + "docs."
 diff --git a/packages/envoy/loadtest/tables.go b/packages/envoy/loadtest/tables.go
-index 1fc3f4b65132b6ba632a018b0b468426ab2d80e9..cf1cfdc3bfd7228bb47388555abc69db0bef0cac 100644
+index 5f98dbddcb34cd933bb8fd815d4c1d2b1a0f371d..7972482a13ee7f1093a8c4079a187a14339caf70 100644
 --- a/packages/envoy/loadtest/tables.go
 +++ b/packages/envoy/loadtest/tables.go
-@@ -1268,7 +1268,7 @@ func pprofTops(dir, bin string) {
+@@ -1278,7 +1278,7 @@ func pprofTops(dir, bin string) {
  var frameArgs = regexp.MustCompile(`\([^()]*\)$`)
  
  func goroutineSummary(step, dump string) string {
@@ -2970,7 +2957,7 @@ index e9cc99f48c02f9b31273d39b2117fd40d0a658be..614b2accaf70dca87101782b93a95a63
  
  func TestNATSASilentServerIsGivenUpWithinAMinute(t *testing.T) {
 diff --git a/packages/envoy/natslayout/verify/native_buckets_test.go b/packages/envoy/natslayout/verify/native_buckets_test.go
-index 18c0db251cfdf4dedff90c66bf78516fd34dd005..3cbf9274459dab6b03a145d039a19a9c8cea7ad8 100644
+index 377ac9d05d2ffed8b3bb098ee2b803d4166199d1..d41b061d280cc38f949d56069947933b257d6eb7 100644
 --- a/packages/envoy/natslayout/verify/native_buckets_test.go
 +++ b/packages/envoy/natslayout/verify/native_buckets_test.go
 @@ -19,7 +19,7 @@ import (
@@ -3113,19 +3100,6 @@ index 3b8dc4b999ce813aafb8c8867b5da51059198d8f..0c9bae7ea8194aaca7139d2c1496c967
  package staticcensus
  
  import (
-diff --git a/tools/apimove/render.go b/tools/apimove/render.go
-index 75ce8ed26640e9cec523a29398b9762d173034ce..a3004f6f61885b3635c09348537388c1c8781791 100644
---- a/tools/apimove/render.go
-+++ b/tools/apimove/render.go
-@@ -217,7 +217,7 @@ func (r *fileRenderer) importAlias(spec *ast.ImportSpec, p string) string {
- }
- 
- func renderImportGroup(p string) int {
--	if p == "github.com/sjawhar/envoy" || strings.HasPrefix(p, "github.com/sjawhar/envoy/") {
-+	if p == "github.com/cybermonklabs/legion/packages/envoy" || strings.HasPrefix(p, "github.com/cybermonklabs/legion/packages/envoy/") {
- 		return 2
- 	}
- 	first, _, _ := strings.Cut(p, "/")
 diff --git a/tools/quality/internal/tools/golangci.go b/tools/quality/internal/tools/golangci.go
 index e63b21a55708790324c9f58cf98b309a14480eaa..acee21ef2bc62d25c11cb2f5e64c0f4b97b22f1e 100644
 --- a/tools/quality/internal/tools/golangci.go

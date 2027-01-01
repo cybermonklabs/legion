@@ -465,7 +465,7 @@ jobs:
 func TestRequiredSetPackageJobs(t *testing.T) {
 	t.Parallel()
 	const prepare = `  prepare-packages:
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required')
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required') && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]')
     runs-on: ubuntu-24.04
     steps: [{run: 'prepare'}]
 `
@@ -815,7 +815,6 @@ func TestRequiredSetReadsAnAbsentKeyAsUnknown(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRequiredSetLiveRead(t *testing.T) {
 	t.Parallel()
 	const notProtected = `{"message":"Branch not protected","status":"404"}`

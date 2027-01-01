@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -103,12 +105,16 @@ func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T
 		err     error
 	}
 	answered := make(chan answer, 1)
+	batch := storetest.NewRunningStatementsWhere(func(sql string, _ []any) bool {
+		return strings.Contains(sql, store.OwnerLockStatement) || strings.Contains(sql, batchNodeWrite)
+	})
+	batchStore := storetest.TracedStore(t, database, batch)
 	go func() {
-		written, err := writeObjectBatch(ctx, database, kind, nodes)
+		written, err := writeObjectBatch(ctx, batchStore, kind, nodes)
 		answered <- answer{written, err}
 	}()
-	if queued := storetest.WaitForLockWaiters(t, removal, 1); queued < 1 {
-		t.Fatal("the batch never queued behind the removal, so this test proves nothing")
+	if _, got, early := storetest.WaitForRunningQueuedBehind(t, removal, batch, answered); early {
+		t.Fatalf("the batch answered %+v, %v and never queued behind the removal, so this test proves nothing", got.written, got.err)
 	}
 	if err := removal.Commit(ctx); err != nil {
 		t.Fatalf("commit the removal: %v", err)
@@ -120,6 +126,8 @@ func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T
 	requireComplete(t, ctx, database, "after the removal and the batch")
 }
 
+const batchNodeWrite = "insert into graph_nodes ("
+
 func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -127,6 +135,7 @@ func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seedIdentityIssue(t, database, created, alice)
 	insertIdentityDocument(t, database, "alice", created)
+	facts.LetRowsDiffer(t, database.Pool)
 	var bad, badRef string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (session_id, slug, name, kind, created_by, created_at)
@@ -147,6 +156,9 @@ func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) 
 	}
 	if done := reportedKind(t, report, graphstore.KindArtifact); done.Skipped != 1 || done.Nodes != 1 {
 		t.Errorf("the backfill reports %+v for documents, want one node written and one row skipped", done)
+	}
+	if done := reportedKind(t, report, graphstore.KindComment); done.Skipped != 1 || done.Nodes != 0 || done.Remaining != 1 {
+		t.Errorf("the backfill reports %+v for comments, want the one on the skipped file skipped with it", done)
 	}
 	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || !held || node.State != graphstore.StateLive {
 		t.Errorf("the issue's document's node is %+v (held %t, %v), want live: one bad row stops nothing else", node, held, err)

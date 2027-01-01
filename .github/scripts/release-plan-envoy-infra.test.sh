@@ -22,9 +22,9 @@ unset GOWORK
 mkdir "$work/bin"
 cat > "$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
-[ "$#" = 4 ] && [ "$1" = api ] && \
-  [ "$2" = repos/example/project/releases/tags/envoy-infra-v1.2.3 ] && [ "$3" = --jq ] || exit 2
-printf 'public\n'
+[ "$#" = 8 ] && [ "$1 $2 $3 $4 $5 $6 $7" = 'api graphql -f owner=example -f name=project -f' ] && \
+  [ "$(grep -o 'tagName: "[^"]*"' <<< "$8")" = 'tagName: "envoy-infra-v1.2.3"' ] || { echo "unexpected request: $*" >&2; exit 2; }
+printf '{"data":{"repository":{"r0":{"isDraft":false,"isPrerelease":false}}}}\n'
 SH
 chmod +x "$work/bin/gh"
 
@@ -33,7 +33,7 @@ infra=$repo/packages/envoy/infra
 mkdir -p "$repo/.github/scripts" "$repo/scripts" \
   "$infra/cmd/envoy-infra" "$infra/aws-provider" "$repo/packages/envoy/shared" \
   "$repo/docs" "$repo/runner"
-for script in release-plan.sh release-bump.sh; do
+for script in release-plan.sh release-bump.sh release-push.sh; do
   ln -s "$script_dir/$script" "$repo/.github/scripts/$script"
 done
 printf '{"envoy-infra":["linux/amd64","darwin/arm64"]}\n' > "$repo/.github/envoy-infra-targets.json"

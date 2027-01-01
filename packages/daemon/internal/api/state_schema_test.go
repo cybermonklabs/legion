@@ -3,13 +3,14 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path"
+	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
 	validator "github.com/santhosh-tekuri/jsonschema/v6"
-	"github.com/swaggest/jsonschema-go"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
@@ -35,7 +36,7 @@ func TestStateSchemaHooksDescribeActualMarshalVariants(t *testing.T) {
 		StartWaitView{Role: claim.RoleImplementer, Token: "claim"}, StartWaitView{Role: claim.RoleImplementer, asRole: true},
 	} {
 		t.Run(reflect.TypeOf(value).String(), func(t *testing.T) {
-			schema := reflectedWireSchema(t, value)
+			schema := committedWireSchema(t, value)
 			encoded, err := json.Marshal(value)
 			if err != nil {
 				t.Fatal(err)
@@ -45,7 +46,7 @@ func TestStateSchemaHooksDescribeActualMarshalVariants(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := schema.Validate(document); err != nil {
-				t.Fatalf("%T marshals as %s, outside its reflected schema: %v", value, encoded, err)
+				t.Fatalf("%T marshals as %s, outside its committed schema: %v", value, encoded, err)
 			}
 		})
 	}
@@ -65,6 +66,8 @@ func TestStateSchemaHooksRejectImpossibleCustomWireValues(t *testing.T) {
 		{"start wait missing token", StartWaitView{}, `{"role":"implementer"}`},
 		{"task rounds", TaskCountsView{}, `{"pass":1,"rounds":2}`},
 		{"close wait with its checks and no next changes", CloseWaitView{}, `{"checks":[]}`},
+		{"close wait with nothing in flight and no next changes", CloseWaitView{}, `{"inFlight":[]}`},
+		{"null slot state time", SlotView{}, `{"index":0,"admittedAt":"2026-12-29T06:00:00Z","since":null}`},
 		{"worker rounds", PhaseView{}, `{"claim":{"session":"","state":"","pluginContract":0},"pass":1,"rounds":2}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,7 +75,7 @@ func TestStateSchemaHooksRejectImpossibleCustomWireValues(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := reflectedWireSchema(t, tc.value).Validate(document); err == nil {
+			if err := committedWireSchema(t, tc.value).Validate(document); err == nil {
 				t.Fatalf("%T schema accepted impossible wire value %s", tc.value, tc.wire)
 			}
 		})
@@ -82,8 +85,8 @@ func TestStateSchemaHooksRejectImpossibleCustomWireValues(t *testing.T) {
 func TestStateSchemaHooksAcceptClaimWordsAndStoredCompatibility(t *testing.T) {
 	entry := entryNumber(claimWordsContract)
 	schemas := map[reflect.Type]*validator.Schema{
-		reflect.TypeFor[State]():         reflectedWireSchema(t, State{}),
-		reflect.TypeFor[ObservedState](): reflectedWireSchema(t, ObservedState{}),
+		reflect.TypeFor[State]():         committedWireSchema(t, State{}),
+		reflect.TypeFor[ObservedState](): committedWireSchema(t, ObservedState{}),
 	}
 	for _, stored := range supervise.States() {
 		t.Run(string(stored), func(t *testing.T) {
@@ -107,55 +110,33 @@ func TestStateSchemaHooksAcceptClaimWordsAndStoredCompatibility(t *testing.T) {
 	}
 }
 
-func reflectedWireSchema(t *testing.T, value any) *validator.Schema {
+func committedWireSchema(t *testing.T, value any) *validator.Schema {
 	t.Helper()
-	reflector := jsonschema.Reflector{}
-	schema, err := reflector.Reflect(value, jsonschema.ProcessWithoutTags, func(context *jsonschema.ReflectContext) {
-		context.EnvelopNullability = true
-	}, jsonschema.InterceptProp(func(params jsonschema.InterceptPropParams) error {
-		if !params.Processed || strings.Contains(params.Field.Tag.Get("json"), ",omitempty") ||
-			strings.Contains(params.Field.Tag.Get("json"), ",omitzero") {
-			return nil
+	typ := reflect.TypeOf(value)
+	owner := path.Base(typ.PkgPath())
+	definition := strings.ToUpper(owner[:1]) + owner[1:] + typ.Name()
+	for _, name := range []string{"state", "observed-state", "state-message"} {
+		encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "schemas", "daemon-state", name+".schema.json"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !slices.Contains(params.ParentSchema.Required, params.Name) {
-			params.ParentSchema.Required = append(params.ParentSchema.Required, params.Name)
+		document, err := validator.UnmarshalJSON(bytes.NewReader(encoded))
+		if err != nil {
+			t.Fatal(err)
 		}
-		if slices.ContainsFunc(params.PropertySchema.AnyOf, func(arm jsonschema.SchemaOrBool) bool {
-			return arm.TypeObject != nil && arm.TypeObject.HasType(jsonschema.Null)
-		}) {
-			params.PropertySchema.Type = nil
+		if _, defined := document.(map[string]any)["definitions"].(map[string]any)[definition]; !defined {
+			continue
 		}
-		return nil
-	}), jsonschema.InterceptSchema(func(params jsonschema.InterceptSchemaParams) (bool, error) {
-		if params.Processed && params.Schema.HasType(jsonschema.Object) {
-			typ := params.Value.Type()
-			for typ.Kind() == reflect.Pointer {
-				typ = typ.Elem()
-			}
-			if typ.Kind() == reflect.Struct {
-				params.Schema.WithAdditionalProperties(jsonschema.SchemaOrBool{TypeBoolean: new(false)})
-			}
+		compiler := validator.NewCompiler()
+		if err := compiler.AddResource("schema.json", document); err != nil {
+			t.Fatal(err)
 		}
-		return false, nil
-	}))
-	if err != nil {
-		t.Fatal(err)
+		compiled, err := compiler.Compile("schema.json#/definitions/" + definition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return compiled
 	}
-	encoded, err := json.Marshal(schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	document, err := validator.UnmarshalJSON(bytes.NewReader(encoded))
-	if err != nil {
-		t.Fatal(err)
-	}
-	compiler := validator.NewCompiler()
-	if err := compiler.AddResource("schema.json", document); err != nil {
-		t.Fatal(err)
-	}
-	compiled, err := compiler.Compile("schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return compiled
+	t.Fatalf("no committed schema defines %s", definition)
+	return nil
 }

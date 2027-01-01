@@ -22,6 +22,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apptest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
@@ -49,7 +50,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Run("fourth-route", func(t *testing.T) {
 		getIssues := testserver.IntrospectionRoute(t, table, "GET /api/v2/issues")
 		postIssues := testserver.IntrospectionRoute(t, table, "POST /api/v2/issues")
-		deletion := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodDelete, Pattern: "/openapi", Versions: core.OnlyV2ForTest})[0]
+		deletion := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodDelete, Pattern: "/openapi", Versions: core.OnlyV2ForTest})[0]
 		bothVersions := core.ApiRouteRouteRowForTest(&read)
 		bothVersions.Versions = 0
 		bothVersions.Pattern = strings.TrimPrefix(bothVersions.Pattern, "/api/v2")
@@ -57,7 +58,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		credentialRoute.CreatesCredential = true
 		credentialStates := check
 		credentialStates.CreatesCredentialStates = []string{"approved"}
-		for _, route := range []core.ApiRouteForTest{getIssues, postIssues, deletion, api.MountRowForTest(bothVersions)[0], credentialRoute, credentialStates} {
+		for _, route := range []core.ApiRouteForTest{getIssues, postIssues, deletion, requestkit.MountRowForTest(bothVersions)[0], credentialRoute, credentialStates} {
 			route.CallerIntrospection = true
 			name := route.Method + " " + route.Pattern
 			faults := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{route})
@@ -156,7 +157,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		}
 		for i, coding := range encodings {
 			tag, otherTag := public[i].Header().Get("ETag"), public[1-i].Header().Get("ETag")
-			request := caller.Presenting(t, http.MethodGet, api.OpenAPIV2Path, token, nil)
+			request := caller.Presenting(t, http.MethodGet, requestkit.OpenAPIV2Path, token, nil)
 			request.Header.Set("Accept-Encoding", coding)
 			response := rig.Serve(request)
 			if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), public[i].Body.Bytes()) {
@@ -166,7 +167,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			requireOnlyTheCallerDiffers(t, fmt.Sprintf("document with coding %q", coding), response, public[i])
 			for _, conditional := range apitest.OpenAPIConditionalReads(tag, otherTag) {
 				anonymous := testserver.RequestServedOpenAPI(t, rig.Handler, "", coding, conditional.Lines)
-				request := caller.Presenting(t, http.MethodGet, api.OpenAPIV2Path, token, nil)
+				request := caller.Presenting(t, http.MethodGet, requestkit.OpenAPIV2Path, token, nil)
 				request.Header.Set("Accept-Encoding", coding)
 				for _, line := range conditional.Lines {
 					request.Header.Add("If-None-Match", line)
@@ -207,8 +208,8 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 					read := func(path string) *httptest.ResponseRecorder {
 						return rig.Serve(caller.Presenting(t, http.MethodGet, path, service.name, nil))
 					}
-					if document := read(api.OpenAPIV2Path); document.Code != http.StatusOK || !bytes.Equal(document.Body.Bytes(), public[0].Body.Bytes()) {
-						t.Errorf("GET %s = %d %d bytes, want the public document's 200 and %d identical bytes", api.OpenAPIV2Path, document.Code, document.Body.Len(), public[0].Body.Len())
+					if document := read(requestkit.OpenAPIV2Path); document.Code != http.StatusOK || !bytes.Equal(document.Body.Bytes(), public[0].Body.Bytes()) {
+						t.Errorf("GET %s = %d %d bytes, want the public document's 200 and %d identical bytes", requestkit.OpenAPIV2Path, document.Code, document.Body.Len(), public[0].Body.Len())
 					}
 					testserver.RequireInvocationRead(t, read(invocation), "restricted", nil, []string{}, []string{}, []*int{})
 					testserver.RequireInvocationRead(t, read(invocation+"%3A1"), "restricted:1", nil, []string{}, []string{}, []*int{})

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -17,5 +18,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/subscribers"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: []core.Subscriber{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: []conversationkit.Subscriber{}},
 })

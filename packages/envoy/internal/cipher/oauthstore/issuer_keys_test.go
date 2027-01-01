@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/accesscount"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 	brokerstore "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
@@ -732,7 +733,7 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	if got.err != nil || got.generation != 2 || got.signer != id {
 		t.Fatalf("the resumed broker's pin at 300 s = generation %d signed by %q, %v; want generation 2 signed by %s", got.generation, got.signer, got.err, id)
 	}
-	if err := s.CreateAccessTokenSession(got.ctx, "resumed", exchangeRequest(t, s, "resumed")); err != nil {
+	if err := s.CreateAccessTokenSession(accesscount.Track(got.ctx), "resumed", exchangeRequest(t, s, "resumed")); err != nil {
 		t.Fatalf("a write under the resumed broker's snapshot: %v", err)
 	}
 	var signer string

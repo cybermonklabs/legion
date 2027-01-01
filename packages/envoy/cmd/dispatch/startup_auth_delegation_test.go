@@ -8,7 +8,9 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func TestDispatchStartupVerifierServesDelegation(t *testing.T) {
@@ -22,6 +24,7 @@ func TestDispatchStartupVerifierServesDelegation(t *testing.T) {
 		AgentSecretsURL:       fixture.Broker.URL,
 		AgentSecretsTokenFile: writeFile(t, "dispatch-account-token", fixture.Broker.UIToken),
 	}
+	giveUpBrokerTokenAt(&boot, clock.DeadlineAt(testwait.GiveUpAt(t)))
 	verifier, err := brokerTokenVerifier(boot, storetest.Open(t), origin)
 	if err != nil {
 		t.Fatalf("build the shipped broker token verifier: %v", err)

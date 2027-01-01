@@ -18,11 +18,11 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
@@ -323,6 +323,7 @@ func TestAPlanWhosePullReadOutlastsItsCredentialWritesNothing(t *testing.T) {
 func planWriteAfterGitHubWait(t *testing.T, rig testserver.TaskWorkflowRig, path string, input map[string]any, wait string, asked <-chan struct{}, release func(), revoked bool) *httptest.ResponseRecorder {
 	t.Helper()
 	fake := clocktest.New(time.Now())
+	api.ServerDepsForTest(rig.Served).Clock = fake
 	var checking atomic.Bool
 	var timed atomic.Pointer[core.AuthTimeForTest]
 	api.ServerDepsForTest(rig.Served).BrokerTokens = apitest.StubBrokerTokens(t, rig.BrokerTokens, func(options *ciphertoken.Options) {
@@ -342,7 +343,7 @@ func planWriteAfterGitHubWait(t *testing.T, rig testserver.TaskWorkflowRig, path
 		})}
 	})(rig.Database)
 	registry := metrics.New()
-	(*api.ServerAuthSecondsForTest(rig.Served)) = api.RegisterAuthSecondsForTest(registry)
+	(*api.ServerAuthSecondsForTest(rig.Served)) = requestkit.RegisterAuthSecondsForTest(registry)
 	handler := api.ServerTimeAuthForTest(rig.Served, func(w http.ResponseWriter, r *http.Request) {
 		timed.Store(core.AuthTimeOfForTest(r.Context()))
 		rig.Handler.ServeHTTP(w, r)
@@ -360,7 +361,6 @@ func planWriteAfterGitHubWait(t *testing.T, rig testserver.TaskWorkflowRig, path
 		rig.BrokerTokens.Says(rig.Daemon.Token, ciphertoken.Introspection{Active: false})
 	}
 	fake.Advance(apitest.RevokedWithin)
-	testwait.Span(t, access.DefaultCredentialCheckForTest+time.Millisecond, "the server's credential resolution must be older than one second")
 	checking.Store(true)
 	released := time.Now()
 	release()

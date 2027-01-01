@@ -10,7 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -22,19 +26,56 @@ func (s *Server) referencesClosureAllowance() time.Duration {
 	return cmp.Or(s.ReferencesBound, referencesClosureBound)
 }
 
-func (s *Server) inClosureRead(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
+func (s *Server) inClosureRead(ctx context.Context, options pgx.TxOptions, read func(context.Context, store.Queryer) error) error {
 	bound := s.referencesClosureAllowance()
 	started := s.Clock().Now()
-	ctx, cancel := s.Clock().WithTimeout(ctx, bound+time.Second)
+	bounded, cancel := s.Clock().WithTimeout(ctx, bound+time.Second)
 	defer cancel()
-	var references refs.References
-	err := s.InSettingsRead(ctx, closureSettings, func(tx pgx.Tx) error {
+	err := graphkit.Of(s.Server).InSettingsReadWith(bounded, options, closureSettings, func(tx pgx.Tx) error {
+		return read(bounded, closureBudget{tx: tx, clock: s.Clock(), started: started, bound: bound})
+	})
+	if err != nil && closureBoundHit(ctx, err) {
+		return core.Errorf(apicode.ReferencesTimeout,
+			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", bound)
+	}
+	return err
+}
+
+func (s *Server) inClosureSnapshot(ctx context.Context, who model.Actor, issueKey string, read func(context.Context, store.Queryer, model.Actor) error) error {
+	ctx = core.WithRequestViewer(ctx, who)
+	return s.inClosureRead(ctx, legionkit.ReadOneSnapshot, func(ctx context.Context, q store.Queryer) error {
+		ctx, err := access.SeenIssueV2(ctx, q, core.StepPath{"key": issueKey})
+		if err != nil {
+			return err
+		}
+		viewer, held := core.ViewerFrom(ctx)
+		if !held {
+			return core.ErrNoRequestViewer
+		}
+		who.Viewer = &viewer
+		return read(ctx, q, who)
+	})
+}
+
+func (s *Server) closureSummary(ctx context.Context, who model.Actor, issueKey string) (out, in refs.DirectionSummary, err error) {
+	err = s.inClosureSnapshot(ctx, who, issueKey, func(ctx context.Context, q store.Queryer, who model.Actor) error {
 		var err error
-		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.Clock(), started: started, bound: bound}, who, issueKey, s.Deps.Origins)
+		out, in, err = refs.ClosureSummary(ctx, q, who, issueKey, projectSeen(ctx), summaryMentions, s.Deps.Origins)
 		return err
 	})
-	return references, err
+	return out, in, err
 }
+
+func (s *Server) closureMentions(ctx context.Context, who model.Actor, issueKey string, incoming bool, page core.PageQuery) (links []refs.SummaryLink, total int, err error) {
+	err = s.inClosureSnapshot(ctx, who, issueKey, func(ctx context.Context, q store.Queryer, who model.Actor) error {
+		var err error
+		links, total, err = refs.ClosureMentions(ctx, q, who, issueKey, projectSeen(ctx), incoming, page.Offset, page.Limit, s.Deps.Origins)
+		return err
+	})
+	return links, total, err
+}
+
+const summaryMentions = 50
 
 const closureSettings = refs.ClosureTag + "select set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_generic_plan', true)"
 

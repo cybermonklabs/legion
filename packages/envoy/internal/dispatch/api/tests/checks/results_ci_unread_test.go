@@ -76,6 +76,7 @@ func TestACheckSaysThatTheCIOfOneOfItsHeadsCouldNotBeRead(t *testing.T) {
 			t.Errorf("once the CI of each head was read, %s gives ci_unread %q, want it left out", read.what, got)
 		}
 	}
+	requireV2ReadsTheSameResults(t, handler, issue.Key, "c1")
 }
 
 func TestAPassThatCannotBePlacedIsNoUnreadCI(t *testing.T) {

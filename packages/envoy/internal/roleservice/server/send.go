@@ -1,6 +1,6 @@
 // Package server is the role service: it takes the calls about roles from one NATS connection, checks
 // each against the caller that its subject names, and answers it from the stores that it has on another
-// connection, or has a listener serve a send.
+// connection, or has a listener serve a send or say who holds a role.
 package server
 
 import (
@@ -12,15 +12,18 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleframe"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
-// Caller is who asks for a send: the caller that the request's subject names, and the caller that
-// its authority proves. The two differ where a listener sends for the caller that it delegates.
+// Caller is who makes a call: the caller that the request's subject names, and the caller that its
+// authority proves. The two differ where a listener calls for the caller that it delegates. Ceiling is
+// that listener's own scope, which limits the call, and nil for every other caller.
 type Caller struct {
 	Subject  native.RoleServiceCaller
 	Verified native.VerifiedDelegatedCaller
+	Ceiling  *native.CanonicalScope
 }
 
 func (c Caller) kind() string { return cmp.Or(c.Verified.Kind, c.Subject.Kind) }
@@ -41,21 +44,12 @@ type RequestError struct {
 
 func (e *RequestError) Error() string { return e.Message }
 
-func checkMessageOf(caller Caller, request native.RoleSendRequest) (stated contracts.Envelope, fault *RequestError) {
+func checkMessageOf(kind string, request native.RoleSendRequest) (stated contracts.Envelope, fault *RequestError) {
 	stated, err := listenerwire.DecodeEnvelope(request.Envelope)
 	if err != nil {
 		return stated, &RequestError{Status: http.StatusBadRequest, Message: fmt.Sprintf("the envelope cannot be read: %v", err)}
 	}
-	kinds := []string{caller.kind()}
-	if caller.kind() == native.RoleCallerListener {
-		kinds = []string{native.RoleCallerSession, native.RoleCallerDispatch}
-	}
-	for _, kind := range kinds {
-		if fault = checkMessage(kind, request, stated); fault == nil {
-			return stated, nil
-		}
-	}
-	return stated, fault
+	return stated, checkMessage(kind, request, stated)
 }
 
 func checkMessage(kind string, request native.RoleSendRequest, stated contracts.Envelope) *RequestError {
@@ -67,11 +61,17 @@ func checkMessage(kind string, request native.RoleSendRequest, stated contracts.
 	if err != nil || lane == stated.Topic || claim.Project != request.Project || claim.Role != request.Role {
 		return refuse(http.StatusBadRequest, "the envelope's topic %q does not name role %q of project %q", stated.Topic, request.Role, request.Project)
 	}
+	if marked, err := contracts.RoleClaimOf(stated.Role); stated.Role != "" && (err != nil || marked.Key != claim.Key) {
+		return refuse(http.StatusBadRequest, "the envelope's role is not role %q of project %q", request.Role, request.Project)
+	}
 	if !namesOneMessage(kind, request.PublicationID, stated.DedupeKey, claim.Key) {
 		return refuse(http.StatusBadRequest, "publication_id must equal the envelope's dedupe_key, or, from dispatch alone, be the id of attempt 2 or later at keeping that message for role %s", claim.Key)
 	}
 	if own := sourceOf(kind); stated.Source != own {
 		return refuse(http.StatusForbidden, "a %s states the source %s, not %s", kind, own, stated.Source)
+	}
+	if err := roleframe.SingleEnvelopeFields(request.Envelope); err != nil {
+		return refuse(http.StatusBadRequest, "the envelope states a field in two ways: %v", err)
 	}
 	return nil
 }
@@ -91,9 +91,11 @@ func namesOneMessage(kind, publicationID, dedupeKey, role string) bool {
 	return kind == native.RoleCallerDispatch && attempt >= 2 && publicationID == bus.KeptAttemptMsgID(dedupeKey, role, attempt)
 }
 
+var listenersSenders = []string{native.RoleCallerSession, native.RoleCallerDaemon, native.RoleCallerUnnamed}
+
 func refusalOf(caller native.VerifiedDelegatedCaller, stated contracts.Envelope) string {
 	switch {
-	case caller.Kind == native.RoleCallerListener || !caller.Scope.MaySend():
+	case !caller.Scope.MaySend():
 		return native.RoleSendRefusalForbiddenCaller
 	case caller.Kind == native.RoleCallerSession && stated.SourceSession != "" && stated.SourceSession != caller.Session:
 		return native.RoleSendRefusalSenderMismatch

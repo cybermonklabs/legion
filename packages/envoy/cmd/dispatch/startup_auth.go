@@ -72,11 +72,13 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 	if boot.AgentSecretsURL == "" {
 		return nil, nil
 	}
+	arm := brokerTokenGiveUpArm(boot)
 	return ciphertoken.New(ciphertoken.Options{
 		BrokerURL:         boot.AgentSecretsURL,
 		Account:           ciphertoken.NewAccountToken(dispatchcipher.TokenFileSetting, boot.AgentSecretsTokenFile),
 		Origins:           proofOrigins(serverURL, boot.ProofOrigins, boot.ServedOrigins),
-		Replay:            dpopreplay.NewDPoPProofs(database.Pool),
+		Replay:            dpopreplay.NewArmedDPoPProofs(database.Pool, arm),
+		WaitArm:           arm,
 		Address:           auth.ForwardedAddress,
 		ServesReadOnly:    true,
 		ServesResults:     true,

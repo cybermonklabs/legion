@@ -14,7 +14,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -223,15 +224,15 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 
 	phrase := `"` + strings.Join(phraseBoundWords[:], " ") + `"`
 	target := "/api/v1/search/results?" + apitest.Keywords(phrase).Encode()
-	atTheCut, err := asof.Bind(core.SearchAsOfQueryForTest(store.TextVersions{Cut: cut.Time()}, true, core.SearchKindsForTest(0)), cut)
+	atTheCut, err := asof.Bind(searchkit.SearchAsOfQueryForTest(store.TextVersions{Cut: cut.Time()}, true, searchkit.SearchKindsForTest(0)), cut)
 	if err != nil {
 		t.Fatalf("bind searchAsOfQuery to the cut: %v", err)
 	}
-	sent := phraseKeywordStatement(t, statements, w.handler, target, "", core.SearchStatementsKeywordForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))), needles)
+	sent := phraseKeywordStatement(t, statements, w.handler, target, "", searchkit.SearchStatementsKeywordForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0))), needles)
 	then := phraseKeywordStatement(t, statements, w.handler, testserver.WithAsOf(t, target, cut), cut.String(), atTheCut, needles)
 	present := explaintest.Statement{
-		SQL:  core.SearchQOpenerForTest(9, false) + core.SearchQueryBodyForTest(testserver.SearchKeywordLegsSQL, core.SearchFusedSQLForTest, "", core.SearchSeenParamForTest),
-		Args: sent.Args[:core.SearchSeenParamForTest+3],
+		SQL:  searchkit.SearchQOpenerForTest(9, false) + searchkit.SearchQueryBodyForTest(testserver.SearchKeywordLegsSQL, searchkit.SearchFusedSQLForTest, "", searchkit.SearchSeenParamForTest),
+		Args: sent.Args[:searchkit.SearchSeenParamForTest+3],
 	}
 
 	presentLegs, _ := phraseLegBlocks(t, w.database, present)
@@ -322,7 +323,7 @@ var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLe
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, apitest.SearchPlanTree) {
 	t.Helper()
 	const warmups, countedRuns = 1, 8
-	plan, _ := explainSearchSamples(t, database, statement, (*core.SearchKeywordScanForTest), "analyze, buffers", "keyword statement", warmups, countedRuns)
+	plan, _ := explainSearchSamples(t, database, statement, (*searchkit.SearchKeywordScanForTest), "analyze, buffers", "keyword statement", warmups, countedRuns)
 	tree := apitest.NewSearchPlanTree(t, plan)
 	union := -1
 	if cte := slices.IndexFunc(tree.Nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {

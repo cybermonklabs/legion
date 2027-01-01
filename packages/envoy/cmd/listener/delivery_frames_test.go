@@ -10,7 +10,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 )
 
@@ -87,22 +86,22 @@ func deliveryFrames() []deliveryFrame {
 	return cases
 }
 
-func (frame deliveryFrame) frameFor(t *testing.T, holder string) (string, model.Actor, []byte) {
+func (frame deliveryFrame) frameFor(t *testing.T, holder string) (string, dispatchActor, []byte) {
 	t.Helper()
 	named := strings.NewReplacer("HOLDER", holder)
-	event := issueEvent("ALPHA", frame.kind, json.RawMessage(named.Replace(frame.published)))
-	event.Actor = model.Actor{Kind: "session", ID: payloadSession, Project: new("ALPHA")}
+	actor := actorNamed(t, payloadSession+" of ALPHA")
 	if frame.byHolder {
-		event.Actor = model.Actor{Kind: "session", ID: holder}
+		actor = actorNamed(t, holder+" of no project")
 	}
 	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", frame.kind)
+	data := withActor(t, dispatchEventFrame(t, "ALPHA", frame.kind, json.RawMessage(named.Replace(frame.published)), subject, ""), actor)
 	var envelope contracts.Envelope
-	if err := json.Unmarshal(routed(t, event, subject, ""), &envelope); err != nil {
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		t.Fatal(err)
 	}
-	envelope.SourceSession = event.Actor.ID
+	envelope.SourceSession = actor.ID
 	envelope.PayloadSummary = contracts.DispatchPayloadSummary("ALPHA-1", frame.kind, named.Replace(frame.summary))
-	return subject, event.Actor, []byte(payloadJSON(t, envelope))
+	return subject, actor, []byte(payloadJSON(t, envelope))
 }
 
 func TestAFrameNamesARecipientOnlyToThatSession(t *testing.T) {
@@ -153,8 +152,8 @@ func TestAFrameNamesARecipientOnlyToThatSession(t *testing.T) {
 						t.Fatal(err)
 					}
 					var event struct {
-						Actor   model.Actor `json:"actor"`
-						Payload any         `json:"payload"`
+						Actor   any `json:"actor"`
+						Payload any `json:"payload"`
 					}
 					if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil {
 						t.Fatal(err)
@@ -163,12 +162,12 @@ func TestAFrameNamesARecipientOnlyToThatSession(t *testing.T) {
 					if err := json.Unmarshal([]byte(frame.hidden), &want); err != nil {
 						t.Fatal(err)
 					}
-					source := actor.ID
+					by, source := actor.decoded(t), actor.ID
 					if frame.byHolder {
-						actor, source = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}, ""
+						by, source = map[string]any{"kind": "system", "id": contracts.DispatchHiddenWorkflowActorID}, ""
 					}
-					if !reflect.DeepEqual(event.Payload, want) || !reflect.DeepEqual(event.Actor, actor) || envelope.SourceSession != source {
-						t.Errorf("the frame holds %s from %q, want payload %s by %+v from %q", envelope.Payload, envelope.SourceSession, frame.hidden, actor, source)
+					if !reflect.DeepEqual(event.Payload, want) || !reflect.DeepEqual(event.Actor, any(by)) || envelope.SourceSession != source {
+						t.Errorf("the frame holds %s from %q, want payload %s by %+v from %q", envelope.Payload, envelope.SourceSession, frame.hidden, by, source)
 					}
 				})
 			}

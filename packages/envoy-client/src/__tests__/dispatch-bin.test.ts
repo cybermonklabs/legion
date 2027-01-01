@@ -5,6 +5,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 import { dispatchEntry } from "../../test/dispatch-entry";
 import { keyedLayer } from "../../test/keyed-layer";
+import { pageOf } from "../../test/page-answer";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const ENTRY = dispatchEntry();
@@ -67,15 +68,17 @@ const server = Bun.serve({
     if (url.pathname === "/api/v1/projects/DSP/architecture-sources") return Response.json([]);
     if (request.method !== "GET") return Response.json({ error: "unexpected" }, { status: 500 });
     if (asksWhoami(url.pathname)) return Response.json(WHOAMI_NO_CUT);
-    if (url.pathname === "/api/v1/projects") {
+    if (url.pathname === "/api/v2/projects") {
       return Response.json(
-        Array.from({ length: PROJECTS }, (_, index) => ({
-          key: `P${index}`,
-          name: `Project number ${index}`,
-          open_asks: 0,
-          gated_steps: [],
-          created_at: "2026-09-01T00:00:00Z",
-        }))
+        pageOf(
+          Array.from({ length: PROJECTS }, (_, index) => ({
+            key: `P${index}`,
+            name: `Project number ${index}`,
+            gated_steps: [],
+            created_at: "2026-09-01T00:00:00Z",
+          })),
+          url
+        )
       );
     }
     const file = FILES[url.pathname];

@@ -42,6 +42,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testtmp"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/treelifecycle"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 )
 
 const idleRigImage = "ghcr.io/example/worker@sha256:" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -108,6 +109,7 @@ type idleRigOptions struct {
 	podLoadSettle            time.Duration
 	noWakeJitter             bool
 	wakePaceClock            supervise.Clock
+	refreshClock             *clocktest.Fake
 	releaseTiming            projectReleaseTiming
 	projectSecretsOnWrite    bool
 	seededLaunchersOnly      bool
@@ -575,6 +577,9 @@ func (r *idleWakeRig) boot() {
 		o.idleTick = r.options.idleTick
 	}
 	o.storeTracer = r.options.storeTracer
+	if r.options.refreshClock != nil {
+		o.refreshClock = r.options.refreshClock
+	}
 	if r.options.outboxSweep > 0 {
 		o.outboxSweep = r.options.outboxSweep
 	}

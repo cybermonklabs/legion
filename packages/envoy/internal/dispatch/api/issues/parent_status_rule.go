@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
@@ -70,13 +71,13 @@ func LockIssueWriteOwners(ctx context.Context, tx pgx.Tx, keys []string) error {
 }
 
 func previewReopenAbove(ctx context.Context, q core.Queryer, writer core.IssueWriter, rule core.ParentStatusRule, above []string) ([]core.StatusChangeEntry, error) {
-	rows, err := core.ReadIssueWriteRows(ctx, q, above)
+	rows, err := issuekit.ReadIssueWriteRows(ctx, q, above)
 	if err != nil {
 		return nil, err
 	}
 	var entries []core.StatusChangeEntry
 	for row := range rule.AncestorsToReopen(above, rows) {
-		if core.SeesAnswerProject(ctx, writer.CallerProject, row.Project, row.Private) {
+		if issuekit.SeesAnswerProject(ctx, writer.CallerProject, row.Project, row.Private) {
 			entries = append(entries, core.StatusChangeEntry{Key: row.Key, Status: "in_progress", Parent: row.Parent, PreviousLastSeq: row.LastSeq})
 		}
 	}

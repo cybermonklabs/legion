@@ -5,6 +5,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -19,8 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).getIssueRoleHolderSessionSet,
 		Resource: "role-holder-session-set", Kind: core.KindSingletonForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.IssueRoleHolderSet{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: legionkit.IssueRoleHolderSet{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
 		RefusalForm: core.RefusalProblem,
 	}
 })

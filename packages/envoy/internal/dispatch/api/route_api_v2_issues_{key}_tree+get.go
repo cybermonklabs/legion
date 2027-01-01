@@ -5,6 +5,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 )
@@ -26,6 +27,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Use the response's comments_before to request the next older window. " +
 			"To continue paging within that window, send its cursor and the same comments_before. " +
 			"Do not send comments_before with branch. " +
+			"Dispatch-Trees: 1 adds text_tree and attribute_trees for known prose attributes; " +
+			"the serialized trees and continuation cursors count inside the 1,000,000-byte page limit. " +
 			"view=plan lists tasks in dependency order using each task's issue and plan document, " +
 			"and names cycles and issue start and done positions. A plan_needs tuple runs from a task, or its issue " +
 			"where the Plan holds no row of the task, to each issue the reader may see that a stored qualified need " +
@@ -49,6 +52,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and is not listed with nothing under it. " +
 			"Each comment on a document's text carries on: the document's address, its slug and the words it quotes. " +
 			"An answered ask carries its answer, a requirement or check its revision, and a check what it serves. " +
+			"A comment that is not deleted, and an open ask but an approval request, carries words_revision, the revision of its words: " +
+			"send it in the PATCH that edits them, and the edit is refused where they changed since. " +
+			"A comment that is not deleted carries failed_deliveries where the newest delivery attempt to one of its mentions failed: " +
+			"that attempt for each such mention, as the comment's own read gives it. " +
 			"may_write and may_settle say whether the caller may write and settle the issue's nodes. " +
 			"Once a requirement or check of the issue is made or moved, the cursor of an earlier page is refused: read the first page again. " +
 			"It cannot go with branch, kind or comments_before. " +
@@ -58,12 +65,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: apiissues.IssueTreeQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueTreeRead{}},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.TreeQueryInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.TreeBranchMissing, Code: apicode.NotFound},
 			{Condition: apicode.TreeNodeTooLargeForPage, Code: apicode.TreeNodeTooLarge},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

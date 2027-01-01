@@ -22,9 +22,8 @@ import (
 // goes when the transaction rolls back to that savepoint.
 //
 // It is for work whose every unit is one transaction, where a unit that finds another process
-// running the same work skips its turn rather than wait for it: the search items worker's batch
-// (store.Store.TryDrainSearchItemsQueue). Its name is a lease name like the others, listed with
-// them in store.LeasePoolSize's comment.
+// running the same work skips its turn rather than wait for it. Its name is a lease name like the
+// others, and store.LeasePoolSize's comment lists it.
 func TryTransactionLease(ctx context.Context, tx pgx.Tx, name string) (bool, error) {
 	took, err := advisorystore.TryDutyLeaseForTransaction(name).Try(ctx, tx)
 	if err != nil {

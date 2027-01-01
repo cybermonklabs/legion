@@ -561,7 +561,11 @@ func (side *equivalenceSide) cleanUp(t *testing.T, ids flowIDs) {
 	if err := side.service.Evict(context.Background(), ids.artifact); err != nil {
 		t.Errorf("close the %s's room: %v", side.name, err)
 	}
-	if _, err := side.database.Pool.Exec(context.Background(), `delete from comments where issue_key = $1`, ids.issue); err != nil {
+	if _, err := side.database.Pool.Exec(context.Background(), `
+		with gone as (delete from comments where issue_key = $1 returning id::text),
+			facts as (delete from graph_tuples fact using gone where fact.from_kind = 'comment' and fact.from_id = gone.id)
+		delete from graph_nodes node using gone where node.kind = 'comment' and node.id = gone.id
+	`, ids.issue); err != nil {
 		t.Errorf("delete the %s's comments: %v", side.name, err)
 	}
 }

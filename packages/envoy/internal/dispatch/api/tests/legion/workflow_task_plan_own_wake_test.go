@@ -15,6 +15,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
@@ -35,7 +36,7 @@ func TestArchitectSelectedTaskPlanWakesItsOwnIssueOnce(t *testing.T) {
 	testserver.SetDefaultRepository(t, source.Handler, project, "acme/source")
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
-	workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source's plan task",
+	workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source's plan task",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if workflow.PlanCustody == nil {
 		t.Fatalf("missing the source's plan task: %+v", workflow)

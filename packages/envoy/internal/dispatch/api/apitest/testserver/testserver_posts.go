@@ -3,7 +3,7 @@
 package testserver
 
 import (
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/rolesend"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/subjectnames"
@@ -14,15 +14,16 @@ type postsTestOptions struct {
 	NoAgentPublisher bool
 	SessionCopyForm  subjectnames.SessionCopyForm
 	RoleSender       rolesend.Sender
+	RolesAtService   bool
 }
 
-func postsTestInput(options postsTestOptions) api.PostsDepsInput {
+func postsTestInput(options postsTestOptions) conversations.PostsDepsInput {
 	agentPublisher := options.AgentPublisher
 	switch {
 	case options.NoAgentPublisher:
 		agentPublisher = nil
 	case agentPublisher == nil:
-		agentPublisher = api.NewAgentPublishRecorder()
+		agentPublisher = conversations.NewAgentPublishRecorder()
 	}
-	return api.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: options.SessionCopyForm, RoleSender: options.RoleSender}
+	return conversations.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: options.SessionCopyForm, RoleSender: options.RoleSender, RolesAtService: options.RolesAtService}
 }

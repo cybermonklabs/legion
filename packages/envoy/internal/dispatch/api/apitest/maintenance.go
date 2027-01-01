@@ -5,10 +5,13 @@ package apitest
 import (
 	"context"
 	"strings"
+	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 )
 
@@ -36,6 +39,17 @@ func (tr *SweepQueryTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data 
 	if sql, ok := ctx.Value(tr).(string); ok {
 		tr.End(sql, data)
 	}
+}
+
+func SweepsCutOff(t *testing.T, logged *LogBuffer) []string {
+	t.Helper()
+	var named []string
+	for line := range strings.SplitSeq(logged.String(), "\n") {
+		if accesslogtest.Field(line, "msg") == core.SweepCutOffLineForTest {
+			named = append(named, accesslogtest.Field(line, "sweep"))
+		}
+	}
+	return named
 }
 
 type StopAfterSweep struct {

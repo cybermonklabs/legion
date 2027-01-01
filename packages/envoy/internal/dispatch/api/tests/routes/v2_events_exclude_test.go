@@ -24,7 +24,8 @@ func feedPageV2Of(t *testing.T, target string, response *httptest.ResponseRecord
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[pagedEventsV2](t, response)
+	page := apitest.DecodeBody[core.PageForTest[core.ScopedEvent]](t, response)
+	return pagedEventsV2{Items: apitest.PagedEventsOf(page.Items), Total: page.Total, Limit: page.Limit, Offset: page.Offset}
 }
 
 func readFeedV2(t *testing.T, handler http.Handler, target string) pagedEventsV2 {
@@ -150,8 +151,9 @@ func TestTheV2EventFeedWithExcludedTypesHidesAPrivateChildsEvents(t *testing.T) 
 	}
 	response := rig.Send(t, apitest.ScopedToken, http.MethodGet, target, nil)
 	outside := feedPageV2Of(t, target, response)
-	if childEvents(outside) != 0 || outside.Total != inside.Total-hidden || strings.Contains(response.Body.String(), child) {
-		t.Errorf("GET %s as a reader without the private project: %s, want the total %d and nothing of %s",
-			target, response.Body.String(), inside.Total-hidden, child)
+	withheld := len(outside.Items) - len(apitest.WithoutTypes(outside.Items, contracts.DispatchWithheldEvent))
+	if childEvents(outside) != 0 || withheld != hidden || outside.Total != inside.Total || strings.Contains(response.Body.String(), child) {
+		t.Errorf("GET %s as a reader without the private project: %s, want the total %d, %d rows withheld and nothing of %s",
+			target, response.Body.String(), inside.Total, hidden, child)
 	}
 }

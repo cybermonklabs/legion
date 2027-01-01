@@ -7,10 +7,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/cybermonklabs/legion/packages/daemon/internal/experiment"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
-	"github.com/jackc/pgx/v5"
 )
 
 type historicalPlanWriter struct{ *Engine }
@@ -117,7 +119,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if err != nil {
 			return givenVersion{}, nil, err
 		}
-		if takesNoPlan(group) {
+		if experiment.TakesNoPlan(group) {
 			if refusal != nil || !(given.retextsAlone() || given.retakesDefault()) {
 				return givenVersion{}, intake.PlanRefused([]plan.Refusal{{Reason: "the recorded plan experiment allows only the default work task's text to change"}}), nil
 			}

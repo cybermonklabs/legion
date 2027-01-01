@@ -11,11 +11,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func TestTaskTesterOpenPassTakesTheNewerFailureOnce(t *testing.T) {
@@ -125,7 +125,7 @@ func TestCurrentTesterWithoutATestedRevisionTellsTheArchitectOnce(t *testing.T) 
 		map[string]any{"id": "next", "role": "reviewer", "needs": []string{"test"}})
 	owner := f.Worker(t, "session-architect")
 	apitest.WantStatus(t, "register the issue architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-headless-tester")
 	binding := uuid.NewString()

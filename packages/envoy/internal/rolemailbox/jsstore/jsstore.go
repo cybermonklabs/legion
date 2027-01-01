@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox"
 )
@@ -32,6 +35,8 @@ type Store struct {
 func New(conn *nats.Conn, stream string) *Store {
 	return &Store{conn: conn, stream: stream}
 }
+
+const jsAPI = "$JS.API."
 
 const (
 	writeLimit = 5 * time.Second
@@ -58,8 +63,8 @@ type answer struct {
 		Data     []byte    `json:"data"`
 		Time     time.Time `json:"time"`
 	} `json:"message"`
-	Total   int               `json:"total"`
-	Cluster *nats.ClusterInfo `json:"cluster"`
+	Total   int                    `json:"total"`
+	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	Config  struct {
 		Copies   int               `json:"num_replicas"`
 		Metadata map[string]string `json:"metadata"`
@@ -82,6 +87,9 @@ func (s *Store) send(ctx context.Context, msg *nats.Msg) (answer, error) {
 		return answer{}, fmt.Errorf("%w: the answer to %s: %v", rolemailbox.ErrTryAgain, msg.Subject, err)
 	}
 	if a.Error != nil {
+		if api, asked := strings.CutPrefix(msg.Subject, jsAPI); asked {
+			eventline.APIError("Store.send", strings.TrimSuffix(api, "."+s.stream), a.Error)
+		}
 		return answer{}, fmt.Errorf("%w: %s: %w", meaning(a.Error), msg.Subject, a.Error)
 	}
 	return a, nil
@@ -106,7 +114,7 @@ func refusedWith(err error, codes ...nats.ErrorCode) bool {
 
 func (s *Store) request(api string, body any) *nats.Msg {
 	data, _ := json.Marshal(body)
-	return &nats.Msg{Subject: "$JS.API." + api + "." + s.stream, Data: data}
+	return &nats.Msg{Subject: jsAPI + api + "." + s.stream, Data: data}
 }
 
 func (s *Store) write(ctx context.Context, msg *nats.Msg) (answer, error) {
@@ -141,14 +149,16 @@ func (s *Store) info(ctx context.Context, request infoRequest) (answer, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	a, err := s.ask(ctx, try, s.request("STREAM.INFO", request))
-	if err != nil {
-		return answer{}, err
-	}
-	if a.Cluster == nil || a.Cluster.Leader == "" || a.Config.Copies > 1 && a.Cluster.LeaderSince == nil || slices.ContainsFunc(a.Cluster.Replicas, func(peer *nats.PeerInfo) bool { return peer.Name == a.Cluster.Leader }) {
-		return answer{}, fmt.Errorf("%w: a server that does not lead the stream answered", rolemailbox.ErrTryAgain)
-	}
-	return a, nil
+	return bus.AskLeader(ctx, func(ctx context.Context) (answer, error) {
+		a, err := s.ask(ctx, try, s.request("STREAM.INFO", request))
+		if err != nil {
+			return answer{}, err
+		}
+		if err := bus.AnsweredByLeader(a.Cluster, a.Config.Copies); err != nil {
+			return answer{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
+		}
+		return a, nil
+	})
 }
 
 // Identity implements rolemailbox.Store.
@@ -194,7 +204,7 @@ func (s *Store) Read(ctx context.Context, subject string) (rolemailbox.Copy, err
 		Last string `json:"last_by_subj"`
 	}{subject})
 	for range 2 {
-		a, err := s.ask(ctx, readTry, get)
+		a, err := bus.AskLeader(ctx, func(ctx context.Context) (answer, error) { return s.ask(ctx, readTry, get) })
 		if err == nil {
 			return copyOf(a)
 		}

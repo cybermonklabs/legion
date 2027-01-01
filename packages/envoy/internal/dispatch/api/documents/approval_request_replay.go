@@ -2,7 +2,6 @@ package documents
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
@@ -19,13 +18,9 @@ func (s *Server) ProjectKeptApprovalRequest(ctx context.Context, route core.ApiR
 	if misses, err := core.CallerMissesProject(ctx, s.Deps.Store.Pool); err != nil || !misses {
 		return stored, err
 	}
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(stored, &members); err != nil {
+	kept, err := contracts.WithoutMembers(stored, "spec_form")
+	if err != nil {
 		return nil, fmt.Errorf("decode a kept approval request: %w", err)
 	}
-	if _, told := members["spec_form"]; !told {
-		return stored, nil
-	}
-	delete(members, "spec_form")
-	return contracts.EncodeInStoredOrder(stored, members)
+	return kept, nil
 }

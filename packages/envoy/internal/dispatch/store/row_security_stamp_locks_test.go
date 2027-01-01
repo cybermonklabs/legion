@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -94,6 +95,7 @@ func TestAChildAndItsParentsKeyMoveAgreeInBothOrders(t *testing.T) {
 		for _, childFirst := range []bool{true, false} {
 			t.Run(write.name+map[bool]string{true: ", the child first", false: ", the move first"}[childFirst], func(t *testing.T) {
 				database := openTestStore(t)
+				facts.LoadHandWrittenRows(t, database.Pool)
 				seedRacedChildren(t, database)
 				if !raceChildWithMove(t, database, write, childFirst) {
 					t.Error("the second write did not wait for the first")
@@ -112,6 +114,7 @@ func TestAChildAndItsParentsKeyMoveAgreeInBothOrders(t *testing.T) {
 func TestAStampWithoutItsParentLockKeepsAFormerKey(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedRacedChildren(t, database)
 	stamp, err := RowSecurityClasses.stampSQL("reference_excerpt_freshness")
 	if err != nil {
@@ -142,6 +145,7 @@ func TestTwoParentsOfOneLinkCanMoveAtOnce(t *testing.T) {
 		t.Run(order.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
 			database, classes := openTestStore(t), graphPropagationClasses()
+			facts.LoadHandWrittenRows(t, database.Pool)
 			installPropagation(t, database, classes, graphRowSecurityTables...)
 			seedRacedChildren(t, database)
 			changeRow(t, database, `insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'artifact', $2)`, racedFile, racedOtherFile)
@@ -181,6 +185,7 @@ func fillASnapshotBesideANewVersion(t *testing.T, reread string, locked bool) st
 	const end = "return new;"
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedRacedChildren(t, database)
 	contentCredentialWrite(t, database, "carol", "BETA", racedVersion)
 	changeRow(t, database, `insert into doc_snapshots (artifact_id, name, version, state) values ($1, 'raced', 2, '\x00')`, racedFile)
@@ -374,6 +379,7 @@ func TestEveryLiveSessionEdgeIsOrderedWithTheFirstUse(t *testing.T) {
 func TestOnlyAnAbsentSessionNodeTakesTheFirstUseLock(t *testing.T) {
 	t.Parallel()
 	database, classes := openTestStore(t), withGraphTables()
+	facts.LoadHandWrittenRows(t, database.Pool)
 	statements, err := rowSecuritySQL(classes, []string{"graph_nodes", "graph_tuples"})
 	if err != nil {
 		t.Fatal(err)
@@ -429,6 +435,7 @@ func TestATieAndAPlacingUseOfOneSessionBothCommit(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
 			database := openTestStore(t)
+			facts.LoadHandWrittenRows(t, database.Pool)
 			seedRacedChildren(t, database)
 			if _, err := RecordSessionUse(ctx, database.Pool, SessionUse{Session: "shared", Person: "carol"}); err != nil {
 				t.Fatal(err)
@@ -438,7 +445,7 @@ func TestATieAndAPlacingUseOfOneSessionBothCommit(t *testing.T) {
 
 			args := func(statement string) []any {
 				if statement == recordSessionUse {
-					return []any{"shared", "carol", "ALPHA", []string{"ALPHA"}, true}
+					return []any{"shared", "carol", "ALPHA", []string{"ALPHA"}, true, false}
 				}
 				return nil
 			}

@@ -10,11 +10,11 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
 )
 
 type creditRig struct {
@@ -141,12 +141,12 @@ func TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGi
 func TestARaisePastAnUnfinalCreditGoesWithThatCredit(t *testing.T) {
 	t.Parallel()
 	r := newCreditRig(t)
-	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
+	r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
 		if pair.From == 4 && pair.To == 5 {
-			return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
+			return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 		}
-		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
-			Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}}, nil
+		return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
+			Sections: []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}}}, nil
 	}
 	first := r.confirmedTask("outbox:1", 3, 4)
 	if err := r.reconcile(0); err != nil {

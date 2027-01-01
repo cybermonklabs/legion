@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/launcher"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/rolestart"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/runtimetest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
@@ -87,7 +89,7 @@ func startedHarness(t *testing.T, g *rig, spec runtime.SpawnSpec, start shimwire
 	if !ok {
 		t.Fatalf("claim %s names no agent slot", spec.Claim)
 	}
-	claude := slices.Contains(agent, claudeCodeBinary(roleStateHome(slot), spec.Generation))
+	claude := slices.Contains(agent, rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), spec.Generation))
 	omp := slices.Contains(agent, g.r.agent[0]) && slices.Contains(agent, "rpc")
 	switch {
 	case claude && !omp:

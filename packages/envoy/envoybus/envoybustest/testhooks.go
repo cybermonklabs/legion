@@ -4,6 +4,12 @@ package envoybustest
 
 import "github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 
+type ReplyPathHooks = bus.ReplyPathHooks
+
+func WithReplyPathHooks(hooks ReplyPathHooks) ConnectOption {
+	return bus.WithReplyPathHooks(hooks)
+}
+
 func HoldFirstConnectForTest(gate <-chan struct{}) (restore func()) {
 	return bus.HoldFirstConnectForTest(gate)
 }

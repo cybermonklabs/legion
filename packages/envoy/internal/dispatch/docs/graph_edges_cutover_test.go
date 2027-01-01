@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -24,6 +26,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs/refstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/startup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -144,6 +147,7 @@ const previousGraphEdgesMigration = "../store/migrations/20261105014808_comments
 func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	read := readGraphEdgesArms(t, database)
@@ -1244,6 +1248,7 @@ func scanGraphEdgeFixture(t *testing.T, database *store.Store, what, statement s
 func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 
 	read := readGraphEdgesArms(t, database)
 	if want := armRelations(graphEdgesArms); !slices.Equal(armRelations(read), want) {

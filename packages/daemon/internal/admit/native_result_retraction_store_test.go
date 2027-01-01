@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,6 +18,9 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
 )
 
+// TestNativeRetractionWithdrawsOnlyTheExactRetainedCheckDefect withdraws two of three failures of one check: one by its result and its
+// commit, and one by its result alone, as Dispatch gives the withdrawal to a reader who may not see the issue that recorded it.
+// Controls: another result's id, or another commit, withdraws nothing.
 func TestNativeRetractionWithdrawsOnlyTheExactRetainedCheckDefect(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -31,7 +35,7 @@ func TestNativeRetractionWithdrawsOnlyTheExactRetainedCheckDefect(t *testing.T) 
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
-		for _, result := range []string{"mistaken-reading", "independent-reading"} {
+		for _, result := range []string{"mistaken-reading", "unseen-reading", "independent-reading"} {
 			id, err := records.PutDefect(ctx, tx, record.Defect{
 				Issue: root, Generation: 3, Kind: record.DefectKindCheck, Text: "Failed result " + result,
 				Check: check, Result: result, Head: head, ReportedAt: fixedNow.Add(time.Minute),
@@ -43,18 +47,36 @@ func TestNativeRetractionWithdrawsOnlyTheExactRetainedCheckDefect(t *testing.T) 
 				t.Fatalf("ordinary withdrawal changed a check defect: changed=%t, err=%v", changed, err)
 			}
 		}
-		retracted := intake.DispatchResultChanged{Key: root, Seq: 19, Check: check, ResultID: "mistaken-reading", Commit: head,
-			RecordedAt: fixedNow.Add(3 * time.Minute), Retracted: true}
-		if err := admission.engine.KeepClosedCheckFailure(ctx, tx, retracted); err != nil {
-			return err
-		}
-		kept, err := records.Defects(ctx, tx, root)
-		if err != nil {
-			return err
-		}
-		if len(kept) != 2 || kept[0].Result != "mistaken-reading" || kept[0].Open() || kept[0].WithdrawnAt == nil ||
-			!kept[0].WithdrawnAt.Equal(retracted.RecordedAt) || kept[1].Result != "independent-reading" || !kept[1].Open() {
-			t.Fatalf("the exact retraction lost evidence or withdrew the other failure: %+v", kept)
+		at := fixedNow.Add(3 * time.Minute)
+		for _, retraction := range []struct {
+			result, commit string
+			open           []string
+		}{
+			{"another-reading", "", []string{"mistaken-reading", "unseen-reading", "independent-reading"}},
+			{"unseen-reading", "0db27b98c1f2a3d4e5f60718293a4b5c6d7e8f90", []string{"mistaken-reading", "unseen-reading", "independent-reading"}},
+			{"mistaken-reading", head, []string{"unseen-reading", "independent-reading"}},
+			{"unseen-reading", "", []string{"independent-reading"}},
+		} {
+			if err := admission.engine.KeepClosedCheckFailure(ctx, tx, intake.DispatchResultChanged{
+				Key: root, Seq: 19, Check: check, ResultID: retraction.result, Commit: retraction.commit, RecordedAt: at, Retracted: true,
+			}); err != nil {
+				return err
+			}
+			kept, err := records.Defects(ctx, tx, root)
+			if err != nil {
+				return err
+			}
+			var open []string
+			for _, defect := range kept {
+				if defect.Open() {
+					open = append(open, defect.Result)
+				} else if defect.WithdrawnAt == nil || !defect.WithdrawnAt.Equal(at) {
+					t.Errorf("%s was withdrawn at %v, want %s", defect.Result, defect.WithdrawnAt, at)
+				}
+			}
+			if len(kept) != 3 || !slices.Equal(open, retraction.open) {
+				t.Errorf("the withdrawal of %s at commit %q leaves %v of %d failures open, want %v of 3", retraction.result, retraction.commit, open, len(kept), retraction.open)
+			}
 		}
 		return nil
 	}); err != nil {

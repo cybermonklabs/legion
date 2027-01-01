@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/lockwaittest"
 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 	"github.com/cybermonklabs/legion/packages/envoy/testnatscallout"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/natsauth"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
@@ -39,7 +40,7 @@ var (
 )
 
 func ownWakeStreamConfig() jetstream.StreamConfig {
-	return jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}}
+	return jetstream.StreamConfig{Name: notificationStream, Subjects: testnatsstream.Subjects()}
 }
 
 func ownWakeStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
@@ -127,6 +128,7 @@ func TestEachDaemonReadsItsProjectsOwnWakesUnderFixedNames(t *testing.T) {
 				if lag := lagNamed(t, lags, reader.name); lag.Waiting != 1 {
 					t.Errorf("the lag of %s before it reads = %+v, want the one wake stored before it was made", reader.name, lag)
 				}
+				publish(t, admin, reader.subject, envelopeJSON(t, "ready on "+reader.subject, "envoy", `{"kind":"delivery_ready","path":"new","session":"ready","at":1}`))
 				last := publish(t, admin, reader.subject, nativeWakeEnvelope(t, "stored on "+reader.subject))
 				assertAcknowledgedThrough(t, stream, reader.name, last)
 				if config := consumerInfo(t, stream, reader.name).Config; config.FilterSubject != reader.subject || config.DeliverPolicy != jetstream.DeliverAllPolicy {
@@ -134,7 +136,7 @@ func TestEachDaemonReadsItsProjectsOwnWakesUnderFixedNames(t *testing.T) {
 				}
 			}
 			if applied := writeHandlers(t, pool); len(applied) != 4 {
-				t.Errorf("the daemon applied %q, want both wakes of each of its two subjects", applied)
+				t.Errorf("the daemon applied %q, want both wakes of each of its two subjects and no delivery_ready report", applied)
 			}
 			if refused := daemonGrantRefusals(logs, hub, spec.Project); refused != "" {
 				t.Errorf("the hub refused the daemon:\n%s", refused)
@@ -617,6 +619,12 @@ func TestOnlyTheCopyThatAppliedAKeptRoleWakeAsksForItsReload(t *testing.T) {
 	}
 }
 
+// TestOldWakesReadAgainTakeNoFactLock and TestOnlyTheCopyThatAppliedAKeptRoleWakeAsksForItsReload keep
+// an exact count behind a window far above the handler's own work: one counts how often old wakes that
+// are read again take the fact lock, the other counts the reloads and the duplicate lines of a wake's
+// two copies. Both set spec.AckWait to testwait.Remaining(t). Over 2,000 old wakes read again on a
+// machine with 2 processors, one took 2.7 ms on average with its acknowledgement in the slowest of
+// three runs, and each row of the two tests took 18 s or less with its server's start in it.
 func TestOldWakesReadAgainTakeNoFactLock(t *testing.T) {
 	t.Parallel()
 	const old, unknown = 20, 5

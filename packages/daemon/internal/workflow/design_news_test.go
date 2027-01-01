@@ -5,8 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
+
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
@@ -36,7 +37,7 @@ func specChanges(from int) NewsChange {
 	return NewsChange{Step: record.DesignStepSpec, Changes: record.DesignChanges{
 		VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: from, To: 5}, State: record.DesignChangesRead,
 		Sections: []record.SectionChange{{Heading: "Design", Change: "changed"}, {Heading: "Rollout", Change: "added"},
-			{Heading: "", Change: "changed", Place: dispatch.PlaceAfterSection, AfterHeading: "Rollout"},
+			{Heading: "", Change: "changed", Place: documents.PlaceAfterSection, AfterHeading: "Rollout"},
 			{Heading: "Notes", Occurrence: 1, Change: "removed"}},
 		Blocks: []record.BlockChange{{ID: "r2", Type: "requirement", Change: "changed"}, {ID: "r7", Type: "requirement", Change: "added"},
 			{ID: "r3", Type: "requirement", Change: "removed"}, {ID: "note-rollback", Type: "callout", Change: "added"}},
@@ -66,7 +67,7 @@ func closedHolderNews() News {
 func unreadHolderNews() News {
 	unread := NewsChange{Step: record.DesignStepSpec, Changes: record.DesignChanges{
 		VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 5}, State: record.DesignChangesUnavailable,
-		Reason: "dispatch has no changes route: GET /api/v1/artifacts/artifact-spec/changes answered 404 Not Found"}}
+		Reason: "dispatch has no changes route: GET /api/v2/artifacts/artifact-spec/changes answered 404 Not Found"}}
 	return News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-209", Phase: phase.Reviewing,
 		Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{unread}}
 }
@@ -276,7 +277,7 @@ func TestNewsOfAnUnreadPairNamesTheReasonAndTheCommandThatPrintsIt(t *testing.T)
 	t.Logf("the news of an unread pair:\n%s", text)
 	item := newsItem(t, text, "The spec document (artifact-spec)")
 	for _, want := range []string{"version 5, since version 4, which your phase last took",
-		`The change list could not be read: "dispatch has no changes route: GET /api/v1/artifacts/artifact-spec/changes answered 404 Not Found".`,
+		`The change list could not be read: "dispatch has no changes route: GET /api/v2/artifacts/artifact-spec/changes answered 404 Not Found".`,
 		"`dispatch doc-read --issue LEGION-208 --artifact artifact-spec --version 5`"} {
 		if !strings.Contains(item, want) {
 			t.Errorf("the unread pair's item does not say %q:\n%s", want, item)
@@ -482,13 +483,13 @@ func TestNewsNamesEachRunOfTheTextOutsideTheSectionsWhereItStands(t *testing.T) 
 		Items: []NewsChange{{Step: record.DesignStepSpec, Changes: record.DesignChanges{
 			VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 3, To: 5}, State: record.DesignChangesRead,
 			Sections: []record.SectionChange{
-				{Heading: "", Change: "moved", Place: dispatch.PlaceBeforeFirstSection},
+				{Heading: "", Change: "moved", Place: documents.PlaceBeforeFirstSection},
 				{Heading: "Design", Change: "changed"},
-				{Heading: "", Change: "changed", Place: dispatch.PlaceAfterSection, AfterHeading: "Design"},
+				{Heading: "", Change: "changed", Place: documents.PlaceAfterSection, AfterHeading: "Design"},
 				{Heading: "Notes", Occurrence: 1, Change: "added"},
-				{Heading: "", Change: "added", Place: dispatch.PlaceAfterSection, AfterHeading: "Notes", AfterOccurrence: 1},
+				{Heading: "", Change: "added", Place: documents.PlaceAfterSection, AfterHeading: "Notes", AfterOccurrence: 1},
 				{Heading: "", Occurrence: 1, Change: "changed"},
-				{Heading: "", Change: "removed", Place: dispatch.PlaceAfterSection, AfterHeading: "", AfterOccurrence: 1},
+				{Heading: "", Change: "removed", Place: documents.PlaceAfterSection, AfterHeading: "", AfterOccurrence: 1},
 			}}}}})
 	t.Logf("the news of runs at each place:\n%s", text)
 	want := `  Sections: the text before the first section moved; "Design" changed; the text after "Design" changed; ` +

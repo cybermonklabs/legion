@@ -27,25 +27,21 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow/workflowtest"
 )
 
-func TestAnUnrecordedRootInTriageWakesTheControllerWhenItCarriesTheLabel(t *testing.T) {
+func TestAnUnrecordedRootInTriageIsNotRecordedWhenItCarriesTheLabel(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	apply(t, pool, admission, "created-unlabeled", intake.DispatchIssue{Key: "LEGION-300", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "triage", Title: "New", Rank: "A", HandedOver: false}, engineStub{})
-	assertEffects(t, pool, nil)
-
 	labeled := intake.DispatchIssue{Key: "LEGION-300", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "triage", Title: "New", Rank: "A", HandedOver: true}
 	apply(t, pool, admission, "labeled", labeled, engineStub{})
-	apply(t, pool, admission, "labeled", labeled, engineStub{})
 	apply(t, pool, admission, "created-labeled", intake.DispatchIssue{Key: "LEGION-305", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "triage", Title: "Handed over at creation", Rank: "B", HandedOver: handed}, engineStub{})
-	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-300", payload: record.ControllerNotice{Kind: record.TriageNotice}},
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-305", payload: record.ControllerNotice{Kind: record.TriageNotice}},
-	})
+	assertEffects(t, pool, nil)
 	assertWaiting(t, pool, nil)
-	if got := maybeIssue(t, pool, "LEGION-300"); got != nil {
-		t.Fatalf("the root in triage was recorded: %#v", got)
+	for _, key := range []string{"LEGION-300", "LEGION-305"} {
+		if got := maybeIssue(t, pool, key); got != nil {
+			t.Fatalf("the root in triage %s was recorded: %#v", key, got)
+		}
 	}
 }
 
@@ -234,9 +230,7 @@ func TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree(t *testing
 
 	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "done", Title: "active", Rank: "A"}, engineStub{})
 	assertSlots(t, pool, nil)
-	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-ACTIVE", payload: record.ControllerNotice{Kind: record.SlotFreeNotice}},
-	})
+	assertEffects(t, pool, nil)
 
 	apply(t, pool, admission, "next-labeled", intake.DispatchIssue{Key: "LEGION-NEXT", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "next", Rank: "B", HandedOver: handed}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-NEXT", Index: 0, AdmittedAt: fixedNow}})
@@ -321,17 +315,17 @@ func TestReadmissionWaitsForTheLabel(t *testing.T) {
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	until := fixedNow.Add(time.Hour)
-	lingering := record.Issue{Key: "LEGION-LINGER", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering", Tree: "LEGION-LINGER", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1, HandedOver: true}
+	lingering := record.Issue{Key: "LEGION-LINGER", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering", Tree: "LEGION-LINGER", Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 10}
 	putIssue(t, pool, lingering)
 
-	apply(t, pool, admission, "todo-unlabeled", intake.DispatchIssue{Key: lingering.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: lingering.Title, Rank: lingering.Rank}, engine)
+	apply(t, pool, admission, "todo-unlabeled", intake.DispatchIssue{Key: lingering.Key, ResolvedRepo: "acme/widgets", Seq: 11, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: lingering.Title, Rank: lingering.Rank}, engine)
 	if got := issue(t, pool, lingering.Key); got.Generation != 3 || got.LingerUntil == nil || got.Phase != phase.Done {
 		t.Fatalf("root set to todo without the label = %#v, want generation 3, done, still lingering", got)
 	}
 	assertSlots(t, pool, nil)
 	assertEffects(t, pool, nil)
 
-	apply(t, pool, admission, "labeled", intake.DispatchIssue{Key: lingering.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: lingering.Title, Rank: lingering.Rank, HandedOver: handed}, engine)
+	apply(t, pool, admission, "labeled", intake.DispatchIssue{Key: lingering.Key, ResolvedRepo: "acme/widgets", Seq: 12, Type: "issue.updated", Status: "todo", Title: lingering.Title, Rank: lingering.Rank, HandedOver: handed}, engine)
 	if got := issue(t, pool, lingering.Key); got.Generation != 4 || got.LingerUntil != nil || got.Phase != phase.Admitted {
 		t.Fatalf("root once labeled = %#v, want generation 4, admitted, no linger", got)
 	}

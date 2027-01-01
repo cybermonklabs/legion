@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build e2e && testhooks
 
 package main
 
@@ -87,17 +87,14 @@ type unreadableProof struct {
 	owner  unreadableCaller
 }
 
-func unreadableStart(t *testing.T, rig *e2eRig, binary, databaseURL string, settings map[string]string, hooks bool) *e2eServer {
+func unreadableStart(t *testing.T, rig *e2eRig, build dispatchOptions, databaseURL string, settings map[string]string, hooks bool) *e2eServer {
 	t.Helper()
-	without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
+	build.Env = settings
+	build.Without = []string{"DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
 	if !hooks {
-		without = append(without, "DISPATCH_TEST_HOOKS")
+		build.Without = append(build.Without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_BROKER_TOKEN_GIVE_UP")
 	}
-	earlier := false
-	if os.Getenv(liveBaseBinEnv) != "" {
-		earlier = binary == openAPILiveBinary(t, liveBaseBinEnv) && binary != openAPILiveBinary(t, liveHeadBinEnv)
-	}
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, EarlierBuild: earlier, Env: settings, Without: without})
+	process := startDispatchProcessWith(t, databaseURL, build)
 	process.waitHealthy(t)
 	server := &e2eServer{rig: rig, process: process, issues: map[string]string{}}
 	backend, err := url.Parse(process.url(""))
@@ -109,7 +106,7 @@ func unreadableStart(t *testing.T, rig *e2eRig, binary, databaseURL string, sett
 	server.local = rig.client(t, "", "127.0.0.1", nil)
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("the output of %s:\n%s", binary, process.Output.String())
+			t.Logf("the output of %s:\n%s", build.Binary, process.Output.String())
 		}
 	})
 	return server
@@ -245,7 +242,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	settings := rig.settings(rig.atCanonical)
 	settings["DISPATCH_OIDC_ISSUER"] = rig.issuer
 	settings["DISPATCH_OIDC_AUDIENCE"] = unreadableServiceAudience
-	server := unreadableStart(t, rig, head, storetest.Open(t).Pool.Config().ConnString(), settings, false)
+	server := unreadableStart(t, rig, dispatchOptions{Binary: head}, storetest.Open(t).Pool.Config().ConnString(), settings, false)
 	client := openAPILiveClient(t, "127.0.0.1")
 	signIn := server.signIn(t, strings.TrimPrefix(e2eCanonical, "https://"))
 	if signIn.cookie == nil {

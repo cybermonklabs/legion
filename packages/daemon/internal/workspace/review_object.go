@@ -555,10 +555,10 @@ func (store *reviewObjectStore) readChunk(ctx context.Context, objects, kind str
 	}
 	out := result.stdoutBytes
 	bodies := make([][]byte, len(oids))
-	var frame [96]byte // a 64-digit id, a space, "commit", a space and a size's digits
+	var header []byte
 	for i, oid := range oids {
 		headerEnd := bytes.IndexByte(out, '\n')
-		header := append(frame[:0], oid...)
+		header = append(header[:0], oid...)
 		header = append(header, ' ')
 		header = append(header, kind...)
 		header = strconv.AppendInt(append(header, ' '), sizes[i], 10)

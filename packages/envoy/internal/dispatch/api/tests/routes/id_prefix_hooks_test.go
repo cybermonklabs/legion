@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
@@ -29,10 +28,9 @@ import (
 // that exists and a block id nothing carries. A /api/v1 route is sent a probe of its own; a /api/v2
 // route is sent the request of the route tour's step of it that sends that wildcard missing
 // (tourStep.Missing), its first step where none does, which its decoder reads. A route whose code
-// is wrong fails by its own name. The route that answers no 404 for an id it does not hold
-// (NoNotFound) is held to that: its answer is anything but a 404.
+// is wrong fails by its own name.
 func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.ApiRouteForTest) {
-	handler, database := testserver.NewTestHandlerWithTestHooks(t)
+	handler, _ := testserver.NewTestHandlerWithTestHooks(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
 	unknown := apitest.ChosenID("e0000009", 7)
 	fill := func(pattern, id, blockID string) string {
@@ -54,27 +52,16 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 			type idProbe struct {
 				what, path string
 				want       apicode.Code
-				none       bool
 			}
 			probes := []idProbe{}
 			if entry.Kind != "" {
-				probes = append(probes, idProbe{"an id", fill(route.Pattern, unknown, "b1"), entry.NotFound, entry.NoNotFound})
+				probes = append(probes, idProbe{"an id", fill(route.Pattern, unknown, "b1"), entry.NotFound})
 			}
 			if entry.Blocks {
-				probes = append(probes, idProbe{"a block id", fill(route.Pattern, issue.PrimaryArtifactID, unknown), entry.BlockNotFound, false})
+				probes = append(probes, idProbe{"a block id", fill(route.Pattern, issue.PrimaryArtifactID, unknown), entry.BlockNotFound})
 			}
 			for _, each := range probes {
-				if probe.at != nil {
-					probe.body = probe.at(t, database.Pool)
-				}
 				answer := unknownIDRouteRequest(t, handler, route.Method, each.path, probe, testserver.RouteProbeBody(route))
-				if each.none {
-					if answer.Code == http.StatusNotFound {
-						t.Fatalf("%s answers 404 %s for %s nothing carries; its ID says it answers none: %s",
-							name, apitest.DecodeBody[apitest.RefusedAnswer](t, answer).Code, each.what, answer.Body.String())
-					}
-					continue
-				}
 				if answer.Code != http.StatusNotFound {
 					t.Fatalf("%s answers %d for %s nothing carries, not the 404 its ID names (%s): %s",
 						name, answer.Code, each.what, each.want.V1Name(), answer.Body.String())
@@ -119,14 +106,13 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 				type idProbe struct {
 					param string
 					want  apicode.Code
-					none  bool
 				}
 				var probes []idProbe
 				if route.IDs.Kind != "" {
-					probes = append(probes, idProbe{"id", route.IDs.NotFound, route.IDs.NoNotFound})
+					probes = append(probes, idProbe{"id", route.IDs.NotFound})
 				}
 				if route.IDs.Blocks {
-					probes = append(probes, idProbe{"block_id", route.IDs.BlockNotFound, false})
+					probes = append(probes, idProbe{"block_id", route.IDs.BlockNotFound})
 				}
 				for _, probe := range probes {
 					step, stepped := stepOf(name, probe.param)
@@ -138,13 +124,6 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 					request.Path[probe.param] = unknown
 					answer := tour.Send(t, route, request, "")
 					code, _ := testserver.RefusalOf(t, answer)
-					if probe.none {
-						if answer.Code == http.StatusNotFound {
-							t.Fatalf("%s answers 404 %s for a {%s} nothing carries; its IDs say it answers none: %s",
-								name, code, probe.param, answer.Body.String())
-						}
-						continue
-					}
 					if answer.Code != http.StatusNotFound || code != probe.want.Name() {
 						t.Fatalf("%s answers %d %s for a {%s} nothing carries, not the 404 %s its IDs name: %s",
 							name, answer.Code, code, probe.param, probe.want.Name(), answer.Body.String())
@@ -160,18 +139,14 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 
 type unknownIDRouteProbe struct {
 	body   any
-	at     func(t *testing.T, database core.QueryerForTest) any
 	bearer bool
 }
 
 var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
-	"PATCH /api/v1/asks/{id}":         {body: map[string]any{"question": "Which way?"}},
-	"PUT /api/v1/asks/{id}/asked-of":  {body: map[string]any{"asked_of": "alice"}},
-	"PUT /api/v1/asks/{id}/agreement": {body: map[string]any{"answer_event_id": 1, "agreed": true}},
-	"POST /api/v1/asks/{id}/resolve":  {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
-	"PUT /api/v1/me/asks/{id}/snooze": {at: func(t *testing.T, database core.QueryerForTest) any {
-		return map[string]any{"snoozed_until": testserver.DatabaseNow(t, database).Add(apitest.PastTheRun).UTC().Format(time.RFC3339)}
-	}},
+	"PATCH /api/v1/asks/{id}":                                {body: map[string]any{"question": "Which way?"}},
+	"PUT /api/v1/asks/{id}/asked-of":                         {body: map[string]any{"asked_of": "alice"}},
+	"PUT /api/v1/asks/{id}/agreement":                        {body: map[string]any{"answer_event_id": 1, "agreed": true}},
+	"POST /api/v1/asks/{id}/resolve":                         {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
 	"PATCH /api/v1/comments/{id}":                            {body: map[string]any{"body": "A remark."}},
 	"POST /api/v1/comments/{id}/deliveries":                  {body: map[string]any{"actor": apitest.SessionActor(), "delivery": "btw"}},
 	"POST /api/v1/comments/{id}/reply":                       {body: map[string]any{"actor": apitest.SessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},

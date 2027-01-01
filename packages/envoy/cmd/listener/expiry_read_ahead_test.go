@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -547,6 +548,57 @@ func TestAPositionThatGetsNoAnswerDoesNotCountAsNothingRead(t *testing.T) {
 	}
 }
 
+func TestARefusedReadOfAPositionLeavesTheWalkToAnotherListener(t *testing.T) {
+	t.Parallel()
+	const stopped = "ses_expiry_stopped_reader"
+	ctx := testwait.Context(t)
+	seed, public := testnats.User(t)
+	url := testnats.StartNkeyDenied(t, public, "$JS.API.CONSUMER.INFO."+bus.Stream+".>")
+	rig := expiryRigOn(t, expiryRelayOn(t, timedURL(t, url)))
+	var records storedRecords
+	records.follows(stopped, nil, time.Now())
+	fillBuckets(t, testnats.Connect(t, rig.url), records)
+	read := rig.store(t, contracts.LegacyAgentSubject(stopped))
+	rig.storeRaw(t, bus.SessionResumeSubject(stopped), mustJSON(t, bus.SessionResumeRecord{Floor: read, StreamID: rig.streamID(t)}))
+
+	denied := bus.WithEnvironment(testnats.SeedOnly(seed))
+	consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, rig.url, bus.WithKeepInterval(backgroundReadsHeld), denied), rig.url, rig.url, nil, []bus.ConnectOption{denied})
+	refused := unwalkedExpiryRigOn(t, relayRigOver(t, consumers, rig.url, relayPauseFirst, relayPauseMax, nil))
+	now := time.Now().Add(walkedAge)
+	err := refused.walkAt(ctx, now.Add(expiryWalkLease+presenceInterval))
+	if !errors.Is(err, errExpiryPlaceRefused) || !strings.Contains(err.Error(), fmt.Sprintf(": 1 for the message at %d", read)) {
+		t.Fatalf("the walk that may not read a session's position ends with %v, want %v for one session", err, errExpiryPlaceRefused)
+	}
+	requireUnowed := func(when string) {
+		t.Helper()
+		record, found, err := rig.deps.known.Read(ctx, stopped)
+		if err != nil || !found {
+			t.Fatalf("read the record of %s: found %t, %v", stopped, found, err)
+		}
+		if record.Expiry != nil && len(record.Expiry.Owed) > 0 {
+			t.Fatalf("%s %s is owed %v, and it had read the message at %d", when, stopped, expirySequences(record.Expiry.Owed), read)
+		}
+	}
+	requireUnowed("after the refused walk")
+	place := rig.readPlace(t)
+	if place.Through >= read {
+		t.Fatalf("the refused walk passed the message at %d", read)
+	}
+	if err := refused.walkAt(ctx, now.Add(expiryWalkLease+2*presenceInterval)); !errors.Is(err, errExpiryPlaceRefused) {
+		t.Fatalf("the next refused walk ends with %v, want %v", err, errExpiryPlaceRefused)
+	}
+	if again := rig.readPlace(t); again.StoredAt != place.StoredAt {
+		t.Fatalf("the refused walk renewed its lease from %d to %d", place.StoredAt, again.StoredAt)
+	}
+	if err := rig.walkAt(ctx, now.Add(2*expiryWalkLease+3*presenceInterval)); err != nil {
+		t.Fatalf("the walk of a listener with the right, once the lease has ended: %v", err)
+	}
+	if through := rig.readPlace(t).Through; through < read {
+		t.Fatalf("the listener with the right left the walk at %d, want it past the message at %d", through, read)
+	}
+	requireUnowed("after the walk of the listener with the right")
+}
+
 func TestTheWalkReadsAStoppedSessionsPlaceOnce(t *testing.T) {
 	t.Parallel()
 	const sessions, messages, topic = 20, expiryWalkReadAhead + 6, "notifications.team.expiry-stopped-followers"
@@ -564,7 +616,7 @@ func TestTheWalkReadsAStoppedSessionsPlaceOnce(t *testing.T) {
 	}
 	storeForAll := func(i int) uint64 {
 		project := fmt.Sprintf("P%c%c", 'A'+i/26, 'A'+i%26)
-		return rig.storeRaw(t, topic, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), topic, ""))
+		return rig.storeRaw(t, topic, dispatchComment(t, project, "a comment", topic, ""))
 	}
 	var last uint64
 	for i := range messages {
@@ -856,5 +908,28 @@ func TestASessionWithManyTopicsIsToldOfItsLossOnceItsConsumerIsMade(t *testing.T
 			rig.requireLossIn(t, "at the first answer with its consumer made", rig.comeBackUntilItsConsumerIsMade(t, back), lost)
 			proxy.SetLatency(0)
 		})
+	}
+}
+
+func TestTheWriteOfARecordWaitsOneSecondForTheTimeOfTheNextMessage(t *testing.T) {
+	t.Parallel()
+	reads := testnats.StartUnansweredRelayOn(t, testnats.URL(t), storedReads)
+	rig, fake := expiryRelayOn(t, reads.URL()), clocktest.New(time.Now())
+	rig.relays.clock = fake
+	ctx, streamID := testwait.Context(t), rig.streamID(t)
+	next := rig.store(t, "notifications.team.expiry-next")
+	if storedAt := rig.relays.expiryStoredFrom(ctx, streamID, next); storedAt == 0 {
+		t.Fatalf("UNKNOWN: the server answers and the time of the message at %d is not known", next)
+	}
+	reads.Arm(math.MaxInt)
+	before, ended := len(fake.Armed()), make(chan int64, 1)
+	go func() { ended <- rig.relays.expiryStoredFrom(ctx, streamID, next) }()
+	armed := fake.AwaitArmedWhere(t, "the read of the message's time to have its limit", func(armed []time.Time) bool { return len(armed) > before })
+	if limit := fake.Now().Add(time.Second); !slices.ContainsFunc(armed, limit.Equal) {
+		t.Fatalf("the read of the message's time may take until one of %v, want it to end at %v, a second after it began", armed, limit)
+	}
+	fake.Advance(time.Second)
+	if storedAt := testwait.Receive(t, "the read of the message's time to end at its limit", ended); storedAt != 0 {
+		t.Fatalf("the server answered nothing and the message at %d is stored at %d, want no time", next, storedAt)
 	}
 }

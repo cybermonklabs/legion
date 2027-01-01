@@ -33,6 +33,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 	"github.com/cybermonklabs/legion/packages/envoy/testgo"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/agentruntest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/appauth"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
@@ -68,7 +69,12 @@ const (
 	standinOMPRunfile    = "LEGION_TEST_STANDIN_OMP"
 )
 
-func TestMain(m *testing.M) { os.Exit(runRemovingTheStandins(m)) }
+func TestMain(m *testing.M) {
+	if startedAsTheAgentProgram() {
+		agentruntest.Main()
+	}
+	os.Exit(runRemovingTheStandins(m))
+}
 
 func runRemovingTheStandins(m *testing.M) int {
 	defer func() {

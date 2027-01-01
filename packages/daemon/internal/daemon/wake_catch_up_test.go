@@ -20,7 +20,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/fault"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/notify"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
@@ -550,7 +549,7 @@ func TestACatchUpLetOutBeforeItsJoinReturnsNamesTheDueTimeItsJoinWasGiven(t *tes
 	}
 }
 
-func TestAReHeldPacedCatchUpWritesItsOneWakeLineWhenItsCopyPublishes(t *testing.T) {
+func TestACopyOfAPacedCatchUpWritesItsOneWakeLine(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -561,38 +560,31 @@ func TestAReHeldPacedCatchUpWritesItsOneWakeLineWhenItsCopyPublishes(t *testing.
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
 	now := wakeOrigin
 	var logged bytes.Buffer
-	publisher := &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses_live")}
+	publisher := &outboxPublisher{}
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	held := 3 * testWakeInterval
 	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, now.Add(held))
 	now = now.Add(held)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the paced catch-up at its moment: %v", err)
+	_, paced := leaseCatchUp(t, pool, records, "LEGION-1", now)
+	copied := earlierCopy{issue: "LEGION-1", sent: paced, key: rowKey(t, pool, id), of: id, due: now}.inPlaceOfItsNotice(t, pool, records)
+	if rows := noticeRows(t, pool); len(rows) != 1 || rows[0].id != copied || !rows[0].pacedAt.Equal(wakeOrigin.Add(held)) {
+		t.Fatalf("UNKNOWN: the rows are %+v, want the copy %d alone, reserved for %s", rows, copied, wakeOrigin.Add(held))
 	}
-	if lines := wakeLines(t, logged.String()); len(lines) != 0 {
-		t.Fatalf("the publish nobody confirmed wrote %d wake lines, want none: it woke no architect: %s", len(lines), logged.String())
-	}
-	copied := noticeRows(t, pool)
-	if len(copied) != 1 || copied[0].id == id || !copied[0].pacedAt.Equal(wakeOrigin.Add(held)) {
-		t.Fatalf("the rows after the unconfirmed publish are %+v, want one copy of row %d reserved for %s", copied, id, wakeOrigin.Add(held))
-	}
-
-	publisher.err = nil
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the copy: %v", err)
 	}
 
 	lines := wakeLines(t, logged.String())
 	if len(lines) != 1 {
-		t.Fatalf("wake lines over the two publishes = %d, want the one the copy wrote: %s", len(lines), logged.String())
+		t.Fatalf("wake lines = %d, want the one the copy wrote: %s", len(lines), logged.String())
 	}
 	if waitedFor := lines[0]["waitedFor"]; waitedFor != float64(held) {
 		t.Fatalf("the wake line waited for %v, want %v, the wait the reservation gave the row this copies", waitedFor, float64(held))
 	}
 	published := publisher.publishes()
-	if len(published) != 2 || !published[1].payload.(record.Notice).PacedAt.IsZero() {
+	if len(published) != 1 || !published[0].payload.(record.Notice).PacedAt.IsZero() {
 		t.Fatalf("the copy published %+v, want a notice carrying no reserved moment: the architect is told what the catch-up says, not what the pacing did", published)
 	}
 	if rows := outboxRows(t, pool); rows != 0 {

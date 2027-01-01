@@ -9,6 +9,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
@@ -38,6 +39,7 @@ func (s *Server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	settings.LastEventAt = core.SeenDeliveryEventAt(missesProject, settings.LastEventAt)
 	settings.LastError = core.SeenDeliveryError(missesProject, settings.LastError)
 	core.WriteJSON(w, http.StatusOK, settings)
 }
@@ -67,7 +69,7 @@ func (s *Server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	warnDeliverySettingsLoneCR(r, &input)
-	repoOwner, repoName, err := core.ParseSourceRepo(input.DeployRepo)
+	repoOwner, repoName, err := checkkit.ParseSourceRepo(input.DeployRepo)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

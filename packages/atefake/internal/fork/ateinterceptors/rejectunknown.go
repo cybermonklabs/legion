@@ -18,7 +18,7 @@ import (
 	"context"
 	"strconv"
 
-	"github.com/sjawhar/legion/atefake/internal/fork/resources"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/resources"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"

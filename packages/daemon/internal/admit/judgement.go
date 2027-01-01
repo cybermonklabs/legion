@@ -8,7 +8,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/blockers"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
@@ -75,11 +74,7 @@ func (a *operation) judgeAdmissionLine(ctx context.Context, tx pgx.Tx, issues []
 			var waiting []string
 			if known && read.err == nil {
 				waiting = read.facts.BlockedBy
-				localParent := intake.ParentKey(issue.Parent)
-				root := issue.Key == issue.Tree
-				if read.readyTaskWork && read.facts.Eligible && issue.Status != "todo" &&
-					(root && read.boundParent == "" && issue.HandedOver ||
-						!root && read.boundParent != "" && read.boundParent == localParent) {
+				if read.readyTaskWork && read.facts.Eligible && record.MatchesTaskReturn(issue, read.boundParent) {
 					facts.ReadyTaskWork[issue.Key] = true
 				}
 			}

@@ -12,7 +12,9 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/acphub"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/agentruntest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/journal"
 	"github.com/cybermonklabs/legion/packages/envoy/acpclient"
 	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 )
@@ -27,6 +29,44 @@ func (deaf) Permission(context.Context, acp.RequestPermissionRequest) (acp.Reque
 
 func (deaf) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
 	return nil, acp.NewMethodNotFound(method)
+}
+
+func TestATurnStoppedBeforeItsPromptLeavesTheMessage(t *testing.T) {
+	t.Parallel()
+	kept, err := journal.Open(t.TempDir(), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kept.SetConversation(journal.Conversation{ID: "c-1"}); err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.DiscardHandler)
+	r := &runner{
+		life: t.Context(), log: log, journal: kept, changed: make(chan struct{}), messages: make(map[string]*message), unshown: make(map[string]*turn),
+		settings: Settings{Saved: t.TempDir()},
+		hub:      acphub.New(t.TempDir(), nil, log), commands: map[string]bool{"compact": true},
+	}
+	r.mu.Lock()
+	if err := r.begin(journal.KindWork, "m-81", []acp.ContentBlock{acp.TextBlock("/compact")}); err != nil {
+		t.Fatal(err)
+	}
+	stopped := r.turn
+	r.messages["m-81"] = &message{turn: stopped}
+	if err := kept.Stop(stopped.id); err != nil {
+		t.Fatal(err)
+	}
+	stopped.stopped = true
+	r.mu.Unlock()
+	r.prompts.Wait()
+	if _, err := r.saveNext(); err != nil {
+		t.Fatal(err)
+	}
+	if stopped.sent || r.messages["m-81"] != nil {
+		t.Error("a person stopped a turn before its prompt went out, and its message is still held: nobody can offer it again")
+	}
+	if r.hadPrompt(stopped, false) {
+		t.Error("a person stopped a turn before its prompt went out, and its command counts as run")
+	}
 }
 
 func TestLateStopReachesNoLaterTurn(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
 	dispatchenvoy "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
@@ -236,7 +237,7 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 	// The stand-in knows no session s-gone - its registry answers 404, no live session - and
 	// names it r-gone's holder, live.
 	listener := newStandInListener(t, nil, map[string]string{role: session})
-	queued := api.NewAgentPublishRecorder()
+	queued := conversations.NewAgentPublishRecorder()
 	rig := newRelayRig(t, listener, func(input *api.DepsInput) {
 		input.AgentPublisher = queued
 

@@ -51,7 +51,7 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 			statements = pgmigrate.Statements(migration.SQL)
 		}
 		for _, statement := range statements {
-			execFixture(t, t.Context(), st, "apply "+migration.Name, statement)
+			execScript(t, t.Context(), st, "apply "+migration.Name, statement)
 		}
 		unread, fresh := withheld(st.Pool)
 		if len(fresh) != 0 && slices.Contains(named, migration.Name) {

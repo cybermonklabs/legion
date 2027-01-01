@@ -35,9 +35,36 @@ func TestARelayKeepsAMessageThatItTookYoung(t *testing.T) {
 	if got.CaughtUp || got.Through != 1 {
 		t.Fatalf("message 2 is old by now and not answered, and the proof is %+v, want it to end at 1 and not caught up", got)
 	}
-	old := p.Unanswered(expiryProgressNow.Add(-45 * time.Hour))
+	old := p.Unanswered(expiryProgressNow.Add(-45*time.Hour), 0)
 	if len(old) != 1 || old[0].Sequence != 2 {
 		t.Fatalf("the relay names the old messages %+v as unanswered, want message 2", old)
+	}
+}
+
+func TestMailThatCanHaveBeenHandedOutBefore(t *testing.T) {
+	t.Parallel()
+	made := expiryProgressNow.Add(-time.Hour)
+	for _, row := range []struct {
+		name     string
+		storedAt time.Time
+		mark     ExpiryMark
+		want     bool
+	}{
+		{"stored after its consumer was made", made.Add(time.Millisecond), ExpiryMarkNone, false},
+		{"stored as its consumer was made", made, ExpiryMarkNone, true},
+		{"stored before its consumer was made", made.Add(-time.Millisecond), ExpiryMarkNone, true},
+		{"stored after its consumer was made, and due a mark", made.Add(time.Millisecond), ExpiryMarkDue, true},
+		{"stored after its consumer was made, and marked", made.Add(time.Millisecond), ExpiryMarkWritten, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := startedProgress(bus.SessionPosition{})
+			p.Take(ExpiryCandidate{StreamID: "s", Sequence: 1, StoredAt: row.storedAt.UnixMilli()}, 1)
+			p.SetMark(1, row.mark)
+			if got := p.HandedOutBefore(1, row.storedAt); got != row.want {
+				t.Fatalf("handed out before %t, want %t", got, row.want)
+			}
+		})
 	}
 }
 
@@ -156,6 +183,63 @@ func TestAHoleInTheDeliveryNumbersEndsAtTheStoredFloor(t *testing.T) {
 	}
 }
 
+func TestAKeptConsumersMissingDeliveriesKeepNoMarkForEveryLaterMessage(t *testing.T) {
+	t.Parallel()
+	before := startedProgress(bus.SessionPosition{})
+	before.Take(takenMail(1, 60*time.Hour), 1)
+	position := bus.SessionPosition{StreamID: before.streamID, Created: before.created, Start: 1, Stream: 1, Consumer: 1}
+	p := StartExpiryProgress(position, position.Created, before)
+	const last = uint64(16 * bus.SessionConsumerMaxAckPending)
+	for delivery := uint64(2); delivery <= last; delivery++ {
+		p.Take(takenMail(delivery, time.Hour), delivery)
+		p.Answer(delivery)
+	}
+	if marks := len(p.ahead); marks > 2 {
+		t.Errorf("one missing delivery followed by %d answered ones keeps %d marks, want at most two", last-1, marks)
+	}
+	at := bus.SessionPosition{Stream: last, Consumer: last}
+	if got := judgeProgress(p, at, 0); got.Through != 0 || got.CaughtUp {
+		t.Fatalf("an earlier relay's delivery is missing, and the proof is %+v, want no mail passed", got)
+	}
+	p.Take(takenMail(1, 60*time.Hour), last+1)
+	at.Consumer++
+	at.Floor, at.FloorConsumer = 1, 1
+	if got := judgeProgress(p, at, 0); got.Through != 0 || got.CaughtUp {
+		t.Fatalf("the missing message came again but is unanswered, and the proof is %+v, want no mail passed", got)
+	}
+	p.Answer(1)
+	if got := judgeProgress(p, at, 0); got.Through != last || !got.CaughtUp {
+		t.Fatalf("the missing message is answered and the floor passed its old delivery, and the proof is %+v, want all mail passed", got)
+	}
+}
+
+func TestARelayKeepsNoMoreRunsOfDeliveriesThanMessagesCanWait(t *testing.T) {
+	t.Parallel()
+	p := startedProgress(bus.SessionPosition{})
+	const messages = 3 * bus.SessionConsumerMaxAckPending
+	for i := uint64(1); i <= messages; i++ {
+		p.Take(takenMail(i, 60*time.Hour), 2*i)
+		p.Answer(i)
+	}
+	if runs := len(p.ahead); runs > bus.SessionConsumerMaxAckPending {
+		t.Errorf("every other one of %d deliveries is missing, and the relay keeps %d runs of the others, want at most %d", 2*messages, runs, bus.SessionConsumerMaxAckPending)
+	}
+	for _, row := range []struct {
+		name     string
+		at       bus.SessionPosition
+		through  uint64
+		caughtUp bool
+	}{
+		{"the floor has passed no missing delivery", bus.SessionPosition{Stream: 5, Consumer: 10}, 0, false},
+		{"the floor has passed the first five", bus.SessionPosition{Stream: messages, Consumer: 2 * messages, Floor: 5, FloorConsumer: 10}, 5, false},
+		{"the floor has passed each of them", bus.SessionPosition{Stream: messages, Consumer: 2 * messages, Floor: messages - 1, FloorConsumer: 2*messages - 1}, messages, true},
+	} {
+		if got := judgeProgress(p, row.at, 0); got.Through != row.through || got.CaughtUp != row.caughtUp {
+			t.Errorf("%s, and the proof is %+v, want it to end at %d and caught up %t", row.name, got, row.through, row.caughtUp)
+		}
+	}
+}
+
 func TestDeliveriesOutOfOrderAreNoHole(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -165,13 +249,14 @@ func TestDeliveriesOutOfOrderAreNoHole(t *testing.T) {
 	}{
 		{"messages put back in the stream's order", []uint64{3, 1, 2}, []uint64{1, 2, 3}},
 		{"a refused message that comes twice more", []uint64{1, 2, 3}, []uint64{1, 1, 1}},
+		{"two runs joined in the middle", []uint64{5, 3, 4, 2, 1}, []uint64{1, 2, 3, 4, 5}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			p := startedProgress(bus.SessionPosition{})
 			for i, delivery := range row.taken {
 				if i == len(row.taken)-1 {
-					if got := judgeProgress(p, bus.SessionPosition{Stream: 300, Consumer: 3}, 0); got.CaughtUp || got.Through != 0 {
+					if got := judgeProgress(p, bus.SessionPosition{Stream: 300, Consumer: uint64(len(row.taken))}, 0); got.CaughtUp || got.Through != 0 {
 						t.Fatalf("delivery %d is still to come, and the proof is %+v, want none", delivery, got)
 					}
 				}
@@ -180,7 +265,7 @@ func TestDeliveriesOutOfOrderAreNoHole(t *testing.T) {
 			for _, sequence := range row.mail {
 				p.Answer(sequence)
 			}
-			if got := judgeProgress(p, bus.SessionPosition{Stream: 300, Consumer: 3}, 0); !got.CaughtUp || got.Through != 300 {
+			if got := judgeProgress(p, bus.SessionPosition{Stream: 300, Consumer: uint64(len(row.taken))}, 0); !got.CaughtUp || got.Through != 300 {
 				t.Fatalf("each delivery came and is answered, and the proof is %+v, want it to end at 300 and caught up", got)
 			}
 		})
@@ -233,5 +318,51 @@ func TestAMadeAgainConsumersProofBeginsWhereTheOneBeforeItBegan(t *testing.T) {
 		if got := StartExpiryProgress(second, row.prior, row.held).from; got != row.want {
 			t.Errorf("%s: the proof begins at %d, want %d", row.name, got, row.want)
 		}
+	}
+}
+
+func TestAMessagesMarkLastsUntilItIsSettled(t *testing.T) {
+	t.Parallel()
+	p := startedProgress(bus.SessionPosition{})
+	mail := takenMail(1, time.Hour)
+	p.Take(mail, 1)
+	if p.Mark(1) != ExpiryMarkNone {
+		t.Fatal("ordinary mail starts with a mark")
+	}
+	p.SetMark(1, ExpiryMarkDue)
+	p.Take(mail, 2)
+	if p.Mark(1) != ExpiryMarkDue {
+		t.Fatal("taking a message again after giving it back lost its due mark")
+	}
+	p.SetMark(1, ExpiryMarkWritten)
+	p.Take(mail, 3)
+	if p.Mark(1) != ExpiryMarkWritten {
+		t.Fatal("taking a message again lost its written mark")
+	}
+	p.Answer(1)
+	p.SetMark(1, ExpiryMarkWritten)
+	p.Take(mail, 4)
+	if p.Mark(1) != ExpiryMarkNone {
+		t.Fatal("settling a message kept its mark for a later delivery")
+	}
+	p.SetMark(1, ExpiryMarkDue)
+	p.Lose(2)
+	if p.Mark(1) != ExpiryMarkNone {
+		t.Fatal("a message that left the stream kept its mark")
+	}
+}
+
+func TestALateMarkIsOfTheLastDelivery(t *testing.T) {
+	t.Parallel()
+	p := startedProgress(bus.SessionPosition{})
+	for sequence, mark := range map[uint64]ExpiryMark{1: ExpiryMarkLate, 2: ExpiryMarkNone, 3: ExpiryMarkDue, 4: ExpiryMarkWritten, 5: ExpiryMarkLate} {
+		p.Take(takenMail(sequence, time.Hour), sequence)
+		p.SetMark(sequence, mark)
+	}
+	p.Take(takenMail(1, time.Hour), 6)
+	p.Answer(5)
+	late := p.Late()
+	if len(late) != 1 || late[0].Sequence != 1 || late[0].Shown == nil || *late[0].Shown != p.Delivery(6) {
+		t.Fatalf("the messages with a late mark are %+v, want the one at 1 alone, shown last as delivery 6", late)
 	}
 }

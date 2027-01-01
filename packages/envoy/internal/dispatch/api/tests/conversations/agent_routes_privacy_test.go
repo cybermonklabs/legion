@@ -19,7 +19,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files/filestest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -97,7 +98,7 @@ func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture)
 	for agent, word := range map[string]string{privateAgent: plantedWord, publicAgent: openWord} {
 		uploaded := apitest.MultipartRequest(t, rig.Handler, "/api/v1/agents/"+agent+"/artifacts",
 			map[string]string{"name": word + ".txt"}, word+".txt", "text/plain", []byte(word+" text"), "alice")
-		f.files[agent] = apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "upload a file to "+agent, uploaded, http.StatusCreated)).Artifact.ID
+		f.files[agent] = apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "upload a file to "+agent, uploaded, http.StatusCreated)).Artifact.ID
 		sent := apitest.PostAgentMessage(t, rig.Handler, agent, map[string]any{"body": word + " message", "delivery": "btw"}, "alice")
 		direct := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "send "+agent+" a message", sent, http.StatusCreated)).ID
 		if agent == privateAgent {
@@ -139,8 +140,13 @@ func (f *agentRoutesFixture) deliver(t *testing.T, sight *testserver.SightFixtur
 	apitest.SeedExec(t, sight.Rig.Database, "a taken attempt of a message", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'btw', $2, 'sent')`, message, agent)
 	apitest.SeedExec(t, sight.Rig.Database, "the agent's reply", `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select issue_key, jsonb_build_object('kind', 'session', 'id', $2::text), $3::text, target, id from messages where id = $1`, message, agent, reply)
+		with reply as (
+			insert into messages (issue_key, author, body, target, in_reply_to)
+			select issue_key, jsonb_build_object('kind', 'session', 'id', $2::text), $3::text, target, id from messages where id = $1 returning *
+		)
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key, parties)
+		select 'message', reply.id::text, 'message', 'project', 'live', reply.created_at, reply.author, 0, asked.project_key, asked.parties
+		from reply join graph_nodes asked on asked.kind = 'message' and asked.id = reply.in_reply_to::text`, message, agent, reply)
 }
 
 func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *testserver.SightFixture, agent, issue, words string) {
@@ -368,6 +374,34 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 		}
 	})
 
+	t.Run("a token with the person scope reads the answers while no session's owner can be read", func(t *testing.T) {
+		token := apitest.MintPersonalToken(t, f.Rig.Handler, apitest.SightOutsider, "answers-without-owners", []string{model.ScopePerson}).Token
+		apitest.SeedExec(t, f.Rig.Database, "take the owners' times away", `alter table session_owners rename column first_at to first_at_taken`)
+		defer apitest.SeedExec(t, f.Rig.Database, "give the owners' times back", `alter table session_owners rename column first_at_taken to first_at`)
+		for _, path := range []string{"/api/v1/agents/%s/answers", "/api/v1/agents/%s/answers?after=" + f.cursor, "/api/v2/agents/%s/answers"} {
+			get := func(agent string) *httptest.ResponseRecorder {
+				t.Helper()
+				return apitest.BearerTokenRequest(t, f.Rig.Handler, http.MethodGet, fmt.Sprintf(path, agent), token, nil)
+			}
+			unknown := apitest.WantStatus(t, "an agent nobody knows on "+path, get(unknownAgent), http.StatusInternalServerError)
+			requireAnswersAsUnknown(t, "the token on "+path, get(privateAgent), unknown)
+		}
+	})
+
+	t.Run("an agent's report that names another agent in its body", func(t *testing.T) {
+		token := apitest.MintPersonalToken(t, f.Rig.Handler, apitest.SightOutsider, "report-for-another", []string{}).Token
+		report := func(named string) *httptest.ResponseRecorder {
+			t.Helper()
+			return apitest.BearerTokenRequest(t, f.Rig.Handler, http.MethodPut, "/api/v2/agents/"+publicAgent+"/unsubscribe-requests/dispatch-1/report", token,
+				map[string]any{"actor": apitest.NamedSession(named)})
+		}
+		unknown := report(unknownAgent)
+		if unknown.Code != http.StatusForbidden || !strings.Contains(unknown.Body.String(), "SESSION_SCOPE") {
+			t.Errorf("a report for an agent nobody knows answers %d %s, want 403 SESSION_SCOPE", unknown.Code, unknown.Body)
+		}
+		requireAnswersAsUnknown(t, "a report for the private agent", report(privateAgent), unknown)
+	})
+
 	t.Run("while every project is public", func(t *testing.T) {
 		f.HiddenNoLonger(t)
 		for _, read := range reads {
@@ -427,6 +461,17 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			requireAnswersAsUnknown(t, "the repeated send", private, unknown)
 			requireAnswersAsUnknown(t, "the sent message",
 				f.get(t, version+"/messages/"+toPrivate.ID, apitest.SightOutsider), f.get(t, version+"/messages/"+toUnknown.ID, apitest.SightOutsider))
+			testserver.SafeHorizon(t, f.Rig.Served)
+			for _, list := range []string{"/messages", "/artifacts", "/answers", "/answers?after=" + f.cursor} {
+				if version == "/api/v2" && strings.Contains(list, "after=") {
+					continue
+				}
+				read := func(agent string) *httptest.ResponseRecorder {
+					t.Helper()
+					return apitest.WantStatus(t, "the outsider's list"+list, f.get(t, version+"/agents/"+agent+list, apitest.SightOutsider), http.StatusOK)
+				}
+				requireAnswersAsUnknown(t, "the outsider's list"+list+" after their own message", read(privateAgent), read(unknownAgent))
+			}
 
 			reply := func(agent, login, parent string) *httptest.ResponseRecorder {
 				return f.post(t, fmt.Sprintf(messages, agent), login, uuid.NewString(), map[string]any{"body": "A reply", "delivery": "btw", "in_reply_to": parent})
@@ -465,7 +510,7 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 		})
 	}
 
-	t.Run("a repeated send to an agent that turned private since", func(t *testing.T) {
+	t.Run("a repeated send and a repeated stop of an agent that turned private since", func(t *testing.T) {
 		type sent struct {
 			Deliveries []model.MessageDelivery `json:"deliveries"`
 			Recipients model.WriteRecipients   `json:"write_recipients"`
@@ -475,15 +520,44 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			return apitest.WantStatus(t, "send the public agent a message on "+version, f.post(t, version+"/agents/"+publicAgent+"/messages", apitest.SightOutsider,
 				keyFor(version, "before-and-after"), map[string]any{"body": "Sent while the agent was public", "delivery": "btw"}), http.StatusCreated)
 		}
+		f.stream.SetInterrupt(publicAgent, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+openWord+` reason"}`))
+		stop := func(version, login string) *httptest.ResponseRecorder {
+			t.Helper()
+			return f.post(t, version+"/agents/"+publicAgent+"/interrupts", login, keyFor(version, login, "stop-before-and-after"), map[string]any{"turn_id": "turn-of-the-public-agent"})
+		}
+		padded := func(login string) *httptest.ResponseRecorder {
+			t.Helper()
+			return f.post(t, "/api/v2/agents/%20"+publicAgent+"/interrupts", login, keyFor(login, "stop-under-a-padded-id"), map[string]any{"turn_id": "turn-of-the-public-agent"})
+		}
+		requireKept := func(what string, again *httptest.ResponseRecorder) {
+			t.Helper()
+			if again.Code != http.StatusOK || !apitest.Replayed(again) || !strings.Contains(again.Body.String(), openWord+" reason") {
+				t.Errorf("%s answers %d %v %s, want the kept answer", what, again.Code, again.Header(), again.Body)
+			}
+		}
+		apitest.WantStatus(t, "the outsider stops the public agent under a padded id", padded(apitest.SightOutsider), http.StatusOK)
+		requireKept("the same stop repeated while the outsider sees the agent", padded(apitest.SightOutsider))
 		versions := []string{"/api/v1", "/api/v2"}
 		for _, version := range versions {
+			for _, login := range []string{apitest.SightControl, apitest.SightOutsider} {
+				if first := apitest.WantStatus(t, login+" stops the public agent on "+version, stop(version, login), http.StatusOK); !strings.Contains(first.Body.String(), openWord+" reason") {
+					t.Fatalf("%s: the first stop by %s answers %s, want the agent's reason", version, login, first.Body)
+				}
+			}
 			if first := apitest.DecodeBody[sent](t, send(version)); len(first.Recipients.Items) == 0 {
 				t.Fatalf("%s: the first answer names the recipients %+v, want the agent", version, first.Recipients)
 			}
 		}
 		apitest.SeedExec(t, f.Rig.Database, "place the public agent in the private project",
 			`insert into session_projects (session_id, project_key) values ($1, $2)`, publicAgent, apitest.SightHidden)
+		if again := padded(apitest.SightOutsider); !strings.Contains(again.Body.String(), "ANSWER_NOT_KEPT") || strings.Contains(again.Body.String(), openWord) {
+			t.Errorf("the outsider's stop repeated under a padded id answers %d %s, want ANSWER_NOT_KEPT without the agent's reason", again.Code, again.Body)
+		}
 		for _, version := range versions {
+			requireKept(version+": a member's repeated stop", stop(version, apitest.SightControl))
+			if again := stop(version, apitest.SightOutsider); again.Code != http.StatusOK || !strings.Contains(again.Body.String(), "ANSWER_NOT_KEPT") || strings.Contains(again.Body.String(), openWord) {
+				t.Errorf("%s: the outsider's repeated stop answers %d %s, want ANSWER_NOT_KEPT without the agent's reason", version, again.Code, again.Body)
+			}
 			answer := send(version)
 			repeated := apitest.DecodeBody[sent](t, answer)
 			if !apitest.Replayed(answer) || repeated.Recipients.Known || len(repeated.Recipients.Items) != 0 {

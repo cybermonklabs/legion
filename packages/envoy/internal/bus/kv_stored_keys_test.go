@@ -16,6 +16,28 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
+func TestAListOfSubjectsTakesNoAnswerToAnotherRequest(t *testing.T) {
+	t.Parallel()
+	const (
+		info = "io.nats.jetstream.api.v1.stream_info_response"
+		get  = "io.nats.jetstream.api.v1.stream_msg_get_response"
+	)
+	for name, row := range map[string]struct {
+		answer string
+		want   error
+	}{
+		"its own":                       {`{"type":"` + info + `","config":{"name":"S"},"state":{}}`, nil},
+		"its own, without the stream":   {`{"type":"` + info + `","error":{"code":404,"err_code":10059}}`, nats.ErrStreamNotFound},
+		"a message's, without a stream": {`{"type":"` + get + `","error":{"code":404,"err_code":10059}}`, ErrOtherAnswer},
+		"another stream's":              {`{"type":"` + info + `","config":{"name":"OTHER"},"state":{}}`, ErrOtherAnswer},
+		"a write's":                     {`{"stream":"S","seq":7}`, ErrOtherAnswer},
+	} {
+		if _, err := decodeSubjectsPage([]byte(row.answer), "S"); !errors.Is(err, row.want) || errors.Is(err, nats.ErrStreamNotFound) && row.want == ErrOtherAnswer {
+			t.Errorf("%s: the list of S's subjects answered %v, want %v", name, err, row.want)
+		}
+	}
+}
+
 func TestStoredKeysListsEveryKeyTheStreamHoldsAMessageOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_stored_keys"
@@ -416,6 +438,7 @@ func (a answer) page(t *testing.T, prefix string) subjectsPage {
 	}
 	data, err := json.Marshal(map[string]any{
 		"type":    "io.nats.jetstream.api.v1.stream_info_response",
+		"config":  map[string]any{"name": "KV_scripted"},
 		"total":   a.total,
 		"state":   map[string]any{"first_seq": a.first, "last_seq": a.last, "messages": a.msgs, "subjects": subjects},
 		"cluster": cluster,
@@ -423,7 +446,7 @@ func (a answer) page(t *testing.T, prefix string) subjectsPage {
 	if err != nil {
 		t.Fatalf("render the scripted answer: %v", err)
 	}
-	page, err := decodeSubjectsPage(data)
+	page, err := decodeSubjectsPage(data, "KV_scripted")
 	if err != nil {
 		t.Fatalf("decode the scripted answer: %v", err)
 	}

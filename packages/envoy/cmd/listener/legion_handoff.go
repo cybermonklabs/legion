@@ -235,11 +235,9 @@ func (r handoffCopies) StoredMessageAt(ctx context.Context, subject string, seq 
 	if err != nil {
 		return stored, err
 	}
-	var handoff struct {
-		Envelope json.RawMessage `json:"envelope"`
-	}
-	_ = json.Unmarshal(stored.Data, &handoff)
-	stored.Data = handoff.Envelope
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(stored.Data, &fields)
+	stored.Data = fields["envelope"]
 	return stored, nil
 }
 

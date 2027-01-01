@@ -16,6 +16,7 @@ import (
 	hoauth2 "authelia.com/provider/oauth2/handler/oauth2"
 	"authelia.com/provider/oauth2/handler/rfc8693"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/accesscount"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
@@ -300,7 +301,7 @@ func (p *Provider) delegationActor(ctx context.Context, token string) (oauth2.Ac
 }
 
 func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx := accesscount.Track(r.Context())
 	actor, err := p.delegationActor(ctx, r.PostForm.Get("actor_token"))
 	if err != nil {
 		p.writeDelegationError(w, r, nil, nil, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
@@ -341,6 +342,7 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithDebug("The registered-session handler made no delegation decision."))
 		return
 	}
+	expectProjects(ctx, session.Decided.Projects)
 	if err := p.heldRefusal(ctx, session.Decided.Person); err != nil {
 		if refused := oauth2.ErrorToRFC6749Error(err); refused.ErrorField == oauthwire.MembershipHeld {
 			err = delegationRefusal(oauthwire.DelegationSubjectHeld, refused.GetDescription())
@@ -368,6 +370,10 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 			_ = p.store.Rollback(txCtx)
 		}
 	}()
+	if err := p.holdAccess(txCtx, session.Decided); err != nil {
+		p.writeDelegationError(w, r, request, actor, true, err)
+		return
+	}
 	if err := p.store.LockDelegationActor(txCtx, p.strategy.AccessTokenSignature(ctx, r.PostForm.Get("actor_token"))); err != nil {
 		if errors.Is(err, oauth2.ErrNotFound) {
 			err = delegationRefusal(oauthwire.DelegationActorNotADaemon, "The actor's own Legion daemon token is no longer live.")
@@ -393,7 +399,7 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	take, fixed, err := p.claimSession(txCtx, session, session.Decided.Session, "", "", "", false)
+	take, fixed, err := p.claimSession(txCtx, session, session.Decided, "", "", "", false)
 	if err != nil {
 		if errors.Is(err, oauthstore.ErrSessionHeld) {
 			err = delegationRefusal(oauthwire.DelegationSubjectNameHeld, "The subject session name is held or reserved by another principal under the ordinary session-name claim rule.")
@@ -406,7 +412,7 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	committed = true
-	logSessionClaim(session.Decided.Session, session.Principal, session.Registrar, take, fixed)
+	logSessionClaim(session.Decided.Session, session.Principal, session.Registrar, "", take, fixed)
 	stateAuthority(response, request, session.Decided)
 	p.oauth.WriteAccessResponse(ctx, w, request, response)
 }

@@ -5,6 +5,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 )
 
@@ -23,10 +24,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Returns 201 with the ordinary comment response and keyed comment recovery under the original row key. A receiver without this route leaves the sender's row pending; no ordinary-route fallback is permitted.",
 		Handler: (&Server{Server: s}).createNoticeCommentV2, Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: noticeCommentInput{}}, BodyLimit: noticeCommentBodyLimit,
-		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, OwnProjectOnly: true, Replay: core.ReplayRecovered(s, s.ReplayComment),
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, OwnProjectOnly: true, Replay: core.ReplayRecovered(s, conversationkit.Of(s).ReplayComment),
 		NoCommand: "program-only:daemon notices",
-		Refusals: core.CommentWriteRefusals(
+		Refusals: conversationkit.UnanchoredCommentRefusals(
+			apicode.Refusal{Condition: apicode.JSONBodyTooLarge, Code: apicode.RequestTooLarge},
 			apicode.Refusal{Condition: apicode.NoticeCallerNotDaemon, Code: apicode.NoticeDaemonRequired},
 			apicode.Refusal{Condition: apicode.NoticeRefusalMalformed, Code: apicode.NoticeArtifactRefusalInvalid},
 			apicode.Refusal{Condition: apicode.NoticeRenderingFailed, Code: apicode.NoticeRenderFailed}),

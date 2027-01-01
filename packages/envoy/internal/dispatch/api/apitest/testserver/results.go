@@ -63,12 +63,7 @@ func IssueInRepository(t *testing.T, handler http.Handler, project, repo, title 
 		t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
 	}
 	SetDefaultRepository(t, handler, project, repo)
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": project, "title": title, "spec": "A spec\n"}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue of %s: status=%d body=%s", project, response.Code, response.Body.String())
-	}
-	return apitest.DecodeBody[model.Issue](t, response)
+	return apitest.CreateIssue(t, handler, map[string]any{"project": project, "title": title, "spec": "A spec\n"}, "alice")
 }
 
 func ResultsGitHub(t *testing.T, repos map[string]bool, compare func(base, head string) string) (http.Handler, *store.Store) {

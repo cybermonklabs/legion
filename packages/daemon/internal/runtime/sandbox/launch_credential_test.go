@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/appauth"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
@@ -305,14 +306,37 @@ func TestARefreshLeavesTheSlotOfAKeptPodsLaunchOnTheStartsToken(t *testing.T) {
 func TestOutsideWorkerCredentialsStayOnTheSourceRepositoryAcrossRefresh(t *testing.T) {
 	t.Parallel()
 	const source = "acme/source"
-	leases := []string{"ghs_source_first", "ghs_source_second"}
+	leases := []string{"ghs_source_first", "ghs_source_second", "ghs_source_revoked"}
 	leaseNumber := 0
+	var loc runtime.Locator
+	var revoked bool
+	var duringMint func()
+	var watchBroadMints bool
+	var broadMints int
 	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOver(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			if watchBroadMints && role == claim.RoleTester {
+				broadMints++
+			}
+			return staticCredential(ctx, issue, role, repo)
+		}, appauth.RoleApps{
+			OutsideTask: func(_ context.Context, got runtime.Locator) (*appauth.OutsideTaskLease, error) {
+				if got.Claim != loc.Claim || got.Incarnation != loc.Incarnation || revoked {
+					return nil, errors.New("the slot does not have the current original task")
+				}
+				return &appauth.OutsideTaskLease{
+					Repository: ghrepo.MustParse(source), Role: claim.RoleTester,
+				}, nil
+			},
+		})
 		o.GitHubRepositoryCredential = func(_ context.Context, who appauth.RepositoryLeaseRole, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			if who.App != appauth.Review || who.Profile != "tester" || repo.String() != source {
 				t.Errorf("credential request = %+v on %s, want the tester's App/profile on %s", who, repo, source)
 			}
 			token := leases[leaseNumber]
+			if duringMint != nil {
+				duringMint()
+			}
 			return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
 				"acme": ghconfig.Render(token, string(who.App), staticCredentialExpiry),
 			}}, nil
@@ -350,7 +374,47 @@ func TestOutsideWorkerCredentialsStayOnTheSourceRepositoryAcrossRefresh(t *testi
 		t.Fatalf("credential handoff did not wait for the scoped token: %v", err)
 	}
 	verify(leases[0])
+	loc = g.r.locatorFor(worker.Claim, worker.Role, pod.UID, worker.Generation)
+	loc.OutsideTask = true
+	g.store.mu.Lock()
+	g.store.claims = append(g.store.claims, supervise.Claim{
+		Token: worker.Claim, Project: testProject, Tree: testTree, Issue: testTree, Role: worker.Role,
+		Generation: worker.Generation, Locator: &loc,
+	})
+	g.store.mu.Unlock()
 	leaseNumber++
+	g.r.refreshGitHubCredentials(g.ctx)
+	verify(leases[1])
+	secrets := g.r.kube.CoreV1().Secrets(g.r.namespace)
+	held := g.secret(name)
+	record := held.Annotations[launchedRoleAnnotation]
+	updateRecord := func(value string) {
+		t.Helper()
+		secret := g.secret(name).DeepCopy()
+		secret.Annotations[launchedRoleAnnotation] = value
+		if _, err := secrets.Update(g.ctx, secret, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	updateRecord(launchedRecord(worker.Generation, worker.Role))
+	watchBroadMints = true
+	g.r.refreshGitHubCredentials(g.ctx)
+	watchBroadMints = false
+	if broadMints != 0 {
+		t.Fatalf("missing scope let the outside slot request %d broader credentials", broadMints)
+	}
+	verify(leases[1])
+	updateRecord(record)
+	duringMint = func() {
+		revoked = true
+		duringMint = nil
+	}
+	leaseNumber++
+	g.r.refreshGitHubCredentials(g.ctx)
+	verify(leases[1])
+	if !revoked {
+		t.Fatal("the refresh did not reach the repository-only mint")
+	}
 	g.r.refreshGitHubCredentials(g.ctx)
 	verify(leases[1])
 	if got := slotHostsToken(t, g, root.Sandbox.Name, claim.RoleArchitect); got != staticCredentialToken(claim.RoleArchitect) {

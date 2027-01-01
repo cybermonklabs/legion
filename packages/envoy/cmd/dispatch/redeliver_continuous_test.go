@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit"
@@ -141,7 +141,7 @@ func TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood(t *testi
 	_, url := testnats.Start(t)
 	database := storetest.Open(t)
 	key, pemText := githubtest.Key(t)
-	client, err := bus.Connect([]string{url}, redeliveryClient(func(string) (string, bool) { return "", false })...)
+	client, err := envoybustest.Connect([]string{url}, redeliveryClient(func(string) (string, bool) { return "", false })...)
 	if err != nil {
 		t.Fatal(err)
 	}

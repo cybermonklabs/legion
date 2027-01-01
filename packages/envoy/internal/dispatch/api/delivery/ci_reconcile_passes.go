@@ -1,16 +1,13 @@
 package delivery
 
 import (
-	"net/http"
+	"cmp"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"time"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes"
 )
 
-func (s *Server) listCIReconcilePasses(w http.ResponseWriter, r *http.Request) {
-	passes, err := recentCIPasses(r.Context(), s.Deps.Store.Pool, s.CiPassLiveWindow())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, passes)
+func (s *Server) CiPassLiveWindow() time.Duration {
+	return cmp.Or(s.ProcessLiveWindow, processes.LiveWindow)
 }

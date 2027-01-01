@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes/processestest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
@@ -31,7 +32,7 @@ func TestLackingVersionFormsNamesEachLiveProcessOfAnEarlierBuild(t *testing.T) {
 	}
 	earlier := insert("a live row of a build before this one, with no version forms row")
 	lapsed := insert("a row with no version forms row, silent past LiveWindow")
-	ageHeartbeat(t, database, lapsed, LiveWindow+time.Second)
+	processestest.AgeHeartbeat(t, database, lapsed, LiveWindow+time.Second)
 
 	if got := liveProcess(t, database, registration.ID).VersionForms; got != VersionForms {
 		t.Errorf("the registered process reads version_forms %d, want this build's %d", got, VersionForms)

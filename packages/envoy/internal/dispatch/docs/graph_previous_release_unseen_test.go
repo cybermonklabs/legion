@@ -6,11 +6,13 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -69,6 +71,7 @@ func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *
 func TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, seeder := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)

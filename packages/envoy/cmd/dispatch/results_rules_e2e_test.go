@@ -1009,7 +1009,7 @@ func (s *rulesServer) importFrom(t *testing.T, project string) {
 
 func (s *rulesServer) importRepo(t *testing.T, project, repo, branch string) {
 	t.Helper()
-	s.process.call(t, http.MethodPut, "/api/v1/projects/"+project+"/architecture-sources/"+repo, `{"branch":"`+branch+`"}`, http.StatusOK)
+	s.process.call(t, http.MethodPut, "/api/v2/projects/"+project+"/architecture-sources/"+repo, `{"branch":"`+branch+`"}`, http.StatusOK)
 }
 
 type rulesResult struct {
@@ -1150,7 +1150,7 @@ func (s *rulesServer) project(t *testing.T, key, repo string) {
 	t.Helper()
 	s.process.createProject(t, key, "Results rules "+key)
 	if repo != "" {
-		s.process.call(t, http.MethodPut, "/api/v1/projects/"+key+"/default-repository", encodedBody(t, map[string]string{"repo": repo}), http.StatusOK)
+		s.process.call(t, http.MethodPatch, "/api/v2/projects/"+key, encodedBody(t, map[string]string{"default_repository": repo}), http.StatusOK)
 	}
 }
 

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,9 +14,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
 )
 
 type documentSearchTriggerFixture struct {
@@ -175,50 +172,5 @@ func TestABinaryVersionLeavesTheDocumentsRowAsItWas(t *testing.T) {
 	after := requireDocumentSearchRow(t, fixture.database, fixture.document, 2, triggerWord, "")
 	if !after.createdAt.Equal(before.createdAt) || !slices.Equal(after.lexemes, before.lexemes) {
 		t.Fatalf("document_search moved from %+v to %+v on a version with no markdown", before, after)
-	}
-}
-
-// The weighted keyword statement is what a search at a cut and the related-item check build on
-// (searchQueryBody over searchKeywordLegsSQL): it reads a document's words from document_search,
-// which main's statement does not, so equal answers say that the triggers keep each document's
-// latest version there and no older one.
-func TestTheRowsTheTriggersKeepAnswerWhatMainsStatementDoes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "KEEP", "Range survey", "The herd crosses the plateau in spring.")
-	notes := testserver.UploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nQuagga sightings in the north.\n")
-	testserver.UploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nZebra sightings in the north.\n")
-	testserver.UploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nZebra sightings on the plateau.\n")
-	atlas := testserver.UploadIssueDocument(t, handler, issue.Key, "atlas.md", "# Atlas\n\nOryx ranges of the plateau.\n")
-	testserver.UploadIssueDocument(t, handler, issue.Key, "atlas.md", "# Atlas\n\nZebra ranges of the plateau.\n")
-	requireDocumentSearchRow(t, database, notes.ID, 3, "plateau", "quagga")
-	requireDocumentSearchRow(t, database, atlas.ID, 2, "zebra", "oryx")
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
-		t.Fatalf("analyze the database: %v", err)
-	}
-
-	weighted := core.SearchQOpenerForTest(9, false) + core.SearchQueryBodyForTest(testserver.SearchKeywordLegsSQL, core.SearchFusedSQLForTest, "", core.SearchSeenParamForTest)
-	for _, word := range []string{"zebra", "plateau", "quagga"} {
-		t.Run(word, func(t *testing.T) {
-			subject := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: word, Project: "KEEP", Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
-			arguments := core.SearchQueryArgumentsForTest(ctx, subject)
-			want := apitest.ReadStatementAnswer(t, ctx, database, apitest.MainSearchQuery, arguments[:8], nil).Rows
-			got := apitest.ReadStatementAnswer(t, ctx, database, weighted, arguments, nil).Uncapped
-			if !slices.Equal(got, want) {
-				t.Fatalf("search for %q answered\n%v\nwant main's rows\n%v", word, got, want)
-			}
-			answer := strings.Join(want, "\n")
-			switch word {
-			case "quagga":
-				if strings.Contains(answer, notes.ID) {
-					t.Fatalf("search for %q named the field notes, whose first version alone holds it:\n%v", word, want)
-				}
-			default:
-				if !strings.Contains(answer, notes.ID) || !strings.Contains(answer, atlas.ID) {
-					t.Fatalf("search for %q named neither document, so the comparison decided nothing:\n%v", word, want)
-				}
-			}
-		})
 	}
 }

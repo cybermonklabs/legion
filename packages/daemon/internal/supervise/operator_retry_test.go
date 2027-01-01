@@ -54,12 +54,12 @@ func TestTheOperatorsRetryStartsTheSessionTheClaimRecords(t *testing.T) {
 		{"a retry of a claim that forgot it", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarnessOf(t, rootClaim())
+			h := newHarnessOf(t, queuedClaim())
 			h.reach(StateReady)
 			for range 3 {
 				h.observe(runtime.Gone)
 			}
-			h.wantState(StateFailed)
+			h.wantState(StateExhausted)
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
 			h.must(RequestAskedRetry{Claim: h.token, FreshSession: tc.fresh, By: AskedByOperator})
 

@@ -9,7 +9,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
@@ -65,7 +66,7 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 		if stands := c1.PassStands; stands.Answer != model.PassStandsNo || stands.Reason != model.PassStandsReasonNoResult || len(stands.Results) != 0 {
 			t.Fatalf("c1 at C, a commit no pull request heads, reads %+v beside B's pass, want no/no_result", stands)
 		}
-		if c1.CI == nil || c1.CI.State != model.CIStateNoResult || c1.CI.Case != core.CiCaseNotDerivedAtForTest || c1.CI.Commit != namedCIBareCommit {
+		if c1.CI == nil || c1.CI.State != model.CIStateNoResult || c1.CI.Case != checkkit.CiCaseNotDerivedAtForTest || c1.CI.Commit != namedCIBareCommit {
 			t.Fatalf("c1's ci at C is %+v, want not_derived_at at %s: Dispatch reads no run at a commit that heads no pull request", c1.CI, namedCIBareCommit)
 		}
 		github.requireNoCIRead(t, "the read at C")

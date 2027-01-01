@@ -13,7 +13,8 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
@@ -66,7 +67,7 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 			}
 			requireCheck := func(what, body, code string) {
 				t.Helper()
-				advice := testserver.DirectStepAdvice(t, rig.BrokerTokenRig, class, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+				advice := testserver.DirectStepAdvice(t, rig.BrokerTokenRig, class, *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
 					Route: &route, Path: operation.Path, Values: values, Body: []byte(body),
 				}))
 				if advice.Step.Verdict == "allowed" || advice.Step.Code != code {

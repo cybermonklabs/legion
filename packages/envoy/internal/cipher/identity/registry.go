@@ -120,6 +120,19 @@ func (r *Registry) ReadSubject(subject string) Subject {
 	return Subject{Kind: SubjectOther}
 }
 
+// CloudProject is the Google Cloud project of the VM that a launcher credential of this subject and
+// host proves, as the provider that claims the subject reads it. It is empty where no provider
+// claims the subject, and where the one that does proves no such project.
+func (r *Registry) CloudProject(subject, host string) string {
+	provider := r.byKind[r.ReadSubject(subject).Account.Kind]
+	if reader, reads := provider.(interface {
+		CloudProject(subject, host string) string
+	}); reads {
+		return reader.CloudProject(subject, host)
+	}
+	return ""
+}
+
 // ProjectsForAccount is the projects that the exchange maps account to, while its entry names
 // issuer (exchange.Set.MappedProjectsFrom).
 func (r *Registry) ProjectsForAccount(account, issuer string) ([]string, bool) {

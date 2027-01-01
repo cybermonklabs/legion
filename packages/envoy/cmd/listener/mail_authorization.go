@@ -3,16 +3,116 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 )
 
-var errRegistrationContinuity = errors.New("changing the registration principal requires its current key, its current proof, or a token of the person it names; with none of them this session's owner asks an operator to reset its record (`nats kv del envoy_known_sessions <session-id>`), which no caller does for itself: packages/envoy/README.md, \"Recovering a session whose registration key is lost\", holds the checks the operator makes first")
+var errRegistrationContinuity = errors.New("changing the registration principal requires its current key, its current proof, or a token of the person it names; with none of them this session's owner asks an operator to reset it (`nats kv del envoy_known_sessions <session-id>`, then `nats kv del envoy_sessions <session-id>`), which no caller does for itself: packages/envoy/README.md, \"Recovering a session whose registration key is lost\", holds the checks the operator makes first")
+
+var errSessionHeld = errors.New("this listener has no known-session record that says who may change this session, and the session's own registration does not name this caller's key or principal, so nothing was changed. Try again later: the listener accepts the caller once it can read such a record, or once the registration has ended, two hours after its last renewal at the latest")
+
+var errSessionEntryUnread = errors.New("session registry unavailable")
+
+func refusesCaller(err error) bool {
+	return errors.Is(err, errRegistrationContinuity) || errors.Is(err, errSessionHeld)
+}
+
+type entryRule struct {
+	principal string
+	key       string
+	bound     bool
+	recorded  bool
+	ended     func(session.SessionEntry) bool
+}
+
+func callerRule(r *http.Request, admission session.Admission) *entryRule {
+	if admission.HeldKey() != "" {
+		return nil
+	}
+	caller, bound := brokerCaller(r)
+	return &entryRule{principal: requestPrincipal(r), key: caller.KeyThumbprint, bound: bound, recorded: admission.Recorded()}
+}
+
+func (d *listenerDeps) registrationRule(r *http.Request, admission session.Admission) *entryRule {
+	rule := callerRule(r, admission)
+	if rule != nil {
+		rule.ended = d.registrationEnded
+	}
+	return rule
+}
+
+func (d *listenerDeps) registrationEnded(entry session.SessionEntry) bool {
+	return d.clk().Now().Sub(time.UnixMilli(entry.UpdatedAt)) >= d.sessions.TTL()
+}
+
+func (rule *entryRule) check(entry session.SessionEntry) error {
+	if rule == nil || rule.ended != nil && rule.ended(entry) {
+		return nil
+	}
+	owner := entry.OwnerFor(rule.principal, rule.key)
+	switch {
+	case owner == session.OwnerNone, owner == session.OwnerCaller, rule.recorded && owner != session.OwnerAnother:
+		return nil
+	case rule.bound, owner == session.OwnerUnnamed:
+		return errSessionHeld
+	}
+	return errRegistrationContinuity
+}
+
+func (rule *entryRule) checks() []session.EntryCheck {
+	if rule == nil {
+		return nil
+	}
+	return []session.EntryCheck{rule.check}
+}
+
+func (rule *entryRule) checkStored(ctx context.Context, sessions *session.SessionRegistry, sessionID string) (session.SessionEntry, error) {
+	if rule == nil {
+		return session.SessionEntry{}, nil
+	}
+	entry, _, err := sessions.ReadEntry(ctx, sessionID)
+	switch {
+	case errors.Is(err, bus.ErrRefused):
+		return session.SessionEntry{}, fmt.Errorf("%w (%v)", errSessionHeld, err)
+	case err != nil:
+		return session.SessionEntry{}, err
+	}
+	return entry, rule.check(entry)
+}
+
+func (rule *entryRule) checkRegistered(ctx context.Context, sessions *session.SessionRegistry, sessionID string, unavailable bool) (session.SessionEntry, error) {
+	if rule == nil {
+		return session.SessionEntry{}, nil
+	}
+	if !rule.bound && !unavailable {
+		if copied, err := sessions.Get(sessionID); err == nil && rule.check(copied) == nil {
+			return copied, nil
+		}
+	}
+	entry, _, err := sessions.ReadEntry(ctx, sessionID)
+	return entry, rule.checkRead(entry, err)
+}
+
+func (rule *entryRule) checkRead(entry session.SessionEntry, err error) error {
+	switch {
+	case rule == nil, errors.Is(err, bus.ErrRefused):
+		return nil
+	case err != nil:
+		return fmt.Errorf("%w: %w", errSessionEntryUnread, err)
+	}
+	return rule.check(entry)
+}
+
+func entryOwnedBy(ctx context.Context, sessions *session.SessionRegistry, sessionID, principal, key string) bool {
+	entry, _, err := sessions.ReadEntry(ctx, sessionID)
+	return err == nil && entry.OwnerFor(principal, key) == session.OwnerCaller
+}
 
 type mailAuthorizationKey struct{}
 
@@ -81,53 +181,60 @@ func registrationContinuity(held session.Admission, caller ciphertoken.Caller, k
 	return nil
 }
 
-func checkedRegistrationAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID, proof string) (session.Admission, error) {
+func checkedRegistrationAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID, proof string, moves ...session.RegistrationMove) (session.Admission, error) {
 	caller, _ := brokerCaller(r)
 	readOnly := errors.New("registration continuity checked")
 	var checked session.Admission
-	admission, err := known.AdmitRegistration(ctx, sessionID, requestPrincipal(r), nil, func(held session.Admission) error {
+	admission, err := known.AdmitRegistration(ctx, sessionID, requestPrincipal(r), nil, func(held session.Admission) (session.StandingEntry, error) {
 		if err := registrationContinuity(held, caller, caller.KeyThumbprint, proof); err != nil {
-			return err
+			return nil, err
 		}
 		checked = held
-		return readOnly
-	})
+		return nil, readOnly
+	}, moves...)
 	if errors.Is(err, readOnly) {
 		return checked, nil
 	}
 	return admission, err
 }
 
-func registrationAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID, proof string) error {
-	_, err := checkedRegistrationAuthority(ctx, r, known, sessionID, proof)
-	return err
+type sessionAuthority struct {
+	admission   session.Admission
+	unavailable bool
+	rule        *entryRule
 }
 
-func ownSessionAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID string, unavailable func() error) (session.Admission, bool, error) {
+func ownSessionAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID string) (sessionAuthority, error) {
 	admission, err := checkedRegistrationAuthority(ctx, r, known, sessionID, "")
-	if !errors.Is(err, session.ErrKnownSessionsUnavailable) {
-		return admission, false, err
+	unavailable := errors.Is(err, session.ErrKnownSessionsUnavailable)
+	if err != nil && !unavailable {
+		return sessionAuthority{}, err
 	}
-	if unavailable != nil {
-		err = unavailable()
-	} else {
-		err = nil
-	}
-	return admission, true, err
+	return sessionAuthority{admission: admission, unavailable: unavailable, rule: callerRule(r, admission)}, nil
 }
 
-func registrationCleanupAuthority(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string) error {
-	if err := registrationAuthority(ctx, r, d.known, sessionID, proof); err != nil {
-		return err
+func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string, budgetEnds time.Time, moves ...session.RegistrationMove) (*entryRule, error) {
+	recordCtx, cancelRecord := d.outageRead(ctx, budgetEnds)
+	defer cancelRecord()
+	admission, err := checkedRegistrationAuthority(recordCtx, r, d.known, sessionID, proof, moves...)
+	if errors.Is(err, errRegistrationContinuity) || errors.Is(err, session.ErrRegistrationMoveMismatch) {
+		return nil, err
 	}
-	return unboundRegistrationAuthority(ctx, r, d.sessions, sessionID)
-}
-
-func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string, budgetEnds time.Time) error {
-	clk := d.clk()
-	ctx, cancel := clock.WithShownTimeout(clk, ctx, budgetEnds.Sub(clk.Now())/outageReadShare)
-	defer cancel()
-	return registrationCleanupAuthority(ctx, r, d, sessionID, proof)
+	rule := d.registrationRule(r, admission)
+	unavailable := errors.Is(err, session.ErrKnownSessionsUnavailable)
+	if err != nil && !unavailable {
+		rule.recorded = true
+	}
+	entryCtx, cancelEntry := d.outageRead(ctx, budgetEnds)
+	defer cancelEntry()
+	_, refusal := rule.checkRegistered(entryCtx, d.sessions, sessionID, unavailable)
+	switch {
+	case refusesCaller(refusal):
+		return rule, refusal
+	case err != nil || refusal != nil:
+		return rule, errors.Join(err, refusal)
+	}
+	return rule, unboundRegistrationAuthority(entryCtx, r, d.sessions, sessionID)
 }
 
 func unboundRegistrationAuthority(ctx context.Context, r *http.Request, sessions *session.SessionRegistry, sessionID string) error {
@@ -159,42 +266,32 @@ func entryAdmittedWithoutKnownSessions(hold *privateHold, entry session.SessionE
 	return nil
 }
 
-func admittedWithoutKnownSessions(ctx context.Context, d *listenerDeps, hold *privateHold, sessionID string) error {
-	if hold == nil {
-		return nil
-	}
-	entry, found, err := d.sessions.StoredByWriter(ctx, sessionID)
-	if err != nil || !found {
-		return err
-	}
-	return entryAdmittedWithoutKnownSessions(hold, entry)
-}
-
-func registrationAdmittedWithoutKnownSessions(ctx context.Context, d *listenerDeps, hold *privateHold, sessionID string) error {
-	entry, found, err := d.sessions.StoredByWriter(ctx, sessionID)
-	if err != nil || !found || d.clk().Now().Sub(time.UnixMilli(entry.UpdatedAt)) >= d.sessions.TTL() {
-		return err
-	}
-	return entryAdmittedWithoutKnownSessions(hold, entry)
-}
-
-func sessionMutationHidden(ctx context.Context, r *http.Request, private *privateProjects, sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
+func sessionMutationHidden(ctx context.Context, r *http.Request, private *privateProjects, sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, *entryRule, error) {
 	if caller, bound := brokerCaller(r); bound && caller.Session == sessionID {
-		_, _, err := ownSessionAuthority(ctx, r, known, sessionID, nil)
-		return false, err
+		authority, err := ownSessionAuthority(ctx, r, known, sessionID)
+		if err == nil {
+			_, err = authority.rule.checkStored(ctx, sessions, sessionID)
+		}
+		return false, authority.rule, err
 	}
-	return private.holdOf(r).hidesNamed(sessions, known, sessionID)
+	hidden, err := private.holdOf(r).hidesNamed(sessions, known, sessionID)
+	return hidden, nil, err
 }
 
-func roleClaimHidden(ctx context.Context, r *http.Request, d *listenerDeps, sessionID string) (bool, bool, error) {
-	if caller, bound := brokerCaller(r); bound && caller.Session == sessionID {
-		_, unavailable, err := ownSessionAuthority(ctx, r, d.known, sessionID, func() error {
-			return admittedWithoutKnownSessions(ctx, d, d.privateProjects.holdOf(r), sessionID)
-		})
-		return false, unavailable, err
+func roleClaimHidden(ctx context.Context, r *http.Request, d *listenerDeps, sessionID string) (bool, sessionAuthority, error) {
+	if caller, bound := brokerCaller(r); !bound || caller.Session != sessionID {
+		hidden, _, err := sessionMutationHidden(ctx, r, d.privateProjects, d.sessions, d.known, sessionID)
+		return hidden, sessionAuthority{}, err
 	}
-	hidden, err := sessionMutationHidden(ctx, r, d.privateProjects, d.sessions, d.known, sessionID)
-	return hidden, false, err
+	authority, err := ownSessionAuthority(ctx, r, d.known, sessionID)
+	if err != nil {
+		return false, authority, err
+	}
+	entry, err := authority.rule.checkStored(ctx, d.sessions, sessionID)
+	if err == nil && authority.unavailable {
+		err = entryAdmittedWithoutKnownSessions(d.privateProjects.holdOf(r), entry)
+	}
+	return false, authority, err
 }
 
 var errClaimAuthorityUnsettled = errors.New("the refreshed registration and its known-session record do not identify the same authority. Register again or retry")
@@ -203,17 +300,24 @@ func refreshedClaimAdmitted(ctx context.Context, r *http.Request, d *listenerDep
 	if caller, bound := brokerCaller(r); !bound || caller.Session != sessionID {
 		return registration, false, nil
 	}
-	authority, unavailable, err := ownSessionAuthority(ctx, r, d.known, sessionID, func() error {
-		return entryAdmittedWithoutKnownSessions(d.privateProjects.holdOf(r), refreshed)
-	})
-	if err == nil && !unavailable && d.known != nil {
+	authority, err := ownSessionAuthority(ctx, r, d.known, sessionID)
+	if err == nil {
+		err = authority.rule.check(refreshed)
+	}
+	if err != nil {
+		return registration, authority.unavailable, err
+	}
+	if authority.unavailable {
+		return registration, true, entryAdmittedWithoutKnownSessions(d.privateProjects.holdOf(r), refreshed)
+	}
+	if d.known != nil {
 		caller, _ := brokerCaller(r)
-		if !registration.AuthoritySettled(authority, requestPrincipal(r), caller.KeyThumbprint) {
+		if !registration.AuthoritySettled(authority.admission, requestPrincipal(r), caller.KeyThumbprint) {
 			return registration, false, errClaimAuthorityUnsettled
 		}
-		registration = registration.WithAuthority(authority)
+		registration = registration.WithAuthority(authority.admission)
 	}
-	return registration, unavailable, err
+	return registration, false, nil
 }
 
 func writeSessionMutationError(ctx context.Context, w http.ResponseWriter, err error) {

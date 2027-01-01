@@ -151,6 +151,10 @@ func (p aroundProjects) Public(ctx context.Context, project string) rolelease.An
 	return answer
 }
 
+func (p aroundProjects) Named(ctx context.Context) ([]string, error) {
+	return around(ctx, p.hook, Call{Name: "Projects.Named"}, func() ([]string, error) { return p.Projects.Named(ctx) })
+}
+
 type aroundNotices struct {
 	roleservice.Notices
 	hook Hook

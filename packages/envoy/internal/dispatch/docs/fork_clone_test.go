@@ -227,7 +227,7 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	rendering.observe()
 
 	write := &liveWrite{artifactID: "room", clientID: live.ClientID(), state: newRoomState()}
-	fork, err := service.warmFork(write, live)
+	fork, err := service.warmFork(context.Background(), write, live)
 	if err != nil {
 		t.Fatalf("fork the room: %v", err)
 	}

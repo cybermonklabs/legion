@@ -179,7 +179,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		read.callsNone(t)
 	})
 
-	t.Run("7 an after_merge check does not compare against a deleted side branch", func(t *testing.T) {
+	t.Run("7 a deleted branch retains its recorded merge without a protected landing", func(t *testing.T) {
 		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.Issue(t, "ROD", parityAfterMergeCheck)
@@ -194,12 +194,14 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		})
 		pair.Record(t, issue, "m1", apitest.StrayCommit)
 		pair.Record(t, issue, "m1", apitest.IntegrationCommit)
+		pair.Record(t, issue, "m1", apitest.BaseMergeCommit)
 		read := pair.Read(t, issue, "the read after a side-only merge")
 		apitest.ComparedNothing(t, read.writer, "m1", model.ReasonNotMerged, model.PassStandsNo)
-		for _, id := range pair.writer.ids {
-			apitest.StandsAt(t, read.writer, "m1", id, "a result with no default-branch merge", model.CommitOtherCommit, false)
+		for _, id := range pair.writer.ids[:2] {
+			apitest.StandsAt(t, read.writer, "m1", id, "a result on neither branch", model.CommitOtherCommit, false)
 		}
-		read.Calls(t, parityCompare, 0)
+		standsAtBranch(t, read.writer, "m1", pair.writer.ids[2], "integration/x")
+		read.Calls(t, parityCompare, 4)
 	})
 
 	t.Run("8 a default_branch check whose repository's own read is unreadable", func(t *testing.T) {
@@ -719,7 +721,7 @@ func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 		second.Calls(t, parityPulls, 0)
 	})
 
-	t.Run("2 a linked side merge learned through a result is not an after_merge basis", func(t *testing.T) {
+	t.Run("2 a linked side merge learned through a result is current before delivery", func(t *testing.T) {
 		t.Parallel()
 		const (
 			toolsHead  = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
@@ -746,7 +748,7 @@ func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 		read := pair.Read(t, issue, "the first read")
 		standsAtBasis(t, read.writer, "k1", pair.writer.ids[0], fmt.Sprintf("pull request 10 at %.7s of %s", toolsHead, parityLinkedRepo))
 		apitest.ComparedNothing(t, read.writer, "k4", model.ReasonNotMerged, model.PassStandsNo)
-		apitest.StandsAt(t, read.writer, "k4", pair.writer.ids[1], "a linked side merge", model.CommitOtherCommit, false)
+		apitest.StandsAt(t, read.writer, "k4", pair.writer.ids[1], "a linked side merge", model.CommitAtBasis, false)
 		want := []string{"branch main", "branch main of " + parityLinkedRepo}
 		if bases := parityBases(apitest.CheckOf(t, read.writer, "k5")); !slices.Equal(bases, want) {
 			t.Errorf("the writer's k5 compared with %v, want %v", bases, want)
@@ -1087,6 +1089,17 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *gith
 			parent = fmt.Sprintf(`,"fork":true,"parent":{"full_name":%q}`, parityParentRepo)
 		}
 		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"%s}`, apitest.TestRepositoryIDOf(repoOf(r)), repoOf(r), parent)
+	})
+	route("GET /repos/{owner}/{repo}/git/ref/heads/{branch...}", func(w http.ResponseWriter, r *http.Request) {
+		if unread(w, r) {
+			return
+		}
+		if r.PathValue("branch") != "main" {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+			return
+		}
+		fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q}}`, apitest.MergeCommit)
 	})
 	route(parityCommit, func(w http.ResponseWriter, r *http.Request) {
 		if unread(w, r) {

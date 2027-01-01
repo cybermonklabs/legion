@@ -5,11 +5,12 @@ import (
 	"errors"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 )
 
-func commitUnderBound(ctx context.Context, tx core.Committer) error {
-	err := core.CommitMarkingUnknown(ctx, tx)
-	var unknown *core.CommitUnknownError
+func commitUnderBound(ctx context.Context, tx documentkit.Committer) error {
+	err := documentkit.CommitMarkingUnknown(ctx, tx)
+	var unknown *documentkit.CommitUnknownError
 	switch {
 	case !errors.As(err, &unknown):
 		return err

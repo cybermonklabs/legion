@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 )
 
 func TestRegisterTaskPlanRelaysTheExactAuthoredCancellation(t *testing.T) {
@@ -116,7 +117,7 @@ func TestPlanRegistrationCancellationRequestGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "plan-register-cancellations-request.json", PlanRegisterRequest{
 		GrantID: "grant-208", Issue: "LEGION-208", ArtifactID: planDoc, Version: 2,
-		Cancellations: []dispatch.PlanTaskCancellation{
+		Cancellations: []report.PlanTaskCancellation{
 			{Task: "drop", Reason: "Retire the duplicate check. Keep its previous report."},
 		},
 	})

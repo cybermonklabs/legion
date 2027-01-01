@@ -17,14 +17,14 @@ import (
 
 const closedTurnStops = "The phase work of this turn stops: do no more work for its phase, complete no phase, and end this turn."
 
-const closedTurnSparesRetroAndLook = "This notice does not stop a task of this issue's retro or of a look of its production check: if you hold one, in this turn or a later one, do it and report it."
+const closedTurnSparesRetro = "This notice does not stop a task of this issue's retro: if you hold one, in this turn or a later one, do it and report it."
 
 func closedTurnNotice(key, status, by string, at time.Time, retro bool) string {
 	body := fmt.Sprintf("%s left the workflow: %s moved it to %s at %s. %s", key, by, status, at.UTC().Format(time.RFC3339), closedTurnStops)
 	if retro {
 		body += fmt.Sprintf(" The retro of %s follows as a task of its own: Legion keeps this role's claim for it.", key)
 	}
-	return body + " " + closedTurnSparesRetroAndLook
+	return body + " " + closedTurnSparesRetro
 }
 
 func phaseTurn(held *record.RoleClaim, openLooks []supervise.CheckLook) bool {

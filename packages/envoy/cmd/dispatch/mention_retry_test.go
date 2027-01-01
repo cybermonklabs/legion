@@ -12,13 +12,15 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 )
 
 const retriedSession = "mention-retry"
@@ -59,7 +61,7 @@ func (l *storingListener) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		stored, err := l.js.Publish(item.Topic, data, natsgo.MsgId(bus.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(r.Context()))
+		stored, err := l.js.Publish(item.Topic, data, natsgo.MsgId(envoybustest.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(r.Context()))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
@@ -75,7 +77,7 @@ func (l *storingListener) serve(w http.ResponseWriter, r *http.Request) {
 func (l *storingListener) handed(t *testing.T, session string) []string {
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(session)
-	info, err := l.js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+	info, err := l.js.StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
 		t.Fatalf("read how many frames %s holds: %v", subject, err)
 	}
@@ -245,8 +247,8 @@ func TestARetryOfAMentionGoesOutInItsOwnMode(t *testing.T) {
 		rig := startMentionRetryRig(t)
 		comment := rig.mention(t)
 		const ended = "not sent: the relay could not send it within 72 hours of its write"
+		facts.ExecItems(t, rig.database.Pool, `update comments set created_at = created_at - interval '4 days' where id = $1`, comment)
 		for _, aged := range []struct{ what, statement string }{
-			{"the comment", `update comments set created_at = created_at - interval '4 days' where id = $1`},
 			{"attempt 1, ended for its age", `
 				update comment_deliveries set created_at = created_at - interval '4 days', state = 'failed', error = '` + ended + `', envelope_id = null
 				where comment_id = $1`},

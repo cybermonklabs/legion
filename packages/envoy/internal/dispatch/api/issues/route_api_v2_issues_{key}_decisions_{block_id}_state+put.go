@@ -6,6 +6,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
@@ -37,7 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs: &core.IdRoute{Reason: "a decision's block id, which names a block of one of the issue's documents; " +
 			"the path names no document to resolve a prefix within"},
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.BlockMissingRefusal, core.DocumentDeletedRefusal,
+			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, documentkit.BlockMissingRefusal, core.DocumentDeletedRefusal,
 			apicode.Refusal{Condition: apicode.DecisionTextMoved, Code: apicode.DecisionChanged},
 			apicode.Refusal{Condition: apicode.KeepWithoutDigest, Code: apicode.InvalidKeep},
 		),

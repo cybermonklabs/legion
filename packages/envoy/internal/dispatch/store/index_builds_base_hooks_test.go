@@ -1,0 +1,242 @@
+//go:build testhooks
+
+package store
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+)
+
+// Open refuses a large-table bound and a small-build budget that are not positive, and extra
+// migrations holding a file of a version the embedded set carries, a file of an embedded file's name
+// among them: the runner records a migration by its version, so it would apply only one of the two.
+// Each refusal comes before anything connects, so the URL names no server. The options it accepts
+// reach the store: a positive bound, the extra files joined to the embedded set in version order, a
+// positive budget, and the test's own retired indexes; a retired index not written
+// schema.table.index is refused. A store opened without them, and a Store literal, read
+// LargeTableBytes and the embedded set, with no budget and no retirement of their own.
+func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const unreachable = "postgres://user@127.0.0.1:1/never-opened"
+	for _, bad := range []int64{0, -1} {
+		if _, err := Open(ctx, unreachable, WithLargeTableBytes(bad)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("store.WithLargeTableBytes(%d)", bad)) {
+			t.Errorf("Open with WithLargeTableBytes(%d): %v; want the refusal naming the option and its bound", bad, err)
+		}
+	}
+	for _, bad := range []time.Duration{0, -time.Second} {
+		if _, err := Open(ctx, unreachable, WithIndexBuildBudget(bad)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("store.WithIndexBuildBudget(%s)", bad)) {
+			t.Errorf("Open with WithIndexBuildBudget(%s): %v; want the refusal naming the option and its budget", bad, err)
+		}
+	}
+	for _, bad := range []string{"public.extra_open_id", "extra_open_id", "public..extra_open_id", "public.extra_open.extra_open_id.x"} {
+		if _, err := Open(ctx, unreachable, WithRetiredIndexes(bad)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("store.WithRetiredIndexes(%q)", bad)) {
+			t.Errorf("Open with WithRetiredIndexes(%q): %v; want the refusal naming the option and the entry", bad, err)
+		}
+	}
+	embedded, err := embeddedMigrations()
+	if err != nil {
+		t.Fatalf("the embedded set: %v", err)
+	}
+	newest := embedded[len(embedded)-1]
+	for _, row := range []struct{ what, name string }{
+		{"the name of an embedded migration", newest.Name},
+		{"another name for an embedded migration's version", fmt.Sprintf("%d_another_name.up.sql", newest.Version)},
+	} {
+		extra := fstest.MapFS{row.name: {Data: []byte("create table extra_refused (id integer)")}}
+		_, err := Open(ctx, unreachable, WithExtraMigrations(extra))
+		if err == nil || !strings.Contains(err.Error(), row.name) || !strings.Contains(err.Error(), newest.Name) {
+			t.Errorf("Open with an extra migration of %s (%s): %v; want the refusal naming it and %s", row.what, row.name, err, newest.Name)
+		}
+	}
+
+	gap := len(embedded) - 1
+	for gap > 0 && embedded[gap].Version-embedded[gap-1].Version < 2 {
+		gap--
+	}
+	if gap == 0 {
+		t.Fatal("the embedded set leaves no version free between two of its migrations")
+	}
+	between := fmt.Sprintf("%d_extra_between.up.sql", embedded[gap].Version-1)
+	admin := adminDatabaseURL(t)
+	databaseURL := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
+	const added = "29991231000001_extra_open.up.sql"
+	opened, err := Open(ctx, databaseURL, WithLargeTableBytes(1), WithIndexBuildBudget(6*time.Second),
+		WithExtraMigrations(fstest.MapFS{
+			added:   {Data: []byte("create table extra_open (id integer)")},
+			between: {Data: []byte("create table extra_between (id integer)")},
+		}),
+		WithRetiredIndexes("public.extra_open.extra_open_id"), WithRetiredIndexes("public.extra_open.extra_open_note"))
+	if err != nil {
+		t.Fatalf("Open with a positive bound and an extra migration of its own version: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the opened store's pool to come back, so the pool closes", opened.Pool.Close)
+	})
+	const what = "a store opened with the options"
+	if got := opened.LargeTableBytes(); got != 1 {
+		t.Errorf("%s reads the bound %d; want 1", what, got)
+	}
+	if got := opened.IndexBuildBudget(); got != 6*time.Second {
+		t.Errorf("%s has the budget %v; want 6s", what, got)
+	}
+	if want := append(RetiredIndexes(), "public.extra_open_id", "public.extra_open_note"); !slices.Equal(retiredNamesOf(opened), want) {
+		t.Errorf("%s retires %q; want %q", what, retiredNamesOf(opened), want)
+	}
+	for _, index := range opened.retired {
+		if index.table != "extra_open" {
+			t.Errorf("%s retires %s on the table %s; want extra_open", what, index.name, index.table)
+		}
+	}
+	set, err := opened.migrationSet()
+	if err != nil {
+		t.Fatalf("the set of %s: %v", what, err)
+	}
+	if len(set) != len(embedded)+2 || set[gap].Name != between || set[gap+1].Name != embedded[gap].Name || set[len(set)-1].Name != added {
+		t.Fatalf("%s applies %d migrations, %s at %d and %s last; want the embedded set's %d with %s before %s, and %s last", what, len(set), set[gap].Name, gap, set[len(set)-1].Name, len(embedded), between, embedded[gap].Name, added)
+	}
+	if !slices.IsSortedFunc(set, func(a, b pgmigrate.Migration) int { return cmp.Compare(a.Version, b.Version) }) {
+		t.Errorf("%s applies its set out of version order", what)
+	}
+
+	plain, err := Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("Open with no option: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the plain store's pool to come back, so the pool closes", plain.Pool.Close)
+	})
+	for what, s := range map[string]*Store{"a store opened with no option": plain, "a Store literal": {}} {
+		if got := s.LargeTableBytes(); got != LargeTableBytes {
+			t.Errorf("%s reads the bound %d; want LargeTableBytes, %d", what, got, LargeTableBytes)
+		}
+		if s.IndexBuildBudget() != 0 || !slices.Equal(retiredNamesOf(s), RetiredIndexes()) {
+			t.Errorf("%s has the budget %v and retires %q; want no budget and RetiredIndexes alone", what, s.IndexBuildBudget(), retiredNamesOf(s))
+		}
+		set, err := s.migrationSet()
+		if err != nil || len(set) != len(embedded) || &set[0] != &embedded[0] {
+			t.Errorf("%s applies %d migrations (%v); want the embedded set as embeddedMigrations loaded it, %d", what, len(set), err, len(embedded))
+		}
+	}
+}
+
+func retiredNamesOf(s *Store) []string {
+	var names []string
+	for _, index := range s.retiredIndexes() {
+		names = append(names, index.schema+"."+index.name)
+	}
+	return names
+}
+
+// CheckRetiredIndexes refuses what WithRetiredIndexes' Open refuses, an entry not written
+// schema.table.index, naming it, and takes entries written so, and none. The control is a check
+// that takes every entry, which the bad rows fail.
+func TestCheckRetiredIndexesRefusesWhatOpenRefuses(t *testing.T) {
+	t.Parallel()
+	for _, bad := range []string{"public.extra_open_id", "extra_open_id", "public..extra_open_id", "public.extra_open.extra_open_id.x"} {
+		if err := CheckRetiredIndexes("public.extra_open.extra_open_note", bad); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", bad)) {
+			t.Errorf("CheckRetiredIndexes(%q): %v; want the refusal naming the entry", bad, err)
+		}
+	}
+	if err := CheckRetiredIndexes("public.extra_open.extra_open_id", "other.extra_open.extra_open_note"); err != nil {
+		t.Errorf("CheckRetiredIndexes of two entries written schema.table.index: %v; want nil", err)
+	}
+	if err := CheckRetiredIndexes(); err != nil {
+		t.Errorf("CheckRetiredIndexes of no entry: %v; want nil", err)
+	}
+}
+
+func TestOpenRefusesAnExtraBaselineThatOmitsTheEmbeddedBaselinesCoverage(t *testing.T) {
+	t.Parallel()
+	embedded, err := embeddedMigrations()
+	if err != nil {
+		t.Fatalf("the embedded set: %v", err)
+	}
+	var older *pgmigrate.Migration
+	for i := len(embedded) - 1; i >= 0; i-- {
+		if embedded[i].Baseline != nil {
+			older = &embedded[i]
+			break
+		}
+	}
+	if older == nil {
+		t.Fatal("the embedded set holds no baseline")
+	}
+	const ordinaryName = "29991231000001_extra_covered.up.sql"
+	ordinary := fstest.MapFS{ordinaryName: {Data: []byte("select 1;\n")}}
+	loaded, err := pgmigrate.LoadBuilt(ordinary, ".")
+	if err != nil {
+		t.Fatalf("the ordinary extra migration: %v", err)
+	}
+	const baselineName = "29991231000002_extra_baseline.up.sql"
+	extra := fstest.MapFS{
+		ordinaryName: ordinary[ordinaryName],
+		baselineName: {Data: []byte(baselineText([]pgmigrate.Covered{pgmigrate.CoveredRecord(loaded[0])}, "select 1;\n"))},
+	}
+	if _, err := pgmigrate.LoadBuilt(extra, "."); err != nil {
+		t.Fatalf("the extra set on its own: %v", err)
+	}
+	const unreachable = "postgres://user@127.0.0.1:1/never-opened"
+	_, err = Open(context.Background(), unreachable, WithExtraMigrations(extra))
+	want := fmt.Sprintf("baseline %s does not cover %s as the older baseline %s does", baselineName, older.Baseline.Covers[0].Line(), older.Name)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Open with an individually valid extra baseline: %v; want the combined-set refusal %q before connecting", err, want)
+	}
+	combined, err := extendedMigrations(ordinary)
+	if err != nil {
+		t.Fatalf("the ordinary extra migration with the embedded set: %v", err)
+	}
+	if len(combined) != len(embedded)+1 || combined[len(combined)-1].Name != ordinaryName {
+		t.Fatalf("the combined set holds %d migrations; want %d with %s last", len(combined), len(embedded)+1, ordinaryName)
+	}
+	for i := range embedded {
+		if combined[i].AppliedAs != embedded[i].AppliedAs {
+			t.Errorf("the combined set records applied text %q for %s; want the embedded set's %q", combined[i].AppliedAs, embedded[i].Name, embedded[i].AppliedAs)
+		}
+	}
+}
+
+// Migrate and MigrateThrough apply the store's own set (migrationSet), which Open loads once for the
+// store: MigrateThrough of its first version applies that migration alone, and Migrate the rest.
+// The test gives an empty database's store a set of two migrations, so neither applies the
+// embedded set.
+func TestMigrateAndMigrateThroughApplyTheStoresOwnSet(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openEmptyTestStore(t)
+	set, err := pgmigrate.LoadBuilt(fstest.MapFS{
+		"1_own_first.up.sql":  {Data: []byte("create table own_first (id integer)")},
+		"2_own_second.up.sql": {Data: []byte("create table own_second (id integer)")},
+	}, ".")
+	if err != nil {
+		t.Fatalf("load the store's set: %v", err)
+	}
+	s.migrations = set
+	if err := s.MigrateThrough(ctx, 1); err != nil {
+		t.Fatalf("MigrateThrough(1): %v", err)
+	}
+	if left := existingTables(t, s, "own_first", "own_second"); !slices.Equal(left, []string{"own_first"}) {
+		t.Fatalf("MigrateThrough(1) of the store's set left %v; want own_first alone", left)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if left := existingTables(t, s, "own_first", "own_second"); !slices.Equal(left, []string{"own_first", "own_second"}) {
+		t.Fatalf("Migrate of the store's set left %v; want own_first and own_second", left)
+	}
+}
+
+func tableBytes(ctx context.Context, q pgmigrate.Querier, table string) (int64, error) {
+	bytes, _, err := tableSize(ctx, q, table)
+	return bytes, err
+}

@@ -18,7 +18,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -52,7 +51,7 @@ func TestACopyAtItsRoomNamesItsFirstSubjectAfterEachOfTwoReplacements(t *testing
 			rig.register(t, a, nil)
 
 			event := func(eventID, body string) contracts.Envelope {
-				return fixedIDs(formsEnvelope(t, routed(t, issueEvent("ROOM", "comment.created", comment("ROOM-1", body)), row.topic, eventID)), eventID)
+				return fixedIDs(formsEnvelope(t, dispatchComment(t, "ROOM", body, row.topic, eventID)), eventID)
 			}
 			sentBytes := func(item contracts.Envelope) int {
 				return storedBytes(natsgo.Header{natsgo.ExpectedStreamHdr: {bus.Stream}, natsgo.MsgIdHdr: {row.msgID(item)}}, marshalListenerEnvelope(t, item))
@@ -60,7 +59,7 @@ func TestACopyAtItsRoomNamesItsFirstSubjectAfterEachOfTwoReplacements(t *testing
 			limit := int(client.PayloadLimit())
 			whole, small := event("dispatch-41", ""), event("dispatch-42", "")
 			whole = event(whole.EventID, strings.Repeat("m", limit-native.OriginHeaderRoomBytes-sentBytes(whole)))
-			small.Payload = model.StandInFrame(whole.Payload)
+			small.Payload = payloadOf(t, dispatchFrame(t, "a comment on ROOM-1"+textLeftOut))
 
 			messages, first := []contracts.Envelope{whole, small}, map[string]*natsgo.RawStreamMsg{}
 			for _, item := range messages {
@@ -239,6 +238,9 @@ func testAKeyedSendWithAProjectLeavesItsRoomForTheOriginHeader(t *testing.T, opt
 	}
 	if got, want := stored.Header.Get(natsgo.MsgIdHdr), bus.KeyedMsgID(storedItem, agent); client.UsesKeyedMessageIDs() != bus.KeyedMessageID(got) || !client.UsesKeyedMessageIDs() && got != want {
 		t.Errorf("the copy's message id is %q, want %q", got, want)
+	}
+	if again, err := client.PublishStoredAck(testwait.Context(t), on, storedItem, bus.KeyedMsgID(storedItem, agent)); err != nil || !again.Duplicate || again.Sequence != stored.Sequence {
+		t.Errorf("the same message under its own id is answered %+v (%v), want a duplicate of the copy at %d", again, err, stored.Sequence)
 	}
 	if taken := storedBytes(stored.Header, stored.Data); taken+native.OriginHeaderRoomBytes != limit {
 		t.Errorf("the stored copy takes %d bytes of %d, want it to leave exactly %d free", taken, limit, native.OriginHeaderRoomBytes)

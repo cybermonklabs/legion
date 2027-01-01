@@ -20,6 +20,7 @@ func (s *Service) Signalled(ctx context.Context, signal roombus.Signal) {
 }
 
 func (s *Service) headSignalled(room string, generation, head int64) {
+	defer s.catchUps.noteDecided(room)
 	s.noteOwnedUpdates(room, head)
 	if s.currentLoad(room) == nil {
 		return
@@ -34,6 +35,17 @@ func (s *Service) headSignalled(room string, generation, head int64) {
 		}
 	}
 	s.catchUps.request(room, catchUpNotified)
+}
+
+func (s *Service) headCommitted(room string, generation, head int64) {
+	s.raiseResidentRoomHead(room, generation, head)
+	live := s.srv.GetDoc(room)
+	if live == nil {
+		return
+	}
+	if cursor := s.cursorOf(live); cursor != nil && generation > cursor.historyGeneration() {
+		s.catchUps.request(room, catchUpNotified)
+	}
 }
 
 // Reread asks for one read of the stored state of all this process's rooms. It never blocks, and

@@ -15,6 +15,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // The sizing's replay parses each version against the block schema the store's type nodes build,
@@ -149,6 +150,7 @@ func TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares(t *testing.T) {
 // day of graph_tuples is exactly their sum.
 func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	seedSizedHistory(t, database)
 	appended, countedBy := writeTheStore(t, database)
 	printed := sizingCensus(t, database)
@@ -215,8 +217,9 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// The leaf's part_of the root and its depends_on it, and CORE-1's affects of the root.
 		"component": {tuples: 2, writes: 2}, "component_relation": {tuples: 1, writes: 3},
 		// The ask's part_of the document holding its block beside its anchored_to, an answer's
-		// decided_by beside its answered_by, and a resolution's value and its retraction.
-		"ask": {tuples: 3, writes: 1}, "ask_opened": {tuples: 7, writes: 1}, "ask_edit": {tuples: 2, writes: 1}, "answer": {tuples: 6, writes: 1},
+		// decided_by beside its answered_by and its answer_act, and a resolution's value and its
+		// retraction.
+		"ask": {tuples: 3, writes: 1}, "ask_opened": {tuples: 7, writes: 1}, "ask_edit": {tuples: 2, writes: 1}, "answer": {tuples: 7, writes: 1},
 		"ask_resolved": {tuples: 3, writes: 1}, "ask_follower": {tuples: 1, writes: 1}, "keep": {tuples: 2, writes: 1},
 		// The copy of the source document's ask block, the spec's block the settlement flagged, and
 		// the version that took out the answered ask's block; no table dates a moved_to.

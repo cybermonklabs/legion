@@ -9,10 +9,11 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 )
 
 func readMultipartActor(r *http.Request) (*apicode.Refused, error) {
-	boundary, err := core.MultipartBoundary(r.Header.Get("Content-Type"))
+	boundary, err := documentkit.MultipartBoundary(r.Header.Get("Content-Type"))
 	if err != nil {
 		return nil, err
 	}

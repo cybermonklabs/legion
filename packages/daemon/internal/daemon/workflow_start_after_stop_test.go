@@ -16,6 +16,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/dispatchtest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/githubtest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
@@ -46,9 +47,9 @@ func startedAgainBoard(t *testing.T, project string, shown *shownApprovals, even
 		switch {
 		case shown.serve(w, r):
 		case servedBootCall(t, w, r, project):
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		case events != nil && r.Method == http.MethodGet && key != "" && r.URL.Path == "/api/v2/issues/"+key+"/events" && r.URL.Query().Has("ids"):

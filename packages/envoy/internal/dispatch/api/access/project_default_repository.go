@@ -10,6 +10,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -79,7 +80,7 @@ func (s *Server) recordProjectRepository(ctx context.Context, repo *string) {
 		return
 	}
 	if err := delivery.RecordProjectRepository(ctx, s.Deps.Store.Pool, s.Deps.Events, s.Deps.GitHub, *repo); err != nil {
-		slog.Warn("dispatch: read a project's default repository from GitHub", "repo", *repo, "error", err)
+		slog.Warn("dispatch: read a project's default repository from GitHub", append([]any{"repo", *repo}, apirefusal.LogFields(err)...)...)
 	}
 }
 

@@ -25,11 +25,13 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -248,7 +250,7 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 	for _, document := range deletedDocuments {
 		apitest.MarkDeleted(t, database, document, 1)
 	}
-	apitest.SeedExec(t, database, "the failing comments written long ago",
+	facts.ExecItems(t, database.Pool,
 		`update comments set created_at = $2, edited_at = null where id = any($1::uuid[])`, failingComments, filteredOld)
 	apitest.SeedExec(t, database, "the failing documents written long ago",
 		`update document_search set created_at = $2 where artifact_id = any($1::uuid[])`, failingDocuments, filteredOld)
@@ -422,34 +424,34 @@ func (row filteredRow) label() string {
 
 type filteredFilter struct {
 	name   string
-	set    func(*core.SearchParameters)
+	set    func(*searchkit.SearchParameters)
 	passes func(filteredRow) bool
 }
 
 var filteredFilters = []filteredFilter{
 	{
 		name:   "status",
-		set:    func(p *core.SearchParameters) { (*core.SearchParametersStatusForTest(p)) = filteredStatus },
+		set:    func(p *searchkit.SearchParameters) { (*searchkit.SearchParametersStatusForTest(p)) = filteredStatus },
 		passes: func(row filteredRow) bool { return row.status == filteredStatus },
 	},
 	{
 		name:   "author",
-		set:    func(p *core.SearchParameters) { (*core.SearchParametersAuthorForTest(p)) = filteredAuthor },
+		set:    func(p *searchkit.SearchParameters) { (*searchkit.SearchParametersAuthorForTest(p)) = filteredAuthor },
 		passes: func(row filteredRow) bool { return row.author == filteredAuthor },
 	},
 	{
 		name: "updated_since",
-		set: func(p *core.SearchParameters) {
+		set: func(p *searchkit.SearchParameters) {
 			since := filteredSince
-			(*core.SearchParametersSinceForTest(p)) = &since
+			(*searchkit.SearchParametersSinceForTest(p)) = &since
 		},
 		passes: func(row filteredRow) bool { return !row.written.Before(filteredSince) },
 	},
 	{
 		name: "a date window",
-		set: func(p *core.SearchParameters) {
+		set: func(p *searchkit.SearchParameters) {
 			since, until := filteredSince, filteredUntil
-			(*core.SearchParametersSinceForTest(p)), (*core.SearchParametersUntilForTest(p)) = &since, &until
+			(*searchkit.SearchParametersSinceForTest(p)), (*searchkit.SearchParametersUntilForTest(p)) = &since, &until
 		},
 		passes: func(row filteredRow) bool {
 			return !row.written.Before(filteredSince) && row.written.Before(filteredUntil)
@@ -461,7 +463,7 @@ var filteredWrittenFilters = filteredFilters[2:]
 
 var filteredUnfiltered = filteredFilter{
 	name:   "no filter",
-	set:    func(*core.SearchParameters) {},
+	set:    func(*searchkit.SearchParameters) {},
 	passes: func(filteredRow) bool { return true },
 }
 
@@ -692,7 +694,7 @@ type filteredResult struct {
 
 type filteredRunning struct {
 	what       string
-	parameters core.SearchParameters
+	parameters searchkit.SearchParameters
 	before     map[string]int64
 	answered   chan filteredRan
 }
@@ -735,7 +737,7 @@ func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunn
 	if of.reader != nil {
 		reader = *of.reader
 	}
-	parameters := core.SearchParameters{Text: fmt.Sprintf("%s fqrun%d", filteredQuery, searches), Project: of.project, Kinds: kinds,
+	parameters := searchkit.SearchParameters{Text: fmt.Sprintf("%s fqrun%d", filteredQuery, searches), Project: of.project, Kinds: kinds,
 		Limit: apiMoveSearch.SearchMaxLimitForTest, Viewer: reader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
 	of.filter.set(&parameters)
 	return &filteredRunning{
@@ -745,7 +747,7 @@ func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunn
 }
 
 func (w *filteredWorld) launch(ctx context.Context, running *filteredRunning) {
-	ctx = core.WithHeldViewer(ctx, (*core.SearchParametersViewerForTest(&running.parameters)))
+	ctx = core.WithHeldViewer(ctx, (*searchkit.SearchParametersViewerForTest(&running.parameters)))
 	go func() {
 		answer, err := api.ServerRunSearchForTest(w.served, ctx, directSearchOrigin(), running.parameters)
 		running.answered <- filteredRan{answer, err}
@@ -758,7 +760,7 @@ func (w *filteredWorld) result(t *testing.T, running *filteredRunning, ran filte
 	api.ServerDetachedForTest(w.served).Wait()
 	w.mu.Lock()
 	for _, event := range w.events {
-		if core.MeaningFilteredEventPathForTest(&event) == core.MeaningFilteredPassForTest && !core.MeaningFilteredEventStartedForTest(&event) {
+		if core.MeaningFilteredEventPathForTest(&event) == searchkit.MeaningFilteredPassForTest && !core.MeaningFilteredEventStartedForTest(&event) {
 			got.passes = append(got.passes, event)
 		}
 	}
@@ -767,7 +769,7 @@ func (w *filteredWorld) result(t *testing.T, running *filteredRunning, ran filte
 		got.named = append(got.named, w.label(result))
 	}
 	if got.err == nil {
-		stored := oneSearchRecord(t, w.database, "words = $1", (*core.SearchParametersTextForTest(&running.parameters)))
+		stored := oneSearchRecord(t, w.database, "words = $1", (*searchkit.SearchParametersTextForTest(&running.parameters)))
 		got.record = searchRecordThroughAPI(t, w.handler, stored.ID)
 	}
 	return got
@@ -813,7 +815,7 @@ func requireFilteredPass(t *testing.T, got filteredResult, kind string, outcome 
 	}
 	var recorded []string
 	for _, step := range got.record.Steps {
-		if step.Name == core.SearchStepFilteredPassForTest && step.Path == kind {
+		if step.Name == searchkit.SearchStepFilteredPassForTest && step.Path == kind {
 			recorded = append(recorded, step.Outcome)
 		}
 	}

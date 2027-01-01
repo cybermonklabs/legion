@@ -13,6 +13,7 @@ all_files()
         "packages/envoy",
         "--",
         "env",
+        "CGO_ENABLED=1",
         "GOCACHE=$${TEST_TMPDIR}/go-cache",
         "GOLANGCI_LINT_CACHE=$${TEST_TMPDIR}/golangci-lint",
         "GOMODCACHE=$${TEST_TMPDIR}/go-mod",

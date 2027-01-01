@@ -7,6 +7,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
@@ -19,7 +20,7 @@ func StoreLegacyStatusComment(t *testing.T, rig *PrivateProjectRig, parent, body
 	defer tx.Rollback(t.Context())
 	_, ledger := rig.Deps.Docs.Join(t.Context(), tx)
 	defer ledger.Discard()
-	if err := core.LockPatchOwnersForTest(t.Context(), tx, parent); err != nil {
+	if err := issuekit.LockPatchOwnersForTest(t.Context(), tx, parent); err != nil {
 		t.Fatal(err)
 	}
 	event, _, err := api.ServerQueueIssueCommentForTest(rig.Served, t.Context(), tx, ledger, core.IssueOwnerForTest(parent), core.ParentStatusRuleActorForTest, body)

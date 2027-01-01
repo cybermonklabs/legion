@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files/filestest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
@@ -98,6 +99,16 @@ func TestArtifactMultipartEligibilityMatchesKeyedEOFDelivery(t *testing.T) {
 
 func TestArtifactMultipartEligibilityKeyedEOFDeliveryOverHTTP(t *testing.T) {
 	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			artifactMultipartKeyedEOFDeliveryOverHTTP(t, "/api/"+version)
+		})
+	}
+}
+
+func artifactMultipartKeyedEOFDeliveryOverHTTP(t *testing.T, mount string) {
+	t.Helper()
 	for _, row := range []struct {
 		name  string
 		actor string
@@ -115,8 +126,8 @@ func TestArtifactMultipartEligibilityKeyedEOFDeliveryOverHTTP(t *testing.T) {
 			answer := apitest.LiveNamedToken(caller.Jkt)
 			answer.Session = apitest.AgentSession
 			rig.Broker.Says(token, answer)
-			const pattern = "/api/v1/agents/{session_id}/artifacts"
-			target := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
+			pattern := mount + "/agents/{session_id}/artifacts"
+			target := mount + "/agents/" + apitest.AgentSession + "/artifacts"
 			body, contentType := artifactMultipartEOFDeliveryBody(row.actor, row.name+".png", strings.Repeat("a", 4096))
 			makeRequest := func(key string, raw []byte) *http.Request {
 				r := caller.Presenting(t, http.MethodPost, target, token, nil)
@@ -188,7 +199,7 @@ func TestArtifactMultipartEligibilityKeyedEOFDeliveryOverHTTP(t *testing.T) {
 			if seed.Code != http.StatusCreated || apitest.Replayed(seed) || seed.Header().Get(contracts.IdempotencyKeyHeader) != seedKey {
 				t.Fatalf("ordinary keyed control: status=%d headers=%v body=%s, want a new keyed 201", seed.Code, seed.Header(), seed.Body.String())
 			}
-			made := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, seed)
+			made := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, seed)
 			if made.Artifact.ID == "" || core.DerefForTest(made.Artifact.SessionID) != apitest.AgentSession || made.Version.Number != 1 {
 				t.Fatalf("ordinary keyed control=%+v, want a real version 1 upload in session A", made)
 			}

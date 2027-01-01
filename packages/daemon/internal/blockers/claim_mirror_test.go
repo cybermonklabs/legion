@@ -129,7 +129,7 @@ func TestAClaimNamingNoActorIsUnknownOnAReadAsOnAnEvent(t *testing.T) {
 	actorless := map[string]any{"actor": map[string]any{"kind": "user"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode([]map[string]any{{"key": "LEGION-901", "status": "todo", "rank": "a", "last_seq": 12, "claim": actorless}}); err != nil {
+		if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []map[string]any{{"key": "LEGION-901", "status": "todo", "rank": "a", "last_seq": 12, "claim": actorless}})); err != nil {
 			t.Errorf("write the listing: %v", err)
 		}
 	}))

@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvpublish"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
@@ -18,10 +19,9 @@ import (
 
 const serviceBreak = 90 * time.Second
 
-const serviceRecordSubject = keyPrefix + native.ReadServiceKey
-
-// ServiceRecord is what the record that the read service keeps of itself beside the presences comes to:
-// Since, from when it writes them without a break, and StoredAt, when the server stored its last one. A
+// ServiceRecord is what the record that a writer of presences keeps of itself beside them comes to: the
+// read service under native.ReadServiceKey, and all listeners of a stack together under native.ListenersKey.
+// Since is from when it writes without a break, and StoredAt when the server stored its last one. A
 // record that was stored more than 90 seconds after the one it rests on counts from its own stored time.
 // So does one that was stored before it: the clock went back, as where another server came to lead the
 // stream, and says nothing of the time between the two.
@@ -33,20 +33,20 @@ type ServiceRecord struct {
 	Revision uint64
 }
 
-// ReadServiceRecord reads the read service's record from the presence stream's leader. A caller that gets
-// an error knows of no session's absence.
-func ReadServiceRecord(ctx context.Context, js jetstream.JetStream) (ServiceRecord, error) {
-	const op = "read the read service's record"
+// ReadServiceRecord reads the record under key from the presence stream's leader. A caller that gets an
+// error knows of no session's absence.
+func ReadServiceRecord(ctx context.Context, js jetstream.JetStream, key string) (ServiceRecord, error) {
+	op := "read the record " + key
 	ctx, cancel := withinDefault(ctx, js)
 	defer cancel()
 	conn := js.Conn()
 	before := conn.LastError()
 	prefix := apiPrefix(js.Options())
-	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
+	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
 	if err != nil {
 		return ServiceRecord{}, failure(op, err, nil, nil)
 	}
-	messages, err := leaderMessages(ctx, legacy, []string{serviceRecordSubject})
+	messages, err := leaderMessages(ctx, legacy, []string{keyPrefix + key})
 	if err != nil {
 		return ServiceRecord{}, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
 	}
@@ -60,47 +60,49 @@ var (
 	ErrNoDirectGet = errors.New("the bucket " + native.PresenceBucket + " answers no direct get: its allow_direct is off")
 )
 
-// LastServiceRecord is ReadServiceRecord by a direct get of the record's key, the one read that the read
-// service's storage login may make. Any copy of the store answers it, and one that lags can answer an
-// older record. A write on that record is refused, and then the caller reads again. Where nothing
-// answers, the error is ErrNoBucket or ErrNoDirectGet. A write on a version that no record reaches tells
-// the two apart, since the login may not ask the stream for its settings.
-func LastServiceRecord(ctx context.Context, conn *nats.Conn) (ServiceRecord, error) {
-	const op = "read the read service's last record"
+// LastServiceRecord is ReadServiceRecord by a direct get of key. Any copy of the store answers it, and one
+// that lags can answer an older record. A write on that record is refused, and then the caller reads
+// again. A server that is deleting the stream can take the get and never answer it, so the caller bounds ctx.
+//
+// Where no server takes the get, the error is ErrNoBucket or ErrNoDirectGet. A write on a version that no
+// record reaches tells the two apart at once, also where the stream has no leader. There a request for the
+// stream's settings gets no answer for some seconds.
+func LastServiceRecord(ctx context.Context, conn *nats.Conn, key string) (ServiceRecord, error) {
+	op := "read the last record " + key
 	before := conn.LastError()
 	js, err := conn.JetStream()
 	if err != nil {
 		return ServiceRecord{}, failure(op, err, nil, nil)
 	}
-	message, err := js.GetLastMsg(presenceStream, serviceRecordSubject, nats.DirectGet(), nats.Context(ctx))
+	message, err := js.GetLastMsg(presenceStream, keyPrefix+key, nats.DirectGet(), nats.Context(ctx))
 	eventline.APIError("LastServiceRecord", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrNoResponders) {
-		return ServiceRecord{}, &Outage{Op: op, Err: whatTheBucketLacks(ctx, conn)}
+		return ServiceRecord{}, &Outage{Op: op, Err: whatTheBucketLacks(ctx, conn, key)}
 	}
 	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
-		return ServiceRecord{}, failure(op, err, conn, before, jetstream.DefaultAPIPrefix+"DIRECT.GET."+presenceStream+"."+serviceRecordSubject)
+		return ServiceRecord{}, failure(op, err, conn, before, jetstream.DefaultAPIPrefix+"DIRECT.GET."+presenceStream+"."+keyPrefix+key)
 	}
 	return serviceRecord(op, message)
 }
 
-// WriteServiceRecord writes the read service's record so that it rests on last, the record that a read
-// gave, and returns its version. It leaves it to the reader to find a break between the two. It is
-// refused with jetstream.ErrKeyRevisionMismatch where last is no longer the last one.
-func WriteServiceRecord(ctx context.Context, conn *nats.Conn, last ServiceRecord) (uint64, error) {
-	const op = "write the read service's record"
+// WriteServiceRecord writes the record under key so that it rests on last, the record that a read gave,
+// and returns its version. It leaves it to the reader to find a break between the two. It is refused with
+// jetstream.ErrKeyRevisionMismatch where last is no longer the last one.
+func WriteServiceRecord(ctx context.Context, conn *nats.Conn, key string, last ServiceRecord) (uint64, error) {
+	op := "write the record " + key
 	value, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: last.Since, Previous: last.StoredAt})
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
-	revision, err := kvpublish.Update(ctx, conn, serviceRecordSubject, value, last.Revision)
+	revision, err := kvpublish.Update(ctx, conn, keyPrefix+key, value, last.Revision)
 	if err != nil {
 		return 0, writeFailure(op, err)
 	}
 	return revision, nil
 }
 
-func whatTheBucketLacks(ctx context.Context, conn *nats.Conn) error {
-	_, err := kvpublish.Update(ctx, conn, serviceRecordSubject, nil, math.MaxInt64)
+func whatTheBucketLacks(ctx context.Context, conn *nats.Conn, key string) error {
+	_, err := kvpublish.Update(ctx, conn, keyPrefix+key, nil, math.MaxInt64)
 	switch {
 	case errors.Is(err, jetstream.ErrKeyRevisionMismatch):
 		return ErrNoDirectGet
@@ -128,8 +130,8 @@ func serviceRecord(op string, message *nats.RawStreamMsg) (ServiceRecord, error)
 	return ServiceRecord{Since: since, StoredAt: message.Time, Revision: message.Sequence}, nil
 }
 
-// AbsenceKnown reports whether, at now, a missing or old presence of a session says that the session is
-// away. Where it does not, the presence is unknown: the read service is away, or it has not been back for
+// AbsenceKnown reports whether, at now, a missing or old presence of a session that this writer serves says
+// that the session is away. Where it does not, the presence is unknown: the writer is away, or it has not been back for
 // contracts.SessionLiveWindow, and then a session at work may have no newer presence either.
 //
 // An old presence is one of more than that window, 300 seconds, after which a session no longer counts as

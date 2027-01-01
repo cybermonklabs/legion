@@ -18,7 +18,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -412,7 +411,7 @@ type outstandingWindow struct {
 
 // The backlog's gate counts sends outstanding one at a time, so this rig keeps each lane's sends one
 // at a time.
-func (s outstandingWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (s outstandingWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	return (publishOnly{}).PublishBatchAsync(ctx, items)
 }
 

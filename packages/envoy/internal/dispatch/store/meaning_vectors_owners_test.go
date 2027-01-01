@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMeaningVectorOwnersAndChanges(t *testing.T) {
@@ -53,7 +55,7 @@ func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 	if n := count(`select count(*) from meaning_vectors where project_key = 'LABL' and author_kind = 'user' and model = 'first'`); n != 5 {
 		t.Fatalf("project contains %d user windows, want 5", n)
 	}
-	exec(`update comments set artifact_id = $2::uuid, author = '{"kind":"session","id":"session-1"}' where id = $1::uuid`, comment, destinationArtifact)
+	facts.ExecItems(t, db.Pool, `update comments set artifact_id = $2::uuid, author = '{"kind":"session","id":"session-1"}' where id = $1::uuid`, comment, destinationArtifact)
 	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +90,7 @@ func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 		t.Fatalf("control: disabled embedding-delete trigger did not leave the window")
 	}
 	exec(`alter table comments disable trigger meaning_vectors_comment_changed`)
-	exec(`update comments set issue_key = 'LABL-1', artifact_id = null, author = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment)
+	facts.ExecItems(t, db.Pool, `update comments set issue_key = 'LABL-1', artifact_id = null, author = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment)
 	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 		t.Fatal(err)
 	}

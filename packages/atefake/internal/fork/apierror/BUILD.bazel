@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "apierror",
     srcs = ["apierror.go"],
-    importpath = "github.com/sjawhar/legion/atefake/internal/fork/apierror",
+    importpath = "github.com/cybermonklabs/legion/packages/atefake/internal/fork/apierror",
     visibility = ["//packages/atefake:__subpackages__"],
     deps = [
         "@org_golang_google_grpc//codes",

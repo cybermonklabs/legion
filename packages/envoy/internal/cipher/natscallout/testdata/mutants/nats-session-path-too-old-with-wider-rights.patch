@@ -13,11 +13,11 @@
  	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath"
 -	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
  	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+ 	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
  )
- 
-@@ -96,13 +94,8 @@
+@@ -113,13 +111,8 @@
  	case !admission.Path.Known():
- 		return unknown(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
+ 		return natsgrant.Permissions{}, pathRefusal(session, sessionpath.RefusedTryAgain).because(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
  	case admission.TwoSubscribes:
 -		subscribes, err := natsgrant.Session(session)
 -		if err != nil {

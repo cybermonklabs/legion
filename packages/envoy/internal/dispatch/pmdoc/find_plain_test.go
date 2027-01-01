@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"errors"
-	"slices"
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
@@ -119,43 +118,6 @@ func TestFindPlainMatchesTheTextAloneOverlapsIncluded(t *testing.T) {
 			}
 			if _, err := FindQuote(doc, row.marked, nil, nil); err != nil {
 				t.Fatalf("control: Find reads %q in %q as the text it stands for: %v", row.marked, row.markdown, err)
-			}
-		})
-	}
-}
-
-func TestFindPlainOverReturnsTheOnlyMatchThatHoldsAPiece(t *testing.T) {
-	t.Parallel()
-	const start = 1
-	for _, row := range []struct {
-		name, text, quote string
-		pieces, want      []Range
-	}{
-		{name: "its first word", text: "x beta gamma x", quote: "beta gamma", pieces: []Range{{2, 6}}, want: []Range{{2, 12}}},
-		{name: "its last word", text: "x beta gamma x", quote: "beta gamma", pieces: []Range{{7, 12}}, want: []Range{{2, 12}}},
-		{name: "both its words", text: "x beta gamma x", quote: "beta gamma", pieces: []Range{{2, 6}, {7, 12}}, want: []Range{{2, 12}}},
-		{name: "a piece that passes its end", text: "x beta gamma x", quote: "beta gamma", pieces: []Range{{7, 14}}},
-		{name: "a piece beside it", text: "x beta gamma x", quote: "beta gamma", pieces: []Range{{0, 1}}},
-		{name: "the last of three words, two of them the quote", text: "ha ha ha", quote: "ha ha", pieces: []Range{{6, 8}}, want: []Range{{3, 8}}},
-		{name: "the middle of three words, in two matches", text: "ha ha ha", quote: "ha ha", pieces: []Range{{3, 5}}},
-		{name: "the middle and the last", text: "ha ha ha", quote: "ha ha", pieces: []Range{{3, 5}, {6, 8}}, want: []Range{{3, 8}}},
-		{name: "pieces of two matches far apart", text: "go on, and then at last go on", quote: "go on", pieces: []Range{{0, 2}, {27, 29}},
-			want: []Range{{0, 5}, {24, 29}}},
-		{name: "no quote", text: "x beta", pieces: []Range{{2, 6}}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: row.text}}}}}
-			shifted := func(ranges []Range) []Range {
-				moved := make([]Range, 0, len(ranges))
-				for _, r := range ranges {
-					moved = append(moved, Range{From: r.From + start, To: r.To + start})
-				}
-				return moved
-			}
-			got, err := NewQuoteFinder(doc).FindPlainOver(row.quote, shifted(row.pieces))
-			if err != nil || !slices.Equal(got, shifted(row.want)) {
-				t.Fatalf("FindPlainOver(%q, %v) in %q = %v, %v; want %v, nil", row.quote, row.pieces, row.text, got, err, shifted(row.want))
 			}
 		})
 	}

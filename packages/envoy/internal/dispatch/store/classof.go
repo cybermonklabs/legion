@@ -23,7 +23,7 @@ const (
 // ClassOf is what sql does to rows, read from its text alone. A text of several statements has the
 // class of the one that does the most, and a text that the reader cannot read is a Write.
 func ClassOf(sql string) Class {
-	return sqlclass.Inspect(sql, MigrationFunctionClass).SentClass()
+	return statementClasses.of(sql).class
 }
 
 // MigrationFunctionClass is what a call of the SQL function name does to rows, for a function that

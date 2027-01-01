@@ -42,6 +42,9 @@ func wakingBrokerEnv(t *testing.T, databaseURL string) []string {
 		"BROKER_SECRETS_STORE=memory",
 		"BROKER_MEMORY_SECRETS_FILE=" + file,
 		"BROKER_SWEEP_SECONDS=1",
+		"BROKER_ENVOY_WAKE_LANE=",
+		"BROKER_ENVOY_WAKE_TOKEN_FILE=",
+		"BROKER_ENVOY_WAKE_NATS_URLS=",
 	}
 }
 
@@ -81,9 +84,9 @@ func notificationStream(t *testing.T, admin *nats.Conn) nats.JetStreamContext {
 	return js
 }
 
-func wakeTokenFile(t *testing.T, token string) string {
+func platformTokenFile(t *testing.T, token string) string {
 	t.Helper()
-	file := filepath.Join(t.TempDir(), "wake-token")
+	file := filepath.Join(t.TempDir(), "platform-token")
 	if err := os.WriteFile(file, []byte(token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +152,7 @@ func TestTheBrokerTellsASessionThatItsRequestExpired(t *testing.T) {
 		keys, database := testnats.NewCalloutKeys(t), storetest.URL(t)
 		hub, js := startWakeHub(t, keys, token)
 		startBroker(t, brokerOptions{Env: append(append(wakingBrokerEnv(t, database), calloutSeedEnv(t, keys)...),
-			"BROKER_NATS_URLS="+hub, "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+wakeTokenFile(t, token))})
+			"BROKER_NATS_URLS="+hub, "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+platformTokenFile(t, token))})
 		requireWakeOnTheLane(t, js, database, session)
 	})
 	t.Run("on the broker's lane, at a hub whose logins another broker answers", func(t *testing.T) {
@@ -174,7 +177,7 @@ func TestTheBrokerTellsASessionThatItsRequestExpired(t *testing.T) {
 			"BROKER_K8S_OIDC_AUDIENCE=example-broker-pod")}).Await(t, "broker: the NATS auth service is answering")
 		database := storetest.URL(t)
 		startBroker(t, brokerOptions{Env: append(wakingBrokerEnv(t, database),
-			"BROKER_ENVOY_WAKE_NATS_URLS="+hub, "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+wakeTokenFile(t, token))})
+			"BROKER_ENVOY_WAKE_NATS_URLS="+hub, "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+platformTokenFile(t, token))})
 		requireWakeOnTheLane(t, js, database, session)
 	})
 	t.Run("through the listener", func(t *testing.T) {
@@ -192,12 +195,9 @@ func TestTheBrokerTellsASessionThatItsRequestExpired(t *testing.T) {
 			_, _ = w.Write([]byte(`{"event_id":"event-of-the-listener"}`))
 		}))
 		t.Cleanup(listener.Close)
-		tokenFile, database := filepath.Join(t.TempDir(), "account-token"), storetest.URL(t)
-		if err := os.WriteFile(tokenFile, []byte("example-account-token\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		database := storetest.URL(t)
 		broker := startBroker(t, brokerOptions{Env: append(wakingBrokerEnv(t, database),
-			"BROKER_ENVOY_URL="+listener.URL, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE="+tokenFile)})
+			"BROKER_ENVOY_URL="+listener.URL, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE="+platformTokenFile(t, "example-account-token"))})
 		request, owed := overdueRequest(t, database, session)
 
 		got := testwait.Receive(t, "the listener to be sent the wake", sent)
@@ -250,12 +250,8 @@ func TestTheBrokerTellsASessionThatItsRequestExpired(t *testing.T) {
 				go hear(conn)
 			}
 		}()
-		tokenFile := filepath.Join(t.TempDir(), "wake-token")
-		if err := os.WriteFile(tokenFile, []byte("example-platform-token\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		broker := startBroker(t, brokerOptions{NoWaitForListening: true, Env: append(append(wakingBrokerEnv(t, storetest.URL(t)), calloutSeedEnv(t, testnats.NewCalloutKeys(t))...),
-			"BROKER_NATS_URLS=nats://"+hub.Addr().String(), "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+tokenFile)})
+			"BROKER_NATS_URLS=nats://"+hub.Addr().String(), "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+platformTokenFile(t, "example-platform-token"))})
 		if first := testwait.Receive(t, "the broker's logins at the hub", heard); first != authService {
 			t.Fatalf("the hub heard %s first; want %s, which can be the one that admits the wake lane", first, authService)
 		}

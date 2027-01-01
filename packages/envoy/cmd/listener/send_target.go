@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -17,6 +20,64 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
+
+// errSendRefused is the send route's answer to a send that is refused before anything acts on it. The endpoint
+// sends_resolve answers bad_request with the same words.
+type errSendRefused struct {
+	status  int
+	outcome requestOutcome
+	text    string
+	fields  []string
+}
+
+func (e *errSendRefused) Error() string { return e.text }
+
+// taskSubagentRefusal refuses a send from or to a task subagent's address, unless it is a plain direct agent
+// message. It stands apart from sendRefusal since the route answers it before its refusals of the session that
+// the caller speaks for, of the role and of the message.
+func taskSubagentRefusal(sourceSession, targetSession string, plain bool) error {
+	if plain || !isTaskSubagentAddress(strings.TrimSpace(sourceSession)) && !isTaskSubagentAddress(targetSession) {
+		return nil
+	}
+	return &errSendRefused{status: http.StatusForbidden, outcome: outcomeCapabilityRefused, text: "task subagent addresses are only for plain direct agent messages"}
+}
+
+// sendRefusal is why item, which goes out on subject under msgID, is refused before anything acts on it or reads
+// its target. The send route and the endpoint sends_resolve have no list of their own, so what one refuses the
+// other refuses too. ofCaller is the route's refusal of its caller, or nil. It is answered in its place among the
+// others, since that place decides which of two refusals a caller reads: one that may not write as Dispatch is
+// told so, and not that its sender is forged.
+func sendRefusal(d *listenerDeps, item contracts.Envelope, subject, msgID string, ofCaller error) error {
+	invalid := func(text string, fields ...string) error {
+		return &errSendRefused{status: http.StatusBadRequest, outcome: outcomeInvalidRequest, text: text, fields: fields}
+	}
+	if item.Source != "dispatch" || ofCaller == nil {
+		if refusal, field := routeSourceRefusal(d.client, item.Source, item.SourceSession, subject); refusal != "" {
+			return invalid(refusal, field)
+		}
+	}
+	if err := item.ValidateSend(); err != nil {
+		return invalid(err.Error())
+	}
+	if ofCaller != nil {
+		return ofCaller
+	}
+	if item.Source != "dispatch" {
+		if refusal := publisherSourceRefusal(item.Source); refusal != "" {
+			return invalid(refusal, "source")
+		}
+	}
+	return d.firstCopyTooLarge(item, msgID)
+}
+
+func (rec *requestRecord) refuseSend(w http.ResponseWriter, err error) {
+	var refused *errSendRefused
+	if errors.As(err, &refused) {
+		rec.refuse(w, refused.status, refused.outcome, refused.text, refused.fields...)
+		return
+	}
+	rec.refuseBusUnavailable(w, err)
+}
 
 type sendTarget struct {
 	soughtSession
@@ -122,23 +183,29 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 	return decision, nil
 }
 
-func directSendReceiver(ctx context.Context, d *listenerDeps, target sendTarget, item contracts.Envelope, send *listenerwire.DirectSend, connectedOnly bool) (epoch, streamID string) {
+func directSendReceiver(
+	ctx context.Context, d *listenerDeps, logger *logging.Logger, target sendTarget, item contracts.Envelope,
+	send *listenerwire.DirectSend, connectedOnly bool, until time.Time,
+) (epoch, streamID string) {
 	if send == nil || item.Source != "dispatch" || item.Role != "" || connectedOnly ||
 		!target.hasEntry || !sessionIsLive(target.state) || !receivesFirstHandling(target.entry) ||
 		!bus.FirstHandlingEpoch(target.entry.Epoch) || !bus.FirstHandlingKey(send.MessageID) || send.Attempt <= 0 {
 		return "", ""
 	}
-	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, directSendProofWriteBudget)
+	window, cancel := d.clk().WithDeadline(ctx, until)
 	defer cancel()
+	ctx, _ = clock.WithShownDeadline(window)
 	current, found, err := d.sessions.StoredByWriter(ctx, target.sessionID)
-	if err != nil || !found || current.Epoch != target.entry.Epoch || !receivesFirstHandling(current) {
-		return "", ""
+	if err == nil && found && current.Epoch == target.entry.Epoch && receivesFirstHandling(current) {
+		if streamID, err = d.client.StreamID(ctx); err == nil {
+			return current.Epoch, streamID
+		}
 	}
-	id, err := d.client.StreamID(ctx)
 	if err != nil {
-		return "", ""
+		logger.Warn("listener could not enroll a direct Send for its first handling",
+			slog.String("session_id", target.sessionID), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
 	}
-	return current.Epoch, id
+	return "", ""
 }
 
 func receivesFirstHandling(entry session.SessionEntry) bool {

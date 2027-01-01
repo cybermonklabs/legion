@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record/recordtest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
@@ -66,6 +67,9 @@ func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessa
 		if err == nil && !gaveUp {
 			err = errors.New("it had no open failure to give up")
 		}
+		if err == nil && given.Dropped {
+			given, err = recordtest.SeedKeptGiveUp(ctx, tx, message, deliveries, record.GiveUpBound, "the handler failed", replayNow.Add(-time.Minute))
+		}
 		return err
 	}); err != nil {
 		t.Fatalf("give up %s's message %d: %v", consumer, seq, err)
@@ -78,11 +82,15 @@ func storedUndecodable(t *testing.T, pool *pgxpool.Pool, consumer, subject strin
 	ctx := context.Background()
 	var given record.IntakeFailure
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		message := intakeTestMessage(consumer, subject, data, seq)
 		var recorded bool
 		var err error
-		given, recorded, err = record.NewStore().RecordUndecodable(ctx, tx, intakeTestMessage(consumer, subject, data, seq), 1, decodeError, replayNow.Add(-time.Minute))
+		given, recorded, err = record.NewStore().RecordUndecodable(ctx, tx, message, 1, decodeError, replayNow.Add(-time.Minute))
 		if err == nil && !recorded {
 			err = errors.New("it was recorded already")
+		}
+		if err == nil && given.Dropped {
+			given, err = recordtest.SeedKeptGiveUp(ctx, tx, message, 1, record.GiveUpUndecodable, decodeError, replayNow.Add(-time.Minute))
 		}
 		return err
 	}); err != nil {
@@ -154,6 +162,7 @@ func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	raw := migratedPool(t)
+	recordCaptureIssue(t, raw, "CAPTURE-3")
 	pool := testpg.ForProject(raw)
 	js, stream := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 1, time.Nanosecond)

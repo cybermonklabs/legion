@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -40,6 +41,7 @@ func TestTheAnchorArtifactSpellingFillCanonicalisesEveryCastableSpelling(t *test
 	logtest.SetDefault(t, records)
 	ctx := context.Background()
 	service, document := newServiceOnALetteredDocument(t)
+	facts.LetRowsDiffer(t, service.store.Pool)
 	seedServiceText(t, service, document, "Alpha beta.\n")
 
 	var longDocument string

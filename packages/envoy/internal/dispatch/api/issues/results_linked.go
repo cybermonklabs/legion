@@ -11,6 +11,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 
@@ -78,7 +79,7 @@ func (s *Server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 			checked = append(checked, other)
 		}
 	}
-	links, err := s.LinkedRepositories(ctx, q, issueKey)
+	links, err := checkkit.Of(s.Server).LinkedRepositories(ctx, q, issueKey)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +161,7 @@ func repositoriesHold(repos []string) string {
 	if len(repos) == 1 {
 		return repos[0] + " holds"
 	}
-	return core.JoinAnd(repos) + " hold"
+	return checkkit.JoinAnd(repos) + " hold"
 }
 
 type linkedReads struct {
@@ -171,19 +172,19 @@ type linkedReads struct {
 	misnamed      []string
 }
 
-func (r *linkedReads) cannotRead(link core.LinkedRepository) {
+func (r *linkedReads) cannotRead(link checkkit.LinkedRepository) {
 	r.unreadRepos = append(r.unreadRepos, link.Repo)
 	for _, number := range link.Numbers {
 		r.unreadPulls = append(r.unreadPulls, unreadPull(link.Repo, number))
 	}
 }
 
-func (r *linkedReads) cannotReadCommit(link core.LinkedRepository, number int) {
+func (r *linkedReads) cannotReadCommit(link checkkit.LinkedRepository, number int) {
 	r.unreadRepos = append(r.unreadRepos, link.Repo)
 	r.unreadCommits = append(r.unreadCommits, unreadPull(link.Repo, number))
 }
 
-func (r *linkedReads) misnamedRepository(link core.LinkedRepository) {
+func (r *linkedReads) misnamedRepository(link checkkit.LinkedRepository) {
 	r.misnamed = append(r.misnamed, link.Repo)
 }
 
@@ -201,20 +202,20 @@ func (r linkedReads) couldNotRead() string {
 		if more := len(pulls) - linkedPullRequestReads; more > 0 {
 			pulls = append(pulls[:linkedPullRequestReads:linkedPullRequestReads], fmt.Sprintf("%d more", more))
 		}
-		parts = append(parts, noun+core.JoinAnd(pulls))
+		parts = append(parts, noun+checkkit.JoinAnd(pulls))
 	}
 	switch len(r.unreadCommits) {
 	case 0:
 	case 1:
 		parts = append(parts, "the commit in the repository of the linked pull request "+r.unreadCommits[0])
 	default:
-		parts = append(parts, "the commit in the repositories of the linked pull requests "+core.JoinAnd(r.unreadCommits))
+		parts = append(parts, "the commit in the repositories of the linked pull requests "+checkkit.JoinAnd(r.unreadCommits))
 	}
 	if len(parts) == 0 {
 		return ""
 	}
 	return fmt.Sprintf("; Dispatch could not read %s: grant Dispatch's GitHub App %s, or link a readable pull request",
-		strings.Join(parts, ", and "), core.JoinAnd(r.unreadRepos))
+		strings.Join(parts, ", and "), checkkit.JoinAnd(r.unreadRepos))
 }
 
 func (r linkedReads) leftUnread() string {
@@ -236,11 +237,11 @@ func (r linkedReads) setAside() string {
 			r.misnamed[0])
 	}
 	return fmt.Sprintf("; Dispatch set aside the links to pull requests of %s, which GitHub's naming rule refuses as repositories' names",
-		core.JoinAnd(r.misnamed))
+		checkkit.JoinAnd(r.misnamed))
 }
 
 // or merged, which refuseUnknownCommit refuses the record for, to be made again.
-func (s *Server) linkedRepositoryHolds(ctx context.Context, link core.LinkedRepository, sha string, reads *linkedReads) (counts, held bool, err error) {
+func (s *Server) linkedRepositoryHolds(ctx context.Context, link checkkit.LinkedRepository, sha string, reads *linkedReads) (counts, held bool, err error) {
 	for index, number := range link.Numbers {
 		if reads.left == 0 {
 			reads.unread += len(link.Numbers) - index

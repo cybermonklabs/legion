@@ -23,6 +23,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).getHandoffBodies(arg0, arg1)
 	},
+	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/handoffs/bodies?ids={ids}"),
+
 	Read: core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: handoffBodies{}, Params: handoffBodiesQuery{},

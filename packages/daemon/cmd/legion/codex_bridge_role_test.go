@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,12 +20,20 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/codexbridge"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
 )
 
 const lifecycleFixtureEvent = `{"event":"turn-started"}` + "\n"
 
 func codexLifecycleFixture(t *testing.T, script string, stderr io.Writer) (io.WriteCloser, string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	t.Cleanup(cancel)
+	return codexLifecycleFixtureWithin(t, ctx, script, stderr)
+}
+
+func codexLifecycleFixtureWithin(t *testing.T, ctx context.Context, script string, stderr io.Writer) (io.WriteCloser, string, error) {
 	t.Helper()
 	dir := t.TempDir()
 	entry := filepath.Join(dir, "lifecycle.sh")
@@ -40,8 +49,6 @@ exec /bin/sh "$@"
 		t.Fatal(err)
 	}
 	seen := filepath.Join(dir, "consumed")
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	t.Cleanup(cancel)
 	cfg, err := codexBridgeConfig([]string{seen, "app-server"}, []string{
 		"LEGION_CODEX_ROLE_ENTRY=" + entry, "LEGION_CODEX_BUN=" + bun,
 	}, stderr)
@@ -63,7 +70,9 @@ func TestCodexLifecycleRefusesStartupWithoutReadiness(t *testing.T) {
 }
 
 func TestCodexLifecycleRequiresAckForOneConsumedEvent(t *testing.T) {
-	input, seen, err := codexLifecycleFixture(t, `printf 'ready\n'
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	t.Cleanup(cancel)
+	input, seen, err := codexLifecycleFixtureWithin(t, ctx, `printf 'ready\n'
 IFS= read -r event || exit 1
 printf '%s\n' "$event" > "$2"
 while IFS= read -r event; do :; done
@@ -71,12 +80,70 @@ while IFS= read -r event; do :; done
 	if err != nil {
 		t.Fatal(err)
 	}
+	role, ok := input.(*codexRoleInput)
+	if !ok {
+		t.Fatalf("the lifecycle input is a %T, want the Codex role input", input)
+	}
+	want, _ := ctx.Deadline()
+	if got, set := role.ctx.Deadline(); !set || !got.Equal(want) {
+		t.Fatalf("the lifecycle gives its child a context that ends at %s (deadline set: %t), want the deadline of the context it was given, %s",
+			got.Format(time.RFC3339Nano), set, want.Format(time.RFC3339Nano))
+	}
+	pipe, output := &pipeCalls{deadlinePipe: role.pipe}, &receiptDeadlines{deadlinePipe: role.output}
+	role.pipe, role.output = pipe, output
+	start := time.Now()
 	if n, err := io.WriteString(input, lifecycleFixtureEvent); n != len(lifecycleFixtureEvent) || !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("unacknowledged lifecycle event wrote %d bytes and returned %v, want a receipt deadline", n, err)
+	}
+	if len(output.set) != 1 {
+		t.Fatalf("the lifecycle write set its receipt read deadline %d times (%v), want once", len(output.set), output.set)
+	}
+	began := pipe.writeDue.Add(-codexLifecycleWriteTimeout)
+	if began.Before(start) || began.After(pipe.first) {
+		t.Fatalf("the lifecycle write set its pipe write deadline %s after the test began the write and %s after Write first used the pipe, want %s after Write began",
+			pipe.writeDue.Sub(start), pipe.writeDue.Sub(pipe.first), codexLifecycleWriteTimeout)
+	}
+	if due := output.set[0]; !due.Equal(began.Add(30 * time.Second)) {
+		t.Fatalf("the lifecycle write set its receipt read deadline %s after Write began, want 30s", due.Sub(began))
 	}
 	if got, err := os.ReadFile(seen); string(got) != lifecycleFixtureEvent || err != nil {
 		t.Fatalf("the child consumed %q, %v, want the event before it missed the receipt deadline", got, err)
 	}
+}
+
+type pipeCalls struct {
+	deadlinePipe
+	first    time.Time
+	writeDue time.Time
+}
+
+func (p *pipeCalls) called() {
+	if p.first.IsZero() {
+		p.first = time.Now()
+	}
+}
+
+func (p *pipeCalls) SetWriteDeadline(due time.Time) error {
+	p.called()
+	if p.writeDue.IsZero() {
+		p.writeDue = due
+	}
+	return p.deadlinePipe.SetWriteDeadline(due)
+}
+
+func (p *pipeCalls) Write(data []byte) (int, error) {
+	p.called()
+	return p.deadlinePipe.Write(data)
+}
+
+type receiptDeadlines struct {
+	deadlinePipe
+	set []time.Time
+}
+
+func (r *receiptDeadlines) SetReadDeadline(due time.Time) error {
+	r.set = append(r.set, due)
+	return r.deadlinePipe.SetReadDeadline(due)
 }
 
 func TestCodexLifecycleAcceptsAckAndObservesExit(t *testing.T) {
@@ -208,7 +275,45 @@ while [ "$ticks" -lt 3000 ]; do sleep 0.01; ticks=$((ticks+1)); done
 }
 
 func TestCodexBridgeStartupRefusalReachesStderrWithoutItsCredentials(t *testing.T) {
-	// Not parallel: it changes the working directory and the environment of the whole process.
+	// Not parallel: refusedCodexStartup changes the working directory and the environment of the whole process.
+	const secret = "fixture-planted-secret"
+	got := refusedCodexStartup(t, "clone https://agent:"+secret+"@github.com/o/r.git failed")
+	want := `legion codex-bridge: Codex initialize refused with error code -32603: "clone https://` + redact.URLWithCredentials + `/o/r.git failed"` + "\n"
+	if !strings.Contains(got, want) || strings.Contains(got, secret) {
+		t.Fatalf("the bridge's error output holds %q, want the line %q and not the planted credential", got, want)
+	}
+}
+
+func TestCodexBridgeCutsALongStartupRefusalAndKeepsItRedacted(t *testing.T) {
+	// Not parallel: refusedCodexStartup changes the working directory and the environment of the whole process.
+	credential := strings.Repeat("planted-credential-", codexbridge.MaxRefusalMessageBytes/16)
+	head := "clone https://" + redact.URLWithCredentials + "/o/r.git failed, then"
+	tail := "and clone https://" + redact.URLWithCredentials + "/o/s.git failed at the end"
+	message := "clone https://agent:" + credential + "@github.com/o/r.git failed, then" +
+		strings.Repeat(" the retry failed,", codexbridge.MaxRefusalMessageBytes/8) +
+		" and clone https://agent:" + credential + "@github.com/o/s.git failed at the end"
+	got := refusedCodexStartup(t, message)
+	if strings.Contains(got, "planted") || strings.Contains(got, "agent:") {
+		t.Fatalf("the bridge's error output holds a part of a planted credential: %q", got)
+	}
+	const prefix = "legion codex-bridge: Codex initialize refused with error code -32603: "
+	var shown string
+	for line := range strings.Lines(got) {
+		if quoted, ok := strings.CutPrefix(line, prefix); ok {
+			var err error
+			if shown, err = strconv.Unquote(strings.TrimSuffix(quoted, "\n")); err != nil {
+				t.Fatalf("the refusal's message is not one quoted string: %q: %v", line, err)
+			}
+		}
+	}
+	if len(shown) > codexbridge.MaxRefusalMessageBytes || !strings.HasPrefix(shown, head) || !strings.HasSuffix(shown, tail) {
+		t.Fatalf("the refusal shows %d bytes of Codex's message, want at most %d that start %q and end %q: %q",
+			len(shown), codexbridge.MaxRefusalMessageBytes, head, tail, got)
+	}
+}
+
+func refusedCodexStartup(t *testing.T, message string) string {
+	t.Helper()
 	t.Chdir(t.TempDir())
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)
@@ -216,7 +321,10 @@ func TestCodexBridgeStartupRefusalReachesStderrWithoutItsCredentials(t *testing.
 	for _, name := range []string{"LEGION_CODEX_RESUME_MARKER", "LEGION_CODEX_RESUME_THREAD_ID", "LEGION_CODEX_RESUME_TRANSCRIPT", "LEGION_CODEX_MARKETPLACE"} {
 		t.Setenv(name, "")
 	}
-	const secret = "fixture-planted-secret"
+	refusal, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const codex = `echo "$2" > said
 ticks=0
 while [ "$ticks" -lt 3000 ]; do sleep 0.01; ticks=$((ticks+1)); done
@@ -269,7 +377,7 @@ while [ "$ticks" -lt 3000 ]; do sleep 0.01; ticks=$((ticks+1)); done
 		}
 		methods <- request.Method
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"id":`+string(request.ID)+
-			`,"error":{"code":-32603,"message":"clone https://agent:`+secret+`@github.com/o/r.git failed"}}`))
+			`,"error":{"code":-32603,"message":`+string(refusal)+`}}`))
 		_, _, _ = conn.ReadMessage()
 	})}
 	t.Cleanup(func() { _ = refusing.Close() })
@@ -286,8 +394,5 @@ while [ "$ticks" -lt 3000 ]; do sleep 0.01; ticks=$((ticks+1)); done
 	default:
 		t.Fatalf("the bridge made no call to Codex: %s", &diagnostic)
 	}
-	want := `legion codex-bridge: Codex initialize refused with error code -32603: "clone https://` + redact.URLWithCredentials + `/o/r.git failed"` + "\n"
-	if got := diagnostic.String(); !strings.Contains(got, want) || strings.Contains(got, secret) {
-		t.Fatalf("the bridge's error output holds %q, want the line %q and not the planted credential", got, want)
-	}
+	return diagnostic.String()
 }

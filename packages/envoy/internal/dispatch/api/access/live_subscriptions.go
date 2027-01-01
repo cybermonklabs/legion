@@ -14,17 +14,19 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
-type runningSubscription struct {
+type RunningSubscription struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
 	agentExit *core.NatsExitWait
 }
 
-func (running *runningSubscription) Stop() {
+func (running *RunningSubscription) Stop() {
 	running.cancel()
 	if running.agentExit == nil {
 		<-running.done
@@ -33,22 +35,20 @@ func (running *runningSubscription) Stop() {
 	select {
 	case <-running.done:
 	case <-running.agentExit.Ctx.Done():
-		select {
-		case <-running.done:
-		default:
-			running.agentExit.AbandonedSubscriptions.Add(1)
-		}
 	}
 }
 
-func runSubscription(ctx context.Context, life func(ctx context.Context)) *runningSubscription {
+func (s *Server) RunSubscription(ctx context.Context, counted *duty.Work, life func(ctx context.Context)) *RunningSubscription {
 	ctx, cancel := context.WithCancel(ctx)
-	running := &runningSubscription{cancel: cancel, done: make(chan struct{})}
-	go func() {
+	running := &RunningSubscription{cancel: cancel, done: make(chan struct{})}
+	if !counted.Go(func() {
 		defer close(running.done)
 		defer cancel()
 		life(ctx)
-	}()
+	}) {
+		cancel()
+		close(running.done)
+	}
 	return running
 }
 
@@ -121,12 +121,18 @@ func (s *Server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 		} else {
 			caller, readerEpoch, err = s.liveSocketReader(ctx, socket, false)
 		}
+		var missesProject bool
+		if err == nil {
+			missesProject, err = core.MissesProject(ctx, s.Deps.Store.Pool, *caller.Viewer)
+		}
 		if err != nil {
-			slog.Error("dispatch: live socket could not read the projects its caller sees", apirefusal.LogFields(err)...)
+			if !store.EndedByClient(ctx, err) {
+				slog.Error("dispatch: live socket could not read the projects its caller sees", apirefusal.LogFields(err)...)
+			}
 			socket.Send(core.LiveRefusal(sub, apicode.InternalError, "the subscription could not read the projects its caller sees"))
 			return
 		}
-		subscription := core.DeliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller, ReaderEpoch: readerEpoch}
+		subscription := core.DeliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller, MissesProject: missesProject, ReaderEpoch: readerEpoch}
 		if kind == core.LegionBoardView {
 			subscription.Visible = caller.Viewer.Sees
 		}
@@ -172,11 +178,9 @@ func (s *Server) endLive(socket *core.LiveSocket, sub string, held *core.LiveSub
 		return
 	}
 	held.Streamed.Stream.Stopped.Store(true)
-	socket.Ending.Add(1)
-	go func() {
-		defer socket.Ending.Done()
+	socket.Ending.Go(func() {
 		held.Streamed.Running.Stop()
-	}()
+	})
 }
 
 func (s *Server) endLiveSubscriptions(socket *core.LiveSocket) {

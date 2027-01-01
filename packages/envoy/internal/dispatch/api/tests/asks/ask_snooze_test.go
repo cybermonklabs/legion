@@ -12,21 +12,18 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/inbox"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model/payloadcases"
 )
 
 func inboxSnoozes(t *testing.T, handler http.Handler, login string) map[string]*string {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, login)
-	if response.Code != http.StatusOK {
-		t.Fatalf("read %s inbox: status=%d body=%s", login, response.Code, response.Body.String())
-	}
-	rows := apitest.DecodeBody[[]struct {
+	rows := inboxAsks[struct {
 		ID           string  `json:"id"`
 		SnoozedUntil *string `json:"snoozed_until"`
-	}](t, response)
+	}](t, handler, login)
 	snoozes := map[string]*string{}
 	for _, row := range rows {
 		snoozes[row.ID] = row.SnoozedUntil
@@ -49,9 +46,9 @@ func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 		t.Fatalf("create issue: status=%d body=%s", issueResponse.Code, issueResponse.Body.String())
 	}
 	issue := apitest.DecodeBody[model.Issue](t, issueResponse)
-	issueAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Issue question")
+	issueAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Issue question")
 	artifact := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
-	documentAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v1/artifacts/"+artifact.ID+"/asks", "Document question")
+	documentAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v2/artifacts/"+artifact.ID+"/asks", "Document question")
 
 	before := inboxSnoozes(t, handler, "alice")
 	if got, listed := before[issueAsk]; !listed || got != nil {
@@ -66,7 +63,7 @@ func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 		if saved.Code != http.StatusOK {
 			t.Fatalf("snooze %s: status=%d body=%s", askID, saved.Code, saved.Body.String())
 		}
-		if got := apitest.DecodeBody[core.MarkV2ForTest](t, saved).SnoozedUntil; got == nil || !apitest.ParseTimestamp(t, *got).Equal(until) {
+		if got := apitest.DecodeBody[inbox.MarkV2ForTest](t, saved).SnoozedUntil; got == nil || !apitest.ParseTimestamp(t, *got).Equal(until) {
 			t.Fatalf("snooze %s answered %s, want snoozed_until %s", askID, saved.Body.String(), until.Format(time.RFC3339Nano))
 		}
 	}
@@ -118,7 +115,7 @@ func TestAskSnoozeHoldsOnePersonUnderAnyCasing(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Casing", "spec")
-	askID := apitest.CreateSnoozeAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Which approach?")
+	askID := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Which approach?")
 	until := time.Now().UTC().Add(4 * time.Hour).Truncate(time.Millisecond)
 
 	if saved := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/ask/"+askID, map[string]any{
@@ -149,9 +146,9 @@ func TestAskSnoozeAnnouncesItselfToItsWriterAlone(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-	issueAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Issue question")
+	issueAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Issue question")
 	document := testserver.CreateProjectDocument(t, handler, "CORE", "Runbook", "# Runbook\n")
-	documentAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "Document question")
+	documentAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v2/artifacts/"+document.ID+"/asks", "Document question")
 	until := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Millisecond)
 	snooze := func(askID, login string, at time.Time) {
 		t.Helper()
@@ -169,7 +166,7 @@ func TestAskSnoozeAnnouncesItselfToItsWriterAlone(t *testing.T) {
 	}
 	snooze(issueAsk, "bob", until.Add(time.Hour))
 	snooze(documentAsk, "bob", until.Add(time.Hour))
-	if response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{"pinned": true}, "bob"); response.Code != http.StatusOK {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/issue/"+issue.Key, map[string]any{"pinned": true}, "bob"); response.Code != http.StatusOK {
 		t.Fatalf("bob pins the issue: status=%d body=%s", response.Code, response.Body.String())
 	}
 
@@ -223,7 +220,7 @@ func TestAgentReplyLeavesASnoozeIntact(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Snoozed", "spec")
-	askID := apitest.CreateSnoozeAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Which approach?")
+	askID := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Which approach?")
 	if noted := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Working on it.", "ask_id": askID, "turn": "agent", "actor": apitest.SessionActor(),
 	}); noted.Code != http.StatusCreated {
@@ -242,15 +239,11 @@ func TestAgentReplyLeavesASnoozeIntact(t *testing.T) {
 		t.Fatalf("agent reply: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read inbox: status=%d body=%s", response.Code, response.Body.String())
-	}
-	rows := apitest.DecodeBody[[]struct {
+	rows := inboxAsks[struct {
 		ID           string  `json:"id"`
 		WaitingOn    string  `json:"waiting_on"`
 		SnoozedUntil *string `json:"snoozed_until"`
-	}](t, response)
+	}](t, handler, "alice")
 	if len(rows) != 1 || rows[0].ID != askID {
 		t.Fatalf("inbox rows = %#v, want the one snoozed ask", rows)
 	}
@@ -278,7 +271,7 @@ func TestInboxSurfacesASnoozeWhoseMomentHasPassed(t *testing.T) {
 		t.Fatalf("create issue: status=%d body=%s", issueResponse.Code, issueResponse.Body.String())
 	}
 	issue := apitest.DecodeBody[model.Issue](t, issueResponse)
-	askID := apitest.CreateSnoozeAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Issue question")
+	askID := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Issue question")
 
 	lapsed := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -311,7 +304,7 @@ func TestAskSnoozeRefusesBadInputAndACredentialWithoutThePersonScope(t *testing.
 		t.Fatalf("create issue: status=%d body=%s", issueResponse.Code, issueResponse.Body.String())
 	}
 	issue := apitest.DecodeBody[model.Issue](t, issueResponse)
-	askID := apitest.CreateSnoozeAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Issue question")
+	askID := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Issue question")
 	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
 
 	for _, probe := range []struct {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
@@ -48,7 +49,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 	r.Attach(database.Pool)
 	reader := cievents.StoreReader{Queryer: database.Pool}
 	const repo = "acme/widgets"
-	absent := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult, ciCase: core.CiCaseAbsentForTest, proved: true}
+	absent := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult, ciCase: checkkit.CiCaseAbsentForTest, proved: true}
 	yes := ciStateWant{state: model.PassStandsYes, ciCase: "success", roles: []string{core.CiResultRoleForTest}, proved: true}
 	fail := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonFail, ciCase: "failure", proved: true}
 	at := func(d time.Duration) string { return contracts.CIOKEvidenceEnd.Add(d).Format(time.RFC3339) }
@@ -107,11 +108,11 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 	} {
 		base := 600 + 10*index
 		sha := apitest.CiRecordSHA(base)
-		prs := []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: base})}
+		prs := []checkkit.CheckStatePullRequestForTest{*checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: base})}
 		if row.prs != nil {
 			prs = nil
 			for _, offset := range row.prs {
-				prs = append(prs, *core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: base + offset}))
+				prs = append(prs, *checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: base + offset}))
 			}
 		}
 		for _, w := range row.runs {
@@ -140,7 +141,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 			}})
 		}
 		checks := []displaymodel.CheckBlock{apitest.StateCheckBlock("k-ci", row.runs[0].job)}
-		head := *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: repo, Sha: sha, Checks: checks, PullRequests: prs})
+		head := *checkkit.NewCheckStateHeadForTest(checkkit.CheckStateHeadFieldsForTest{Repo: repo, Sha: sha, Checks: checks, PullRequests: prs})
 		answers, err := delivery.CheckStatesCIAtForTest(t.Context(), reader, cievents.DispatchChecks{}, head)
 		if err != nil {
 			t.Fatalf("%s: the read answered %v", row.name, err)
@@ -148,7 +149,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 		answer, proved := answers["k-ci"]
 		if got := stateOfCheck(checks[0], head, answer, proved); got.state != row.want.state || got.reason != row.want.reason ||
 			got.ciCase != row.want.ciCase || got.proved != row.want.proved || !slices.Equal(got.roles, row.want.roles) {
-			t.Fatalf("%s: k-ci is %+v, want %+v (the read: %+v)", row.name, got, row.want, core.CheckStateCICiForTest(&answer))
+			t.Fatalf("%s: k-ci is %+v, want %+v (the read: %+v)", row.name, got, row.want, checkkit.CheckStateCICiForTest(&answer))
 		}
 	}
 }
@@ -157,7 +158,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOnInLegacyMode(t *
 	t.Parallel()
 	r := apitest.NewListenerCIRig(t)
 	const owner, repo = "acme", "widgets"
-	absent := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult, ciCase: core.CiCaseAbsentForTest, proved: true}
+	absent := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult, ciCase: checkkit.CiCaseAbsentForTest, proved: true}
 	yes := ciStateWant{state: model.PassStandsYes, ciCase: "success", roles: []string{core.CiResultRoleForTest}, proved: true}
 	fail := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonFail, ciCase: "failure", proved: true}
 	at := func(d time.Duration) string { return contracts.CIOKEvidenceEnd.Add(d).Format(time.RFC3339) }
@@ -216,11 +217,11 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOnInLegacyMode(t *
 	} {
 		base := 600 + 10*index
 		sha := apitest.CiRecordSHA(base)
-		prs := []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: base})}
+		prs := []checkkit.CheckStatePullRequestForTest{*checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: base})}
 		if row.prs != nil {
 			prs = nil
 			for _, offset := range row.prs {
-				prs = append(prs, *core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: base + offset}))
+				prs = append(prs, *checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: base + offset}))
 			}
 		}
 		for _, w := range row.runs {
@@ -240,7 +241,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOnInLegacyMode(t *
 			r.WorkflowRun(owner, repo, number, sha, id, apitest.CiWorkflowPath, "pull_request", id, 1, apitest.CiAttemptStartedAt)
 		}
 		checks := []displaymodel.CheckBlock{apitest.StateCheckBlock("k-ci", row.runs[0].job)}
-		head := *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: owner + "/" + repo, Sha: sha, Checks: checks, PullRequests: prs})
+		head := *checkkit.NewCheckStateHeadForTest(checkkit.CheckStateHeadFieldsForTest{Repo: owner + "/" + repo, Sha: sha, Checks: checks, PullRequests: prs})
 		answers, _, _, err := delivery.CheckStatesListenerCIAtForTest(t.Context(), r.Reader, head)
 		if err != nil {
 			t.Fatalf("%s: the read answered %v", row.name, err)
@@ -248,7 +249,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOnInLegacyMode(t *
 		answer, proved := answers["k-ci"]
 		if got := stateOfCheck(checks[0], head, answer, proved); got.state != row.want.state || got.reason != row.want.reason ||
 			got.ciCase != row.want.ciCase || got.proved != row.want.proved || !slices.Equal(got.roles, row.want.roles) {
-			t.Fatalf("%s: k-ci is %+v, want %+v (the read: %+v)", row.name, got, row.want, core.CheckStateCICiForTest(&answer))
+			t.Fatalf("%s: k-ci is %+v, want %+v (the read: %+v)", row.name, got, row.want, checkkit.CheckStateCICiForTest(&answer))
 		}
 	}
 }

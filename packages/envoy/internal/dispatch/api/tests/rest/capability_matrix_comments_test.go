@@ -19,8 +19,10 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const matrixComments = "MXCOM"
@@ -147,7 +149,7 @@ func TestACheckJudgesAStateACommentHoldsAlreadyAsItsCallDoes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			step := *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+			step := *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
 				Route: &route, Path: strings.Replace(route.Pattern, "{id}", row.id, 1), Values: core.StepPathForTest{"id": row.id}, Body: body,
 			})
 			advice := testserver.DirectStepAdvice(t, rig.Check, rig.class, step)
@@ -219,7 +221,7 @@ func TestEachOwnerlessCommentGateIsJudgedAtItsLayer(t *testing.T) {
 							core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{"id": row.id}}), nil)
 						judge := testserver.JudgeVerdict(t, served, request, judged, err)
 						if gate != judge || gate.Passed != row.passes ||
-							!gate.Passed && (api.HandlerRefusalStatusForTest(&gate.Refusal) != http.StatusForbidden || api.HandlerRefusalCodeForTest(&gate.Refusal) != "THREAD_FORBIDDEN") {
+							!gate.Passed && (requestkit.HandlerRefusalStatusForTest(&gate.Refusal) != http.StatusForbidden || requestkit.HandlerRefusalCodeForTest(&gate.Refusal) != "THREAD_FORBIDDEN") {
 							t.Errorf("the gate answers %+v and its judge %+v, want both to pass %t or refuse 403 THREAD_FORBIDDEN", gate, judge, row.passes)
 						}
 					})
@@ -529,6 +531,7 @@ func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error
 		return err
 	}
 	apitest.RequireTaken(t, "accept the suggestion", fill.AsPerson(t, http.MethodPost, "/api/v1/comments/"+accepted+"/accept", nil), http.StatusOK)
+	facts.LetRowsDiffer(t, fill.database.Pool)
 	for _, anchored := range []struct {
 		id, artifact, body   string
 		onDocument, resolved bool
@@ -848,6 +851,40 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_resolve_comment", state: "ownerless-comment",
 		targets: map[string]string{"comment": matrixOwnerlessComment},
 		want:    matrixOwnerlessCommentWant},
+
+	{tool: "dispatch_follow", state: "open-comment",
+		targets: map[string]string{"comment": matrixOpenComment},
+		want:    matrixAskFollowWant(apitest.WantAllowed(), nil)},
+	{tool: "dispatch_follow", state: "comment-in-an-asks-thread",
+		targets: map[string]string{"comment": matrixAskThreadComment},
+		want:    matrixAskFollowWant(apitest.WantDenied("ASK_THREAD"), nil)},
+	{tool: "dispatch_follow", state: "comment-for-another-session",
+		targets: map[string]string{"comment": matrixOpenCommentForActor}, policy: map[string]any{"actor": matrixOtherSession},
+		added: map[string]any{"actor": matrixOtherSession},
+		want:  matrixAskFollowWant(apitest.WantDenied("ACTOR_SESSION_MISMATCH"), nil)},
+	{tool: "dispatch_follow", state: "missing-comment",
+		targets: map[string]string{"comment": capabilityMissingID},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
+	{tool: "dispatch_follow", state: "private-comment",
+		targets: map[string]string{"comment": apitest.CapabilityPrivateComment},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate)},
+
+	{tool: "dispatch_unfollow", state: "comment-never-followed",
+		targets: map[string]string{"comment": matrixDocumentComment},
+		want:    matrixAskFollowWant(apitest.WantAllowed(), nil)},
+	{tool: "dispatch_unfollow", state: "comment-in-an-asks-thread",
+		targets: map[string]string{"comment": matrixAskThreadComment},
+		want:    matrixAskFollowWant(apitest.WantDenied("ASK_THREAD"), nil)},
+	{tool: "dispatch_unfollow", state: "comment-for-another-session",
+		targets: map[string]string{"comment": matrixOpenCommentForActor}, policy: map[string]any{"actor": matrixOtherSession},
+		added: map[string]any{"actor": matrixOtherSession},
+		want:  matrixAskFollowWant(apitest.WantDenied("ACTOR_SESSION_MISMATCH"), nil)},
+	{tool: "dispatch_unfollow", state: "missing-comment",
+		targets: map[string]string{"comment": capabilityMissingID},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
+	{tool: "dispatch_unfollow", state: "private-comment",
+		targets: map[string]string{"comment": apitest.CapabilityPrivateComment},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate)},
 }
 
 func matrixWithProvingSession(byClass map[string]apitest.MatrixWant) map[string]apitest.MatrixWant {

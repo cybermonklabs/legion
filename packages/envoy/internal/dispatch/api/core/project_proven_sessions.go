@@ -20,10 +20,10 @@ func ReadProvenSessionsShared(ctx context.Context, tx pgx.Tx, project string) (b
 	if err := lockProvenSessionsShared(ctx, tx, project); err != nil {
 		return false, err
 	}
-	return readProvenSessions(ctx, tx, project)
+	return ReadProvenSessions(ctx, tx, project)
 }
 
-func readProvenSessions(ctx context.Context, q Queryer, project string) (bool, error) {
+func ReadProvenSessions(ctx context.Context, q Queryer, project string) (bool, error) {
 	var on bool
 	if err := q.QueryRow(ctx, `select proven_sessions from projects where key = $1`, project).Scan(&on); err != nil {
 		return false, fmt.Errorf("read the proven-sessions setting of %s: %w", project, err)

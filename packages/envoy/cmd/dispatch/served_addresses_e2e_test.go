@@ -33,6 +33,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
 	"github.com/cybermonklabs/legion/packages/envoy/hosttool"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
@@ -43,6 +44,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 const (
@@ -100,12 +102,13 @@ type e2eRig struct {
 	issuer                string
 	atServed, atCanonical e2eClient
 	agent                 *ciphertokentest.Caller
+	brokerTokenGiveUp     string
 	binary                string
 }
 
 func newE2ERig(t *testing.T) *e2eRig {
 	t.Helper()
-	rig := &e2eRig{broker: ciphertokentest.NewStubBroker(t), accountToken: writeFile(t, "account-token", e2eAccountToken), agent: ciphertokentest.NewCaller(t)}
+	rig := &e2eRig{broker: ciphertokentest.NewStubBroker(t), accountToken: writeFile(t, "account-token", e2eAccountToken), agent: ciphertokentest.NewCaller(t), brokerTokenGiveUp: clock.DeadlineAt(testwait.GiveUpAt(t)).String()}
 	rig.pool, rig.caPEM, rig.serving = e2eCertificates(t)
 	rig.holds("served-agents", e2eBrokerToken, rig.agent)
 	rig.atServed = e2eClient{id: "dispatch-at-b", secret: e2eRandom(t), callback: e2eServed + "/auth/callback"}
@@ -179,6 +182,7 @@ func (r *e2eRig) settings(client e2eClient) map[string]string {
 		"DISPATCH_SIGNIN_GROUP":                     e2eGroup,
 		"DISPATCH_AGENT_SECRETS_URL":                r.broker.Server.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": r.accountToken,
+		"DISPATCH_TEST_BROKER_TOKEN_GIVE_UP":        r.brokerTokenGiveUp,
 	}
 }
 
@@ -473,6 +477,23 @@ func (s *e2eServer) servedSignIn(t *testing.T) ([]e2eObservation, *http.Cookie) 
 func e2eProof(t *testing.T, caller *ciphertokentest.Caller, origin, token string) http.Header {
 	t.Helper()
 	return signedProof(t, caller, http.MethodGet, origin+"/api/v1/whoami", token)
+}
+
+func runtimeSource(t *testing.T) string {
+	t.Helper()
+	dir, err := testcheckout.Find()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Clean(filepath.Join(dir, "../../../.."))
+}
+
+func runtimeFixture(t *testing.T, path string) string {
+	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return testcheckout.Runfile(path)
+	}
+	return filepath.Join(runtimeSource(t), path)
 }
 
 const dispatchCLIEnv = "DISPATCH_TEST_CLI"

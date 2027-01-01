@@ -49,3 +49,20 @@ func TestResumeFromResumesOnlyWhileTheStreamHoldsEveryRevisionSinceTheLastRead(t
 		})
 	}
 }
+
+func TestOnlyAGrownMaxAgeLetsALaterReadResume(t *testing.T) {
+	t.Parallel()
+	for gap, lasting := range map[string]bool{
+		"":             false,
+		GapMaxAgeGrown: false,
+		GapNoRead:      true,
+		GapRecreated:   true,
+		GapWentBack:    true,
+		GapEmptied:     true,
+		GapRemoved:     true,
+	} {
+		if got := Lasting(gap); got != lasting {
+			t.Errorf("Lasting(%q) = %t, want %t", gap, got, lasting)
+		}
+	}
+}

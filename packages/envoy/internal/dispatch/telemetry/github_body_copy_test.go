@@ -12,13 +12,14 @@ import (
 )
 
 // events.github_deliveries holds a delivery once, from its own envelope. The listener's body copy
-// of the delivery (contracts.GithubBodyKind, on notifications.github.<owner>.<repo>.body) is the
-// same envelope under another subject, so it has the delivery's key: a typed row of it would be
-// read beside the delivery's own row, through events.github_deliveries_public, which reads the
-// table without FINAL, and counted twice in events.bus_freshness until ClickHouse merged the two.
-// The raw table events.bus keeps the copy. The deliveries go in as the reader inserts them, one
-// message at a time, with the table's merges stopped, so no merge hides a second row. The control
-// is a push to a tag named body: its own subject ends in ".body" too, and the typed table keeps it.
+// of the delivery (contracts.GithubBodyKind, on notifications.github.<owner>.<repo>.body) is its
+// envelope with the whole body under another subject, so it has the delivery's key: a typed row of
+// it would be read beside the delivery's own row, through events.github_deliveries_public, which
+// reads the table without FINAL, and counted twice in events.bus_freshness until ClickHouse merged
+// the two. The raw table events.bus keeps the copy. The deliveries go in as the reader inserts
+// them, one message at a time, with the table's merges stopped, so no merge hides a second row. The
+// control is a push to a tag named body: its own subject ends in ".body" too, and the typed table
+// keeps it.
 // The typed table also leaves out repository cache notifications, which the raw table keeps.
 //
 //nolint:paralleltest // migratedStore leases one shared event store and refuses concurrent tests.

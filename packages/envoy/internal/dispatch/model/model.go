@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/posts"
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/blockwire"
@@ -29,9 +30,9 @@ const (
 	// ScopeP0 is the right to make work P0. Setting an issue's own priority to 0 needs it unless
 	// that priority is already 0. A move under another parent or a clear of the issue's own
 	// priority needs it if the issue, or a descendant that inherits its priority, goes to P0
-	// (api's decidePatchP0). A detach never makes an issue P0.
+	// (api's DecidePatchP0). A detach never makes an issue P0.
 	// A new issue with no priority of its own under a parent that reads P0 needs the scope too,
-	// unless the writer's session is that parent's architect (api's refuseNewChildP0WithoutScope).
+	// unless the writer's session is that parent's architect (api's RefuseNewChildP0WithoutScope).
 	// A broker credential that proves the controller session of the written issue's project can
 	// make these P0 writes without the scope, subject to the credential's project restriction.
 	// A person's own sign-in holds it. A personal token holds it only where its maker
@@ -121,8 +122,9 @@ func (a *ActorAct) Holds(scope string) bool {
 
 // Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
-// only read. A pointer, so Actor stays comparable with ==, which this package's callers and its
-// tests rely on.
+// only read. LostProjects is a broker token that listed projects and may reach none of them any
+// more, which one that never listed any is not. A pointer, so Actor stays comparable with ==, which
+// this package's callers and its tests rely on.
 type Credential struct {
 	Scopes               []string
 	Session              string
@@ -141,6 +143,7 @@ type Credential struct {
 	BoxMachine           string `json:"-"`
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
+	LostProjects         bool
 	ResultsOnly          bool
 	CI                   *cipheroauth.Run
 	DeploysOnly          bool
@@ -174,8 +177,9 @@ func (c *Credential) IsPerson() bool {
 // that token and never from a request body. It is nil for every other
 // credential and for a token whose scope names no single project. A token that
 // names a project writes every project's objects that a credential naming none
-// may write, a private project it does not name excepted. A target that
-// resolves to no project or to nothing is refused it (api/project_scope.go).
+// may write, except a private project that it does not name or that the person
+// it acts for does not see. A target that resolves to no project or to nothing
+// is refused it (api/usecases/project_scope.go).
 type Actor struct {
 	Kind       string       `json:"kind"`
 	ID         string       `json:"id"`
@@ -454,12 +458,7 @@ func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 }
 
 // AnchorInput selects document text by quote or identifies a browser-owned mark.
-type AnchorInput struct {
-	Artifact   string  `json:"artifact" required:"true"`
-	Quote      *string `json:"quote,omitempty"`
-	Occurrence *int    `json:"occurrence,omitempty"`
-	MarkID     *string `json:"mark_id,omitempty"`
-}
+type AnchorInput = posts.AnchorInput
 
 //carry:part projects_model.go
 
@@ -586,6 +585,7 @@ const (
 // read response rather than in it. Every field is null for an issue with no route; RouteHolder
 // names the session when RouteStatus is RouteLive or RouteHolderUnresponsive - the route reaches
 // that session either way - and RouteStatusReason says why only when RouteStatus is RouteUnknown.
+// To a reader who may not see that session, RouteStatus is RouteNoHolder.
 type IssueRouteReach struct {
 	RouteStatus       *string `json:"route_status"`
 	RouteHolder       *string `json:"route_holder"`
@@ -634,7 +634,7 @@ type Artifact struct {
 // ArtifactSlug is the slug Dispatch gives an artifact named name, the word its reference key and
 // every `dispatch://.../artifact/<slug>` reference to it name: the name lower-cased, each run of
 // other characters one dash, no dash at either end, and "artifact" for a name that leaves nothing.
-// An upload's slug (api's nextArtifactSlug) and a priority's id taken from its title
+// An upload's slug (api's NextArtifactSlug) and a priority's id taken from its title
 // (priorityIDFromTitle) are spelled by it.
 func ArtifactSlug(name string) string {
 	var slug strings.Builder
@@ -661,7 +661,7 @@ func ArtifactSlug(name string) string {
 // the one place the two spellings are written. Everything that asks what part a document plays is
 // built from it — api's documentRole, which writes the role on a new row, the SQL predicates that
 // hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
-// read, and documentRoleOf, which names the part one row plays. Read it, never write it.
+// read, and DocumentRoleOf, which names the part one row plays. Read it, never write it.
 var RoleDocumentSlugs = map[string]string{
 	ArtifactRoleVerification: "verification-md",
 	ArtifactRolePlan:         "plan-md",
@@ -1847,10 +1847,11 @@ var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
-// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload). A build that adds
-// none says so with an empty list rather than none, so a reader tells it from a build of an
+// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload) and
+// `result.recorded`'s `request_id`, `attempt_id` and `ran` (CheckResultEventPayload). A build that
+// adds none says so with an empty list rather than none, so a reader tells it from a build of an
 // earlier release.
-var RecordEventFields = []string{"handoff.recorded:waits_for"}
+var RecordEventFields = []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran"}
 
 // StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
 // workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for
@@ -1905,7 +1906,7 @@ type ReferenceLink struct {
 // reads `?to=` and `?from=` of its Ref.
 //
 // Kind is one of the node kinds a read of the graph answers - the kinds the read registry holds a
-// loader for (refs.ResolvableKinds) - and the OpenAPI document closes it over them: a kind a later
+// loader for (refs.ResolvesNodeKind) - and the OpenAPI document closes it over them: a kind a later
 // build resolves is a member that build adds, and api's TestTheGraphNodeKindEnumIsTheRegistrysKinds
 // holds the tag to the registry. A kind the registry holds a predicate for and no loader, a
 // supertag or an attribute of the block schema, is the kind of no node an answer carries, so the

@@ -138,9 +138,9 @@ func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	key := record.LaunchKey{Claim: agent, Generation: 2}
 	called := false
-	engine.cfg.ReadTotals = func(_ context.Context, agents []claim.Token) (FactReads, FactPendingFinals) {
+	engine.cfg.ReadTotals = func(_ context.Context, agents []claim.Token, _ bool) (FactReads, FactPendingFinals, FactSkippedReads) {
 		called = slices.Contains(agents, agent)
-		return nil, FactPendingFinals{key: true}
+		return nil, FactPendingFinals{key: true}, nil
 	}
 	fact := intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: agent, Reason: "the harness exited"}
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", "pending-final-end", fact, pendingFinalEnd{Engine: engine, agent: agent}); err != nil {
@@ -203,7 +203,7 @@ func TestAnEndFactAwaitsTheFinalOfALaunchSupersededAfterSampling(t *testing.T) {
 	engine.cfg.Clock = func() time.Time { return run.StartedAt.Add(time.Minute) }
 	var snapshot record.LaunchRead
 	sampled := false
-	engine.cfg.ReadTotals = func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals) {
+	engine.cfg.ReadTotals = func(ctx context.Context, agents []claim.Token, _ bool) (FactReads, FactPendingFinals, FactSkippedReads) {
 		if sampled || !slices.Contains(agents, agent) {
 			t.Fatalf("fact sampler called again (%t) or missing its worker %s in %v", sampled, agent, agents)
 		}
@@ -223,7 +223,7 @@ func TestAnEndFactAwaitsTheFinalOfALaunchSupersededAfterSampling(t *testing.T) {
 			}
 			return records.KeepFinal(ctx, tx, launch(4), read(1, 3*time.Second), "")
 		})
-		return FactReads{launch(3): snapshot}, nil
+		return FactReads{launch(3): snapshot}, nil, nil
 	}
 	got := complete(t, pool, engine, "superseded-final-end", intake.HandoffComplete{
 		Issue: issue, Generation: run.Ref.Generation(), Task: run.Ref.Task().String(), Role: run.Role, Claim: agent,

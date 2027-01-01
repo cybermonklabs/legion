@@ -10,19 +10,20 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
-// TestMaintenanceIdentitiesShareThePrefixAndFit: every maintenance backend's application_name
-// starts with the prefix the repair gate reads, names a kind of its own after it, and
-// fits in the 63 bytes PostgreSQL keeps of an application_name (NAMEDATALEN − 1), so the server
-// never truncates one into another.
-func TestMaintenanceIdentitiesShareThePrefixAndFit(t *testing.T) {
+// TestMaintenanceIdentitiesDifferAndFit: every maintenance backend's application_name is one of an
+// index build's two or starts with the prefix the repair gate reads and names a kind after it. Each
+// is a name of its own and fits in the 63 bytes PostgreSQL keeps of an application_name
+// (NAMEDATALEN − 1), so the server never truncates one into another.
+func TestMaintenanceIdentitiesDifferAndFit(t *testing.T) {
 	t.Parallel()
 	seen := map[string]bool{}
 	for _, name := range []string{
-		MaintenanceIndexBuildApplication,
+		IndexBuildApplication,
+		SearchBM25BuildApplication,
 		MeaningVectorPassApplicationName,
 	} {
 		kind, found := strings.CutPrefix(name, MaintenanceApplicationPrefix)
-		if !found || kind == "" {
+		if build := name == IndexBuildApplication || name == SearchBM25BuildApplication; !build && (!found || kind == "") {
 			t.Errorf("%q does not start with %q and name a kind after it", name, MaintenanceApplicationPrefix)
 		}
 		if len(name) > 63 {
@@ -36,7 +37,7 @@ func TestMaintenanceIdentitiesShareThePrefixAndFit(t *testing.T) {
 }
 
 // TestAServerIndexBuildCarriesTheMaintenanceIdentity: while a search index build runs, its backend's
-// application_name is dispatch-maintenance:index-build, so a repair gate leaves it out
+// application_name is IndexBuildApplication, so a repair gate leaves it out
 // (MaintenanceBackend). Its connection never goes back to the pool: once the build has ended, every
 // connection the pool of two can give, the one that ran the build's reads among them, carries the
 // pool's own name, read before the build. A connection that went back would carry the build's.
@@ -48,7 +49,7 @@ func TestAServerIndexBuildCarriesTheMaintenanceIdentity(t *testing.T) {
 	if err := s.Pool.QueryRow(ctx, `select current_setting('application_name')`).Scan(&own); err != nil {
 		t.Fatal(err)
 	}
-	if own == MaintenanceIndexBuildApplication {
+	if own == IndexBuildApplication {
 		t.Fatalf("the pool's own name is %q, the build's, so the test cannot tell the two apart", own)
 	}
 	slow := slowSearchIndex(t, s, false)
@@ -68,8 +69,8 @@ func TestAServerIndexBuildCarriesTheMaintenanceIdentity(t *testing.T) {
 		from pg_stat_activity a where a.pid = $1`, pid).Scan(&name, &maintenance); err != nil {
 		t.Fatal(err)
 	}
-	if name != MaintenanceIndexBuildApplication || !maintenance {
-		t.Errorf("the building backend %d is named %q (a maintenance backend: %t), want %q", pid, name, maintenance, MaintenanceIndexBuildApplication)
+	if name != IndexBuildApplication || !maintenance {
+		t.Errorf("the building backend %d is named %q (a maintenance backend: %t), want %q", pid, name, maintenance, IndexBuildApplication)
 	}
 	got := testwait.Receive(t, "the build's answer", answered)
 	if got.err != nil || !slices.Equal(got.built, []SearchIndexBuildResult{{Name: slow.Name, Outcome: SearchIndexBuilt}}) {

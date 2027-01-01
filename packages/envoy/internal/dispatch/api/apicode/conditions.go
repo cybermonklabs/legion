@@ -27,8 +27,9 @@ var (
 
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
-// version a Define body names (POST /api/v2/definitions's version) that its document does not
-// have, which the version routes answer the same way.
+// version a Define body names (POST /api/v2/definitions's version), or the query of GET
+// /api/v2/artifacts/{id}/spec-form names, that its document does not have, which the version routes
+// answer the same way.
 var (
 	//carry:part issues_conditions.go
 	//carry:part projects_conditions.go

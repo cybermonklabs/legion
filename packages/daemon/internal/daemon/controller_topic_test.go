@@ -19,6 +19,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/dispatchtest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/notify"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
@@ -31,7 +32,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/treelifecycle"
 )
 
-func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResendTheArchitects(t *testing.T) {
+func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheControllerNothing(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
@@ -109,14 +110,6 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		}
 		hostWorkspace(t, cfg.StateDir, "acme/widgets", issue)
 	}
-	rowsOf := func(issue string) int {
-		t.Helper()
-		var rows int
-		if err := pool.QueryRow(context.Background(), "select count(*) from outbox where issue = $1", issue).Scan(&rows); err != nil {
-			t.Fatalf("count the outbox rows of %s: %v", issue, err)
-		}
-		return rows
-	}
 	noticeRowsOf := func(issue string) int {
 		t.Helper()
 		var rows int
@@ -163,7 +156,18 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 			payload, payload.Failure, want, want.Failure)
 	}
 
-	failed := cfg.Project + "-2"
+	var plannerState string
+	var plannerExhausted bool
+	if err := pool.QueryRow(context.Background(), "select state, exhausted_at is not null from claims where issue = $1 and role = $2",
+		held, string(claim.RolePlanner)).Scan(&plannerState, &plannerExhausted); err != nil {
+		t.Fatalf("read the planner's claim row: %v", err)
+	}
+	if plannerState != string(supervise.StateFailed) || !plannerExhausted {
+		t.Fatalf("the planner's claim row = state %q, exhausted_at set %v; want state failed, the state a daemon of the previous release reads, with exhausted_at set",
+			plannerState, plannerExhausted)
+	}
+
+	failing := cfg.Project + "-2"
 	owedAndPaid := func() (owed, paid uint64) {
 		passes.mu.Lock()
 		defer passes.mu.Unlock()
@@ -176,38 +180,39 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		paidBefore = paid
 		return quiet
 	})
-	runningTree(failed, treelifecycle.AuthorityOperator)
-	died := "worker-died on " + failed
-	listener.refuseFirstOf(controllerTopic, died, 2)
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
+	runningTree(failing, treelifecycle.AuthorityOperator)
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failing, Issue: failing, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
-	testwait.Eventually(t, "every notice row of the failed architect finished and the controller's copy taken", func() bool {
-		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(controllerTopic), died)) == 1
+	var queued string
+	testwait.Eventually(t, "the failing root architect's notice queued on its own issue", func() bool {
+		err := pool.QueryRow(context.Background(), "select payload::text from outbox where issue = $1 and kind = $2",
+			failing, string(record.OutboxKindNotice)).Scan(&queued)
+		return err == nil
 	})
-	if onArchitect := listener.acceptedOn(architectTopic(failed)); len(onArchitect) != 1 || onArchitect[0].Message != "worker-died on "+failed {
-		t.Fatalf("the architect's role topic took %+v, want the worker-died once however often the controller's topic refused", onArchitect)
-	}
-	refused, taken := named(listener.refusedOn(controllerTopic), died), named(listener.acceptedOn(controllerTopic), died)[0]
-	if len(refused) != 2 {
-		t.Fatalf("the controller's topic refused %d publishes, want the 2 it was set to refuse", len(refused))
-	}
-	for _, try := range refused {
-		if try.DedupeKey != taken.DedupeKey {
-			t.Fatalf("a refused try carried key %q and the taken one %q, want one key across the row's tries", try.DedupeKey, taken.DedupeKey)
-		}
-	}
-	if taken.Message != "worker-died on "+failed {
-		t.Fatalf("the controller took %+v, want worker-died on %s", taken, failed)
-	}
 	payload = record.Notice{}
-	if err := json.Unmarshal([]byte(taken.Payload), &payload); err != nil {
-		t.Fatalf("decode the controller's payload %q: %v", taken.Payload, err)
+	if err := json.Unmarshal([]byte(queued), &payload); err != nil {
+		t.Fatalf("decode the queued notice %q: %v", queued, err)
 	}
-	wantController := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
-	if !reflect.DeepEqual(payload, wantController) {
-		t.Fatalf("the controller's payload = %+v with failure %+v, want %+v with failure %+v",
-			payload, payload.Failure, wantController, wantController.Failure)
+	if payload.Kind != "worker-died" || payload.Role != claim.RoleArchitect || payload.Failure == nil ||
+		payload.Failure.LaunchFailures != (record.FailureBudget{Count: 1, Limit: 1}) || payload.Failure.StartFailure != "pane launch failed" {
+		t.Fatalf("the queued notice = %+v with failure %+v, want the architect's worker-died with its one failed launch of a limit of 1", payload, payload.Failure)
+	}
+	var architectState string
+	var architectExhausted bool
+	if err := pool.QueryRow(context.Background(), "select state, exhausted_at is not null from claims where issue = $1 and role = $2",
+		failing, string(claim.RoleArchitect)).Scan(&architectState, &architectExhausted); err != nil {
+		t.Fatalf("read the architect's claim row: %v", err)
+	}
+	if supervise.IsGone(supervise.ClaimState(architectState)) || architectExhausted {
+		t.Fatalf("the architect's claim row = state %q, exhausted_at set %v; want it still launching: an architect has no launch budget", architectState, architectExhausted)
+	}
+	died := "worker-died on " + failing
+	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told) != 0 || len(tried) != 0 {
+		t.Fatalf("the controller's role topic took %+v and refused %+v, want nothing: a root architect's failure stays on its issue", told, tried)
+	}
+	if rows := noticeRowsOf(failing); rows != 1 {
+		t.Fatalf("%s has %d notice rows, want its one notice waiting for its architect and no controller copy", failing, rows)
 	}
 }
 
@@ -217,9 +222,9 @@ func runOutDispatch(t *testing.T, project string) string {
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case servedBootCall(t, w, r, project):
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+failed && r.URL.RawQuery == "exclude=artifacts":

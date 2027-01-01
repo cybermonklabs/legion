@@ -10,6 +10,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
@@ -73,9 +74,7 @@ func TestRecordedMarkRefsSkipsAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 	seedServiceText(t, service, documentA, "The quick brown fox")
 
 	askID := insertAnchoredAsk(t, service, documentA, "brown")
-	if _, err := database.Pool.Exec(context.Background(), `update asks set block_artifact_id = $2 where id = $1`, askID, documentB); err != nil {
-		t.Fatalf("name the anchored ask's block document: %v", err)
-	}
+	facts.ExecItems(t, database.Pool, `update asks set block_artifact_id = $2 where id = $1`, askID, documentB)
 	insertRecordedMarkRow(t, service, `
 		insert into asks (id, issue_key, author, question, anchor, block_artifact_id)
 		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Ask whose anchor names no document',

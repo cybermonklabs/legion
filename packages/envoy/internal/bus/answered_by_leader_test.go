@@ -37,6 +37,7 @@ func TestAnAnswerIsTheLeadersExactlyWhenItNamesALeaderAndNoPeerOfThatName(t *tes
 		{name: "no cluster in the answer", cluster: nil},
 		{name: "a member answering while the stream has no leader, listing itself", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Replicas: peers("n1", "n2", "n3")}, copies: 3},
 		{name: "the preferred member of a scale-up, naming the real leader among the peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", Replicas: peers("n1", "n3")}, copies: 3},
+		{name: "a member that follows, naming the real leader and its term among the peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", LeaderSince: &elected, Replicas: peers("n1", "n3")}, copies: 3},
 		{name: "a member with no Raft node yet, naming itself alone", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n2"}, copies: 3},
 		{name: "the leader, naming itself and every other peer", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", LeaderSince: &elected, Replicas: peers("n2", "n3")}, copies: 3, leader: true},
 		{name: "the member that holds a stream's only copy, naming itself", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n2"}, copies: 1, leader: true},

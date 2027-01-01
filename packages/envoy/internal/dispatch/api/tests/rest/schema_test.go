@@ -47,14 +47,15 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if served.Version != pmdoc.BuiltSchemaVersion() {
 		t.Fatalf("schema = version %d, want %d, this build's", served.Version, pmdoc.BuiltSchemaVersion())
 	}
-	linkedImages := pmdoc.BlockElementVersions{Since: 26, CreatableSince: 27}
+	const linkedImages = 26
 	imageAt := slices.IndexFunc(served.Nodes, func(node pmdoc.BlockSchemaNode) bool { return node.Name == "image" })
 	if imageAt < 0 {
 		t.Fatal("the served schema declares no image node")
 	}
 	if image := served.Nodes[imageAt]; image.Since > 1 || image.CreatableSince > 1 ||
-		image.AttributeVersions["link"] != linkedImages || image.AttributeVersions["linkTitle"] != linkedImages || len(image.AttributeVersions) != 2 {
-		t.Fatalf("image node = %+v, want it read from version 1 with link and linkTitle at %+v", image, linkedImages)
+		image.AttributeVersions["link"] != (pmdoc.BlockElementVersions{Since: linkedImages, CreatableSince: linkedImages}) ||
+		image.AttributeVersions["linkTitle"] != (pmdoc.BlockElementVersions{Since: linkedImages, CreatableSince: linkedImages}) || len(image.AttributeVersions) != 2 {
+		t.Fatalf("image node = %+v, want it read from version 1 with link and linkTitle read and created from version %d", image, linkedImages)
 	}
 	wantNames := []string{"callout", "ask", "requirement", "plan_task", "check", "decision", "reading", "plan_role", "component", "conclusion"}
 	if served.Version != 26 || !slices.Equal(names, wantNames) {

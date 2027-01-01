@@ -3,21 +3,25 @@
 package testserver
 
 import (
+	"context"
 	"maps"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 func AuthCounts(t *testing.T, registry *metrics.Registry) map[core.AuthCredentialForTest]int64 {
 	t.Helper()
 	counts := map[core.AuthCredentialForTest]int64{}
-	prefix := api.AuthSecondsMetricForTest + `_count{credential="`
+	prefix := requestkit.AuthSecondsMetricForTest + `_count{credential="`
 	for line := range strings.Lines(apitest.Scrape(t, registry)) {
 		rest, ok := strings.CutPrefix(line, prefix)
 		if !ok {
@@ -38,7 +42,7 @@ func AuthCounts(t *testing.T, registry *metrics.Registry) map[core.AuthCredentia
 
 func AuthSum(t *testing.T, registry *metrics.Registry, label core.AuthCredentialForTest) float64 {
 	t.Helper()
-	prefix := api.AuthSecondsMetricForTest + `_sum{credential="` + string(label) + `"} `
+	prefix := requestkit.AuthSecondsMetricForTest + `_sum{credential="` + string(label) + `"} `
 	for line := range strings.Lines(apitest.Scrape(t, registry)) {
 		if value, ok := strings.CutPrefix(strings.TrimSpace(line), prefix); ok {
 			sum, err := strconv.ParseFloat(value, 64)
@@ -66,4 +70,15 @@ func AuthMoved(before, after map[core.AuthCredentialForTest]int64) map[core.Auth
 		}
 	}
 	return moved
+}
+
+func AuthSpent(timed *core.AuthTimeForTest) (time.Duration, int, core.AuthCredentialForTest) {
+	core.AuthTimeMuForTest(timed).Lock()
+	defer core.AuthTimeMuForTest(timed).Unlock()
+	return core.AuthTimeSpentForTest(timed), core.AuthTimeOpenForTest(timed), core.AuthTimeCredentialForTest(timed)
+}
+
+func InARequest(ctx context.Context, _ *pgx.Conn) bool {
+	_, taken := ctx.Value(core.AuthTimeKeyForTest{}).(*core.AuthTimeForTest)
+	return taken
 }

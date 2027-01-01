@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/visible"
 )
 
 const unplaceableDeferralCap = consumerMaxAckPending / 4
@@ -156,9 +157,8 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 			}
 		}
 	}
-	scope := message.scope(sessionID)
-	verdict, _ := privateRecordVerdict(scope, nil)
-	if cfg.private != nil {
+	scope, verdict := message.scope(sessionID), framePasses()
+	if cfg.private != nil || visible.HasPrivateName(scope.subject, scope.origin) {
 		verdict = cfg.private.handOffVerdict(scope)
 	}
 	if verdict.action == frameGiveBack && !cfg.lastTry(message) && sendBackHeld(cfg, message, item, sessionID, cfg.agentWait()) {

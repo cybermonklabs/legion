@@ -14,8 +14,10 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/asks"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -36,8 +38,8 @@ func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
 		begin func(context.Context, *store.Pool) (pgx.Tx, error)
 		bound time.Duration
 	}{
-		{"a page of the suggestion outcome sweep", api.BeginSuggestionPageForTest, api.SuggestionPageStatementTimeoutForTest},
-		{"a project's refresh of its term statistics", core.BeginSearchTermRefreshForTest, core.SearchTermRefreshStatementTimeoutForTest},
+		{"a page of the suggestion outcome sweep", asks.BeginSuggestionPageForTest, asks.SuggestionPageStatementTimeoutForTest},
+		{"a project's refresh of its term statistics", search.BeginSearchTermRefreshForTest, search.SearchTermRefreshStatementTimeoutForTest},
 	} {
 		if before := storetest.StatementTimeoutIn(t, database.Pool, "on the pool before "+transaction.name); before != store.RoleStatementTimeout {
 			t.Fatalf("statement_timeout = %s on the pool before %s, want the role's default %s, or this test reads nothing",

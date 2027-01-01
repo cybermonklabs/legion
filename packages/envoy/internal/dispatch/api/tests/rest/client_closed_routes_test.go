@@ -17,6 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/usecases"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -85,7 +86,7 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 		name := route.Method + " " + route.Pattern
 		handler := api.ServerRouteHandlerForTest(served, route)
 		for _, sender := range closedClientSenders {
-			if sender.keyedOnly && !core.KeyedMethodForTest(route) {
+			if sender.keyedOnly && !usecases.KeyedMethodForTest(route) {
 				continue
 			}
 			requests++

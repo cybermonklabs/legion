@@ -1,0 +1,78 @@
+package main
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/sidebyside"
+)
+
+// Each side's database makes ids of its own, and a server can put rows in the order of theirs: the
+// answers, and the numbers of the rows written in that order, would differ between two sides of one code.
+func TestRowsInTheOrderOfTheirRandomIDsLieAlikeOnBothSides(t *testing.T) {
+	t.Parallel()
+	maker := func() *stub {
+		s := newStub(t, `create table asks (id uuid primary key default gen_random_uuid(), question text not null);
+			create table ended (seq bigint generated always as identity primary key, question text not null)`)
+		s.mux.HandleFunc("POST /asks", func(w http.ResponseWriter, r *http.Request) {
+			s.answers(w, r, http.StatusCreated, `with made as (insert into asks (question) select 'question ' || n from generate_series(1, 4) n returning id),
+				named as (insert into asks (id, question) select gen_random_uuid(), 'named ' || n from generate_series(1, 4) n returning id)
+				select '{}'::jsonb from (select count(*) from made) m, (select count(*) from named) n`)
+		})
+		s.mux.HandleFunc("POST /end", func(w http.ResponseWriter, r *http.Request) {
+			s.answers(w, r, http.StatusOK, `with ending as (insert into ended (question) select question from asks order by id returning seq)
+				select jsonb_build_object('ended', (select count(*) from ending), 'asks', (select jsonb_agg(question order by id) from asks))`)
+		})
+		return s
+	}
+	noneFound(t, sendTo(t, maker(), maker(),
+		sidebyside.Request{Mount: "POST /asks", Method: http.MethodPost, Target: "/asks", Writes: true},
+		sidebyside.Request{Mount: "POST /end", Method: http.MethodPost, Target: "/end", Writes: true}))
+}
+
+func TestEachSidesControlServerIsToldTheLineItIsSent(t *testing.T) {
+	t.Parallel()
+	left, right := newStub(t, ""), newStub(t, "")
+	for _, s := range []*stub{left, right} {
+		s.mux.HandleFunc("GET /notes", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	}
+	read := sidebyside.Request{Mount: "GET /notes", Method: http.MethodGet, Target: "/notes"}
+	noneFound(t, sendTo(t, left, right, read, read))
+	for _, s := range []*stub{left, right} {
+		if told := strings.Join(s.lines, ", "); told != "0, 1" {
+			t.Errorf("the control server was told %q, want each line before its request", told)
+		}
+	}
+}
+
+// A request can name a time that an earlier answer showed, such as the answer it means to replace. Each
+// side stamped its own.
+func TestATimeAnAnswerShowedIsSentBackAsEachSidesOwn(t *testing.T) {
+	t.Parallel()
+	server := func(at string) *stub {
+		s := newStub(t, "")
+		s.mux.HandleFunc("GET /ask", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"answered_at":"` + at + `"}`))
+		})
+		s.mux.HandleFunc("PUT /ask", func(w http.ResponseWriter, r *http.Request) {
+			var body strings.Builder
+			_ = r.Write(&body)
+			if !strings.Contains(body.String(), `{"expected_answer_at":"`+at+`","due":"2027-01-01T00:00:00Z"}`) {
+				w.WriteHeader(http.StatusConflict)
+			}
+		})
+		return s
+	}
+	const recorded = "2026-12-28T10:00:00.190121Z"
+	left, right := server("2026-12-28T10:05:00.5Z"), server("2026-12-28T10:05:00.52Z")
+	log := sendTo(t, left, right,
+		sidebyside.Request{Mount: "GET /ask", Method: http.MethodGet, Target: "/ask", Setup: 1,
+			Answer: &sidebyside.Answer{Status: http.StatusOK, Body: []byte(`{"answered_at":"` + recorded + `"}`)}},
+		sidebyside.Request{Mount: "PUT /ask", Method: http.MethodPut, Target: "/ask", Writes: true,
+			Body: []byte(`{"expected_answer_at":"` + recorded + `","due":"2027-01-01T00:00:00Z"}`), Answer: &sidebyside.Answer{Status: http.StatusOK}})
+	if len(log.ServedOtherwise) != 0 {
+		t.Errorf("served otherwise: %+v, want each side sent the time it stamped itself", log.ServedOtherwise)
+	}
+}

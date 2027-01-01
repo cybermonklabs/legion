@@ -18,6 +18,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
@@ -63,15 +65,15 @@ type PremortemLens struct {
 }
 
 type PremortemRisk struct {
-	Number         int     `json:"number"`
-	Address        *string `json:"address"`
-	core.RiskTexts `dispatch:"private"`
-	PreventedBy    []string `json:"prevented_by"`
-	Reason         string   `json:"reason"`
+	Number             int     `json:"number"`
+	Address            *string `json:"address"`
+	graphkit.RiskTexts `dispatch:"private"`
+	PreventedBy        []string `json:"prevented_by"`
+	Reason             string   `json:"reason"`
 }
 
-func (report *PremortemReport) texts(visit core.TextVisit) {
-	core.VisitTreeTextOf(visit, &report.Lens.VerdictTree, report.Lens.Verdict)
+func (report *PremortemReport) texts(visit graphkit.TextVisit) {
+	graphkit.VisitTreeTextOf(visit, &report.Lens.VerdictTree, report.Lens.Verdict)
 	for index := range report.Risks {
 		report.Risks[index].Texts(visit)
 	}
@@ -126,36 +128,6 @@ type documentHeading struct {
 	text        string
 }
 
-func codeFence(line string) string {
-	trimmed := strings.TrimLeft(line, " ")
-	if len(line)-len(trimmed) > 3 {
-		return ""
-	}
-	for _, marker := range []string{"```", "~~~"} {
-		if strings.HasPrefix(trimmed, marker) {
-			run := 0
-			for run < len(trimmed) && trimmed[run] == marker[0] {
-				run++
-			}
-			return trimmed[:run]
-		}
-	}
-	return ""
-}
-
-func fenceAfter(fenced, line string) (string, bool) {
-	fence := codeFence(line)
-	switch {
-	case fence == "":
-		return fenced, false
-	case fenced == "":
-		return fence, true
-	case strings.HasPrefix(fence, fenced[:1]) && len(fence) >= len(fenced):
-		return "", true
-	}
-	return fenced, true
-}
-
 func markdownHeading(line string) (int, string) {
 	level := 0
 	for level < len(line) && line[level] == '#' {
@@ -167,47 +139,52 @@ func markdownHeading(line string) (int, string) {
 	return level, strings.TrimSpace(line[level:])
 }
 
-func parsePremortem(markdown string) (core.Premortem, error) {
-	unmarked, _ := text.WithoutLeadingMark(markdown)
-	lines := strings.Split(strings.ReplaceAll(unmarked, "\r\n", "\n"), "\n")
+func parsePremortem(markdown string) (Premortem, error) {
+	normalized := strings.ReplaceAll(markdown, "\r\n", "\n")
+	unmarked, _ := text.WithoutLeadingMark(normalized)
+	lines := strings.Split(unmarked, "\n")
+	code, opens := text.CodeBlockLines(normalized)
 	var headings []documentHeading
-	fenced := ""
 	for index, line := range lines {
-		var fenceLine bool
-		if fenced, fenceLine = fenceAfter(fenced, line); fenceLine || fenced != "" {
+		if code[index] {
 			continue
 		}
 		if level, title := markdownHeading(line); level > 0 {
 			headings = append(headings, documentHeading{line: index, level: level, text: title})
 		}
 	}
-	section := func(at int) []string {
-		end := len(lines)
+	bounds := func(at int) (start, end int) {
+		start, end = headings[at].line+1, len(lines)
 		for _, next := range headings[at+1:] {
 			if next.level <= headings[at].level {
 				end = next.line
 				break
 			}
 		}
-		return lines[headings[at].line+1 : end]
+		return start, end
+	}
+	section := func(at int) []string {
+		start, end := bounds(at)
+		return lines[start:end]
 	}
 
-	var document core.Premortem
+	var document Premortem
 	var found struct{ verdict, worldClass, firstSlice bool }
 	inRisks := false
-	addRisk := func(number int, heading string, body []string) error {
+	addRisk := func(number int, heading string, at int) error {
 		if _, held := document.Risk(number); held {
 			return fmt.Errorf("it numbers two risks %d", number)
 		}
-		earlyWarning, held := listItemText(body, premortemEarlyWarningLabel)
+		start, end := bounds(at)
+		earlyWarning, held := listItemText(lines[start:end], code[start:end], opens[start:end], premortemEarlyWarningLabel)
 		if !held {
 			return fmt.Errorf("risk %d (%s) holds no list item opening with **%s**", number, heading, premortemEarlyWarningLabel)
 		}
-		prevention, held := listItemText(body, premortemPreventionLabel)
+		prevention, held := listItemText(lines[start:end], code[start:end], opens[start:end], premortemPreventionLabel)
 		if !held {
 			return fmt.Errorf("risk %d (%s) holds no list item opening with **%s**", number, heading, premortemPreventionLabel)
 		}
-		document.Risks = append(document.Risks, core.PremortemRisk{
+		document.Risks = append(document.Risks, PremortemRiskForAPI{
 			Number: number, Heading: heading, EarlyWarning: earlyWarning, Prevention: prevention,
 		})
 		return nil
@@ -219,62 +196,66 @@ func parsePremortem(markdown string) (core.Premortem, error) {
 		switch {
 		case heading.level == 2 && strings.HasPrefix(heading.text, premortemVerdictHeading):
 			document.Verdict, found.verdict = sectionText(section(at)), true
-		case heading.level == 2 && heading.text == core.PremortemWorldClassHeading:
+		case heading.level == 2 && heading.text == PremortemWorldClassHeading:
 			document.WorldClass, found.worldClass = sectionText(section(at)), true
-		case heading.level == 2 && heading.text == core.PremortemFirstSliceHeading:
+		case heading.level == 2 && heading.text == PremortemFirstSliceHeading:
 			document.FirstSlice, found.firstSlice = sectionText(section(at)), true
 		case heading.level == 2 && heading.text == premortemRisksHeading:
 			inRisks = true
 		case heading.level == 2 && premortemRiskZero.MatchString(heading.text):
 			number, err := strconv.Atoi(premortemRiskZero.FindStringSubmatch(heading.text)[1])
 			if err != nil {
-				return core.Premortem{}, fmt.Errorf("the heading %q numbers no risk: %w", heading.text, err)
+				return Premortem{}, fmt.Errorf("the heading %q numbers no risk: %w", heading.text, err)
 			}
-			if err := addRisk(number, heading.text, section(at)); err != nil {
-				return core.Premortem{}, err
+			if err := addRisk(number, heading.text, at); err != nil {
+				return Premortem{}, err
 			}
 		case heading.level == 3 && inRisks && premortemNumberedRisk.MatchString(heading.text):
 			number, err := strconv.Atoi(premortemNumberedRisk.FindStringSubmatch(heading.text)[1])
 			if err != nil {
-				return core.Premortem{}, fmt.Errorf("the heading %q numbers no risk: %w", heading.text, err)
+				return Premortem{}, fmt.Errorf("the heading %q numbers no risk: %w", heading.text, err)
 			}
-			if err := addRisk(number, heading.text, section(at)); err != nil {
-				return core.Premortem{}, err
+			if err := addRisk(number, heading.text, at); err != nil {
+				return Premortem{}, err
 			}
 		}
 	}
 	switch {
-	case !found.verdict || core.BlankText(document.Verdict):
-		return core.Premortem{}, fmt.Errorf("it holds no section under a heading opening with %q", "## "+premortemVerdictHeading)
-	case !found.worldClass || core.BlankText(document.WorldClass):
-		return core.Premortem{}, fmt.Errorf("it holds no section under %q", "## "+core.PremortemWorldClassHeading)
-	case !found.firstSlice || core.BlankText(document.FirstSlice):
-		return core.Premortem{}, fmt.Errorf("it holds no section under %q", "## "+core.PremortemFirstSliceHeading)
+	case !found.verdict || issuekit.BlankText(document.Verdict):
+		return Premortem{}, fmt.Errorf("it holds no section under a heading opening with %q", "## "+premortemVerdictHeading)
+	case !found.worldClass || issuekit.BlankText(document.WorldClass):
+		return Premortem{}, fmt.Errorf("it holds no section under %q", "## "+PremortemWorldClassHeading)
+	case !found.firstSlice || issuekit.BlankText(document.FirstSlice):
+		return Premortem{}, fmt.Errorf("it holds no section under %q", "## "+PremortemFirstSliceHeading)
 	case len(document.Risks) == 0:
-		return core.Premortem{}, errors.New(`it holds no risk: neither a "## Risk 0, ..." section nor a numbered risk under "## ` + premortemRisksHeading + `"`)
+		return Premortem{}, errors.New(`it holds no risk: neither a "## Risk 0, ..." section nor a numbered risk under "## ` + premortemRisksHeading + `"`)
 	}
-	slices.SortFunc(document.Risks, func(a, b core.PremortemRisk) int { return a.Number - b.Number })
+	slices.SortFunc(document.Risks, func(a, b PremortemRiskForAPI) int { return a.Number - b.Number })
 	return document, nil
 }
 
 func sectionText(lines []string) string {
 	start, end := 0, len(lines)
-	for start < end && core.BlankText(lines[start]) {
+	for start < end && issuekit.BlankText(lines[start]) {
 		start++
 	}
-	for end > start && core.BlankText(lines[end-1]) {
+	for end > start && issuekit.BlankText(lines[end-1]) {
 		end--
 	}
 	return strings.Join(lines[start:end], "\n")
 }
 
-func listItemText(lines []string, label string) (string, bool) {
+func listItemText(lines []string, code, opens []bool, label string) (string, bool) {
 	for index, line := range lines {
+		if code[index] {
+			continue
+		}
 		marker := premortemListItem.FindString(line)
 		if marker == "" {
 			continue
 		}
-		item := strings.TrimLeft(line[len(marker):], " \t")
+		textAt, content := core.BlankRun(line, len(marker)-1, len(marker)-1)
+		item := line[textAt:]
 		var rest string
 		switch {
 		case strings.HasPrefix(item, "**"+label+"**"):
@@ -285,13 +266,18 @@ func listItemText(lines []string, label string) (string, bool) {
 			continue
 		}
 		text := []string{strings.TrimSpace(rest)}
-		for _, next := range lines[index+1:] {
-			if level, _ := markdownHeading(next); level > 0 || core.BlankText(next) || premortemListItem.MatchString(next) {
+		for offset, next := range lines[index+1:] {
+			at := index + 1 + offset
+			level, _ := markdownHeading(next)
+			prose, item := !code[at], premortemListItem.MatchString(next)
+			_, indent := core.BlankRun(next, 0, 0)
+			outside := indent < content && !issuekit.BlankText(next) && (code[at] || code[at-1])
+			if outside || prose && (level > 0 || issuekit.BlankText(next)) || item && (prose || opens[at]) {
 				break
 			}
 			text = append(text, strings.TrimSpace(next))
 		}
-		return strings.Join(text, "\n"), true
+		return strings.TrimRight(strings.Join(text, "\n"), "\n"), true
 	}
 	return "", false
 }
@@ -344,7 +330,7 @@ func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (prem
 
 type premortemCheck struct {
 	node model.GraphNode
-	end  core.StoredEnd
+	end  graphkit.StoredEnd
 }
 
 type premortemPrevention struct {
@@ -353,7 +339,7 @@ type premortemPrevention struct {
 	checks   []premortemCheck
 }
 
-func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, document core.Premortem, entries []PremortemEntry, unlocked core.UnlockedDocuments) (map[int]premortemPrevention, error) {
+func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, document Premortem, entries []PremortemEntry, unlocked issuekit.UnlockedDocuments) (map[int]premortemPrevention, error) {
 	checks, owed, err := premortemChecks(ctx, q, who, entries, unlocked)
 	if err != nil {
 		return nil, err
@@ -363,11 +349,11 @@ func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, do
 		refused := func(format string, args ...any) error {
 			return &PremortemMapError{Entry: index + 1, Risk: entry.Risk, Problem: fmt.Sprintf(format, args...)}
 		}
-		if core.BlankText(entry.Reason) {
+		if issuekit.BlankText(entry.Reason) {
 			return nil, refused("the reason is blank: an entry says why its checks prevent the risk, or why none does")
 		}
 		for at, address := range entry.Checks {
-			if core.BlankText(address) {
+			if issuekit.BlankText(address) {
 				return nil, refused("check %d is blank: a check is the dispatch:// address of a check block", at+1)
 			}
 			if slices.Index(entry.Checks, address) != at {
@@ -402,7 +388,7 @@ func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, do
 	return resolved, nil
 }
 
-func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entries []PremortemEntry, unlocked core.UnlockedDocuments) (map[string]premortemCheck, map[string]error, error) {
+func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entries []PremortemEntry, unlocked issuekit.UnlockedDocuments) (map[string]premortemCheck, map[string]error, error) {
 	named := map[string]refs.Target{}
 	var targets []refs.Target
 	for _, entry := range entries {
@@ -410,7 +396,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 			if _, read := named[address]; read {
 				continue
 			}
-			kind, id, ok := core.DecodeNodeAddress(address)
+			kind, id, ok := graphkit.DecodeNodeAddress(address)
 			if !ok || kind != refs.BlockNodeKind || unlocked.Hold(address) {
 				continue
 			}
@@ -434,7 +420,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 			indexed = append(indexed, target)
 			continue
 		}
-		_, _, isOwed, err := core.OwedBlock(ctx, q, who, "", target.ID)
+		_, _, isOwed, err := graphkit.OwedBlock(ctx, q, who, "", target.ID)
 		var refusal *apicode.Refused
 		switch {
 		case errors.As(err, &refusal) && refusal.Code == apicode.BlockIndexOwed:
@@ -473,7 +459,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	}
 	for address, target := range named {
 		if node, found := nodes[target]; found && node.State != graphstore.StateGone && slices.Contains(typed, node.ID) {
-			checks[address] = premortemCheck{node: node, end: core.FarEndOf(node, address)}
+			checks[address] = premortemCheck{node: node, end: graphkit.FarEndOf(node, address)}
 		}
 	}
 	return checks, owed, nil
@@ -484,7 +470,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
 	}
-	unlocked, err := core.LockReasoningOwners(ctx, tx, reader, key, checks)
+	unlocked, err := issuekit.LockReasoningOwners(ctx, tx, reader, key, checks)
 	if err == nil {
 		_, _, err = core.IssueStatus(ctx, key, core.LockedOwnerRead(tx))
 	}
@@ -528,31 +514,31 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 	if err != nil {
 		return PremortemReport{}, nil, err
 	}
-	kind, err := core.LensKindNamed(ctx, tx, reader, graphstore.LensKindPreMortem)
+	kind, err := issuekit.LensKindNamed(ctx, tx, reader, graphstore.LensKindPreMortem)
 	if err != nil {
 		return PremortemReport{}, nil, err
 	}
-	at, err := core.TransactionNow(ctx, tx)
+	at, err := issuekit.TransactionNow(ctx, tx)
 	if err != nil {
 		return PremortemReport{}, nil, err
 	}
 
 	lensID, verdict := uuid.NewString(), document.LensVerdict()
-	nodes := []core.ReasoningNode{core.NewLens(lensID, kind.ID, core.StoredEnd{Kind: graphstore.KindIssue, Id: key}, "", &verdict)}
+	nodes := []issuekit.ReasoningNode{issuekit.NewLens(lensID, kind.ID, graphkit.StoredEnd{Kind: graphstore.KindIssue, Id: key}, "", &verdict)}
 	report.Lens.Verdict = &verdict
 	for _, risk := range document.Risks {
 		id, prevention := uuid.NewString(), preventions[risk.Number]
 		written := PremortemRisk{
 			Number:      risk.Number,
-			RiskTexts:   core.RiskTexts{Heading: risk.Heading, EarlyWarning: risk.EarlyWarning, Prevention: risk.Prevention},
+			RiskTexts:   graphkit.RiskTexts{Heading: risk.Heading, EarlyWarning: risk.EarlyWarning, Prevention: risk.Prevention},
 			PreventedBy: make([]string, 0, len(prevention.checks)), Reason: prevention.entry.Reason,
 		}
-		checks := make([]core.StoredEnd, len(prevention.checks))
+		checks := make([]graphkit.StoredEnd, len(prevention.checks))
 		for index, check := range prevention.checks {
 			checks[index] = check.end
 			written.PreventedBy = append(written.PreventedBy, check.node.Ref)
 		}
-		node := core.NewRisk(id, core.StoredEnd{Kind: graphstore.KindLens, Id: lensID}, "", risk.Heading, risk.EarlyWarning, risk.Prevention, checks...)
+		node := issuekit.NewRisk(id, graphkit.StoredEnd{Kind: graphstore.KindLens, Id: lensID}, "", risk.Heading, risk.EarlyWarning, risk.Prevention, checks...)
 		if !dryRun {
 			address := refs.StoreRef(graphstore.KindRisk, id)
 			written.Address = &address
@@ -567,8 +553,8 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 		if err != nil {
 			return docs.Retirement{}, err
 		}
-		if _, err := core.WriteReasoningNodes(ctx, q, core.ReasoningWrite{
-			ReasoningCaller: core.ReasoningCaller{Proving: proving, Recorded: recorded}, Issue: key, At: at, Nodes: nodes,
+		if _, err := issuekit.WriteReasoningNodes(ctx, q, issuekit.ReasoningWrite{
+			ReasoningCaller: issuekit.ReasoningCaller{Proving: proving, Recorded: recorded}, Issue: key, At: at, Nodes: nodes,
 		}); err != nil {
 			return docs.Retirement{}, err
 		}
@@ -602,7 +588,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 }
 
 func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (docs.Retirement, error) {
-	if err := core.WriteReasoningPointer(ctx, tx, core.ReasoningPointer{Issue: key, Action: core.PointerAppend, Pointer: graphstore.Tuple{
+	if err := issuekit.WriteReasoningPointer(ctx, tx, issuekit.ReasoningPointer{Issue: key, Action: issuekit.PointerAppend, Pointer: graphstore.Tuple{
 		FromKind: graphstore.KindArtifact, FromID: source.refKey, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: lensID,
 		At: at.UTC(), Who: actor, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
@@ -615,11 +601,11 @@ func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSou
 	return retirement, nil
 }
 
-func refusedPrevention(err error, document core.Premortem, preventions map[int]premortemPrevention) error {
+func refusedPrevention(err error, document Premortem, preventions map[int]premortemPrevention) error {
 	for _, risk := range document.Risks {
 		prevention := preventions[risk.Number]
 		for _, check := range prevention.checks {
-			if refusal, named := core.RefusalNamed(err, core.NamedEnd{StoredEnd: check.end, Address: check.node.Ref}); named {
+			if refusal, named := issuekit.RefusalNamed(err, issuekit.NamedEnd{StoredEnd: check.end, Address: check.node.Ref}); named {
 				return &PremortemMapError{Entry: prevention.position, Risk: risk.Number, Problem: refusal.Error(), refusal: refusal}
 			}
 		}
@@ -689,7 +675,7 @@ func (s *Server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	caller, ok := s.ReasoningCallerOf(w, r, input.Actor)
+	caller, ok := issuekit.Of(s.Server).ReasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -741,7 +727,48 @@ func (s *Server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	s.Deps.Docs.PublishRoomSignals(report.signals)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), report.shape)
 	if !report.DryRun {
-		s.StoreDisplayTrees(ctx, r.PathValue("key"), core.WalkedTexts(report.texts)...)
+		graphkit.Of(s.Server).StoreDisplayTrees(ctx, r.PathValue("key"), graphkit.WalkedTexts(report.texts)...)
 	}
 	core.WriteJSON(w, http.StatusOK, report)
+}
+
+const (
+	PremortemWorldClassHeading = "What a world-class implementation looks like"
+	PremortemFirstSliceHeading = "The smallest first slice that proves the model"
+)
+
+type PremortemRiskForAPI struct {
+	Number                            int    `json:"-" dispatch:"private"`
+	Heading, EarlyWarning, Prevention string `json:"-" dispatch:"private"`
+}
+
+type Premortem struct {
+	Verdict, WorldClass, FirstSlice string                `json:"-" dispatch:"private"`
+	Risks                           []PremortemRiskForAPI `json:"-" dispatch:"private"`
+}
+
+func (p Premortem) LensVerdict() string {
+	return p.Verdict + "\n\n## " + PremortemWorldClassHeading + "\n\n" + p.WorldClass +
+		"\n\n## " + PremortemFirstSliceHeading + "\n\n" + p.FirstSlice
+}
+
+func (p Premortem) Held() string {
+	numbers := make([]string, len(p.Risks))
+	run := true
+	for index, risk := range p.Risks {
+		numbers[index] = strconv.Itoa(risk.Number)
+		run = run && risk.Number == p.Risks[0].Number+index
+	}
+	if run && len(p.Risks) > 1 {
+		return numbers[0] + " to " + numbers[len(numbers)-1]
+	}
+	return strings.Join(numbers, ", ")
+}
+
+func (p Premortem) Risk(number int) (PremortemRiskForAPI, bool) {
+	index := slices.IndexFunc(p.Risks, func(risk PremortemRiskForAPI) bool { return risk.Number == number })
+	if index < 0 {
+		return PremortemRiskForAPI{}, false
+	}
+	return p.Risks[index], true
 }

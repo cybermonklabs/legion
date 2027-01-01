@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
@@ -23,12 +25,16 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/inbox"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/routes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/sessionanswers"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
 )
@@ -777,18 +783,18 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	apitest.CloseIssue(t, world.Handler, twice)
 	reopen(twice)
 	apitest.CloseIssue(t, world.Handler, late)
-	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOP", "name": "One closed ask"}, "alice")
-	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOQ", "name": "Kept from alice"}, "alice")
+	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOP", "name": "One closed ask"}, "alice")
+	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOQ", "name": "Kept from alice"}, "alice")
 	setAuthor := func(ask, session string) {
 		t.Helper()
-		exec(`update asks set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1`, ask, session)
+		facts.ExecItems(t, database.Pool, `update asks set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1`, ask, session)
 	}
 	setAuthor(open(issue("ASOQ", "Kept from alice"), "in a project that alice may not see"), "asks-out-of-sight")
 	exec(`update projects set owner = 'bob', visibility = 'private' where key = 'ASOQ'`)
 	alone := open(issue("ASOP", "One closed ask"), "opened and closed three hours before the cut")
 	answer(alone)
 	exec(`update events set created_at = created_at - interval '3 hours' where type in ('ask.opened', 'ask.answered') and payload->>'id' = $1`, alone)
-	exec(`update asks set created_at = created_at - interval '3 hours',
+	facts.ExecItems(t, database.Pool, `update asks set created_at = created_at - interval '3 hours',
 		answer = jsonb_set(answer, '{at}', to_jsonb((answer->>'at')::timestamptz - interval '3 hours')) where id = $1`, alone)
 
 	cut := takeCut()
@@ -804,7 +810,7 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	setAuthor(open(late, "opened after the cut"), "asks-after-the-cut")
 	exec(`update asks set answer = jsonb_set(answer, '{at}', to_jsonb($2::timestamptz)) where id = $1`, stampedEarly, cut.Time().Add(-30*time.Minute))
 	exec(`update asks set resolution = resolution - 'at' where id = $1`, unstamped)
-	exec(`update asks set created_at = $2 where id = $1`, datedLate, cut.Time().Add(30*time.Minute))
+	facts.ExecItems(t, database.Pool, `update asks set created_at = $2 where id = $1`, datedLate, cut.Time().Add(30*time.Minute))
 	world.Settle(t)
 
 	listed := func(doc any) []string {
@@ -886,15 +892,14 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	t.Parallel()
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
 	world.Issue = apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "The issue read"}).Key
 	other := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "Another issue"}).Key
+	facts.LetRowsDiffer(t, database.Pool)
 	exec := func(statement string, args ...any) {
 		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+		apitest.SeedExec(t, database, "the log", statement, args...)
 	}
 	now := apitest.DatabaseClock(t, database)
 	exec(deliveredPosts, other, 700, now.Add(-sessionanswers.Window-2*time.Hour), apitest.AsOfListenerSession, false)
@@ -912,19 +917,36 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 		return took
 	}
 	const added = 1000
-	lengthen := func() {
+	vacuum := func(tables string) {
 		t.Helper()
-		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-				select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
-					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
-				from generate_series(1, $2::int) g`, world.Issue, added, from)
-			exec(deliveredPosts, other, added, from, "another-agent", true)
-		}
-		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`+tables); err != nil {
 			t.Fatal(err)
 		}
 	}
+	lengthen := func() {
+		t.Helper()
+		if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+				return err
+			}
+			for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
+				if _, err := tx.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+					select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
+						jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
+					from generate_series(1, $2::int) g`, world.Issue, added, from); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(t.Context(), deliveredPosts, other, added, from, "another-agent", true); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("lengthen the log: %v", err)
+		}
+		vacuum(" events, comments, comment_deliveries, messages, message_deliveries")
+	}
+	vacuum("")
 	lengthen()
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
 }
@@ -948,7 +970,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
 	issues := map[string]string{}
 	for _, project := range []string{"BUSY", "QUIET", "OTHER"} {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Asks at a cut"}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Asks at a cut"}, "alice")
 		issues[project] = apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Asks at a cut"}).Key
 	}
 	cut := apitest.DatabaseCut(t, database)
@@ -1418,13 +1440,13 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 			return asks
 		}},
 		{"the issue's own read", issue, func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
-			for _, row := range apitest.DecodeBody[core.IssueDetailForTest](t, response).OpenAsks {
+			for _, row := range apitest.DecodeBody[issues.IssueDetailForTest](t, response).OpenAsks {
 				asks = append(asks, row.ShapedAsk)
 			}
 			return asks
 		}},
 		{"the inbox", "/api/v1/inbox", func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
-			for _, row := range apitest.DecodeBody[[]core.InboxAskForTest](t, response) {
+			for _, row := range apitest.DecodeBody[[]inbox.InboxAskForTest](t, response) {
 				asks = append(asks, row.ShapedAsk)
 			}
 			return asks

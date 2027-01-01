@@ -15,6 +15,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -101,6 +102,92 @@ func requireThePassWaitsBeside(t *testing.T, project, line string, hold func(*st
 	search.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
 	if found, valid := meaningVectorGraph(t, database, project); !found || !valid {
 		t.Fatalf("%s's graph found %t, valid %t after the pass once the other session let go; want it valid", project, found, valid)
+	}
+}
+
+// TestAGraphThatGivesWayHidesNoFailureOfItsPass: a session cancels a graph's build, as a migration
+// run does, while the build waits for a snapshot that the test holds. The pass writes at INFO that it
+// starts no more builds, with the reason. Where no other graph failed, it writes at INFO that it gave
+// way and nothing at ERROR. Where the graph before it failed, since a table has that graph's name, it
+// writes that failure at ERROR beside the INFO line.
+func TestAGraphThatGivesWayHidesNoFailureOfItsPass(t *testing.T) {
+	const (
+		stops   = "dispatch: the meaning graph pass starts no more builds; it ends once its builds in flight return"
+		gaveWay = "dispatch: the meaning vector index build gave way to a migration; trying again at the next pass"
+		failed  = "dispatch: meaning vector index build failed"
+	)
+	for _, row := range []struct {
+		name                  string
+		fails                 bool
+		gaveWayAt, failuresAt int
+	}{
+		{"alone", false, 1, 0},
+		{"beside a failure", true, 0, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := testwait.Context(t)
+			for _, statement := range []string{
+				`insert into projects (key, name, default_assignee) values ('GWAY', 'GWAY', 'alice')`,
+				`update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`,
+			} {
+				if _, err := database.Pool.Exec(ctx, statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+				t.Fatal(err)
+			}
+			first := store.MeaningGraphName("meaning_vectors_p_gway", store.MeaningGraphKinds[0].Key)
+			cancelled := first
+			if row.fails {
+				if _, err := database.Pool.Exec(ctx, `create table `+first+` ()`); err != nil {
+					t.Fatal(err)
+				}
+				cancelled = store.MeaningGraphName("meaning_vectors_p_gway", store.MeaningGraphKinds[1].Key)
+			}
+			holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Close(context.Background())
+			if _, err := holder.Exec(ctx, `begin isolation level repeatable read; select 1`); err != nil {
+				t.Fatal(err)
+			}
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			ended := make(chan struct{}, 1)
+			go func() {
+				search.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
+				ended <- struct{}{}
+			}()
+			testwait.UntilBeforeAnswer(t, cancelled+"'s build to wait for the snapshot and be cancelled", "the pass", ended, func() (bool, bool) {
+				var done bool
+				if err := database.Pool.QueryRow(ctx, `select coalesce((select pg_cancel_backend(pid) from pg_stat_progress_create_index
+					where index_relid = to_regclass($1) and phase = 'waiting for old snapshots'), false)`, "public."+cancelled).Scan(&done); err != nil {
+					t.Fatal(err)
+				}
+				return done, done
+			})
+			testwait.Receive(t, "the pass to end", ended)
+			for _, want := range []struct {
+				line  string
+				level slog.Level
+				count int
+			}{{stops, slog.LevelInfo, 1}, {gaveWay, slog.LevelInfo, row.gaveWayAt}, {failed, slog.LevelError, row.failuresAt}} {
+				if lines := apitest.LinesOf(records, want.level, want.line); len(lines) != want.count {
+					t.Errorf("the pass wrote %d lines %q at %s; want %d", len(lines), want.line, want.level, want.count)
+				}
+			}
+			for _, record := range apitest.LinesOf(records, slog.LevelError, failed) {
+				record.Attrs(func(attr slog.Attr) bool {
+					if attr.Key == "error" && (!strings.Contains(attr.Value.String(), first) || strings.Contains(attr.Value.String(), cancelled)) {
+						t.Errorf("the failure's line says %q; want it to name %s and not %s", attr.Value.String(), first, cancelled)
+					}
+					return true
+				})
+			}
+		})
 	}
 }
 

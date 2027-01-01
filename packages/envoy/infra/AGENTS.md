@@ -25,5 +25,3 @@ Operators read [README.md](README.md), and [docs/nats-hub.md](docs/nats-hub.md) 
 - An object input type needs an `Annotate` that sets its token, or consumers see `WatchdogArgsArgs`.
 
 - Set a component's output fields after `RegisterComponentResource`, which replaces them.
-
-- When changing the calls a `seed` store mode makes, update [The calls each mode makes](docs/nats-seeds.md#the-calls-each-mode-makes) in the same commit.

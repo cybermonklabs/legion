@@ -11,6 +11,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline/eventlinetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
@@ -34,6 +36,19 @@ func makeJobConsumer(t *testing.T, client *envoybustest.Client) {
 	config := olderBuildsJobConsumer()
 	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
 		t.Fatalf("make the job consumer as an older build does: %v", err)
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAPassWritesTheLineOfTheAnswerThatTheJobConsumerIsGone(t *testing.T) {
+	pool, ctx := deliveryTestPool(t)
+	client := intakeTestClient(t)
+	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
+	NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).
+		RetireJobConsumer(client).runOnce(ctx)
+	want := []eventlinetest.APIError{{Family: "CONSUMER.DELETE", Caller: "Reconcile.deleteJobConsumerNobodyHolds", Code: 10014}}
+	if got := lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Fatalf("the pass wrote the API error lines %v, want %v", got, want)
 	}
 }
 

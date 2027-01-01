@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -37,7 +36,7 @@ func SendBoundedRead(ctx context.Context, pool *store.Pool, d time.Duration, sql
 		if err != nil {
 			return nil, err
 		}
-		tx, err := pool.BeginTx(reading, pgx.TxOptions{BeginQuery: "begin read only; " + store.StatementTimeoutSetting(d)})
+		tx, err := pool.BeginSet(reading, pgx.TxOptions{AccessMode: pgx.ReadOnly}, store.StatementTimeoutSetting(d))
 		if err != nil {
 			return nil, err
 		}
@@ -55,8 +54,6 @@ func SendBoundedRead(ctx context.Context, pool *store.Pool, d time.Duration, sql
 	return results, nil
 }
 
-var snapshotID = regexp.MustCompile(`^[0-9A-F]+-[0-9A-F]+-[0-9]+$`)
-
 // ErrImportNeedsACut is what BeginImport answers, having sent nothing, under a context that carries
 // no cut.
 var ErrImportNeedsACut = errors.New("asof: BeginImport opens a transaction at a cut, and the context carries none (WithCut)")
@@ -65,25 +62,20 @@ var ErrImportNeedsACut = errors.New("asof: BeginImport opens a transaction at a 
 // statement imports snapshot, which another transaction exported (pg_export_snapshot), so that each
 // connection that reads for one search at a cut reads the same rows. Every statement the
 // transaction sends after the import is bound to the cut, as in any transaction BeginTx opens at a
-// cut (cutTx). Bind refuses a SET TRANSACTION, the import among them, and the decorator refuses a
-// begin query at a cut, since such a query could set its own access mode: this function alone sends
-// the import, beside the begin and its read-only mode that it writes itself.
+// cut (cutTx). Bind refuses a SET TRANSACTION, the import among them, and the decorator refuses an
+// import and a begin with settings at a cut: this function alone sends both, through
+// store.Pool.ImportSnapshotWithin with no cut in the context.
 //
-// It waits at most wait for a connection of pool; the begin runs under ctx alone, since pgx closes a
-// connection whose context ends in the middle of a statement. It sends the begin, the import and
-// settings in one round trip. Each setting is one `set` statement that Bind passes unchanged, and
-// Bind refuses one that sets the transaction's modes or its read-only flag. A context with no cut
-// (ErrImportNeedsACut), a snapshot that is not of pg_export_snapshot's form and a setting that is not
-// such a statement are refused before a connection is taken.
+// It waits at most wait for a connection of pool, and sends the begin, the import and settings in
+// one round trip. Each setting is one `set` statement that Bind passes unchanged, and Bind refuses
+// one that sets the transaction's modes or its read-only flag. A context with no cut
+// (ErrImportNeedsACut), a setting that is not such a statement and a snapshot that is not of
+// pg_export_snapshot's form (store.ImportSnapshotError) are refused before a connection is taken.
 func BeginImport(ctx context.Context, pool *store.Pool, wait time.Duration, snapshot string, settings ...string) (pgx.Tx, error) {
 	cut, atCut := CutFrom(ctx)
 	if !atCut {
 		return nil, ErrImportNeedsACut
 	}
-	if !snapshotID.MatchString(snapshot) {
-		return nil, fmt.Errorf("asof: %q is not a snapshot pg_export_snapshot names", snapshot)
-	}
-	begin := "begin isolation level repeatable read read only; set transaction snapshot '" + snapshot + "'"
 	for _, setting := range settings {
 		if words := strings.Fields(setting); len(words) == 0 || !strings.EqualFold(words[0], "set") {
 			return nil, fmt.Errorf("asof: %q is not a set statement", setting)
@@ -91,39 +83,10 @@ func BeginImport(ctx context.Context, pool *store.Pool, wait time.Duration, snap
 		if _, err := Bind(setting, cut); err != nil {
 			return nil, err
 		}
-		begin += "; " + setting
 	}
-	ctx = WithoutCut(ctx)
-	acquiring, stopAcquiring := context.WithTimeout(ctx, wait)
-	defer stopAcquiring()
-	conn, err := pool.Acquire(acquiring)
+	tx, err := pool.ImportSnapshotWithin(WithoutCut(ctx), wait, snapshot, strings.Join(settings, "; "))
 	if err != nil {
 		return nil, err
 	}
-	hold := poolguard.Hold(ctx)
-	release := func() {
-		conn.Release()
-		hold()
-	}
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
-	if err != nil {
-		release()
-		return nil, err
-	}
-	return &cutTx{Tx: &importedTx{Tx: tx, release: release}, cut: cut}, nil
-}
-
-type importedTx struct {
-	pgx.Tx
-	release func()
-}
-
-func (t *importedTx) Commit(ctx context.Context) error {
-	defer t.release()
-	return t.Tx.Commit(ctx)
-}
-
-func (t *importedTx) Rollback(ctx context.Context) error {
-	defer t.release()
-	return t.Tx.Rollback(ctx)
+	return &cutTx{Tx: tx, cut: cut}, nil
 }

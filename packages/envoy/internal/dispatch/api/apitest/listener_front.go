@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/listenertest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/listenertest"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 

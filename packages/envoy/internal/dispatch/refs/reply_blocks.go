@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/itemblocks"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -244,6 +245,26 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 	}
 	defer rows.Close()
 	return scanReplyBlocks(rows, kind, seesStatusProject)
+}
+
+// MessageReplyBlocks is ReplyBlocks for messages, for the reader of credential (access.CredentialArgument): a reply to a
+// message that this reader may not read gets no block. A nil credential is the server's own read, which holds back none.
+func MessageReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, credential []byte, replyIDs []string) (map[string]*model.ReplyBlock, error) {
+	if credential == nil || len(replyIDs) == 0 {
+		return ReplyBlocks(ctx, q, who, ItemMessage, replyIDs, nil)
+	}
+	blocks, err := ReplyBlocksStatement(ItemMessage)
+	if err != nil {
+		return nil, err
+	}
+	const visibility = `(select arg from quoted_visibility)`
+	rows, err := q.Query(ctx, `with quoted_visibility as materialized (select `+access.ResolveArgumentSQL("$3")+` as arg)`+blocks+`
+		  and (not `+access.ViewerFlag(visibility, "private")+` or `+access.MessageClause("post", visibility)+`)`, replyIDs, VisibilityArg(who), credential)
+	if err != nil {
+		return nil, fmt.Errorf("read the blocks message replies name: %w", err)
+	}
+	defer rows.Close()
+	return scanReplyBlocks(rows, ItemMessage, nil)
 }
 
 func scanReplyBlocks(rows pgx.Rows, kind ItemKind, seesStatusProject func(string) bool) (map[string]*model.ReplyBlock, error) {

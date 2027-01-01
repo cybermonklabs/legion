@@ -9,6 +9,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 )
@@ -28,11 +29,11 @@ func requireFleetSharesTaskNeeds(ctx context.Context, tx pgx.Tx, issue string, t
 	if !slices.ContainsFunc(task.QualifiedNeeds, func(need workflowstore.TaskNeed) bool { return need.Issue != issue }) {
 		return nil
 	}
-	shares, err := core.QualifiedNeedFleetSharesGraph(ctx, tx)
+	shares, err := legionkit.QualifiedNeedFleetSharesGraph(ctx, tx)
 	if err != nil || shares {
 		return err
 	}
 	return core.Errorf(apicode.TaskTakeFleetBehind,
 		"task %s needs work of another issue; %s; send the same take again later",
-		task.ID, core.QualifiedNeedActivationMissing())
+		task.ID, legionkit.QualifiedNeedActivationMissing())
 }

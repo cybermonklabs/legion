@@ -113,7 +113,7 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	migrationDone, migrationErr := awaitGateRetirementOrLock(t, ctx, database, "dashboard_builds", migrated)
 
 	read := make(chan error, 1)
-	readerPID := reader.Conn().PgConn().PID()
+	readerPID := BackendPID(reader)
 	readerCtx, cancelReader := context.WithCancel(ctx)
 	readFinished := make(chan struct{})
 	readerHandedOff = true

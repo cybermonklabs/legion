@@ -92,7 +92,7 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 	testwait.Receive(t, "the stop's hand-back to reach its publish (control)", held)
 	stopping := testwait.Receive(t, "the stop's goroutine id, sent before held closed", stopID)
 	row.thaw = testwait.Receive(t, "the hook's stalled write, sent before held closed", thawed)
-	passCallWaitOnceParked(t, row.callClock, stopping, "the first hand-back's publish", handBackPublish...)
+	passCallWaitOnceParked(t, row.callClock, stopping, "the first hand-back's publish", 1, handBackPublish...)
 	testwait.Until(t, "the second hand-back to pass its connection check while the live write is held", func() (string, bool) {
 		row.delivery.mu.Lock()
 		pending, allowed := row.delivery.publishing, row.delivery.handBackAllowed
@@ -105,7 +105,7 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 		}
 		return fmt.Sprintf("%d hand-back publish(es) pending, want 2", pending), false
 	})
-	passCallWaitOnceParked(t, row.callClock, stopping, "the second hand-back's publish", handBackPublish...)
+	passCallWaitOnceParked(t, row.callClock, stopping, "the second hand-back's publish", 2, handBackPublish...)
 	row.passStop(t)
 	if !row.handBackPending() {
 		t.Fatal("control: the stop's hand-back reached NATS while the write was held")

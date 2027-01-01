@@ -74,7 +74,7 @@ func writeAskAnswer(t *testing.T, tx pgx.Tx, ask *model.Ask, user string, select
 		t.Fatalf("encode the ask's answer: %v", err)
 	}
 	if _, err := tx.Exec(context.Background(), `
-		update asks set answer = $2, state = 'answered' where id = $1::uuid
+		select by_hand.settle($1::uuid, 'answered', $2)
 	`, ask.ID, encoded); err != nil {
 		t.Fatalf("write the ask's answer: %v", err)
 	}

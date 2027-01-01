@@ -12,12 +12,12 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
 )
@@ -64,8 +64,8 @@ func TestAPersonsPageTitlesCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	}
 	for _, target := range []string{"/api/v1/people/alice/nodes", "/api/v2/nodes?person=alice"} {
 		var page struct {
-			Rows  []core.PersonNodeForTest `json:"rows"`
-			Items []core.PersonNodeForTest `json:"items"`
+			Rows  []graph.PersonNodeForTest `json:"rows"`
+			Items []graph.PersonNodeForTest `json:"items"`
 		}
 		if err := json.Unmarshal(apitest.TreesRequest(t, rig.Handler, target, true).Body.Bytes(), &page); err != nil {
 			t.Fatalf("decode GET %s: %v", target, err)
@@ -104,7 +104,7 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 		nodes.lens.Address, nodes.risk.Address, nodes.constraint.Address,
 		"dispatch://" + graphstore.KindInteraction + "/" + nodes.run.ID, "dispatch://" + graphstore.KindLensKind + "/trade-off",
 	}
-	references := append(slices.Clone(named), nodes.finding.Address)
+	references := append(slices.Clone(named), nodes.finding.Address, rig.Check)
 	for _, route := range testserver.ReferenceTargetsRoutes {
 		target := route.Target(references...)
 		carrying, members, _ := route.Read(t, rig.Handler, references, apitest.ListReadOptions{Trees: true})
@@ -118,8 +118,14 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 			apitest.RequireTreeOf(t, "GET "+target+": the name of "+named[index], json.RawMessage(member.NameTree), member.Name,
 				texttrees.ModeOfKind(member.Kind))
 		}
-		if finding := members[len(named)]; finding.Gone || len(finding.TextTree) == 0 || len(finding.NameTree) != 0 {
-			t.Errorf("GET %s answers the finding %s as %+v, want its text_tree and no name_tree", target, nodes.finding.Address, finding)
+		if finding := members[len(named)]; finding.Gone || finding.Kind != "block" || finding.Name != nodes.finding.Text ||
+			len(finding.TextTree) == 0 || len(finding.NameTree) != 0 {
+			t.Errorf("GET %s answers the finding %s as %+v, want a block named %q with its text_tree and no name_tree",
+				target, nodes.finding.Address, finding, nodes.finding.Text)
+		}
+		if document := members[len(named)+1]; document.Gone || document.Kind != "block" || len(document.TextTree) == 0 {
+			t.Errorf("GET %s answers the document block %s behind the finding as %+v, want a block with its text_tree",
+				target, rig.Check, document)
 		}
 		apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 		alone := route.Target(named...)
@@ -138,7 +144,13 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 // If this test fails because it is brittle, delete it.
 func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeaderOn)
+}
+
+func aProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeaderOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	nodes := writeNodeModelNodes(t, rig)
 	rig.WriteState(graphstore.KindLens+"/"+nodes.lens.ID, graphstore.StateProposed)
 	rig.WriteState(graphstore.KindRisk+"/"+nodes.risk.ID, graphstore.StateProposed)
@@ -155,10 +167,10 @@ func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 	rig.WriteState(paragraph, graphstore.StateProposed)
 	proposed := []string{nodes.lens.Address, nodes.risk.Address, paragraph}
 
-	target := "/api/v1/issues/" + rig.Issue + "/proposed"
-	read := apitest.DecodeBody[issues.IssueProposedForTest](t, apitest.TreesRequest(t, rig.Handler, target, true))
+	target := routes.Proposed(rig.Issue)
+	read := testserver.ProposedOf(t, routes, rig.Issue, apitest.TreesRequest(t, rig.Handler, target, true))
 	var answered []string
-	for _, held := range read.Nodes {
+	for _, held := range read {
 		if !slices.Contains(proposed, held.Node.Ref) {
 			continue
 		}
@@ -172,41 +184,20 @@ func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 				&apitest.FootnotedReference{Label: "k1", Follows: "A proposed paragraph reads the note"}, "A proposed paragraph reads the note", " too.")
 			continue
 		}
-		apitest.RequireTreeOf(t, what, json.RawMessage(held.Excerpt.TextTree), held.Excerpt.Text, core.GraphTextModeForTest(held.Node))
+		apitest.RequireTreeOf(t, what, json.RawMessage(held.Excerpt.TextTree), held.Excerpt.Text, graphkit.GraphTextModeForTest(held.Node))
 	}
 	if slices.Sort(answered); !slices.Equal(answered, slices.Sorted(slices.Values(proposed))) {
 		t.Errorf("GET %s answers the proposed nodes %v, want %v", target, answered, proposed)
 	}
 	apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	version, pattern, items := core.ApiV1ForTest, "/api/v1/issues/{key}/proposed", "nodes."
+	if routes.Version == "v2" {
+		version, pattern, items = core.ApiV2ForTest, "/api/v2/issues/{key}/nodes", "items."
+	}
+	node, _ := testserver.ReadOpenAPITreeOf(t, version)
 	document, _ := node.(map[string]any)
-	apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/issues/{key}/proposed", "nodes.0.excerpt.text_tree")
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheLensCataloguesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	const target = "/api/v1/schema/blocks"
-	read := apitest.DecodeBody[documents.BlockSchemaReadForTest](t, apitest.TreesRequest(t, handler, target, true))
-	if len(read.LensKinds) == 0 {
-		t.Fatalf("GET %s answers no lens kind, so the read proves nothing", target)
-	}
-	for _, kind := range read.LensKinds {
-		apitest.RequireTreeOf(t, "the words of the lens kind "+kind.ID, json.RawMessage(kind.WordsTree), kind.Words, pmdoc.DisplayLatest)
-		for _, source := range kind.Sources {
-			apitest.RequireTreeOf(t, "the standard of "+source.Ref, json.RawMessage(source.StandardTree), source.Standard, pmdoc.DisplayLatest)
-			apitest.RequireTreeOf(t, "the reference of "+source.Ref, json.RawMessage(source.ReferenceTree), source.Reference, pmdoc.DisplayLatest)
-		}
-	}
-	apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, handler, target, false))
-
-	node, _ := testserver.ReadOpenAPITree(t)
-	document, _ := node.(map[string]any)
-	for _, path := range []string{"lens_kinds.0.words_tree", "lens_kinds.0.sources.0.standard_tree", "lens_kinds.0.sources.0.reference_tree"} {
-		apitest.RequireTreeInAnswerSchema(t, document, target, path)
-	}
+	apitest.RequireTreeInAnswerSchema(t, document, pattern, items+"0.excerpt.text_tree")
 }
 
 // If this test fails because it is brittle, delete it.

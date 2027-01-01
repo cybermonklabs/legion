@@ -16,6 +16,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
@@ -108,7 +109,7 @@ func (r *StoreWriterRig) BroadcastCopy() apitest.StoreWriter {
 	}
 }
 
-const attemptRowStatement = "select " + core.MessageDeliveryColumnsForTest + " from message_deliveries where message_id = $1 and attempt = $2 for update"
+const attemptRowStatement = "select " + conversationkit.MessageDeliveryColumnsForTest + " from message_deliveries where message_id = $1 and attempt = $2 for update"
 
 func (r *StoreWriterRig) SessionReply() apitest.StoreWriter {
 	var parent string

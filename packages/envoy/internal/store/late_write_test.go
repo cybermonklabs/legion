@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
@@ -280,4 +282,153 @@ func TestALateConditionalClaimOverAClaimAndItsReleaseAnswersItsWriteUnknown(t *t
 	if !errors.Is(err, bus.ErrWriteUnknown) || errors.As(err, &mismatch) {
 		t.Fatalf("the late conditional claim answered %v, want the guard's unknown answer (bus.ErrWriteUnknown), never a mismatch that says another writer won", err)
 	}
+}
+
+type unansweredRowWrite struct {
+	natsgo.KeyValue
+
+	key    string
+	answer error
+	held   []heldRowWrite
+}
+
+type heldRowWrite struct {
+	value    []byte
+	revision uint64
+}
+
+func (kv *unansweredRowWrite) Update(key string, value []byte, revision uint64) (uint64, error) {
+	if kv.holds(key, value, revision) {
+		return 0, kv.answer
+	}
+	return kv.KeyValue.Update(key, value, revision)
+}
+
+func (kv *unansweredRowWrite) holds(key string, value []byte, revision uint64) bool {
+	if kv.answer == nil || key != kv.key {
+		return false
+	}
+	kv.held = append(kv.held, heldRowWrite{value: slices.Clone(value), revision: revision})
+	return true
+}
+
+// registryHoldingRowWrites opens a registry whose updates of the session's interest row are kept
+// back while answer is set, and answered with it.
+func registryHoldingRowWrites(t *testing.T, sessionID string) (*Registry, natsgo.KeyValue, *unansweredRowWrite) {
+	t.Helper()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	reg, kv := coldRegistry(t, conn)
+	writes := &unansweredRowWrite{KeyValue: kv, key: sessionID}
+	handle, err := bus.WrapKeyValue(conn, writes)
+	if err != nil {
+		t.Fatalf("wrap the bucket the held writes go through: %v", err)
+	}
+	reg.watcher = kvwatch.New("interest registry", withTwin(writes, handle), interestCache{reg})
+	return reg, kv, writes
+}
+
+func TestATopicFollowedAgainOutlastsItsRemovalThatGotNoAnswer(t *testing.T) {
+	t.Parallel()
+	const sessionID, left = "ses_followed_again", "notifications.team.left"
+	for _, row := range []struct {
+		name   string
+		follow func(t *testing.T, reg *Registry)
+	}{
+		{name: "a registration", follow: func(t *testing.T, reg *Registry) {
+			t.Helper()
+			upsertOrFail(t, reg, sessionID, left)
+		}},
+		{name: "a role claim", follow: func(t *testing.T, reg *Registry) {
+			t.Helper()
+			if _, _, err := reg.SetRoleWithPrevious(testwait.Context(t), RoleClaimRequest{SessionID: sessionID, MachineID: "m1", Role: "followed-again", ClientInstanceID: roleClaimInstance}); err != nil {
+				t.Fatalf("claim the role for %s: %v", sessionID, err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reg, kv, writes := registryHoldingRowWrites(t, sessionID)
+			upsertOrFail(t, reg, sessionID, left)
+			row.follow(t, reg)
+			writes.answer = natsgo.ErrTimeout
+			if _, err := reg.Remove(context.Background(), sessionID, []string{left}, RoleReleaseAuthority{}, nil); !errors.Is(err, natsgo.ErrTimeout) {
+				t.Fatalf("the removal of %s, whose write got no answer, answered %v, want %v", left, err, natsgo.ErrTimeout)
+			}
+			writes.answer = nil
+			if len(writes.held) != 1 {
+				t.Fatalf("the removal of %s sent %d writes of the row, want 1", left, len(writes.held))
+			}
+
+			row.follow(t, reg)
+			late := writes.held[0]
+			if revision, err := kv.Update(sessionID, late.value, late.revision); err == nil {
+				t.Errorf("the bucket stored the late removal at revision %d, over the row that followed %s again", revision, left)
+			}
+			stored, followed, err := reg.RefreshAt(context.Background(), sessionID)
+			if err != nil || !slices.Contains(stored.Topics, left) {
+				t.Errorf("after the late removal %s's row holds %v (%v), want %s, which it followed again", sessionID, stored.Topics, err, left)
+			}
+			row.follow(t, reg)
+			if revision := interestRevision(t, kv, sessionID); revision != followed {
+				t.Errorf("the second unchanged follow moved the row from revision %d to %d, want no write: the row's own write ended what the removal left open", followed, revision)
+			}
+		})
+	}
+}
+
+func TestARemovalThatTheBucketAnsweredLeavesAnUnchangedRowUnwritten(t *testing.T) {
+	t.Parallel()
+	const sessionID, left = "ses_removal_answered", "notifications.team.left"
+	for _, row := range []struct {
+		name         string
+		answer, want error
+	}{
+		{name: "a refusal before the server stored it", answer: bus.ErrRefused, want: bus.ErrRefused},
+		{name: "an error of the server", answer: &natsgo.APIError{Code: 503, ErrorCode: 10077, Description: "maximum bytes exceeded"}, want: &natsgo.APIError{Code: 503, ErrorCode: 10077}},
+		{name: "lost compare-and-swaps", answer: natsgo.ErrKeyRevisionMismatch, want: ErrInterestTopicsNotRemoved},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reg, kv, writes := registryHoldingRowWrites(t, sessionID)
+			upsertOrFail(t, reg, sessionID, left)
+			before := interestRevision(t, kv, sessionID)
+			writes.answer = row.answer
+			if _, err := reg.Remove(context.Background(), sessionID, []string{left}, RoleReleaseAuthority{}, nil); !errors.Is(err, row.want) {
+				t.Fatalf("the removal of %s answered %v, want %v", left, err, row.want)
+			}
+			writes.answer = nil
+			upsertOrFail(t, reg, sessionID, left)
+			if revision := interestRevision(t, kv, sessionID); revision != before {
+				t.Errorf("the unchanged follow moved the row from revision %d to %d, want no write: no removal can still land", before, revision)
+			}
+		})
+	}
+}
+
+func TestTheRegistryForgetsAnUnansweredRemovalOnceItsRowIsOldEnoughToBeWritten(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
+	clock := &manualClock{at: start}
+	reg := &Registry{now: clock.Now}
+	requireNoted := func(when string, want map[string]uint64) {
+		t.Helper()
+		if len(reg.unanswered) != len(want) {
+			t.Errorf("%s the registry holds %d removals that got no answer, want %d", when, len(reg.unanswered), len(want))
+		}
+		for sessionID, revision := range want {
+			if !reg.RemovalUnanswered(sessionID, revision) {
+				t.Errorf("%s the registry holds no removal from the row of %s at revision %d that got no answer", when, sessionID, revision)
+			}
+		}
+	}
+	reg.noteUnansweredRemoval("ses_first", 7)
+	clock.Set(start.Add(InterestRefreshAge))
+	reg.noteUnansweredRemoval("ses_second", 9)
+	requireNoted("at the first removal's InterestRefreshAge", map[string]uint64{"ses_first": 7, "ses_second": 9})
+	clock.Set(start.Add(InterestRefreshAge + time.Millisecond))
+	reg.noteUnansweredRemoval("ses_third", 11)
+	requireNoted("past the first removal's InterestRefreshAge", map[string]uint64{"ses_second": 9, "ses_third": 11})
+	reg.noteUnansweredRemoval("ses_third", 10)
+	requireNoted("after a removal from an older revision of the third row", map[string]uint64{"ses_second": 9, "ses_third": 11})
 }

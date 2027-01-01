@@ -12,7 +12,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
@@ -21,16 +22,16 @@ import (
 func twinRead(t *testing.T, database *store.Store, w *vectorArmWorld, reader model.Viewer, project string, rewrite func(string) string) apitest.StatementAnswer {
 	t.Helper()
 	ctx := context.Background()
-	parameters := core.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: core.SearchDefaultLimit, Viewer: reader}
-	statement := core.SearchMeaningFormsMeaningScopedForTest(core.SearchStatementsBoundForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters)))))
+	parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: searchkit.SearchDefaultLimit, Viewer: reader}
+	statement := searchkit.SearchMeaningFormsMeaningScopedForTest(searchkit.SearchStatementsBoundForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters)))))
 	if project == "" {
-		statement = core.SearchMeaningFormsMeaningEveryForTest(core.SearchStatementsBoundForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters)))))
+		statement = searchkit.SearchMeaningFormsMeaningEveryForTest(searchkit.SearchStatementsBoundForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters)))))
 	}
 	markMeaningVectorGraphsResident(t, database)
 	w.served.MeaningItemRewrite = rewrite
 	defer func() { w.served.MeaningItemRewrite = nil }()
 	arguments := testserver.PresentQueueArguments(t, ctx, w.served, database, parameters, statement, apitest.QueryVector(), w.embedder.Identity())
-	return apitest.ReadStatementAnswer(t, ctx, database, statement, arguments, core.SearchScanSettingsForTest(*core.SearchMeaningScanForTest, core.SearchStatementBoundForAPI))
+	return apitest.ReadStatementAnswer(t, ctx, database, statement, arguments, searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForAPI))
 }
 
 func twinCopies(t *testing.T, database *store.Store, projects []string) string {

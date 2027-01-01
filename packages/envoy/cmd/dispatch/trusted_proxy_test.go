@@ -10,11 +10,13 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const brokerOrigin = "http://dispatch.test"
@@ -122,6 +124,7 @@ func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 	boot := resolveWith(t, env)
 	boot.AgentSecretsURL = rig.broker.Server.URL
 	boot.AgentSecretsTokenFile = writeFile(t, "account-token", "dispatch-account-token\n")
+	giveUpBrokerTokenAt(&boot, clock.DeadlineAt(testwait.GiveUpAt(t)))
 	database := storetest.Open(t)
 	verifier, err := brokerTokenVerifier(boot, database, brokerOrigin)
 	if err != nil {

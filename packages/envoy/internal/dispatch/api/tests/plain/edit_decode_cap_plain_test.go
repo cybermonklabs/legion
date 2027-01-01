@@ -15,7 +15,9 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -59,13 +61,13 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 	}
 
 	path := "/api/v1/artifacts/" + artifact.ID
-	read := func() core.ArtifactTextForTest {
+	read := func() documentkit.ArtifactTextForTest {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, path+"/text", nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the document: status=%d body=%.400s", response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[core.ArtifactTextForTest](t, response)
+		return apitest.DecodeBody[documentkit.ArtifactTextForTest](t, response)
 	}
 	before := read()
 	if !strings.Contains(before.Markdown, beforeText) || before.Token == "" {
@@ -100,7 +102,7 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("edit with no room open: status=%d body=%.400s, want 200", accepted.Code, accepted.Body.String())
 	}
-	edit := apitest.DecodeBody[core.EditArtifactResponseForTest](t, accepted)
+	edit := apitest.DecodeBody[documents.EditArtifactResponseForTest](t, accepted)
 	if edit.Applied != 1 || !edit.Changed || len(edit.LostOps) != 0 || len(edit.UnchangedOps) != 0 || edit.Token == "" || edit.Version == nil || !strings.Contains(edit.Written, afterText) {
 		t.Fatalf("edit with no room open: body=%.2400s, want one applied edit, no lost or unchanged operation, a token, a version, and %q in written", accepted.Body.String(), afterText)
 	}

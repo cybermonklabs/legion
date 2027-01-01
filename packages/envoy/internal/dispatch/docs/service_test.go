@@ -28,6 +28,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -48,6 +50,28 @@ func headerIdentity(database *store.Store) identity.HeaderIdentity {
 	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
+var signalWires sync.Map
+
+func signalWireOf(database *store.Store) *docstest.SignalWire {
+	wire, _ := signalWires.LoadOrStore(database.Pool.Config().ConnConfig.Database, docstest.NewSignalWire())
+	return wire.(*docstest.SignalWire)
+}
+
+func signalFromAnotherProcess(t *testing.T, database *store.Store, signals ...roombus.Signal) {
+	t.Helper()
+	bus := roombus.New(signalWireOf(database), "another process", roombus.Options{})
+	for _, signal := range signals {
+		bus.PublishSignal(signal)
+	}
+	bus.Flush(testwait.Context(t))
+}
+
+func storeOfAnotherProcess(database *store.Store) *PgVersioned {
+	versioned := NewPgVersioned(database)
+	versioned.roomBus = roombus.New(signalWireOf(database), "another process", roombus.Options{})
+	return versioned
+}
+
 func testServiceDeps(database *store.Store) Deps {
 	return Deps{
 		Store:    database,
@@ -55,6 +79,7 @@ func testServiceDeps(database *store.Store) Deps {
 		Identity: headerIdentity(database),
 		Origins:  testOrigins,
 		Settle:   20 * time.Millisecond,
+		Rooms:    signalWireOf(database),
 	}
 }
 
@@ -586,7 +611,7 @@ func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 		t.Fatalf("encode answer: %v", err)
 	}
 	if _, err := service.store.Pool.Exec(context.Background(), `
-		update asks set state = 'answered', answer = $2 where id = $1
+		select by_hand.settle($1, 'answered', $2)
 	`, askID, answerJSON); err != nil {
 		t.Fatalf("answer indexed ask: %v", err)
 	}
@@ -3261,9 +3286,6 @@ func TestAskOptionsEditKeepsACommentAnchoredUnderAnOption(t *testing.T) {
 	}
 }
 
-// Settlement writes a decided ask's recorded wording back into a block a person reworded after
-// the decision. That restore goes through the same options write, so the sub-list a person wrote
-// under an option it does not reword stays where they wrote it.
 func TestAskOptionsEditRestoringADecidedWordingKeepsASubList(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedRichAsk(t)
@@ -3419,7 +3441,7 @@ func answerIndexedAsk(t *testing.T, service *Service, artifactID, blockID string
 		t.Fatalf("encode answer: %v", err)
 	}
 	if _, err := service.store.Pool.Exec(context.Background(), `
-		update asks set state = 'answered', answer = $3 where block_artifact_id = $1 and block_id = $2
+		select by_hand.settle(id, 'answered', $3) from asks where block_artifact_id = $1 and block_id = $2
 	`, artifactID, blockID, answerJSON); err != nil {
 		t.Fatalf("answer indexed ask: %v", err)
 	}
@@ -3622,14 +3644,12 @@ func resolveOpenAsksUnder(t *testing.T, service *Service, artifactID string, ask
 				return
 			}
 			if _, err := service.store.Pool.Exec(context.Background(), `
-				update asks
-				set state = 'resolved', answer = null,
-				    resolution = jsonb_build_object(
+				select by_hand.settle(id, 'resolved', null, jsonb_build_object(
 				      'kind', 'resolved',
 				      'reason', 'repaired by the delete the refusal names',
 				      'actor', jsonb_build_object('kind', 'user', 'id', 'alice'),
 				      'at', now()
-				    )
+				    )) from asks
 				where block_artifact_id = $1 and block_id = $2 and state = 'open'
 			`, artifactID, decision); err != nil {
 				t.Fatalf("resolve the open ask of the decision %q the delete drops: %v", decision, err)

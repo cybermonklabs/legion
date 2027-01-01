@@ -64,9 +64,7 @@ func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.
 		t.Fatalf("the closed issue's document reads:\n%s\nwant it without the deleted block", live)
 	}
 
-	if reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, issue.Key, map[string]string{"status": "todo"}, "alice")
 	if got := testserver.ReadBlockAsk(t, handler, ask); got.State != "open" || got.Resolution != nil {
 		t.Fatalf("ask %s reads %s %+v after the reopen, want restored open", ask, got.State, got.Resolution)
 	}
@@ -102,9 +100,7 @@ func TestAWithdrawnAsksBlockRewordedInsideTheCloseMarginRewordsItsAskAtTheReopen
 	t.Parallel()
 	f := rewordWithdrawnDecisionWhileClosed(t)
 	ctx := context.Background()
-	if reopened := apitest.DispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+f.issue, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, f.handler, f.issue, map[string]string{"status": "todo"}, "alice")
 	if !apitest.DocumentOwesSettlement(t, f.database, f.spec) {
 		t.Fatal("the reopen left the document owing no settlement, so nothing takes the block's question into the restored ask")
 	}
@@ -126,9 +122,7 @@ func TestAMarginRewordReachesTheAskInTheEditorsNameAfterTheReopen(t *testing.T) 
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seq := apitest.LatestIssueSeq(t, f.database, f.issue)
-	if reopened := apitest.DispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+f.issue, map[string]string{"status": "todo"}, "bob"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen as bob: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, f.handler, f.issue, map[string]string{"status": "todo"}, "bob")
 	if err := f.documents.ResumeOwedSettlementsForTest(ctx, 0); err != nil {
 		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
 	}

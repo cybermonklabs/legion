@@ -3,8 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
@@ -134,5 +139,99 @@ func TestARolePublishRetriedOnItsOtherTopicFormStoresOneCopy(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestARoleOfAnotherProjectGetsTheMessage(t *testing.T) {
+	t.Parallel()
+	const (
+		issue      = "TEST-1"
+		body       = "Can the other project's reviewer explain this?"
+		roleTopic  = "notifications.role.INFRA.legion-infra-infra-7347-reviewer"
+		issueTopic = "notifications.role.TEST.legion-infra-infra-7347-reviewer"
+		frame      = "targeted message for a role, role-marked: PUB's issue's message"
+	)
+	d, client := keptRoleDeps(t)
+	useDispatchPrincipal(d, rigDispatchPrincipal)
+	stopped := legionAgentEntry("ses_cross_project_reviewer", "INFRA-7347", "reviewer")
+	role := stopped.RoleToken
+	agents := withLegionAgent(t, d, stopped)
+	stateAnswering(t, agents, "infra", true)
+	stateAnswering(t, agents, "test", false)
+	if holder, err := d.registry.RoleHolder(role); err != nil || holder != "" {
+		t.Fatalf("role %s is held by %q (%v), want nobody", role, holder, err)
+	}
+
+	payload := payloadOf(t, dispatchFrame(t, frame))
+	payload = replacedIn(t, frame, payload, `"issue_key":"PUB-1"`, `"issue_key":"`+issue+`"`, 2)
+	payload = replacedIn(t, frame, payload, `"body":"PUB's message"`, `"body":`+payloadJSON(t, body), 1)
+	payload = replacedIn(t, frame, payload, `"target":"session:`+payloadSession+`"`, `"target":"role:`+role+`"`, 1)
+	var written struct {
+		Event struct {
+			Payload struct {
+				ID string `json:"id"`
+			} `json:"payload"`
+		} `json:"event"`
+	}
+	if err := json.Unmarshal([]byte(payload), &written); err != nil || written.Event.Payload.ID == "" {
+		t.Fatalf("read the message's id from %s: %v", payload, err)
+	}
+	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: written.Event.Payload.ID}
+
+	issuer := newClusterIssuer(t)
+	listener := messageRoutesMux(t, d, issuer, nil)
+	authorize := "Bearer " + issuer.token(t, rigDispatchPrincipal)
+	publish := func(topic, idempotencyKey string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := dispatchRolePublish(role)
+		request.Topic, request.IdempotencyKey = topic, idempotencyKey
+		request.Message, request.Payload, request.DispatchPost = body, &payload, &post
+		encoded, err := json.Marshal(request)
+		if err != nil {
+			t.Fatalf("encode the publish on %s: %v", topic, err)
+		}
+		return publishAs(listener, encoded, authorize)
+	}
+	stored := func() map[string]uint64 {
+		t.Helper()
+		info, err := client.JS().StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: ">"})
+		if err != nil {
+			t.Fatalf("read the stream's subjects: %v", err)
+		}
+		return info.State.Subjects
+	}
+
+	response := publish(roleTopic, post.ID+":steer")
+	var answer listenerwire.PublishResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK ||
+		answer.Recipient != stopped.SessionID || answer.Kept {
+		t.Fatalf("the publish for %s on %s: status %d body %s (%v), want it handed to stopped agent %s",
+			issue, roleTopic, response.Code, response.Body.String(), err, stopped.SessionID)
+	}
+	handedOff := map[string]uint64{listenerwire.LegionHandoffSubject("infra", stopped.SessionID): 1}
+	if got := stored(); !maps.Equal(got, handedOff) {
+		t.Fatalf("the stream holds %v, want the one hand-off %v", got, handedOff)
+	}
+	_, data := handoffs(t, client, stopped.SessionID)
+	handed := decodeHandoff(t, data)
+	if handed.Project != "infra" || handed.RoleToken != role || handed.TargetSession != stopped.SessionID || handed.OriginalTopic != roleTopic {
+		t.Fatalf("the hand-off is %+v, want role %s on %s handed to %s under infra", handed, role, roleTopic, stopped.SessionID)
+	}
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(handed.Envelope, &envelope); err != nil {
+		t.Fatalf("decode the hand-off's envelope: %v", err)
+	}
+	if envelope.Topic != roleTopic || envelope.Source != "dispatch" || envelope.SourceEventID != bus.DispatchPostEventID(post) ||
+		envelope.PayloadSummary != body || envelope.Payload != payload {
+		t.Fatalf("the hand-off carries %+v, want Dispatch's message %s about %s unchanged on %s", envelope, post.ID, issue, roleTopic)
+	}
+
+	refused := publish(issueTopic, post.ID+":steer-control")
+	requireRefusalNaming(t, "the same message under the issue's project", refused.Code, refused.Body.String(), http.StatusBadRequest, "topic")
+	if !strings.Contains(refused.Body.String(), "works for project INFRA") {
+		t.Fatalf("the refusal is %s, want it to name the role's own project", refused.Body.String())
+	}
+	if got := stored(); !maps.Equal(got, handedOff) {
+		t.Fatalf("after the refusal the stream holds %v, want only the first hand-off %v", got, handedOff)
 	}
 }

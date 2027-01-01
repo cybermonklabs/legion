@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
@@ -13,6 +14,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
 )
 
@@ -26,11 +28,11 @@ func TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope(t *testing.T) {
 	ignore := func(apirefusal.Violation) {}
 	outer := &apirefusal.RoutePolicy{
 		Route: "GET /api/v2/outer", HandlerCodes: apicode.NewSet(apicode.InternalError),
-		LayerCodes: apicode.NewSet(), CheckLayer: true, Report: ignore,
+		LayerCodes: apicode.NewSet(), CheckLayer: true, Hooks: apirefusal.PolicyHooks{Report: ignore},
 	}
 	inner := &apirefusal.RoutePolicy{
 		Route: "POST /api/v2/inner", HandlerCodes: apicode.NewSet(apicode.InternalError),
-		LayerCodes: apicode.NewSet(apicode.OriginRefused), CheckLayer: true, Report: ignore,
+		LayerCodes: apicode.NewSet(apicode.OriginRefused), CheckLayer: true, Hooks: apirefusal.PolicyHooks{Report: ignore},
 	}
 	for _, row := range []struct {
 		name   string
@@ -47,10 +49,10 @@ func TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var heard []apirefusal.Violation
-			nested := api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Policy: row.policy}), func(w http.ResponseWriter, r *http.Request) {
+			nested := requestkit.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Policy: row.policy}), func(w http.ResponseWriter, r *http.Request) {
 				apirefusal.Write(w, r, apirefusal.V2, row.code, "m")
 			})
-			served := api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Policy: outer}), api.WithinHandlerScopeForTest(func(w http.ResponseWriter, r *http.Request) {
+			served := requestkit.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Policy: outer}), api.WithinHandlerScopeForTest(func(w http.ResponseWriter, r *http.Request) {
 				nested(w, r.WithContext(apirefusal.WithViolationReport(r.Context(), func(v apirefusal.Violation) { heard = append(heard, v) })))
 			}))
 			served(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/outer", nil))
@@ -61,12 +63,12 @@ func TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope(t *testing.T) {
 	}
 }
 
-func TestRemainingV2RoutesAnswerProblems(t *testing.T) {
+func TestEveryV2RouteAnswersItsRefusalsAsProblems(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	problems := 0
 	for _, route := range api.ServerRoutesForTest(served) {
-		if route.Version != core.ApiV2ForTest || route.RefusalForm != core.RefusalProblem {
+		if route.Version != core.ApiV2ForTest || route.OfINFRA979 || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
 			continue
 		}
 		problems++
@@ -89,10 +91,10 @@ func TestRemainingV2RoutesAnswerProblems(t *testing.T) {
 		})
 	}
 	if problems == 0 {
-		t.Fatal("the route table has no problem-form API v2 route to exercise")
+		t.Fatal("the route table has no API v2 route to exercise")
 	}
-	plain := api.MountRowForTest(core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/g5-plain-control", Versions: core.OnlyV2ForTest, RefusalForm: core.RefusalPlain,
+	plain := requestkit.MountRowForTest(core.RouteRowForTest{
+		Method: http.MethodGet, Pattern: "/g5-plain-control", Versions: core.OnlyV2ForTest, OfINFRA979: true,
 	})[0]
 	for _, control := range []struct {
 		path    string
@@ -103,7 +105,7 @@ func TestRemainingV2RoutesAnswerProblems(t *testing.T) {
 	} {
 		response := apitest.DispatchRequest(t, control.handler, http.MethodGet, control.path+"?unknown_parameter=1", nil, "")
 		if response.Code < 400 || response.Header().Get("Content-Type") != "application/json" {
-			t.Errorf("unswitched %s = %d %s %s, want a plain refusal",
+			t.Errorf("%s = %d %s %s, want a plain refusal",
 				control.path, response.Code, response.Header().Get("Content-Type"), response.Body.String())
 		}
 	}

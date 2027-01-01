@@ -17,7 +17,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/inbox"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -89,7 +88,7 @@ func seedGateIssue(t *testing.T, handler http.Handler, seed gateSeed, title stri
 
 func seedGateReply(t *testing.T, handler http.Handler, issue, kind string) string {
 	t.Helper()
-	owner := "/api/v1/issues/" + issue
+	owner := "/api/v2/issues/" + issue
 	switch kind {
 	case "ask":
 		asked := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/asks", map[string]any{
@@ -97,8 +96,7 @@ func seedGateReply(t *testing.T, handler http.Handler, issue, kind string) strin
 		}, "alice")
 		apitest.RequireGateStatus(t, asked, http.StatusCreated)
 		id := apitest.DecodeBody[model.Ask](t, asked).ID
-		apitest.RequireGateStatus(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+id+"/answer",
-			map[string]any{"selected": []string{"Yes"}}, "bob"), http.StatusOK)
+		apitest.AnswerAskV2(t, handler, id, "bob", map[string]any{"selected": []string{"Yes"}})
 		return id
 	case "message":
 		root := apitest.CreateIssueMessage(t, handler, issue, map[string]any{"body": "Ready to ship?"}, "alice")
@@ -165,8 +163,8 @@ func createGateProjects(t *testing.T, handler http.Handler) {
 	apitest.CreateReferenceAPIProject(t, handler, "FREE")
 }
 
-// Each surface reads the same kinds at 3 and 12 rows, including an answer row in both Replies
-// pages. Every row's gate has the expected steps and states, and exactly the issue read's bytes.
+// Each surface reads the same kinds at 3 and 12 rows, including an answer row in the Replies
+// page. Every row's gate has the expected steps and states, and exactly the issue read's bytes.
 // Count both individual statements and round trips so an N+1 read fails even inside one batch.
 func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 	t.Parallel()
@@ -176,13 +174,13 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 	createGateProjects(t, handler)
 
 	seeded := map[string]gateSeeded{}
-	var threads []string
+	var threads []apitest.MarkedV2
 	add := func(seed gateSeed, title, kind string) string {
 		t.Helper()
 		item := seedGateIssue(t, handler, seed, title)
 		key := item.issue.Key
 		seeded[key] = item
-		threads = append(threads, inbox.InboxDismissReplyPrefixForTest+seedGateReply(t, handler, key, kind))
+		threads = append(threads, apitest.ThreadV2(seedGateReply(t, handler, key, kind)))
 		return key
 	}
 	add(gateSeed{project: "FREE", spec: "approved"}, "An approved spec", "comment")
@@ -241,15 +239,13 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 				}
 			}
 		}
-		readPage("/api/v1/inbox", "question", "approval")
-		readPage("/api/v1/me/replies?state=inbox", "ask", "comment", "message")
+		readPage("/api/v2/me/inbox?waiting_on=anyone", "question", "approval")
 		readPage("/api/v2/me/threads?state=inbox", "ask", "comment", "message")
-		if got := testserver.DismissRows(t, handler, database, "alice", threads...); got != len(threads) {
+		if got := testserver.DismissV2(t, handler, database, "alice", threads...); got != len(threads) {
 			t.Fatalf("dismissed %d threads, want %d", got, len(threads))
 		}
-		readPage("/api/v1/me/replies?state=dismissed", "ask", "comment", "message")
 		readPage("/api/v2/me/threads?state=dismissed", "ask", "comment", "message")
-		if got := apitest.RestoreRows(t, handler, "alice", threads...); got != len(threads) {
+		if got := apitest.RestoreV2(t, handler, "alice", threads...); got != len(threads) {
 			t.Fatalf("restored %d threads, want %d", got, len(threads))
 		}
 		return counts
@@ -347,14 +343,14 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 	counter := &testserver.RoundTrips{}
 	options, database := testserver.TracedIssueReadOptions(t, counter)
 	seed := testserver.SeedInboxReadOn(t, options)
-	const target = "/api/v1/me/replies?kind=reply,agent&state=inbox&limit=10"
+	const target = "/api/v2/me/threads?kind=reply,agent&state=inbox&limit=10"
 	const titleQuery = "from session_titles "
-	read := func(target string) (displaymodel.MyRepliesResponse, []string, []string) {
+	read := func(target string) (apitest.MyThreadsV2, []string, []string) {
 		t.Helper()
 		response := apitest.CountedGet(t, seed.Handler, target)
 		apitest.RequireGateStatus(t, response, http.StatusOK)
 		trips, batched := counter.TakeBatched()
-		return apitest.DecodeBody[displaymodel.MyRepliesResponse](t, response), trips, batched
+		return apitest.DecodeBody[apitest.MyThreadsV2](t, response), trips, batched
 	}
 	details := func(trips, batched, want []string) []string {
 		t.Helper()
@@ -379,11 +375,11 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 	mixed := func(name string) []string {
 		t.Helper()
 		page, trips, batched := read(target)
-		agent := slices.IndexFunc(page.Rows, func(row displaymodel.MyReplyRow) bool { return row.ThreadID == seed.Agent })
-		issue := slices.IndexFunc(page.Rows, func(row displaymodel.MyReplyRow) bool { return row.ThreadID == seed.First })
-		if agent < 0 || page.Rows[agent].Session == nil || page.Rows[agent].Session.Name != name ||
-			issue < 0 || len(page.Rows[issue].ApprovalGate) == 0 {
-			t.Fatalf("want the titled Agent row %q and an issue row with its gate: %+v", name, page.Rows)
+		agent := slices.IndexFunc(page.Items, func(row displaymodel.MyReplyRow) bool { return row.ThreadID == seed.Agent })
+		issue := slices.IndexFunc(page.Items, func(row displaymodel.MyReplyRow) bool { return row.ThreadID == seed.First })
+		if agent < 0 || page.Items[agent].Session == nil || page.Items[agent].Session.Name != name ||
+			issue < 0 || len(page.Items[issue].ApprovalGate) == 0 {
+			t.Fatalf("want the titled Agent row %q and an issue row with its gate: %+v", name, page.Items)
 		}
 		return details(trips, batched, []string{inboxsql.MyReplyAnswers, inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateVersions})
 	}
@@ -394,8 +390,8 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 	withoutBatch := mixed(title)
 
 	empty, trips, batched := read(target + "&offset=10")
-	if len(empty.Rows) != 0 || empty.Total == 0 {
-		t.Fatalf("want an empty cut of a mixed list: rows=%d total=%d", len(empty.Rows), empty.Total)
+	if total := apitest.ThreadsTotalV2(t, empty); len(empty.Items) != 0 || total == 0 {
+		t.Fatalf("want an empty cut of a mixed list: rows=%d total=%d", len(empty.Items), total)
 	}
 	if unbatched := details(trips, batched, []string{inboxsql.MyReplyAnswers}); !slices.Equal(unbatched, withoutBatch) {
 		t.Fatalf("the empty cut of a mixed list must read no gate and send what the full page sends besides: trips=%q, want %q",
@@ -423,7 +419,7 @@ func TestAnIssueUnderAnIssueOfAnotherProjectIsARootOfItsOwnProjectsGate(t *testi
 		requireSeededGate(t, "issue detail", want, gate)
 		issueGates[key] = gate
 	}
-	for _, target := range []string{"/api/v1/inbox", "/api/v1/me/replies?state=inbox"} {
+	for _, target := range []string{"/api/v2/me/inbox?waiting_on=anyone", "/api/v2/me/threads?state=inbox"} {
 		rows := apitest.GateRows(t, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), target)
 		if len(rows) != len(cases) {
 			t.Fatalf("GET %s returned %d rows, want %d", target, len(rows), len(cases))
@@ -447,9 +443,9 @@ func TestOnlyIssueRowsInTheInboxAndDismissedCarryApprovalGates(t *testing.T) {
 	seed := testserver.SeedInboxRead(t)
 	handler := seed.Handler
 	document := testserver.CreateProjectDocument(t, handler, "TEST", "Checklist", "# Checklist\n\nOne check.\n")
-	projectAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "Is the check current?")
+	projectAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v2/artifacts/"+document.ID+"/asks", "Is the check current?")
 	issueAsk := apitest.CreateIssueAsk(t, handler, seed.FirstIssue, "Is the issue ready?")
-	askRows := apitest.GateRows(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice"), "/api/v1/inbox")
+	askRows := apitest.GateRows(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?waiting_on=anyone", nil, "alice"), "/api/v2/me/inbox")
 	if len(askRows) != 2 {
 		t.Fatalf("Inbox has %d asks, want one of a project document and one of an issue", len(askRows))
 	}
@@ -461,9 +457,9 @@ func TestOnlyIssueRowsInTheInboxAndDismissedCarryApprovalGates(t *testing.T) {
 			t.Errorf("unexpected Inbox ask or gate: %s/%s has gate %s", row.Kind, row.ID, row.Gate)
 		}
 	}
-	read := func(path, state string, want map[string]bool) {
+	read := func(state string, want map[string]bool) {
 		t.Helper()
-		target := path + "?kind=reply,agent&state=" + state
+		target := "/api/v2/me/threads?kind=reply,agent&state=" + state
 		rows := apitest.GateRows(t, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), target)
 		if len(rows) != len(want) {
 			t.Fatalf("GET %s returned %d rows, want %d", target, len(rows), len(want))
@@ -476,17 +472,12 @@ func TestOnlyIssueRowsInTheInboxAndDismissedCarryApprovalGates(t *testing.T) {
 			}
 		}
 	}
-	paths := []string{"/api/v1/me/replies", "/api/v2/me/threads"}
-	for _, path := range paths {
-		read(path, "unread", map[string]bool{seed.First: false, seed.Second: false, seed.Other: false, seed.Document: false, seed.Agent: false})
-		read(path, "inbox", map[string]bool{seed.First: true, seed.Second: true, seed.Other: true, seed.Document: false, seed.Agent: false})
-	}
-	if n := testserver.DismissRows(t, handler, seed.Database, "alice", inbox.InboxDismissReplyPrefixForTest+seed.First, inbox.InboxDismissReplyPrefixForTest+seed.Document, inbox.InboxDismissAgentPrefixForTest+seed.Agent); n != 3 {
+	read("unread", map[string]bool{seed.First: false, seed.Second: false, seed.Other: false, seed.Document: false, seed.Agent: false})
+	read("inbox", map[string]bool{seed.First: true, seed.Second: true, seed.Other: true, seed.Document: false, seed.Agent: false})
+	if n := testserver.DismissV2(t, handler, seed.Database, "alice", apitest.ThreadV2(seed.First), apitest.ThreadV2(seed.Document), apitest.MessageV2(seed.Agent)); n != 3 {
 		t.Fatalf("dismissed %d threads, want an issue, a project document and an Agent thread", n)
 	}
-	for _, path := range paths {
-		read(path, "dismissed", map[string]bool{seed.First: true, seed.Document: false, seed.Agent: false})
-	}
+	read("dismissed", map[string]bool{seed.First: true, seed.Document: false, seed.Agent: false})
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+seed.FirstIssue, nil, "alice")
 	apitest.RequireGateStatus(t, response, http.StatusOK)
 	if gate := apitest.DecodeBody[apitest.GateReadRow](t, response).Gate; gate != nil {
@@ -509,7 +500,7 @@ func TestMyRepliesApprovalGatesUseThePageSnapshot(t *testing.T) {
 			t.Fatalf("change the gate after reading the reply row: %v", err)
 		}
 	})
-	const target = "/api/v1/me/replies?state=inbox"
+	const target = "/api/v2/me/threads?state=inbox"
 	read := func() json.RawMessage {
 		t.Helper()
 		rows := apitest.GateRows(t, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), target)
@@ -563,7 +554,7 @@ func TestTheApprovalGateReadsAStoredListWithoutTheDecisionsStep(t *testing.T) {
 			seeded.lines = seeded.lines[:1]
 		}
 		requireSeededGate(t, "issue detail", seeded, readIssueApprovalGate(t, handler, seeded.issue.Key))
-		rows := apitest.GateRows(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice"), "/api/v1/inbox")
+		rows := apitest.GateRows(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?waiting_on=anyone", nil, "alice"), "/api/v2/me/inbox")
 		row := slices.IndexFunc(rows, func(row apitest.GateReadRow) bool { return row.Issue != nil && row.Issue.Key == seeded.issue.Key })
 		if row < 0 {
 			t.Fatalf("the Inbox holds no row of %s: %+v", seeded.issue.Key, rows)

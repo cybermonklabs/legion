@@ -13,7 +13,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
@@ -107,12 +106,7 @@ func (r *CheckStatesRig) CountedSettler(t *testing.T, caller string) (*delivery.
 
 func (r *CheckStatesRig) FileIssue(t *testing.T, title string) string {
 	t.Helper()
-	filed := apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": apitest.CiJobProject, "title": title, "spec": "A spec\n", "force": true}, "alice")
-	if filed.Code != http.StatusCreated {
-		t.Fatalf("file %q: status=%d body=%s", title, filed.Code, filed.Body.String())
-	}
-	return apitest.DecodeBody[model.Issue](t, filed).Key
+	return apitest.CreateIssue(t, r.Handler, map[string]any{"project": apitest.CiJobProject, "title": title, "spec": "A spec\n", "force": true}, "alice").Key
 }
 
 func (r *CheckStatesRig) Upload(t *testing.T, issue, text string) string {

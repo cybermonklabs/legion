@@ -15,7 +15,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/sandbox"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/rolestart"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/tmux"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
@@ -105,7 +105,7 @@ func (r *workingCopyRig) lineOn(repo ghrepo.Repository) string {
 		return tmux.WorkspaceDir(r.stateDir, repo, issue)
 	}
 	if r.runtime == "kubernetes" {
-		place = sandbox.WorkspaceDir
+		place = rolestart.WorkspaceDir
 	}
 	dir, err := place(repo, workingCopyIssue)
 	if err != nil {

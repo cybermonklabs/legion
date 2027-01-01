@@ -13,7 +13,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
@@ -249,8 +250,8 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 						target := "/api/v1/references?" + mode.query.Encode()
 						var answer struct {
 							Edges []struct {
-								Node    model.GraphNode               `json:"node"`
-								Excerpt *core.GraphExcerptReadForTest `json:"excerpt"`
+								Node    model.GraphNode                   `json:"node"`
+								Excerpt *graphkit.GraphExcerptReadForTest `json:"excerpt"`
 							} `json:"edges"`
 						}
 						response := apitest.TreesRequest(t, handler, target, true)

@@ -3,7 +3,7 @@ package access
 import (
 	"net/http"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
@@ -19,6 +19,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor: core.SuccessorIs(http.MethodGet, "/me/signins"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: wire.PersonSignInsResponse{},
+		Status: http.StatusOK, Response: cipherwire.PersonSignInsResponse{},
 	},
 })

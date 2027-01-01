@@ -6,6 +6,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 )
 
@@ -22,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "pull-requests", Kind: core.KindCollectionForAPI,
 		Query:       core.PageQuery{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: pageOfIssuePullRequestV2{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
+		Refusals:    core.ListRefusals(documentkit.IssueMissingRefusal),
 		RefusalForm: core.RefusalProblem,
 	}
 })

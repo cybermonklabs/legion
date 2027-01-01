@@ -25,13 +25,6 @@
       "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/101"
     },
     {
-      "id": 3,
-      "name": "private-names",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/103"
-    },
-    {
       "id": 4,
       "name": "ci-ok",
       "status": "completed",

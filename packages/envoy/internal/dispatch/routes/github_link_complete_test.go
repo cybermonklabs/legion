@@ -217,15 +217,19 @@ func (r linkCompletionRig) complete(origin string, cookies []*http.Cookie, code,
 }
 
 func (r linkCompletionRig) completeWith(origin string, cookies []*http.Cookie, form io.Reader) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	r.handler.ServeHTTP(response, linkCompleteRequest(origin, cookies, form))
+	return response
+}
+
+func linkCompleteRequest(origin string, cookies []*http.Cookie, form io.Reader) *http.Request {
 	request := httptest.NewRequest(http.MethodPost, origin+githubLinkCompletePath, form)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Origin", origin)
 	for _, cookie := range cookies {
 		request.AddCookie(cookie)
 	}
-	response := httptest.NewRecorder()
-	r.handler.ServeHTTP(response, request)
-	return response
+	return request
 }
 
 // TestAnAbortedLinkStartKeepsItsPooledConnection: the link start, mounted beside the route table,
@@ -269,7 +273,7 @@ func TestAnAbortedLinkStartKeepsItsPooledConnection(t *testing.T) {
 			t.Fatalf("the pool closed backend %d, which ran the aborted link start, want it kept", backend)
 		}
 		idle := false
-		for _, conn := range rig.served.Pool.AcquireAllIdle(ctx) {
+		for _, conn := range storetest.IdleConnections(t, ctx, rig.served.Pool) {
 			idle = idle || conn.Conn().PgConn().PID() == backend
 			conn.Release()
 		}

@@ -18,6 +18,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
@@ -264,10 +265,10 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 		{"GET /api/v1/block-links?from=", blockLinksRead("from")},
 		{"GET /api/v1/block-links?to=", blockLinksRead("to")},
 		{"a result line's word drop (lineWordsFor)", func(t *testing.T) map[string]bool {
-			words := core.LineWordsForForTest(nil, rig.deps.Origins)
+			words := checkkit.LineWordsForForTest(nil, rig.deps.Origins)
 			read := map[string]bool{}
 			for _, link := range rig.links {
-				read[link.address] = core.LineWordsDropsForTest(words, strings.TrimPrefix(link.Page(), "https://"))
+				read[link.address] = checkkit.LineWordsDropsForTest(words, strings.TrimPrefix(link.Page(), "https://"))
 			}
 			return read
 		}},

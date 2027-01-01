@@ -1,8 +1,27 @@
 package core
 
-import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+import (
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+)
 
-const UnreadDirectRepliesCTE = `
+// UnreadDirectRepliesCTE is the relation unread_direct_replies: the replies in a person's conversations
+// with agents that they have not read. viewer binds who asks, and leaves out a conversation that they do
+// not find (inboxsql.SeenConversations) and a reply that they may not read (inboxsql.ReplyRead); a
+// statement of a person who sees every row names none. The rules are asked of the unread replies alone:
+// beside the test of the marks, they have Postgres expect one reply and compare each with every mark.
+func UnreadDirectRepliesCTE(viewer string) string {
+	unread, author, found := "unread_direct_replies", "", ""
+	if viewer != "" {
+		unread, author, found = "every_unread_direct_reply", ", direct_thread.id, direct_thread.author", `,
+	`+inboxsql.SeenConversations(`with roots as (select distinct root_id from every_unread_direct_reply)`, viewer)+`,
+	unread_direct_replies as (
+		select unread.session_id, unread.root_id, unread.reply_id, unread.created_at
+		from every_unread_direct_reply unread join seen_conversations seen on seen.root_id = unread.root_id
+		where `+inboxsql.ReplyRead("unread", "unread.session_id", viewer)+`
+	)`
+	}
+	return `
 	direct_roots as (
 		select id as root_id, substr(target, length('session:') + 1) as session_id
 		from messages
@@ -41,9 +60,9 @@ const UnreadDirectRepliesCTE = `
 			where login = $2 and ($3::text is null or session_id = $3::text)
 		) cleared on cleared.session_id = marked.session_id
 	),
-	unread_direct_replies as (
+	` + unread + ` as (
 		select direct_thread.session_id, direct_thread.root_id,
-		       direct_thread.id as reply_id, direct_thread.created_at
+		       direct_thread.id as reply_id, direct_thread.created_at` + author + `
 		from direct_thread
 		left join direct_marks on direct_marks.session_id = direct_thread.session_id
 		where direct_thread.author->>'kind' = 'session'
@@ -52,7 +71,8 @@ const UnreadDirectRepliesCTE = `
 			select 1 from user_agent_reply_read
 			where user_agent_reply_read.login = $1 and user_agent_reply_read.reply_id = direct_thread.id
 		  )
-	)`
+	)` + found
+}
 
 func UnreadDirectRepliesArgs(actorID string, sessionID *string) []any {
 	return []any{model.CanonicalLogin(actorID), actorID, sessionID}

@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 )
 
 func TestOutsidePlanTakeRespectsActiveLegacyArchitect(t *testing.T) {
@@ -25,9 +26,9 @@ func TestOutsidePlanTakeRespectsActiveLegacyArchitect(t *testing.T) {
 		source.Call(t, http.MethodPut, "/role-holder-session-set", source.Daemon, map[string]any{
 			"holders": []map[string]any{{"role": "architect", "session": "session-original-source-architect"}},
 		}), http.StatusOK)
-	read := func() core.IssueWorkflowSnapshotForTest {
+	read := func() legionkit.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read original source plan custody",
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read original source plan custody",
 			source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	}
 	initial := read()

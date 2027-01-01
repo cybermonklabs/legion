@@ -19,6 +19,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions/versionstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
 )
 
@@ -355,12 +356,12 @@ func placeSeededBlocks(t *testing.T, database *store.Store, documents []refstest
 			t.Fatalf("seed %s: %v", seed.what, err)
 		}
 	}
-	row, err := versions.HeadForm.CopyRow(uuid.NewString(), owing.ID, owedVersion, owing.List(refstest.SeededEdit),
+	row, err := versionstest.CopyRow(versions.HeadForm, uuid.NewString(), owing.ID, owedVersion, owing.List(refstest.SeededEdit),
 		`[{"kind":"user","id":"alice"}]`, false, at, 1, map[string]int{})
 	if err != nil {
 		t.Fatalf("make the version the third document's index owes: %v", err)
 	}
-	if err := versions.HeadForm.CopyVersions(ctx, tx, [][]any{row}); err != nil {
+	if err := versionstest.CopyVersions(ctx, tx, versions.HeadForm, [][]any{row}); err != nil {
 		t.Fatalf("write the version the third document's index owes: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/rolestart"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/sandbox"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/tmux"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
@@ -25,14 +26,14 @@ func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 		return tmux.WorkspaceDir(cfg.StateDir, repo, issue)
 	}
 	if cfg.Runtime.Name == "kubernetes" {
-		place = sandbox.WorkspaceDir
+		place = rolestart.WorkspaceDir
 		if k := cfg.Runtime.Kubernetes; k != nil && k.Sandbox.Virtual != nil {
 			place = func(repo ghrepo.Repository, name string) (string, error) {
 				issue, _, task := strings.Cut(name, ".")
 				if !task && k.Sandbox.VirtualWorkspace(issue, repo.String()) {
 					return sandbox.VirtualWorkspaceDir(repo, name)
 				}
-				return sandbox.WorkspaceDir(repo, name)
+				return rolestart.WorkspaceDir(repo, name)
 			}
 		}
 	}
@@ -57,7 +58,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 		}
 		dir := func(name string, repo ghrepo.Repository) string {
 			_, _, task := strings.Cut(name, ".")
-			place := sandbox.WorkspaceDir
+			place := rolestart.WorkspaceDir
 			if virtual && !task {
 				place = sandbox.VirtualWorkspaceDir
 			}

@@ -1,16 +1,22 @@
 package core_test
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/kubernetes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout"
 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
@@ -240,4 +246,47 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 	text, err = withCallout().Render(hubHeader)
 	require.NoError(t, err)
 	requireSameText(t, golden(t, "authorization-callout.golden"), text)
+}
+
+// The file takes the stream calls out of a grant that has its denies already, the auth service out of
+// one that gets them afterwards. Dispatch's login may write the list of private projects, which the
+// file's user may not, so the login alone holds the denies of that store's barrier keys.
+func TestTheFileAndTheLoginDenyTheSameWhereTheOperatorMakesTheStreams(t *testing.T) {
+	t.Parallel()
+	protected, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"example-hub", "example-dispatch"})
+	require.NoError(t, err)
+	account := identity.Account{Kind: kubernetes.Kind, Address: "system:serviceaccount:example:program"}
+	now := time.Now()
+	deps := natscallout.Deps{StreamsOperatorMade: true, ServiceToken: func(context.Context, string) (identity.Caller, error) {
+		return identity.Caller{Account: account, IssuedAt: now, Expiry: now.Add(time.Hour)}, nil
+	}}
+	for _, row := range []struct {
+		kind       core.UserKind
+		service    config.NATSServiceKind
+		machine    string
+		owner      natsgrant.ConsumerOwner
+		loginAlone []string
+	}{
+		{core.KindListener, config.NATSListener, "example-hub", natsgrant.SessionListenerOwner("example-hub"), nil},
+		{core.KindDispatch, config.NATSDispatch, "example-dispatch", natsgrant.DispatchOwner("example-dispatch"),
+			[]string{"$KV.envoy_private_projects.hold.barrier", "$KV.envoy_private_projects.hold.barrier.*"}},
+	} {
+		t.Run(string(row.service), func(t *testing.T) {
+			entry := config.NATSService{Kind: row.service, Account: account, MachineID: row.machine, AllProjects: true}
+			decision, err := natscallout.Decide(t.Context(), deps, []config.NATSService{entry}, natscallout.Request{User: entry.User(), Password: "example-token", Received: now})
+			require.NoError(t, err)
+			login := natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
+			require.Contains(t, login.PublishDeny, "notifications.envoy.mailbox.>")
+
+			grant, built := core.KindGrant(row.kind, row.machine, false)
+			require.True(t, built)
+			hub := operatorMade()
+			hub.Users = []core.User{grantedUser(t, "example-user", core.WithProtectedConsumerDenies(grant, protected, row.owner)), authService()}
+			hub.NoAuthUser = ""
+			text, err := hub.Render(hubHeader)
+			require.NoError(t, err)
+			file := renderedPublishRules(t, text)["example-user"]
+			require.ElementsMatch(t, login.PublishDeny, slices.Concat(file.Deny, row.loginAlone))
+		})
+	}
 }

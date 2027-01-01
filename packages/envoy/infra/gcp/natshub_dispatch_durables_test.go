@@ -6,22 +6,21 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
-func TestTheDispatchUserReservesEveryDurableDispatchBinds(t *testing.T) {
+func TestTwoStaticDispatchUsersCannotClaimTheSameDurables(t *testing.T) {
 	t.Parallel()
-	id := "example-dispatch"
-	for _, kind := range userKinds(NATSUserArgs{DispatchMachineID: &id}) {
-		if kind.input != "dispatchMachineId" {
-			continue
-		}
-		require.Subset(t, kind.fixed, core.DispatchDurables())
-		require.Contains(t, kind.fixed, bus.DispatchCIDurable)
-		require.Contains(t, kind.fixed, bus.DispatchMergeBotRunnerDurable)
-		require.NotContains(t, core.DispatchDurables(), bus.DispatchCIDurable)
-		require.NotContains(t, core.DispatchDurables(), bus.DispatchMergeBotRunnerDurable)
-		return
-	}
-	t.Fatal("userKinds holds no dispatchMachineId kind")
+	first := protectedHubUser(t, "dispatch-one")
+	second := protectedHubUser(t, "dispatch-two")
+	firstID, secondID := "example-dispatch-one", "example-dispatch-two"
+	first.DispatchMachineID, second.DispatchMachineID = &firstID, &secondID
+	_, err := authorization([]NATSUserArgs{first, second}, nil, nil, nil, false, nil, nil)
+	var refused *core.InputError
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, "users[1].dispatchMachineId", refused.Input)
+	require.ErrorContains(t, err, "users[1]: dispatchMachineId gives the same durable name as users[0].dispatchMachineId")
+
+	second.DispatchMachineID, second.MachineID = nil, &secondID
+	_, err = authorization([]NATSUserArgs{first, second}, nil, nil, nil, false, nil, nil)
+	require.NoError(t, err)
 }

@@ -19,7 +19,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/usecases"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
@@ -520,7 +521,7 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 	sender := &testserver.UnreadableRowSender{Rig: rig}
 	guarded := 0
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
-		if route.HidesRow == nil || !core.KeyedMethodForTest(route) {
+		if route.HidesRow == nil || !usecases.KeyedMethodForTest(route) {
 			continue
 		}
 		guarded++

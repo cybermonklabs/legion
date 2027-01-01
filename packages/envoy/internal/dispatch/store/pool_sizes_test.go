@@ -1,13 +1,21 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
 	"net/url"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
@@ -49,11 +57,11 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 
 	minPlusOne := PoolLimits{
-		Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
+		Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 5, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
 		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
 	}
 	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
-		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the shared pool at 3, and the lease pool at 4", MinBudget()+1, sizes, err)
+		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the shared pool at 3, and the lease pool at 5", MinBudget()+1, sizes, err)
 	}
 	if _, err := ScaledPoolSizes(MinBudget() - 1); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {
 		t.Errorf("budget %d, one below MinBudget: err = %v, want the refusal naming store.MinBudget", MinBudget()-1, err)
@@ -218,7 +226,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		t.Fatalf("open with default options: %v", err)
 	}
 	t.Cleanup(plain.Pool.Close)
-	plainRequest, err := OpenRequestPool(ctx, plain.Pool)
+	plainRequest, err := openRequestPoolAtItsShare(ctx, plain.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +258,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		t.Errorf("WithMaxConnIdleTime alone changed pool sizes: Sizes=%+v MaxConns=%d, want %+v and %d",
 			withIdle.Pool.Sizes(), withIdle.Pool.Config().MaxConns, productionPoolSizes, workerSharedPoolSize)
 	}
-	request15, err := OpenRequestPool(ctx, withIdle.Pool)
+	request15, err := openRequestPoolAtItsShare(ctx, withIdle.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,4 +407,321 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 			roomsAfterRetire, rooms.Stat().NewConnsCount(),
 			outboxAfterRetire, outbox.Stat().NewConnsCount())
 	}
+}
+
+//nolint:paralleltest // it selects PostgreSQL environment and service settings for the root parse.
+func TestOpenWithApplicationNamePreservesExpandedConfigurationAndLaterNames(t *testing.T) {
+	ctx := testwait.Context(t)
+	admin := adminDatabaseURL(t)
+	databaseURL := testdb.DatabaseOn(t, admin.String(), "", "dispatch_identity")
+	t.Setenv("PGAPPNAME", "environment-name")
+	for _, row := range []struct {
+		name    string
+		query   string
+		options []OpenOption
+		want    string
+		rooms   string
+		outbox  string
+	}{
+		{"mixed aliases and opaque options", "Application_Name=first&%61pplication_name=second& application_NAME =third&dispatch.identity_probe=literal#plus+%2B&options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D2300ms&statement_timeout=19s", []OpenOption{WithApplicationName("root-name")}, "root-name", "root-name/dispatch-rooms", "root-name/dispatch-outbox"},
+		{"explicit empty", "Application_Name=old", []OpenOption{WithApplicationName("")}, "", "dispatch-rooms", "dispatch-outbox"},
+		{"last option wins", "Application_Name=old", []OpenOption{WithApplicationName("first"), WithApplicationName("root-name")}, "root-name", "root-name/dispatch-rooms", "root-name/dispatch-outbox"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			separator := "?"
+			if strings.Contains(databaseURL, "?") {
+				separator = "&"
+			}
+			dsn := databaseURL + separator + row.query
+			before, err := PoolConfig(dsn)
+			if err != nil {
+				t.Fatal("parse the supplied connection configuration")
+			}
+			// Open stamps every root configuration's search writes (stampSearchWrites); the option under test changes nothing else.
+			stampSearchWrites(before.ConnConfig)
+			options := append([]OpenOption{WithPoolBudget(MinBudget())}, row.options...)
+			database, err := Open(ctx, dsn, options...)
+			if err != nil {
+				t.Fatalf("open the named root store: %v", err)
+			}
+			defer database.Pool.Close()
+			config := database.Pool.Config()
+			if config.ConnString() != dsn {
+				t.Error("opening the store changed the original connection string")
+			}
+			got, original := config.ConnConfig, before.ConnConfig
+			if got.Host != original.Host || got.Port != original.Port || got.Database != original.Database || got.User != original.User || got.Password != original.Password ||
+				got.ConnectTimeout != original.ConnectTimeout || got.SSLNegotiation != original.SSLNegotiation || got.SSLCertMode != original.SSLCertMode ||
+				got.ChannelBinding != original.ChannelBinding || got.RequireAuth != original.RequireAuth ||
+				got.DefaultQueryExecMode != original.DefaultQueryExecMode || got.StatementCacheCapacity != original.StatementCacheCapacity || got.DescriptionCacheCapacity != original.DescriptionCacheCapacity {
+				t.Error("the identity option changed transport, authentication or query configuration")
+			}
+			transports := [][2]*tls.Config{{got.TLSConfig, original.TLSConfig}}
+			if len(got.Fallbacks) != len(original.Fallbacks) {
+				t.Fatal("the identity option changed the connection fallbacks")
+			}
+			for i, fallback := range original.Fallbacks {
+				if got.Fallbacks[i].Host != fallback.Host || got.Fallbacks[i].Port != fallback.Port {
+					t.Error("the identity option changed a fallback address")
+				}
+				transports = append(transports, [2]*tls.Config{got.Fallbacks[i].TLSConfig, fallback.TLSConfig})
+			}
+			held, err := database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			connection := held.Hijack()
+			pgConn := connection.PgConn()
+			if err := pgConn.SyncConn(ctx); err != nil {
+				connection.Close(ctx)
+				t.Fatal("synchronize the selected connection for transport inspection")
+			}
+			selected, err := pgConn.Hijack()
+			if err != nil {
+				connection.Close(ctx)
+				t.Fatal("inspect the selected connection transport")
+			}
+			socket := selected.Conn
+			var certificates [][]byte
+			if secured, ok := selected.Conn.(*tls.Conn); ok {
+				for _, certificate := range secured.ConnectionState().PeerCertificates {
+					certificates = append(certificates, certificate.Raw)
+				}
+				socket = secured.NetConn()
+			}
+			if err := socket.Close(); err != nil {
+				t.Fatal("close the inspected connection transport")
+			}
+			selectedTransport := -1
+			if selected.TLSConfig != nil {
+				if selected.TLSConfig == selected.Config.TLSConfig {
+					selectedTransport = 0
+				} else {
+					for i, fallback := range selected.Config.Fallbacks {
+						if selected.TLSConfig == fallback.TLSConfig {
+							selectedTransport = i + 1
+							break
+						}
+					}
+				}
+				if selectedTransport < 0 || selectedTransport >= len(transports) {
+					t.Fatal("the selected TLS transport has no configured route")
+				}
+			}
+			for i, transport := range transports {
+				actual, expected := transport[0], transport[1]
+				if actual == nil || expected == nil {
+					if actual != expected {
+						t.Error("the identity option changed whether a transport uses TLS")
+					}
+					continue
+				}
+				if actual.ServerName != expected.ServerName || actual.InsecureSkipVerify != expected.InsecureSkipVerify ||
+					actual.MinVersion != expected.MinVersion || actual.MaxVersion != expected.MaxVersion ||
+					(actual.RootCAs == nil) != (expected.RootCAs == nil) || (actual.RootCAs != nil && !actual.RootCAs.Equal(expected.RootCAs)) ||
+					(actual.ClientCAs == nil) != (expected.ClientCAs == nil) || (actual.ClientCAs != nil && !actual.ClientCAs.Equal(expected.ClientCAs)) ||
+					!reflect.DeepEqual(actual.NextProtos, expected.NextProtos) || !reflect.DeepEqual(actual.Certificates, expected.Certificates) {
+					t.Error("the identity option changed TLS verification or client certificate settings")
+				}
+				if (actual.VerifyPeerCertificate == nil) != (expected.VerifyPeerCertificate == nil) {
+					t.Fatal("the identity option changed certificate-chain verification")
+				}
+				if expected.VerifyPeerCertificate != nil {
+					if i == selectedTransport {
+						if len(certificates) == 0 {
+							t.Fatal("the selected TLS transport returned no peer certificate chain")
+						}
+						if (actual.VerifyPeerCertificate(certificates, nil) == nil) != (expected.VerifyPeerCertificate(certificates, nil) == nil) {
+							t.Error("the identity option changed certificate-chain acceptance")
+						}
+					}
+					if actual.VerifyPeerCertificate([][]byte{{0}}, nil) == nil || expected.VerifyPeerCertificate([][]byte{{0}}, nil) == nil {
+						t.Error("certificate-chain verification accepted a malformed chain")
+					}
+				}
+			}
+			expectedParams := make(map[string]string, len(original.RuntimeParams))
+			for name, value := range original.RuntimeParams {
+				if !strings.EqualFold(name, "application_name") {
+					expectedParams[name] = value
+				}
+			}
+			expectedParams["application_name"] = row.want
+			if !reflect.DeepEqual(got.RuntimeParams, expectedParams) {
+				t.Error("the identity option changed parameters beyond the selected root name")
+			}
+			var application, jit, recorded, timeout string
+			var scanned time.Time
+			if err := database.Pool.QueryRow(ctx, `select current_setting('application_name'), current_setting('jit'), current_setting('dispatch.default_statement_timeout'), current_setting('statement_timeout'), now()`).Scan(&application, &jit, &recorded, &timeout, &scanned); err != nil {
+				t.Fatal(err)
+			}
+			if application != row.want || jit != "off" || recorded == "" || recorded != timeout || scanned.Location() != time.UTC {
+				t.Errorf("root backend identity/settings = %q %q %q/%q %v", application, jit, recorded, timeout, scanned.Location())
+			}
+			if value, exists := got.RuntimeParams["dispatch.identity_probe"]; exists {
+				var observed string
+				if err := database.Pool.QueryRow(ctx, `select current_setting('dispatch.identity_probe')`).Scan(&observed); err != nil || observed != value {
+					t.Fatalf("unrelated startup data = %q, %v; want %q", observed, err, value)
+				}
+			}
+			rooms, err := database.Pool.Rooms()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := rooms.QueryRow(ctx, `select current_setting('application_name')`).Scan(&application); err != nil || application != row.rooms {
+				t.Fatalf("room pool = %q, %v; want %q", application, err, row.rooms)
+			}
+			outbox, err := database.Pool.Outbox()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := outbox.QueryRow(ctx, `select current_setting('application_name')`).Scan(&application); err != nil || application != row.outbox {
+				t.Fatalf("outbox pool = %q, %v; want %q", application, err, row.outbox)
+			}
+			directConfig := config.ConnConfig.Copy()
+			directConfig.RuntimeParams["application_name"] = "later-direct-name"
+			direct, err := pgx.ConnectConfig(ctx, directConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer direct.Close(ctx)
+			if err := direct.QueryRow(ctx, `select current_setting('application_name')`).Scan(&application); err != nil || application != "later-direct-name" {
+				t.Fatalf("later direct config-copy connection = %q, %v", application, err)
+			}
+			if config.ConnConfig.RuntimeParams["application_name"] != row.want {
+				t.Error("naming a direct copy changed the root configuration")
+			}
+		})
+	}
+}
+
+func TestOpenWithoutApplicationNamePreservesSuppliedConfiguration(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	admin := adminDatabaseURL(t)
+	databaseURL := testdb.DatabaseOn(t, admin.String(), "", "dispatch_identity_absent")
+	t.Run("supplied configuration", func(t *testing.T) {
+		before, err := PoolConfig(databaseURL)
+		if err != nil {
+			t.Fatal("parse the supplied connection configuration")
+		}
+		stampSearchWrites(before.ConnConfig)
+		database, err := Open(ctx, databaseURL, WithPoolBudget(MinBudget()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer database.Pool.Close()
+		if database.Pool.Config().ConnString() != databaseURL {
+			t.Error("opening without an identity option changed the connection string")
+		}
+		if !reflect.DeepEqual(database.Pool.Config().ConnConfig.RuntimeParams, before.ConnConfig.RuntimeParams) {
+			t.Error("an absent identity option changed the supplied startup parameters")
+		}
+	})
+	t.Run("mixed-case alias", func(t *testing.T) {
+		separator := "?"
+		if strings.Contains(databaseURL, "?") {
+			separator = "&"
+		}
+		dsn := databaseURL + separator + "application_name=original-name&Application_Name=other-name"
+		before, err := PoolConfig(dsn)
+		if err != nil {
+			t.Fatal("parse the supplied connection configuration")
+		}
+		stampSearchWrites(before.ConnConfig)
+		database, err := Open(ctx, dsn, WithPoolBudget(MinBudget()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer database.Pool.Close()
+		if database.Pool.Config().ConnString() != dsn {
+			t.Error("opening without an identity option changed the connection string")
+		}
+		if !reflect.DeepEqual(database.Pool.Config().ConnConfig.RuntimeParams, before.ConnConfig.RuntimeParams) {
+			t.Error("an absent identity option normalized the supplied aliases")
+		}
+	})
+}
+
+// A connection string that asks for a pool size is refused rather than quietly overridden,
+// and the question is put to pgx's own parser rather than to the string. Every row here is a
+// shape pgx accepts: a keyword may be separated from its "=" by whitespace, and a value may be
+// quoted or backslash-escaped and may contain the parameter's own name. A scanner gets the
+// first wrong in the dangerous direction - the pool is silently pinned and the refusal never
+// fires - and the last two wrong in the worse one, refusing to boot on a valid password.
+func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
+	t.Parallel()
+	// An empty database of the test's own: the rows read only pgx's parse of the URL, and the
+	// last opens a pool and pings, which needs a database but no schema.
+	admin := adminDatabaseURL(t)
+	base := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
+	withPoolSize, err := url.Parse(base)
+	if err != nil {
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
+	}
+	query := withPoolSize.Query()
+	query.Set(poolSizeParam, "4")
+	withPoolSize.RawQuery = query.Encode()
+
+	// The rows that must not be refused point at a closed port: the observable is whether the
+	// refusal fired, not whether the credentials are real.
+	unreachable := "host=127.0.0.1 port=1 "
+	for name, tc := range map[string]struct {
+		databaseURL string
+		refused     bool
+	}{
+		"url query":            {withPoolSize.String(), true},
+		"keyword value":        {"host=127.0.0.1 " + poolSizeParam + "=4", true},
+		"keyword value spaced": {"host=127.0.0.1 " + poolSizeParam + " = 4", true},
+		"quoted value containing the parameter": {
+			unreachable + "password='a " + poolSizeParam + "=1 b'", false,
+		},
+		"escaped value containing the parameter": {
+			unreachable + `password=a\ ` + poolSizeParam + `=1`, false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, err := Open(context.Background(), tc.databaseURL)
+			if err == nil {
+				testwait.Returns(t, "every connection of the pool the parameter opened to come back, so the pool closes", store.Pool.Close)
+			}
+			refused := err != nil &&
+				strings.Contains(err.Error(), poolSizeParam) &&
+				strings.Contains(err.Error(), strconv.Itoa(workerSharedPoolSize))
+			if refused != tc.refused {
+				t.Fatalf("refused = %v, want %v; open returned %v", refused, tc.refused, err)
+			}
+			// A row that must not be refused has to reach the dial. Reading `refused` off
+			// the message alone would pass a detector that rejected a valid quoted
+			// password as unparseable, which is the same boot outage under another name.
+			var unparsed *pgconn.ParseConfigError
+			if !tc.refused && errors.As(err, &unparsed) {
+				t.Fatalf("connection string rejected at the parse, want it to reach the dial: %v", err)
+			}
+		})
+	}
+
+	// A test budget still refuses the parameter, naming its selected shared ceiling rather than
+	// production's size.
+	budget := MinBudget()
+	scaled, err := ScaledPoolSizes(budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withBudget, err := Open(context.Background(), withPoolSize.String(), WithPoolBudget(budget))
+	if err == nil {
+		testwait.Returns(t, "every connection of the pool the parameter and budget opened to come back, so the pool closes", withBudget.Pool.Close)
+	}
+	if err == nil || !strings.Contains(err.Error(), poolSizeParam) || !strings.Contains(err.Error(), fmt.Sprintf("the selected pool ceiling is %d.", scaled.Shared)) {
+		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected shared ceiling %d", budget, err, poolSizeParam, scaled.Shared)
+	}
+
+	store, err := Open(context.Background(), base)
+	if err != nil {
+		t.Fatalf("open without %s: %v", poolSizeParam, err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the pool opened without "+poolSizeParam+" to come back, so the pool closes", store.Pool.Close)
+	})
 }

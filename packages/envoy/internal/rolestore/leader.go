@@ -3,25 +3,28 @@ package rolestore
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 const (
-	leaderTry  = time.Second
 	storeLimit = 5 * time.Second
+	leaderTry  = storeLimit / 4
 )
 
 func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
-	ctx, cancel := context.WithTimeout(ctx, storeLimit)
+	ctx, cancel := context.WithTimeout(bus.ShareLeaderAsks(ctx), storeLimit)
 	defer cancel()
+	return bus.AskLeader(ctx, func(ctx context.Context) (T, error) { return untilAnswered(ctx, ask) })
+}
+
+func untilAnswered[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
 	limit, _ := ctx.Deadline()
 	for {
 		try, end := context.WithTimeout(ctx, leaderTry)
@@ -41,9 +44,15 @@ func (c onConn) RequestWithContext(ctx context.Context, subject string, data []b
 	return bus.RequestConfirmedOnConn(ctx, c.conn, subject, data)
 }
 
-func streamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.StreamInfo, error) {
+func streamInfo(ctx context.Context, conn *nats.Conn, stream, subjects string) (jetstream.StreamInfo, error) {
+	request, err := json.Marshal(struct {
+		Subjects string `json:"subjects_filter,omitempty"`
+	}{subjects})
+	if err != nil {
+		return jetstream.StreamInfo{}, err
+	}
 	info, err := atLeader(ctx, func(ctx context.Context) (jetstream.StreamInfo, error) {
-		reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
+		reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, request)
 		if err != nil {
 			return jetstream.StreamInfo{}, err
 		}
@@ -55,15 +64,10 @@ func streamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.
 			return jetstream.StreamInfo{}, err
 		}
 		if answer.Error != nil {
+			eventline.APIError("streamInfo", "STREAM.INFO", answer.Error)
 			return jetstream.StreamInfo{}, answer.Error
 		}
-		cluster := answer.Cluster
-		if cluster == nil || cluster.Leader == "" || answer.Config.Replicas > 1 && cluster.LeaderSince == nil || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
-			return peer.Name == cluster.Leader
-		}) {
-			return jetstream.StreamInfo{}, errors.New("the server that answered does not lead it")
-		}
-		return answer.StreamInfo, nil
+		return answer.StreamInfo, bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas)
 	})
 	if err != nil {
 		return jetstream.StreamInfo{}, fmt.Errorf("read stream %s: %w", stream, err)

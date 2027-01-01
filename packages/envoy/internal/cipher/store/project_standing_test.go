@@ -1,14 +1,20 @@
 package store_test
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/accesscount"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func TestProjectStandingKeepsTheLaterAnswer(t *testing.T) {
@@ -38,7 +44,7 @@ func TestProjectStandingKeepsTheLaterAnswer(t *testing.T) {
 		{bob, "", false, t3, []read{{ada, "", false, t3}, {bob, "", false, t3}}, "no such project as of t3, asked for bob"},
 		{ada, "public", true, t4, []read{{ada, "public", true, t4}, {bob, "", false, time.Time{}}}, "PRIV made again public, ada's answer as of t4"},
 	} {
-		if err := st.KeepProjectStanding(ctx, step.person, "PRIV", store.ProjectStanding{Visibility: step.visibility, Visible: step.visible, AskedAt: step.asked}); err != nil {
+		if err := st.KeepProjectStanding(ctx, step.person, "PRIV", store.ProjectStanding{Visibility: step.visibility, Visible: step.visible, AskedAt: step.asked}, nil); err != nil {
 			t.Fatalf("KeepProjectStanding for %s: %v", step.write, err)
 		}
 		for _, want := range step.want {
@@ -83,7 +89,7 @@ func TestProjectStandingNoSuchProjectEndsAtAnAnswerThatItExists(t *testing.T) {
 			{bob, "", false, time.Time{}}, {"", "", false, time.Time{}}}, "ACME made private, ada on its list as of t2"},
 		{carol, "", false, t3, []read{{ada, "", false, t3}, {carol, "", false, t3}, {dave, "", false, t3}}, "no such project again as of t3, asked for carol"},
 	} {
-		if err := st.KeepProjectStanding(ctx, step.person, "ACME", store.ProjectStanding{Visibility: step.visibility, Visible: step.visible, AskedAt: step.asked}); err != nil {
+		if err := st.KeepProjectStanding(ctx, step.person, "ACME", store.ProjectStanding{Visibility: step.visibility, Visible: step.visible, AskedAt: step.asked}, nil); err != nil {
 			t.Fatalf("KeepProjectStanding for %s: %v", step.write, err)
 		}
 		for _, want := range step.want {
@@ -108,7 +114,7 @@ func TestProjectStandingKeepsANoPersonAnswerForNoPersonAlone(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
 	asked := time.Date(2026, 11, 22, 0, 0, 1, 0, time.UTC)
-	if err := st.KeepProjectStanding(ctx, "", "PUB", store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: asked}); err != nil {
+	if err := st.KeepProjectStanding(ctx, "", "PUB", store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: asked}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, found, err := st.KeptProjectStanding(ctx, "", "PUB"); err != nil || !found || got.Visibility != "public" || !got.Visible || !got.AskedAt.Equal(asked) {
@@ -146,7 +152,7 @@ func TestProjectStandingPublicEndsAtAnAnswerThatItIsPrivate(t *testing.T) {
 		{"", "private", false, t4, []read{{carol, "", false, time.Time{}}, {ada, "private", true, t2}, {"", "private", false, t4}},
 			"PUBP made private again, the no-person answer as of t4"},
 	} {
-		if err := st.KeepProjectStanding(ctx, step.person, "PUBP", store.ProjectStanding{Visibility: step.visibility, Visible: step.visible, AskedAt: step.asked}); err != nil {
+		if err := st.KeepProjectStanding(ctx, step.person, "PUBP", store.ProjectStanding{Visibility: step.visibility, Visible: step.visible, AskedAt: step.asked}, nil); err != nil {
 			t.Fatalf("KeepProjectStanding for %s: %v", step.write, err)
 		}
 		for _, want := range step.want {
@@ -183,7 +189,7 @@ func TestANoSuchProjectAnswerDeletesEveryEarlierAnswerOfItsProject(t *testing.T)
 		{carol, "private", true, t3},
 		{bob, "", false, t2},
 	} {
-		if err := st.KeepProjectStanding(ctx, step.person, "PRIV", store.ProjectStanding{Visibility: step.visibility, Visible: step.visible, AskedAt: step.asked}); err != nil {
+		if err := st.KeepProjectStanding(ctx, step.person, "PRIV", store.ProjectStanding{Visibility: step.visibility, Visible: step.visible, AskedAt: step.asked}, nil); err != nil {
 			t.Fatalf("KeepProjectStanding(%q, PRIV, %q) as of %v: %v", step.person, step.visibility, step.asked, err)
 		}
 	}
@@ -198,7 +204,7 @@ func TestANoSuchProjectAnswerDeletesEveryEarlierAnswerOfItsProject(t *testing.T)
 	if !slices.Equal(people, []string{"", carol}) {
 		t.Errorf("PRIV's rows after the no-project answer as of t2 are for %q; want the no-project answer (\"\") and carol's, asked after it", people)
 	}
-	if err := st.KeepProjectStanding(ctx, "", "PRIV", store.ProjectStanding{Visibility: "private", AskedAt: t4}); err != nil {
+	if err := st.KeepProjectStanding(ctx, "", "PRIV", store.ProjectStanding{Visibility: "private", AskedAt: t4}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, found, err := st.KeptProjectStanding(ctx, ada, "PRIV"); err != nil || found {
@@ -222,7 +228,7 @@ func TestTheBrokerKeepsAtMostMaxKeptMissingProjectsNoSuchProjectAnswers(t *testi
 		t.Fatal(err)
 	}
 	newest := t0.Add(time.Duration(store.MaxKeptMissingProjects+1) * time.Second)
-	if err := st.KeepProjectStanding(ctx, carol, "NEWEST", store.ProjectStanding{AskedAt: newest}); err != nil {
+	if err := st.KeepProjectStanding(ctx, carol, "NEWEST", store.ProjectStanding{AskedAt: newest}, nil); err != nil {
 		t.Fatal(err)
 	}
 	var kept int
@@ -247,4 +253,74 @@ func TestTheBrokerKeepsAtMostMaxKeptMissingProjectsNoSuchProjectAnswers(t *testi
 
 func sameStanding(got, want store.ProjectStanding) bool {
 	return got.Visibility == want.Visibility && got.Visible == want.Visible && got.AskedAt.Equal(want.AskedAt)
+}
+
+// besideALoss tells the broker that PUBP turned private, stops that loss at the row of stopAt in the kept
+// answers, runs keep beside it, and answers how both ended.
+func besideALoss(t *testing.T, st *store.Store, stopAt string, keep func() error) (lost, kept error) {
+	t.Helper()
+	holder, err := st.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(t.Context()) }()
+	if _, err := holder.Exec(t.Context(), `select from project_standing where project = 'PUBP' and person = $1 for update`, stopAt); err != nil {
+		t.Fatal(err)
+	}
+	losing, keeping := make(chan error, 1), make(chan error, 1)
+	go func() {
+		losing <- oauthstore.New(st.Pool).EndLost(t.Context(), []wire.AccessLoss{{ID: uuid.NewString(), Project: "PUBP", RecordedAt: time.Now()}})
+	}()
+	storetest.AwaitLockWaiters(t, st.Pool, holder, 1)
+	go func() { keeping <- keep() }()
+	testwait.Until(t, "the answer to wait beside the loss, or to be kept", func() (int, bool) {
+		waiting := len(storetest.LockWaitersBehind(t, st.Pool, holder.Conn().PgConn().PID()))
+		return waiting, waiting == 2 || len(keeping) > 0
+	})
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return testwait.Receive(t, "the end of the loss", losing), testwait.Receive(t, "the end of the answer's write", keeping)
+}
+
+func TestAYesWaitsForALossThatIsUnderWay(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	const ada, bob = "ada@example.com", "bob@example.com"
+	asked := time.Date(2026, 11, 22, 0, 0, 1, 0, time.UTC)
+	public := func(at time.Time) store.ProjectStanding {
+		return store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: at}
+	}
+	if err := st.KeepProjectStanding(ctx, bob, "PUBP", public(asked), nil); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := st.AccessCounts(ctx, []accesscount.Name{accesscount.Project("PUBP"), accesscount.Person(ada)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lost, kept := besideALoss(t, st, bob, func() error { return st.KeepProjectStanding(ctx, ada, "PUBP", public(asked.Add(time.Second)), counts) })
+	if lost != nil || !errors.Is(kept, accesscount.ErrMoved) {
+		t.Errorf("the loss ended with %v, and a yes from before it with %v; want nil and ErrMoved", lost, kept)
+	}
+	if got, found, err := st.KeptProjectStanding(ctx, ada, "PUBP"); err != nil || found {
+		t.Errorf("KeptProjectStanding(ada, PUBP) after the loss = %+v (found %t, %v); want nothing kept", got, found, err)
+	}
+}
+
+func TestALossAndANoSuchProjectNeverBlockEachOther(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	const ada, bob = "ada@example.com", "bob@example.com"
+	asked := time.Date(2026, 11, 22, 0, 0, 1, 0, time.UTC)
+	for _, person := range []string{bob, ada} {
+		if err := st.KeepProjectStanding(ctx, person, "PUBP", store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: asked}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lost, kept := besideALoss(t, st, ada, func() error {
+		return st.KeepProjectStanding(ctx, "", "PUBP", store.ProjectStanding{AskedAt: asked.Add(time.Second)}, nil)
+	})
+	if lost != nil || kept != nil {
+		t.Errorf("the loss ended with %v, and the answer that there is no such project with %v; want neither to fail", lost, kept)
+	}
 }

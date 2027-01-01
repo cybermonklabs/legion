@@ -43,7 +43,7 @@ func (f AccessFixture) Project(t *testing.T, key string) string {
 		_, _, err := access.SetOwner(context.Background(), tx, f.Deps.Events, key, apitest.AccessOwner, model.Actor{Kind: "user", ID: apitest.AccessOwner})
 		return err
 	})
-	return apitest.CreatedIssue(t, "file "+key+"'s issue", f.Send(t, http.MethodPost, "/api/v1/issues",
+	return apitest.CreatedIssue(t, "file "+key+"'s issue", f.Send(t, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": key, "title": "Work of " + key, "spec": "# Spec\n\nA passage of " + key + "."}, apitest.AccessOwner)).Key
 }
 

@@ -308,14 +308,16 @@ func TestRoleServiceProvesEachCallersAuthority(t *testing.T) {
 	for _, row := range readRoleServiceVectors(t).Authorities {
 		t.Run(row.Name, func(t *testing.T) {
 			t.Parallel()
-			verified, err := native.ValidateRoleAuthority(row.Caller.caller(), row.Authority, row.TrustedScope)
+			verified, ceiling, err := native.ValidateRoleAuthority(row.Caller.caller(), row.Authority, row.TrustedScope)
 			if row.Verified == nil {
 				require.Error(t, err)
 				require.Zero(t, verified)
+				require.Nil(t, ceiling)
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, *row.Verified, verified)
+			require.Equal(t, row.Authority.Ceiling, ceiling, "the listener's own limit goes with the call")
 		})
 	}
 }

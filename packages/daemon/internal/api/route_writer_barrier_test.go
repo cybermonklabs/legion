@@ -18,7 +18,7 @@ var routeWriterRows = []struct {
 	{name: "API route: POST of a handoff completion that reports a production check's look", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
 		h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 		seedIssueAt(t, h, "LEGION-208", phase.Done)
-		seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+		seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 		tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 		request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "driven in production", Verdict: "pass",
 			CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}

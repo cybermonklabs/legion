@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package readiness_test
 
 import (
@@ -10,6 +12,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/readiness"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMain(m *testing.M) {
@@ -145,6 +148,7 @@ func TestReadinessReadsTheDecisionsRecordNotTheOwedRows(t *testing.T) {
 func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 	t.Helper()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	build := readiness.Build{
 		ReleaseBuild:       "release",
 		DashboardBuild:     "dashboard",

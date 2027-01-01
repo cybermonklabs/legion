@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
@@ -31,19 +33,65 @@ func (r *ownerStepsRig) childAtWork(parent, title string) (string, *stepClaimant
 	r.t.Helper()
 	var child createdIssue
 	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title, "parent": parent}, http.StatusCreated, &child)
-	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "todo"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
 	return child.Key, r.workerOf(child.Key, claim.RoleArchitect)
+}
+
+func implementedThenReviewed(issue string) string {
+	a := "dispatch://" + issue + "/artifact/plan-md#b-a"
+	return ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the change the issue asks for.\n:::\n\n" +
+		fmt.Sprintf(":::plan_task{#review role=\"reviewer\" needs=%[1]q attests=%[1]q}\nReview the change.\n:::\n", a)
+}
+
+func (r *ownerStepsRig) openTaskGate() {
+	r.t.Helper()
+	spec := r.specs[r.key]
+	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
+	if status != http.StatusOK {
+		r.t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
+	}
+}
+
+func (r *ownerStepsRig) taskLaunchOf(issue string, role claim.Role, from int) claim.Token {
+	r.t.Helper()
+	var token claim.Token
+	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the daemon's launch of the "+string(role)+" of "+issue, func() bool {
+		for _, call := range r.rt.Calls()[from:] {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue && call.Spec.Role == role {
+				token = call.Spec.Claim
+				return true
+			}
+		}
+		return false
+	})
+	return token
+}
+
+func taskPhaseOf(t *testing.T, prompt shimwire.Prompt) phase.Phase {
+	t.Helper()
+	_, body, ok := strings.Cut(prompt.Message, "\n\nTask report identity: ")
+	var identity reportTaskIdentity
+	if !ok || json.Unmarshal([]byte(body), &identity) != nil {
+		t.Fatalf("the prompt %q starts no task with a report identity", prompt.Message)
+	}
+	return identity.Phase
 }
 
 func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesOwnTodo(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
-	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
+	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, env: createsStaged}), 1, config.Project{})
 	root := r.key
-	r.givePlan("implementer", "reviewer")
-	r.openGate(phase.Implementing)
-	implementer := r.worker(claim.RoleImplementer)
-	implementer.take()
+	if status, body := r.registerPlan(r.document("plan.md", implementedThenReviewed(root)), 1); status != http.StatusOK {
+		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
+	}
+	r.openTaskGate()
+	implementer := r.launched(r.taskLaunchOf(root, claim.RoleImplementer, 0), root, claim.RoleImplementer, false)
+	if first := taskPhaseOf(t, implementer.take()); first != phase.Implementing {
+		t.Fatalf("%s's gate opened and its first task runs in %s, want %s", root, first, phase.Implementing)
+	}
 	child, childArchitect := r.childAtWork(root, "A child at work under the root")
 	grandchild, grandchildArchitect := r.childAtWork(child, "A grandchild at work under the child")
 	agents := []*stepClaimant{implementer, childArchitect, grandchildArchitect}
@@ -112,7 +160,9 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	if got := r.d.state().Issues[root]; got.Phase == phase.Done {
 		t.Fatalf("%s after Dispatch refused its close stands at done, want it open: nothing closes before Dispatch does", root)
 	}
-	if stands := r.firstStep(); stands == phase.Done {
+	r.openTaskGate()
+	r.taskLaunchOf(root, claim.RoleImplementer, 0)
+	if got := r.d.state().Issues[root]; got.Phase == phase.Done {
 		t.Fatalf("%s after its architect registered its gate again stands at done, want its own work running while its stopped child is open", root)
 	}
 	if testwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {

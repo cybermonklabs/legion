@@ -23,6 +23,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/treelifecycle"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 )
 
 const releaseCustodyOperator = "project-release-operator"
@@ -139,6 +140,15 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 			f.t.Error("opened the same project release twice")
 		}
 		answer = dispatch.TaskRelease{Task: "build", ReleaseID: *id}
+	case "PUT " + issuePath + "/runs/" + custodyTestAttempt + "/launches/1/execution":
+		var execution report.LaunchExecution
+		if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || f.opened.Load() || execution.TeamRun != f.launch.TeamRun ||
+			execution.BindingID != f.launch.BindingID || execution.EndedAt == nil {
+			f.t.Errorf("launch end = %+v, %v, want the exact end before the open", execution, err)
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		answer = struct{}{}
 	case "GET " + issuePath + "/runs/" + custodyTestAttempt + "/launches/1":
 		if r.URL.Query().Get("task") != "build" || r.Header.Get("X-Dispatch-Task-Session") != releaseCustodySession ||
 			r.Header.Get("X-Dispatch-Task-Binding") != f.launch.BindingID || r.Header.Get("X-Dispatch-Task-Team") != f.launch.TeamRun {
@@ -424,7 +434,7 @@ func TestProjectTaskOpenRefusesConfirmedLaunchWithoutLocalProof(t *testing.T) {
 	w := &workflowRuntime{bootStore: f.store, outbox: &outbox{supervisor: f.rig.sup}}
 	closed := dispatch.TaskRelease{Task: "build", ReleaseID: custodyTestRelease, ClosedAt: &f.closeAt,
 		Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 2}}}
-	err := w.openTaskGrant(t.Context(), f.client, custodyTestIssue, f.launch.TeamRun, closed)
+	err := w.openTaskGrant(t.Context(), f.client, custodyTestIssue, f.launch.TeamRun, closed, true)
 	if !errors.Is(err, store.ErrTaskCustodyChanged) || f.opened.Load() {
 		t.Fatalf("release without a durable local row returned %v and opened = %t", err, f.opened.Load())
 	}

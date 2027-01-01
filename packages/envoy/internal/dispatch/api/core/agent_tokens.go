@@ -19,36 +19,16 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
-// Each statement of the mint and of a token's last use names its table in its own text and takes
-// what follows the table from one of these. A read-only token's mint takes no list, so each
-// table has its own; a token's last use is one text for the two tables:
-//
-//   - agentTokenInsert and agentReadTokenInsert are the mint of a body that names no expires_at:
-//     its columns, their values and the row it answers (createAgentTokenFrom). They name no
-//     expires_at either, so the column's default, 90 days after the mint, decides it (migration
-//     20261222114300_agent_token_expiry).
-//   - agentTokenInsertNamingExpiry and agentReadTokenInsertNamingExpiry are the mint of a body that
-//     names one (the last parameter). The statement holds the bound itself: it inserts nothing,
-//     and answers no row, for a time that is not after the database's now() or that is more than
-//     366 days after it, so the database's one clock judges the time whichever process mints. 366
-//     days to the microsecond is inside the bound. Its values are a select, whose parameters take
-//     no type from the columns, so each is cast.
-//   - agentTokenUse is a token's last use, written at most once a minute, and never to a token
-//     past its expiry (lookUpPersonalToken). Its minute, and the select's that says the use is
-//     due, are identity.TokenUseInterval, the minute in which each process sends a token's use at
-//     most once (identity.Cache.TakeTokenUse): change the three together.
-const (
-	agentTokenUse = `set last_used_at = now()
+// agentTokenUse is what follows the table in the statement of a token's last use, one text for the
+// two tables of tokens. It writes a use at most once a minute, and never to a token past its
+// expiry (lookUpPersonalToken). Its minute, and the select's that says the use is due, are
+// identity.TokenUseInterval, the minute in which each process sends a token's use at most once
+// (identity.Cache.TakeTokenUse): change the three together.
+const agentTokenUse = `set last_used_at = now()
 		where token_hash = $1
 		  and revoked_at is null
 		  and expires_at > now()
 		  and (last_used_at is null or last_used_at < now() - interval '1 minute')`
-)
-
-type CreateAgentTokenResponse struct {
-	model.AgentToken
-	Token string `json:"token"`
-}
 
 // personalTokenActor resolves a personal token, and answers the zero actor for a token neither
 // agent_tokens nor agent_read_tokens holds. A row of agent_read_tokens is a read-only credential
@@ -87,7 +67,7 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	// answer the request gets (nameTokenExpiry). The scopes and the list are the cache entry's,
 	// which no reader of a credential writes to.
 	owner := token.Owner
-	return model.Actor{Kind: "session", Owner: &owner, Credential: personalTokenCredential(token)}, nil
+	return model.Actor{Kind: "session", Owner: &owner, Credential: PersonalTokenCredential(token)}, nil
 }
 
 func tokenEnded(revoked, expired bool, expiresAt time.Time) error {
@@ -101,7 +81,7 @@ func tokenEnded(revoked, expired bool, expiresAt time.Time) error {
 	return nil
 }
 
-func personalTokenStands(ctx context.Context, q Queryer, plaintext string) error {
+func PersonalTokenStands(ctx context.Context, q Queryer, plaintext string) error {
 	hash := sha256.Sum256([]byte(plaintext))
 	var revoked, expired bool
 	var expiresAt time.Time
@@ -123,7 +103,7 @@ func personalTokenStands(ctx context.Context, q Queryer, plaintext string) error
 	return tokenEnded(revoked, expired, expiresAt)
 }
 
-func personalTokenCredential(token identity.KeptToken) *model.Credential {
+func PersonalTokenCredential(token identity.KeptToken) *model.Credential {
 	return &model.Credential{
 		Scopes: token.Scopes, TokenID: token.ID, TokenName: token.Name, TokenExpiresAt: token.ExpiresAt, ReadOnly: token.ReadOnly,
 		Projects: token.Projects,
@@ -152,7 +132,7 @@ func personalTokenCredential(token identity.KeptToken) *model.Credential {
 // that fails keeps its take, since the bound is on what the process sends: last_used_at, which is
 // never fresher than a minute, then lags by at most one minute more.
 func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
-	conn, err := s.Deps.Store.Pool.Acquire(ctx)
+	conn, err := s.Deps.Store.Pool.AcquireJudged(ctx)
 	if err != nil {
 		return identity.KeptToken{}, false, fmt.Errorf("take a connection to look up agent token: %w", err)
 	}

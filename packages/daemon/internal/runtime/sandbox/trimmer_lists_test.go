@@ -12,6 +12,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/launcher"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/rolestart"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
@@ -256,8 +257,9 @@ func roleCacheHome(t *testing.T, role claim.Role) string {
 func renderedStartWrapper(t *testing.T, role claim.Role) string {
 	t.Helper()
 	r := sandboxRuntime(t, SandboxConfig{})
-	return startScript(roleStateHome(claim.Agent(role)), 3, testPlugins(), claudeConfigDir(claim.Agent(role)),
-		installLockWait(r.bootTimeout, r.registrationIntervals))
+	argv := rolestart.StartArgv(launcher.RoleStateHome(string(role)), 3, testPlugins(), rolestart.ClaudeConfigDir(claim.Agent(role)),
+		nil, []string{"agent"}, rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals))
+	return argv[2]
 }
 
 func reportsOnly(t *testing.T, control string, base, complaints []string, added string) {

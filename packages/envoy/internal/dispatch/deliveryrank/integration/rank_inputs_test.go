@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/issues"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/deliveryrank"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
@@ -198,7 +199,7 @@ func readRankInputs(t *testing.T, tx pgx.Tx, project string, starting []string) 
 		t.Fatalf("load: %v", err)
 	}
 	inputs := rankInputs{answer: deliveryrank.BuildAnswer(project, nil, starting, nil, nil, loaded)}
-	inputs.answer.ReadSet, inputs.answer.Revisions = deliveryrank.ReadSet{}, nil
+	inputs.answer.ReadSet, inputs.answer.Revisions = issues.RankReadSet{}, nil
 	inputs.ranks, err = deliveryrank.LoadEach(ctx, tx, starting, func(string, bool) bool { return true })
 	if err != nil {
 		t.Fatalf("load each: %v", err)

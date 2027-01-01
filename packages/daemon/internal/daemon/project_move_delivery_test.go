@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
@@ -30,34 +29,6 @@ func (m *projectMove) awaitHeldTaskWork(t *testing.T, rd *moveRelease) {
 	moveEventually(t, "the release's daemon reading the work Dispatch gave the task worker", func() bool {
 		return r.tasks.foldsOf(m.silent.key, rd.arrived) > 0
 	})
-	read := r.tasks.foldsOf(m.silent.key, rd.arrived)
-	through := m.publishTaskChange(m.silent)
-	moveEventually(t, "the daemon's Dispatch consumer acknowledging the task change it read while the release held the work", func() bool {
-		return r.dispatchAcknowledged(through)
-	})
-	if after := r.tasks.foldsOf(m.silent.key, rd.arrived); after <= read {
-		t.Fatalf("the daemon acknowledged the task change of %s, stream message %d, after %d reads of the attempt %s, as many as before it, want a read that the acknowledgement follows",
-			m.silent.key, through, after, rd.arrived)
-	}
-}
-
-func (m *projectMove) publishTaskChange(issue idleRigIssue) uint64 {
-	r := m.rig
-	r.t.Helper()
-	_, stored, eventID := r.board.storeNextOf(issue.key, func(seq int64) map[string]any {
-		return idleRigTaskChanged(r.cfg.Project, issue.key, seq, string(issue.role))
-	})
-	return r.publish("notifications.dispatch.issue."+issue.key+"."+report.TaskChangedEvent, "dispatch", eventID, string(stored))
-}
-
-func (r *idleWakeRig) dispatchAcknowledged(seq uint64) bool {
-	ctx := context.Background()
-	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
-	if err != nil {
-		return false
-	}
-	consumer, err := stream.Consumer(ctx, "legion-go-"+r.cfg.Project+"-dispatch")
-	return err == nil && consumer.CachedInfo().AckFloor.Stream >= seq
 }
 
 func (m *projectMove) checkHeldTaskWork(t *testing.T, rd *moveRelease) {

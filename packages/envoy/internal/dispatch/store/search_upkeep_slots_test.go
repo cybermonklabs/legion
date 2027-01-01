@@ -9,12 +9,15 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const (
 	slotsSeededVersion     = 20261224030048
 	slotsOnFirstUseVersion = 20261230073259
+	slotsUnusedVersion     = 20261230073300
+	slotsClosedVersion     = 20261230094000
 )
 
 const everySlot = 65536
@@ -69,7 +72,7 @@ func started(run func() error) <-chan error {
 
 func requireBlockedBy(t *testing.T, database *Store, holder, waiter pgx.Tx, answered <-chan error) {
 	t.Helper()
-	if err, early := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), waiter.Conn().PgConn().PID(), answered); early {
+	if err, early := awaitBlockedBy(t, database, BackendPID(holder), BackendPID(waiter), answered); early {
 		t.Fatalf("the call ended with %v before the holder did, want it to wait", err)
 	}
 }
@@ -373,5 +376,50 @@ func TestTheMigrationsKeepSlotRowsOnlyWhereAWriterTookOne(t *testing.T) {
 				t.Errorf("the slots hold %d rows, %d of them taken, want %d and %d", rows, taken, tc.rows, tc.taken)
 			}
 		})
+	}
+}
+
+// The functions of the release before update a slot's row and never create one. So the down files
+// must give every slot a row also where no issue stood when the slots were first seeded.
+func TestTheSlotDownFilesKeepTwoWritersApartWhereNoIssueStood(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, migrationBefore(t, slotsSeededVersion))
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	migrations, err := pgmigrate.LoadBuilt(Migrations(), "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := connectForTest(t, ctx, database)
+	for _, migration := range slices.Backward(migrations) {
+		if !slices.Contains([]int{slotsOnFirstUseVersion, slotsUnusedVersion, slotsClosedVersion, searchUpkeepClosedVersion, searchUpkeepOwnersVersion}, migration.Version) {
+			continue
+		}
+		if err := runDownFile(ctx, conn, migration.DownName, migration.Down); err != nil {
+			t.Fatalf("run %s: %v", migration.DownName, err)
+		}
+	}
+
+	first, second := beginWithSnapshot(t, database, pgx.ReadCommitted), beginWithSnapshot(t, database, pgx.ReadCommitted)
+	mustTouchSlots(t, first, 7)
+	answered := started(func() error { return touchSlots(second, 7) })
+	requireBlockedBy(t, database, first, second, answered)
+	if err := first.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the second writer to take the slot", answered); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate again: %v", err)
+	}
+	if rows, taken := slotRows(t, database); rows != 0 || taken != 0 {
+		t.Errorf("the slots hold %d rows, %d of them taken, after the next upgrade, want none", rows, taken)
 	}
 }

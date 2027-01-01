@@ -33,8 +33,16 @@ import {
 } from "@legion/pi-shared/stop-told"
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import { ChangedWordsError } from "./claude-record-delivery"
-import { ModRequestUnansweredError } from "./mod-link"
-import { type DeliveredMessage, MessageWithdrawn, NoteRefused, PromptDropped } from "./mod-session"
+import type { ModHolder } from "./mod-holder"
+import { ModRequestGoneError, ModRequestUnansweredError } from "./mod-link"
+import {
+  ComposerSendUnsure,
+  type DeliveredMessage,
+  MessageStopped,
+  MessageWithdrawn,
+  NoteRefused,
+  PromptDropped,
+} from "./mod-session"
 import { StartupDeferral } from "./startup-deferral"
 import type {
   PersonWriteOutcome,
@@ -183,7 +191,14 @@ export function createRecordedUserTurns<Effort>(
       const key = attemptKey(identity)
       const words = wordsKey(identity)
       const takenAt = key === undefined ? undefined : view.attempts.get(key)?.payload.acceptedAt
-      const waitedMs = takenAt === undefined ? 0 : runtime.now() - takenAt
+      const hasRow = words !== undefined && view.personAttributions.has(words)
+      const sinceTakenMs = takenAt === undefined ? 0 : runtime.now() - takenAt
+      const waitsOnlyForTurn =
+        sinceTakenMs >= COMMAND_START_LIMIT_MS &&
+        !inPane &&
+        !hasRow &&
+        (await mod.isUnread(delivery.id))
+      const waitedMs = waitsOnlyForTurn ? 0 : sinceTakenMs
       const silentSince = runtime.now()
       const isLate = (): boolean =>
         waitedMs + runtime.silentMs(silentSince) >= COMMAND_START_LIMIT_MS
@@ -243,7 +258,7 @@ export function createRecordedUserTurns<Effort>(
           if (!shown.body.startsWith("/") && (inPane || isLate())) return undefined
           turn = { messageId: delivery.id, body: shown.body, mode: delivery.mode }
           body = turn.body
-          losesRow = words !== undefined && view.personAttributions.has(words)
+          losesRow = hasRow
         }
       }
       if (turn === undefined) {
@@ -368,6 +383,18 @@ export function createRecordedUserTurns<Effort>(
             const uuid = personInputUuid(identity)
             let end: DeliveredMessage["end"]
             let named: string | undefined
+            let taker: ModHolder | undefined
+            let late: AbortSignal | undefined
+            const stillTaken = (): void => {
+              checked()
+              if (taker?.isGivenUp !== true) return
+              late ??= AbortSignal.timeout(options.lateRowMs ?? LATE_ROW_MS)
+              if (late.aborted) {
+                throw new ModRequestGoneError(
+                  "the mod that took this message is gone, and the line is not there",
+                )
+              }
+            }
             let attempted = false
             const unsaved = Promise.withResolvers<never>()
             unsaved.promise.catch(() => undefined)
@@ -400,7 +427,7 @@ export function createRecordedUserTurns<Effort>(
               }
               const mayWrite = async (): Promise<void> => {
                 checked()
-                if (isStopped) throw new Error("a Stop ended this message")
+                if (isStopped) throw new MessageStopped()
               }
               try {
                 const delivered = await mod.deliver({
@@ -433,6 +460,9 @@ export function createRecordedUserTurns<Effort>(
                     checked()
                   },
                   recordRecovered: (row) => runtime.attribute(identity, row, said),
+                  takenBy: (holder) => {
+                    taker = holder
+                  },
                 })
                 end = delivered.end
                 if (end === undefined) runtime.carried(identity)
@@ -444,6 +474,10 @@ export function createRecordedUserTurns<Effort>(
                 if (error instanceof ModRequestUnansweredError) {
                   admit()
                   return "taken"
+                }
+                if (error instanceof ComposerSendUnsure) {
+                  admit()
+                  return { outcome: "not-known", reason: error.message }
                 }
                 if (mod.turnRefused(error) || error instanceof PromptDropped) {
                   admit()
@@ -493,7 +527,7 @@ export function createRecordedUserTurns<Effort>(
                   end && (await runtime.carriedEnd(identity, end, checked, polling.signal))
                 if (ended === "withdrawn") return ended
                 if (ended === "let go") return "not-known"
-                return await runtime.row(identity, checked, polling.signal, isHeld)
+                return await runtime.row(identity, stillTaken, polling.signal, isHeld)
               })()
               const inDoubt = options.inbox === undefined || unsure !== undefined
               try {
@@ -506,6 +540,10 @@ export function createRecordedUserTurns<Effort>(
               } catch (error) {
                 if (error instanceof NoteRefused && attempted) {
                   await runtime.attemptRefused(identity)
+                }
+                const mayBeWritten = attempted || named !== undefined
+                if (mayBeWritten && error instanceof ModRequestGoneError) {
+                  runtime.mayHaveShown(identity)
                 }
                 if (!(error instanceof ChangedWordsError)) throw error
                 await postFinal({ error: error.message })

@@ -45,6 +45,7 @@ import { focusedNodeId } from "./issue-page-i";
 import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
 import { NEW_THREAD, NEW_THREAD_BOX, newThreadPanel, threadsPath } from "./issue-page-threads";
+import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -443,11 +444,13 @@ test("Back from the loading Inbox refocuses the addressed comment @phone", async
                 .getByRole("button", { exact: true, name: "Open navigation" })
                 .click();
             }
-            const navigation =
+            const toInbox =
               width === 390
-                ? page.getByRole("dialog", { exact: true, name: "Navigation" })
-                : iconRail(page);
-            await navigation.getByRole("link", { exact: true, name: "Dispatch" }).click();
+                ? page
+                    .getByRole("dialog", { exact: true, name: "Navigation" })
+                    .getByRole("link", { name: /^Inbox/ })
+                : iconRail(page).getByRole("link", { exact: true, name: "Dispatch" });
+            await toInbox.click();
             await expect(page).toHaveURL((url) => url.pathname === "/");
             await inbox.expectFallback();
             await expect.poll(() => focusedNodeId(page)).not.toBe(commentId);
@@ -860,6 +863,10 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
   await phase(browser, seedFrame, async (page, { key }) => {
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${key}/conversation`);
+    await expect(
+      page.locator('[data-node-row][data-node-id="spec#b-r1"]'),
+      "the rows are not in their last order: the first one has no focus"
+    ).toBeFocused();
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect
       .poll(() => page.evaluate(() => window.scrollY), {
@@ -1217,6 +1224,7 @@ test("another tab's issue.page choice closes phone Details on the body without s
     ).toHaveCount(requirements.length);
     const second = await page.context().newPage();
     await second.goto("/settings");
+    await settingsDrawn(second);
     const choice = second
       .getByRole("region", { name: "Preview" })
       .getByRole("checkbox", { exact: true, name: "New issue page" });
@@ -1289,7 +1297,7 @@ test("Back restores Open navigation when it was the only control focused @phone"
             } else {
               await opener.click();
             }
-            await drawer.getByRole("link", { exact: true, name: "Dispatch" }).click();
+            await drawer.getByRole("link", { name: /^Inbox/ }).click();
             await expect(page).toHaveURL((url) => url.pathname === "/");
             await inbox.expectFallback();
             await page.goBack();

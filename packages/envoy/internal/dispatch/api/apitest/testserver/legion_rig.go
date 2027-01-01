@@ -11,10 +11,11 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
@@ -114,13 +115,13 @@ func (rig *LegionStatusRig) Issue(t *testing.T, labels []string, parent, status 
 	if parent != "" {
 		body["parent"] = parent
 	}
-	created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)
+	created := rig.AsPerson(t, http.MethodPost, "/api/v2/issues", body)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("make an issue as a person: status=%d body=%s", created.Code, created.Body.String())
 	}
 	key := apitest.DecodeBody[model.Issue](t, created).Key
 	if status != "" && status != model.IssueStatusTriage {
-		if moved := rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}); moved.Code != http.StatusOK {
+		if moved := rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": status}); moved.Code != http.StatusOK {
 			t.Fatalf("move %s to %s as a person: status=%d body=%s", key, status, moved.Code, moved.Body.String())
 		}
 	}
@@ -172,7 +173,7 @@ func (rig *LegionStatusRig) ManagedTree(t *testing.T, shape apitest.TreeShape) a
 	}
 	if shape.Whole {
 		apitest.RequireTaken(t, "the daemon publishes the child's task holder", rig.Credential(t, apitest.LegionDaemonToken).Send(t, http.MethodPut,
-			"/api/v2/issues/"+tree.Child+"/role-holder-session-set", map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{
+			"/api/v2/issues/"+tree.Child+"/role-holder-session-set", map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{
 				{Role: "implementer", Session: apitest.TaskHolderOfTheChild, Claim: ClaimTokenOf(tree.Child, "implementer"), WorksStep: true},
 			}}), http.StatusOK)
 		tree.Sibling = rig.Issue(t, nil, tree.Root, "todo")

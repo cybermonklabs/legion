@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
 )
@@ -36,8 +35,8 @@ func GoingBoundWrites(routes []core.Route) (bound map[string][]string, unresolve
 		}
 	}
 	bound = map[string][]string{}
-	for _, tool := range slices.Sorted(maps.Keys(api.GoingToolRoutesForTest)) {
-		for _, row := range api.GoingToolRoutesForTest[tool] {
+	for _, tool := range slices.Sorted(maps.Keys(going.GoingToolRoutesForTest)) {
+		for _, row := range going.GoingToolRoutesForTest[tool] {
 			route, held := served[row.Route]
 			if !held {
 				unresolved = append(unresolved, tool)

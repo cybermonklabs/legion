@@ -13,10 +13,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
@@ -53,15 +56,15 @@ func TestASearchFindsATitleWordWrittenBetweenSlashes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := testserver.ReadBM25ForTest(ctx, tx, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: q, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), time.Minute)
+	read, err := testserver.ReadBM25ForTest(ctx, tx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: q, Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), time.Minute)
 	_ = tx.Rollback(ctx)
 	if err != nil {
 		t.Fatalf("read %q: %v", q, err)
 	}
 	var titled []string
-	for i := range core.SearchBM25ReadIdsForTest(&read) {
-		if core.SearchBM25ReadListsForTest(&read)[i] == core.SearchListTitleForTest {
-			titled = append(titled, core.SearchBM25ReadKindsForTest(&read)[i]+"/"+core.SearchBM25ReadIdsForTest(&read)[i])
+	for i := range searchkit.SearchBM25ReadIdsForTest(&read) {
+		if searchkit.SearchBM25ReadListsForTest(&read)[i] == searchkit.SearchListTitleForTest {
+			titled = append(titled, searchkit.SearchBM25ReadKindsForTest(&read)[i]+"/"+searchkit.SearchBM25ReadIdsForTest(&read)[i])
 		}
 	}
 	if !slices.Equal(titled, []string{"issue/" + spec.Key}) {
@@ -81,28 +84,34 @@ func TestASearchFindsATitleWordWrittenBetweenSlashes(t *testing.T) {
 
 func slashTitleLists(t *testing.T, database *store.Store, q string, builtin bool) (titled, keyword []string) {
 	t.Helper()
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: q, Limit: searchkit.SearchDefaultLimitForTest,
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+	(*searchkit.SearchParametersBuiltinForTest(&parameters)) = builtin
+	titled, keyword, _ = titleListsOf(t, database, parameters)
+	return titled, keyword
+}
+
+func titleListsOf(t *testing.T, database *store.Store, parameters searchkit.SearchParametersForTest) (titled, keyword []string, path string) {
+	t.Helper()
 	ctx := t.Context()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: q, Limit: core.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-	(*core.SearchParametersBuiltinForTest(&parameters)) = builtin
 	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, time.Minute)
 	if err != nil {
-		t.Fatalf("read %q (built-in %v): %v", q, builtin, err)
+		t.Fatalf("read %q (built-in %v): %v", (*searchkit.SearchParametersTextForTest(&parameters)), (*searchkit.SearchParametersBuiltinForTest(&parameters)), err)
 	}
-	for i := range core.SearchBM25ReadIdsForTest(&read) {
-		switch core.SearchBM25ReadListsForTest(&read)[i] {
-		case core.SearchListTitleForTest:
-			titled = append(titled, core.SearchBM25ReadKindsForTest(&read)[i]+"/"+core.SearchBM25ReadIdsForTest(&read)[i])
-		case core.SearchListKeywordForTest:
-			keyword = append(keyword, core.SearchBM25ReadKindsForTest(&read)[i]+"/"+core.SearchBM25ReadIdsForTest(&read)[i])
+	for i := range searchkit.SearchBM25ReadIdsForTest(&read) {
+		switch searchkit.SearchBM25ReadListsForTest(&read)[i] {
+		case searchkit.SearchListTitleForTest:
+			titled = append(titled, searchkit.SearchBM25ReadKindsForTest(&read)[i]+"/"+searchkit.SearchBM25ReadIdsForTest(&read)[i])
+		case searchkit.SearchListKeywordForTest:
+			keyword = append(keyword, searchkit.SearchBM25ReadKindsForTest(&read)[i]+"/"+searchkit.SearchBM25ReadIdsForTest(&read)[i])
 		}
 	}
-	return titled, keyword
+	return titled, keyword, searchkit.SearchBM25ReadPathForTest(&read)
 }
 
 // A word of a title written between slashes is a word of the title by itself: legion alone finds
@@ -204,18 +213,18 @@ func TestAWordBetweenSlashesFindsNoTitleItsReaderMayNotRead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: q, Limit: core.SearchDefaultLimitForTest,
+			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: q, Limit: searchkit.SearchDefaultLimitForTest,
 				Who: model.Actor{Kind: "user", ID: reader.login}, Viewer: viewer})
-			(*core.SearchParametersBuiltinForTest(&parameters)) = builtin
+			(*searchkit.SearchParametersBuiltinForTest(&parameters)) = builtin
 			read, err := testserver.ReadBM25ForTest(t.Context(), tx, parameters, time.Minute)
 			_ = tx.Rollback(t.Context())
 			if err != nil {
 				t.Fatalf("read %q as %s (built-in %v): %v", q, reader.login, builtin, err)
 			}
 			var titled []string
-			for i := range core.SearchBM25ReadIdsForTest(&read) {
-				if core.SearchBM25ReadListsForTest(&read)[i] == core.SearchListTitleForTest {
-					titled = append(titled, core.SearchBM25ReadKindsForTest(&read)[i]+"/"+core.SearchBM25ReadIdsForTest(&read)[i])
+			for i := range searchkit.SearchBM25ReadIdsForTest(&read) {
+				if searchkit.SearchBM25ReadListsForTest(&read)[i] == searchkit.SearchListTitleForTest {
+					titled = append(titled, searchkit.SearchBM25ReadKindsForTest(&read)[i]+"/"+searchkit.SearchBM25ReadIdsForTest(&read)[i])
 				}
 			}
 			slices.Sort(titled)
@@ -234,6 +243,52 @@ func TestAWordBetweenSlashesFindsNoTitleItsReaderMayNotRead(t *testing.T) {
 		slices.Sort(found)
 		if !slices.Equal(found, reader.want) {
 			t.Errorf("%s: a search answers %v; want %v", reader.login, found, reader.want)
+		}
+	}
+}
+
+// A key or a run id written between slashes is neither the exact key that a search of issues answers
+// alone nor the bare number that puts its holders first: each form takes the ordinary search. That
+// search still leads with the issue the key names, and finds a title that holds the key or the
+// number between slashes. A bare run id finds such a title too, behind the comment that holds the
+// number as a word of its own, since a part of a path is no such word.
+func TestAKeyAndARunIDBetweenSlashesFindTheirTitles(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	const run = "47011001522"
+	host := apitest.CreateInteractionIssue(t, handler, "RKEY", "Harbour logbook", "Daily entries.").Key
+	names := map[string]string{
+		host: "the issue " + host,
+		apitest.CreateSearchIssue(t, handler, "RKEY", "Repair export/"+host+"/links", "They break when the name changes."): "the title with the key",
+		apitest.CreateSearchIssue(t, handler, "RKEY", "Look at runs/"+run+"/job", "It stopped at the quay."):               "the title with the run",
+		apitest.SearchComment(t, handler, host, "alice", "Run "+run+" passed."):                                            "the comment on the run",
+	}
+	apitest.DrainSearchItems(t, t.Context(), database)
+	for _, c := range []struct {
+		q, kind string
+		want    []string
+	}{
+		{host, "issue", []string{"the issue " + host}},
+		{"/" + host + "/", "issue", []string{"the issue " + host, "the title with the key"}},
+		{"/" + host + "/", "", []string{"the issue " + host, "the title with the key"}},
+		{run, "", []string{"the comment on the run", "the title with the run"}},
+		{"/" + run + "/", "", []string{"the title with the run"}},
+	} {
+		query := url.Values{"q": {c.q}, "keywords_only": {"true"}}
+		if c.kind != "" {
+			query.Set("kind", c.kind)
+		}
+		body := apitest.SearchResponse(t, handler, query.Encode())
+		found := make([]string, 0, len(body.Results))
+		for _, result := range body.Results {
+			name, known := names[result.ID]
+			if !known {
+				name = result.Kind + " " + result.ID
+			}
+			found = append(found, name)
+		}
+		if !slices.Equal(found, c.want) || body.Total != len(c.want) || body.Reachable != len(c.want) {
+			t.Errorf("q=%q kind=%q answers %q with total=%d and reachable=%d; want %q", c.q, c.kind, found, body.Total, body.Reachable, c.want)
 		}
 	}
 }
@@ -297,4 +352,78 @@ func TestADocumentFoundByItsNameAlonePreservesANowPrivatePlanBinding(t *testing.
 		rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+producer, nil), http.StatusNotFound)
 	t.Run("authorized-after-privacy-change", func(t *testing.T) { check(t, apitest.NamingToken, true) })
 	t.Run("outsider-after-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken, false) })
+}
+
+func TestAnAuthorsSearchFindsHisTitlesOfAWordBetweenSlashes(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	ctx := t.Context()
+	apitest.CreateInteractionIssue(t, handler, "AUSL", "Harbour survey", "")
+	seed := func(from int, author string, titles ...string) {
+		t.Helper()
+		apitest.SeedExec(t, database, "issues by "+author, `insert into issues (key, project_key, number, title, created_by, rank)
+			select 'AUSL-' || ($1::int + n), 'AUSL', $1::int + n, title, jsonb_build_object('kind', 'user', 'id', $2::text), 'U' || ($1::int + n)
+			  from unnest($3::text[]) with ordinality u(title, n)`, from, author, titles)
+	}
+	crowd := make([]string, contracts.SearchKindDepth+1)
+	for n := range crowd {
+		crowd[n] = fmt.Sprintf("Quillon survey %d", n)
+	}
+	seed(100, "bob", "Charter/quillon/plans", "Quillon review", "Harbour log")
+	seed(200, "carol", "Solo/quillon/only")
+	seed(300, "dave", "Harbour log of dave")
+	seed(1000, "alice", append(crowd, "Ledger/quillon/notes")...)
+	document := func(author, name string) string {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/AUSL/artifacts", map[string]string{"name": name, "content": "Nothing of note."}, author)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create the document %s: status=%d body=%s", name, response.Code, response.Body.String())
+		}
+		return "document/" + apitest.DecodeBody[struct {
+			Artifact model.Artifact `json:"artifact"`
+		}](t, response).Artifact.ID
+	}
+	bobs := document("bob", "drafts/quillon/index.md")
+	document("alice", "drafts/quillon/notes.md")
+	apitest.DrainSearchItems(t, ctx, database)
+
+	for _, row := range []struct {
+		author, kind string
+		want         []string
+	}{
+		{"bob", "", []string{bobs, "issue/AUSL-101", "issue/AUSL-102"}},
+		{"bob", "issue", []string{"issue/AUSL-101", "issue/AUSL-102"}},
+		{"bob", "document", []string{bobs}},
+		{"carol", "", []string{"issue/AUSL-201"}},
+		{"dave", "", nil},
+	} {
+		parameters := authorSearch("quillon", row.author)
+		query := url.Values{"q": {"quillon"}, "author": {row.author}, "keywords_only": {"true"}}
+		if row.kind != "" {
+			kinds, _ := search.ParseSearchKindsForTest([]string{row.kind})
+			(*searchkit.SearchParametersKindsForTest(&parameters)) = kinds
+			query.Set("kind", row.kind)
+		}
+		unindexed, builtin := parameters, parameters
+		(*searchkit.SearchParametersMissingIndexesForTest(&unindexed)) = authorIndexMissing(t)
+		(*searchkit.SearchParametersBuiltinForTest(&builtin)) = true
+		for path, parameters := range map[string]searchkit.SearchParametersForTest{
+			searchkit.SearchBM25AuthorForTest.String(): parameters, searchkit.SearchBM25NarrowForTest.String(): unindexed, searchkit.SearchBuiltinPathForTest: builtin,
+		} {
+			titled, _, read := titleListsOf(t, database, parameters)
+			slices.Sort(titled)
+			if read != path || !slices.Equal(titled, row.want) {
+				t.Errorf("author=%s kind=%q: the read on path %s lists the titles %v, want path %s and %v", row.author, row.kind, read, titled, path, row.want)
+			}
+		}
+		body := apitest.SearchResponse(t, handler, query.Encode())
+		var found []string
+		for _, result := range body.Results {
+			found = append(found, result.Kind+"/"+result.ID)
+		}
+		slices.Sort(found)
+		if !slices.Equal(found, row.want) || int(body.Total) != len(row.want) || body.Degraded != "" {
+			t.Errorf("author=%s kind=%q: the search answers %v, total %d, degraded %q; want %v", row.author, row.kind, found, body.Total, body.Degraded, row.want)
+		}
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
@@ -24,7 +25,7 @@ func (s *Server) queueSystemComment(ctx context.Context, tx pgx.Tx, actor model.
 		return nil, err
 	}
 	_, ledger := s.Deps.Docs.Join(ctx, tx)
-	event, body, err := s.QueueIssueComment(ctx, tx, ledger, owner, actor, comment.Body)
+	event, body, err := conversationkit.Of(s.Server).QueueIssueComment(ctx, tx, ledger, owner, actor, comment.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +36,7 @@ func (s *Server) queueSystemComment(ctx context.Context, tx pgx.Tx, actor model.
 		}
 		s.Publish(ctx, *event)
 		if payload := event.Payload.(model.CommentEventPayload); payload.BodyTruncated {
-			s.StoreBodyDisplayTrees(ctx, payload.ID, body)
+			conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, payload.ID, body)
 		}
 		return nil
 	}, nil

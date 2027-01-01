@@ -66,8 +66,9 @@ func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T)
 }
 
 const (
-	issueViewAlice = "alice@example.com"
-	issueViewBob   = "bob@example.com"
+	issueViewAlice        = "alice@example.com"
+	issueViewBob          = "bob@example.com"
+	issueViewBlockerTitle = "The issue that blocks it"
 )
 
 type issueViewWorld struct {
@@ -92,7 +93,7 @@ func newTracedIssueViewWorld(t *testing.T, tracer pgx.QueryTracer) *issueViewWor
 	apitest.SeedLegionProjects(t, rig.Handler, "LIVE", "VAULT")
 	apitest.NameLegionDaemon(t, rig.Handler, "LIVE", "http://legion-live.invalid:13370")
 	apitest.SeedLegionIssue(t, rig.Database, "LIVE", 1, "The issue the pages show", "a", nil, "")
-	apitest.SeedLegionIssue(t, rig.Database, "VAULT", 1, "The issue that blocks it", "a", nil, "")
+	apitest.SeedLegionIssue(t, rig.Database, "VAULT", 1, issueViewBlockerTitle, "a", nil, "")
 	now := clock.Now()
 	apitest.SeedLegionObservation(t, rig.Database, "LIVE", "LIVE-1", legion.FieldPhase, `"planning"`, now)
 	apitest.SeedLegionObservation(t, rig.Database, "LIVE", legion.AdmissionKey, legion.FieldAdmission,
@@ -136,9 +137,27 @@ type snapshotReader interface {
 	Snapshot(t *testing.T, sub string) core.DeliveryLiveSnapshot
 }
 
+func requireNoHiddenBlocker(t *testing.T, what string, frame any, blockers []string) {
+	t.Helper()
+	if len(blockers) > 0 {
+		return
+	}
+	sent, err := json.Marshal(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"VAULT", issueViewBlockerTitle} {
+		if strings.Contains(string(sent), word) {
+			t.Fatalf("%s of LIVE-1 holds %q of a blocker that its reader does not see: %s", what, word, sent)
+		}
+	}
+}
+
 func requireIssueBlockers(t *testing.T, what string, client snapshotReader, sub string, want []string) {
 	t.Helper()
-	body := client.Snapshot(t, sub).Body
+	snapshot := client.Snapshot(t, sub)
+	requireNoHiddenBlocker(t, what, snapshot, want)
+	body := snapshot.Body
 	if state := apitest.DecodeLegionIssue(t, body).State; state == nil || !slices.Equal(state.BlockedBy, want) {
 		t.Fatalf("%s of LIVE-1 is %s, want it blocked by %v", what, body, want)
 	}
@@ -147,6 +166,7 @@ func requireIssueBlockers(t *testing.T, what string, client snapshotReader, sub 
 func requireIssueDelta(t *testing.T, what string, client *testserver.SocketClient, phase string, blockers []string) {
 	t.Helper()
 	delta := client.Delta(t, "issue")
+	requireNoHiddenBlocker(t, what, delta, blockers)
 	var state apitest.WireLegionIssueState
 	if err := json.Unmarshal(delta.Set["state"], &state); err != nil || state.Phase != phase || !slices.Equal(state.BlockedBy, blockers) {
 		t.Fatalf("%s of LIVE-1 sets %s (%v), want the phase %s and the blockers %v", what, delta.Set, err, phase, blockers)
@@ -177,7 +197,7 @@ func (world *issueViewWorld) markPhase(t *testing.T, phase string) {
 // LIVE-2 is then created and LIVE-1 changes its phase: alice, who still sees LIVE, is sent the phase,
 // and bob's next frame is the refusal of his new subscription to LIVE-1, so he is sent nothing
 // between the two, not even a second refusal of LIVE-2. Alice's view is made again as her own, with a
-// new snapshot, only where LIVE was public before. Controls: have holdLegionSubsLocked hold no
+// new snapshot, only where LIVE was public before. Controls: have holdSubsLocked hold no
 // subscriber and bob is refused in none of the three; drop the condition on told there and he is
 // refused LIVE-2 a second time.
 func TestAnOpenIssuesLegionViewIsRefusedToAReaderWhoLosesItsProject(t *testing.T) {
@@ -252,7 +272,7 @@ func TestAnOpenIssuesLegionViewIsRefusedToAReaderWhoLosesItsProject(t *testing.T
 // snapshot of a view of their own, and alice's names VAULT-1 and bob's names no blocker. A second view
 // that bob then opens names no blocker either. LIVE-1 changes its phase, and each is sent it in a
 // delta of their own view, with the blockers that they see. Control: drop followAccess's call of
-// recheckLegionViews and neither is sent a snapshot when VAULT becomes private.
+// recheckViews and neither is sent a snapshot when VAULT becomes private.
 func TestAnOpenIssuesLegionViewWithholdsABlockerItsReaderLost(t *testing.T) {
 	t.Parallel()
 	world := newIssueViewWorld(t)
@@ -357,7 +377,7 @@ func takeOffUnheard(t *testing.T, database *store.Store, project, login string) 
 // the hub sends him nothing of the body: his first frame is a snapshot of a view that is read again,
 // which does not name VAULT-1, and so is that of a second view he opens after it. The HTTP route names
 // VAULT-1 to him while the hub is held, so the body did hold it. Control: drop recompute's call of
-// holdLegionSubsLocked and his first frame names VAULT-1.
+// holdSubsLocked and his first frame names VAULT-1.
 func TestALegionBodyReadBeforeItsReaderLostAProjectIsNotSent(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
@@ -403,7 +423,7 @@ func TestALegionBodyReadBeforeItsReaderLostAProjectIsNotSent(t *testing.T) {
 // alice, so each of the two has their own three views. OTHER, which none of the views shows, gets
 // another owner. The hub reads the projects of the two callers once each for that change, not once for
 // each of the twelve subscriptions or the six views, and reads no view again, since nobody's access
-// changed. Control: have readLegionViewers read each subscription and it reads them twelve
+// changed. Control: have readSubViewers read each subscription and it reads them twelve
 // times.
 func TestOneAccessEventReadsEachCallersProjectsOnce(t *testing.T) {
 	t.Parallel()

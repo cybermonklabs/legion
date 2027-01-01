@@ -63,7 +63,7 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 		}},
 		{"a write's fork", false, func(ctx context.Context, service *Service, artifactID string) error {
 			return inWrite(ctx, service, func(joined context.Context) error {
-				_, err := service.coldDocument(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID()})
+				_, err := service.coldDocument(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID()}, nil)
 				return err
 			})
 		}},

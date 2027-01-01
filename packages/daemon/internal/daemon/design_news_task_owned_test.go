@@ -9,10 +9,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
 )
 
 // A worker owed news of the approved design gets a news-only start. A worker's claim that the task
@@ -43,8 +43,8 @@ func TestUnderTaskSynchronizationNewsQueuesNoStartOfAWorkerTheTaskPathHoldsNoLau
 			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 			worker := r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
-			r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-				return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
+			r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
+				return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 			}
 			logs, log := watchedLog()
 			r.runner.log = log

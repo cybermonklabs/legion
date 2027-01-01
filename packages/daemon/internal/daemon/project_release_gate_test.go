@@ -326,8 +326,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		},
 		record.OutboxKindControllerNotice: {
 			{"a controller notice", record.ControllerNotice{}, true},
-			{"a project-paused notice", record.ControllerNotice{Kind: record.ProjectPausedNotice}, true},
-			{"a project-resumed notice", record.ControllerNotice{Kind: record.ProjectResumedNotice}, true},
 			{"an architect's escalation", record.ControllerNotice{Kind: record.ArchitectEscalationNotice}, true},
 			{"the alert of a stalled worker", record.ControllerNotice{Kind: "worker-stalled"}, false},
 			{"the alert of a stall watch that stopped", record.ControllerNotice{Kind: record.StallStoppedNotice}, false},

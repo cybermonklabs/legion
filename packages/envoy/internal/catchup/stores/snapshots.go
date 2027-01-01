@@ -1,0 +1,234 @@
+package stores
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+)
+
+const (
+	infoWait      = 2 * time.Second
+	infoAgainWait = 4 * time.Second
+)
+
+type storeSnapshots struct {
+	last     bus.StreamInfo
+	known    bool
+	current  *snapshotFlight
+	next     *snapshotFlight
+	running  bool
+	requests chan struct{}
+	asks     bus.LeaderAsks
+}
+
+type snapshotFlight struct {
+	done       chan struct{}
+	store      *Store
+	ctx        context.Context
+	wait       time.Duration
+	info       bus.StreamInfo
+	err        error
+	unanswered bool
+	waiters    int
+}
+
+func (f *snapshotFlight) sharesLimitsWith(s *Store) bool {
+	return f.store.conn == s.conn && f.store.kind == s.kind
+}
+
+func (p *Places) snapshotsFor(stream string) *storeSnapshots {
+	if p.snapshots == nil {
+		p.snapshots = make(map[string]*storeSnapshots)
+	}
+	state := p.snapshots[stream]
+	if state == nil {
+		state = &storeSnapshots{requests: make(chan struct{}, 1)}
+		p.snapshots[stream] = state
+	}
+	return state
+}
+
+func snapshotLimit(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, limited := ctx.Deadline(); limited {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, bus.RequestTimeout)
+}
+
+func (s *Store) beforeInfo(ctx context.Context, stream string) (bus.StreamInfo, error) {
+	ctx, cancel := snapshotLimit(ctx)
+	defer cancel()
+	p := s.places
+	for wait := infoWait; ; wait = infoAgainWait {
+		if err := ctx.Err(); err != nil {
+			return bus.StreamInfo{}, err
+		}
+		p.snapshotMu.Lock()
+		state := p.snapshotsFor(stream)
+		if state.known {
+			info := state.last
+			p.snapshotMu.Unlock()
+			return info, nil
+		}
+		flight := state.current
+		if flight == nil {
+			flight = s.queueSnapshot(ctx, stream, state, wait)
+		} else {
+			flight.waiters++
+		}
+		p.snapshotMu.Unlock()
+		info, err := s.awaitSnapshot(ctx, flight)
+		switch {
+		case err == nil || ctx.Err() != nil:
+			return info, err
+		case flight.unanswered:
+		case flight.sharesLimitsWith(s):
+			return info, err
+		default:
+			return s.afterInfo(ctx, stream)
+		}
+	}
+}
+
+func (s *Store) afterInfo(ctx context.Context, stream string) (bus.StreamInfo, error) {
+	ctx, cancel := snapshotLimit(ctx)
+	defer cancel()
+	p := s.places
+	for wait := infoWait; ; wait = infoAgainWait {
+		if err := ctx.Err(); err != nil {
+			return bus.StreamInfo{}, err
+		}
+		p.snapshotMu.Lock()
+		state := p.snapshotsFor(stream)
+		flight := s.queueSnapshot(ctx, stream, state, wait)
+		p.snapshotMu.Unlock()
+		info, err := s.awaitSnapshot(ctx, flight)
+		if err == nil || ctx.Err() != nil || (!flight.unanswered && flight.sharesLimitsWith(s)) {
+			return info, err
+		}
+	}
+}
+
+func (s *Store) queueSnapshot(ctx context.Context, stream string, state *storeSnapshots, wait time.Duration) *snapshotFlight {
+	if state.next == nil {
+		state.next = &snapshotFlight{done: make(chan struct{}), store: s, ctx: context.WithoutCancel(ctx)}
+		if !state.running {
+			state.running = true
+			go s.places.runSnapshots(stream, state)
+		}
+	}
+	state.next.wait = max(state.next.wait, wait)
+	state.next.waiters++
+	return state.next
+}
+
+func (p *Places) runSnapshots(stream string, state *storeSnapshots) {
+	p.snapshotMu.Lock()
+	for state.next != nil {
+		flight := state.next
+		state.next, state.current = nil, flight
+		if flight.waiters == 0 {
+			flight.err = context.Canceled
+			close(flight.done)
+			state.current = nil
+			continue
+		}
+		p.snapshotMu.Unlock()
+		ctx, cancel := context.WithTimeout(flight.ctx, flight.wait)
+		deadline, _ := ctx.Deadline()
+		info, err := bus.ReadStreamInfo(ctx, flight.store.infoAPI, stream)
+		unanswered := silent(err, deadline)
+		cancel()
+		p.snapshotMu.Lock()
+		flight.info, flight.err, flight.unanswered = info, err, unanswered
+		if err == nil {
+			state.last, state.known = info, true
+		}
+		close(flight.done)
+		state.current = nil
+	}
+	state.running = false
+	p.snapshotMu.Unlock()
+}
+
+func (s *Store) awaitSnapshot(ctx context.Context, flight *snapshotFlight) (bus.StreamInfo, error) {
+	defer func() {
+		s.places.snapshotMu.Lock()
+		flight.waiters--
+		s.places.snapshotMu.Unlock()
+	}()
+	select {
+	case <-flight.done:
+		return flight.info, flight.err
+	case <-ctx.Done():
+		return bus.StreamInfo{}, ctx.Err()
+	}
+}
+
+type infoRequests struct {
+	store *Store
+}
+
+func (r infoRequests) RequestWithContext(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+	place, err := r.store.places.Take(ctx, r.store.kind)
+	if err != nil {
+		return nil, err
+	}
+	defer place.Release()
+	return r.store.requestInfo(ctx, subject, body)
+}
+
+const infoRequest = ".STREAM.INFO."
+
+func (s *Store) request(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+	if !strings.Contains(subject, infoRequest) {
+		return s.asks.Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
+			return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+		})
+	}
+	return askInfo(ctx, func(question context.Context) (*nats.Msg, error) {
+		return s.requestInfo(question, subject, body)
+	})
+}
+
+func askInfo(ctx context.Context, ask func(context.Context) (*nats.Msg, error)) (*nats.Msg, error) {
+	limit, limited := ctx.Deadline()
+	for wait := infoWait; ; wait = infoAgainWait {
+		question, cancel := context.WithTimeout(ctx, wait)
+		deadline, _ := question.Deadline()
+		reply, err := ask(question)
+		cancel()
+		last := limited && !deadline.Before(limit)
+		if last || ctx.Err() != nil || !silent(err, deadline) {
+			return reply, err
+		}
+	}
+}
+
+func silent(err error, deadline time.Time) bool {
+	return err != nil && !time.Now().Before(deadline)
+}
+
+func (s *Store) requestInfo(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+	_, stream, _ := strings.Cut(subject, infoRequest)
+	s.places.snapshotMu.Lock()
+	state := s.places.snapshotsFor(stream)
+	s.places.snapshotMu.Unlock()
+	reply, err := state.asks.Request(ctx, "STREAM.INFO", func(ctx context.Context) (*nats.Msg, error) {
+		select {
+		case state.requests <- struct{}{}:
+			defer func() { <-state.requests }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+	})
+	if err == nil {
+		state.asks.LeaderAnswered()
+	}
+	return reply, err
+}

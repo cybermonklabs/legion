@@ -10,7 +10,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 )
 
@@ -63,7 +64,7 @@ func TakeOutsideTaskForRecovery(t *testing.T, source TaskWorkflowRig, task strin
 	return f
 }
 
-func (f outsideGrantRecoveryFixture) Read(t *testing.T) (core.IssueWorkflowSnapshotForTest, workflowstore.TaskSlot) {
+func (f outsideGrantRecoveryFixture) Read(t *testing.T) (legionkit.IssueWorkflowSnapshotForTest, workflowstore.TaskSlot) {
 	t.Helper()
 	view := ReadDependencyWorkflow(t, f.source)
 	slot := apitest.TaskSlotIn(t, *view.TaskWorkflow, f.Task)

@@ -8,10 +8,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 	apiMoveCore "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
@@ -85,7 +86,7 @@ func managedPlanRoom(ctx context.Context, q store.Queryer, room string) (bool, e
 	if err != nil {
 		return false, err
 	}
-	return core.ManagedPlanDocument(ctx, q, artifact)
+	return documentkit.ManagedPlanDocument(ctx, q, artifact)
 }
 
 func (s *Server) DocumentSocketStillReadsRoom(r *http.Request) error {
@@ -96,7 +97,9 @@ func (s *Server) DocumentSocketStillReadsRoom(r *http.Request) error {
 	room := r.PathValue("room")
 	allowed, err := reader.credential.canReadRoom(r.Context(), s.Deps.Store.Pool, room)
 	if err != nil {
-		s.Log().Error("dispatch: read the project of a document socket's room", append([]any{"room", room}, apirefusal.LogFields(err)...)...)
+		if !store.EndedByClient(r.Context(), err) {
+			s.Log().Error("dispatch: read the project of a document socket's room", append([]any{"room", room}, apirefusal.LogFields(err)...)...)
+		}
 		return err
 	}
 	if !allowed {

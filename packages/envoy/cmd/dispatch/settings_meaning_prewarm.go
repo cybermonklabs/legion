@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -17,12 +17,12 @@ var _ = declareSettingGroup(settingGroup{
 	},
 })
 
-func meaningVectorPrewarm(env settingValues, problems *settingProblems) core.MeaningVectorPrewarm {
-	prewarm := core.DefaultMeaningVectorPrewarm
+func meaningVectorPrewarm(env settingValues, problems *settingProblems) searchkit.MeaningVectorPrewarm {
+	prewarm := searchkit.DefaultMeaningVectorPrewarm
 	switch value := strings.TrimSpace(env.get("DISPATCH_MEANING_PREWARM_SCOPE")); value {
 	case "", "graphs":
 	case "rerank":
-		prewarm.Scope = core.MeaningPrewarmRerank
+		prewarm.Scope = searchkit.MeaningPrewarmRerank
 	default:
 		problems.invalid("DISPATCH_MEANING_PREWARM_SCOPE", fmt.Errorf("DISPATCH_MEANING_PREWARM_SCOPE=%q (expected graphs or rerank)", value))
 	}

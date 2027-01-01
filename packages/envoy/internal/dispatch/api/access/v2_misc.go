@@ -3,6 +3,8 @@ package access
 import (
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
@@ -12,23 +14,44 @@ type agentsV2Query struct {
 
 func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[agentsV2Query](r)
-	if err := query.CheckPosition(); err != nil {
+	position, err := query.Position()
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, ok := s.agentRows(w, r)
+	roster, sessionIDs, ok := s.seenAgents(w, r, query.Sort)
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(rows, query.SessionListQuery, func(row core.AgentResponse) string { return row.SessionID }))
+	page := core.OrderedSessionPage(sessionIDs, position, func(sessionID string) string { return sessionID })
+	rows, err := s.agentRows(r.Context(), roster, page.Items)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, core.NewPage(rows, page.Total, query.PageQuery))
 }
 
 type usersV2Query struct {
 	core.PageQuery `dispatch:"private"`
 }
 
+type signedInUserV2 struct {
+	Login string  `json:"login"`
+	Name  *string `json:"name"`
+}
+
 func (s *Server) listUsersV2(w http.ResponseWriter, r *http.Request) {
-	users, err := s.signedInUsers(r.Context())
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `select email, name from people order by email`)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	users, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (signedInUserV2, error) {
+		var user signedInUserV2
+		err := row.Scan(&user.Login, &user.Name)
+		return user, err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

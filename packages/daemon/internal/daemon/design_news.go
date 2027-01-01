@@ -19,6 +19,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store/storetext"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/treelock"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
 )
 
 const designChangesAttempts = 3
@@ -189,12 +190,12 @@ func (r *outbox) giveUpReason(row record.OutboxRow, err error, what string) (rea
 	return reason, true
 }
 
-func changesFromDispatch(pair record.VersionPair, answer dispatch.ArtifactChanges, at time.Time) record.DesignChanges {
+func changesFromDispatch(pair record.VersionPair, answer documents.ArtifactChanges, at time.Time) record.DesignChanges {
 	changes := record.DesignChanges{VersionPair: pair, State: record.DesignChangesRead, DecisionOnly: answer.DecisionOnly,
 		Unchanged: answer.Unchanged, ReadAt: at}
 	for _, section := range answer.Sections {
 		changes.Sections = append(changes.Sections, record.SectionChange{Heading: section.Heading, Occurrence: section.Occurrence,
-			Change: section.Change, Place: section.Place, AfterHeading: section.AfterHeading, AfterOccurrence: section.AfterOccurrence})
+			Change: section.Change, Place: section.Place, AfterHeading: orZero(section.AfterHeading), AfterOccurrence: orZero(section.AfterOccurrence)})
 	}
 	for _, block := range answer.Blocks {
 		changes.Blocks = append(changes.Blocks, record.BlockChange{ID: block.ID, Type: block.Type, Change: block.Change})

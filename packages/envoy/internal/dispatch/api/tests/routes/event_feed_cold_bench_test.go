@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -28,7 +29,7 @@ func coldFeedDisplayCache(filler json.RawMessage, round int) {
 }
 
 func coldFeedAnswers(s *api.ServerForTest) {
-	(*api.ServerListAnswersForTest(s)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest)
+	(*api.ServerListAnswersForTest(s)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest)
 }
 
 func coldFeedUnstoredTrees(b *testing.B, database *store.Store) {

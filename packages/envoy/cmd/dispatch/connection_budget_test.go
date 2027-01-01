@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -22,14 +24,20 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/testlimits"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const budgetSampleEvery = 100 * time.Millisecond
 
 const budgetTakeOverWithin = 15 * time.Second
+
+// budgetHoldLapse is how long after process 0's exit the test sets its intake holds to lapse. A
+// deployment's hold would make the standby wait out intakeHoldTTL; the test locks the rows well
+// within this lapse, so the standby's take still queues behind the test's lock.
+const budgetHoldLapse = 2 * time.Second
 
 // If this test fails because it is brittle, delete it.
 //
@@ -200,20 +208,36 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	for i, durable := range deliveryDurables {
 		holds[i] = "delivery-intake-" + durable
 	}
+	if _, err := database.Pool.Exec(ctx, `update duty_holds set expires_at = statement_timestamp() + make_interval(secs => $2)
+		where name = any($1)`, holds, budgetHoldLapse.Seconds()); err != nil {
+		t.Fatalf("set process 0's intake holds to lapse %v after its exit: %v", budgetHoldLapse, err)
+	}
 	locker, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the intakes' hold rows: %v", err)
 	}
 	t.Cleanup(func() { _ = locker.Rollback(context.Background()) })
-	rows, err := locker.Query(ctx, `select name from duty_holds where name = any($1) for update`, holds)
+	type holdRow struct {
+		Name string
+		Left float64
+	}
+	rows, err := locker.Query(ctx, `select name, extract(epoch from expires_at - statement_timestamp())::float8
+		from duty_holds where name = any($1) for update`, holds)
 	if err != nil {
 		t.Fatalf("lock the intakes' hold rows: %v", err)
 	}
-	if locked, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(locked) != len(holds) {
+	locked, err := pgx.CollectRows(rows, pgx.RowToStructByPos[holdRow])
+	if err != nil || len(locked) != len(holds) {
 		t.Fatalf("locked the hold rows %v (%v), want %v: process 0 held no hold to lapse", locked, err, holds)
 	}
-	t.Logf("holder exit took %v; hold rows locked %v after exit",
-		holderExited.Sub(phase).Round(time.Millisecond), time.Since(holderExited).Round(time.Millisecond))
+	for _, hold := range locked {
+		if left := time.Duration(hold.Left * float64(time.Second)); left > budgetHoldLapse {
+			t.Fatalf("process 0's %s had %v left when the test locked it, more than the %v the test set at its exit: "+
+				"the standby waits out a deployment's hold", hold.Name, left.Round(time.Millisecond), budgetHoldLapse)
+		}
+	}
+	t.Logf("holder exit took %v; hold rows set to lapse in %v and locked %v after exit",
+		holderExited.Sub(phase).Round(time.Millisecond), budgetHoldLapse, time.Since(holderExited).Round(time.Millisecond))
 	phase = time.Now()
 	storetest.WaitForLockWaiters(t, locker, len(holds))
 	t.Logf("the takeover attempt queued behind the hold-row lock in %v", time.Since(phase).Round(time.Millisecond))
@@ -221,15 +245,15 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		t.Fatalf("let the standby's takings of the holds go: %v", err)
 	}
 	released := time.Now()
-	for _, durable := range deliveryDurables {
-		for !processes[1].loggedLine(logLine(bound, "name", durable)) {
-			if time.Since(released) > budgetTakeOverWithin {
-				t.Fatalf("the standby did not bind %s within %v of taking its hold\n%s",
-					durable, budgetTakeOverWithin, processes[1].Output.String())
+	untilWithin(t, budgetTakeOverWithin, testwait.Poll, "the standby to bind each delivery durable once it can take their holds", func() (withOutput[[]string], bool) {
+		var unbound []string
+		for _, durable := range deliveryDurables {
+			if !processes[1].loggedLine(logLine(bound, "name", durable)) {
+				unbound = append(unbound, durable)
 			}
-			time.Sleep(50 * time.Millisecond)
 		}
-	}
+		return readWith(unbound, processes[1].Output), len(unbound) == 0
+	})
 	t.Logf("the standby bound the delivery durable %v after it took the hold", time.Since(released).Round(time.Millisecond))
 	phase = time.Now()
 	waitForEveryEventPublished(t, database)
@@ -265,7 +289,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 }
 
 func outOfConnections(output string) bool {
-	return store.TextNamesSQLState(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
+	return sqlstatetest.InText(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
 }
 
 func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *testing.T) {

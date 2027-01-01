@@ -187,7 +187,7 @@ func rulesPullRequestsEvent(repo, head string, number int) (branch string, pullR
 
 func rulesRepositoryEvent(repo string) map[string]any {
 	owner, name, _ := strings.Cut(repo, "/")
-	return map[string]any{"id": rulesInstallationsEvent[repo], "name": name, "full_name": repo, "owner": map[string]any{"login": owner}}
+	return map[string]any{"id": rulesRepositoryIDsEvent[repo], "name": name, "full_name": repo, "owner": map[string]any{"login": owner}}
 }
 
 func rulesWorkflowRunWebhookEvent(repo, head string, pullRequest int, action string, run rulesWorkflowRunEvent) map[string]any {

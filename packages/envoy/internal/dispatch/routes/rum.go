@@ -87,6 +87,10 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 		}
 		if response, err := rumClient.Do(out); err == nil {
 			defer func() { _ = response.Body.Close() }()
+			if response.StatusCode >= http.StatusBadRequest {
+				apirefusal.WriteAt(w, req, routeRefusalForm(req), apicode.RUMIntakeRefused, response.StatusCode, "the RUM intake refused the batch")
+				return
+			}
 			w.WriteHeader(response.StatusCode)
 			return
 		}

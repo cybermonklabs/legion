@@ -9,8 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 )
 
 func TestAKeyedLaneControlIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing.T) {
@@ -31,7 +31,7 @@ func TestAKeyedLaneControlIsStoredOnceDespiteAMessageUnderItsPredictableID(t *te
 		}
 		rig.wantPublished("after "+try, 1)
 	}
-	stored, err := rig.js.GetLastMsg(bus.Stream, contracts.CILaneControlSubject())
+	stored, err := rig.js.GetLastMsg(testnatsstream.NotificationsStream, contracts.CILaneControlSubject())
 	if err != nil {
 		t.Fatalf("read the stored control: %v", err)
 	}

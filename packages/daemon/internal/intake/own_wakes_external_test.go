@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/cybermonklabs/legion/packages/envoy/testnatscallout"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
@@ -37,7 +38,7 @@ func ownWakeHub(t *testing.T, scope string, projects ...string) (*testnatscallou
 		t.Fatal(err)
 	}
 	stream, err := admin.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS",
-		Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+		Subjects: testnatsstream.Subjects()})
 	if err != nil {
 		t.Fatal(err)
 	}

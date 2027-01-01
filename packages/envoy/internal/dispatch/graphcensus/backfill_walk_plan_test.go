@@ -12,6 +12,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -164,6 +165,7 @@ func TestTheBackfillAnalyzesTheColumnsItsWalksReadBy(t *testing.T) {
 	`, document.artifactID, document.refKey+"#only"); err != nil {
 		t.Fatalf("write a block reference naming no node: %v", err)
 	}
+	facts.LetRowsDiffer(t, database.Pool)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body)
 		select key, '{"kind":"user","id":"alice"}', 'A remark.' from issues where project_key = 'CORE'

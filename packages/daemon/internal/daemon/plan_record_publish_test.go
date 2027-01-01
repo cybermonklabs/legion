@@ -8,6 +8,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 )
 
@@ -21,7 +22,7 @@ const planRefusedLine = "outbox plan record refused by Dispatch and dropped"
 type planPut struct {
 	Issue string
 	ID    string
-	Plan  dispatch.PlanWrite
+	Plan  report.PlanWrite
 }
 
 func planRecordOf() record.PlanRecord {
@@ -40,23 +41,23 @@ func TestAPlanRecordIsWrittenUnderItsIssueAndItsID(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		plan record.PlanRecord
-		want dispatch.PlanWrite
+		want report.PlanWrite
 	}{
-		{name: "the default plan", plan: planRecordOf(), want: dispatch.PlanWrite{Generation: 2, Source: "default",
-			Tasks: []dispatch.PlanTask{{ID: "default", Steps: ownerStepsDefault, Needs: &[]string{}}}}},
+		{name: "the default plan", plan: planRecordOf(), want: report.PlanWrite{Generation: new(int64(2)), Source: new("default"),
+			Tasks: []report.PlanTaskInput{{ID: "default", Steps: ownerStepsDefault, Needs: &[]string{}}}}},
 		{name: "a row of the release before, with no needs", plan: func() record.PlanRecord {
 			p := planRecordOf()
 			p.Tasks[0].Needs = nil
 			return p
-		}(), want: dispatch.PlanWrite{Generation: 2, Source: "default", Tasks: []dispatch.PlanTask{{ID: "default", Steps: ownerStepsDefault}}}},
+		}(), want: report.PlanWrite{Generation: new(int64(2)), Source: new("default"), Tasks: []report.PlanTaskInput{{ID: "default", Steps: ownerStepsDefault}}}},
 		{
 			name: "an owner's plan of two tasks",
 			plan: record.PlanRecord{ID: planRecordID, Generation: 3, Source: "owner", PlanDocument: &record.PlanDocument{ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", Version: 4},
 				Tasks: []record.PlanRecordTask{{ID: "ui", BlockID: "LEGION-208/plan-md#ui@4", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{"api"}, Attesters: &[]record.PlanAttester{}},
 					{ID: "api", BlockID: "LEGION-208/plan-md#api@1", Steps: []string{"reviewer", "implementer"}, Needs: &[]string{}, Attesters: &[]record.PlanAttester{{Task: "ui", Place: 1}}}}},
-			want: dispatch.PlanWrite{Generation: 3, Source: "owner", PlanDocument: &dispatch.PlanDocument{ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", Version: 4},
-				Tasks: []dispatch.PlanTask{{ID: "ui", BlockID: "LEGION-208/plan-md#ui@4", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{"api"}, Attesters: &[]dispatch.PlanAttester{}},
-					{ID: "api", BlockID: "LEGION-208/plan-md#api@1", Steps: []string{"reviewer", "implementer"}, Needs: &[]string{}, Attesters: &[]dispatch.PlanAttester{{Task: "ui", Place: 1}}}}},
+			want: report.PlanWrite{Generation: new(int64(3)), Source: new("owner"), ArtifactID: new("6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"), Version: new(4),
+				Tasks: []report.PlanTaskInput{{ID: "ui", BlockID: "LEGION-208/plan-md#ui@4", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{"api"}, Attesters: &[]report.PlanAttester{}},
+					{ID: "api", BlockID: "LEGION-208/plan-md#api@1", Steps: []string{"reviewer", "implementer"}, Needs: &[]string{}, Attesters: &[]report.PlanAttester{{Task: "ui", Place: 1}}}}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,9 +83,8 @@ func TestTheRetrosRatingReachesDispatch(t *testing.T) {
 		t.Fatalf("rows left after Dispatch took the rating = %d, want none", left)
 	}
 	steps := rig.client.received()
-	want := stepPut{Issue: stepIssue, ID: retroRecordID, Write: dispatch.StepWrite{Task: "default", Step: 0, Kind: "retro",
-		Role: "implementer", Agent: "legion-legion-legion-1-implementer", Generation: 2},
-		Rating: &dispatch.PlanRating{Rating: 3, Reason: "The plan put the tests after the review."}}
+	want := stepPut{Issue: stepIssue, ID: retroRecordID, Write: stepRunOf(ratingRecordOf()),
+		Rating: &record.PlanRating{Rating: 3, Reason: "The plan put the tests after the review."}}
 	if len(steps) != 1 || !reflect.DeepEqual(steps[0], want) {
 		t.Fatalf("Dispatch received %+v, want the one rating %+v", steps, want)
 	}
@@ -92,7 +92,7 @@ func TestTheRetrosRatingReachesDispatch(t *testing.T) {
 
 func TestAPlanAndARatingWaitForADispatchThatHasNoRouteForThem(t *testing.T) {
 	t.Parallel()
-	notFound := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for PUT /api/v1/issues/LEGION-1/…"}
+	notFound := &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for PUT /api/v2/issues/LEGION-1/…"}
 	for _, route := range []struct {
 		name    string
 		payload record.OutboxPayload

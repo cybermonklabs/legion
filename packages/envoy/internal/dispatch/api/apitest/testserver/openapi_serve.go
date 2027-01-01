@@ -7,13 +7,13 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 )
 
 func RequestServedOpenAPI(t *testing.T, handler http.Handler, query, encoding string, tags []string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := apitest.NewDispatchRequest(t, http.MethodGet, api.OpenAPIV2Path+query, nil, "")
+	request := apitest.NewDispatchRequest(t, http.MethodGet, requestkit.OpenAPIV2Path+query, nil, "")
 	if encoding != "" {
 		request.Header.Set("Accept-Encoding", encoding)
 	}
@@ -29,7 +29,7 @@ func ReadServedOpenAPI(t *testing.T, handler http.Handler, query, encoding strin
 	t.Helper()
 	response := RequestServedOpenAPI(t, handler, query, encoding, nil)
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s%s with Accept-Encoding %q answered %d, want 200", api.OpenAPIV2Path, query, encoding, response.Code)
+		t.Fatalf("GET %s%s with Accept-Encoding %q answered %d, want 200", requestkit.OpenAPIV2Path, query, encoding, response.Code)
 	}
 	return response
 }

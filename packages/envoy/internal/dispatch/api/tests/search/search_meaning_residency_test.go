@@ -9,7 +9,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -34,7 +35,7 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	issue := apitest.CreateInteractionIssue(t, handler, "BIG", "A thread of one long message", "Body text.")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A long message."}, "alice")
 	apitest.ProcessAllPending(t, database, embedder)
-	graph := core.MeaningGraphKindForTest("message")
+	graph := searchkit.MeaningGraphKindForTest("message")
 	apitest.SeedExec(t, database, "drop the graph of embeddings that no arm over meaning_vectors reads", `drop index public.embeddings_cosine_message_block`)
 	setEmbeddingsTriggers(t, t.Context(), database, "disable", "meaning_vectors_insert")
 	apitest.SeedExec(t, database, "the long message's windows", `insert into embeddings
@@ -66,7 +67,7 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 		if response.Degraded != "" {
 			t.Errorf("GET /api/v1/search?%s: Degraded = %q, want empty: a project read exactly is no degraded answer", search, response.Degraded)
 		}
-		if shape := searchShapeOf(t, served, database, response.SearchID); !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
+		if shape := searchShapeOf(t, served, database, response.SearchID); !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 			t.Errorf("GET /api/v1/search?%s ran as %q, so no arm over meaning_vectors answered it", search, shape)
 		}
 		if !slices.ContainsFunc(response.Results, func(result displaymodel.SearchResult) bool {

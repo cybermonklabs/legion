@@ -89,11 +89,13 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 		var outputs map[string]any
 		m, err := runClustered(t, "example-clustered-hub", args, func(h *gcp.ClusteredNatsHub) {
 			outputs = map[string]any{
-				"serviceUrl":      awaitAny(t, h.ServiceUrl),
-				"podSelector":     awaitAny(t, h.PodSelector),
-				"statefulSetName": awaitAny(t, h.StatefulSetName),
-				"tailnetNatsUrl":  awaitAny(t, h.TailnetNatsUrl),
-				"tailnetEnvoyUrl": awaitAny(t, h.TailnetEnvoyUrl),
+				"serviceUrl":        awaitAny(t, h.ServiceUrl),
+				"podSelector":       awaitAny(t, h.PodSelector),
+				"statefulSetName":   awaitAny(t, h.StatefulSetName),
+				"tailnetNatsUrl":    awaitAny(t, h.TailnetNatsUrl),
+				"tailnetEnvoyUrl":   awaitAny(t, h.TailnetEnvoyUrl),
+				"accounts":          awaitAny(t, h.Accounts),
+				"fileConfigMapName": awaitAny(t, h.FileConfigMapName),
 			}
 		})
 		require.NoError(t, err)
@@ -107,9 +109,11 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 			"podSelector": map[string]string{
 				"app.kubernetes.io/name": "nats", "app.kubernetes.io/instance": "envoy-nats", "app.kubernetes.io/component": "nats",
 			},
-			"statefulSetName": "envoy-nats",
-			"tailnetNatsUrl":  (*string)(nil),
-			"tailnetEnvoyUrl": (*string)(nil),
+			"statefulSetName":   "envoy-nats",
+			"tailnetNatsUrl":    (*string)(nil),
+			"tailnetEnvoyUrl":   (*string)(nil),
+			"accounts":          "none",
+			"fileConfigMapName": "envoy-nats-config",
 		}
 		if tailnet {
 			want["tailnetNatsUrl"] = pulumi.StringRef("nats://envoy-hub.example-tailnet.ts.net:4222")

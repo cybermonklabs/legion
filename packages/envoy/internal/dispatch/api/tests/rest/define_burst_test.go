@@ -14,10 +14,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modelpace"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modeltest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/reviewer"
@@ -126,7 +128,7 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 	group.Pace = share
 	group.Timeout = 10 * time.Minute
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		EnvoyURL:      listenerURL, EnvoyTimeout: 2 * time.Second,
 	})
 	rig := &testserver.RewriteRig{T: t, Handler: handler, Database: database, Served: served, Stand: stand, Listener: listener}
@@ -196,7 +198,7 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("a Define answered %d %s, want 201", response.Code, response.Body.String())
 		}
-		if defined := rig.CompletedDefinition("alice", apitest.DecodeBody[core.DefinitionReadForTest](t, response)); defined.Failure != "" || len(defined.Definitions) != 1 {
+		if defined := rig.CompletedDefinition("alice", apitest.DecodeBody[graphkit.DefinitionReadForTest](t, response)); defined.Failure != "" || len(defined.Definitions) != 1 {
 			t.Fatalf("a Define answered %+v, want the stand-in's one definition", defined)
 		}
 	}

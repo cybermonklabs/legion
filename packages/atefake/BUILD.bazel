@@ -1,7 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# gazelle:prefix github.com/sjawhar/legion/atefake
-
 go_library(
     name = "atefake",
     testonly = True,
@@ -28,7 +26,7 @@ go_library(
         "validation.go",
         "workers.go",
     ],
-    importpath = "github.com/sjawhar/legion/atefake",
+    importpath = "github.com/cybermonklabs/legion/packages/atefake",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/atefake/internal/fork/apierror",
@@ -108,6 +106,7 @@ go_test(
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_grpc//metadata",
         "@org_golang_google_grpc//status",
         "@org_golang_google_protobuf//encoding/protowire",
         "@org_golang_google_protobuf//proto",

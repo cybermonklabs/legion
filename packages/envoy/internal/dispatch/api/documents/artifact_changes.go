@@ -8,50 +8,15 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
 )
-
-const (
-	changeChanged = "changed"
-	changeAdded   = "added"
-	changeRemoved = "removed"
-	changeMoved   = "moved"
-)
-
-const (
-	placeBeforeFirstSection = "before_first_section"
-	placeAfterSection       = "after_section"
-)
-
-type artifactChanges struct {
-	ArtifactID   string                  `json:"artifact_id"`
-	From         int                     `json:"from"`
-	To           int                     `json:"to"`
-	DecisionOnly bool                    `json:"decision_only"`
-	Unchanged    bool                    `json:"unchanged"`
-	Sections     []artifactSectionChange `json:"sections"`
-	Blocks       []artifactBlockChange   `json:"blocks"`
-}
-
-type artifactSectionChange struct {
-	Heading         string  `json:"heading"`
-	Occurrence      int     `json:"occurrence"`
-	Change          string  `json:"change" enum:"changed,added,removed,moved"`
-	Place           string  `json:"place,omitempty" enum:"before_first_section,after_section"`
-	AfterHeading    *string `json:"after_heading,omitempty"`
-	AfterOccurrence *int    `json:"after_occurrence,omitempty"`
-}
-
-type artifactBlockChange struct {
-	ID     string `json:"id"`
-	Type   string `json:"type"`
-	Change string `json:"change" enum:"changed,added,removed"`
-}
 
 func (s *Server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 	artifact, ok := s.changedDocument(w, r)
@@ -59,8 +24,8 @@ func (s *Server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	from, fromValid := core.ParseVersionNumber(query.Get("from"))
-	to, toValid := core.ParseVersionNumber(query.Get("to"))
+	from, fromValid := ParseVersionNumber(query.Get("from"))
+	to, toValid := ParseVersionNumber(query.Get("to"))
 	if !fromValid || !toValid {
 		core.WriteError(w, r, apicode.InvalidVersion, fmt.Sprintf("from and to must be version numbers from 1 to %d", core.MaxIntegerColumn))
 		return
@@ -73,7 +38,7 @@ func (s *Server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) changedDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	artifact, err := core.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Artifact{}, false
@@ -121,7 +86,7 @@ func (s *Server) twoVersions(ctx context.Context, artifactID string, from, to in
 		if holdsBytes {
 			return versions.Stored{}, versions.Stored{}, core.Errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
 		}
-		return versions.Stored{}, versions.Stored{}, s.BytelessVersionRefusal(artifactID, number, nil)
+		return versions.Stored{}, versions.Stored{}, documentkit.Of(s.Server).BytelessVersionRefusal(artifactID, number, nil)
 	}
 	return stored[from], stored[to], nil
 }
@@ -142,14 +107,14 @@ func (unit cutUnit) isRun() bool {
 	return unit.key.section == sectionKey{}
 }
 
-func (unit cutUnit) named(change string) artifactSectionChange {
+func (unit cutUnit) named(change string) documents.ArtifactSectionChange {
 	if !unit.isRun() {
-		return artifactSectionChange{Heading: unit.key.section.heading, Occurrence: unit.key.section.occurrence, Change: change}
+		return documents.ArtifactSectionChange{Heading: unit.key.section.heading, Occurrence: unit.key.section.occurrence, Change: change}
 	}
-	named := artifactSectionChange{Change: change, Place: placeBeforeFirstSection}
+	named := documents.ArtifactSectionChange{Change: change, Place: documents.PlaceBeforeFirstSection}
 	if unit.after != (sectionKey{}) {
 		heading, occurrence := unit.after.heading, unit.after.occurrence
-		named.Place, named.AfterHeading, named.AfterOccurrence = placeAfterSection, &heading, &occurrence
+		named.Place, named.AfterHeading, named.AfterOccurrence = documents.PlaceAfterSection, &heading, &occurrence
 	}
 	return named
 }
@@ -172,8 +137,8 @@ type cutBlock struct {
 	node *pmdoc.Node
 }
 
-func compareVersions(before, after versions.Stored, reads func(bytes int)) (artifactChanges, error) {
-	changes := artifactChanges{Sections: []artifactSectionChange{}, Blocks: []artifactBlockChange{}}
+func compareVersions(before, after versions.Stored, reads func(bytes int)) (documents.ArtifactChanges, error) {
+	changes := documents.ArtifactChanges{Sections: []documents.ArtifactSectionChange{}, Blocks: []documents.ArtifactBlockChange{}}
 	if before.Text != after.Text {
 		read, _, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) ([2]cutVersion, error) {
 			earlier, err := readCutVersion(before, reads)
@@ -184,7 +149,7 @@ func compareVersions(before, after versions.Stored, reads func(bytes int)) (arti
 			return [2]cutVersion{earlier, later}, err
 		})
 		if err != nil {
-			return artifactChanges{}, err
+			return documents.ArtifactChanges{}, err
 		}
 		earlier, later := read[0], read[1]
 		if earlier.text == later.text {
@@ -197,7 +162,7 @@ func compareVersions(before, after versions.Stored, reads func(bytes int)) (arti
 	return changes, nil
 }
 
-func nameChanges(changes *artifactChanges, earlier, later cutVersion) {
+func nameChanges(changes *documents.ArtifactChanges, earlier, later cutVersion) {
 	keyRuns(earlier.units, later.units)
 	paired := runsPairedByPlace(earlier.units, later.units)
 	changesByKey(earlier.units, later.units,
@@ -217,7 +182,7 @@ func nameChanges(changes *artifactChanges, earlier, later cutVersion) {
 		func(a, b cutBlock) bool { return a.node.Equal(b.node) },
 		nil,
 		func(block cutBlock, change string) {
-			changes.Blocks = append(changes.Blocks, artifactBlockChange{ID: block.id, Type: block.node.Type, Change: change})
+			changes.Blocks = append(changes.Blocks, documents.ArtifactBlockChange{ID: block.id, Type: block.node.Type, Change: change})
 		})
 }
 
@@ -477,16 +442,16 @@ func changesByKey[T any, K comparable](earlier, later []T, key func(T) K, same f
 		_, elsewhere := moved[name]
 		switch {
 		case !holds:
-			report(item, changeAdded)
+			report(item, documents.ChangeAdded)
 		case !same(before, item):
-			report(item, changeChanged)
+			report(item, documents.ChangeChanged)
 		case elsewhere:
-			report(item, changeMoved)
+			report(item, documents.ChangeMoved)
 		}
 	}
 	for _, item := range earlier {
 		if _, holds := kept[key(item)]; !holds {
-			report(item, changeRemoved)
+			report(item, documents.ChangeRemoved)
 		}
 	}
 }

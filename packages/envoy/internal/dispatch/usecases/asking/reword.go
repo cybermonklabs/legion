@@ -3,11 +3,15 @@ package asking
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/apiform"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
@@ -20,9 +24,11 @@ type Edit struct {
 	// QuestionMarkdown says that the block of the ask takes the question as Markdown.
 	QuestionMarkdown bool
 	// Deletes is the count of deletes of the block's document that the editor read, or nil.
-	Deletes *int64
+	Deletes       *int64
+	WordsRevision *string
 	// Rewrite is the rewording by a model that the edit writes.
-	Rewrite *model.AskRewriteEdit
+	Rewrite        *model.AskRewriteEdit
+	rewriteStarted time.Time
 }
 
 // Editor is who edits an ask. A session edits its own asks, and another's with the person scope,
@@ -33,10 +39,18 @@ type Editor struct {
 	AsPerson    *model.Actor
 }
 
+func (editor Editor) of(ask asks.Ask) model.Actor {
+	if editor.AsPerson != nil && ofAnotherSession(ask, editor.Who) {
+		return *editor.AsPerson
+	}
+	return editor.Who
+}
+
 // Reworded is an ask with new words, those from before, and the events to publish.
 type Reworded struct {
 	Written
 	Previous model.AskEditPrevious
+	Original model.TextWording
 }
 
 // Reword sets the words of an open ask, in its document's block too.
@@ -52,7 +66,7 @@ func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Edito
 	var reworded Reworded
 	var event *model.Event
 	var lock store.OwnerLock
-	if err := a.withDocuments(ctx, a.holding(askID, ToReword, &lock), a.readingBack(read, &reworded.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
+	if err := a.withDocuments(ctx, a.holding(askID, ToReword, &lock), a.readingBack(read, &reworded.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
@@ -60,12 +74,12 @@ func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Edito
 		if err := RefuseRewording(current.Ask, edit, editor); err != nil {
 			return err
 		}
-		who := editor.Who
-		if ofAnotherSession(current.Ask, who) && editor.AsPerson != nil {
-			who = *editor.AsPerson
+		if edit.WordsRevision != nil {
+			if err := refs.RefuseChangedWords(joined, tx, refs.ItemAsk, askID, *edit.WordsRevision); err != nil {
+				return err
+			}
 		}
-		reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who)
-		reworded.Previous = current.Ask.Previous()
+		reworded, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, editor.of(current.Ask))
 		return err
 	}); err != nil {
 		return Reworded{}, err
@@ -76,6 +90,9 @@ func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Edito
 
 // RefuseRewording refuses an edit of the stored ask's words that the ask does not take from the editor.
 func RefuseRewording(ask asks.Ask, edit Edit, editor Editor) error {
+	if err := apiform.RefuseLongWriter(editor.of(ask), graphstore.MaxAddressBytes); err != nil {
+		return err
+	}
 	switch {
 	case ask.State != asks.StateOpen:
 		return apicode.Refuse(apicode.AskNotOpen, "only open asks may be edited")
@@ -93,11 +110,11 @@ func ofAnotherSession(ask asks.Ask, who model.Actor) bool {
 	return who.Kind == "session" && !ask.Author.SameAs(who)
 }
 
-func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, ask asks.Ask, edit Edit, who model.Actor) (asks.Ask, *model.Event, error) {
+func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, ask asks.Ask, edit Edit, who model.Actor) (Reworded, *model.Event, error) {
 	wording := edit.of(ask)
 	if ask.BlockID != nil {
 		if ask.BlockArtifactID == nil {
-			return asks.Ask{}, nil, fmt.Errorf("ask %q has block id without block artifact", ask.ID)
+			return Reworded{}, nil, fmt.Errorf("ask %q has block id without block artifact", ask.ID)
 		}
 		var read *model.EditPrecondition
 		if edit.Deletes != nil {
@@ -106,22 +123,37 @@ func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.O
 		stored, err := a.Docs.SetAskBlockText(ctx, *ask.BlockArtifactID, *ask.BlockID, docs.AskBlockEdit{
 			Question: edit.Question, Options: edit.Options, Multiple: edit.Multiple, Urgency: edit.Urgency,
 			QuestionMarkdown: edit.QuestionMarkdown,
+			RewriteStarted:   edit.rewriteStarted,
 		}, who, read)
 		if err != nil {
-			return asks.Ask{}, nil, err
+			return Reworded{}, nil, err
 		}
 		wording.Question, wording.Multiple, wording.Urgency = stored.Question, stored.Multiple, stored.Urgency
 		wording.Options = stored.Options
 		if stored.SeveralOptionLists {
 			wording.Options = ask.Options
 		}
+		if stored.Rewrite != nil && wording.Rewrite != nil {
+			record := *wording.Rewrite
+			record.BlockReceipt = &stored.Rewrite.Receipt
+			if record.Original == nil {
+				record.Original = &model.TextWording{
+					Body: stored.Rewrite.Original, Options: ask.Options, Multiple: ask.Multiple,
+				}
+			}
+			wording.Rewrite = &record
+		}
+	}
+	original := model.TextWording{Body: ask.Question, Options: ask.Options, Multiple: ask.Multiple}
+	if wording.Rewrite != nil && wording.Rewrite.Original != nil {
+		original = *wording.Rewrite.Original
 	}
 	written, event, err := asks.Reword(ctx, ledger.Asks, lock, ask.ID, wording, who)
 	if err != nil {
-		return asks.Ask{}, nil, err
+		return Reworded{}, nil, err
 	}
 	appended, err := a.appendAskEvent(ledger, event)
-	return written, appended, err
+	return Reworded{Written: Written{Ask: written}, Previous: ask.Previous(), Original: original}, appended, err
 }
 
 func (e Edit) of(ask asks.Ask) asks.Wording {

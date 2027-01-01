@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
@@ -611,7 +612,9 @@ func callerKeyBindDurable(t *testing.T, harness listenerDeliveryHarness, target 
 		t.Fatalf("subscribe durable delivery handler: %v", err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := harness.client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+	flushed, release := clock.WithShownDeadline(testwait.Context(t))
+	t.Cleanup(release)
+	if err := harness.client.Conn.FlushWithContext(flushed); err != nil {
 		t.Fatal(err)
 	}
 	name := "caller-key-" + strings.ReplaceAll(target, "_", "-")

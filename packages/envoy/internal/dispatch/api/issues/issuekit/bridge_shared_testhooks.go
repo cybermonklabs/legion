@@ -1,0 +1,72 @@
+//go:build testhooks
+
+package issuekit
+
+import (
+	"context"
+
+	"time"
+
+	pgx "github.com/jackc/pgx/v5"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore"
+)
+
+// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var ExternalURLForTest = externalURL
+
+var IntPointersEqualForTest = intPointersEqual
+
+type IssueCloseBlockerForTest = IssueCloseBlocker
+
+func LockDeploymentIssueDependenciesForTest(ctx context.Context, tx pgx.Tx) error {
+	_, err := advisorystore.LockDeploymentIssueDependencies(advisorystore.Exclusive).Exec(ctx, tx)
+	return err
+}
+
+var LockGitHubIssueLinksForTest = lockGitHubIssueLinks
+
+var LockIssueOwnersForTest = LockIssueOwners
+
+var LockPatchOwnersForTest = LockPatchOwners
+
+var NewLensForTest = NewLens
+
+func NewReasoningCallerForTest(f core.ReasoningCallerFieldsForTest) *ReasoningCaller {
+	return &ReasoningCaller{Proving: f.Proving, Recorded: f.Recorded}
+}
+
+func NewReasoningNodeForTest(f core.ReasoningNodeFieldsForTest) *ReasoningNode {
+	return &ReasoningNode{Attributes: f.Attributes, Id: f.Id, Kind: f.Kind, ParentID: f.ParentID, ParentKind: f.ParentKind, Tuples: f.Tuples, Visibility: f.Visibility}
+}
+
+func NewReasoningWriteForTest(f ReasoningWriteFieldsForTest) *ReasoningWrite {
+	return &ReasoningWrite{At: f.At, Issue: f.Issue, Nodes: f.Nodes, ReasoningCaller: f.ReasoningCaller}
+}
+
+var ParseIssuePriorityForTest = parseIssuePriority
+
+const PointerAppendForTest = PointerAppend
+
+const PointerRetargetForTest = PointerRetarget
+
+type ReasoningNodeForTest = ReasoningNode
+
+type ReasoningWriteFieldsForTest struct {
+	At              time.Time
+	Issue           string
+	Nodes           []ReasoningNode
+	ReasoningCaller ReasoningCaller
+}
+
+var TransactionNowForTest = TransactionNow
+
+var WriteIssueClaimForTest = writeIssueClaim
+
+var WriteReasoningNodesForTest = WriteReasoningNodes
+
+// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.

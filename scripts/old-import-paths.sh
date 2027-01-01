@@ -29,6 +29,7 @@ moved() {
     -e 's#github\.com/sjawhar/envoy(/infra/sdk/go/envoyinfra)#github.com/sjawhar/\x01\1#g' \
     -e ':a' \
     -e 's#(^|[^A-Za-z0-9_./-])github\.com/sjawhar/envoy($|[^A-Za-z0-9_-])#\1github.com/cybermonklabs/legion/packages/envoy\2#' \
+    -e 's#(^|[^A-Za-z0-9_./-])github\.com/sjawhar/legion/atefake($|[^A-Za-z0-9_-])#\1github.com/cybermonklabs/legion/packages/atefake\2#' \
     -e 's#(^|[^A-Za-z0-9_./-])github\.com/sjawhar/legion/daemon($|[^A-Za-z0-9_-])#\1github.com/cybermonklabs/legion/packages/daemon\2#' \
     -e 's#(^|[^A-Za-z0-9_./-])github\.com/sjawhar/legion/tools($|[^A-Za-z0-9_-])#\1github.com/cybermonklabs/legion/tools\2#' \
     -e 'ta' \

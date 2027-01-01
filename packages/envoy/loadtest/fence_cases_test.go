@@ -50,6 +50,26 @@ func TestTheReplayScannersReadTheFenceCases(t *testing.T) {
 	}
 }
 
+func TestTheReplayScannersSkipOnlyAClosedFrontMatter(t *testing.T) {
+	t.Parallel()
+	const sentence = "The first sentence stands in plain prose here."
+	for name, test := range map[string]struct {
+		text  string
+		prose bool
+	}{
+		"closed":                       {"---\n" + sentence + "\n---\n\nA line.\n", false},
+		"never closed":                 {"---\n" + sentence + "\n", true},
+		"above an indented rule alone": {"---\n" + sentence + "\n ---\n", true},
+	} {
+		if got := slices.Contains(fallbackCandidates(test.text), sentence); got != test.prose {
+			t.Errorf("%s: fallbackCandidates(%q) holds line 1: %t, want %t", name, test.text, got, test.prose)
+		}
+		if got := scanMarkdown(test.text).lines[1].editable; got != test.prose {
+			t.Errorf("%s: scanMarkdown(%q) reads line 1 as editable: %t, want %t", name, test.text, got, test.prose)
+		}
+	}
+}
+
 func inCodeVerb(reads string) string {
 	if reads == "code" {
 		return "stands in"

@@ -12,7 +12,8 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 	"github.com/cybermonklabs/legion/packages/envoy/topicmatch"
@@ -81,7 +82,7 @@ func RequestNamedBy(t *testing.T, what string, response *httptest.ResponseRecord
 	}
 	members := DecodeBody[map[string]json.RawMessage](t, response)
 	named := DecodeBody[struct {
-		core.UnsubscribeAnswer
+		conversationkit.UnsubscribeAnswer
 		Recipients model.WriteRecipients `json:"write_recipients"`
 	}](t, response).Recipients.EventIDs
 	if len(members) != 1 || len(named) != 1 {

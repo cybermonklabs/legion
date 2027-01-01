@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/legionseed"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
@@ -46,8 +47,7 @@ func SeedLegionIssue(t *testing.T, database *store.Store, project string, number
 
 func SeedLegionObservation(t *testing.T, database *store.Store, project, issue, field, value string, at time.Time) {
 	t.Helper()
-	LegionExec(t, database, `insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ($1, $2, $3, $4::jsonb, $5)`, project, issue, field, value, at)
+	LegionExec(t, database, legionseed.One, project, issue, field, value, at)
 }
 
 func SeedLegionRead(t *testing.T, database *store.Store, project string, at time.Time, failure string) {
@@ -58,6 +58,15 @@ func SeedLegionRead(t *testing.T, database *store.Store, project string, at time
 	}
 	LegionExec(t, database, `insert into legion_reads (project, read_at, ok, error, bytes)
 		values ($1, $2, $3, $4, 1024)`, project, at, failure == "", message)
+}
+
+// AnnounceLegionRead announces the project's newest legion_reads row as the intake does, and
+// nothing where the project has none.
+func AnnounceLegionRead(t *testing.T, database *store.Store, project string) {
+	t.Helper()
+	LegionExec(t, database, `
+		select pg_notify($2, newest.id::text)
+		from (select id from legion_reads where project = $1 order by id desc limit 1) newest`, project, legion.StateChannel)
 }
 
 func SeedLegionBoard(t *testing.T, database *store.Store, project string, now time.Time) {

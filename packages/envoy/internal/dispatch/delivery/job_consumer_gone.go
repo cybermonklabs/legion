@@ -47,10 +47,10 @@ func (r *Reconcile) deleteJobConsumerNobodyHolds(ctx context.Context) (deleted b
 	client := r.jobConsumer.nats
 	return bus.RequestOnConnection(ctx, client, func(request context.Context) (bool, error) {
 		err := client.JS().DeleteConsumer(bus.Stream, bus.DispatchJobDurable, natsgo.Context(request))
+		eventline.APIError("Reconcile.deleteJobConsumerNobodyHolds", "CONSUMER.DELETE", err)
 		if errors.Is(err, natsgo.ErrConsumerNotFound) {
 			return false, nil
 		}
-		eventline.APIError("Reconcile.deleteJobConsumerNobodyHolds", "CONSUMER.DELETE", err)
 		return err == nil, err
 	})
 }

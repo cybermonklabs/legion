@@ -3,8 +3,10 @@ package documents
 import (
 	"net/http"
 
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -26,8 +28,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).getArtifactChangesV2,
 		Resource: "changes", Kind: core.KindReportForAPI,
 		Query: artifactChangesV2Query{},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: artifactChanges{}},
-		IDs:   core.V2DocumentIDs(),
+		Shape: core.RouteShape{Status: http.StatusOK, Response: documents.ArtifactChanges{}},
+		IDs:   documentkit.V2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
 			core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal,

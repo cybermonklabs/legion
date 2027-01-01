@@ -13,25 +13,26 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/usecases"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apptest"
 )
 
 func readBodyAs(route core.ApiRouteForTest, request *http.Request, delegated bool) error {
-	decoder := api.MustV2DecoderForTest(route)
+	decoder := usecases.MustV2DecoderForTest(route)
 	if !delegated {
-		_, err := api.V2DecoderReadBodyForTest(decoder, request)
+		_, err := usecases.V2DecoderReadBodyForTest(decoder, request)
 		return err
 	}
-	request = api.WithDecodedV2ForTest(request, &core.V2RequestForTest{Delegated: true})
-	data, err := api.V2DecoderReadJSONBytesForTest(decoder, request)
+	request = requestkit.WithDecodedV2ForTest(request, &core.V2RequestForTest{Delegated: true})
+	data, err := usecases.V2DecoderReadJSONBytesForTest(decoder, request)
 	if err != nil {
 		return err
 	}
-	_, decodeErr, refusal := api.DecodeDelegatedBodyForTest(&route, request, data)
+	_, decodeErr, refusal := usecases.DecodeDelegatedBodyForTest(&route, request, data)
 	return cmp.Or(decodeErr, refusal)
 }
 
@@ -66,7 +67,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 			if rule.Where.In != core.PartBodyForTest {
 				continue
 			}
-			held := api.CallerRuleScopesForTest(route.Caller)
+			held := requestkit.CallerRuleScopesForTest(route.Caller)
 			if !slices.ContainsFunc(rule.Scopes, func(scope string) bool { return !slices.Contains(held, scope) }) {
 				heldByTheRoute++
 				continue

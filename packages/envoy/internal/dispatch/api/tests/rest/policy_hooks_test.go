@@ -11,6 +11,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 )
 
 // TestARowsPolicyKeepsEachGate holds, for every row and every route file's declaration, each field
@@ -71,7 +72,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	walked := 0
 	hold := func(mounted core.ApiRouteForTest, policy core.Policy, query any, body core.RequestBodyForTest, response any) {
 		walked++
-		built := api.RouteFromPolicyForTest(mounted.Method, mounted.Pattern, policy, query, body, reflect.TypeOf(response))
+		built := routeFromPolicy(mounted.Method, mounted.Pattern, policy, query, body, reflect.TypeOf(response))
 		name := mounted.Method + " " + mounted.Pattern
 		want, got := reflect.ValueOf(mounted), reflect.ValueOf(built)
 		for field := range compared {
@@ -111,13 +112,45 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		}
 	}
 	for _, row := range api.ServerRouteRowsForTest(served) {
-		for _, route := range api.MountRowForTest(row) {
+		for _, route := range requestkit.MountRowForTest(row) {
 			hold(route, core.RouteRowPolicyForTest(row), row.Query, row.Body, row.Shape.Response)
 		}
 	}
 	if walked == 0 {
 		t.Fatal("the walk held no route")
 	}
+}
+
+func routeFromPolicy(method, pattern string, p core.Policy, query any, body core.RequestBodyForAPI, out reflect.Type) core.ApiRoute {
+	row := core.RouteRow{
+		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, OwnerRules: p.OwnerRules, VariesOnAsks: p.VariesOnAsks,
+		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
+		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
+		Query: query, Body: body, Refusals: p.Refusals, RefusalForm: p.RefusalForm, List: p.List,
+		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach,
+		Authorities: p.Authorities, CreatesCredential: p.CreatesCredential,
+		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
+		SessionPath: p.SessionPath, IDs: p.IDs, HidesRow: p.HidesRow, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
+		CLI: p.CLI, NoCommand: p.NoCommand, DataChecks: p.DataChecks, BodyLimit: p.BodyLimit,
+		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, NoSession: p.NoSession, Resumes: p.Resumes,
+		RequiresRequestKey: p.RequiresRequestKey, NoWriteRecipients: p.NoWriteRecipients,
+		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
+		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm,
+		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields,
+		ApproveOnly: p.ApproveOnly, ApproveStates: p.ApproveStates, ApproveApprovalAsks: p.ApproveApprovalAsks,
+		Delegation: p.Delegation, DelegationState: p.DelegationState, DelegationRead: p.DelegationRead,
+		Judge: p.Judge, PublisherReads: p.PublisherReads, ResultsScope: p.ResultsScope, DeploysScope: p.DeploysScope,
+		TargetsPathIssue: p.TargetsPathIssue, SendsOnLaterPost: p.SendsOnLaterPost, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
+	}
+	if out != nil {
+		row.Shape.Response = reflect.New(out).Elem().Interface()
+	}
+	row.BodyLimit = row.BodyLimitForAPI()
+	version := core.ApiV1
+	if strings.HasPrefix(pattern, core.VersionPrefix(core.ApiV2)+"/") || pattern == core.VersionPrefix(core.ApiV2) {
+		version = core.ApiV2
+	}
+	return core.ApiRoute{RouteRow: row, Version: version}
 }
 
 func routeFieldsOf(route reflect.Type) []string {

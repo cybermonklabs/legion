@@ -1,0 +1,140 @@
+//go:build codex_child_sandbox
+
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
+
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+)
+
+const codexFixtureTagsCommand = `printf 'legion-issue:%s,%s' "$LEGION_ISSUE" "$(printf %s "$OTEL_RESOURCE_ATTRIBUTES" | tr , '\n' | sed -n 's|^legion\.repository=\(.*\)%2F\(.*\)$|legion-repository:\1/\2|p')"`
+
+func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
+	t.Parallel()
+	binary, bun := codexFixturePrograms(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
+	defer cancel()
+	root, write := codexFixtureRoot(t)
+	requireCodexSandbox(t, ctx, binary, []string{"HOME=" + root, "PATH=/usr/bin:/bin", "TMPDIR=/tmp"})
+	manifest, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), "packages/claude-envoy/codex/.codex-plugin/plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("plugin/.codex-plugin/plugin.json", string(manifest), 0o600)
+	write("plugin/hooks/hooks.json", codexFixtureHooks, 0o600)
+	write("plugin/dist/envoy-channel.js", codexFixtureEnvoyServer, 0o600)
+	role := write("role.js", "", 0o600)
+	boot := write("private/boot", "fixture-boot\n", 0o600)
+	gateway := write("gateway/token", "fixture-gateway\n", 0o600)
+	prompt := write("instructions.md", "Answer once.\n", 0o600)
+	launch := write("launch-bridge", "#!/bin/sh\nunset "+runtime.CodexRoleEntryVariable+"\nexec "+codexFixtureQuote(legionCopy(t))+" \"$@\"\n", 0o700)
+
+	var mu sync.Mutex
+	var seen [][]string
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/responses" {
+			http.NotFound(w, req)
+			return
+		}
+		mu.Lock()
+		seen = append(seen, req.Header.Values("x-litellm-tags"))
+		mu.Unlock()
+		fixtureSSE(w, fixtureAssistant("answered"))
+	}))
+	defer model.Close()
+	taken := func() [][]string {
+		mu.Lock()
+		defer mu.Unlock()
+		got := seen
+		seen = nil
+		return got
+	}
+
+	selection, err := runtime.ResolveCodexModel(model.URL+"/v1", "gpt-5.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := runtime.CodexInstall{Binary: binary, Bun: bun, RoleEntry: role, Plugin: filepath.Join(root, "plugin")}
+	argv := install.Argv(launch, model.URL+"/v1", selection, prompt, gateway)
+	claims := filepath.Join(root, "codex")
+	worker := func(ctx context.Context, spec runtime.SpawnSpec, extra ...string) *exec.Cmd {
+		t.Helper()
+		home, err := runtime.CodexHome(claims, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Dir = root
+		cmd.Env = slices.Concat([]string{"HOME=" + root, "PATH=/usr/bin:/bin", "TMPDIR=/tmp", testMainEnv + "=1", "LEGION_BOOT_TOKEN_FILE=" + boot,
+			"LEGION_ISSUE=" + spec.Issue, runtime.SpendAttributesVariable + "=" + runtime.SpendResourceAttributes("service.name=legion-worker", spec)},
+			install.Environment(home, prompt, spec), extra)
+		return cmd
+	}
+	turn := func(name string, cmd *exec.Cmd) [][]string {
+		t.Helper()
+		rig := startCodexFixtureWorker(t, ctx, cmd)
+		rig.start(name, "Answer once.")
+		rig.end(name, "completed")
+		stopCodexFixtureWorker(t, rig)
+		got := taken()
+		if len(got) == 0 {
+			t.Fatalf("the %s launch made no Responses request to the fixture gateway", name)
+		}
+		return got
+	}
+	repository := ghrepo.MustParse("acme/widgets")
+	tagged := runtime.CodexTagsCommandVariable + "=" + codexFixtureTagsCommand
+	want := []string{"legion-issue:INFRA-4045,legion-repository:acme/widgets"}
+
+	fresh := runtime.SpawnSpec{Generation: 1, Issue: "INFRA-4045", Repository: repository}
+	for _, got := range turn("fresh", worker(ctx, fresh, tagged)) {
+		if !slices.Equal(got, want) {
+			t.Errorf("a fresh launch sent x-litellm-tags %q, want %q", got, want)
+		}
+	}
+	thread := readNativeBridgeMarker(t, filepath.Join(claims, "1", "thread-1.json"))
+	resumed := runtime.SpawnSpec{Generation: 2, Issue: "INFRA-4045", Repository: repository,
+		ResumeSessionID: thread["threadId"], ResumeSessionFile: thread["transcriptPath"]}
+	for _, got := range turn("resume", worker(ctx, resumed, tagged)) {
+		if !slices.Equal(got, want) {
+			t.Errorf("a resumed launch sent x-litellm-tags %q, want %q", got, want)
+		}
+	}
+	untagged := runtime.SpawnSpec{Generation: 3, CodexFreshGeneration: 3, Issue: "INFRA-4045", Repository: repository}
+	for _, got := range turn("untagged", worker(ctx, untagged, runtime.CodexTagsVariable+"=legion-project:FORGED")) {
+		if len(got) != 0 {
+			t.Errorf("a launch with no tag command sent x-litellm-tags %q, want none", got)
+		}
+	}
+
+	for index, tc := range []struct{ command, want string }{
+		{"exit 3", "The gateway tag command " + runtime.CodexTagsCommandVariable + " failed"},
+		{`printf 'legion-issue:A-1\nlegion-project:FORGED'`, "The gateway tag command " + runtime.CodexTagsCommandVariable + " printed a control character"},
+	} {
+		refused, stop := context.WithTimeout(ctx, 10*time.Second)
+		generation := uint64(4 + index)
+		spec := runtime.SpawnSpec{Generation: generation, CodexFreshGeneration: generation, Issue: "INFRA-4045", Repository: repository}
+		output, err := worker(refused, spec, runtime.CodexTagsCommandVariable+"="+tc.command).CombinedOutput()
+		stop()
+		if err == nil || !strings.Contains(string(output), tc.want) {
+			t.Errorf("a launch whose tag command is %q ended with %v, %q; want a refusal that says %q", tc.command, err, output, tc.want)
+		}
+		if got := taken(); len(got) != 0 {
+			t.Errorf("a launch whose tag command is %q reached the gateway %d times, want none", tc.command, len(got))
+		}
+	}
+}

@@ -1,10 +1,11 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/lockwaittest"
 )
@@ -88,7 +88,7 @@ func openOwedFirstStore(t *testing.T, ctx context.Context) *Store {
 		t.Fatal(err)
 	}
 	s.migrations = set
-	s.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
+	s.largeTableBytes = -1
 	return s
 }
 
@@ -318,7 +318,7 @@ func TestEachMissingSearchIndexHasItsOwnLimit(t *testing.T) {
 	pass := func(on *Store, graphs ...MeaningGraphBuild) ([]string, error) {
 		return on.runMeaningGraphBuilds(ctx, GraphBuildBudget{OwedFirst: limit}, awaiting(graphs...))
 	}
-	other := s.onBounds(fake, time.Minute, time.Minute)
+	other := boundedCopy(s, fake, time.Minute, time.Minute)
 	defersToTheSecondAlone := func() {
 		t.Helper()
 		for _, on := range []*Store{s, other} {

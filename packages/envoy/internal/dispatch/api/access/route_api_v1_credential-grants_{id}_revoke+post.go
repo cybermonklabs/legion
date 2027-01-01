@@ -3,7 +3,7 @@ package access
 import (
 	"net/http"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
@@ -22,6 +22,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	ID:          &core.IdRoute{Reason: "a credential grant id"},
 	ApproveOnly: true,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: wire.StateResponse{},
+		Status: http.StatusOK, Response: cipherwire.StateResponse{},
 	},
 })

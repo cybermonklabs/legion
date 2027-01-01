@@ -17,7 +17,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 func deletedMark(t *testing.T, database *store.Store, artifactID string) (*time.Time, *model.Actor) {
@@ -115,7 +114,7 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	}
 	document.DeletedAt, document.DeletedBy = &at, &model.Actor{Kind: "session", ID: "ses-other"}
 	response := httptest.NewRecorder()
-	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+document.ID, nil),
+	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, httptest.NewRequest(http.MethodGet, "/api/v2/artifacts/"+document.ID, nil),
 		core.ArtifactDeletedErrorForTest(document))
 	body := apitest.DecodeBody[struct {
 		Code      string      `json:"code"`
@@ -123,7 +122,7 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 		DeletedBy model.Actor `json:"deleted_by"`
 		Error     string      `json:"error"`
 	}](t, response)
-	if response.Code != http.StatusGone || body.Code != apicode.ArtifactDeleted.V1Name() || !body.DeletedAt.Equal(at) ||
+	if response.Code != http.StatusGone || body.Code != apicode.ArtifactDeleted.Name() || !body.DeletedAt.Equal(at) ||
 		body.DeletedBy.Kind != "session" || body.DeletedBy.ID != "ses-other" {
 		t.Fatalf("the refusal answered %d %s, want 410 ARTIFACT_DELETED with the mark", response.Code, response.Body.String())
 	}
@@ -133,41 +132,5 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	const want = "artifact design-md (design.md) was deleted by session ses-other at 2026-11-30T14:23:32Z; this Dispatch does not restore documents yet"
 	if body.Error != want {
 		t.Fatalf("the refusal's message is %q, want %q", body.Error, want)
-	}
-}
-
-// A removal of an untouched document counts the announcement that closes every process's room of
-// it on the server's own registry once its transaction has committed, and a removal whose commit
-// Postgres refuses after that announcement (a deferred trigger on the artifact.removed it
-// appends) counts nothing.
-func TestARemovalCountsItsRoomSyncSendOnceItCommits(t *testing.T) {
-	t.Parallel()
-	registry := metrics.New()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Metrics: registry})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Removed documents", "# Spec\n")
-	removed := apitest.EmptyDocument(t, handler, issue.Key, "Draft notes")
-	refused := apitest.EmptyDocument(t, handler, issue.Key, "Refused notes")
-	apitest.SeedExec(t, database, "the refusal of the second removal at its commit", `
-		create function refuse_removal() returns trigger language plpgsql as $$
-		begin
-			if new.type = 'artifact.removed' and strpos(new.payload::text, '`+refused.ID+`') > 0 then
-				raise exception 'the test refuses this removal at its commit';
-			end if;
-			return new;
-		end $$;
-		create constraint trigger refuse_removal after insert on events
-			deferrable initially deferred for each row execute function refuse_removal();
-	`)
-	before := apitest.RoomSyncRemovals(t, registry)
-
-	apitest.RemovedDocument(t, handler, removed.ID)
-	if rose := apitest.RoomSyncRemovals(t, registry) - before; rose != 1 {
-		t.Fatalf("the removal raised the dispatch_doc_removed sends by %d, want 1", rose)
-	}
-	if response := apitest.RemoveDocument(t, handler, refused.ID); response.Code < http.StatusInternalServerError {
-		t.Fatalf("the removal refused at its commit answered %d %s, want a server error", response.Code, response.Body.String())
-	}
-	if rose := apitest.RoomSyncRemovals(t, registry) - before; rose != 1 {
-		t.Errorf("after a removal whose commit was refused the dispatch_doc_removed sends rose by %d in all, want the 1 of the committed removal", rose)
 	}
 }

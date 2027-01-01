@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
@@ -14,7 +14,7 @@ import (
 func MessageAttempts(t *testing.T, database *store.Store, messageID string) []model.MessageDelivery {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select `+core.MessageDeliveryColumnsForTest+` from message_deliveries where message_id = $1 order by attempt
+		select `+conversationkit.MessageDeliveryColumnsForTest+` from message_deliveries where message_id = $1 order by attempt
 	`, messageID)
 	if err != nil {
 		t.Fatalf("read the attempts of %s: %v", messageID, err)
@@ -22,7 +22,7 @@ func MessageAttempts(t *testing.T, database *store.Store, messageID string) []mo
 	defer rows.Close()
 	attempts := []model.MessageDelivery{}
 	for rows.Next() {
-		attempt, err := core.ScanMessageDeliveryForTest(rows)
+		attempt, err := conversationkit.ScanMessageDeliveryForTest(rows)
 		if err != nil {
 			t.Fatalf("scan an attempt of %s: %v", messageID, err)
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,11 +16,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
@@ -696,6 +699,56 @@ func TestBoundMode(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestAnInterruptEndsTheMaintenancePassThatBoundWaitsFor: the end of the tool's context, as on
+// Ctrl-C, ends a worker pool's maintenance pass whose git waits, here for the lock of the
+// repository's packed refs, so the wait for the pool's passes that bound makes after a phase's
+// questions ends with it. A terminal's interrupt does not reach that git, whose process group is
+// its own.
+func TestAnInterruptEndsTheMaintenancePassThatBoundWaitsFor(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	base := o.SHA("main")
+	ctx, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+	pool, err := startWorkerPool(ctx, o.URL(), 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.close)
+	forward := func() {
+		t.Helper()
+		r, err := pool.clients[0].ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{{From: base, To: base}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Answers[0].Error != "" {
+			t.Fatalf("pair %s: %s", base, r.Answers[0].Error)
+		}
+	}
+	forward()
+	repository := filepath.Join(pool.root, "replica-0", "o", "r")
+	o.Git(t, repository, "config", "--file", filepath.Join(repository, "config"), "core.packedRefsTimeout", "-1")
+	if err := os.WriteFile(filepath.Join(repository, "packed-refs.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := conflicts.MaintainAfter(pool.handlers[0], "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	forward()
+	interrupt()
+	ended := make(chan struct{})
+	go func() {
+		pool.waitMaintenance()
+		close(ended)
+	}()
+	if _, done := testwait.Within(ended, 20*time.Second); !done {
+		t.Fatal("the pool's maintenance pass, whose git waits for the lock of the packed refs, had not ended 20s after the end of the tool's context")
+	}
+	if st, ok := conflicts.Stats(pool.handlers[0], "o/r"); !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error == "" {
+		t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass that the end of the context ended", st.Maintenance, ok)
+	}
 }
 
 func TestCLIErrors(t *testing.T) {

@@ -26,6 +26,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/credential"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/dispatchtest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
@@ -136,9 +137,30 @@ func giveUpMessage(t *testing.T, project, key string, seq uint64) record.IntakeM
 		Payload: giveUpEnvelope(t, key), EventSource: "dispatch", EventID: fmt.Sprintf("dispatch-%d", giveUpEventID(t, key))}
 }
 
+// ownedBy records the Legion issue whose event message is, so that a give-up of it keeps its record.
+func ownedBy(t *testing.T, h *harness, message record.IntakeMessage) {
+	t.Helper()
+	key, ok := record.GiveUpIssue(message.Project, message.Subject)
+	if !ok {
+		t.Fatalf("the subject %s names no issue of %s", message.Subject, message.Project)
+	}
+	var recorded *record.Issue
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		recorded, err = record.NewStore().Issue(ctx, tx, key)
+		return err
+	}); err != nil {
+		t.Fatalf("read the issue %s: %v", key, err)
+	}
+	if recorded == nil {
+		seedIssueAt(t, h, key, phase.Implementing)
+	}
+}
+
 func givenUp(t *testing.T, h *harness, message record.IntakeMessage) record.IntakeFailure {
 	t.Helper()
 	ctx := context.Background()
+	ownedBy(t, h, message)
 	var given record.IntakeFailure
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
@@ -163,6 +185,7 @@ func givenUpUndecodable(t *testing.T, h *harness, seq uint64) record.IntakeFailu
 	ctx := context.Background()
 	message := record.IntakeMessage{Project: testDispatchProject, Consumer: giveUpConsumer,
 		Subject: "notifications.dispatch.issue.LEGION-999.issue.updated", StreamSeq: seq, StoredAt: giveUpsNow.Add(-3 * time.Hour), Payload: []byte(`{`)}
+	ownedBy(t, h, message)
 	var given record.IntakeFailure
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -267,7 +290,6 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 			door := giveUpDoorOf(t, h, name)
 			applied := givenUp(t, h, giveUpMessage(t, testDispatchProject, "LEGION-501", 11))
 			again := givenUp(t, h, giveUpMessage(t, testDispatchProject, "LEGION-501", 12))
-			noFact := givenUp(t, h, giveUpMessage(t, testDispatchProject, "OTHER-3", 13))
 			failed := givenUpUndecodable(t, h, 14)
 
 			for _, row := range []struct {
@@ -278,7 +300,6 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 			}{
 				{"applied", applied, intake.ReplayApplied, 0},
 				{"already applied", again, intake.ReplayAlreadyApplied, 0},
-				{"no fact", noFact, intake.ReplayNoFact, 0},
 				{"failed", failed, intake.ReplayFailed, 1},
 			} {
 				read := calls.reads.Load()

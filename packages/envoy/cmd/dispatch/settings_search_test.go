@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
@@ -80,6 +81,34 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_ADDED_ISSUES": value}, `DISPATCH_SEARCH_ADDED_ISSUES="`+value+`" (expected on or off)`)
 		}
 	},
+	"DISPATCH_SEARCH_KEYWORD_LIST": func(t *testing.T) {
+		for value, one := range map[string]bool{"": false, "one": true, "kinds": false} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST": value})
+			if boot.SearchOneKeywordList != one {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST=%q: SearchOneKeywordList = %v, want %v", value, boot.SearchOneKeywordList, one)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchOneKeywordList != one {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST=%q: the router is handed SearchOneKeywordList = %v, want %v", value, options.SearchOneKeywordList, one)
+			}
+		}
+		for _, value := range []string{"One", "KINDS", " one", "on", "off", "2"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST": value}, `DISPATCH_SEARCH_KEYWORD_LIST="`+value+`" (expected one or kinds)`)
+		}
+	},
+	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": func(t *testing.T) {
+		for value, one := range map[string]bool{"": false, "one": true, "kinds": false} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": value})
+			if boot.SearchOneListRestricted != one {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=%q: SearchOneListRestricted = %v, want %v", value, boot.SearchOneListRestricted, one)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchOneListRestricted != one {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=%q: the router is handed SearchOneListRestricted = %v, want %v", value, options.SearchOneListRestricted, one)
+			}
+		}
+		for _, value := range []string{"One", "KINDS", " one", "on", "off", "2"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": value}, `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED="`+value+`" (expected one or kinds)`)
+		}
+	},
 })
 
 // The boot refuses DISPATCH_SEARCH_HEDGE_AFTER beside DISPATCH_MEANING_VECTOR_ARMS=on, naming both
@@ -104,10 +133,10 @@ func TestTheBootRefusesTheHedgeBesideTheVectorArms(t *testing.T) {
 func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {
 	t.Parallel()
 	const slots, pool, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_ROLES"
-	fits := (defaultSharedPoolSize - store.IndexBuildConnections) / core.MeaningSlotConnections
+	fits := (defaultSharedPoolSize - store.IndexBuildConnections) / searchkit.MeaningSlotConnections
 	over := strconv.Itoa(fits + 1)
-	enough := (fits+1)*core.MeaningSlotConnections + store.IndexBuildConnections
-	defaults := core.DefaultMeaningSlots*core.MeaningSlotConnections + store.IndexBuildConnections
+	enough := (fits+1)*searchkit.MeaningSlotConnections + store.IndexBuildConnections
+	defaults := core.DefaultMeaningSlots*searchkit.MeaningSlotConnections + store.IndexBuildConnections
 	for _, row := range []struct {
 		name            string
 		env             map[string]string

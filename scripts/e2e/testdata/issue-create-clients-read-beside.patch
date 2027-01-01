@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/access/agent_tokens.go
 +++ b/packages/envoy/internal/dispatch/api/access/agent_tokens.go
-@@ -376,6 +376,6 @@
+@@ -465,6 +465,6 @@
  	if slices.Contains(scopes, model.ScopeRead) &&
  		(slices.Contains(scopes, model.ScopeApprove) || slices.Contains(scopes, model.ScopeP0) ||
 -			slices.Contains(scopes, model.ScopeSettings) || slices.Contains(scopes, model.ScopeIssueCreate)) {

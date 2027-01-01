@@ -16,6 +16,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/issues"
 )
 
 func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
@@ -116,7 +117,7 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newBusRig(t)
 			r.cfg.ScopedNATSIntake = true
-			r.board.rankInputs = dispatch.RankReadSet{
+			r.board.rankInputs = issues.RankReadSet{
 				Projects: map[string]int64{r.cfg.Project: 1, "OTHER": 1},
 				Issues:   map[string]int64{"OTHER-1": 1},
 			}
@@ -179,7 +180,7 @@ func rankCueMarker(r *busRig, id int64) string {
 func newRankCueBus(t *testing.T) (*busRig, record.RankState, func()) {
 	t.Helper()
 	r := newBusRig(t)
-	r.board.rankInputs = dispatch.RankReadSet{
+	r.board.rankInputs = issues.RankReadSet{
 		Projects: map[string]int64{r.cfg.Project: 1, "OTHER": 1},
 		Issues:   map[string]int64{"OTHER-1": 1},
 	}

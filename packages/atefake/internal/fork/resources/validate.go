@@ -15,8 +15,8 @@
 package resources
 
 import (
-	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
-	"github.com/sjawhar/legion/atefake/internal/fork/protoredact"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/apierror"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/protoredact"
 	"go.ate.dev/substrate/pkg/sandboxclass"
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/util/validation/field"

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/accesscount"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/hold"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
@@ -80,15 +81,19 @@ func (k *stalledKeeper) PersonStanding(ctx context.Context, _ string) (store.Sta
 	return store.Standing{}, false, fmt.Errorf("store: read person_standing: %w", ctx.Err())
 }
 
-func (*stalledKeeper) KeepPersonAnswer(context.Context, string, string, *bool, time.Time, *time.Time) error {
+func (*stalledKeeper) KeepPersonAnswer(context.Context, string, string, *bool, time.Time, *time.Time, int64) error {
 	return nil
+}
+
+func (*stalledKeeper) AccessCounts(context.Context, []accesscount.Name) (accesscount.Counts, error) {
+	return accesscount.Counts{}, nil
 }
 
 func (*stalledKeeper) KeptMemberKind(context.Context, string) (store.MemberKind, bool, error) {
 	return store.MemberKind{}, false, nil
 }
 
-func (*stalledKeeper) KeepProjectStanding(context.Context, string, string, store.ProjectStanding) error {
+func (*stalledKeeper) KeepProjectStanding(context.Context, string, string, store.ProjectStanding, accesscount.Counts) error {
 	return nil
 }
 

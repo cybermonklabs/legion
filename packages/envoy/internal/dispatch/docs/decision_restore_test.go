@@ -24,6 +24,27 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
+// kept for one release: decisions-step
+func TestADecisionThatTheStepWritesAgainKeepsAFieldThatThisBuildDoesNotCreate(t *testing.T) {
+	t.Parallel()
+	const task = ":::plan_task{#build role=\"builder\"}\nBuild it.\n:::\n"
+	if _, _, _, err := pmdoc.ParseWritten(task, nil); err == nil {
+		t.Fatal("this build creates a task's role, so the decision below proves nothing")
+	}
+	held := "::::decision{#d1 replaced=\"false\"}\nWe build it.\n\n" + task + "::::\n"
+	tree, err := pmdoc.Parse(held)
+	if err != nil {
+		t.Fatalf("read the decision: %v", err)
+	}
+	written, err := parsedTypedBlock(tree.Children[0])
+	if err != nil {
+		t.Fatalf("write the decision again: %v", err)
+	}
+	if text, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{written}}); err != nil || text != held {
+		t.Errorf("the decision written again reads %q (%v), want %q", text, err, held)
+	}
+}
+
 func TestTheSectionReaderCutsADecisionsDocumentIntoItsSections(t *testing.T) {
 	t.Parallel()
 	tree, err := pmdoc.Parse("# Decisions\n\nAn introduction no section holds.\n\n" +

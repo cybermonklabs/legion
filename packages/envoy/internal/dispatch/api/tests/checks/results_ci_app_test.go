@@ -20,7 +20,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
@@ -96,7 +97,7 @@ func TestASameNamedRunOfAnotherAppProvesNoCICheck(t *testing.T) {
 
 			check := apitest.CheckOf(t, apitest.ReadResults(t, handler, key), "c1")
 			if test.run == 0 {
-				apitest.AssertCI(t, check, apitest.CiCheckRun, test.state, core.CiCaseAbsentForTest, apitest.CiUnconcludedLineOf("c1", apitest.CiCheckRun, core.CiCaseAbsentForTest))
+				apitest.AssertCI(t, check, apitest.CiCheckRun, test.state, checkkit.CiCaseAbsentForTest, apitest.CiUnconcludedLineOf("c1", apitest.CiCheckRun, checkkit.CiCaseAbsentForTest))
 				if other := fmt.Sprintf("App %d (%s)", ciOtherAppID, ciOtherAppSlug); !strings.Contains(check.CI.Detail, other) {
 					t.Errorf("c1's detail %q does not name %s, the App whose run of %s the read left out", check.CI.Detail, other, apitest.CiCheckRun)
 				}
@@ -142,7 +143,7 @@ func TestALegacySameNamedRunOfAnotherAppProvesNoCICheck(t *testing.T) {
 
 			check := apitest.CheckOf(t, apitest.ReadResults(t, handler, key), "c1")
 			if test.run == 0 {
-				apitest.AssertCI(t, check, apitest.CiCheckRun, test.state, core.CiCaseAbsentForTest, apitest.CiUnconcludedLineOf("c1", apitest.CiCheckRun, core.CiCaseAbsentForTest))
+				apitest.AssertCI(t, check, apitest.CiCheckRun, test.state, checkkit.CiCaseAbsentForTest, apitest.CiUnconcludedLineOf("c1", apitest.CiCheckRun, checkkit.CiCaseAbsentForTest))
 				if other := fmt.Sprintf("App %d (%s)", ciOtherAppID, ciOtherAppSlug); !strings.Contains(check.CI.Detail, other) {
 					t.Errorf("c1's detail %q does not name %s, the App whose run of %s the read left out", check.CI.Detail, other, apitest.CiCheckRun)
 				}
@@ -180,7 +181,7 @@ func TestTheMapsAppIsTheCIAppOfItsRepository(t *testing.T) {
 
 	read := apitest.ReadResults(t, handler, issue.Key)
 	codeQL := apitest.CheckOf(t, read, "q1")
-	apitest.AssertCI(t, codeQL, "CodeQL", model.CIStateNoResult, core.CiCaseAbsentForTest, apitest.CiUnconcludedLineOf("q1", "CodeQL", core.CiCaseAbsentForTest))
+	apitest.AssertCI(t, codeQL, "CodeQL", model.CIStateNoResult, checkkit.CiCaseAbsentForTest, apitest.CiUnconcludedLineOf("q1", "CodeQL", checkkit.CiCaseAbsentForTest))
 	if app := fmt.Sprintf("App %d (%s)", ciCodeQLAppID, ciCodeQLAppSlug); !strings.Contains(codeQL.CI.Detail, app) {
 		t.Errorf("with no map, q1's detail %q does not name %s, the App whose CodeQL run the read left out", codeQL.CI.Detail, app)
 	}
@@ -208,7 +209,7 @@ func assertAppsResult(t *testing.T, check displaymodel.CheckBlock, id int64, run
 	}
 	result := check.Results[0]
 	if result.ID != want || result.Run != run || result.Verdict != state || result.CommitSHA != apitest.HeadCommit ||
-		result.Actor.Kind != core.CiResultActorKindForTest || result.Actor.ID != slug {
+		result.Actor.Kind != checkkit.CiResultActorKindForTest || result.Actor.ID != slug {
 		t.Fatalf("check %s's derived result = %+v, want %s, run %s's %s at %s by the App %s", check.BlockID, result, want, run, state, apitest.HeadCommit, slug)
 	}
 }

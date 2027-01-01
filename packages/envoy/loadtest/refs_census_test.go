@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -178,7 +180,7 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 		{"another reader does not see private source", address(privateTarget), bob, 200, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/references?to="+url.QueryEscape(row.target), nil)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v2/references?to="+url.QueryEscape(row.target), nil)
 			req.Header.Set("Authorization", "Bearer "+row.token)
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, req)
@@ -188,13 +190,13 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 			if w.Code != http.StatusOK {
 				return
 			}
-			var actual struct{ Edges []model.GraphEdge }
-			if err := json.Unmarshal(w.Body.Bytes(), &actual); err != nil || len(actual.Edges) != row.edges {
-				t.Fatalf("route edges: %d, err %v; want %d: %s", len(actual.Edges), err, row.edges, w.Body)
+			var actual struct{ Items []model.GraphEdge }
+			if err := json.Unmarshal(w.Body.Bytes(), &actual); err != nil || len(actual.Items) != row.edges {
+				t.Fatalf("route edges: %d, err %v; want %d: %s", len(actual.Items), err, row.edges, w.Body)
 			}
 			dist, report, err := runOrdinaryRefsFixture(t, mux, row.token, 1, row.target)
-			if err != nil || dist.Members != 1 || dist.P50 != len(actual.Edges) || dist.WithNone != 1-len(actual.Edges) {
-				t.Fatalf("census: %+v, err %v; want one member with %d edges", dist, err, len(actual.Edges))
+			if err != nil || dist.Members != 1 || dist.P50 != len(actual.Items) || dist.WithNone != 1-len(actual.Items) {
+				t.Fatalf("census: %+v, err %v; want one member with %d edges", dist, err, len(actual.Items))
 			}
 			if want := map[string]int{"200": 1}; !mapsEqualCensusStatuses(report, want) {
 				t.Errorf("census reads: %v, want comment=%v", report.Reads, want)
@@ -217,7 +219,7 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 		if want := map[string]int{"200": 2, "400": 1, "404": 1, "503": 1}; !mapsEqualCensusStatuses(report, want) {
 			t.Errorf("census reads: %v, want comment=%v", report.Reads, want)
 		}
-		if report.Reader.Owner != "alice" || report.WithNoneShare != 0.5 {
+		if report.Reader.Person != "alice" || report.WithNoneShare != 0.5 {
 			t.Errorf("census report: %+v, want alice with half unreferenced", report)
 		}
 	})
@@ -286,6 +288,39 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRefsCensusCountsTargetsNotTheirPages(t *testing.T) {
+	const quota = 2
+	for _, first := range []int{201, 431} {
+		edges := map[string]int{"dispatch://LGA/artifact/first": first, "dispatch://LGA/artifact/second": 1, "dispatch://LGA/artifact/third": 7}
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v2/me" {
+				_, _ = io.WriteString(w, `{"kind":"person","person":"alice"}`)
+				return
+			}
+			total := edges[r.URL.Query().Get("to")]
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			if limit < 1 || limit > 200 {
+				http.Error(w, `{"code":"INVALID_LIMIT"}`, http.StatusBadRequest)
+				return
+			}
+			items := []map[string]any{}
+			for range min(limit, max(0, total-offset)) {
+				items = append(items, map[string]any{"node": map[string]any{"kind": "comment"}})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": total})
+		})
+		dist, report, err := runOrdinaryRefsFixture(t, handler, "token", quota,
+			"dispatch://LGA/artifact/first", "dispatch://LGA/artifact/second", "dispatch://LGA/artifact/third")
+		if err != nil || !report.Complete || dist.Members != quota || dist.Max != first || dist.P50 != 1 {
+			t.Errorf("a first target of %d edges: %+v, err %v; want the first two targets alone", first, dist, err)
+		}
+		if want := map[string]int{"200": (first+199)/200 + 1}; !mapsEqualCensusStatuses(report, want) {
+			t.Errorf("a first target of %d edges: reads %v, want comment=%v", first, report.Reads, want)
+		}
+	}
 }
 
 func refsCensusFixture(t *testing.T, handler http.Handler, token string) (string, []string) {

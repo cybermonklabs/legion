@@ -12,6 +12,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/credentialform"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
@@ -88,7 +89,7 @@ func reportBytes(item contracts.Envelope, retained ...string) int {
 const keptFailureBytes = 256
 
 func keptFailure(err error) string {
-	text := err.Error()
+	text, _ := credentialform.Mask(err.Error())
 	if len(text) <= keptFailureBytes {
 		return strings.Clone(text)
 	}

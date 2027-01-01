@@ -20,7 +20,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
@@ -253,19 +252,19 @@ func (s countingSender) Request(subject string, item contracts.Envelope, opts en
 // none, and the outbox then sends them one at a time. An outcome answered as the call returns is
 // counted and passed on as such, since the outbox reads that stop at once; a later one is counted
 // before the outbox reads the batch's outcome, while each of its answers passes on as it comes.
-func (s countingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (s countingSender) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	sends := s.Sender.PublishBatchAsync(ctx, items)
-	count := func(answered bus.BatchOutcome) {
-		for _, item := range items[:min(answered.Sent, len(items))] {
+	count := func(answered envoybustest.BatchOutcome) {
+		for _, item := range storedEnvelopes(items[:min(answered.Sent, len(items))]) {
 			s.counter.add(item)
 		}
 	}
 	select {
 	case answered := <-sends.Outcome:
 		count(answered)
-		counted := make(chan bus.BatchOutcome, 1)
+		counted := make(chan envoybustest.BatchOutcome, 1)
 		counted <- answered
-		return bus.BatchSends{Answers: sends.Answers, Outcome: counted}
+		return envoybustest.BatchSends{Answers: sends.Answers, Outcome: counted}
 	default:
 		return relayBatch(sends, count)
 	}
@@ -1012,6 +1011,65 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	requireNoTakeBackWhileSilent(t, recorder, silent, working, probes)
 }
 
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAnOutboxWhoseBatchGetsNoFirstAnswerGivesThePublisherToTheOther(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	envoybustest.SetStreamAllowsBatches(t, conn, true)
+	proxy := testnats.StartProxy(t, url)
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	seedSecondIssue(t, database, "T-2")
+	counter := &sendCounter{}
+	fake := clocktest.New(time.Time{})
+	ack := clocktest.New(time.Time{})
+	probes := &probeClock{Clock: fake, fake: fake}
+	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutboxWithHoldClock(t),
+		envoybustest.WithWindowClock(probes), envoybustest.WithPublishAcknowledgementClock(ack))
+	waitFor(t, "the first process taking the publisher hold", silent.outbox.Publishing)
+	working := startProcess(t, "working", storetest.SecondProcess(t, database), url, counter)
+
+	openBatch := func(issue string) (written []model.Event, waitEnd time.Time) {
+		t.Helper()
+		held := proxy.Withhold(contracts.LegacyDispatchIssueSubject(issue, "message.created"), "")
+		t.Cleanup(held.Drop)
+		written = make([]model.Event, 2)
+		for i := range written {
+			written[i] = model.Event{
+				IssueKey: &issue, Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("%s-message-%d", issue, i), IssueKey: &issue, Body: "in a batch"}},
+			}
+		}
+		written = appendEvents(t, working.store, working.broker, written...)
+		testwait.Receive(t, "the first message of "+issue+"'s batch held", held.Held())
+		waitEnd = ack.Now().Add(windowAckWait)
+		ack.AwaitArmedAt(t, "the wait for the first answer of "+issue+"'s batch", waitEnd)
+		return written, waitEnd
+	}
+	first, firstEnd := openBatch("T-1")
+	ack.Advance(time.Second)
+	second, _ := openBatch("T-2")
+	proxy.Freeze()
+	t.Cleanup(proxy.Restore)
+	ack.Set(firstEnd)
+	probeEnd := fake.Now().Add(probeTimeout)
+	fake.AwaitArmedAt(t, "the silent holder's probe after its first batch went unanswered", probeEnd)
+	fake.Set(probeEnd)
+	waitFor(t, "the working process publishing the events of both batches", func() bool {
+		for _, event := range append(slices.Clone(first), second...) {
+			if publishedAt(t, database, event.ID) == nil {
+				return false
+			}
+		}
+		return working.outbox.Publishing()
+	})
+	requireReleasedForNATSLost(t, recorder, silent)
+}
+
 // A killed holder cannot notify the standby. The standby must arm its own timer
 // to the lapse it reads and try again when that timer fires.
 func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *testing.T) {
@@ -1059,6 +1117,51 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 	if holder := holdingProcess(t, database); holder != outbox.instance {
 		t.Fatalf("the hold names %s after the lapse timer fired, want the standby %s", holder, outbox.instance)
 	}
+}
+
+func TestOneCommitWakesTheOutboxOnceWhereTheProcessReadsTheLogForIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	ctx := testwait.Context(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + $3::interval)
+	`, publisherHold, uuid.New(), stagedAhead); err != nil {
+		t.Fatalf("give the publisher hold to another process, so that nothing takes the outbox's wakes: %v", err)
+	}
+	log, ranks := make(chan struct{}, 1), make(chan struct{}, 1)
+	broker := events.NewBroker()
+	outbox := New(Deps{
+		Store: database, Publisher: &recordingPublisher{}, Broker: broker, Listen: database.Pool.Listener, Events: log,
+		RunRankOrders: func(ctx context.Context, wake <-chan struct{}) {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-wake:
+					ranks <- struct{}{}
+				}
+			}
+		},
+	})
+	t.Cleanup(runOn(t, outbox))
+	testwait.Receive(t, "the outbox's LISTEN", ranks)
+	testwait.Receive(t, "the catch-up wake after it", outbox.wake)
+
+	writeMessage(t, &process{store: database, broker: broker}, "one commit")
+	for _, channel := range []string{events.EventsChannel, "dispatch_rank_orders"} {
+		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, channel); err != nil {
+			t.Fatalf("notify %s: %v", channel, err)
+		}
+	}
+	testwait.Receive(t, "a notification sent after the event's", ranks)
+	select {
+	case <-outbox.wake:
+		t.Fatal("the commit's own notification or broadcast woke the outbox, which the process's read of the log wakes too")
+	default:
+	}
+	log <- struct{}{}
+	testwait.Receive(t, "the outbox's one wake for the commit", outbox.wake)
 }
 
 // A standby waits for the hold to be released or to lapse, or for its NATS connection
@@ -1316,11 +1419,11 @@ func (w connectsTooLateWindow) PublishAsync(item contracts.Envelope) <-chan erro
 	answer := make(chan error, 1)
 	go func() {
 		<-w.waitEnds
-		cause := bus.ErrUnavailable
+		cause := envoybustest.ErrUnavailable
 		if !w.holdClock.Now().Before(w.deadline()) {
-			cause = bus.ErrWindowDeadline
+			cause = envoybustest.ErrWindowDeadline
 		}
-		answer <- fmt.Errorf("%w: %w", bus.ErrUnsent, cause)
+		answer <- fmt.Errorf("%w: %w", envoybustest.ErrUnsent, cause)
 	}()
 	return answer
 }

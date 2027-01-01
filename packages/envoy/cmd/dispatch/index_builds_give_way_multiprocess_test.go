@@ -10,7 +10,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
-// c-index-give-way part (1). At bound 1, with the small-build budget shortened to B
+// At bound 1, with the small-build budget shortened to B
 // (partialBuildGiveWayBudget) by its setting, a job process builds ib_slow_p, a partial index of ib_slow
 // whose predicate sleeps for each row while its build scans the table (ib_scan_sleep), until the
 // moment one row of ib_scan_until holds, 'infinity' at first. The predicate reads that row through
@@ -91,7 +91,7 @@ create table ib_small (a integer, b integer);
 	awaitValidIndex(t, rig.database, "ib_small_p")
 }
 
-// c-index-give-way part (2). At bound 1, with ib_things_kind owed and an INVALID index of its name
+// At bound 1, with ib_things_kind owed and an INVALID index of its name
 // on ib_things (leaveAnInvalidIndex), a session of the test's own opens a transaction, sets a
 // savepoint and reads ib_things (holdGivenBackLock). A job process's drop of the leftover waits on
 // that transaction's virtualxid, holding ib_things in share update exclusive mode on the job's

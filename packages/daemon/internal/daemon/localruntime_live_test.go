@@ -296,8 +296,12 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
+	settingsFile, err := runtime.WriteOMPWorkerSettings(r.stateDir, spec, paneuser.Modes{})
+	if err != nil {
+		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	}
 	variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{
-		StateDir: r.stateDir, Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL,
+		StateDir: r.stateDir, Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, OMPSettingsFile: settingsFile,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchTokenFile,
 		NATSURLs: r.natsURLs, RoleConfigFiles: r.overlays(spec.Claim),
 	}, files)
@@ -392,7 +396,7 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 			r.legion, "worker-shim",
 			"--connect", r.stream,
 			"--boot-token-file", bootToken.Path,
-			"--", r.omp, "--mode", "rpc", "--append-system-prompt", promptFile,
+			"--", r.omp, "--model", spec.OhMyPiModel(), "--mode", "rpc", "--append-system-prompt", promptFile,
 		}
 		if spec.TaskScope {
 			argv = slices.Insert(argv, 6, "--"+shimwire.TaskScopeFlag)

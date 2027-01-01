@@ -17,6 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/presence"
 )
 
 const (
@@ -138,6 +139,17 @@ func (r *rig) openWith(t *testing.T, client *nats.Conn, signals *roleservice.Sig
 func (r *rig) seen(t *testing.T, session, process string) {
 	t.Helper()
 	r.put(t, native.PresenceBucket, presenceKey(t, session, process), []byte("{}"))
+}
+
+func (r *rig) takes(t *testing.T, session, process string, modes ...string) {
+	t.Helper()
+	record := native.Presence{
+		SessionID: session, ClientInstanceID: process, Plugin: "test", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent",
+		Capabilities: modes,
+	}
+	if _, err := presence.Write(testwait.Context(t), r.conn, session, record); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func presenceKey(t *testing.T, session, process string) string {

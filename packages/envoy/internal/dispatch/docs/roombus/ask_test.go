@@ -232,12 +232,8 @@ func TestAFrozenServerHoldsNoPublishAndNoAsk(t *testing.T) {
 			reader = readUnderTheLock()
 		default:
 		}
-		waiting := fmt.Sprintf("goroutine %d [sync.RWMutex.RLock", reader)
-		for _, trace := range goroutinetest.Traces() {
-			header, frames, _ := strings.Cut(trace, "\n")
-			held.Writing = held.Writing || strings.Contains(header, " [IO wait") && strings.Contains(frames, ".(*natsWriter).flush(")
-			held.Waiting = held.Waiting || strings.HasPrefix(header, waiting) && strings.Contains(frames, ".(*Conn).MaxPayload(")
-		}
+		_, held.Writing = goroutinetest.AnyWaitsAt(".(*natsWriter).flush(", "IO wait", ".(*natsWriter).flush(")
+		_, held.Waiting = goroutinetest.WaitsIn(reader, "sync.RWMutex.RLock", ".(*Conn).MaxPayload")
 		return held, held.Writing && held.Waiting
 	})
 	for n := range 2000 {

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
@@ -40,7 +41,7 @@ func (c itemRowLockCase) Writer() string { return c.file + " " + c.function }
 var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
-		file:     "internal/dispatch/api/core/comment_create.go",
+		file:     "internal/dispatch/api/core/conversationkit/comment_create.go",
 		function: "WriteComment",
 		ready:    readyCommentCreate,
 	},
@@ -112,13 +113,13 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the issue message route",
-		file:     "internal/dispatch/api/core/messages.go",
+		file:     "internal/dispatch/api/core/conversationkit/messages.go",
 		function: "PrepareStoredMessage",
 		ready:    readyIssueMessage,
 	},
 	{
 		name:     "the task workflow notice",
-		file:     "internal/dispatch/api/core/task_dependent_notices.go",
+		file:     "internal/dispatch/api/core/legionkit/task_dependent_notices.go",
 		function: "AppendTaskNoticeMessages",
 		ready:    readyTaskWorkflowNotice,
 	},
@@ -647,7 +648,7 @@ func readyTaskWorkflowNotice(t *testing.T) apitest.LockedItemWrite {
 		Writes:   "the issue's task notice message",
 		Call: func() string {
 			appended, err = testserver.WriteTaskNoticeBatch(t.Context(), database, fixture.Deps.Events, &fixture.IssueKey,
-				graphstore.LatestEvent, []core.TaskNoticeMessageForTest{*core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s1", Body: body})})
+				graphstore.LatestEvent, []legionkit.TaskNoticeMessageForTest{*legionkit.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s1", Body: body})})
 			return fmt.Sprint(err)
 		},
 		Wrote: func(t *testing.T) {

@@ -7,13 +7,14 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 )
 
 // RouteDescription is the description the route's declaration states.
 func RouteDescription(route core.Route) string { return core.RouteRouteForTest(&route).Description }
 
 // CallerAuth is the auth the route indexes print for a caller rule.
-func CallerAuth(rule core.Caller) string { return api.CallerRuleAuthForTest(rule) }
+func CallerAuth(rule core.Caller) string { return requestkit.CallerRuleAuthForTest(rule) }
 
 func declarationsOf(routes []core.ApiRouteForTest) []core.RouteDeclForTest {
 	var declared []core.RouteDeclForTest

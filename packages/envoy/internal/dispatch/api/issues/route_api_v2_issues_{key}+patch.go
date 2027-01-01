@@ -7,6 +7,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 )
 
@@ -40,12 +42,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or an empty artifact_id, design_gates_open without design_gates or of another type, and "+
 			"refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
-			core.LimitedAssigneeDescription+
+			issuekit.LimitedAssigneeDescription+
 			issueFoldDescription+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
-			"non-null needs or blocked_by, and a key in both, or a write that would leave the issue more than %d links, is 400 "+
-			"BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential "+
+			"non-null needs or blocked_by, and a key in both, or an added key that would leave the issue more than %d links "+
+			"that its writer may see, is 400 BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential "+
 			"does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait "+
 			"on itself is 409 ISSUE_CYCLE; a removed key is not checked. A closed issue refuses both (409 "+
 			"ISSUE_CLOSED), and so do status-change options (400 STATUS_CHANGE_INPUT). A write of either alone that "+
@@ -55,7 +57,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
-			"that sequence. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would "+
+			"that sequence. parent null keeps a parent that the caller does not see and is answered as for an issue with no parent; the other fields are judged with the parent that stays. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would "+
 			"make it wait on itself, or whose check would read the issues under more than 1,024 top issues, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+
 			"a close while an issue below is open, and a move of an open issue under a closed issue "+
 			"that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen "+
@@ -64,7 +66,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			childReopenRuleText+
 			acceptanceUndoRuleText+ChildStatusRightsText+legionLabelRightsText+
 			"Without status-change options, answers the issue with advice; a patch that "+
-			"changes nothing appends no event. needs or blocked_by replaces the issue's dependency list; [] clears it. "+
+			"changes nothing appends no event. needs or blocked_by replaces the dependencies that its writer may see, and [] "+
+			"clears them; a dependency on an issue that its writer may not see stays. "+
 			"A non-null needs takes precedence unless both names carry identical JSON bytes, which are read "+
 			"and refused as blocked_by. Equal decoded lists with different whitespace or escape bytes select "+
 			"needs. Invalid selected needs is 400 NEEDS_INPUT. A null under either name is taken as absent: "+
@@ -108,7 +111,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
-			"404 ISSUE_NOT_FOUND."+core.IssueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
 		Handler:  (&Server{Server: s}).patchIssueV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: PatchIssueV2Input{}},
@@ -134,7 +137,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		KeyedFor: (&Server{Server: s}).patchIssueKeyedFor(),
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(issueFieldRefusals(
-			core.IssueMissingRefusal, ParentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, core.GraphMovedRefusal, core.IssueClosedRefusal,
+			documentkit.IssueMissingRefusal, ParentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, core.IssueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
@@ -143,7 +146,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.AdvancesRevisionMoved, Code: apicode.AdvancesRevision},
 			apicode.Refusal{Condition: apicode.ExternalLinkHeld, Code: apicode.ExternalLinkTaken},
 			core.IssueStatusInvalidRefusal,
-			core.ParentStatusConflictRefusal,
+			ParentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.LegionLabelRemovalNotPermitted, Code: apicode.LegionLabelNotPermitted},
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
@@ -151,7 +154,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 			apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
-			core.RankInvalidRefusal,
+			RankInvalidRefusal,
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 			apicode.Refusal{Condition: apicode.AdmissionCheckUnfenced, Code: apicode.StatusWriteInput},

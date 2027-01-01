@@ -9,6 +9,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/writequeue"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
@@ -30,6 +31,7 @@ type Event struct {
 	logins   *events.Logins
 	stamps   bool
 	facts    []*graphstore.Uncaused
+	index    writequeue.Step
 	appended bool
 	// namesOpening is whether the event names the ask.opened event of an ask that the same
 	// transaction opens. That event has its id only once it is stored.
@@ -41,11 +43,13 @@ func (e *Event) Causes(facts *graphstore.Uncaused) {
 	e.facts = append(e.facts, facts)
 }
 
-// Append adds the event to b, with the marks that name it as the cause of what the write
-// changed. The event carries the anchor that the transaction leaves its ask with, because a
-// document written after the ask can have moved the quote. The event of a refresh keeps the anchor
-// that the refresh left. written receives the stored event. The event counts as appended from then
-// on, also where nobody sends b.
+// Append adds the event to b, then the facts that it caused, then the index of the ask's blocks
+// and links, and last the event's number on those links. The index comes after the facts because
+// a trigger on a fact can mark the ask for a new index, and only an index takes that mark away.
+// The event carries the anchor that the transaction leaves its ask with, because a document
+// written after the ask can have moved the quote. The event of a refresh keeps the anchor that the
+// refresh left. written receives the stored event. The event counts as appended from then on, also
+// where nobody sends b.
 func (e *Event) Append(b *store.WriteBatch, broker *events.Broker, written func(model.Event)) error {
 	if e.appended {
 		return fmt.Errorf("%w: %s of ask %s", errEventAppendedTwice, e.Event.Type, e.askID)
@@ -59,11 +63,16 @@ func (e *Event) Append(b *store.WriteBatch, broker *events.Broker, written func(
 		return err
 	}
 	e.appended = true
-	if e.stamps {
-		refs.QueueStamp(b, "ask", e.askID)
-	}
 	for _, facts := range e.facts {
 		graphstore.QueueCaused(b, *facts, graphstore.LatestEvent)
+	}
+	if e.index != nil {
+		if err := e.index(b); err != nil {
+			return err
+		}
+	}
+	if e.stamps {
+		refs.QueueStamp(b, "ask", e.askID)
 	}
 	return nil
 }

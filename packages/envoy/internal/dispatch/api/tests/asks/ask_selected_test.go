@@ -10,44 +10,42 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func requireAskReadsEmptySelected(t *testing.T, handler http.Handler, issueKey, askID string) {
 	t.Helper()
 
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID+"?include=thread", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read ask: status=%d body=%s", read.Code, read.Body.String())
 	}
 	var askRead struct {
-		Ask struct {
-			Answer json.RawMessage `json:"answer"`
-		} `json:"ask"`
-		Answers []json.RawMessage `json:"answers"`
-	}
-	if err := json.Unmarshal(read.Body.Bytes(), &askRead); err != nil {
-		t.Fatalf("decode ask read %s: %v", read.Body.String(), err)
-	}
-	apitest.RequireEmptySelected(t, "ask read answer", askRead.Ask.Answer)
-	if len(askRead.Answers) != 1 {
-		t.Fatalf("ask read answers = %s, want one", read.Body.String())
-	}
-	apitest.RequireEmptySelected(t, "ask read answer history", askRead.Answers[0])
-
-	list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/asks?thread=1", nil, "alice")
-	if list.Code != http.StatusOK {
-		t.Fatalf("list issue asks: status=%d body=%s", list.Code, list.Body.String())
-	}
-	var rows []struct {
-		ID     string          `json:"id"`
 		Answer json.RawMessage `json:"answer"`
 		Thread struct {
 			Answers []json.RawMessage `json:"answers"`
 		} `json:"thread"`
 	}
-	if err := json.Unmarshal(list.Body.Bytes(), &rows); err != nil {
-		t.Fatalf("decode issue ask list %s: %v", list.Body.String(), err)
+	if err := json.Unmarshal(read.Body.Bytes(), &askRead); err != nil {
+		t.Fatalf("decode ask read %s: %v", read.Body.String(), err)
 	}
+	apitest.RequireEmptySelected(t, "ask read answer", askRead.Answer)
+	if len(askRead.Thread.Answers) != 1 {
+		t.Fatalf("ask read answers = %s, want one", read.Body.String())
+	}
+	apitest.RequireEmptySelected(t, "ask read answer history", askRead.Thread.Answers[0])
+
+	list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/asks?include=thread", nil, "alice")
+	if list.Code != http.StatusOK {
+		t.Fatalf("list issue asks: status=%d body=%s", list.Code, list.Body.String())
+	}
+	rows := apitest.DecodeBody[core.PageForTest[struct {
+		ID     string          `json:"id"`
+		Answer json.RawMessage `json:"answer"`
+		Thread struct {
+			Answers []json.RawMessage `json:"answers"`
+		} `json:"thread"`
+	}]](t, list).Items
 	if len(rows) != 1 || rows[0].ID != askID || len(rows[0].Thread.Answers) != 1 {
 		t.Fatalf("issue ask list = %s, want the one ask with one thread answer", list.Body.String())
 	}

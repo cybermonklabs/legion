@@ -28,6 +28,27 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
+func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed bool, lastActor *model.Actor, err error) {
+	var encoded []byte
+	err = q.QueryRow(ctx, `
+		select last_actor from doc_settlements_pending where artifact_id = $1
+	`, room).Scan(&encoded)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, fmt.Errorf("read the document's pending settlement: %w", err)
+	}
+	if encoded == nil {
+		return true, nil, nil
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(encoded, &actor); err != nil {
+		return false, nil, fmt.Errorf("decode the document's latest edit source: %w", err)
+	}
+	return true, &actor, nil
+}
+
 func pendingAuthorRows(t *testing.T, database *store.Store, artifactID string) []model.Actor {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -574,6 +595,8 @@ func TestAJoinedWritesAuthorsAreRecordedByTheAppendsThatCreditedThem(t *testing.
 type refusedCommitTx struct {
 	pgx.Tx
 }
+
+func (tx refusedCommitTx) Unwrapped() pgx.Tx { return tx.Tx }
 
 func (tx refusedCommitTx) Commit(ctx context.Context) error {
 	if err := tx.Tx.Rollback(ctx); err != nil {

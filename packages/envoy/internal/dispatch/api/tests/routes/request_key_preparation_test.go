@@ -17,6 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files/filestest"
 )
 
@@ -26,7 +27,7 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Files: files})
 	mounted := api.V1RouteForTest(served, testserver.KeyedRigRoute("/api/v1/projects/{key}/artifacts"))
 	wildcards := core.PatternWildcards(mounted.Pattern)
-	content := strings.Repeat("x", api.KeyedBodyInMemoryForTest+1)
+	content := strings.Repeat("x", requestkit.KeyedBodyInMemoryForTest+1)
 	if int64(len(content)) > mounted.BodyLimit.Bytes {
 		t.Fatal("the spool fixture exceeds the upload route's body limit")
 	}
@@ -99,7 +100,7 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 				requireSpool(t)
 				panic(sentinel)
 			})
-			defer api.PreparedKeyedRequestCloseForTest(prepared)
+			defer requestkit.PreparedKeyedRequestCloseForTest(prepared)
 		}()
 		if recovered != sentinel {
 			t.Errorf("recovered=%v, want the original inspector panic %v", recovered, sentinel)
@@ -123,7 +124,7 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 				inspectedSpool = requireSpool(t)
 				return true, nil
 			})
-			defer api.PreparedKeyedRequestCloseForTest(prepared)
+			defer requestkit.PreparedKeyedRequestCloseForTest(prepared)
 			if !ready || !inspected || prepared == nil {
 				t.Fatalf("normal preparation: ready=%v inspected=%v prepared=%v, want inspected owned preparation", ready, inspected, prepared)
 			}
@@ -158,7 +159,7 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 				}
 				panic(sentinel)
 			})
-			defer api.PreparedKeyedRequestCloseForTest(prepared)
+			defer requestkit.PreparedKeyedRequestCloseForTest(prepared)
 		}()
 		if recovered != sentinel {
 			t.Errorf("recovered=%v, want the original inspector panic %v", recovered, sentinel)

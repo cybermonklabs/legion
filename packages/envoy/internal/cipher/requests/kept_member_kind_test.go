@@ -13,12 +13,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -222,6 +226,49 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 			t.Fatalf("AirlockConnection while Dispatch is down, kept full = %+v, %v; want grant %s", conn, err, grantID)
 		}
 	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestWhileDispatchCannotBeAskedAPersonToldLimitedIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m, _, _, _ := newFixture(t)
+	retag(t, m,
+		policytest.Secret("SHARED_TOKEN", policy.OwnerShared, policy.TierAgent, "shared-token-v1"),
+		policytest.Secret("SHARED_OTHER", policy.OwnerShared, policy.TierAgent, "shared-other-v1"),
+		policytest.Secret("SHARED_FRESH", policy.OwnerShared, policy.TierAgent, "shared-fresh-v1"))
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{fixtureOperator: projectaccess.MemberFull})
+	id, key := newEnrollment(t, m.Store, "session", "box-"+t.Name(), new(fixtureOperator), nil)
+	client := newKeptProcess(dispatch, m.Store).client
+	m.Projects = client
+	now := time.Now()
+	pastTheCache := func() {
+		now = now.Add(projectaccess.CacheTTL + time.Second)
+		then := now
+		client.UseClock(func() time.Time { return then })
+	}
+	asks := func(name string) (Request, error) {
+		return m.Create(ctx, fixturePrincipal(t, m, id), signRequest(t, m, key, "needs "+name, name), "")
+	}
+
+	if req, err := asks("SHARED_TOKEN"); err != nil || req.State != "granted" {
+		t.Fatalf("Create(SHARED_TOKEN) while Dispatch answers = %+v, %v; want it granted", req, err)
+	}
+	awaitKept(t, m)
+	dispatch.SetDown(true)
+	t.Cleanup(func() { dispatch.SetDown(false) })
+	pastTheCache()
+	if req, err := asks("SHARED_OTHER"); err != nil || req.State != "granted" {
+		t.Fatalf("Create(SHARED_OTHER) while Dispatch is down, before the note = %+v, %v; want it granted, since the person is kept full", req, err)
+	}
+
+	note := wire.AccessLoss{ID: uuid.NewString(), Person: fixtureOperator, Limited: true, RecordedAt: time.Now()}
+	if err := oauthstore.New(m.Store.Pool).EndLost(ctx, []wire.AccessLoss{note}); err != nil {
+		t.Fatalf("EndLost: %v", err)
+	}
+	pastTheCache()
+	_, err := asks("SHARED_FRESH")
+	requireUncheckable(t, "Create(SHARED_FRESH) after the note", err, fixtureOperator)
 }
 
 // TestAnApproverReadsTheKeptKindWhileDispatchCannotBeAsked holds the approver's reads, the pending

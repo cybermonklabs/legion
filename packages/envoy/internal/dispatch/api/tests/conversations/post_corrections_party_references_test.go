@@ -23,6 +23,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
@@ -30,7 +31,7 @@ import (
 
 func partiesNamedBy(t *testing.T, body string) []string {
 	t.Helper()
-	parties, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins))
+	parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins))
 	if err != nil {
 		t.Fatalf("read the parties %q names: %v", body, err)
 	}
@@ -187,7 +188,7 @@ func TestACommentEditThatAddsAReferenceThatIsNoDeliveryTargetStoresItAndSendsNot
 	before := readMentionLedger(t, database, created.ID)
 
 	body := "Ask [w](dispatch://agent/a(b)c)tail to re-run it."
-	if _, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins)); err == nil {
+	if _, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins)); err == nil {
 		t.Fatalf("the body %q names only parties a delivery route takes; this row needs one no route takes", body)
 	}
 	edited := editMentionedComment(t, handler, created.ID, body)

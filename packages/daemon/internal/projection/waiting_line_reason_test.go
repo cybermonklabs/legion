@@ -175,7 +175,7 @@ func TestWaitingLineReasonCountsNothingBeyondItsOwnEntry(t *testing.T) {
 	starting := record.LineEntry{Issue: record.Issue{Key: "LEGION-11", Tree: "LEGION-10", Rank: "N", Priority: record.P1},
 		Kind: record.LineFirstPhase, Band: "P1", Priority: record.P1, Part: record.PartStarting, PartPlace: 1}
 	if got, want := waitingLineReason(returned, 3, 2), "Its work came back at 2026-11-10T15:11:32Z. "+
-		"It waits at P1, its own priority. It is 2nd of 3 issues at P1 whose work came back, and they take the free slots before the issues at P1 that have not started."; got != want {
+		"It waits at P1, its own priority. It is 2nd of 3 issues at P1 whose work came back, and it takes a free slot before the issues at P1 that have not started."; got != want {
 		t.Fatalf("the returned member's reason = %q, want %q", got, want)
 	}
 	if got, want := waitingLineReason(starting, 2, 3), "It has not started. It waits at P1, its own priority. It is 1st of 2 issues at P1 that have not started, "+

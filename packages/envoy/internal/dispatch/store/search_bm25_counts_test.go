@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/lockwaittest"
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 )
 
 const bm25StoredCountsQuery = `select lexemes::text || counts::text || length::text || stamp from search_items_bm25_terms where kind = $1 and id = $2`
@@ -371,6 +372,58 @@ func TestBM25CountsFillStartsNewKindWithOneLongRow(t *testing.T) {
 	if err != nil || next.written != 1 || next.finished {
 		t.Fatalf("first document batch = %+v, error %v; want one write and unfinished", next, err)
 	}
+}
+
+type withoutNestedLoops struct{ explaintest.Beginner }
+
+func (db withoutNestedLoops) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := db.Beginner.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `set local enable_nestloop = off`); err != nil {
+		return nil, errors.Join(err, tx.Rollback(context.WithoutCancel(ctx)))
+	}
+	return tx, nil
+}
+
+const bm25CountsFillScanThatJoins = `
+	select s.kind, s.id, $3 or c.stamp is null
+	  from search_items s
+	  left join search_items_bm25_terms c on (c.kind, c.id) = (s.kind, s.id)
+	 where (s.kind, s.id) > ($1, $2)
+	 order by s.kind, s.id
+	 limit $4`
+
+// A join lets the planner read the counts from their first row up to the cursor in every batch, which
+// makes the pass quadratic in the number of long items. The planner takes such a plan only on tables
+// far larger than a test's, so the test forbids the nested loop that it would take here instead.
+func TestBM25CountsFillReadsTheCountsOfItsOwnBatchAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openMigratedTestStore(t, latestVersion)
+	seedSearchItemsExec(t, db, "comments", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		select 'comment', lpad(i::text, 4, '0'), now(), 'comment', i::text, 'small', ''::tsvector from generate_series(1, 5000) i`)
+	seedSearchItemsExec(t, db, "counts of each comment", `insert into search_items_bm25_terms (kind, id, lexemes, counts, length, stamp)
+		select kind, id, '{small}', '{1}', 1, 'a stamp' from search_items`)
+	seedSearchItemsExec(t, db, "statistics", `analyze search_items, search_items_bm25_terms`)
+	check := func(tb testing.TB, statement string) {
+		plan := explaintest.ExplainBuffered(tb, ctx, withoutNestedLoops{db.Pool},
+			explaintest.Statement{SQL: statement, Args: []any{"comment", "4000", false, BM25CountsFillBatch}}, "force_custom_plan", "json")
+		var read float64
+		for _, scan := range explaintest.ScanReads(tb, plan) {
+			if scan.Relation == "search_items_bm25_terms" {
+				read += scan.RowsRead
+			}
+		}
+		if read < 1 || read > BM25CountsFillBatch {
+			tb.Errorf("a batch of %d items read %.0f rows of counts, want one for each item at most:\n%s", BM25CountsFillBatch, read, plan)
+		}
+	}
+	check(t, bm25CountsFillScanQuery)
+	explaintest.RequireControlFails(t, "a batch that joins the counts", "the control",
+		"a batch that looks up its own items from one that reads the counts from the beginning", nil,
+		func(tb testing.TB) { check(tb, bm25CountsFillScanThatJoins) })
 }
 
 func TestNextBM25CountsFillBatchUsesActualWrites(t *testing.T) {

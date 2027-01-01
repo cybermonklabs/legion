@@ -116,19 +116,19 @@ func TestMeaningVectorOwnerRepairPreparedTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	gid := fmt.Sprintf("meaning_owner_repair_%d", tx.Conn().PgConn().PID())
+	gid := fmt.Sprintf("meaning_owner_repair_%d", BackendPID(tx))
 	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 		t.Fatal(err)
 	}
 	execFixture(t, ctx, db, "enqueue repair", `insert into meaning_vectors_owner_repairs(kind,owner_id) values ('issue','missing')`)
 	repairRun(t, db, 10, 0)
-	if _, err := tx.Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
+	if _, err := pgxConnOf(tx).Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
 		t.Fatal(err)
 	}
 	prepared := true
 	t.Cleanup(func() {
 		if prepared {
-			execFixture(t, ctx, db, "roll back prepared transaction", `rollback prepared '`+gid+`'`)
+			execScript(t, ctx, db, "roll back prepared transaction", `rollback prepared '`+gid+`'`)
 		}
 	})
 	var preparedAfterObservation bool
@@ -140,7 +140,7 @@ func TestMeaningVectorOwnerRepairPreparedTransaction(t *testing.T) {
 	if n := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); n != 1 {
 		t.Fatalf("prepared transaction lost queue row: %d", n)
 	}
-	execFixture(t, ctx, db, "commit prepared transaction", `commit prepared '`+gid+`'`)
+	execScript(t, ctx, db, "commit prepared transaction", `commit prepared '`+gid+`'`)
 	prepared = false
 	repairRun(t, db, 10, 1)
 }

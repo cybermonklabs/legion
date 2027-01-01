@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,16 +28,14 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ompsessions"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/rolestart"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/sandbox"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/stream"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/treelifecycle"
 )
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
@@ -50,7 +47,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 		}
 	}
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-pod-kind.sh", "First-message pod proof", nil)
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": burstableLiveRepository.String()}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": burstableLiveRepository.String()}, nil)
 	issue := firstMessageIssue(t, r, "First-message pod proof", false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 
@@ -128,7 +125,12 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	}
 	r.d = startDaemonLoggingFor(t, t, r.cfg, o, slog.New(r.daemon))
 	r.awaitReady(implementer)
+	_, implementerLaunch := firstMessageTaskAttempt(t, r, taskClient, issue, claim.RoleImplementer)
 	impl := firstMessagePodClaim(t, r, implementer)
+	if impl.Session != implementerLaunch.Session {
+		t.Fatalf("claim %s runs session %s, want session %s of the launch Dispatch confirmed for the implementer task",
+			implementer, impl.Session, implementerLaunch.Session)
+	}
 	pod := impl.Locator.Sandbox
 	if pod == nil || pod.Container != runtime.IssuePodContainer {
 		t.Fatalf("implementer locator is not an issue pod: %+v", impl.Locator)
@@ -187,43 +189,21 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	firstMessageMakeChecksReady(t, r, taskClient, issue, firstMessagePodRepository.head)
 	_, testLaunch := firstMessageTaskAttempt(t, r, taskClient, issue, claim.RoleTester)
 	_, reviewLaunch := firstMessageTaskAttempt(t, r, taskClient, issue, claim.RoleReviewer)
-	firstMessagePodInput(t, r, sessions, tester, text, pod)
-	firstMessagePodInput(t, r, sessions, reviewer, comment, pod)
+	firstMessagePodInput(t, r, sessions, tester, testLaunch.Session, text, pod)
+	firstMessagePodInput(t, r, sessions, reviewer, reviewLaunch.Session, comment, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, reviewer, pod)
+	repository := ghrepo.MustParse(strings.ToLower(firstMessagePodRepository.name))
+	worktree, err := rolestart.WorkspaceDir(repository, issue)
+	if err != nil {
+		t.Fatalf("find the issue's worktree: %v", err)
+	}
+	firstMessagePodKeptOnce(t, r, sessions, tester, testLaunch.Session, text, worktree)
+	firstMessagePodKeptOnce(t, r, sessions, reviewer, reviewLaunch.Session, comment, worktree)
 	if r.claim(tester).Session != testLaunch.Session || r.claim(reviewer).Session != reviewLaunch.Session {
 		t.Fatal("the issue pod did not deliver the messages to the sessions Dispatch authorized")
 	}
 	firstMessagePodSessionCount(t, r, 3)
-}
-
-func seedFirstMessagePod(t *testing.T, r *rig, issue string) {
-	t.Helper()
-	ctx := context.Background()
-	r.board.show(issue, "in_progress")
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: issue, Repo: burstableLiveRepository.String(), DefaultBranch: "master", GitHubRepo: burstableLiveRepository.String(),
-			Tree: issue, Project: r.cfg.Project, Title: "First-message pod proof", Phase: phase.Implementing, Generation: 1,
-			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true}, phase.Implementing); err != nil {
-			return err
-		}
-		return r.admit(ctx, tx, issue)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow); err != nil {
-		t.Fatal(err)
-	}
-	token := r.token(issue, claim.RoleImplementer)
-	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("pod-proof-" + randomSuffix(t)), ServingGeneration: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "pod-proof-" + randomSuffix(t), Task: "Implement the issue.", PlanTask: "p", Generation: 1,
-		Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	writePrompt(t, r.cfg, token)
 }
 
 func firstMessagePodSessionCount(t *testing.T, r *rig, want int) {
@@ -248,33 +228,54 @@ func firstMessagePodClaim(t *testing.T, r *rig, token claim.Token) supervise.Cla
 	return got
 }
 
-func firstMessagePodInput(t *testing.T, r *rig, sessions *ompsessions.Conn, token claim.Token, text string, pod *runtime.SandboxLocator) {
+func firstMessagePodInput(t *testing.T, r *rig, sessions *ompsessions.Conn, token claim.Token, session, text string, pod *runtime.SandboxLocator) {
 	t.Helper()
-	r.await("the original first message in the pod session for "+string(token), 10*time.Minute, func() bool {
+	r.await("the kept message in the pod session for "+string(token), 10*time.Minute, func() bool {
 		c, found := firstMessageRecordedClaim(t, r, token)
 		if !found || c.SessionFile == "" || c.Locator == nil || c.Locator.Sandbox == nil {
 			return false
 		}
+		if c.Session != session {
+			t.Fatalf("claim %s runs session %s, want session %s of the launch Dispatch confirmed", token, c.Session, session)
+		}
 		if c.Locator.Sandbox.PodUID != pod.PodUID {
 			t.Fatalf("%s runs in pod %s, want issue pod %s", token, c.Locator.Sandbox.PodUID, pod.PodUID)
 		}
-		content, ok, err := ompsessions.Read(testwait.Context(t), sessions, c.SessionFile)
-		if err != nil {
-			t.Fatalf("read pod session %s: %v", c.SessionFile, err)
-		}
-		if !ok {
-			return false
-		}
-		inputs := sessionsReadTranscript(content).inputs
-		if len(inputs) == 0 {
-			return false
-		}
-		first := inputs[0]
-		if !strings.Contains(first, text) {
-			t.Fatalf("first work input of %s = %q, want %q", token, first, text)
-		}
-		return true
+		kept, ok := firstMessagePodKept(t, sessions, c, text)
+		return ok && kept > 0
 	})
+}
+
+func firstMessagePodKeptOnce(t *testing.T, r *rig, sessions *ompsessions.Conn, token claim.Token, session, text, worktree string) {
+	t.Helper()
+	c, found := firstMessageRecordedClaim(t, r, token)
+	if !found || c.Session != session || c.SessionFile == "" {
+		t.Fatalf("after its start settled, claim %s runs session %q with session file %q (found %t), want session %s of the launch Dispatch confirmed",
+			token, c.Session, c.SessionFile, found, session)
+	}
+	kept, ok := firstMessagePodKept(t, sessions, c, text)
+	if !ok || kept != 1 {
+		t.Fatalf("after its start settled, the pod session %s of %s holds %q %d times (stored: %t), want once", session, token, text, kept, ok)
+	}
+	header, found, err := ompsessions.DescribeHead(testwait.Context(t), sessions, c.SessionFile)
+	if err != nil || !found || header.Cwd != worktree {
+		t.Fatalf("the pod session %s of %s ran in %q (stored: %t, error: %v), want issue worktree %q",
+			session, token, header.Cwd, found, err, worktree)
+	}
+	t.Logf("session %s of %s read its first message once in issue worktree %s", session, token, header.Cwd)
+}
+
+func firstMessagePodKept(t *testing.T, sessions *ompsessions.Conn, c supervise.Claim, text string) (int, bool) {
+	t.Helper()
+	content, ok, err := ompsessions.Read(testwait.Context(t), sessions, c.SessionFile)
+	if err != nil {
+		t.Fatalf("read pod session %s: %v", c.SessionFile, err)
+	}
+	kept := 0
+	for _, input := range sessionsReadTranscript(content).inputs {
+		kept += strings.Count(input, text)
+	}
+	return kept, ok
 }
 
 func firstMessagePodOneProcess(t *testing.T, r *rig, kubeconfig, kubecontext string, token claim.Token, pod *runtime.SandboxLocator) {
@@ -289,21 +290,14 @@ func firstMessagePodOneProcess(t *testing.T, r *rig, kubeconfig, kubecontext str
 	if c.Locator.Sandbox.PodUID != pod.PodUID || c.Locator.Sandbox.Generation != 1 {
 		t.Fatalf("%s locator after message = %+v; want first generation in issue pod %s", token, c.Locator, pod.PodUID)
 	}
-	wantAgent := "step:2:p"
-	if c.Role == claim.RoleReviewer {
-		wantAgent = "step:3:p"
-	}
-	if string(c.SessionAgent) != wantAgent {
-		t.Fatalf("%s agent = %q, want %q", token, c.SessionAgent, wantAgent)
-	}
-	if c.Pending != nil || c.GivenEntry != 0 || c.ServedEntry != 0 {
-		t.Fatalf("%s was given a premature phase task: pending=%+v given=%d served=%d", token, c.Pending, c.GivenEntry, c.ServedEntry)
+	if c.GivenEntry != 0 || c.ServedEntry != 0 {
+		t.Fatalf("%s was given a plan entry: given=%d served=%d", token, c.GivenEntry, c.ServedEntry)
 	}
 }
 
 func firstMessagePodRoles(t *testing.T, kubeconfig, kubecontext, namespace, pod string) map[string]int {
 	t.Helper()
-	out, err := exec.Command("kubectl", "--kubeconfig", kubeconfig, "--context", kubecontext, "-n", namespace,
+	out, err := exec.CommandContext(testwait.Context(t), "kubectl", "--kubeconfig", kubeconfig, "--context", kubecontext, "-n", namespace,
 		"exec", pod, "-c", runtime.IssuePodContainer, "--", "ps", "-eo", "pid=,args=").CombinedOutput()
 	if err != nil {
 		t.Fatalf("list issue-pod processes: %v\n%s", err, out)

@@ -1,0 +1,135 @@
+package stores
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/jsonobject"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+)
+
+// CopyPosition names a mailbox copy and its source log number. LogID is set only where that number
+// counts under another log than the record's, so whoever changes LogSeq sets or clears it too.
+type CopyPosition struct {
+	Seq    uint64 `json:"seq"`
+	LogSeq uint64 `json:"log_seq"`
+	LogID  string `json:"log_id,omitempty"`
+
+	fields Fields
+}
+
+// UnmarshalJSON keeps the fields that this build does not know for the next write.
+func (p *CopyPosition) UnmarshalJSON(body []byte) (err error) {
+	type plain CopyPosition
+	p.fields, err = jsonobject.DecodeInto(body, (*plain)(p))
+	return err
+}
+
+// MarshalJSON writes the unknown fields back beside the known ones.
+func (p CopyPosition) MarshalJSON() ([]byte, error) {
+	type plain CopyPosition
+	return jsonobject.EncodeFrom(p.fields, plain(p))
+}
+
+// Session retains fields whose detailed policy belongs to the mail rules as their original JSON.
+type Session struct {
+	MailboxID          string          `json:"mailbox_id"`
+	LogID              string          `json:"log_id"`
+	RecordsID          string          `json:"records_id"`
+	FanoutID           string          `json:"fanout_id"`
+	Place              CopyPosition    `json:"place"`
+	Handled            json.RawMessage `json:"handled,omitempty"`
+	Gaps               json.RawMessage `json:"gaps,omitempty"`
+	PassedUnseen       json.RawMessage `json:"passed_unseen,omitempty"`
+	Refused            json.RawMessage `json:"refused,omitempty"`
+	ContextID          string          `json:"context_id,omitempty"`
+	WithheldNewest     json.RawMessage `json:"withheld_newest,omitempty"`
+	NotedLost          [][2]uint64     `json:"noted_lost,omitempty"`
+	MustAsk            json.RawMessage `json:"must_ask,omitempty"`
+	Late               json.RawMessage `json:"late,omitempty"`
+	GivenAgain         json.RawMessage `json:"given_again,omitempty"`
+	LastGivenAgain     json.RawMessage `json:"last_given_again,omitempty"`
+	Unfinished         []string        `json:"unfinished,omitempty"`
+	StatedRecordsID    string          `json:"stated_records_id,omitempty"`
+	OthersPlace        json.RawMessage `json:"others_place,omitempty"`
+	OthersPassedUnseen json.RawMessage `json:"others_passed_unseen,omitempty"`
+	MaybeUpTo          json.RawMessage `json:"maybe_up_to,omitempty"`
+	PlaceSetFor        uint64          `json:"place_set_for,omitempty"`
+	FirstListOpen      bool            `json:"first_list_open,omitempty"`
+	Fields             Fields          `json:"-"`
+}
+
+// DecodeSession rejects an unknown version without discarding the record's unknown fields.
+func DecodeSession(body []byte) (Session, error) {
+	var value Session
+	fields, err := decodeValue("session", body, &value)
+	if err != nil {
+		return Session{}, err
+	}
+	if _, ok := fields["place"]; !ok {
+		return Session{}, errors.New("stores: the session record has no place")
+	}
+	if value.MailboxID == "" || value.LogID == "" || value.RecordsID == "" || value.FanoutID == "" ||
+		value.Place.Seq > native.JSONSequenceMax || value.Place.LogSeq > native.JSONSequenceMax || (value.Place.Seq == 0 && value.Place.LogSeq != 0) {
+		return Session{}, errors.New("stores: session identities or place are malformed")
+	}
+	if err := checkNotedLost(fields["noted_lost"]); err != nil {
+		return Session{}, err
+	}
+	value.Fields = fields
+	return value, nil
+}
+
+func checkNotedLost(raw json.RawMessage) error {
+	if raw == nil {
+		return nil
+	}
+	var ranges [][]uint64
+	if err := json.Unmarshal(raw, &ranges); err != nil {
+		return err
+	}
+	if len(ranges) > notedLostMaxRanges || slices.ContainsFunc(ranges, func(lost []uint64) bool {
+		return len(lost) != 2 || !inRange(lost[0]) || !inRange(lost[1]) || lost[1] < lost[0]
+	}) {
+		return errors.New("stores: noted losses are malformed or exceed the stored bounds")
+	}
+	return nil
+}
+
+// EncodeSession keeps unknown fields while changing the modeled session fields.
+func EncodeSession(value Session) ([]byte, error) {
+	body, err := encodeValue(value.Fields, value)
+	if err == nil {
+		_, err = DecodeSession(body)
+	}
+	return body, err
+}
+
+// ReadSession reads the session's record under the records store's present identity.
+func (s *Store) ReadSession(ctx context.Context, session string) (Record, Session, error) {
+	key, err := recordKey("session", session)
+	if err != nil {
+		return Record{}, Session{}, err
+	}
+	record, err := s.ReadRecord(ctx, key)
+	if err != nil || record.Value.Data == nil {
+		return record, Session{}, err
+	}
+	value, err := DecodeSession(record.Value.Data)
+	return record, value, err
+}
+
+// WriteSession retains the revision and identity from the caller's reading.
+func (s *Store) WriteSession(ctx context.Context, timeout time.Duration, at Record, value Session, priorUnanswered bool) (RecordWrite, error) {
+	if err := keyKind(at.Key, "session"); err != nil {
+		return RecordWrite{}, err
+	}
+	body, err := EncodeSession(value)
+	if err != nil {
+		return RecordWrite{}, err
+	}
+	return s.WriteRecord(ctx, timeout, at, body, priorUnanswered)
+}

@@ -57,7 +57,7 @@ func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testi
 	service, id := newResidentReadService(t, calloutsDocument)
 	newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	waitForLandedAppends(t, service, id)
-	installAtFirstWriteCheck(t, service)
+	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	uploaded := strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1)
 	var answered string
 	if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
@@ -67,7 +67,7 @@ func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testi
 		}
 		answered = stored.Markdown
 		ledger := ledgerFrom(ctx)
-		_, err = ledger.QueueVersion(ctx, id, stored.Markdown, []model.Actor{reuseAgent}, nil, ledger.SchemaVersionOf(id, stored.Markdown))
+		_, err = ledger.QueueVersion(ctx, id, stored, []model.Actor{reuseAgent}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("an upload an install overtook answered %v, want it taken", err)
@@ -94,7 +94,7 @@ func TestASeedsVersionQueuedAfterATighteningInstallKeepsTheSeedsStamp(t *testing
 			t.Fatalf("install the schema whose callout holds paragraphs alone: %v", err)
 		}
 		ledger := ledgerFrom(ctx)
-		_, err = ledger.QueueVersion(ctx, id, stored.Markdown, []model.Actor{seeder}, nil, ledger.SchemaVersionOf(id, stored.Markdown))
+		_, err = ledger.QueueVersion(ctx, id, stored, []model.Actor{seeder}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("the seed and its version answered %v, want them taken", err)
@@ -488,7 +488,7 @@ func TestAnEditAnInstallOvertakesNamesTheBlockOfItsSecondRunOnTheCommentItOrphan
 	}
 	runs := 0
 	service.afterLiveChange = func() { runs++ }
-	installAtFirstWriteCheck(t, service)
+	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	if _, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: ", bravo"}}, reuseAgent, nil); err != nil {
 		t.Fatalf("the edit an install overtook answered %v, want it taken", err)
 	}

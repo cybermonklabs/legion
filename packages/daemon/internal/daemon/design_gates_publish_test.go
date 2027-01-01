@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
+
 	"github.com/cybermonklabs/legion/packages/daemon/internal/admit"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
@@ -45,22 +47,6 @@ type gatePublishDispatch struct {
 	puts    []gatePublished
 	answers []error
 	t       testing.TB
-}
-
-func (d *gatePublishDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-
-func (d *gatePublishDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-
-func (d *gatePublishDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-
-func (d *gatePublishDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
 }
 
 func (d *gatePublishDispatch) PutDesignGates(_ context.Context, key string, gates []dispatch.DesignGateDocument, open *bool) error {
@@ -117,8 +103,8 @@ func (d *gatePublishDispatch) Approval(context.Context, string) (dispatch.Approv
 func (d *gatePublishDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
-func (d *gatePublishDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *gatePublishDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *gatePublishDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil

@@ -135,13 +135,28 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	unknown := func() (string, any, error) {
 		return answered(listenerwire.DispatchOutcomeUnknown, listenerwire.SendsResolveAnswer{Error: contracts.NoLiveSession + " " + request.SessionID})
 	}
+	if err := taskSubagentRefusal(request.Envelope.SourceSession, request.SessionID, false); err != nil {
+		return "", nil, d.refusedSend(err)
+	}
 	switch {
-	case isTaskSubagentAddress(request.SessionID):
-		return "", nil, errBadEndpointRequest("a task subagent's address takes plain direct agent messages alone")
+	case request.Envelope.Role != "":
+		return "", nil, errBadEndpointRequest("envelope.role is refused: no send for a role goes through this endpoint")
 	case contracts.TakeoverTarget(request.SessionID):
 		return "", nil, errBadEndpointRequest("session_id is reserved for the listener's takeover copies")
 	case !natsgrant.SessionToken(request.SessionID):
 		return unknown()
+	}
+	if refusal := blankSenderRefusal(request.Envelope.SourceSession); refusal != "" {
+		return "", nil, errBadEndpointRequest(refusal)
+	}
+	if request.Project != nil {
+		if refusal := sendProjectRefusal(request.Envelope.Source, *request.Project); refusal != "" {
+			return "", nil, errBadEndpointRequest(refusal)
+		}
+	}
+	msgID := bus.KeyedMsgID(request.Envelope, contracts.LegacyAgentSubject(request.SessionID))
+	if err := sendRefusal(d, request.Envelope, request.Subject, msgID, nil); err != nil {
+		return "", nil, d.refusedSend(err)
 	}
 	ended, err := beginReports(d)
 	if err != nil {
@@ -163,15 +178,8 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, &read)
 	}
 	decision, err := decideSend(ctx, d, &target, duty)
-	if errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrTooLarge) {
-		var finished *finishedBodyLimitError
-		if errors.As(err, &finished) {
-			d.finishedBodyRefused.Inc()
-		}
-		return "", nil, errBadEndpointRequest(err.Error())
-	}
 	if err != nil {
-		return "", nil, err
+		return "", nil, d.refusedSend(err)
 	}
 	if decision.wakeOwed {
 		reportAgentWake(d, logger, request.SessionID, bus.MsgIDKey(request.Envelope), read)
@@ -187,10 +195,26 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	}
 	connection := target.connection(ctx, d, logger)
 	var answer listenerwire.SendsResolveAnswer
-	if epoch, streamID := directSendReceiver(ctx, d, target, request.Envelope, request.DirectSend, request.ConnectedOnly); epoch != "" {
+	if epoch, streamID := directSendReceiver(ctx, d, logger, target, request.Envelope, request.DirectSend, request.ConnectedOnly, d.clk().Now().Add(directSendProofWriteBudget)); epoch != "" {
 		answer.DirectSend = &listenerwire.DirectSendReceiver{Epoch: epoch, StreamID: streamID}
 	}
 	return answered(connection, answer)
+}
+
+// refusedSend makes err the request's own fault where the send route answers it with a 400, a 403 or a 413.
+func (d *listenerDeps) refusedSend(err error) error {
+	var refused *errSendRefused
+	if errors.As(err, &refused) {
+		return errBadEndpointRequest(refused.text)
+	}
+	if !errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrTooLarge) {
+		return err
+	}
+	var finished *finishedBodyLimitError
+	if errors.As(err, &finished) {
+		d.finishedBodyRefused.Inc()
+	}
+	return errBadEndpointRequest(err.Error())
 }
 
 func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.SendsResolveReadRequest) (string, any, error) {

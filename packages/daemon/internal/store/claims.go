@@ -70,7 +70,7 @@ const claimColumnsBeforeBootRelaunch = `select c.token, c.project, c.tree, c.iss
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
 	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
-const claimColumns = claimColumnsBeforeBootRelaunch + `, c.boot_relaunch_owed`
+const claimColumns = claimColumnsBeforeBootRelaunch + `, c.boot_relaunch_owed, c.exhausted_at, c.end_cause`
 const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 const claimSelect = claimColumns + claimFrom
 
@@ -354,6 +354,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		}
 		endedWork = encoded
 	}
+	var endCause []byte
+	if c.EndCause.Kind != "" {
+		encoded, err := json.Marshal(c.EndCause)
+		if err != nil {
+			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode the cause of its last end: %w", c.Token, err)
+		}
+		endCause = encoded
+	}
 	sessionRun, err := json.Marshal(c.SessionRun)
 	if err != nil {
 		return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its session's run: %w", c.Token, err)
@@ -437,12 +445,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
-		release_stopped, terminal_capability_hash, terminal_capability_generation, stopped_start_row, native_task_start_binding, boot_relaunch_owed)
+		release_stopped, terminal_capability_hash, terminal_capability_generation, stopped_start_row, native_task_start_binding, boot_relaunch_owed,
+		exhausted_at, end_cause)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101, $102::jsonb)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -522,10 +531,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		death_charged = excluded.death_charged,
 		failure_cause = excluded.failure_cause,
 		failed_at = excluded.failed_at,
+		exhausted_at = excluded.exhausted_at,
 		pending_cause = excluded.pending_cause,
 		leak_check_cause = excluded.leak_check_cause,
 		ended_work = excluded.ended_work,
 		end_kept_task = excluded.end_kept_task,
+		end_cause = excluded.end_cause,
 		release_stopped = excluded.release_stopped,
 		session_run = excluded.session_run,
 		handshake_entry = excluded.handshake_entry,
@@ -601,7 +612,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		updated_at = now()
 		returning claims.over`,
 		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), int64(c.TreeEpoch),
-		c.Session, c.SessionFile, locator, string(c.State), c.Failure,
+		c.Session, c.SessionFile, locator, storedClaimState(c.State), c.Failure,
 		c.Budgets.LaunchFailures, c.Budgets.Deaths, c.Budgets.PromptFailures, c.Budgets.PromptRetires,
 		c.BootTokenHash, c.CapabilityHash, c.UncertainStreak, c.LastStartRow, int64(c.ServingGeneration), c.GivenEntry, c.ServedEntry,
 		enrollmentID, enrollmentIncarnation,
@@ -624,12 +635,37 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
-		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled,
+		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled, exhaustedAtOf(c), endCause,
 	).Scan(&over)
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
 	return over, nil
+}
+
+// A claim that spent its budget is stored as 'failed' with exhausted_at set, so that a released daemon
+// that knows no 'exhausted' state reads it as the failed claim it was before.
+func storedClaimState(state supervise.ClaimState) string {
+	if state == supervise.StateExhausted {
+		return string(supervise.StateFailed)
+	}
+	return string(state)
+}
+
+func exhaustedAtOf(c supervise.Claim) *time.Time {
+	if c.State != supervise.StateExhausted {
+		return nil
+	}
+	return instant(c.FailedAt)
+}
+
+// A released daemon that fails the claim again writes its own failed_at and leaves exhausted_at as it was, so
+// the mark names the failure it was written with only while the two times agree.
+func claimStateOf(state string, exhaustedAt, failedAt *time.Time) supervise.ClaimState {
+	if state == string(supervise.StateFailed) && exhaustedAt != nil && failedAt != nil && exhaustedAt.Equal(*failedAt) {
+		return supervise.StateExhausted
+	}
+	return supervise.ClaimState(state)
 }
 
 func refusedRow(rule, format string, args ...any) error {
@@ -761,7 +797,7 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 	if hasBootRelaunch {
 		return nil, err
 	}
-	return read(claimColumnsBeforeBootRelaunch + `, false` + claimFrom)
+	return read(claimColumnsBeforeBootRelaunch + `, false, null::timestamptz, null::jsonb` + claimFrom)
 }
 
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
@@ -1435,7 +1471,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		deathDigest, failureDigest                           []byte
 		outcomes                                             []byte
 		abandoned                                            []byte
-		endedWork                                            []byte
+		endedWork, endCause                                  []byte
 		sessionRun                                           []byte
 		updateOpened, updateTasked                           *time.Time
 		updateSignalled, updateTold                          *time.Time
@@ -1472,6 +1508,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		startOwed                                            *time.Time
 		wakePlace, answeredModel                             []byte
 		terminalCapabilityGeneration                         int64
+		exhaustedAt                                          *time.Time
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
@@ -1504,7 +1541,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
-		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &c.BootRelaunchOwed)
+		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &c.BootRelaunchOwed, &exhaustedAt, &endCause)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1544,7 +1581,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	if len(c.Readmissions) == 0 {
 		c.Readmissions = nil
 	}
-	c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), supervise.ClaimState(state)
+	c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), claimStateOf(state, exhaustedAt, failedAt)
 	c.FailureCause, c.PendingCause = supervise.FailureCause(cause), supervise.FailureCause(pendingCause)
 	c.FailedAt = orZero(failedAt)
 	c.Generation, c.TreeEpoch, c.ServingGeneration = uint64(generation), uint64(treeEpoch), uint64(servingGeneration)
@@ -1574,6 +1611,11 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	if endedWork != nil {
 		if err := json.Unmarshal(endedWork, &c.EndedWork); err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: decode what its last let-go ended: %w", token, err)
+		}
+	}
+	if endCause != nil {
+		if err := json.Unmarshal(endCause, &c.EndCause); err != nil {
+			return supervise.Claim{}, fmt.Errorf("read claim %s: decode the cause of its last end: %w", token, err)
 		}
 	}
 	if err := json.Unmarshal(sessionRun, &c.SessionRun); err != nil {

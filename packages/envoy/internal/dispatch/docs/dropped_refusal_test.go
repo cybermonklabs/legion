@@ -36,10 +36,10 @@ func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T
 	t.Parallel()
 	parked := parkRefusal(t, deletedDocumentRefusal)
 	service, artifactID := parked.service, parked.artifactID
-	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
 	typeOver(t, parked.alice, refusedKeystrokeText, laterKeystrokeText)
 	testwait.Until(t, "alice's keystroke to be handed to the room's persistence and held there", func() (int, bool) {
 		return 0, !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
@@ -61,7 +61,7 @@ func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T
 	if !service.hasDurableAppend(artifactID) {
 		t.Fatalf("alice's held append finished before the restore committed, so the restore's write met no queued keystroke and nothing here is tested")
 	}
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 	waitForLandedAppends(t, service, artifactID)
 	if stored := storedMarkdown(t, parked.database, artifactID); !strings.Contains(stored, "Written by the restore.") {
 		t.Fatalf("the store renders %q, without the restore's own write", stored)

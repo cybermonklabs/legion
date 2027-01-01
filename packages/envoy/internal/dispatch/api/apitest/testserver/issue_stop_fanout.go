@@ -21,7 +21,7 @@ func (rig *LegionStatusRig) IssueIn(t *testing.T, project, parent, status string
 	if parent != "" {
 		body["parent"] = parent
 	}
-	created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)
+	created := rig.AsPerson(t, http.MethodPost, "/api/v2/issues", body)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("make an issue in %s: status=%d body=%s", project, created.Code, created.Body.String())
 	}
@@ -34,7 +34,7 @@ func (rig *LegionStatusRig) IssueIn(t *testing.T, project, parent, status string
 
 func (rig *LegionStatusRig) MoveAsPerson(t *testing.T, key, status string) model.Issue {
 	t.Helper()
-	moved := rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status})
+	moved := rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": status})
 	if moved.Code != http.StatusOK {
 		t.Fatalf("move %s to %s: status=%d body=%s", key, status, moved.Code, moved.Body.String())
 	}

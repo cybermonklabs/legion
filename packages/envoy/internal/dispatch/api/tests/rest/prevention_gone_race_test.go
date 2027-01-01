@@ -16,6 +16,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs/refsindex"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -45,7 +46,7 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		t.Fatalf("take the owner lock of the check's document: %v", err)
 	}
 	const kept = "A paragraph the next version keeps."
-	_, won, stated, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, rig.OtherIssueDocumentID, 2, time.Now().UTC(), kept+"\n",
+	_, won, stated, err := refsindex.IndexBlocks(ctx, tx, versions.HeadForm, rig.OtherIssueDocumentID, 2, time.Now().UTC(), kept+"\n",
 		[]pmdoc.BlockOffset{{ID: "kept", Type: "paragraph", From: 0, To: len(kept)}}, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version 2 of the check's document: %v", err)

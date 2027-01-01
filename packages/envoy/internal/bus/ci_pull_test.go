@@ -333,35 +333,64 @@ func TestACIPullLeavesWhatAnotherConsumerDelivered(t *testing.T) {
 	first.RequireOneLine(t, log.String())
 }
 
+func requireNothingOn(t *testing.T, client *Client, subject string) func() {
+	t.Helper()
+	conn := client.ConnectedConn()
+	sub, err := conn.SubscribeSync(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := conn.FlushWithContext(rowWait(t)); err != nil {
+			t.Error(err)
+		}
+		if arrived, _, err := sub.Pending(); err != nil || arrived != 0 {
+			t.Errorf("%d messages arrived on %s, %v; want none", arrived, subject, err)
+		}
+	}
+}
+
 func TestACIPullTakesNoStoredMessageForAnAnswerOfTheServer(t *testing.T) {
 	t.Parallel()
-	store := func(t *testing.T, client *Client) uint64 {
-		t.Helper()
-		stored, err := client.JS().PublishMsg(&nats.Msg{Subject: ciPullTestSubject, Header: nats.Header{"Status": {"503"}}})
-		if err != nil {
-			t.Fatalf("publish: %v", err)
+	const stalled = "ci.pull.stalled"
+	for _, row := range []struct {
+		name   string
+		header nats.Header
+	}{
+		{"503", nats.Header{"Status": {"503"}}},
+		{"a stalled heartbeat", nats.Header{"Status": {"100"}, "Description": {"Idle Heartbeat"}, "Nats-Consumer-Stalled": {stalled}}},
+	} {
+		store := func(t *testing.T, client *Client) uint64 {
+			t.Helper()
+			stored, err := client.JS().PublishMsg(&nats.Msg{Subject: ciPullTestSubject, Header: row.header})
+			if err != nil {
+				t.Fatalf("publish: %v", err)
+			}
+			return stored.Sequence
 		}
-		return stored.Sequence
-	}
-	t.Run("the durable's own", func(t *testing.T) {
-		t.Parallel()
-		client := ciPullClient(t, true)
-		for _, own := range []uint64{store(t, client), publishCIRun(t, client, 1)} {
-			requireOwn(t, testwait.Receive(t, "the pull's answer", fetchBeside(t, client, 1)), own)
-		}
-		testwait.Until(t, "both messages to be confirmed", func() (CIConsumerState, bool) {
-			info, err := client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
-			return info, err == nil && info.NumPending == 0 && info.NumAckPending == 0
+		t.Run(row.name+", the durable's own", func(t *testing.T) {
+			t.Parallel()
+			client := ciPullClient(t, true)
+			defer requireNothingOn(t, client, stalled)()
+			for _, own := range []uint64{store(t, client), publishCIRun(t, client, 1)} {
+				requireOwn(t, testwait.Receive(t, "the pull's answer", fetchBeside(t, client, 1)), own)
+			}
+			testwait.Until(t, "both messages to be confirmed", func() (CIConsumerState, bool) {
+				info, err := client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
+				return info, err == nil && info.NumPending == 0 && info.NumAckPending == 0
+			})
 		})
-	})
-	t.Run("another consumer's", func(t *testing.T) {
-		t.Parallel()
-		client := ciPullClient(t, false)
-		addPullConsumer(t, client, "ci-pull-other", nats.DeliverAllPolicy)
-		store(t, client)
-		addPullConsumer(t, client, ciPullTestDurable, nats.DeliverNewPolicy)
-		fetchPastAnothers(t, client, testnats.Connect(t, testnats.URL(t)), "ci-pull-other", 1)
-	})
+		t.Run(row.name+", another consumer's", func(t *testing.T) {
+			t.Parallel()
+			client := ciPullClient(t, false)
+			defer requireNothingOn(t, client, stalled)()
+			addPullConsumer(t, client, "ci-pull-other", nats.DeliverAllPolicy)
+			store(t, client)
+			addPullConsumer(t, client, ciPullTestDurable, nats.DeliverNewPolicy)
+			fetchPastAnothers(t, client, testnats.Connect(t, testnats.URL(t)), "ci-pull-other", 1)
+		})
+	}
 }
 
 // While one message is in flight and another waits, more pulls can wait than messages. The server

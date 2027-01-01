@@ -1,0 +1,124 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "route",
+    srcs = [
+        "apply.go",
+        "body.go",
+        "chain.go",
+        "gap.go",
+        "id.go",
+        "index.go",
+        "route.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/route",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "route_test",
+    size = "small",
+    srcs = [
+        "assembly_test.go",
+        "bench_test.go",
+        "id_test.go",
+        "no_nats_test.go",
+        "route_test.go",
+    ],
+    data = ["//packages/contracts:fixtures/envoy-native/publisher-source.json"],  # keep
+    embed = [":route"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+_ID_CONTROLS = [
+    ("copy-id-per-mailbox", "two copies of one message, of two kinds, give one id", "false", "true"),
+    ("gap-id-from-write-time", "a gap written again gets the same id", "false", "true"),
+    ("gap-without-change", "two stays", "true", "false"),
+    ("gap-without-last-lost", "a last lost number present and absent", "true", "false"),
+    ("gap-without-log-id", "one last lost number under two log identities", "true", "false"),
+    ("gap-without-reason", "two reasons", "true", "false"),
+    ("gap-without-session", "two sessions' gaps", "true", "false"),
+    ("gap-without-since", "two since values", "true", "false"),
+    ("log-number-in-id", "a message with an event id after a restore of the log", "false", "true"),
+    ("no-length-prefix", "a text moved across the subject's end gives another id", "true", "false"),
+    ("one-tag", "the message rule and the marker rule give two ids for equal fields", "true", "false"),
+    ("position-digest", "a stated sender with no Nats-Msg-Id after a restore of the log", "false", "true"),
+    ("removed-entry-number", "a project_removed word written back under a new log identity, number and time", "false", "true"),
+    ("removed-time-not-entry", "a project_removed word written back under a new log identity, number and time", "false", "true"),
+    ("removed-without-project", "two projects", "true", "false"),
+    ("removed-without-session", "two sessions' words", "true", "false"),
+    ("removed-without-write-id", "two removing entries", "true", "false"),
+]
+
+# keep
+_CONTROLS = [(
+    fault,
+    "TestMessageIDs",
+    "message id vector \"%s\": ids equal %s, want %s" % (vector, got, want),
+) for fault, vector, got, want in _ID_CONTROLS] + [
+    ("short-id", "TestMessageIDs", "message id vector \"a gap\": id is not 64 lowercase hex characters"),
+    ("size-before-cut", "TestRecipientCutPrecedesTheSizeDecision", "recipient cut became too_large:"),
+    ("uncut-body-stored", "TestACopyIsStoredWithoutTheTextItQuotesOfAnotherProject", "the copy of a session without PRIV holds PRIV's text:"),
+    ("listener-fields-kept", "TestACopyHoldsNothingThatDispatchStoresForItsServersAlone", "the copy of ses_b holds"),
+    ("github-body-kept", "TestGitHubsBodyDoesNotCountInTheSize", "bytes alone became [too_large], want one message"),
+    ("github-body-by-its-plain-name", "TestTheCopyBodyLeavesGitHubsBodyOut", "the copy of a message with the field \"github\\u005fbody\" holds"),
+    ("mention-keys-of-the-uncut-text", "TestACopyHoldsNothingThatItsReadersCutTookOut/message", "the message copy of ses_a holds \"ses_b\", which its cut takes out"),
+    ("word-of-the-uncut-text", "TestACopyHoldsNothingThatItsReadersCutTookOut/too_large", "the too_large copy of ses_a holds \"ses_hidden\", which its cut takes out"),
+    ("daemon-called-forged", "TestForgedMessagesGetNoCopy", "Forged = \"forged_source\", want \"\""),
+    ("dispatch-lane-not-copied", "TestDispatchLaneNamesOnlyItsDirectRecipient", "Dispatch lane direct copies = [], want [ses_a]"),
+    ("direct-lane-dropped-notice", "TestTheOtherSessionLanesGoOnceToTheNamedSessionByTheListThatCounts", "notice lane, under the older list: got [], want [ses_a in ctx-older]"),
+    ("direct-lane-dropped-merge-state", "TestTheOtherSessionLanesGoOnceToTheNamedSessionByTheListThatCounts", "merge-state lane, under the older list: got [], want [ses_a in ctx-older]"),
+    ("direct-lane-dropped-broker-wake", "TestTheOtherSessionLanesGoOnceToTheNamedSessionByTheListThatCounts", "broker-wake lane, under the older list: got [], want [ses_a in ctx-older]"),
+    ("dispatch-lane-by-interest", "TestDispatchLaneNamesOnlyItsDirectRecipient", "Dispatch lane direct copies = [ses_b], want [ses_a]"),
+    ("dispatch-lane-no-chain", "TestDispatchLaneFollowsTheChainAtTheLogPlace", "Dispatch lane did not follow handover:"),
+    ("dispatch-lane-chain-by-named-rights", "TestDispatchLaneGoesByTheRightsAtTheEndOfTheChain", "Dispatch lane, project form after the handover: got [ses_b in ctx-end], want [ses_b withheld]"),
+    ("dispatch-lane-no-project-dropped", "TestDispatchLaneGoesByTheRightsOfTheListThatCounts", "Dispatch lane, no-project form under the older list: got [], want [ses_a in ctx-older]"),
+    ("dispatch-lane-ignores-scope", "TestDispatchLaneGoesByTheRightsOfTheListThatCounts", "Dispatch lane, project form under the newer list: got [ses_a in ctx-newer], want [ses_a withheld]"),
+    ("program-mail-called-an-agents", "TestPublisherOfEachSourcesLanes", "publisherOf(notifications.team.program.deploys.started) = \"agent\", want \"program\""),
+    ("shared-lane-goes-to-dispatch", "TestPublisherOfEachSourcesLanes", "publisherOf(notifications.envoy.github_rate._none.legion-daemon) = \"dispatch\", want \"legion-daemon\""),
+    ("unsafe-too-large-summary", "TestTooLargeWordKeepsOnlyASafeSummary", "too_large summary = \"a summary\", want \"\""),
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        filter = case,
+        library = ":route",
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        test = ":route_test",
+    )
+    for fault, case, message in _CONTROLS
+]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/route/faults/"],
+    runs = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
+)

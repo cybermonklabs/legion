@@ -479,10 +479,11 @@ export interface RecordStateWriter extends ReplayStateWriter {
 export function claudeRecordStateWriter(
   runtime: ClaudeRecordRuntime,
   restored: ReplayStateFile,
+  earlier: Promise<void> = Promise.resolve(),
 ): RecordStateWriter {
   let newest = restored.consumer
   let saved = JSON.stringify(newest)
-  let writing: Promise<void> = Promise.resolve()
+  let writing = earlier
   const write = <T>(step: () => Promise<T>): Promise<T> => {
     const run = writing.then(step)
     writing = run.then(
@@ -497,8 +498,7 @@ export function claudeRecordStateWriter(
     inOrder: write,
     saved: async () => restored.state,
     append: (change) => runtime.append([runtime.record("follow-change", change)]),
-    appendIf: async (batch, may) =>
-      (await runtime.appendIf(batch, may)) ? undefined : await runtime.read(),
+    appendIf: runtime.appendIf,
   })
   return {
     ledger: ({ state }) => follows.save({ ...state, topics: rememberedTopics(state?.topics) }),
@@ -514,5 +514,7 @@ export function claudeRecordStateWriter(
       })
     },
     idle: () => writing,
+    state: () => ({ ledger: [], state: follows.newest() ?? restored.state, consumer: newest }),
+    areFollowsSaved: follows.isSaved,
   }
 }

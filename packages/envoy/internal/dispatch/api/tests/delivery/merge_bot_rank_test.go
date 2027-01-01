@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/deliveryrank"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
@@ -68,7 +67,7 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			got := api.MergeBotGroupV2OfForTest(group, test.viewer)
+			got := delivery.MergeBotGroupV2OfForTest(group, test.viewer)
 			if got.Judgement != 3 {
 				t.Errorf("the group's judgement = %d; want 3", got.Judgement)
 			}
@@ -130,7 +129,7 @@ func TestMergeBotRankAnswersTheInputsCompareRankOrdersBy(t *testing.T) {
 	}
 	read := func(viewer model.Viewer) []mergewindow.DeliveryRank {
 		t.Helper()
-		data, err := json.Marshal(api.MergeBotGroupV2OfForTest(group, viewer))
+		data, err := json.Marshal(delivery.MergeBotGroupV2OfForTest(group, viewer))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -180,11 +179,11 @@ func TestMergeBotRankAnswersTheInputsCompareRankOrdersBy(t *testing.T) {
 func TestMergeBotGroupsReturnsEachLeftOutHead(t *testing.T) {
 	t.Parallel()
 	group := mergebot.Group{LeftOut: []mergebot.LeftOut{
-		{Number: 10, Head: "head-10", Reason: mergebot.LeftOutCheckNotPassed, Check: "private-names", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-10", Project: "PRIV"}},
+		{Number: 10, Head: "head-10", Reason: mergebot.LeftOutCheckNotPassed, Check: "check-metadata", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-10", Project: "PRIV"}},
 		{Number: 11, Head: "head-11", Reason: mergebot.LeftOutFactNotRead},
 	}}
 	viewer := model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}
-	data, err := json.Marshal(api.MergeBotGroupV2OfForTest(group, viewer))
+	data, err := json.Marshal(delivery.MergeBotGroupV2OfForTest(group, viewer))
 	if err != nil {
 		t.Fatal(err)
 	}

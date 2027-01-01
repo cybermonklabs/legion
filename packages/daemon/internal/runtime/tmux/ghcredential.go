@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/appauth"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghconfig"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
@@ -49,23 +50,18 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			continue
 		}
 		repo := entry.ghRepo
-		if entry.issue == "" && role != claim.RoleController {
-			recorded, err := r.claimRepository(ctx, token)
-			if err != nil {
-				refreshFailed(fmt.Errorf("the claim's repository: %w", err))
-				continue
-			}
-			repo = recorded
-		}
 		var bundle ghconfig.Bundle
+		var original *appauth.OutsideTaskLease
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(ctx, entry.ghDefault)
 		} else {
-			issue := entry.issue
-			if issue == "" {
-				issue, _ = token.IssueKey()
+			original, err = bundles.ReadOutsideTask(ctx, entry.locator)
+			if err == nil && original != nil {
+				repo = original.Repository
+				bundle, err = bundles.OutsideTaskBundle(ctx, *original)
+			} else if err == nil {
+				bundle, repo, err = r.refreshPaneBundle(ctx, entry, role, bundles)
 			}
-			bundle, err = bundles.Bundle(ctx, issue, role, repo)
 		}
 		if role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner) {
 			continue
@@ -84,7 +80,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			}
 		}
 		root := runtime.GHConfigDir(r.stateDir, token)
-		changed, err := r.writeWatchedBundle(entry, root, bundle)
+		changed, err := r.writeWatchedBundle(ctx, entry, root, bundle, bundles, original)
 		if err != nil {
 			refreshFailed(fmt.Errorf("write the github credential: %w", err))
 			continue
@@ -97,7 +93,23 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	}
 }
 
-func (r *Runtime) writeWatchedBundle(entry trackedProcess, root string, bundle ghconfig.Bundle) ([]string, error) {
+func (r *Runtime) refreshPaneBundle(ctx context.Context, entry trackedProcess, role claim.Role, bundles *appauth.Bundles) (ghconfig.Bundle, ghrepo.Repository, error) {
+	repo := entry.ghRepo
+	var err error
+	issue := entry.issue
+	if issue == "" {
+		token := entry.locator.Claim
+		repo, err = r.claimRepository(ctx, token)
+		if err != nil {
+			return ghconfig.Bundle{}, repo, fmt.Errorf("the claim's repository: %w", err)
+		}
+		issue, _ = token.IssueKey()
+	}
+	bundle, err := bundles.Bundle(ctx, issue, role, repo)
+	return bundle, repo, err
+}
+
+func (r *Runtime) writeWatchedBundle(ctx context.Context, entry trackedProcess, root string, bundle ghconfig.Bundle, bundles *appauth.Bundles, original *appauth.OutsideTaskLease) ([]string, error) {
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
 	r.trackedMu.Lock()
@@ -105,6 +117,11 @@ func (r *Runtime) writeWatchedBundle(entry trackedProcess, root string, bundle g
 	r.trackedMu.Unlock()
 	if !ok || watched.locator.Claim != entry.locator.Claim {
 		return nil, nil
+	}
+	if original != nil {
+		if err := bundles.CheckOutsideTask(ctx, entry.locator, *original); err != nil {
+			return nil, err
+		}
 	}
 	return r.writeBundle(root, bundle, r.pane.Modes())
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 )
 
@@ -62,7 +63,7 @@ func TestAMeaningArmFindsAnIssueWhoseVectorIsOnlyInEmbeddingsUntilTheFillIsDone(
 			if response.Degraded != "" {
 				t.Fatalf("GET /api/v1/search?%s: Degraded = %q, want empty", search, response.Degraded)
 			}
-			if shape := searchShapeOf(t, served, database, response.SearchID); strings.HasSuffix(shape, core.SearchShapeVectorsForTest) != filled {
+			if shape := searchShapeOf(t, served, database, response.SearchID); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != filled {
 				t.Errorf("GET /api/v1/search?%s ran as %q; want an arm over meaning_vectors run: %t, as the fill's record reads done", search, shape, filled)
 			}
 			found := slices.ContainsFunc(response.Results, func(result displaymodel.SearchResult) bool {

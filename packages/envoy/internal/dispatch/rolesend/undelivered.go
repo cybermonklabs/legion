@@ -100,8 +100,9 @@ func (s UndeliveredSend) Comment() string {
 // ends it. The three calls belong to one write: that transaction is opened inside UnderSchema and
 // passed through Fence, so that a block schema install before its commit repeats the whole write.
 type UndeliveredWriter interface {
-	// Queue queues the comment about end in tx and answers what commits both, or nil where no comment
-	// tells of the end and the caller commits tx itself.
+	// Queue queues the comment about end in tx and answers what commits both. Where the comment has
+	// no place to go, what it answers commits tx alone and then logs the end. It answers nil where
+	// nothing is owed for the end, and the caller commits tx itself.
 	Queue(ctx context.Context, tx pgx.Tx, end End) (model.CommitComment, error)
 	UnderSchema(ctx context.Context, write func(context.Context) error) error
 	Fence(ctx context.Context, tx pgx.Tx) pgx.Tx

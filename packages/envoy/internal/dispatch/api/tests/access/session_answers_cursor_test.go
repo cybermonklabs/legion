@@ -24,6 +24,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/sessionanswers"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
@@ -158,12 +159,10 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 	first := f.Issue
 	second := apitest.CreateInteractionIssue(t, f.Handler, "TWO", "The other issue", "The issue's spec.").Key
 	late, early := commentOn(first), commentOn(second)
-	if _, err := f.Database.Pool.Exec(t.Context(), `
+	facts.ExecItems(t, f.Database.Pool, `
 		update comments set created_at = case when id::text = $1 then $3::timestamptz - interval '1 minute' else $3::timestamptz end
 		where id::text in ($1, $2)
-	`, late.ID, early.ID, fake.Now().Add(-time.Minute)); err != nil {
-		t.Fatalf("give the comments distinct creation times: %v", err)
-	}
+	`, late.ID, early.ID, fake.Now().Add(-time.Minute))
 	f.PublishOutbox(t)
 	cursor := f.List(t, apitest.AnswersSession, "").Cursor
 

@@ -8,12 +8,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
@@ -97,7 +99,7 @@ func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string)
 	}
 	var steps, counted []string
 	for _, step := range got.record.Steps {
-		if step.Name == core.SearchStepFilteredPassForTest || step.Name == core.SearchStepColdDroppedForTest {
+		if step.Name == searchkit.SearchStepFilteredPassForTest || step.Name == searchkit.SearchStepColdDroppedForTest {
 			steps = append(steps, step.Name+" "+step.Path+" "+step.Outcome)
 		}
 	}
@@ -129,9 +131,9 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 	for _, kind := range filteredKinds {
 		for _, filter := range filteredFilters {
 			named := filter
-			named.set = func(p *core.SearchParameters) {
+			named.set = func(p *searchkit.SearchParameters) {
 				filter.set(p)
-				(*core.SearchParametersProjectsForTest(p)) = []string{filteredNear, filteredAdded}
+				(*searchkit.SearchParametersProjectsForTest(p)) = []string{filteredNear, filteredAdded}
 			}
 			for _, scope := range []struct {
 				name   string
@@ -168,9 +170,20 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 
 func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
-	untouched := newFilteredWorld(t)
-	untouched.takeAdded(t)
-	untouchedMarks := untouched.marksOfEach(t, filteredAuthor)
+	var untouchedOnce sync.Once
+	var untouchedMarks []filteredMarks
+	untouched := func(t *testing.T) []filteredMarks {
+		t.Helper()
+		untouchedOnce.Do(func() {
+			world := newFilteredWorld(t)
+			world.takeAdded(t)
+			untouchedMarks = world.marksOfEach(t, filteredAuthor)
+		})
+		if untouchedMarks == nil {
+			t.Fatal("the row that read the marks without the added rows failed, so this row has none to compare with")
+		}
+		return untouchedMarks
+	}
 	for _, row := range []struct {
 		name      string
 		add, twin func(t *testing.T, w *filteredWorld)
@@ -206,7 +219,7 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 			subject := newFilteredWorld(t)
 			row.add(t, subject)
 			subject.takeAdded(t)
-			without := untouchedMarks
+			var without []filteredMarks
 			if row.twin != nil || row.login != filteredAuthor {
 				twin := newFilteredWorld(t)
 				if row.twin != nil {
@@ -214,6 +227,8 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				}
 				twin.takeAdded(t)
 				without = twin.marksOfEach(t, row.login)
+			} else {
+				without = untouched(t)
 			}
 			compared, marked, differed := 0, 0, 0
 			for _, want := range without {
@@ -222,7 +237,7 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				}
 				got := subject.marksOf(t, want.of, row.login)
 				compared++
-				if strings.Contains(want.marks, core.SearchCauseFilterBudget) {
+				if strings.Contains(want.marks, searchkit.SearchCauseFilterBudget) {
 					marked++
 				}
 				if got == want.marks {
@@ -234,12 +249,12 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				}
 			}
 			if marked == 0 || marked == compared {
-				t.Errorf("control: %d of %d searches without the added rows are marked %s, want some and not all", marked, compared, core.SearchCauseFilterBudget)
+				t.Errorf("control: %d of %d searches without the added rows are marked %s, want some and not all", marked, compared, searchkit.SearchCauseFilterBudget)
 			}
 			if row.seen && differed == 0 {
 				t.Errorf("rows that %s may read changed the marks of none of %d searches", row.login, compared)
 			}
-			t.Logf("%d searches compared, %d marked %s without the added rows, %d differ with them", compared, marked, core.SearchCauseFilterBudget, differed)
+			t.Logf("%d searches compared, %d marked %s without the added rows, %d differ with them", compared, marked, searchkit.SearchCauseFilterBudget, differed)
 		})
 	}
 }

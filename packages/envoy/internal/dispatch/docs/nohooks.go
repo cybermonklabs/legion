@@ -14,6 +14,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 type roomSettleDue struct{}
@@ -91,7 +92,7 @@ func (awarenessWindows) onResolve(string, map[uint64]awarenessEntry) {}
 
 func (awarenessWindows) onRaise(string, map[uint64]awarenessEntry) {}
 
-func (*testHooks) nameSettlement(context.Context, pgx.Tx) error { return nil }
+func (*testHooks) nameSettlement(context.Context, *store.Pool, pgx.Tx) error { return nil }
 
 func countDocumentRender(string) {}
 

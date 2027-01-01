@@ -4,6 +4,7 @@ package search_test
 
 import (
 	"cmp"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/url"
@@ -15,8 +16,13 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 type cutItem struct {
@@ -44,7 +50,8 @@ func (item cutItem) owner() string {
 func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	t.Parallel()
 	const project, title = "ASPT", "Chart the reef passages"
-	w := newSearchAtCutWorld(t, project, title, "The chart's notes.")
+	statements := &apitest.StatementCounter{}
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements}, project, title, "The chart's notes.")
 	other := apitest.AsOfIssue(t, w.handler, map[string]any{"project": project, "title": "Sound the outer bar", "spec": "The sounding notes."})
 	restated := apitest.AsOfIssue(t, w.handler, map[string]any{"project": project, "title": "Buoy the narrow channel", "spec": "The buoyage notes."})
 	titles := map[string]string{w.issue: title, other.Key: other.Title, restated.Key: restated.Title}
@@ -227,11 +234,15 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			[]string{"document", "comment"}},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
-			search := func(more url.Values) searchAnswer {
+			asked := func(more url.Values) url.Values {
 				query := meaning(searchAtCutQuery)
 				query.Set("limit", "50")
 				maps.Copy(query, scope.query)
 				maps.Copy(query, more)
+				return query
+			}
+			search := func(more url.Values) searchAnswer {
+				query := asked(more)
 				at := w.searchAt(t, query, cut)
 				if at.Degraded != "" {
 					t.Fatalf("the search at the cut for %s is degraded (%s)", query.Encode(), at.Degraded)
@@ -269,6 +280,24 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 					t.Errorf("%s at the cut has the edit time %v, want %v, its edit time at the cut", item.name, hit.EditedAt, item.edited)
 				}
 			}
+			untouched := asof.IssueUnchangedAfter("present_issue", cut.Literal())
+			sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+asked(nil).Encode(), cut), cut.String(),
+				"statements that take an untouched issue from its row", func(sql string) bool { return strings.Contains(sql, untouched) },
+				func(displaymodel.SearchResponse) string { return "" })
+			sent.SQL = strings.ReplaceAll(sent.SQL, untouched, "true")
+			owners := map[string]string{}
+			for _, hit := range cutReadResponse(t, w.database, sent, 0).Results {
+				if hit.Owner.Kind == "issue" {
+					owners[hit.Owner.Key] = hit.Owner.Title + ", " + hit.Owner.Status
+				}
+			}
+			want := map[string]string{w.issue: "Chart the outer passages, backlog", other.Key: titles[other.Key] + ", " + model.IssueStatusTriage}
+			if slices.Contains(scope.kinds, "issue") {
+				want[restated.Key] = titles[restated.Key] + ", backlog"
+			}
+			if !maps.Equal(owners, want) {
+				t.Errorf("control: the statement that takes every issue from its row gives the owners %q, want each as it stands today, %q", owners, want)
+			}
 			for _, narrowed := range []struct {
 				name  string
 				query url.Values
@@ -291,5 +320,68 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// No route moves a text to another project. A stored version names its own project all the same, and
+// the project is tested before the look for a newer version, so that look must not test it too: it
+// would miss the version of the new project, and the old one would stand.
+func TestATextThatLeftItsProjectIsRankedOnlyWhereItStoodAtTheCut(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "LEFT", "The old home", "no word of it")
+	joined := apitest.CreateInteractionIssue(t, w.handler, "JOINED", "The new home", "no word of it")
+	const body = "the lantern keeper"
+	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+w.issue+"/asks", map[string]any{"question": body}, "alice"))
+	texts := []string{"ask " + ask.ID, "comment " + w.Comment(t, body), "message " + w.Message(t, body)}
+	before := w.Cut(t)
+	w.Fill(t, before)
+	after := before.Time().Add(time.Hour)
+	moved, err := w.database.Pool.Exec(t.Context(), `
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		select kind, id, $1, 'JOINED', event_id, event_seq + 1, $2, body, body_from, search
+		from search_text_versions where kind || ' ' || id = any($3)`, joined.Key, after, texts)
+	if err != nil || moved.RowsAffected() != int64(len(texts)) {
+		t.Fatalf("move the texts to JOINED: %v, %v", moved, err)
+	}
+	ranked := func(at time.Time, project string, change func(string) string) []string {
+		t.Helper()
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "lantern keeper", Project: project, Limit: searchkit.SearchDefaultLimitForTest,
+			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+		var words []byte
+		if err := w.database.Pool.QueryRow(t.Context(), change(searchkit.SearchAsOfWordsQueryForTest(store.TextVersions{Cut: at}, 0)), searchkit.SearchAsOfWordsArgumentsForTest(parameters)...).Scan(&words); err != nil {
+			t.Fatalf("rank the texts of %q at %v: %v", project, at, err)
+		}
+		var answer struct{ Standing []struct{ Kind, ID string } }
+		if err := json.Unmarshal(words, &answer); err != nil {
+			t.Fatal(err)
+		}
+		found := make([]string, 0, len(answer.Standing))
+		for _, text := range answer.Standing {
+			found = append(found, text.Kind+" "+text.ID)
+		}
+		slices.Sort(found)
+		return found
+	}
+	asWritten := func(sql string) string { return sql }
+	for _, at := range []struct {
+		name, held, other string
+		cut               time.Time
+	}{{"before the move", "LEFT", "JOINED", before.Time()}, {"after the move", "JOINED", "LEFT", after}} {
+		if found := ranked(at.cut, at.held, asWritten); !slices.Equal(found, texts) {
+			t.Errorf("%s a search of %s ranks %v, want %v", at.name, at.held, found, texts)
+		}
+		if found := ranked(at.cut, at.other, asWritten); len(found) != 0 {
+			t.Errorf("%s a search of %s ranks %v, want none: they stood in %s", at.name, at.other, found, at.held)
+		}
+	}
+	const newer = "l.id = v.id and l.event_seq > v.event_seq"
+	control := func(sql string) string {
+		if !strings.Contains(sql, newer) {
+			t.Fatalf("the statement holds no look for a newer version of the form %q", newer)
+		}
+		return strings.ReplaceAll(sql, newer, newer+" and l.project_key = v.project_key")
+	}
+	if found := ranked(after, "LEFT", control); !slices.Equal(found, texts) {
+		t.Errorf("the control, whose look for a newer version tests the project too, ranks %v in LEFT after the move, want the texts that left it, %v", found, texts)
 	}
 }

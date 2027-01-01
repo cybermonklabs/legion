@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 )
 
 // Bindings is the routes module api serves on a server built with deps: its rows at each version
@@ -46,9 +47,9 @@ func WriteRouteIndexOf(w io.Writer, version int, routes []core.Route) error {
 	composed := composedRoutes(routes, nil)
 	switch core.ApiVersion(version) {
 	case core.ApiV1:
-		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(servedAt(core.ApiV1, composed))))
+		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(requestkit.ServedAt(core.ApiV1, composed))))
 	case core.ApiV2:
-		return json.NewEncoder(w).Encode(routeIndexV2Body(routeIndexV2Entries(servedAt(core.ApiV2, composed)), core.PageQuery{}))
+		return json.NewEncoder(w).Encode(requestkit.RouteIndexV2Body(requestkit.RouteIndexV2Entries(requestkit.ServedAt(core.ApiV2, composed)), core.PageQuery{}))
 	}
 	return fmt.Errorf("the API has no version %d: its versions are 1 and 2", version)
 }

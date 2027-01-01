@@ -165,22 +165,20 @@ func TestARenewalByAStaleOwnerIsRefused(t *testing.T) {
 	}
 }
 
-func TestAReleaseNotifiesTheChannelWithTheEventsRepository(t *testing.T) {
+func TestAReleaseNotifiesTheChannel(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	notified := listen(t, pool)
-	marker := func(guid string) {
+	marker := func(name string) {
 		t.Helper()
-		m := delivery(guid)
-		m.Repo = "acme/gadgets"
-		record(t, pool, m, at(1_000_000))
-		if got := notified(); got != "acme/gadgets" {
-			t.Fatalf("the notification before marker %s = %q, want the marker's own acme/gadgets: the step before it notified in error", guid, got)
+		mark(t, pool, name)
+		if got := notified(); got != name {
+			t.Fatalf("the notification before %s = %q, want the marker's own: the step before it notified in error", name, got)
 		}
 	}
 	record(t, pool, delivery("guid-a"), at(0))
-	if got := notified(); got != testRepo {
-		t.Fatalf("the delivery's notification = %q, want acme/widgets", got)
+	if got := notified(); got != "" {
+		t.Fatalf("the delivery's notification = %q, want an empty one", got)
 	}
 	held := claim(t, pool, at(0))
 
@@ -195,8 +193,8 @@ func TestAReleaseNotifiesTheChannelWithTheEventsRepository(t *testing.T) {
 	if err := cancel.Release(ctx, pool, held.ID, held.Owner); err != nil {
 		t.Fatalf("the owner's release: %v", err)
 	}
-	if got := notified(); got != testRepo {
-		t.Fatalf("the release's notification = %q, want the event's repository, acme/widgets", got)
+	if got := notified(); got != "" {
+		t.Fatalf("the release's notification = %q, want an empty one", got)
 	}
 	marker("guid-marker-2")
 	if events := due(t, pool, at(0)); len(events) != 1 || events[0].Owner != "" || !events[0].ClaimExpiresAt.IsZero() || !events[0].RequestDeadline.IsZero() {
@@ -287,19 +285,17 @@ func TestAStoppingWorkerReleasesTheEventsItLeftWaiting(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	notified := listen(t, pool)
-	marker := func(guid string) {
+	marker := func(name string) {
 		t.Helper()
-		m := delivery(guid)
-		m.Repo = "acme/gadgets"
-		record(t, pool, m, at(1_000_000))
-		if got := notified(); got != "acme/gadgets" {
-			t.Fatalf("the notification before marker %s = %q, want the marker's own acme/gadgets: the step before it notified in error", guid, got)
+		mark(t, pool, name)
+		if got := notified(); got != name {
+			t.Fatalf("the notification before %s = %q, want the marker's own: the step before it notified in error", name, got)
 		}
 	}
 	for _, guid := range []string{"guid-a", "guid-b", "guid-c", "guid-d"} {
 		record(t, pool, delivery(guid), at(0))
-		if got := notified(); got != testRepo {
-			t.Fatalf("the notification of %s = %q, want acme/widgets", guid, got)
+		if got := notified(); got != "" {
+			t.Fatalf("the notification of %s = %q, want an empty one", guid, got)
 		}
 	}
 	waitFor := func(worker string, next int) cancel.Claimed {
@@ -325,8 +321,8 @@ func TestAStoppingWorkerReleasesTheEventsItLeftWaiting(t *testing.T) {
 	if released, err := cancel.ReleaseWaiting(ctx, pool, "one"); err != nil || released != 2 {
 		t.Fatalf("worker one's release = %d, %v; want its two waiting events", released, err)
 	}
-	if got := notified(); got != testRepo {
-		t.Fatalf("the release's notification = %q, want acme/widgets", got)
+	if got := notified(); got != "" {
+		t.Fatalf("the release's notification = %q, want an empty one", got)
 	}
 	marker("guid-marker-1")
 	events := byGUID()
@@ -349,8 +345,8 @@ func TestAStoppingWorkerReleasesTheEventsItLeftWaiting(t *testing.T) {
 	if err := cancel.Release(ctx, pool, b.ID, b.Owner); err != nil {
 		t.Fatalf("worker two's release of %s: %v", b.GUID, err)
 	}
-	if got := notified(); got != testRepo {
-		t.Fatalf("the release's notification = %q, want acme/widgets", got)
+	if got := notified(); got != "" {
+		t.Fatalf("the release's notification = %q, want an empty one", got)
 	}
 	if e := byGUID()[b.GUID]; e.Owner != "" || e.WaitingWorker != "" {
 		t.Fatalf("%s after its release = %+v, want it held by no pass and waiting for no worker", b.GUID, e)

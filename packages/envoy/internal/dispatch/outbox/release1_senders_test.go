@@ -20,9 +20,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/roleresolution"
 )
 
 const (
@@ -844,14 +843,14 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 			deps.Publisher = publisher
 			if row.lapsed {
 				holder := roleClaimStub{
-					holder: bound, seenAgo: 2 * session.GoneHorizon, windows: roles.Windows{Now: roleRigNow},
+					holder: bound, seenAgo: 2 * roleresolution.GoneHorizon, windows: roleresolution.Windows{Now: roleRigNow},
 				}
 				deps.RoleClaims, deps.Sessions = holder, holder
-				resolved, err := roles.ResolveHolder(context.Background(), deps.RoleClaims, deps.Sessions, mentioned)
+				resolved, err := roleresolution.ResolveHolder(context.Background(), deps.RoleClaims, deps.Sessions, mentioned)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if resolved.State != roles.Lapsed || resolved.Holder != bound {
+				if resolved.State != roleresolution.Lapsed || resolved.Holder != bound {
 					t.Fatalf("the role resolved to state %q and holder %q, want lapsed with holder %q", resolved.State, resolved.Holder, bound)
 				}
 			}

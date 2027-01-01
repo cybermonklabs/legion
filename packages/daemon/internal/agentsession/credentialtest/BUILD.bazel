@@ -13,7 +13,7 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/credentialtest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "@com_github_docker_docker//api/types/container",
+        "@com_github_moby_moby_api//types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//exec",
     ],

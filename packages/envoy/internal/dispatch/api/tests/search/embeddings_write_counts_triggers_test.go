@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/usecases"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
@@ -46,12 +46,12 @@ func TestTheMaintenancePassInstallsTheWriteCountsTriggersOnceNoLockHoldsThem(t *
 
 	passCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	api.MaintenancePassForTest(passCtx, database.Pool)
+	usecases.MaintenancePassForTest(passCtx, database.Pool)
 	if passCtx.Err() != nil {
 		t.Fatal("a maintenance pass behind a holder of embeddings did not end within ten seconds")
 	}
-	if _, installed, err := store.EmbeddingsWriteCountsTriggersInstalled(ctx, database.Pool); err != nil || installed {
-		t.Fatalf("after a pass behind the holder, the triggers are installed: %t, %v; want false", installed, err)
+	if _, installed := writeCountsCoverage(t, database); installed {
+		t.Fatal("after a pass behind the holder, the triggers are installed; want none")
 	}
 	var left int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings_write_counts`).Scan(&left); err != nil || left != 0 {
@@ -61,13 +61,27 @@ func TestTheMaintenancePassInstallsTheWriteCountsTriggersOnceNoLockHoldsThem(t *
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	api.MaintenancePassForTest(ctx, database.Pool)
-	start, installed, err := store.EmbeddingsWriteCountsTriggersInstalled(ctx, database.Pool)
-	if err != nil || !installed || start.IsZero() {
-		t.Fatalf("after a pass with no holder, the triggers are installed: %t at %s, %v; want true with a coverage start", installed, start, err)
+	usecases.MaintenancePassForTest(ctx, database.Pool)
+	start, installed := writeCountsCoverage(t, database)
+	if !installed || start.IsZero() {
+		t.Fatalf("after a pass with no holder, the triggers are installed: %t at %s; want true with a coverage start", installed, start)
 	}
-	api.MaintenancePassForTest(ctx, database.Pool)
-	if again, _, err := store.EmbeddingsWriteCountsTriggersInstalled(ctx, database.Pool); err != nil || !again.Equal(start) {
-		t.Fatalf("after a third pass the coverage start is %s, %v; want %s", again, err, start)
+	usecases.MaintenancePassForTest(ctx, database.Pool)
+	if again, _ := writeCountsCoverage(t, database); !again.Equal(start) {
+		t.Fatalf("after a third pass the coverage start is %s; want %s", again, start)
 	}
+}
+
+func writeCountsCoverage(t *testing.T, database *store.Store) (start time.Time, installed bool) {
+	t.Helper()
+	var comments []string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(coalesce(obj_description(oid, 'pg_trigger'), '')), '{}')
+		from pg_trigger where tgrelid = 'public.embeddings'::regclass and starts_with(tgname::text, 'embeddings_write_counts_')`).Scan(&comments); err != nil {
+		t.Fatalf("read the write counts' triggers: %v", err)
+	}
+	if len(comments) != 3 || comments[0] != comments[1] || comments[0] != comments[2] {
+		return time.Time{}, false
+	}
+	start, err := time.Parse(time.RFC3339Nano, comments[0])
+	return start, err == nil
 }

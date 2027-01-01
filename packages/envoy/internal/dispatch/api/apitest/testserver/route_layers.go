@@ -10,11 +10,12 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 )
 
 type LayerVerdict struct {
 	Passed  bool
-	Refusal api.HandlerRefusalForTest
+	Refusal requestkit.HandlerRefusalForTest
 }
 
 func VersionedRequest(route core.ApiRouteForTest, r *http.Request) *http.Request {
@@ -35,16 +36,16 @@ func GateVerdict(t *testing.T, gate func(http.HandlerFunc) http.HandlerFunc, r *
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("the gate answered %d %s, which is no refusal: %v", response.Code, response.Body.String(), err)
 	}
-	return LayerVerdict{Refusal: *api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: response.Code, Code: body.Code, Message: body.Error})}
+	return LayerVerdict{Refusal: *requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: response.Code, Code: body.Code, Message: body.Error})}
 }
 
-func JudgeVerdict(t *testing.T, served *api.ServerForTest, r *http.Request, judged api.LayerJudgementForTest, err error) LayerVerdict {
+func JudgeVerdict(t *testing.T, served *api.ServerForTest, r *http.Request, judged requestkit.LayerJudgementForTest, err error) LayerVerdict {
 	t.Helper()
 	if err != nil {
 		t.Fatalf("the judge failed: %v", err)
 	}
-	if api.LayerJudgementRefusalForTest(&judged) == nil {
+	if requestkit.LayerJudgementRefusalForTest(&judged) == nil {
 		return LayerVerdict{Passed: true}
 	}
-	return LayerVerdict{Refusal: api.ServerHandlerRefusalOfForTest(served, r, api.LayerJudgementRefusalForTest(&judged))}
+	return LayerVerdict{Refusal: api.ServerHandlerRefusalOfForTest(served, r, requestkit.LayerJudgementRefusalForTest(&judged))}
 }

@@ -253,6 +253,69 @@ func (s *Postgres) PullRequestOfRun(ctx context.Context, tx pgx.Tx, ref StepRef)
 	return pullRequestOfRun(ctx, tx, ref, fmt.Sprintf("read the pull request of %s", ref.describe()), "")
 }
 
+const runAtCommit = `s.issue = $1 and s.task = $2 and ($3::bigint = 0 or s.generation = $3::bigint)
+	and lower($4::text) in (lower(s.start_commit), lower(s.end_commit))`
+
+const pullRequestsOfCommitSQL = "select " + pullRequestColumns + ` from pull_requests where issue = $1 and (lower(head_sha) = lower($4::text)
+	or exists (select 1 from step_starts s where ` + runAtCommit + `
+		and lower(s.pr_repo) = lower(pull_requests.repo) and s.pr_number = pull_requests.number))
+	order by lower(repo), number`
+
+const pullRequestsNamedAtCommitSQL = `select distinct lower(s.pr_repo), s.pr_number from step_starts s
+	where ` + runAtCommit + ` and s.pr_number is not null order by 1, 2`
+
+// CommitPullRequest is a pull request that the record ties to a task commit. Row is nil where a run
+// named the pull request at the commit and the record holds no row of it.
+type CommitPullRequest struct {
+	Repo   string
+	Number int
+	Row    *PullRequest
+}
+
+// PullRequestsOfCommit reads the pull requests of issue that the record ties to commit of task:
+// each whose head is commit, and each that a run of task in generation (any generation where it is
+// 0) named when the run started or ended at commit, so a pull request whose head moved on past
+// commit is among them, and so is one the record holds no row of. Its rows are read only: a write
+// of one refuses.
+func (s *Postgres) PullRequestsOfCommit(ctx context.Context, tx pgx.Tx, issue, task string, generation uint64, commit string) ([]CommitPullRequest, error) {
+	describe := fmt.Sprintf("read the pull requests of %s that hold commit %s of task %s", issue, commit, task)
+	if generation > maxInt64 {
+		return nil, fmt.Errorf("%s: generation %d does not fit a bigint", describe, generation)
+	}
+	rows, err := tx.Query(ctx, pullRequestsOfCommitSQL, issue, task, int64(generation), commit)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	recorded, err := collectPullRequests(rows, describe, "PullRequestsOfCommit")
+	if err != nil {
+		return nil, err
+	}
+	pulls := make([]CommitPullRequest, 0, len(recorded))
+	for i := range recorded {
+		pulls = append(pulls, CommitPullRequest{Repo: recorded[i].Repo, Number: recorded[i].Number, Row: &recorded[i]})
+	}
+	named, err := tx.Query(ctx, pullRequestsNamedAtCommitSQL, issue, task, int64(generation), commit)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	names, err := pgx.CollectRows(named, func(row pgx.CollectableRow) (CommitPullRequest, error) {
+		var pull CommitPullRequest
+		err := row.Scan(&pull.Repo, &pull.Number)
+		return pull, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	for _, name := range names {
+		if !slices.ContainsFunc(pulls, func(pull CommitPullRequest) bool {
+			return strings.EqualFold(pull.Repo, name.Repo) && pull.Number == name.Number
+		}) {
+			pulls = append(pulls, name)
+		}
+	}
+	return pulls, nil
+}
+
 func (s *Postgres) MergePullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
 	return mergePullRequest(ctx, tx, issue, "")
 }

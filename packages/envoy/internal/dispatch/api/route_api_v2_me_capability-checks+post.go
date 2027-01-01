@@ -1,13 +1,11 @@
 package api
 
 import (
-	"encoding/json"
-	"errors"
 	"net/http"
-	"reflect"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -41,9 +39,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"step of the issue or the document that the link names. Each gap is a part of the call no " +
 			"step covers: NO_DECLARATION for a command no declaration " +
 			"holds, or a step's route no judge covers, INPUT_NOT_DECLARED for an argument no step declares, and " +
-			"ROUTE_NOT_CHOSEN where the arguments fill no route. decision is denied if a step is denied, else " +
-			"at-call if a step is at-call or a gap exists, else allowed. A body that names no command, a value the " +
-			"tool spec refuses, a call naming more or fewer than one of a set of arguments it takes one of, a name in " +
+			"ROUTE_NOT_CHOSEN where the arguments fill no route, or where the command makes the call on a route of " +
+			"another tool, which the message names, as it does for a comment under a message. decision is denied if a " +
+			"step is denied, else at-call if a step is at-call or a gap exists, else allowed. " +
+			"A body that names no command, a value the tool spec refuses, a call naming more or fewer than one of a set of arguments it takes one of, a name in " +
 			"both targets and policy, and an actor in targets are 400 INVALID_BODY, with no verdict. The body of a " +
 			"comment, a message, an edit or a handoff, a new ask's question, the reason of an ask's resolution or of a " +
 			"retraction, an approval request's summary, a project's name, an issue's spec, and an upload's content may be " +
@@ -55,28 +54,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Every credential class gets an answer; the answer is advice and authorizes no call. The route writes " +
 			"nothing, and an Idempotency-Key changes nothing and is stored nowhere.",
 		Handler: (&server{Server: s}).postCapabilityCheck,
-		Body:    core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: capabilityCheckRequest{}},
-		Shape:   core.RouteShape{Status: http.StatusOK, Response: capabilityCheckAnswer{}},
+		Body:    core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: requestkit.CapabilityCheckRequest{}},
+		Shape:   core.RouteShape{Status: http.StatusOK, Response: requestkit.CapabilityCheckAnswer{}},
 		Scope:   core.ScopeSessionForAPI,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.CapabilityCallInvalid, Code: apicode.InvalidBody},
+			core.DocumentServiceDownRefusal,
 		},
 	}
 })
-
-type capabilityCheckRequest struct {
-	Command string                     `json:"command" required:"true"`
-	Targets map[string]string          `json:"targets,omitempty" nullable:"false"`
-	Policy  map[string]json.RawMessage `json:"policy,omitempty" nullable:"false"`
-}
-
-func (request *capabilityCheckRequest) UnmarshalJSON(data []byte) error {
-	type plain capabilityCheckRequest
-	err := json.Unmarshal(data, (*plain)(request))
-	var mistyped *json.UnmarshalTypeError
-	if errors.As(err, &mistyped) && mistyped.Type == reflect.TypeFor[map[string]json.RawMessage]() {
-		mistyped.Type = reflect.MapOf(reflect.TypeFor[string](), reflect.TypeFor[any]())
-	}
-	return err
-}

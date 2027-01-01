@@ -2,6 +2,7 @@ package conversations
 
 import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"net/http"
 
@@ -23,7 +24,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: core.AsOfCommentListAtACut + " " + core.AsOfThreadPageAtACut},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: []displaymodel.ShapedComment{}, Params: issueCommentsQuery{},
-		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: core.CommentThreadPage{}}},
+		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: conversationkit.CommentThreadPage{}}},
 	},
 	AbsentFields: asof.CommentFields("/*"),
 })

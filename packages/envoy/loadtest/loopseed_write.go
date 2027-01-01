@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +21,8 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts/keyshape"
+	dispatchtext "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 const loopIDsDDL = `create table if not exists public.loadtest_loop_ids (
@@ -46,8 +47,6 @@ var loopKinds = []string{loopKindProject, loopKindIssue, loopKindPart, loopKindT
 const loopSeedActor = "ses-loop-seed"
 
 var loopSeedActorBody = sessionActor(loopSeedActor)
-
-var loopProjectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 
 func loopIssuePath(proposal int) string { return fmt.Sprintf("%s.%04d", loopKindIssue, proposal) }
 
@@ -373,13 +372,9 @@ func (w *loopWriter) readBack(ctx context.Context, s loopSend) (string, error) {
 	if s.kind == loopKindIssue {
 		path, id = s.url+"?project="+url.QueryEscape(w.project), "key"
 	}
-	res := w.api.callRetry(ctx, "GET", path, who{}, nil)
-	if !res.ok() {
-		return "", fmt.Errorf("GET %s: %d %s", path, res.status, loopAnswerCode(res))
-	}
-	var rows []map[string]json.RawMessage
-	if err := json.Unmarshal(res.body, &rows); err != nil {
-		return "", fmt.Errorf("GET %s: %w", path, err)
+	rows, err := readList[map[string]json.RawMessage](ctx, w.api, path, who{})
+	if err != nil {
+		return "", err
 	}
 	want, _ := s.body.(map[string]any)[s.match].(string)
 	for _, row := range rows {
@@ -496,8 +491,8 @@ func (w *loopWriter) progress() {
 
 func (w *loopWriter) createProject(ctx context.Context) error {
 	_, _, err := w.send(ctx, loopSend{
-		kind: loopKindProject, path: loopKindProject, route: "POST /api/v1/projects",
-		method: "POST", url: "/api/v1/projects", person: seedPerson,
+		kind: loopKindProject, path: loopKindProject, route: "POST /api/v2/projects",
+		method: "POST", url: "/api/v2/projects", person: seedPerson,
 		body:    map[string]any{"key": w.project, "name": "Verified Linux spec loop " + w.project},
 		accept:  []int{http.StatusConflict},
 		localID: func([]byte) string { return w.project },
@@ -508,8 +503,8 @@ func (w *loopWriter) createProject(ctx context.Context) error {
 func (w *loopWriter) proposal(ctx context.Context, index int) error {
 	pr := &w.plan.Proposals[index]
 	key, ok, err := w.send(ctx, loopSend{
-		kind: loopKindIssue, path: loopIssuePath(index), route: "POST /api/v1/issues",
-		method: "POST", url: "/api/v1/issues",
+		kind: loopKindIssue, path: loopIssuePath(index), route: "POST /api/v2/issues",
+		method: "POST", url: "/api/v2/issues",
 		body: map[string]any{"project": w.project, "title": loopIssueTitle(pr),
 			"spec": loopIssueSpec(pr), "force": true, "actor": loopSeedActorBody},
 		localID: localOfKey,
@@ -562,8 +557,8 @@ func (w *loopWriter) part(ctx context.Context, key string, proposal, part int) e
 	text := w.plan.partDocument(proposal, part)
 	doc, ok, err := w.send(ctx, loopSend{
 		kind: loopKindPart, path: loopPartPath(proposal, part),
-		route:  "POST /api/v1/issues/{key}/artifacts",
-		method: "POST", url: "/api/v1/issues/" + key + "/artifacts",
+		route:  "POST /api/v2/issues/{key}/artifacts",
+		method: "POST", url: "/api/v2/issues/" + key + "/artifacts",
 		body: loopDocBody(loopPartName(part), text,
 			fmt.Sprintf("part %03d of the Verified Linux spec loop's seed", part+1)),
 		bytes:   int64(len(text)),
@@ -617,8 +612,8 @@ func (w *loopWriter) thread(ctx context.Context, key, doc string, th loopThread)
 	body := loopCommentBody(th.Proposal, th.Index, 0, th.Bodies[0])
 	root, ok, err := w.send(ctx, loopSend{
 		kind: loopKindThread, path: loopThreadPath(th.Proposal, th.Part, th.Index),
-		route:  "POST /api/v1/issues/{key}/comments",
-		method: "POST", url: "/api/v1/issues/" + key + "/comments",
+		route:  "POST /api/v2/issues/{key}/comments",
+		method: "POST", url: "/api/v2/issues/" + key + "/comments",
 		body: map[string]any{"body": body, "actor": loopSeedActorBody,
 			"anchor": map[string]any{"artifact": doc, "quote": th.Quote}},
 		bytes:   int64(len(body)),
@@ -638,8 +633,8 @@ func (w *loopWriter) thread(ctx context.Context, key, doc string, th loopThread)
 		reply := loopCommentBody(th.Proposal, th.Index, i+1, size)
 		if _, _, err := w.send(ctx, loopSend{
 			kind: loopKindReply, path: loopReplyPath(th.Proposal, th.Part, th.Index, i+1),
-			route:  "POST /api/v1/issues/{key}/comments",
-			method: "POST", url: "/api/v1/issues/" + key + "/comments",
+			route:  "POST /api/v2/issues/{key}/comments",
+			method: "POST", url: "/api/v2/issues/" + key + "/comments",
 			body: map[string]any{"body": reply, "reply_to": root,
 				"actor": loopSeedActorBody},
 			bytes:   int64(len(reply)),
@@ -654,9 +649,9 @@ func (w *loopWriter) thread(ctx context.Context, key, doc string, th loopThread)
 	}
 	_, _, err = w.send(ctx, loopSend{
 		kind: loopKindResolve, path: loopResolvePath(th.Proposal, th.Part, th.Index),
-		route:  "POST /api/v1/comments/{id}/resolve",
-		method: "POST", url: "/api/v1/comments/" + root + "/resolve",
-		body:    map[string]any{"actor": loopSeedActorBody},
+		route:  "PUT /api/v2/comments/{id}/state",
+		method: "PUT", url: "/api/v2/comments/" + root + "/state",
+		body:    map[string]any{"state": "resolved", "actor": loopSeedActorBody},
 		localID: func([]byte) string { return root },
 	})
 	return err
@@ -667,8 +662,8 @@ func (w *loopWriter) review(ctx context.Context, key string, proposal int) error
 		text := loopPageText(proposal, page.Index, 0, page.Bytes)
 		if _, _, err := w.send(ctx, loopSend{
 			kind: loopKindPage, path: loopPagePath(proposal, page.Index),
-			route:  "POST /api/v1/issues/{key}/artifacts",
-			method: "POST", url: "/api/v1/issues/" + key + "/artifacts",
+			route:  "POST /api/v2/issues/{key}/artifacts",
+			method: "POST", url: "/api/v2/issues/" + key + "/artifacts",
 			body: loopDocBody(loopPageName(page.Index), text,
 				fmt.Sprintf("review page %04d of proposal %04d", page.Index+1, proposal)),
 			bytes:   int64(len(text)),
@@ -685,8 +680,8 @@ func (w *loopWriter) review(ctx context.Context, key string, proposal int) error
 	text := loopIndexText(proposal, ix.Pages)
 	_, _, err := w.send(ctx, loopSend{
 		kind: loopKindIndex, path: loopIndexPath(proposal),
-		route:  "POST /api/v1/issues/{key}/artifacts",
-		method: "POST", url: "/api/v1/issues/" + key + "/artifacts",
+		route:  "POST /api/v2/issues/{key}/artifacts",
+		method: "POST", url: "/api/v2/issues/" + key + "/artifacts",
 		body: loopDocBody(loopIndexName, text,
 			fmt.Sprintf("the review index of proposal %04d", proposal)),
 		bytes:   int64(len(text)),
@@ -779,8 +774,8 @@ func runLoopSeedWrite(args []string) error {
 	if *workers < 1 {
 		return fmt.Errorf("-workers must be at least 1")
 	}
-	if !loopProjectKeyPattern.MatchString(*project) {
-		return fmt.Errorf("-project %q is not a project key (%s)", *project, loopProjectKeyPattern)
+	if !dispatchtext.IsProjectKey(*project) {
+		return fmt.Errorf("-project %q is not a project key (%s)", *project, keyshape.ProjectKeyShape)
 	}
 	if *out == "" {
 		*out = filepath.Join(loadtestRoot(), "loopseed.meta.json")

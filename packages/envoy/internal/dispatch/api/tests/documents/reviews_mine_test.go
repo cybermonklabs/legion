@@ -15,6 +15,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
@@ -34,23 +35,23 @@ func seedMyReviews(t *testing.T) (handler http.Handler, rootKey, childKey string
 		body := map[string]any{"state": "changes_requested", "reason": "Keep the reason"}
 		var response *httptest.ResponseRecorder
 		if index == 1 {
-			response = apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", body, token.Token)
+			response = apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/reviews", body, token.Token)
 		} else {
-			response = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", body, "alice")
+			response = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/reviews", body, "alice")
 		}
 		if response.Code != http.StatusCreated {
 			t.Fatalf("review: %d %s", response.Code, response.Body)
 		}
 		reviews = append(reviews, apitest.DecodeBody[model.ArtifactReview](t, response))
 	}
-	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+other.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+other.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request: %d %s", requested.Code, requested.Body)
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+other.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, "alice"); response.Code != http.StatusCreated {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+other.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("approve ask: %d %s", response.Code, response.Body)
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+standalone.ID+"/reviews", map[string]any{"state": "approved"}, "bob"); response.Code != http.StatusCreated {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+standalone.ID+"/reviews", map[string]any{"state": "approved"}, "bob"); response.Code != http.StatusCreated {
 		t.Fatalf("bob review: %d %s", response.Code, response.Body)
 	}
 	return handler, root.Key, child.Key, reviews
@@ -151,7 +152,7 @@ func TestMyReviewsFiltersOnV2(t *testing.T) {
 			t.Errorf("GET %s%s: %d %s", route, want.query, response.Code, response.Body)
 			continue
 		}
-		page := apitest.DecodeBody[core.PageForTest[core.MyReviewRead]](t, response)
+		page := apitest.DecodeBody[core.PageForTest[documents.MyReviewRead]](t, response)
 		var got, ids []string
 		for _, item := range page.Items {
 			got = append(got, item.ID)
@@ -203,7 +204,7 @@ func TestMyReviewsOrderMatchesAnswersAcrossOwners(t *testing.T) {
 	}
 	review := func(artifact string) model.ArtifactReview {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", map[string]any{"state": "approved"}, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/reviews", map[string]any{"state": "approved"}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("review: %d %s", response.Code, response.Body)
 		}

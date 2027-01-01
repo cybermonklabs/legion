@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
@@ -26,17 +28,17 @@ func (s *Server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 	}
 	visibility := access.VisibilityArgument(viewer)
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
-		select `+core.DefinitionColumns+`, count(*) over () from definitions where person = $1 and `+core.DefinitionVisible("definitions", "$5")+`
+		select `+graphkit.DefinitionColumns+`, count(*) over () from definitions where person = $1 and `+core.DefinitionVisible("definitions", "$5")+`
 		order by created_at desc, id desc limit $3 offset $4`,
-		person.ID, core.IntervalOf(core.SideQuestionWait), query.Limit, query.Offset, visibility)
+		person.ID, conversationkit.IntervalOf(core.SideQuestionWait), query.Limit, query.Offset, visibility)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer rows.Close()
-	items, total := []core.DefinitionRead{}, 0
+	items, total := []graphkit.DefinitionRead{}, 0
 	for rows.Next() {
-		read, err := core.ScanDefinition(rows, &total)
+		read, err := graphkit.ScanDefinition(rows, &total)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

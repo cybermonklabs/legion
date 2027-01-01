@@ -8,6 +8,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 )
 
 type forceCompactionInput struct {
@@ -15,19 +16,19 @@ type forceCompactionInput struct {
 }
 
 func (s *Server) armCompactionPause(w http.ResponseWriter, r *http.Request) {
-	armPauseHook(s.Server, w, r, core.DocumentTestHooks.ArmCompactionPause)
+	armPauseHook(s.Server, w, r, documentkit.DocumentTestHooks.ArmCompactionPause)
 }
 
 func (s *Server) awaitCompactionParked(w http.ResponseWriter, r *http.Request) {
-	awaitPauseHook(s.Server, w, r, core.DocumentTestHooks.AwaitCompactionParked, writePauseBody)
+	awaitPauseHook(s.Server, w, r, documentkit.DocumentTestHooks.AwaitCompactionParked, writePauseBody)
 }
 
 func (s *Server) releaseCompactionPause(w http.ResponseWriter, r *http.Request) {
-	releasePauseHook(s.Server, w, r, core.DocumentTestHooks.ReleaseCompactionPause, writePauseBody)
+	releasePauseHook(s.Server, w, r, documentkit.DocumentTestHooks.ReleaseCompactionPause, writePauseBody)
 }
 
 func (s *Server) forceCompaction(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := s.RequireDocumentTestHooks(w, r)
+	hooks, ok := documentkit.Of(s.Server).RequireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
@@ -42,7 +43,7 @@ func (s *Server) forceCompaction(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := hooks.ForceCompaction(r.Context(), r.PathValue("id"), time.Duration(input.HoldMS)*time.Millisecond)
 	if err != nil {
-		core.WriteDocumentTestHookError(w, r, err)
+		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, result)

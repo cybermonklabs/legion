@@ -24,6 +24,8 @@ type AcceptedAttempt struct {
 	AcceptedAt  *time.Time   `json:"accepted_at"`
 	AcceptedAs  *string      `json:"accepted_as"`
 	Body        string       `json:"body"`
+
+	AlreadyAccepted bool `json:"already_accepted"`
 }
 
 func AcceptDelivery(t *testing.T, handler http.Handler, messageID string, attempt int, session string) *httptest.ResponseRecorder {

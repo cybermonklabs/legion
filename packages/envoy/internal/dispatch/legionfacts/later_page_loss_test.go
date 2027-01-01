@@ -54,11 +54,11 @@ func TestALossMetOnALaterPageIsAnswered(t *testing.T) {
 	if _, err := run.deps.Horizon.Await(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	safe, err := run.deps.Horizon.SafeOrAwait(t.Context())
+	horizon, err := safeHorizon(t.Context(), run.deps)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, next, err := passPage(t.Context(), run.deps, run.sched, safe, run.at, false)
+	_, next, err := passPage(t.Context(), run.deps, run.sched, horizon, run.at, false)
 	if err != nil {
 		t.Fatal(err)
 	}

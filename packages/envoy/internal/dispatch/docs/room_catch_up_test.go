@@ -2,9 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -16,10 +13,11 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/pglisten"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -130,12 +128,10 @@ func rebuildAsTheBuildBefore(t *testing.T, database *store.Store, artifactID, ma
 	`, artifactID, head, seed); err != nil {
 		t.Fatalf("seed the build before's rebuild: %v", err)
 	}
-	if _, err := tx.Exec(ctx, announceAsTheBuildBefore, artifactID, head, "the-build-before"); err != nil {
-		t.Fatalf("announce the build before's rebuild: %v", err)
-	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the build before's rebuild: %v", err)
 	}
+	signalFromAnotherProcess(t, database, headSignal(artifactID, stored.generation, head))
 }
 
 func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markdown string) {
@@ -158,12 +154,14 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 	if err != nil {
 		t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 	}
-	if _, err := persist.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed, judged(t, persist, tx, artifactID)); err != nil {
+	report, err := persist.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed, judged(t, persist, tx, artifactID))
+	if err != nil {
 		t.Fatalf("rebuild the stored history: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the rebuild: %v", err)
 	}
+	signalFromAnotherProcess(t, database, headSignal(artifactID, stored.generation+1, report.Head))
 	if err := persist.owners.ReleaseAll(ctx, database.Pool); err != nil {
 		t.Fatalf("give up the rebuilt document: %v", err)
 	}
@@ -402,24 +400,27 @@ func waitingAdvisoryLocks(t *testing.T, database *store.Store) int {
 	return waiting
 }
 
-type failingCatchUpReads struct{ armed atomic.Bool }
+type failingReads func(statement string) bool
 
-func (f *failingCatchUpReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if f.armed.Load() && (data.SQL == catchUpStatement || data.SQL == guardedCatchUpStatement) {
-		ended, cancel := context.WithCancel(ctx)
-		cancel()
-		return ended
+func (f failingReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !f(data.SQL) {
+		return ctx
 	}
-	return ctx
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	return ended
 }
 
-func (*failingCatchUpReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (failingReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "First.\n")
-	failing := &failingCatchUpReads{}
+	var armed atomic.Bool
+	failing := failingReads(func(statement string) bool {
+		return armed.Load() && (statement == catchUpStatement || statement == guardedCatchUpStatement)
+	})
 	service, _ := newTestServiceInstance(t, storetest.TracedStore(t, database, failing))
 	holdRoomsResident(t, service)
 	other, _ := newTestServiceInstance(t, database)
@@ -432,8 +433,8 @@ func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	catchUps := service.catchUps
 	now := time.Now()
 	catchUps.now = func() time.Time { return now }
-	failing.armed.Store(true)
-	testcleanup.Add(t, func() { failing.armed.Store(false) })
+	armed.Store(true)
+	testcleanup.Add(t, func() { armed.Store(false) })
 	catchUps.catchUp(context.Background(), artifactID)
 	want := []time.Duration{
 		2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
@@ -451,7 +452,7 @@ func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 		t.Fatal("task A's room stands at the head, so the retries had nothing to do")
 	}
 
-	failing.armed.Store(false)
+	armed.Store(false)
 	now = now.Add(waits[len(waits)-1])
 	catchUps.woke(context.Background())
 	if roomBehind(t, service, artifactID) {
@@ -462,200 +463,34 @@ func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	}
 }
 
-func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testing.T) {
-	t.Parallel()
-	pair := newResidentProcessPair(t)
-	hub := newListenerHub(pair.taskA)
-	up := make(chan struct{})
-	var dials atomic.Int32
-	dial := hub.Dial
-	hub.Dial = func(ctx context.Context) (*pgx.Conn, error) {
-		if dials.Add(1) == 1 {
-			return nil, errors.New("the listener hub has no connection")
-		}
-		select {
-		case <-up:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		return dial(ctx)
-	}
-	connected, _ := startRoomSync(t, hub, newRoomSync(pair.taskA))
-	room := func() *crdt.Doc {
-		if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
-			t.Fatalf("load task A's room: %v", err)
-		}
-		return pair.taskA.srv.GetDoc(pair.artifactID)
-	}()
-	waitForCatchUpsIdle(t, pair.taskA, pair.artifactID)
-
-	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob writes while the listener is redialing.\n")
-	close(up)
-	testwait.Receive(t, "the room sync to reconnect", connected)
-	testwait.Until(t, "task A's room to reach the stored head after the reconnect", func() (string, bool) {
-		behind := roomBehind(t, pair.taskA, pair.artifactID)
-		return fmt.Sprintf("task A's room behind the stored head: %t", behind), !behind
-	})
-	if pair.taskA.srv.GetDoc(pair.artifactID) != room {
-		t.Fatal("task A's room was replaced rather than caught up")
-	}
-}
-
-func waitForCatchUpsIdle(t *testing.T, service *Service, artifactID string) {
+func newRecordedService(t *testing.T, database *store.Store) (service *Service, sent func() []roombus.Signal) {
 	t.Helper()
-	catchUps := service.catchUps
-	waitFor(t, roomWait(t), "the room's scheduled catch-up to run", func() bool {
-		catchUps.mu.Lock()
-		defer catchUps.mu.Unlock()
-		_, loading := catchUps.loading[artifactID]
-		_, deferred := catchUps.deferred[artifactID]
-		return !catchUps.pending[artifactID] && !loading && !deferred
-	})
-}
-
-type documentHeadNotification struct {
-	channel string
-	payload string
-}
-
-func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan documentHeadNotification {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	heard := make(chan documentHeadNotification, 16)
-	listening := make(chan struct{})
-	done := make(chan struct{})
-	var connects atomic.Int32
-	listener := &pglisten.Listener{
-		Dial:     database.Pool.Listener,
-		Channels: []string{documentHeadChannel, documentChangedChannel, documentTestMarkerChannel},
-		OnConnected: func() {
-			if connects.Add(1) == 1 {
-				close(listening)
-				return
-			}
-			select {
-			case heard <- documentHeadNotification{channel: listenerRedialed}:
-			case <-ctx.Done():
-			}
-		},
-		OnNotify: func(channel, payload string) {
-			select {
-			case heard <- documentHeadNotification{channel: channel, payload: payload}:
-			case <-ctx.Done():
-			}
-		},
-	}
-	go func() {
-		defer close(done)
-		listener.Run(ctx)
-	}()
-	testcleanup.Add(t, func() {
-		cancel()
-		<-done
-	})
-	testwait.Receive(t, "the test's own listener to listen", listening)
-	return heard
-}
-
-const listenerRedialed = "(the test's listener redialed)"
-
-func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head, generation int64, sender, what string) {
-	t.Helper()
-	for _, want := range []string{documentHeadChannel, documentChangedChannel} {
-		got := testwait.Receive(t, what+": the "+want+" announcement", heard)
-		if got.channel != want {
-			t.Fatalf("%s: heard %s first, want %s then %s", what, got.channel, documentHeadChannel, documentChangedChannel)
-		}
-		if want == documentChangedChannel {
-			if got.payload != artifactID {
-				t.Fatalf("%s: the bare announcement names %s, want %s", what, got.payload, artifactID)
-			}
-			continue
-		}
-		var announced documentHead
-		if err := json.Unmarshal([]byte(got.payload), &announced); err != nil {
-			t.Fatalf("%s: decode the head announcement %q: %v", what, got.payload, err)
-		}
-		if announced.G == nil {
-			t.Fatalf("%s: the head announcement %+v carries no generation, want %d", what, announced, generation)
-		}
-		if announced.R != artifactID || announced.V != head || announced.P != sender || *announced.G != generation {
-			t.Fatalf("%s: the head announcement is {R:%s V:%d P:%s G:%d}, want {R:%s V:%d P:%s G:%d}",
-				what, announced.R, announced.V, announced.P, *announced.G, artifactID, head, sender, generation)
-		}
+	rooms := docstest.NewSignalRecorder()
+	deps := testServiceDeps(database)
+	deps.Settle, deps.Rooms = time.Hour, rooms
+	service = newSeamService(t, deps)
+	return service, func() []roombus.Signal {
+		t.Helper()
+		fence := roombus.Signal{Room: uuid.NewString(), Change: roombus.ChangeHead}
+		service.roomBus.PublishSignal(fence)
+		return rooms.TakeBefore(t, fence)
 	}
 }
 
-const documentTestMarkerChannel = "test_document_announcement_marker"
-
-func requireNoAnnouncement(t *testing.T, database *store.Store, heard <-chan documentHeadNotification, what string) {
-	t.Helper()
-	marker := uuid.NewString()
-	if _, err := database.Pool.Exec(testwait.Context(t), `select pg_notify($1, $2)`, documentTestMarkerChannel, marker); err != nil {
-		t.Fatalf("%s: send the listener's progress marker: %v", what, err)
-	}
-	got := testwait.Receive(t, what+": the listener's progress marker", heard)
-	if got.channel != documentTestMarkerChannel || got.payload != marker {
-		t.Fatalf("%s: heard %s %q", what, got.channel, got.payload)
-	}
-}
-
-type announcementFence struct {
-	persist    *PgVersioned
-	artifactID string
-}
-
-const fenceSender = "the-fence"
-
-func newAnnouncementFence(t *testing.T, database *store.Store) *announcementFence {
-	t.Helper()
-	persist := NewPgVersioned(database)
-	persist.processID = fenceSender
-	return &announcementFence{persist: persist, artifactID: createIssueDocument(t, database, 900, "# Fence")}
-}
-
-func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	heard := listenForDocumentChanges(t, database)
-	persist := NewPgVersioned(database)
-	persist.processID = "process-under-test"
-	ctx := context.Background()
-
-	for _, commit := range []bool{false, true} {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the append: %v", err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		version, err := persist.AppendUpdateTx(ctx, tx, artifactID, paragraphUpdate(), true)
-		if err != nil {
-			t.Fatalf("append an update: %v", err)
-		}
-		requireNoAnnouncement(t, database, heard, "before the append's transaction ended")
-		if !commit {
-			if err := tx.Rollback(ctx); err != nil {
-				t.Fatalf("roll the append back: %v", err)
-			}
-			requireNoAnnouncement(t, database, heard, "a rolled-back append")
-			continue
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the append: %v", err)
-		}
-		requireAnnouncement(t, heard, artifactID, int64(version), 0, "process-under-test", "a committed append")
-		requireNoAnnouncement(t, database, heard, "after the committed append's one announcement")
-	}
+func sentHead(service *Service, artifactID string, generation, head int64) roombus.Signal {
+	signal := headSignal(artifactID, generation, head)
+	signal.Sender = service.processID
+	return signal
 }
 
 // If this test fails because it is brittle, delete it.
 func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	service, sent := newRecordedService(t, database)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	heard := listenForDocumentChanges(t, service.store)
+	sent()
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -675,23 +510,27 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 		t.Fatal("the transaction did not append twice, so nothing here is tested")
 	}
 	last := int64(write.versions[1])
-	requireNoAnnouncement(t, service.store, heard, "before the commit")
+	if early := sent(); len(early) != 0 {
+		t.Fatalf("the transaction sent %+v before its commit, want nothing", early)
+	}
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	requireAnnouncement(t, heard, artifactID, last, 0, service.ProcessID(), "the joined transaction's commit")
-	requireNoAnnouncement(t, service.store, heard, "after the commit's one announcement")
+	if got, want := sent(), []roombus.Signal{sentHead(service, artifactID, 0, last)}; !slices.Equal(got, want) {
+		t.Fatalf("the joined transaction's commit sent %+v, want %+v", got, want)
+	}
 }
 
 func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
 	t.Parallel()
-	service, firstID := newTestService(t)
-	service.settle = time.Hour
-	secondID := createIssueDocument(t, service.store, 2, "# Second")
+	database := storetest.Open(t)
+	firstID := createDocument(t, database, "# First")
+	secondID := createIssueDocument(t, database, 2, "# Second")
+	service, sent := newRecordedService(t, database)
 	for _, artifactID := range []string{firstID, secondID} {
 		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	}
-	heard := listenForDocumentChanges(t, service.store)
+	sent()
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -714,13 +553,16 @@ func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
 		}
 		last[artifactID] = int64(write.versions[1])
 	}
-	requireNoAnnouncement(t, service.store, heard, "before the commit")
+	if early := sent(); len(early) != 0 {
+		t.Fatalf("the transaction sent %+v before its commit, want nothing", early)
+	}
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	requireAnnouncement(t, heard, firstID, last[firstID], 0, service.ProcessID(), "the first document's announcement")
-	requireAnnouncement(t, heard, secondID, last[secondID], 0, service.ProcessID(), "the second document's announcement")
-	requireNoAnnouncement(t, service.store, heard, "after the commit's one announcement per document")
+	want := []roombus.Signal{sentHead(service, firstID, 0, last[firstID]), sentHead(service, secondID, 0, last[secondID])}
+	if got := sent(); !slices.Equal(got, want) {
+		t.Fatalf("the commit sent %+v, want one signal for each document, %+v", got, want)
+	}
 	for _, artifactID := range []string{firstID, secondID} {
 		if generation, head := docRoomStateRow(t, service.store, artifactID); generation != 0 || head != last[artifactID] {
 			t.Fatalf("the room state row of %s is (%d, %d), want (0, %d)", artifactID, generation, head, last[artifactID])
@@ -732,19 +574,21 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = service.Shutdown(context.Background())
+	rooms := docstest.NewSignalRecorder()
+	service := newSeamService(t, Deps{
+		Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}, Rooms: rooms,
 	})
-	heard := listenForDocumentChanges(t, database)
 
 	replacement := "Rebuilt.\n"
 	report, _, err := rebuildDocument(t, service, artifactID, &replacement)
 	if err != nil {
 		t.Fatalf("rebuild the document: %v", err)
 	}
-	requireAnnouncement(t, heard, artifactID, report.Head, 1, service.ProcessID(), "the rebuild")
+	fence := roombus.Signal{Room: uuid.NewString(), Change: roombus.ChangeHead}
+	service.roomBus.PublishSignal(fence)
+	if got, want := rooms.TakeBefore(t, fence), []roombus.Signal{sentHead(service, artifactID, 1, report.Head)}; !slices.Equal(got, want) {
+		t.Fatalf("the rebuild sent %+v, want %+v", got, want)
+	}
 }
 
 func paragraphUpdate() []byte {

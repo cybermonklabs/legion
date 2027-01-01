@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
@@ -21,7 +22,7 @@ func RefusedByTheGate(route core.ApiRouteForTest, response *httptest.ResponseRec
 		return true
 	}
 	if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest {
-		notFound, message := core.SightNotFoundForTest(route.ProjectOf, route.IDs)
+		notFound, message := access.SightNotFoundForTest(route.ProjectOf, route.IDs)
 		name, status, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), notFound)
 		return response.Code == status && refusal.Code == name && refusal.Error == message
 	}

@@ -1,7 +1,11 @@
 package outbox
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +19,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/retry"
@@ -24,23 +27,52 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/roleresolution"
 )
 
-func keyedClient(t *testing.T, url string) *envoybustest.Client {
+func withMessageIDKey(t *testing.T) envoybustest.ConnectOption {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "public-message-id-key")
 	if err := os.WriteFile(path, []byte(strings.Repeat("19", 32)), 0o600); err != nil {
 		t.Fatalf("write the message id key: %v", err)
 	}
-	client, err := envoybustest.Connect([]string{url}, envoybustest.WithEnvironment(func(name string) (string, bool) {
-		if name == bus.MessageIDKeyFileEnvVar {
+	return envoybustest.WithEnvironment(func(name string) (string, bool) {
+		if name == envoybustest.MessageIDKeyFileEnvVar {
 			return path, true
 		}
 		return "", false
-	}))
+	})
+}
+
+func keyedClient(t *testing.T, url string) *envoybustest.Client {
+	t.Helper()
+	client, err := envoybustest.Connect([]string{url}, withMessageIDKey(t))
 	if err != nil {
 		t.Fatalf("connect a client that holds the message id key: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	return client
+}
+
+func holdKeptID(t *testing.T, client *envoybustest.Client, subject string, item contracts.Envelope, keyed bool) uint64 {
+	t.Helper()
+	msgID := envoybustest.KeptMsgID(envoybustest.MsgIDKey(item).String(), strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix))
+	if keyed {
+		named, err := json.Marshal([2]string{"envelope", msgID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mac := hmac.New(sha256.New, bytes.Repeat([]byte{0x19}, sha256.Size))
+		mac.Write(named)
+		msgID = "envoy.storage.v1." + hex.EncodeToString(mac.Sum(nil))
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted := &natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: {msgID}}}
+	ack, err := client.JS().PublishMsg(planted, natsgo.Context(testwait.Context(t)))
+	if err != nil || ack.Duplicate {
+		t.Fatalf("plant a message on %s: %+v, %v; want it stored", subject, ack, err)
+	}
+	return ack.Sequence
 }
 
 func keptLane(t *testing.T, client *envoybustest.Client, role string) []envoybustest.StoredMessage {
@@ -82,7 +114,7 @@ func expiryNoticeOf(t *testing.T, role string, stored envoybustest.StoredMessage
 		DedupeKey: item.DedupeKey, Sequence: stored.Sequence,
 		KeptAt: stored.Time.UnixMilli(), DroppedAt: stored.Time.Add(time.Hour).UnixMilli(),
 	}
-	if attempt, _, known := bus.ValidatedKeptAttempt(stored, item, role); known {
+	if attempt, _, known := envoybustest.ValidatedKeptAttempt(stored, item, role); known {
 		notice.Attempt = attempt
 	}
 	if stored.Keep.For > 0 {
@@ -378,7 +410,7 @@ type failingKeepsWindow struct {
 	keeps failingKeeps
 }
 
-func (w failingKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *bus.KeptCopyIdentity) <-chan error {
+func (w failingKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	if subject == envoybustest.KeptRoleSubject(w.keeps.role) {
 		return answered(fmt.Errorf("test window: %w", w.keeps.err))
 	}

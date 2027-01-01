@@ -5,6 +5,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -15,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Page a project document's event log. " + core.OwnerLogText + " " + core.EventDocumentsText +
 			" 404 ARTIFACT_NOT_FOUND for a document that " +
 			"does not exist; a document of an issue is 400 ARTIFACT_LINKED, its events being its issue's log, and a file of " +
-			"an agent's conversation 400 ARTIFACT_AGENT_OWNED." + core.LimitedEventAudience,
+			"an agent's conversation 400 ARTIFACT_AGENT_OWNED." + issuekit.LimitedEventAudience,
 		Handler:  (&Server{Server: s}).listArtifactEventsV2,
 		Resource: "events", Kind: core.KindLogForAPI, Position: core.SeqPosition,
 		Query:       core.OwnerEventsV2Query{},

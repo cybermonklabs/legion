@@ -10,13 +10,14 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/inbox"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/platform"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
-func inboxRowsOf(rows []core.InboxAskForTest, askID string) int {
+func inboxRowsOf(rows []inbox.InboxAskForTest, askID string) int {
 	listed := 0
 	for _, row := range rows {
 		if row.ID == askID {
@@ -231,7 +232,7 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 			documentUnhanded:   "alice",
 			handedToTheDefault: "alice",
 		}
-		rows := map[string]core.InboxAskForTest{}
+		rows := map[string]inbox.InboxAskForTest{}
 		for _, row := range testserver.InboxFor(t, handler, "alice", "") {
 			rows[row.ID] = row
 		}
@@ -321,8 +322,8 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 	})
 
 	t.Run("a question handed on keeps its person when the project's default moves", func(t *testing.T) {
-		if moved := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/WAITS/default-assignee",
-			map[string]any{"assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
+		if moved := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/WAITS",
+			map[string]any{"default_assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
 			t.Fatalf("move WAITS's default to bob: status=%d body=%s", moved.Code, moved.Body.String())
 		}
 		if named := personTheInboxNames(t, handler, documentUnhanded); named != "bob" {

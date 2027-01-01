@@ -14,10 +14,11 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
+	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
@@ -126,7 +127,7 @@ func TestATokenListsOnlyProjectsItsMakerSees(t *testing.T) {
 				continue
 			}
 			apitest.RequireTaken(t, what, response, http.StatusCreated)
-			if got := apitest.DecodeBody[core.CreateAgentTokenResponse](t, response).Projects; !slices.Equal(got, row.projects) {
+			if got := apitest.DecodeBody[apiaccess.CreateAgentTokenResponse](t, response).Projects; !slices.Equal(got, row.projects) {
 				t.Errorf("%s: it lists %v", what, got)
 			}
 		}

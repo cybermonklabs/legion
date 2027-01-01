@@ -9,13 +9,12 @@ import (
 	"sync"
 	"testing"
 
-	gws "github.com/gorilla/websocket"
-
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	gws "github.com/gorilla/websocket"
 )
 
 // The room gauges follow what the service holds: two rooms, each with a writable document socket,
@@ -25,9 +24,9 @@ import (
 // socket takes it out of the editors at once, and out of the sockets once it has closed; closing
 // the read-only one takes it out too. A writable socket that its issue's close or its page ended is
 // no editor while the service still holds it. A socket held in admission past the connection cap's place
-// and a second one the cap refuses with 503 before any upgrade move no socket count, and add no
-// editor. A socket refused as outside the schema is upgraded only to be closed, and counts while it
-// waits for its page's close reply, and not once it has closed.
+// moves no socket count. A second one, which the cap refuses, and a socket refused as outside the
+// schema are upgraded only to be closed: each adds no editor, counts while it waits for its page's
+// close reply, and not once it has closed.
 func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -104,7 +103,7 @@ func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 		}
 	})
 
-	t.Run("a socket refused for capacity before its upgrade counts nowhere", func(t *testing.T) {
+	t.Run("a socket refused for capacity leaves the count once it closed", func(t *testing.T) {
 		registry := metrics.New()
 		held, release := make(chan struct{}), make(chan struct{})
 		var once sync.Once
@@ -122,9 +121,10 @@ func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 			t.Fatalf("while a socket holds in admission the gauges read %d sockets and %d editors, want none", sockets, editors)
 		}
 		refuseSocket(t, cappedServer.URL, first, "a socket past the connection cap")
-		if sockets, editors := capped.DocumentSockets(), gauge(t, registry, documentEditorsGauge); sockets != 0 || editors != 0 {
-			t.Fatalf("after the cap refused a socket the gauges read %d sockets and %d editors, want none", sockets, editors)
-		}
+		testwait.Until(t, "the socket the cap refused to leave the count, having added no editor", func() (string, bool) {
+			sockets, editors := capped.DocumentSockets(), gauge(t, registry, documentEditorsGauge)
+			return fmt.Sprintf("%d sockets, %d editors", sockets, editors), sockets == 0 && editors == 0
+		})
 		close(release)
 		opened := testwait.Receive(t, "the held socket to open once released", admitted)
 		if opened.err != nil {

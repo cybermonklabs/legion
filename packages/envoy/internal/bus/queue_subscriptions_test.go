@@ -3,11 +3,15 @@
 package bus
 
 import (
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -93,52 +97,43 @@ func TestAnEndWithNoTimeLeftLeavesTheServerNoSubscriptionOfTheQueue(t *testing.T
 	}
 }
 
+func queueClient(t *testing.T, granted ...string) (*Client, *nats.Conn) {
+	t.Helper()
+	client := connectRefused(t, testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}},
+		Subscribe: testnats.GrantRules{Allow: append(granted, "_INBOX.>")},
+	})
+	return client, client.Connection()
+}
+
 func TestAQueueSubscriptionIsJudgedByItsOwnRefusalAlone(t *testing.T) {
 	t.Parallel()
-	const served, foreign = "envoy.queue.served", "envoy.queue.foreign"
+	const served = "envoy.queue.served"
 	for _, row := range []struct {
-		name           string
-		granted        []string
-		foreignErrors  int
-		sends          int
-		refusedSubject string
+		name    string
+		granted []string
 	}{
-		{name: "granted, and one error of another subject", granted: []string{served}, foreignErrors: 1, sends: 2},
-		{name: "refused, and an error of another subject hides it", foreignErrors: 1, sends: 2, refusedSubject: served},
-		{name: "granted, and an error of another subject at each try", granted: []string{served}, foreignErrors: queueSendTries, sends: queueSendTries, refusedSubject: foreign},
+		{name: "granted before an error of another subject", granted: []string{served}},
+		{name: "refused before an error of another subject"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			server := testnats.StartGrantedAnonymously(t, testnats.Grant{
-				Publish:   testnats.GrantRules{Allow: []string{">"}},
-				Subscribe: testnats.GrantRules{Allow: append(row.granted, "_INBOX.>")},
-			})
-			conn := testnats.Connect(t, server.URL())
-			t.Cleanup(conn.Close)
-			client := &Client{name: t.Name()}
-			t.Cleanup(func() { forgetClient(client) })
-			require.NoError(t, client.install(conn, false, true))
+			client, conn := queueClient(t, row.granted...)
 			sends := 0
 			client.beforeCoreSendFlush = func() {
-				if sends++; sends > row.foreignErrors {
-					return
-				}
-				if _, err := conn.SubscribeSync(foreign); err != nil {
+				sends++
+				if _, err := conn.SubscribeSync("envoy.queue.foreign"); err != nil {
 					t.Errorf("send the other subscription: %v", err)
 				}
 			}
 			subscriptions := client.QueueSubscriptions("test-queue", []string{served}, func(msg *nats.Msg) { _ = msg.Respond(nil) })
 
 			err := subscriptions.Renew()
-			require.Equal(t, row.sends, sends, "the sends of one Renew, which answered %v", err)
-			if row.refusedSubject != "" {
-				require.ErrorContains(t, err, `subscribe to "`+served+`"`)
-				require.ErrorContains(t, err, `Permissions Violation for Subscription to "`+row.refusedSubject+`"`)
-				require.False(t, subscriptions.Stand())
-				err = subscriptions.Renew()
-			}
+			require.Equal(t, 1, sends, "the sends of one Renew, which answered %v", err)
 			if row.granted == nil {
-				require.ErrorContains(t, err, `Permissions Violation for Subscription to "`+served+`"`)
+				require.ErrorContains(t, err, `subscribe to "`+served+`"`)
+				require.ErrorContains(t, err, `Permissions Violation for Subscription to "`+served+`"`, "the renewal does not name its own refusal")
+				require.False(t, subscriptions.Stand())
 				return
 			}
 			require.NoError(t, err)
@@ -147,4 +142,50 @@ func TestAQueueSubscriptionIsJudgedByItsOwnRefusalAlone(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestAQueueSubscriptionEndsByItsOwnRefusalBeforeItIsKept(t *testing.T) {
+	t.Parallel()
+	const served = "envoy.queue.served"
+	t.Run("its own right was revoked", func(t *testing.T) {
+		t.Parallel()
+		client, conn := queueClient(t, served)
+		revoked := fmt.Errorf(`%w: Permissions Violation for Subscription to %q (sid "1")`, nats.ErrPermissionViolation, served)
+		subscriptions, err := renewWithALateError(t, client, conn, served, revoked)
+		require.False(t, subscriptions.Stand(), "a subscription stands that the server ended before it was kept; the renewal answered %v", err)
+		require.ErrorContains(t, err, `Permissions Violation for Subscription to "`+served+`"`)
+	})
+	t.Run("another met the limit", func(t *testing.T) {
+		t.Parallel()
+		client, conn := queueClient(t, served)
+		subscriptions, err := renewWithALateError(t, client, conn, served, nats.ErrMaxSubscriptionsExceeded)
+		require.NoError(t, err, "another subscription's limit ended a granted one")
+		require.True(t, subscriptions.Stand(), "another subscription's limit ended a granted one")
+	})
+}
+
+func renewWithALateError(t *testing.T, client *Client, conn *nats.Conn, served string, late error) (*QueueSubscriptions, error) {
+	t.Helper()
+	subscriptions := client.QueueSubscriptions("test-queue", []string{served}, func(*nats.Msg) {})
+	judging := make(chan struct{})
+	client.afterCoreSendFlush = func() {
+		subscriptions.mu.Lock()
+		close(judging)
+	}
+	ids, renewed := make(chan uint64, 1), make(chan error, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		renewed <- subscriptions.Renew()
+	}()
+	renewing := testwait.Receive(t, "the renewal to start", ids)
+	testwait.Receive(t, "the renewal to begin its judgement", judging)
+	settle := sync.OnceFunc(subscriptions.mu.Unlock)
+	t.Cleanup(settle)
+	testwait.Until(t, "the renewal to wait for the subscriptions' lock behind its judgement", func() (string, bool) {
+		trace, _ := goroutinetest.Trace(renewing)
+		return trace, strings.Contains(trace, ".(*QueueSubscriptions).keep(")
+	})
+	client.heard.hear(conn, late)
+	settle()
+	return subscriptions, testwait.Receive(t, "the renewal to end", renewed)
 }

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 
@@ -11,5 +12,13 @@ import (
 )
 
 func alertRouteFromEnvironment(ctx context.Context, log *slog.Logger, project string, opts ...option.ClientOption) (*alertline.Route, error) {
-	return alertline.NewRoute(ctx, log, project, os.Getenv(alertline.TopicVariable), opts...)
+	pubsubTopic := os.Getenv(alertline.TopicVariable)
+	snsTopic := os.Getenv(alertline.SNSTopicVariable)
+	if snsTopic == "" {
+		return alertline.NewRoute(ctx, log, project, pubsubTopic, opts...)
+	}
+	if pubsubTopic != "" {
+		return nil, fmt.Errorf("set only one of %s and %s", alertline.TopicVariable, alertline.SNSTopicVariable)
+	}
+	return alertline.NewSNSRoute(ctx, log, project, snsTopic)
 }

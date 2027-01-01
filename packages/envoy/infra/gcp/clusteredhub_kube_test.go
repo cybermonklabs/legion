@@ -24,9 +24,11 @@ import (
 	"github.com/nats-io/nats-server/v2/conf"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 	"github.com/cybermonklabs/legion/packages/envoy/infra/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/kubeclient"
 	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/natschart"
 	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest"
 	"github.com/cybermonklabs/legion/packages/envoy/infra/nats"
@@ -189,22 +191,58 @@ func clusteredGkeArgs(endpoint, ca, name pulumi.StringInput) *gcp.ClusteredNatsH
 	return args
 }
 
+var yamlWordClusterNames = []string{"y", "n", "yes", "no", "on", "off", "true", "false", "null"}
+
+func requireClientLoads(t *testing.T, kubeconfig, endpoint, cluster string) []byte {
+	t.Helper()
+	config, err := kubeclient.Config(kubeconfig)
+	require.NoError(t, err, "client-go loads the kubeconfig")
+	require.Equal(t, "https://"+endpoint, config.Host)
+	require.NotNil(t, config.ExecProvider, "the kubeconfig's user runs a command")
+	require.Equal(t, "gke-gcloud-auth-plugin", config.ExecProvider.Command)
+	var fields map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(kubeconfig), &fields))
+	require.Equal(t, cluster, fields["current-context"], "the current context is the cluster's name, as a string")
+	return config.CAData
+}
+
+func requireClientTrusts(t *testing.T, caData []byte, certs ...*pem.Block) {
+	t.Helper()
+	want := x509.NewCertPool()
+	for _, block := range certs {
+		cert, err := x509.ParseCertificate(block.Bytes)
+		require.NoError(t, err)
+		want.AddCert(cert)
+	}
+	got := x509.NewCertPool()
+	require.True(t, got.AppendCertsFromPEM(caData), "client-go finds a certificate in the CA data")
+	require.True(t, want.Equal(got), "client-go trusts each certificate of the CA data, and no other")
+}
+
 func TestClusteredNatsHubRendersAPlainKubeconfigFromGkeCluster(t *testing.T) {
 	t.Parallel()
-	ca := newGkeCA(t)
-	single, chain := pemBase64(ca.cert), pemBase64(ca.cert, newGkeCA(t).cert)
-	for _, row := range []struct {
+	ca, other := newGkeCA(t), newGkeCA(t)
+	single, one := pemBase64(ca.cert), []*pem.Block{ca.cert}
+	type gkeRender struct {
 		name                  string
 		endpoint, ca, cluster string
 		secretCA, secretRest  bool
-	}{
-		{"plain values", exampleGkeEndpoint, single, exampleGkeName, false, false},
-		{"a secret CA certificate", exampleGkeEndpoint, single, exampleGkeName, true, false},
-		{"every value secret", exampleGkeEndpoint, single, exampleGkeName, true, true},
-		{"a host name endpoint", "example-cluster.example.com", single, exampleGkeName, false, false},
-		{"an IPv6 endpoint in brackets", "[2001:db8::1]", single, exampleGkeName, false, false},
-		{"a CA certificate of two certificates", exampleGkeEndpoint, chain, exampleGkeName, true, false},
-	} {
+		trusted               []*pem.Block
+	}
+	rows := []gkeRender{
+		{"plain values", exampleGkeEndpoint, single, exampleGkeName, false, false, one},
+		{"a secret CA certificate", exampleGkeEndpoint, single, exampleGkeName, true, false, one},
+		{"every value secret", exampleGkeEndpoint, single, exampleGkeName, true, true, one},
+		{"a host name endpoint", "example-cluster.example.com", single, exampleGkeName, false, false, one},
+		{"an IPv6 endpoint in brackets", "[2001:db8::1]", single, exampleGkeName, false, false, one},
+		{"a CA certificate of two certificates", exampleGkeEndpoint, pemBase64(ca.cert, other.cert), exampleGkeName, true, false, []*pem.Block{ca.cert, other.cert}},
+		{"a CA certificate whose BEGIN line follows a blank line", exampleGkeEndpoint,
+			base64.StdEncoding.EncodeToString(slices.Concat([]byte("\n"), pem.EncodeToMemory(ca.cert))), exampleGkeName, false, false, one},
+	}
+	for _, word := range yamlWordClusterNames {
+		rows = append(rows, gkeRender{"a cluster named " + word, exampleGkeEndpoint, single, word, false, false, one})
+	}
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			input := func(value string, secret bool) pulumi.StringInput {
@@ -217,6 +255,7 @@ func TestClusteredNatsHubRendersAPlainKubeconfigFromGkeCluster(t *testing.T) {
 			value, secret := hubProviderKubeconfig(t, m)
 			require.False(t, secret, "the kubeconfig the hub renders from gkeCluster reaches its provider plain")
 			require.Equal(t, gcp.DispatchKubeconfig(row.endpoint, row.ca, row.cluster), value)
+			requireClientTrusts(t, requireClientLoads(t, value, row.endpoint, row.cluster), row.trusted...)
 		})
 	}
 }
@@ -227,14 +266,24 @@ type gkeClusterRefusal struct {
 	want                  string
 }
 
-func gkeClusterRefusals(t *testing.T) []gkeClusterRefusal {
+func gkeClusterSeedRefusals(t *testing.T) []gkeClusterRefusal {
 	t.Helper()
-	ca := newGkeCA(t)
-	cert, certPEM := pemBase64(ca.cert), pem.EncodeToMemory(ca.cert)
+	cert := pemBase64(newGkeCA(t).cert)
 	seed, _ := testnats.User(t)
 	seeded := func(input, endpoint, ca, cluster string) gkeClusterRefusal {
 		return gkeClusterRefusal{"a seed as " + input, endpoint, ca, cluster, input + " holds an nkey seed (not echoed)"}
 	}
+	return []gkeClusterRefusal{
+		seeded("gkeCluster.endpoint", seed, cert, exampleGkeName),
+		seeded("gkeCluster.clusterCaCertificate", exampleGkeEndpoint, seed, exampleGkeName),
+		seeded("gkeCluster.name", exampleGkeEndpoint, cert, seed),
+	}
+}
+
+func gkeClusterRefusals(t *testing.T) []gkeClusterRefusal {
+	t.Helper()
+	ca := newGkeCA(t)
+	cert, certPEM := pemBase64(ca.cert), pem.EncodeToMemory(ca.cert)
 	endpoint := func(name, value string) gkeClusterRefusal {
 		return gkeClusterRefusal{name, value, cert, exampleGkeName, "gkeCluster.endpoint must be the cluster's endpoint as GKE gives it"}
 	}
@@ -245,7 +294,7 @@ func gkeClusterRefusals(t *testing.T) []gkeClusterRefusal {
 	cluster := func(name, value string) gkeClusterRefusal {
 		return gkeClusterRefusal{name, exampleGkeEndpoint, cert, value, "gkeCluster.name must be a GKE cluster name"}
 	}
-	return []gkeClusterRefusal{
+	return append([]gkeClusterRefusal{
 		endpoint("an endpoint with a scheme", "https://"+exampleGkeEndpoint),
 		endpoint("an endpoint with user info", "admin:example-password@"+exampleGkeEndpoint),
 		endpoint("an endpoint with a path", exampleGkeEndpoint+"/api"),
@@ -267,21 +316,20 @@ func gkeClusterRefusals(t *testing.T) []gkeClusterRefusal {
 		certificate("base64 of text that is no PEM", base64.StdEncoding.EncodeToString([]byte("example-ca")), "it holds bytes outside a PEM block before block 1"),
 		certificate("a certificate and trailing bytes", base64.StdEncoding.EncodeToString(slices.Concat(certPEM, []byte("example"))), "it holds bytes outside a PEM block before block 2"),
 		certificate("base64 of whitespace alone", base64.StdEncoding.EncodeToString([]byte(" \n")), "it holds no PEM block"),
+		certificate("a certificate with a space before its BEGIN line", base64.StdEncoding.EncodeToString(slices.Concat([]byte(" "), certPEM)),
+			"block 1 does not start a line, so a PEM reader skips it"),
+		certificate("a second certificate with a tab before its BEGIN line", base64.StdEncoding.EncodeToString(slices.Concat(certPEM, []byte("\t"), certPEM)),
+			"block 2 does not start a line, so a PEM reader skips it"),
 		cluster("a name with an uppercase letter", "Example-cluster"),
 		cluster("a name ending in a hyphen", "example-cluster-"),
 		cluster("a 41-character name", "a"+strings.Repeat("b", 40)),
 		cluster("a name with an underscore", "example_cluster"),
 		cluster("a blank name", ""),
-		seeded("gkeCluster.endpoint", seed, cert, exampleGkeName),
-		seeded("gkeCluster.clusterCaCertificate", exampleGkeEndpoint, seed, exampleGkeName),
-		seeded("gkeCluster.name", exampleGkeEndpoint, cert, seed),
-	}
+	}, gkeClusterSeedRefusals(t)...)
 }
 
-func requireGkeClusterRefusal(t *testing.T, m *pulumitest.Mocks, err error, row gkeClusterRefusal) {
+func requireNoGkeClusterValue(t *testing.T, err error, row gkeClusterRefusal) {
 	t.Helper()
-	require.ErrorContains(t, err, clusteredHubType+" example-clustered-hub: "+row.want)
-	require.NotContains(t, m.Types(), kubernetesProviderType, "no provider is built from it")
 	for _, value := range []string{row.ca, row.endpoint, row.cluster, "example-password", "example-token"} {
 		if value != "" && value != exampleGkeEndpoint && value != exampleGkeName {
 			require.NotContains(t, err.Error(), value)
@@ -289,9 +337,31 @@ func requireGkeClusterRefusal(t *testing.T, m *pulumitest.Mocks, err error, row 
 	}
 }
 
-func TestClusteredNatsHubRefusesGkeClusterDataBeforeItRendersAKubeconfig(t *testing.T) {
+func requireGkeClusterRefusal(t *testing.T, m *pulumitest.Mocks, err error, row gkeClusterRefusal) {
+	t.Helper()
+	require.ErrorContains(t, err, clusteredHubType+" example-clustered-hub: "+row.want)
+	require.NotContains(t, m.Types(), kubernetesProviderType, "no provider is built from it")
+	requireNoGkeClusterValue(t, err, row)
+}
+
+func TestRefuseGkeClusterNamesTheInputAndNoValue(t *testing.T) {
 	t.Parallel()
 	for _, row := range gkeClusterRefusals(t) {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			err := gcp.RefuseGkeCluster(row.endpoint, row.ca, row.cluster)
+			require.ErrorContains(t, err, row.want)
+			var refused *core.InputError
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, strings.Fields(row.want)[0], refused.Input)
+			requireNoGkeClusterValue(t, err, row)
+		})
+	}
+}
+
+func TestClusteredNatsHubRefusesGkeClusterDataBeforeItRendersAKubeconfig(t *testing.T) {
+	t.Parallel()
+	for _, row := range gkeClusterSeedRefusals(t) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ca := pulumi.ToSecret(pulumi.String(row.ca)).(pulumi.StringOutput)
@@ -760,7 +830,7 @@ func TestClusteredNatsHubStaticPublishDenyChangesAuthConfAndRollsThePods(t *test
 func TestClusteredNatsHubProtectsTheStatefulSetAlone(t *testing.T) {
 	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())
-	require.Len(t, m.One(t, chartType).RPC.GetTransforms(), 1)
+	require.Len(t, m.One(t, chartType).RPC.GetTransforms(), 2)
 
 	props := pulumi.Map{"metadata": pulumi.Map{"name": pulumi.String("envoy-nats")}}
 	got := gcp.ProtectClusteredHubStatefulSet(context.Background(), &pulumi.ResourceTransformArgs{

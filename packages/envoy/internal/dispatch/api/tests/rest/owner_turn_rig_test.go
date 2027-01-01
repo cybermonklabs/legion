@@ -24,6 +24,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
@@ -197,6 +198,7 @@ type turnProcess struct {
 	application string
 	handler     http.Handler
 	documents   *docs.Service
+	subscribe   func() (<-chan model.Event, func())
 	store       *store.Store
 	seen        *store.Store
 	observer    *turnObserver
@@ -229,7 +231,7 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 	}
 	registry := metrics.New()
 	return &turnProcess{
-		application: application, handler: handler, documents: documents,
+		application: application, handler: handler, documents: documents, subscribe: deps.Events.Subscribe,
 		store: pooled, seen: database, observer: observer,
 		metrics: registry, requests: accesslog.NewObserver(registry, []string{http.MethodPost}),
 	}

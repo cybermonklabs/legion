@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -120,6 +121,7 @@ const insertReply = `
 func TestPersonAnswersHoldWhatEachWriteLeavesListed(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
+	facts.LoadHandWrittenRows(t, s.Pool)
 	seedPersonAnswerOwners(t, s)
 	const (
 		alice        = `{"kind":"user","id":"alice"}`
@@ -187,7 +189,7 @@ func TestPersonAnswersHoldWhatEachWriteLeavesListed(t *testing.T) {
 		{"an answer through a token whose name fills a request", insertAnswer, []any{nil, 2, strings.Replace(throughToken, "laptop", longestName.String(), 1), askOnIssue, "alice", second}, 4},
 		{"every comment truncated, and with them every ask", `truncate comments cascade`, nil, 0},
 	} {
-		execFixture(t, context.Background(), s, write.what, write.sql, write.args...)
+		facts.ExecItems(t, s.Pool, write.sql, write.args...)
 		requirePersonAnswersListed(t, s, write.what, write.listed)
 	}
 
@@ -283,6 +285,7 @@ func TestThePersonAnswersFillRunsABatchAgainAfterADeadlock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openTestStore(t)
+	facts.LoadHandWrittenRows(t, s.Pool)
 	seedPersonAnswerOwners(t, s)
 	const (
 		alice = `{"kind":"user","id":"alice"}`

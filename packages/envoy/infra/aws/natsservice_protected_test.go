@@ -1,8 +1,6 @@
 package aws_test
 
 import (
-	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -11,13 +9,7 @@ import (
 	envoynats "github.com/cybermonklabs/legion/packages/envoy/infra/nats"
 )
 
-// Only the hub components refuse a static user that admits a subject every static user of a hub
-// must be refused (gcp's TestTheHubRefusesAUserThatAdmitsAProtectedSubject); aws:NatsService's
-// authorization, which core.Authorization validates and renders, refuses none. A user whose
-// publish allows a stream barrier, a flow-control form of the context records or every subject
-// passes Validate, registers, and reaches the NATS container's start script under its key with
-// that allow.
-func TestTheNatsServiceHoldsNoHubRefusal(t *testing.T) {
+func TestTheNatsServiceRefusesAProtectedSubjectBeforeRegistration(t *testing.T) {
 	const key = "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA"
 	for _, row := range []struct {
 		name  string
@@ -36,20 +28,11 @@ func TestTheNatsServiceHoldsNoHubRefusal(t *testing.T) {
 				Publish:   &envoynats.RulesArgs{Allow: row.allow},
 				Subscribe: &envoynats.RulesArgs{Allow: []string{"_INBOX.>"}},
 			})
-			require.NoError(t, args.Validate())
-			command := natsCommand(t, args)
-			require.Len(t, command, 1)
-			script, ok := command[0].(string)
-			require.True(t, ok, "the NATS container's command is %T", command[0])
-			var line string
-			for _, l := range strings.Split(script, "\n") {
-				if strings.Contains(l, strconv.Quote(key)) {
-					line = l
-				}
-			}
-			require.NotEmpty(t, line, "the start script renders no user under the key")
-			for _, subject := range row.allow {
-				require.Contains(t, line, strconv.Quote(subject), "the rendered user does not allow %s", subject)
+			mocks, _, err := run(t, args, true)
+			require.ErrorContains(t, err, "every static user")
+			require.ErrorContains(t, err, "users[4]")
+			for _, resource := range mocks.Registrations() {
+				require.NotContains(t, resource.Name, "example-nats", "the invalid grant must fail before registration")
 			}
 		})
 	}

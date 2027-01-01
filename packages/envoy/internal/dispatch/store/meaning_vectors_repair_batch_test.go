@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -33,7 +34,7 @@ func TestTheReleaseBeforesMeaningVectorRepairCopiesTheWholeOwnerAndRespectsHidde
 				comment, _ := commentWithAWindow(t, db, "1")
 				kind, owner, column = "comment_block", "comment/"+comment, comment
 				if state == "status-rule comment" {
-					execFixture(t, ctx, db, "make the comment a status-rule comment", `update comments set author = '{"kind":"system","id":"parent-status-rule"}' where id = $1::uuid`, comment)
+					facts.ExecItems(t, db.Pool, `update comments set author = '{"kind":"system","id":"parent-status-rule"}' where id = $1::uuid`, comment)
 				} else {
 					execFixture(t, ctx, db, "hide the comment", `update comments set deleted_at = now() where id = $1::uuid`, comment)
 				}
@@ -134,7 +135,7 @@ func TestMeaningVectorRepairRetriesAHeldOwnerFirstOnEveryPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	readerSQL(t, holder, `set local application_name = '`+MaintenanceIndexBuildApplication+`'`)
+	readerSQL(t, holder, `set local application_name = '`+IndexBuildApplication+`'`)
 	readerSQL(t, holder, `select pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:document_block/`+repairedDocument+`', 0))`)
 	repairRun(t, db, 1, 0)
 	for pass := range 3 {

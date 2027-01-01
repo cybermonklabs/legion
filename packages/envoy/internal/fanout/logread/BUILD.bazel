@@ -1,0 +1,105 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "logread",
+    srcs = [
+        "doc.go",
+        "log.go",
+        "reader.go",
+        "settings.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/logread",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/unanswered",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nuid//:nuid",
+    ],
+)
+
+go_test(
+    name = "logread_test",
+    size = "small",
+    srcs = [
+        "bytes_live_test.go",
+        "cancel_live_test.go",
+        "heartbeat_live_test.go",
+        "lane_live_test.go",
+        "lane_retry_live_test.go",
+        "reader_live_test.go",
+        "reader_test.go",
+        "recovery_test.go",
+        "settings_test.go",
+        "skip_live_test.go",
+        "unanswered_live_test.go",
+    ],
+    embed = [":logread"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/unanswered",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "logread_natslive_test",
+    size = "small",
+    timeout = "short",
+    of = "logread_test",
+    args = ["-test.run=^TestLive"],
+    deadline = 60,
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# keep
+_CONTROLS = [
+    ("another-messages-answer-taken", "TestLiveAReadThatGetsAnotherReadsAnswerIsAskedAgain", "after a read that got the answer to a read of 5"),
+    ("another-readers-consumer-taken", "TestLiveAReaderTakesNoOtherConsumerForItsOwn", "Open got another reader's consumer and answers"),
+    ("another-stream-taken-for-the-log", "TestLiveAReaderTakesNoOtherStreamForItsLog", "Open got another stream's state and answers"),
+    ("deletion-waited-for", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "Next stands still 10s after a request that nobody answers"),
+    ("ended-lane-message-waited-for", "TestLiveALaneMessageThatEndsBeforeItsHeaderIsReadIsAHole", "Next stands still 10s after a request that nobody answers"),
+    ("lane-header-of-another-message", "TestLiveALaneMessageThatChangesBeforeItsHeaderIsReadIsReadAgain", "want a second read after a new start that is noted once"),
+    ("request-without-limit", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "Next stands still 10s after a request that nobody answers"),
+    ("uncapped-pull", "TestLiveEightReadersBoundOutstandingBytes", "shared reader pull exceeds its message/byte caps: batch=1000 max_bytes=0, want 1..1000 and 1..4194304"),
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        filter = case,
+        library = ":logread",
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        target_compatible_with = ["@platforms//os:linux"],
+        test = ":logread_natslive_test",
+    )
+    for fault, case, message in _CONTROLS
+]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/logread/faults/"],
+    runs = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
+)

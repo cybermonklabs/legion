@@ -18,6 +18,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
@@ -80,8 +81,8 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 			tool, arguments, path string
 			status                int
 		}{
-			{"dispatch_whoami", `{}`, "/api/v1/whoami", http.StatusOK},
-			{"dispatch_limits", `{}`, "/api/v1/limits", http.StatusOK},
+			{"dispatch_whoami", `{}`, "/api/v2/me", http.StatusOK},
+			{"dispatch_limits", `{}`, "/api/v2/limit-set", http.StatusOK},
 			{"dispatch_priorities", `{}`, "/api/v2/priorities", http.StatusOK},
 			{agentwire.ReadProgress, ofIssue, "/api/v2/issues/" + issue, reader.private},
 			{agentwire.ReadProgress, ofProject, "/api/v2/projects/" + apitest.PrivateTestProject + "/issues", reader.private},
@@ -96,12 +97,12 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 			}
 		}
 
-		var told core.GoingRosterForTest
+		var told going.GoingRosterForTest
 		if answer := reader.read(agentwire.ReadRoster, `{}`); json.Unmarshal(answer.Body, &told) != nil {
 			t.Fatalf("%s's run is told of the agents: %d %s", reader.login, answer.Status, answer.Body)
 		}
 		var own, sessions, claims []string
-		for _, agent := range apitest.DecodeBody[[]core.AgentResponseForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents", nil, reader.login)) {
+		for _, agent := range apitest.DecodeBody[core.PageForTest[core.AgentResponseForTest]](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/agents", nil, reader.login)).Items {
 			own = append(own, agent.SessionID)
 		}
 		for _, agent := range told.Sessions {

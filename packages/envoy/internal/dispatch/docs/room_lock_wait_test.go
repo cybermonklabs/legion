@@ -217,13 +217,7 @@ func TestRetryingRoomsKeepLongTurnsUnderContention(t *testing.T) {
 			t.Fatalf("only %d of %d retrying rooms received full lock waits: %v", len(received), rooms, ctx.Err())
 		}
 	}
-	gap := time.NewTimer(time.Second)
-	defer gap.Stop()
-	select {
-	case <-gap.C:
-	case <-ctx.Done():
-		t.Fatalf("the full lock wait ended before the writer's gap: %v", ctx.Err())
-	}
+	testwait.Span(t, time.Second, "the writer's gap falls inside a full lock wait, past the length of a short one")
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the writer's lock: %v", err)
 	}

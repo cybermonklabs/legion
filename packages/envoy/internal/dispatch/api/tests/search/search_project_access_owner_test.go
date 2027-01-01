@@ -12,10 +12,11 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -92,22 +93,22 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 			name, author string
 			ranksFirst   bool
 		}{{"author-filtered", "alice", false}, {"unfiltered", "", true}} {
-			statement, err := asof.Bind(core.SearchAsOfQueryForTest(versions, form.ranksFirst, 0), cut)
+			statement, err := asof.Bind(searchkit.SearchAsOfQueryForTest(versions, form.ranksFirst, 0), cut)
 			if err != nil {
 				t.Fatalf("bind the %s historical search statement: %v", form.name, err)
 			}
-			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "zebraquill OR spare", Author: form.author, Limit: search.SearchMaxLimitForTest, Who: reader.actor, Viewer: viewer})
-			answer := apitest.ReadStatementAnswer(t, ctx, database, statement, core.SearchQueryArgumentsForTest(ctx, parameters), nil)
+			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "zebraquill OR spare", Author: form.author, Limit: search.SearchMaxLimitForTest, Who: reader.actor, Viewer: viewer})
+			answer := apitest.ReadStatementAnswer(t, ctx, database, statement, searchkit.SearchQueryArgumentsForTest(ctx, parameters), nil)
 			for _, item := range []string{"comment/" + comment, "ask/" + ask} {
 				if found := slices.Contains(answer.Items, item); found != reader.want {
 					t.Errorf("%s: %s reads %s at the cut: %t, want %t (items %v)", form.name, reader.name, item, found, reader.want, answer.Items)
 				}
 			}
-			meaning, err := asof.Bind(core.SearchAsOfMeaningQueryForTest(versions, form.ranksFirst, 0), cut)
+			meaning, err := asof.Bind(searchkit.SearchAsOfMeaningQueryForTest(versions, form.ranksFirst, 0), cut)
 			if err != nil {
 				t.Fatalf("bind the %s historical meaning statement: %v", form.name, err)
 			}
-			(*core.SearchParametersTextForTest(&parameters)) = "nothing any text holds"
+			(*searchkit.SearchParametersTextForTest(&parameters)) = "nothing any text holds"
 			near := apitest.ReadStatementAnswer(t, ctx, database, meaning, searchMeaningArgumentsAtACut(t, database, cut, parameters, form.ranksFirst, identity), nil)
 			if found := slices.Contains(near.Items, "ask/"+ask); found != reader.want {
 				t.Errorf("%s: %s reads the ask by its meaning at the cut: %t, want %t (items %v)", form.name, reader.name, found, reader.want, near.Items)
@@ -163,12 +164,12 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 			name, author string
 			ranksFirst   bool
 		}{{"author-filtered", "alice", false}, {"unfiltered", "", true}} {
-			statement, err := asof.Bind(core.SearchAsOfQueryForTest(versions, form.ranksFirst, 0), cut)
+			statement, err := asof.Bind(searchkit.SearchAsOfQueryForTest(versions, form.ranksFirst, 0), cut)
 			if err != nil {
 				t.Fatalf("bind the %s historical ask tail statement: %v", form.name, err)
 			}
-			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "tailaskowner", Author: form.author, Limit: search.SearchMaxLimitForTest, Who: reader.actor, Viewer: viewer})
-			answer := apitest.ReadStatementAnswer(t, ctx, database, statement, core.SearchQueryArgumentsForTest(ctx, parameters), nil)
+			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "tailaskowner", Author: form.author, Limit: search.SearchMaxLimitForTest, Who: reader.actor, Viewer: viewer})
+			answer := apitest.ReadStatementAnswer(t, ctx, database, statement, searchkit.SearchQueryArgumentsForTest(ctx, parameters), nil)
 			var wantRows []string
 			var total, reachable int64
 			if reader.want {

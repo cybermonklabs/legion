@@ -2,13 +2,13 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleframe"
 	"github.com/nats-io/nats.go"
 )
 
@@ -109,9 +109,9 @@ func (c *Client) storedEnvelopeAt(ctx context.Context, item contracts.Envelope, 
 	if stored.Subject != item.Topic {
 		return contracts.Envelope{}, fmt.Errorf("the stream holds a message on %s at sequence %d, not one on %s", stored.Subject, seq, item.Topic)
 	}
-	var held contracts.Envelope
-	if err := json.Unmarshal(stored.Data, &held); err != nil {
-		return contracts.Envelope{}, fmt.Errorf("decode sequence %d of %s: %w", seq, item.Topic, contracts.DecodeFault(err))
+	held, err := roleframe.DecodeEnvelope(stored.Data)
+	if err != nil {
+		return contracts.Envelope{}, fmt.Errorf("decode sequence %d of %s: %w", seq, item.Topic, err)
 	}
 	if held.DedupeKey != item.DedupeKey {
 		return contracts.Envelope{}, fmt.Errorf("sequence %d of %s holds dedupe key %q, not %q", seq, item.Topic, held.DedupeKey, item.DedupeKey)
@@ -133,11 +133,10 @@ func (c *Client) HoldsWithin(ctx context.Context, item contracts.Envelope, since
 		if stored.Time.After(until) {
 			return false, nil
 		}
-		if stored.Subject != item.Topic || stored.MsgID != msgID && !canonicalStorageID(stored.MsgID) {
+		if stored.Subject != item.Topic || stored.MsgID != msgID && !KeyedMessageID(stored.MsgID) {
 			continue
 		}
-		var held contracts.Envelope
-		if json.Unmarshal(stored.Data, &held) == nil &&
+		if held, err := roleframe.DecodeEnvelope(stored.Data); err == nil &&
 			held.EventID == item.EventID && held.Source == item.Source && held.SourceEventID == item.SourceEventID &&
 			held.Topic == item.Topic && held.DedupeKey == item.DedupeKey {
 			return true, nil

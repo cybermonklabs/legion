@@ -949,7 +949,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			},
 		},
 		{
-			name: "R7 death that spends the deaths fails the claim and retires the ended look L1",
+			name: "R7 death that spends the deaths exhausts the claim and retires the ended look L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				questioned(h, fence, reqL1)
@@ -962,18 +962,18 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				mark := len(h.store.deliveryLog())
 				at := h.clock.Now()
 				h.observe(runtime.Gone)
-				h.wantState(StateFailed)
+				h.wantState(StateExhausted)
 				h.wantFailure(CauseDied, "deaths with work outstanding ran out", at)
 				if !slices.Contains(h.store.deliveryLog()[mark:], "put "+reqL1.ID) {
 					t.Fatalf("fixture: the death wrote no take-back of the task (delivery writes %v)", h.store.deliveryLog()[mark:])
 				}
 
-				wantRetired(h, reqL1.ID, "the death that failed the claim")
+				wantRetired(h, reqL1.ID, "the death that exhausted the claim")
 				failed := h.claim()
 				wantKept(h, "after the retirement", failed.Failure, before.Budgets.LaunchFailures)
-				if stored := h.store.load(h.token); stored.State != StateFailed || stored.FailureCause != CauseDied {
+				if stored := h.store.load(h.token); stored.State != StateExhausted || stored.FailureCause != CauseDied {
 					t.Fatalf("after the retirement the stored claim is %s with the cause %q, want %s with %q kept",
-						stored.State, stored.FailureCause, StateFailed, CauseDied)
+						stored.State, stored.FailureCause, StateExhausted, CauseDied)
 				}
 				wantServing(h, "after the retirement", look1)
 				wantCounts(h, "after the retirement", both(h), 0, 0, 0)

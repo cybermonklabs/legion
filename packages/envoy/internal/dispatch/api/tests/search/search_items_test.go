@@ -17,7 +17,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -68,6 +69,7 @@ func seedSearchItemsParent(t *testing.T, database *store.Store) {
 	searchItemsCommit(t, database, "seed the project and the posts' issue", []searchItemsStatement{
 		searchItemsSQL(`insert into projects (key, name, default_assignee) values ('SRCH', 'Search', 'alice@d.example')`),
 		insertSearchIssue("SRCH-1", 1, "The posts' issue"),
+		searchItemsSQL(`select by_hand.write('person', 'alice', now(), $1, array[('person', 'alice', null, null)::by_hand.node], '{}')`, searchItemsAuthorJSON),
 	})
 }
 
@@ -114,7 +116,7 @@ func insertSearchAsk(id, question string) searchItemsStatement {
 }
 
 func settleSearchAsk(id, text string) searchItemsStatement {
-	return searchItemsSQL(`update asks set state = 'answered', answer = $2::jsonb, resolution = null where id = $1::uuid`,
+	return searchItemsSQL(`select by_hand.settle($1::uuid, 'answered', $2::jsonb)`,
 		id, fmt.Sprintf(`{"user":"alice","selected":[],"text":%q,"at":"2026-12-01T00:00:00Z"}`, text))
 }
 
@@ -200,14 +202,14 @@ func TestBM25CountFillSharesLeaseAndResumes(t *testing.T) {
 	})
 	fake := clocktest.New(fillClockStart)
 	leases := apitest.SweepLeases(t, database)
-	holder, releaseHolder := holdSearchFillLease(t, database, api.BM25CountsFillLease, "BM25 counts lease test")
+	holder, releaseHolder := holdSearchFillLease(t, database, search.BM25CountsFillLease, "BM25 counts lease test")
 	fillCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	returned := make(chan struct{})
 	const interval = 2 * time.Second
 	go func() {
 		defer close(returned)
-		api.RunSearchCountsOnForTest(fillCtx, fake, database, leases, nil, interval)
+		search.RunSearchCountsOnForTest(fillCtx, fake, database, leases, nil, interval)
 	}()
 	armed := fake.AwaitArmed(t, "the wait after the look that finds the count fill held", 1)
 	if wait := armed[0].Sub(fake.Now()); wait < interval || wait > interval+interval/10 {
@@ -269,7 +271,7 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		api.RunSearchCountsOnForTest(runCtx, fake, database, leases, nil, 0)
+		search.RunSearchCountsOnForTest(runCtx, fake, database, leases, nil, 0)
 	}()
 	armed := fake.AwaitArmed(t, "the wait after the look that finds the count fill done", 1)
 	if taken := leases.taken.Load(); taken != 0 {
@@ -304,7 +306,7 @@ func TestAProcessInTheWalkFinishesABM25CountFillReopenedLater(t *testing.T) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		api.RunSearchCountsOnForTest(runCtx, fake, database, leases, nil, 0)
+		search.RunSearchCountsOnForTest(runCtx, fake, database, leases, nil, 0)
 	}()
 	armed := fake.AwaitArmed(t, "the walk's wait after its first look", 1)
 	searchItemsCommit(t, database, "a later boot reopens the count fill and stops at a cursor, and a project is listed", []searchItemsStatement{
@@ -326,7 +328,7 @@ func TestAProcessInTheWalkFinishesABM25CountFillReopenedLater(t *testing.T) {
 		}
 		return after
 	}
-	holder, releaseHolder := holdSearchFillLease(t, database, api.BM25CountsFillLease, "the later boot")
+	holder, releaseHolder := holdSearchFillLease(t, database, search.BM25CountsFillLease, "the later boot")
 	if after := afterNextLook("a wait after the look that finds the fill held"); after != (state{}) {
 		t.Fatalf("after a look while the later boot holds the reopened fill: %+v, want the fill as it was and LATER walked and off the list", after)
 	}
@@ -339,6 +341,83 @@ func TestAProcessInTheWalkFinishesABM25CountFillReopenedLater(t *testing.T) {
 	}
 	cancel()
 	testwait.Receive(t, "the search counts job to stop with its context", returned)
+}
+
+type pausedCountFill struct {
+	database *store.Store
+	clock    *clocktest.Fake
+	leases   *countedLeases
+	paused   <-chan struct{}
+}
+
+func startSearchCountsBesideAPausedFill(t *testing.T, before ...searchItemsStatement) pausedCountFill {
+	t.Helper()
+	database := storetest.Open(t)
+	searchItemsCommit(t, database, "an open count fill", append([]searchItemsStatement{
+		searchItemsSQL(`update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`),
+	}, before...))
+	paused := make(chan struct{})
+	pause := func(ctx context.Context) error {
+		select {
+		case paused <- struct{}{}:
+			<-ctx.Done()
+		case <-ctx.Done():
+		}
+		return ctx.Err()
+	}
+	fake, leases := clocktest.New(fillClockStart), &countedLeases{Leases: apitest.SweepLeases(t, database)}
+	ctx, cancel := context.WithCancel(context.Background())
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		search.RunSearchCountsOnForTest(ctx, fake, database, leases, pause, 0)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		testwait.Receive(t, "the search counts job to stop with its context", returned)
+	})
+	return pausedCountFill{database: database, clock: fake, leases: leases, paused: paused}
+}
+
+func (f pausedCountFill) requireWalked(t *testing.T, when string) {
+	t.Helper()
+	if apitest.SearchWordsListed(t, f.database, "LATER") {
+		t.Fatalf("LATER is on the counts' list %s, want it walked and off the list", when)
+	}
+}
+
+func TestTheWalkGoesBeforeABM25CountFillThatPausesForGood(t *testing.T) {
+	t.Parallel()
+	job := startSearchCountsBesideAPausedFill(t,
+		searchItemsSQL(`insert into search_word_projects (project_key, listed) values ('LATER', true)`))
+	testwait.Receive(t, "the count fill to pause", job.paused)
+	job.requireWalked(t, "when the count fill pauses")
+}
+
+func TestAProjectListedWhileTheBM25CountFillPausesIsWalkedAtTheNextLook(t *testing.T) {
+	t.Parallel()
+	job := startSearchCountsBesideAPausedFill(t,
+		searchItemsSQL(`insert into search_word_projects (project_key, listed) values ('LATER', false)`))
+	testwait.Receive(t, "the count fill to pause", job.paused)
+	taken := job.leases.taken.Load()
+	nextLook := func(what string) {
+		t.Helper()
+		look := job.clock.AwaitArmed(t, what, 1)
+		if wait := look[0].Sub(job.clock.Now()); wait < time.Minute || wait > time.Minute+6*time.Second {
+			t.Fatalf("%s comes after %v, want a minute and at most a tenth more", what, wait)
+		}
+		job.clock.Set(look[0])
+		testwait.Receive(t, "the count fill to pause again after "+what, job.paused)
+	}
+	nextLook("the look that finds no project listed")
+	if again := job.leases.taken.Load(); again != taken {
+		t.Errorf("a look that finds no project listed took %d leases, want the count fill's pass to go on under the one it holds", again-taken)
+	}
+	searchItemsCommit(t, job.database, "a project listed again", []searchItemsStatement{
+		searchItemsSQL(`update search_word_projects set listed = true where project_key = 'LATER'`),
+	})
+	nextLook("the look that finds LATER listed")
+	job.requireWalked(t, "after the look that follows its listing")
 }
 
 func holdSearchFillLease(t *testing.T, database *store.Store, lease, caller string) (<-chan bool, func()) {
@@ -389,7 +468,7 @@ func TestTheWalkSaysOnceThatTheBM25CountFillsRecordIsGone(t *testing.T) {
 			returned := make(chan struct{})
 			go func() {
 				defer close(returned)
-				api.RunSearchCountsOnForTest(runCtx, fake, database, leases, nil, 0)
+				search.RunSearchCountsOnForTest(runCtx, fake, database, leases, nil, 0)
 			}()
 			armed := fake.AwaitArmed(t, "the walk's wait after its first look", 1)
 			searchItemsCommit(t, database, "the count fill's record during the walk", []searchItemsStatement{searchItemsSQL(tc.later)})
@@ -470,7 +549,7 @@ func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testin
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		api.RunSearchCountsOnForTest(walkCtx, fake, database, leases, nil, 0)
+		search.RunSearchCountsOnForTest(walkCtx, fake, database, leases, nil, 0)
 	}()
 	defer func() {
 		stopWalk()
@@ -546,14 +625,14 @@ func TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree
 	requireCounts("before the walk", true, committed)
 
 	leases := apitest.SweepLeases(t, database)
-	holder, releaseHolder := holdSearchFillLease(t, database, api.SearchWordCountsFillLease, "search word counts lease test")
+	holder, releaseHolder := holdSearchFillLease(t, database, search.SearchWordCountsFillLease, "search word counts lease test")
 	fake := clocktest.New(fillClockStart)
 	walkCtx, stopWalk := context.WithCancel(ctx)
 	returned := make(chan struct{})
 	const interval = 2 * time.Second
 	go func() {
 		defer close(returned)
-		api.RunSearchCountsOnForTest(walkCtx, fake, database, leases, nil, interval)
+		search.RunSearchCountsOnForTest(walkCtx, fake, database, leases, nil, interval)
 	}()
 	defer func() {
 		stopWalk()

@@ -138,7 +138,7 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 					"notifications.team.program.deploys", "notifications.team.program.deploys.started", "notifications.team.program.*",
 					"notifications.team.program.>", "notifications.team.program.deploys ", "notifications.team.program.",
 				}},
-				{"notifications.envoy.refused_message_end.", []string{
+				{"notifications.envoy.", []string{
 					"notifications.envoy.refused_message_end.ses_a", "notifications.envoy.refused_message_end.*",
 					"notifications.envoy.refused_message_end.>", "notifications.envoy.refused_message_end.ses_a.more", "notifications.envoy.refused_message_end.ses_a ",
 				}},

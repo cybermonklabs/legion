@@ -279,6 +279,8 @@ type readGateTx struct {
 	read func(sql string)
 }
 
+func (t readGateTx) Unwrapped() pgx.Tx { return t.Tx }
+
 func (t readGateTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return readGateRow{Row: t.Tx.QueryRow(ctx, sql, args...), sql: sql, read: t.read}
 }

@@ -10,7 +10,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
@@ -125,7 +126,7 @@ func TestThePartsGateAdmitsOnlyATextThatHoldsAWordOfTheQuery(t *testing.T) {
 		var admitted bool
 		if err := database.Pool.QueryRow(ctx, `
 			with q as (select websearch_to_tsquery('english', $2) as tsq)
-			select `+core.SearchPartsGateSQLForTest+`
+			select `+searchkit.SearchPartsGateSQLForTest+`
 			  from (select $1::text as text, true as is_free, ''::text as headline, 'S'::text as start_sel) p`,
 			row.text, row.query).Scan(&admitted); err != nil {
 			t.Fatalf("read the gate for %q and %q: %v", row.text, row.query, err)

@@ -1,143 +1,22 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
-	dispatchapi "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
-	dispatchstore "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/peoplestore"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
-
-type roleRouteRig struct {
-	*dispatchRig
-	sends *sendWatch
-}
-
-type sendWatch struct {
-	mu      sync.Mutex
-	before  func()
-	answers []watchedSend
-}
-
-type watchedSend struct {
-	status int
-	body   string
-}
-
-func (s *sendWatch) wrap(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/messages/send" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		s.mu.Lock()
-		before := s.before
-		s.before = nil
-		s.mu.Unlock()
-		if before != nil {
-			before()
-		}
-		recorder := httptest.NewRecorder()
-		next.ServeHTTP(recorder, r)
-		s.mu.Lock()
-		s.answers = append(s.answers, watchedSend{status: recorder.Code, body: recorder.Body.String()})
-		s.mu.Unlock()
-		for key, values := range recorder.Header() {
-			w.Header()[key] = values
-		}
-		w.WriteHeader(recorder.Code)
-		_, _ = w.Write(recorder.Body.Bytes())
-	})
-}
-
-func (s *sendWatch) beforeNextSend(step func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.before = step
-}
-
-func roleRouteDispatchMux(
-	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, configure func(*dispatchapi.DepsInput),
-) http.Handler {
-	t.Helper()
-	tokens, err := auth.ParseSharedAgentTokens(rigAgentToken)
-	if err != nil {
-		t.Fatalf("parse the shared agent token: %v", err)
-	}
-	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
-	broker := events.NewBroker()
-	caller := identity.HeaderIdentity{People: people}
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: caller, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
-	t.Cleanup(func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
-			t.Errorf("shut the document service down: %v", err)
-		}
-	})
-	input := dispatchapi.DepsInput{
-		Store: database, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
-		EnvoyURL: envoyURL, Docs: documents, Events: broker, AgentPublisher: publisher,
-	}
-	configure(&input)
-	deps, err := dispatchapi.NewDeps(input)
-	if err != nil {
-		t.Fatalf("new Dispatch API dependencies: %v", err)
-	}
-	mux := http.NewServeMux()
-	background := dispatchapi.Register(mux, t.Context(), deps)
-	t.Cleanup(background.Wait)
-	relayIntentsBeside(t, database, broker, background)
-	return mux
-}
-
-func (rig *roleRouteRig) heard(t *testing.T, s *rigSession, texts []string, watched ...string) map[string][]relayedFrame {
-	t.Helper()
-	all := slices.Concat(texts, watched)
-	frames := map[string][]relayedFrame{}
-	take := func(frame relayedFrame) {
-		for _, text := range all {
-			if strings.Contains(string(frame.msg.Data), text) {
-				frames[text] = append(frames[text], frame)
-			}
-		}
-	}
-	for {
-		var missing []string
-		for _, text := range texts {
-			if len(frames[text]) == 0 {
-				missing = append(missing, text)
-			}
-		}
-		if len(missing) == 0 {
-			break
-		}
-		take(testwait.Receive(t, fmt.Sprintf("a copy of each of %q at %s", missing, s.id), s.standIn.frames))
-	}
-	for _, frame := range rig.relayedBeforeMarker(t, s, "role-route-marker-") {
-		take(frame)
-	}
-	return frames
-}
 
 func roleRouteListener(t *testing.T, rig *listenerRig) (http.Handler, clusterIssuer, *ciphertokentest.StubBroker, *ciphertokentest.Caller) {
 	t.Helper()
@@ -153,6 +32,7 @@ func roleRouteListener(t *testing.T, rig *listenerRig) (http.Handler, clusterIss
 	}, v1Routes(t, rig.cold))
 	return listener, issuer, broker, ciphertokentest.NewCaller(t)
 }
+
 func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T) {
 	t.Parallel()
 

@@ -204,8 +204,24 @@ func TestALaunchStaysBoundWhileItsSearchFindsAProcess(t *testing.T) {
 	r.deliverSettled()
 	bound := r.boundToNoProcess()
 	r.searches.standing.Store(true)
-	if err := r.deliver(); err == nil || !strings.Contains(err.Error(), "its launch stays bound") {
-		t.Fatalf("a pass over a launch whose process stands ended with %v, want the launch held", err)
+	start := time.Now()
+	now := start
+	r.w.now = func() time.Time { return now }
+	for _, look := range []struct {
+		after time.Duration
+		told  int
+	}{{0, 0}, {10*time.Minute - time.Second, 0}, {10 * time.Minute, 1}, {20 * time.Minute, 1}} {
+		now = start.Add(look.after)
+		if err := r.deliver(); err == nil || !strings.Contains(err.Error(), "its launch stays bound") {
+			t.Fatalf("a pass over a launch whose process stands ended with %v, want the launch held", err)
+		}
+		var told int
+		if err := r.st.Pool().QueryRow(r.ctx, `select count(*) from outbox where kind = 'notice' and issue = $1`, r.issue).Scan(&told); err != nil {
+			t.Fatal(err)
+		}
+		if told != look.told {
+			t.Errorf("the process stands for %s, and the architect has %d notices, want %d", look.after, told, look.told)
+		}
 	}
 	if launch := r.launch(); launch.ProcessGeneration != bound.ProcessGeneration || r.dispatch.asked() != 3 || len(r.rt.CallsOf("Spawn")) != 0 {
 		t.Fatalf("the held launch = %+v after %d confirmations and %d spawns, want it bound to generation %d and nothing started",

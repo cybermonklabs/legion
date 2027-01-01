@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -24,8 +26,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listArtifactSubscribersV2,
 		Resource: "subscribers", Kind: core.KindCollectionForAPI, Key: "{session_id}",
 		Query:       artifactSubscribersV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.Subscriber]{}},
-		IDs:         core.V2DocumentIDs(),
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[conversationkit.Subscriber]{}},
+		IDs:         documentkit.V2DocumentIDs(),
 		Refusals:    core.ListRefusals(core.ProjectDocumentRefusals(core.EnvoyListenerRefusals(core.DocumentDeletedRefusal, core.SessionPositionRefusal)...)...),
 		RefusalForm: core.RefusalProblem,
 	}

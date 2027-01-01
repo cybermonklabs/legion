@@ -28,6 +28,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/memoryguard"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/procchildren"
 	"golang.org/x/sys/unix"
 )
 
@@ -380,7 +381,7 @@ func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 	writeTestFile(t, filepath.Join(dir, "kernel.py"), fmt.Sprintf(controllerPythonKernel, controllerPythonHeld))
 
 	const limit = 32 << 20
-	mark := uint64(limit) * uint64(memoryguard.ControllerDefaults().ActPercent) / 100
+	mark := uint64(limit) * uint64(memoryguard.ControllerStart().ActPercent) / 100
 	step := uint64(640 << 10)
 	low, atKill := uint64(8<<20), uint64(30<<20)
 	counterLow, counterHigh := uint64(10<<20), uint64(31<<20)
@@ -402,13 +403,13 @@ func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 	if !result.OK || conn.latest.Child == nil {
 		t.Fatalf("the start is answered %+v with the state %+v, want the shim running; the launcher's log:\n%s", result, conn.latest, g.stderr.String())
 	}
-	shim := conn.latest.Child.PID
-	pids := controllerHelperPids(t, dir, g.stderr)
-	agent := pids["agent"]
+	roleInit := conn.latest.Child.PID
+	pids := controllerHelperPids(t, dir, roleInit, g.stderr)
+	shim, agent := pids["shim"], pids["agent"]
 	if exe, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(agent), "exe")); err != nil || exe == launcher {
 		t.Fatalf("the agent runs %q (%v), want an executable apart from the launcher's %s", exe, err, launcher)
 	}
-	for _, pid := range []int{shim, agent, pids["eval"], pids["python"], pids["shell"]} {
+	for _, pid := range []int{roleInit, shim, agent, pids["eval"], pids["python"], pids["shell"]} {
 		if err := os.Symlink(filepath.Join("/proc", strconv.Itoa(pid)), filepath.Join(pod.proc, strconv.Itoa(pid))); err != nil {
 			t.Fatal(err)
 		}
@@ -490,7 +491,7 @@ func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 		pod.setAnon(low)
 		rig.tick()
 	}
-	for _, pid := range []int{shim, agent} {
+	for _, pid := range []int{roleInit, shim, agent} {
 		if err := syscall.Kill(pid, 0); err != nil || zombie(pid) {
 			t.Fatalf("the controller's own pid %d is gone (%v); the guard's log:\n%s", pid, err, rig.log())
 		}
@@ -573,31 +574,34 @@ func argumentParts(args []string) []string {
 	return parts
 }
 
-func controllerHelperPids(t *testing.T, dir string, log *lockedBuffer) map[string]int {
+func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuffer) map[string]int {
 	t.Helper()
-	var body []byte
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
-		var err error
-		body, err = os.ReadFile(filepath.Join(dir, "pids"))
+		_, err := os.Stat(filepath.Join(dir, "ready"))
 		return err == nil
 	}) {
 		t.Fatalf("the agent never said its commands were ready; the launcher's log:\n%s", log.String())
 	}
-	pids := map[string]int{}
-	for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
-		name, value, _ := strings.Cut(line, " ")
-		pid, err := strconv.Atoi(value)
+	childWith := func(parent int, argument string) int {
+		children, err := procchildren.Of(parent)
 		if err != nil {
-			t.Fatalf("the agent wrote %q: %v", body, err)
+			t.Fatal(err)
 		}
-		pids[name] = pid
-	}
-	for _, name := range []string{"agent", "eval", "python", "shell"} {
-		if pids[name] == 0 {
-			t.Fatalf("the agent wrote %q, with no pid for its %s", body, name)
+		for _, pid := range children {
+			cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+			if err == nil && slices.Contains(strings.Split(string(cmdline), "\x00"), argument) {
+				return pid
+			}
 		}
+		t.Fatalf("pid %d has the children %v, want one with the argument %q", parent, children, argument)
+		return 0
 	}
-	return pids
+	shim := childWith(roleInit, shimArgument)
+	agent := childWith(shim, "--mode")
+	return map[string]int{
+		"shim": shim, "agent": agent, "eval": childWith(agent, ompEvalKernel),
+		"python": childWith(agent, filepath.Join(dir, "kernel.py")), "shell": childWith(agent, "/bin/sh"),
+	}
 }
 
 func controllerGuardHelper() {
@@ -649,7 +653,6 @@ func controllerGuardAgent() error {
 	python := exec.Command(os.Getenv(controllerGuardPythonEnv), "-u", filepath.Join(dir, "kernel.py"), controllerGuardSecret)
 	python.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	shell := exec.Command("/bin/sh", "-c", fmt.Sprintf(controllerShellCommand, controllerShellHeld), controllerGuardSecret)
-	pids := fmt.Sprintf("agent %d\n", os.Getpid())
 	for _, c := range []struct {
 		name string
 		cmd  *exec.Cmd
@@ -667,10 +670,9 @@ func controllerGuardAgent() error {
 		if line, err := bufio.NewReader(out).ReadString('\n'); line != "ready\n" {
 			return fmt.Errorf("the %s said %q (%v), want ready", c.name, line, err)
 		}
-		pids += fmt.Sprintf("%s %d\n", c.name, c.cmd.Process.Pid)
 		go func() { _ = c.cmd.Wait() }()
 	}
-	if err := controllerLiveWrite(filepath.Join(dir, "pids"), pids); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "ready"), nil, 0o644); err != nil {
 		return err
 	}
 	untilStdinEnds()
@@ -883,13 +885,6 @@ func classesOfARealAgentRun(t *testing.T, m *manager, classify func(*memoryguard
 			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, tc.want)
 		}
 	}
-}
-
-func TestTheControllersGuardKnowsARealRunOfTheLaunchersOwn(t *testing.T) {
-	t.Parallel()
-	m := agentManager(t)
-	m.role = "controller"
-	classesOfARealAgentRun(t, m, newControllerClassifier(m, m.guard, os.Getpid()).classify)
 }
 
 func TestThePodsGuardKnowsARealRunOfTheLaunchersOwn(t *testing.T) {

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "ateinterceptors",
     srcs = ["rejectunknown.go"],
-    importpath = "github.com/sjawhar/legion/atefake/internal/fork/ateinterceptors",
+    importpath = "github.com/cybermonklabs/legion/packages/atefake/internal/fork/ateinterceptors",
     visibility = ["//packages/atefake:__subpackages__"],
     deps = [
         "//packages/atefake/internal/fork/resources",

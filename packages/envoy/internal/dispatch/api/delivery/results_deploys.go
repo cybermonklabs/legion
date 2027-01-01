@@ -14,6 +14,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/apiform"
@@ -226,14 +228,15 @@ func (s *Server) recordDeploy(r *http.Request, actor model.Actor, input DeployIn
 	}
 	// As refuseUnknownCommit does, refuse a proof of absence, not a read that failed.
 	if readErr != nil {
-		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
+		slog.Info("dispatch: GitHub could not prove a deploy's commit",
+			append([]any{"repo", repo, "commit", input.Commit}, apirefusal.LogFields(readErr)...)...)
 	}
 	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.Deps.Events, record)
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
 		return model.Deploy{}, false, core.Errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}
 	if created {
-		core.PartialWriteRecipients(ctx)
+		conversationkit.PartialWriteRecipients(ctx)
 	}
 	return deploy, created, err
 }

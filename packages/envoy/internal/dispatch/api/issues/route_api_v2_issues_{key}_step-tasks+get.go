@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
@@ -31,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "step-tasks", Kind: core.KindCollectionForAPI, Key: "{task}",
 		Query:       issueStepTasksV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.StepTask]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
+		Refusals:    core.ListRefusals(documentkit.IssueMissingRefusal),
 		RefusalForm: core.RefusalProblem,
 	}
 })

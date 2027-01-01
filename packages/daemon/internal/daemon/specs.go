@@ -58,6 +58,7 @@ type specs struct {
 	knownIdentity           func(app appauth.AppRole) (runtime.GitIdentity, bool)
 	log                     *slog.Logger
 	repository              func(ctx context.Context, issue string) (launchRepository, error)
+	currentRepository       func(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository
 	appOwners               func(appauth.AppRole) []string
 	owner                   func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
 	runtimeName             string
@@ -82,6 +83,13 @@ func (s specs) ownersOf(app appauth.AppRole) []string {
 		return nil
 	}
 	return s.appOwners(app)
+}
+
+func (s specs) currentRepositoryOf(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository {
+	if s.currentRepository == nil {
+		return ghrepo.Repository{}
+	}
+	return s.currentRepository(ctx, repo)
 }
 
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
@@ -207,7 +215,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
 		}
-		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
+		spec.Repository, spec.DefaultBranch, corrected, spec.CurrentRepository = read.Repo, read.DefaultBranch, read.Corrected, read.Current
 	}
 	if exact {
 		if task.Placement.Repository != "" {
@@ -215,7 +223,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			if err != nil {
 				return runtime.SpawnSpec{}, err
 			}
-			spec.Repository = repo
+			spec.Repository, spec.CurrentRepository = repo, s.currentRepositoryOf(ctx, repo)
 		}
 		if s.hostWorkspaces && task.Placement.Workspace == "worktree" {
 			worktree := task.taskWorktree(c.Issue)
@@ -716,6 +724,7 @@ type launchRepository struct {
 	Repo          ghrepo.Repository
 	DefaultBranch string
 	Corrected     *RepositoryCorrection
+	Current       ghrepo.Repository
 }
 
 func RepositoriesClause(owners []string) string {

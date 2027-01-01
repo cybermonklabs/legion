@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -94,9 +95,9 @@ func TestRelatedCheckReportsNotMadeWhenItsContextIsDone(t *testing.T) {
 	defer cancel()
 	<-expired.Done()
 
-	suggestions := api.ServerRelatedCheckForTest(srv, expired, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
+	suggestions := api.ServerRelatedCheckForTest(srv, expired, *searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{
 		Project: "ANY", Text: "a title that would otherwise search", Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
-		Source: *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: "ANY-1"}),
+		Source: *searchkit.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: "ANY-1"}),
 	}))
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the request that ran it ended before the check finished" || suggestions.Search != "" {
 		t.Fatalf("suggestions = %+v, want not_made with the request's end as missing and no search when the context is already done", suggestions)
@@ -178,8 +179,8 @@ func TestSuggestionsOfferNoAnsweredAskBehindTheTopThree(t *testing.T) {
 	if created.Advice == nil || created.Advice.Suggestions == nil {
 		t.Fatalf("advice.suggestions missing: %s", response.Body.String())
 	}
-	if owners := apitest.RelatedOwners(*created.Advice.Suggestions); len(owners) != core.SuggestionRelatedCountForTest {
-		t.Fatalf("related owners = %v, want the %d open issues %v", owners, core.SuggestionRelatedCountForTest, open)
+	if owners := apitest.RelatedOwners(*created.Advice.Suggestions); len(owners) != searchkit.SuggestionRelatedCountForTest {
+		t.Fatalf("related owners = %v, want the %d open issues %v", owners, searchkit.SuggestionRelatedCountForTest, open)
 	}
 	for _, item := range created.Advice.Suggestions.Related {
 		if !slices.Contains(open, item.Owner.Key) {
@@ -194,7 +195,7 @@ func TestSuggestionsOfferNoAnsweredAskBehindTheTopThree(t *testing.T) {
 var lockedCheckStart = time.Date(2026, time.November, 14, 12, 0, 0, 0, time.UTC)
 
 func suggestionsBehindLock(
-	t *testing.T, deps core.Deps, table, project, text string, source core.SuggestionSourceForTest,
+	t *testing.T, deps core.Deps, table, project, text string, source searchkit.SuggestionSourceForTest,
 ) *displaymodel.Suggestions {
 	t.Helper()
 	config := deps.Store.Pool.Config()
@@ -207,12 +208,7 @@ func suggestionsBehindLock(
 	}
 	callStore := &store.Store{Pool: store.NewPool(opened)}
 	testcleanup.Add(t, callStore.Pool.Close)
-	conn, err := callStore.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("acquire the call's connection: %v", err)
-	}
-	callPID := conn.Conn().PgConn().PID()
-	conn.Release()
+	callPID := apitest.SingleConnectionBackend(t, context.Background(), callStore)
 
 	callDeps := deps
 	callDeps.Store = callStore
@@ -232,12 +228,12 @@ func suggestionsBehindLock(
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
 		answered <- api.ServerRelatedCheckForTest(srv, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer),
-			*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: project, Text: text, Source: source, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+			*searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{Project: project, Text: text, Source: source, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	}()
 	if s, early := storetest.WaitForQueuedBehind(t, lockTx, callPID, answered); early {
 		t.Fatalf("the related-item check answered %+v before its query waited behind the lock on %s, want its allowance to end while it waits", s, table)
 	}
-	allowanceEnds := lockedCheckStart.Add(core.RelatedCheckAllowanceForTest)
+	allowanceEnds := lockedCheckStart.Add(searchkit.RelatedCheckAllowanceForTest)
 	apitest.AwaitArmedAt(t, clock, "the check's allowance", allowanceEnds)
 	clock.Set(allowanceEnds)
 	return testwait.Receive(t, "the related-item check's answer once its allowance ended", answered)
@@ -256,7 +252,7 @@ func TestRelatedCheckRespectsDeadlineUnderLock(t *testing.T) {
 		"project": "DEADLINE", "title": "Should the service use REST or GraphQL?",
 	})
 
-	source := *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "ask", IssueKey: issue, AskID: "locked-probe", Actor: model.Actor{Kind: "user", ID: "alice"}})
+	source := *searchkit.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "ask", IssueKey: issue, AskID: "locked-probe", Actor: model.Actor{Kind: "user", ID: "alice"}})
 	suggestions := suggestionsBehindLock(t, deps, "asks", "DEADLINE", "Should the service use REST or GraphQL for its public API?", source)
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the search behind it did not answer within 5s" {
 		t.Fatalf("suggestions = %+v, want not made for time: the allowance ended while the search waited behind the lock on asks", suggestions)
@@ -277,7 +273,7 @@ func TestRelatedCheckRespectsDeadlineWhenProjectLookupIsLocked(t *testing.T) {
 		"project": "LOCKEDPROJ", "title": "Should the service use REST or GraphQL?",
 	})
 
-	source := *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "ask", IssueKey: issue, AskID: "locked-project-probe", Actor: model.Actor{Kind: "user", ID: "alice"}})
+	source := *searchkit.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "ask", IssueKey: issue, AskID: "locked-project-probe", Actor: model.Actor{Kind: "user", ID: "alice"}})
 	suggestions := suggestionsBehindLock(t, deps, "issues", "", "Should the service use REST or GraphQL for its public API?", source)
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the project lookup behind it did not answer within 5s" {
 		t.Fatalf("suggestions = %+v, want not made for time: the allowance ended while the project lookup waited behind the lock on issues", suggestions)
@@ -455,7 +451,7 @@ func TestCreateAskOnProjectDocumentSuggests(t *testing.T) {
 	match := apitest.CreateSuggestionIssue(t, handler, map[string]any{
 		"project": "PDOC", "title": "Pick a transport for the billing service public API",
 	})
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/PDOC/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/PDOC/artifacts", map[string]any{
 		"name": "roadmap.md", "content": "# Roadmap\n\nPlanning notes.\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated && uploaded.Code != http.StatusOK {
@@ -466,7 +462,7 @@ func TestCreateAskOnProjectDocumentSuggests(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}](t, uploaded)
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/asks", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.Artifact.ID+"/asks", map[string]any{
 		"question": "Should the billing service public API use REST or GraphQL?",
 	}, "alice")
 	if response.Code != http.StatusCreated {

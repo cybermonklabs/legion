@@ -22,6 +22,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/platform"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -816,7 +818,7 @@ func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
 func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := testserver.CreateTestIssue(t, handler, "KEYS", "Keyed writes")
+	testserver.CreateTestIssue(t, handler, "KEYS", "Keyed writes")
 	count := func(query string, args ...any) int {
 		t.Helper()
 		var n int
@@ -830,7 +832,6 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 		body   any
 		rows   string
 	}{
-		"an ask":   {"/api/v1/issues/" + issue + "/asks", map[string]any{"question": "Which region?"}, `select count(*) from asks where question = 'Which region?'`},
 		"an issue": {"/api/v1/issues", map[string]any{"project": "KEYS", "title": "Made once"}, `select count(*) from issues where title = 'Made once'`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -900,7 +901,7 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 		}
 		core.WriteJSON(w, http.StatusCreated, map[string]any{"run": run, "bytes": len(data)})
 	})
-	content := bytes.Repeat([]byte("0123456789abcdef"), (api.KeyedBodyInMemoryForTest/16)*2)
+	content := bytes.Repeat([]byte("0123456789abcdef"), (requestkit.KeyedBodyInMemoryForTest/16)*2)
 	upload := func(boundary string, file []byte) *httptest.ResponseRecorder {
 		t.Helper()
 		var body bytes.Buffer
@@ -1003,14 +1004,14 @@ func TestAMultipartRepeatIsKnownByTheBoundaryItsFormIsReadWith(t *testing.T) {
 func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 	t.Parallel()
 	body := "--BOUNDARY\r\nfield\r\n--BOUNDARY--\r\n"
-	want := strings.ReplaceAll(body, "BOUNDARY", string(api.MaskedBoundaryForTest))
+	want := strings.ReplaceAll(body, "BOUNDARY", string(requestkit.MaskedBoundaryForTest))
 	for size := 1; size <= len(body); size++ {
 		var out bytes.Buffer
-		mask := api.NewBoundaryMaskForTest(api.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte("BOUNDARY")})
+		mask := requestkit.NewBoundaryMaskForTest(requestkit.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte("BOUNDARY")})
 		for at := 0; at < len(body); at += size {
 			_, _ = mask.Write([]byte(body[at:min(at+size, len(body))]))
 		}
-		api.BoundaryMaskFlushForTest(mask)
+		requestkit.BoundaryMaskFlushForTest(mask)
 		if out.String() != want {
 			t.Fatalf("writes of %d bytes masked %q, want %q", size, out.String(), want)
 		}
@@ -1130,7 +1131,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			ctx := t.Context()
 			switch route {
 			case "results":
-				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, core.NoCommitNamedForTest, false, nil, nil)
+				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, checkkit.NoCommitNamedForTest, false, nil, nil)
 				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
 					t.Fatalf("results read returned %v, want the original block-text query error", err)
 				}

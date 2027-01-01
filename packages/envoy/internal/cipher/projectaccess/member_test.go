@@ -6,7 +6,13 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/login/people/rights"
+)
+
+const (
+	colleague = "ana@example.com"
+	outsider  = "ana@outside.net"
 )
 
 func TestMemberClassificationUsesDispatchAndExactWorkspaceDomains(t *testing.T) {
@@ -56,4 +62,49 @@ func TestMemberClassificationUsesDispatchAndExactWorkspaceDomains(t *testing.T) 
 			}
 		})
 	}
+}
+
+func dispatchThatAnswers(t *testing.T, kind string) *projectaccesstest.Server {
+	return projectaccesstest.NewServer(t, nil, map[string]string{colleague: kind, outsider: kind})
+}
+
+func TestMembersGoByTheAddressOnlyWithoutDispatch(t *testing.T) {
+	t.Parallel()
+	domains := []string{"example.com"}
+	down := dispatchThatAnswers(t, projectaccess.MemberFull)
+	down.SetDown(true)
+	for _, row := range []struct {
+		name     string
+		dispatch *projectaccesstest.Server
+		address  string
+		want     rights.Member
+	}{
+		{"no-dispatch-and-a-colleague", nil, colleague, rights.MemberFull},
+		{"no-dispatch-and-an-outsider", nil, outsider, rights.MemberLimited},
+		{"dispatch-restricts-a-colleague", dispatchThatAnswers(t, projectaccess.MemberRestricted), colleague, rights.MemberLimited},
+		{"dispatch-calls-an-outsider-full", dispatchThatAnswers(t, projectaccess.MemberFull), outsider, rights.MemberFull},
+		{"dispatch-does-not-answer-about-a-colleague", down, colleague, rights.MemberUnknown},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var access projectaccess.Access
+			if row.dispatch != nil {
+				access = projectaccess.New(row.dispatch.URL, row.dispatch.Account, nil)
+			}
+			member := projectaccess.Members(access, domains)
+			if member == nil {
+				t.Fatal("nobody tells the kind of a person, though there are domains")
+			}
+			got, err := member(t.Context(), row.address)
+			if refused := row.want == rights.MemberUnknown; got != row.want || (err != nil) != refused {
+				t.Fatalf("%s is %q, %v; want %q, refused %t", row.address, got, err, row.want, refused)
+			}
+		})
+	}
+	t.Run("no-dispatch-and-no-domain", func(t *testing.T) {
+		t.Parallel()
+		if projectaccess.Members(nil, nil) != nil {
+			t.Fatal("the kind of a person is told without Dispatch and without a domain, want nobody who tells it")
+		}
+	})
 }

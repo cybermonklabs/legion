@@ -7,6 +7,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/checks"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cievents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
@@ -30,8 +31,8 @@ func checksTestCIRecord(options checksTestOptions, database *store.Store) {
 	}
 }
 
-func checksTestInput(options checksTestOptions) api.ChecksDepsInput {
-	return api.ChecksDepsInput{
+func checksTestInput(options checksTestOptions) checks.ChecksDepsInput {
+	return checks.ChecksDepsInput{
 		CIStamps:                     options.CiStamps,
 		CIEvidence:                   options.CiEvidence,
 		StagedCI:                     options.StagedCI,

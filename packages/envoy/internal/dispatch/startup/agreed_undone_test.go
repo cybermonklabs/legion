@@ -38,7 +38,10 @@ func TestAnAnnouncementCommitsWhenTheSlashRequeueCannotReadItsReceipt(t *testing
 		t.Fatal(err)
 	}
 	register(t, database, c1)
-	announcer := New(Deps{Pool: database.Pool, Commit: c1, TupleKinds: func() []string { return nil }, Agreed: requeueingSlashNames(c1)})
+	publisher := &recordingPublisher{}
+	deps := serving(database.Pool, publisher, c1)
+	deps.Agreed = requeueingSlashNames(c1)
+	announcer := New(deps)
 
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -56,6 +59,7 @@ func TestAnAnnouncementCommitsWhenTheSlashRequeueCannotReadItsReceipt(t *testing
 	if rows := announcements(t, database); len(rows) != 1 || rows[0].commit != c1 {
 		t.Fatalf("with the requeue's receipt held the announcements are %+v, want the one of %s", rows, c1)
 	}
+	requireEnvelopes(t, database, publisher, c1)
 	if announcer.settled || next.IsZero() || time.Until(next) > announceRetry {
 		t.Errorf("after a requeue left undone the pass is settled %v and passes again at %v; want unsettled, within %v", announcer.settled, next, announceRetry)
 	}
@@ -76,7 +80,5 @@ func TestAnAnnouncementCommitsWhenTheSlashRequeueCannotReadItsReceipt(t *testing
 	if queued != 1 || receipts != 1 || !announcer.settled {
 		t.Errorf("the pass after the lock went queued SLASH-1 %d times, wrote %d receipts and settled %v; want 1, 1 and settled", queued, receipts, announcer.settled)
 	}
-	if rows := announcements(t, database); len(rows) != 1 {
-		t.Errorf("the announcements are %+v, want the one of %s alone", rows, c1)
-	}
+	requireEnvelopes(t, database, publisher, c1)
 }

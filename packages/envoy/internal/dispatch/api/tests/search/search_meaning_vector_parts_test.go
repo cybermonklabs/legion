@@ -18,11 +18,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -63,7 +65,7 @@ const vectorPartsIssueGraph = "public.meaning_vectors_p_vlka_issue_hnsw"
 func issueGraphsCurrent(t *testing.T, tx pgx.Tx, projects []string, note string) bool {
 	t.Helper()
 	var current bool
-	if err := tx.QueryRow(t.Context(), core.MeaningGraphCurrentSQLForTest("$1::text[]", "issue")+" /* "+note+" */", projects).Scan(&current); err != nil {
+	if err := tx.QueryRow(t.Context(), searchkit.MeaningGraphCurrentSQLForTest("$1::text[]", "issue")+" /* "+note+" */", projects).Scan(&current); err != nil {
 		t.Fatalf("read the issue graphs' check: %v", err)
 	}
 	return current
@@ -84,12 +86,12 @@ func vectorPartsTx(t *testing.T, db *store.Store, settings ...string) pgx.Tx {
 	return tx
 }
 
-func vectorPartsProbeArm(name string) *core.MeaningVectorArmKindForTest {
-	return core.NewMeaningVectorArmKindForTest(core.MeaningVectorArmKindFieldsForTest{
-		Name: name, Kind: "issue", Graph: core.MeaningGraphKindForTest("issue"), ExactWhenUnwalkable: true, ExactWhenShort: true,
+func vectorPartsProbeArm(name string) *searchkit.MeaningVectorArmKindForTest {
+	return searchkit.NewMeaningVectorArmKindForTest(searchkit.MeaningVectorArmKindFieldsForTest{
+		Name: name, Kind: "issue", Graph: searchkit.MeaningGraphKindForTest("issue"), ExactWhenUnwalkable: true, ExactWhenShort: true,
 		Selection: "e.id",
 		Live:      func(string) string { return "true" }, Readable: "true",
-		Filters: func(core.SearchWindowForTest) string { return "" },
+		Filters: func(searchkit.SearchWindowForTest) string { return "" },
 		AtCut:   func(string, string) string { return "true" },
 		Projection: name + ` as (
   select 'issue' as kind, 'meaning' as list, null::text, null::uuid, null::uuid, id, null::text, null::text, null::text[],
@@ -105,21 +107,21 @@ const (
 	vectorPartsModel = "test"
 )
 
-func vectorPartsItem(t *testing.T, arm *core.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, cut string, model string, own ...any) explaintest.Statement {
+func vectorPartsItem(t *testing.T, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, cut string, model string, own ...any) explaintest.Statement {
 	t.Helper()
-	statement := core.MeaningItemArmStatementForTest(*core.NewMeaningItemArmForTest(core.MeaningItemArmFieldsForTest{Arm: arm, Opener: core.SearchQOpenerForTest(12, true), Window: core.SearchSinceForTest, Seen: core.SearchMeaningSeenParamForTest,
-		Cut: cut, Projected: core.MeaningVectorArmKindNameForTest(arm)}), kind)
-	arguments := append(core.SearchMeaningQueryArgumentsForTest(t.Context(), core.SearchParameters{Viewer: apitest.EveryProjectViewer}, apitest.QueryVector(), model), own...)
-	for _, unread := range core.MeaningItemStatementUnreadForTest(&statement) {
+	statement := searchkit.MeaningItemArmStatementForTest(*searchkit.NewMeaningItemArmForTest(searchkit.MeaningItemArmFieldsForTest{Arm: arm, Opener: searchkit.SearchQOpenerForTest(12, true), Window: searchkit.SearchSinceForTest, Seen: searchkit.SearchMeaningSeenParamForTest,
+		Cut: cut, Projected: searchkit.MeaningVectorArmKindNameForTest(arm)}), kind)
+	arguments := append(searchkit.SearchMeaningQueryArgumentsForTest(t.Context(), searchkit.SearchParameters{Viewer: apitest.EveryProjectViewer}, apitest.QueryVector(), model), own...)
+	for _, unread := range searchkit.MeaningItemStatementUnreadForTest(&statement) {
 		if unread <= len(arguments) {
 			arguments[unread-1] = nil
 		}
 	}
-	return explaintest.Statement{SQL: core.MeaningItemStatementSqlForTest(&statement), Args: arguments}
+	return explaintest.Statement{SQL: searchkit.MeaningItemStatementSqlForTest(&statement), Args: arguments}
 }
 
 func vectorPartsWalk(project string, limit int) []any {
-	return []any{project, core.MeaningWalkVectorForTest(core.MeaningGraphKindForTest("issue"), apitest.QueryVector()), limit}
+	return []any{project, searchkit.MeaningWalkVectorForTest(searchkit.MeaningGraphKindForTest("issue"), apitest.QueryVector()), limit}
 }
 
 func vectorPartsRun(t *testing.T, tx pgx.Tx, item explaintest.Statement) (bool, []string) {
@@ -166,7 +168,7 @@ func TestVectorGraphGate(t *testing.T) {
 	read := func(tx pgx.Tx, projects []string) bool {
 		t.Helper()
 		var current bool
-		query := `with meaning_vector_graphs as materialized (` + core.MeaningGraphCurrentSQLForTest("$1::text[]", "issue") + `) select ` + core.MeaningVectorGraphsGateForTest
+		query := `with meaning_vector_graphs as materialized (` + searchkit.MeaningGraphCurrentSQLForTest("$1::text[]", "issue") + `) select ` + searchkit.MeaningVectorGraphsGateForTest
 		if err := tx.QueryRow(ctx, query, projects).Scan(&current); err != nil {
 			t.Fatalf("read graph gate: %v", err)
 		}
@@ -216,7 +218,7 @@ func TestVectorGraphGate(t *testing.T) {
 		return phase, phase == "waiting for old snapshots"
 	})
 	search := vectorPartsTx(t, db)
-	if _, err := search.Exec(ctx, core.MeaningVectorLocksSQLForTest, []string{"VLKA"}); err != nil {
+	if _, err := search.Exec(ctx, searchkit.MeaningVectorLocksSQLForTest, []string{"VLKA"}); err != nil {
 		t.Fatal(err)
 	}
 	if !read(search, []string{"VLKA"}) {
@@ -285,13 +287,13 @@ func TestCachedVectorWalkDoesNotReadANewGraph(t *testing.T) {
 		t.Fatal(err)
 	}
 	testcleanup.Add(t, conn.Release)
-	walkSQL := `with meaning_vector_graphs as materialized (` + core.MeaningGraphCurrentSQLForTest("$1::text[]", "issue") + `),
+	walkSQL := `with meaning_vector_graphs as materialized (` + searchkit.MeaningGraphCurrentSQLForTest("$1::text[]", "issue") + `),
 probe_walk as materialized (
  select v.id from public.meaning_vectors v
- where ` + core.MeaningVectorGraphsGateForTest + ` and v.project_key = any($1::text[]) and v.kind = 'issue'
+ where ` + searchkit.MeaningVectorGraphsGateForTest + ` and v.project_key = any($1::text[]) and v.kind = 'issue'
  order by v.embedding_prefix <=> ('[' || array_to_string(array_fill(0.01::real, array[1024]), ',') || ']')::halfvec(1024)
  limit 1)
-select ` + core.MeaningVectorGraphsGateForTest + `, array(select id from probe_walk)`
+select ` + searchkit.MeaningVectorGraphsGateForTest + `, array(select id from probe_walk)`
 	begin := func() pgx.Tx {
 		t.Helper()
 		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -352,7 +354,7 @@ select ` + core.MeaningVectorGraphsGateForTest + `, array(select id from probe_w
 		return phase, phase == "waiting for old snapshots"
 	})
 	search := begin()
-	if _, err := search.Exec(ctx, core.MeaningVectorLocksSQLForTest, []string{"VLKA"}); err != nil {
+	if _, err := search.Exec(ctx, searchkit.MeaningVectorLocksSQLForTest, []string{"VLKA"}); err != nil {
 		t.Fatal(err)
 	}
 	var old uint32
@@ -421,7 +423,7 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	walk := func(project string) (bool, []string) {
 		t.Helper()
 		return vectorPartsRun(t, vectorPartsTx(t, db, "set local enable_sort = off"),
-			vectorPartsItem(t, arm, core.MeaningWalkItemForTest, "", vectorPartsModel, vectorPartsWalk(project, 10)...))
+			vectorPartsItem(t, arm, searchkit.MeaningWalkItemForTest, "", vectorPartsModel, vectorPartsWalk(project, 10)...))
 	}
 	if gate, got := walk("VLKA"); !gate || !slices.Equal(got, []string{"near", "far"}) {
 		t.Fatalf("the walk of VLKA answered its gate %t and %v, want it open and near then far, and no stale source", gate, got)
@@ -429,15 +431,15 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	if gate, got := walk("MISSING"); gate || len(got) != 0 {
 		t.Errorf("the walk of a project with no graph answered its gate %t and %v, want it closed and no rows", gate, got)
 	}
-	exact := vectorPartsItem(t, arm, core.MeaningExactItemForTest, "", vectorPartsModel, []string{"VLKA"})
+	exact := vectorPartsItem(t, arm, searchkit.MeaningExactItemForTest, "", vectorPartsModel, []string{"VLKA"})
 	if _, got := vectorPartsRun(t, vectorPartsTx(t, db), exact); !slices.Equal(got, []string{"near", "far"}) {
 		t.Errorf("the exact read returned %v, want near then far and no stale source", got)
 	}
 
-	limit := *core.SearchWindowLimitForTest()
-	*core.SearchWindowLimitForTest() = "limit 1"
-	testcleanup.Add(t, func() { *core.SearchWindowLimitForTest() = limit })
-	candidates := vectorPartsItem(t, arm, core.MeaningCandidatesItemForTest, "", vectorPartsModel,
+	limit := *searchkit.SearchWindowLimitForTest()
+	*searchkit.SearchWindowLimitForTest() = "limit 1"
+	testcleanup.Add(t, func() { *searchkit.SearchWindowLimitForTest() = limit })
+	candidates := vectorPartsItem(t, arm, searchkit.MeaningCandidatesItemForTest, "", vectorPartsModel,
 		[]string{"VLKB", "VLKB"}, []string{"wide", "narrow"}, []string{"wide", "narrow"}, []string{"VLKB"},
 		[]string{}, []string{}, []string{}, []float64{})
 	if _, got := vectorPartsRun(t, vectorPartsTx(t, db), candidates); !slices.Equal(got, []string{"narrow"}) {
@@ -452,14 +454,14 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 func TestAKeywordCandidatesOwnWindowsGiveWayOnlyToAnArmThatReachesIt(t *testing.T) {
 	db := vectorPartsDatabase(t)
 	ctx := t.Context()
-	arm := core.NewMeaningVectorArmKindForTest(core.MeaningVectorArmKindFieldsForTest{Name: "probe", Kind: "issue"})
-	other := core.NewMeaningVectorArmKindForTest(core.MeaningVectorArmKindFieldsForTest{Name: "other", Kind: "issue"})
-	saved := (*core.MeaningVectorArmKindsForTest())
-	(*core.MeaningVectorArmKindsForTest()) = []*core.MeaningVectorArmKindForTest{arm, other}
-	testcleanup.Add(t, func() { (*core.MeaningVectorArmKindsForTest()) = saved })
-	p := *core.NewMeaningVectorParamsForTest(core.MeaningVectorParamsFieldsForTest{First: 1})
-	query := `with ` + core.MeaningArmsBoundSQLForTest(p, core.MeaningVectorParamsNextForTest(p), nil) + `candidates(project) as (values ('VLKA'::text), ('VLKB'), ('OTHER'), (null))
-select coalesce(project, '(none)'), ` + core.MeaningVectorReachedForTest(arm, "project", p) + `
+	arm := searchkit.NewMeaningVectorArmKindForTest(searchkit.MeaningVectorArmKindFieldsForTest{Name: "probe", Kind: "issue"})
+	other := searchkit.NewMeaningVectorArmKindForTest(searchkit.MeaningVectorArmKindFieldsForTest{Name: "other", Kind: "issue"})
+	saved := (*searchkit.MeaningVectorArmKindsForTest())
+	(*searchkit.MeaningVectorArmKindsForTest()) = []*searchkit.MeaningVectorArmKindForTest{arm, other}
+	testcleanup.Add(t, func() { (*searchkit.MeaningVectorArmKindsForTest()) = saved })
+	p := *searchkit.NewMeaningVectorParamsForTest(searchkit.MeaningVectorParamsFieldsForTest{First: 1})
+	query := `with ` + searchkit.MeaningArmsBoundSQLForTest(p, searchkit.MeaningVectorParamsNextForTest(p), nil) + `candidates(project) as (values ('VLKA'::text), ('VLKB'), ('OTHER'), (null))
+select coalesce(project, '(none)'), ` + searchkit.MeaningVectorReachedForTest(arm, "project", p) + `
   from candidates`
 	read := func(walked, exact []string, gate bool) map[string]bool {
 		t.Helper()
@@ -501,26 +503,26 @@ select coalesce(project, '(none)'), ` + core.MeaningVectorReachedForTest(arm, "p
 // no item but the mark reach_failed.
 func TestTheQueueTakesEachSliceByItsState(t *testing.T) {
 	t.Parallel()
-	slice := func(arm *core.MeaningVectorArmKindForTest, project string, state store.MeaningReachState) core.MeaningSliceForTest {
-		return *core.NewMeaningSliceForTest(core.MeaningSliceFieldsForTest{Arm: arm, Project: project, Reach: store.MeaningReach{State: state, Copies: 7000}})
+	slice := func(arm *searchkit.MeaningVectorArmKindForTest, project string, state store.MeaningReachState) searchkit.MeaningSliceForTest {
+		return *searchkit.NewMeaningSliceForTest(searchkit.MeaningSliceFieldsForTest{Arm: arm, Project: project, Reach: store.MeaningReach{State: state, Copies: 7000}})
 	}
-	queueOf := func(failed bool) *core.MeaningQueueForTest {
-		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, (*core.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test", nil)
-		var read []core.MeaningSliceForTest
+	queueOf := func(failed bool) *searchkit.MeaningQueueForTest {
+		q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{}, (*searchkit.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test", nil)
+		var read []searchkit.MeaningSliceForTest
 		if !failed {
-			for _, arm := range []*core.MeaningVectorArmKindForTest{core.MeaningVectorIssueArmForTest, core.MeaningVectorDocumentArmForTest()} {
+			for _, arm := range []*searchkit.MeaningVectorArmKindForTest{searchkit.MeaningVectorIssueArmForTest, searchkit.MeaningVectorDocumentArmForTest()} {
 				read = append(read, slice(arm, "EXAC", store.MeaningReachExact), slice(arm, "WALK", store.MeaningReachWalked),
 					slice(arm, "COLD", store.MeaningReachCold), slice(arm, "MISS", store.MeaningReachMissing))
 			}
 		}
-		core.MeaningQueueBuildForTest(q, read, failed)
+		searchkit.MeaningQueueBuildForTest(q, read, failed)
 		return q
 	}
-	describe := func(q *core.MeaningQueueForTest) []string {
+	describe := func(q *searchkit.MeaningQueueForTest) []string {
 		var items []string
-		for _, item := range core.MeaningQueueSharedForTest(q) {
-			described := core.MeaningItemMarkerForTest[core.MeaningItemKindFieldForTest(item)] + " " + core.MeaningVectorArmKindGraphForTest(core.MeaningItemArmFieldForTest(item)).Key + " " + strings.Join(core.MeaningItemReadsForTest(item), ",")
-			if core.MeaningItemColdForTest(item) {
+		for _, item := range searchkit.MeaningQueueSharedForTest(q) {
+			described := searchkit.MeaningItemMarkerForTest[searchkit.MeaningItemKindFieldForTest(item)] + " " + searchkit.MeaningVectorArmKindGraphForTest(searchkit.MeaningItemArmFieldForTest(item)).Key + " " + strings.Join(searchkit.MeaningItemReadsForTest(item), ",")
+			if searchkit.MeaningItemColdForTest(item) {
 				described += " cold"
 			}
 			items = append(items, described)
@@ -533,45 +535,67 @@ func TestTheQueueTakesEachSliceByItsState(t *testing.T) {
 	if got := describe(q); !slices.Equal(got, want) {
 		t.Errorf("the queue holds %q, want %q", got, want)
 	}
-	if got := core.MeaningQueueDegradedForTest(q); !slices.Equal(got, []string{core.SearchCauseGraphCold, core.SearchCauseGraphMissing}) {
+	if got := searchkit.MeaningQueueDegradedForTest(q); !slices.Equal(got, []string{searchkit.SearchCauseGraphCold, searchkit.SearchCauseGraphMissing}) {
 		t.Errorf("the queue marked %q, want the document arm's cold and missing slices", got)
 	}
 	failed := queueOf(true)
-	if got := describe(failed); len(got) != 0 || !slices.Equal(core.MeaningQueueDegradedForTest(failed), []string{core.SearchCauseReachFailed}) {
-		t.Errorf("control: a queue whose reach failed holds %q marked %q, want nothing marked %s", got, core.MeaningQueueDegradedForTest(failed), core.SearchCauseReachFailed)
+	if got := describe(failed); len(got) != 0 || !slices.Equal(searchkit.MeaningQueueDegradedForTest(failed), []string{searchkit.SearchCauseReachFailed}) {
+		t.Errorf("control: a queue whose reach failed holds %q marked %q, want nothing marked %s", got, searchkit.MeaningQueueDegradedForTest(failed), searchkit.SearchCauseReachFailed)
 	}
 }
 
 // TestTheQueueMarksASliceThatMoves holds the queue's choice for a slice whose project's copies are
 // partly outside meaning_vectors (store.MeaningReachMoving): each arm marks the search
 // graph_missing. The arm that reads an unwalkable slice exactly reads it at any size; the document
-// arm reads it only within its kind's exact bound.
+// arm reads it only within its kind's exact bound. A filter's items are listed first, and the slice is
+// read exactly where the list passes its bound; that marks nothing more.
 func TestTheQueueMarksASliceThatMoves(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
-		arm    *core.MeaningVectorArmKindForTest
+		arm    *searchkit.MeaningVectorArmKindForTest
 		copies int64
 		reads  int
 	}{
-		{"a small issue slice", core.MeaningVectorIssueArmForTest, 1, 1},
-		{"a large issue slice", core.MeaningVectorIssueArmForTest, 1 << 20, 1},
-		{"a small document slice", core.MeaningVectorDocumentArmForTest(), 1, 1},
-		{"a large document slice", core.MeaningVectorDocumentArmForTest(), 1 << 20, 0},
+		{"a small issue slice", searchkit.MeaningVectorIssueArmForTest, 1, 1},
+		{"a large issue slice", searchkit.MeaningVectorIssueArmForTest, 1 << 20, 1},
+		{"a small document slice", searchkit.MeaningVectorDocumentArmForTest(), 1, 1},
+		{"a large document slice", searchkit.MeaningVectorDocumentArmForTest(), 1 << 20, 0},
 	} {
-		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, (*core.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test", nil)
-		core.MeaningQueueBuildForTest(q, []core.MeaningSliceForTest{*core.NewMeaningSliceForTest(core.MeaningSliceFieldsForTest{
+		q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{}, (*searchkit.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test", nil)
+		searchkit.MeaningQueueBuildForTest(q, []searchkit.MeaningSliceForTest{*searchkit.NewMeaningSliceForTest(searchkit.MeaningSliceFieldsForTest{
 			Arm: row.arm, Project: "MOVE", Reach: store.MeaningReach{State: store.MeaningReachMoving, Copies: row.copies}})}, false)
-		items := core.MeaningQueueSharedForTest(q)
-		if len(items) != row.reads || slices.ContainsFunc(items, func(item *core.MeaningItemForTest) bool {
-			return core.MeaningItemMarkerForTest[core.MeaningItemKindFieldForTest(item)] != "exact"
+		items := searchkit.MeaningQueueSharedForTest(q)
+		if len(items) != row.reads || slices.ContainsFunc(items, func(item *searchkit.MeaningItemForTest) bool {
+			return searchkit.MeaningItemMarkerForTest[searchkit.MeaningItemKindFieldForTest(item)] != "exact"
 		}) {
 			t.Errorf("%s: the queue holds %d items, want %d, each an exact read", row.name, len(items), row.reads)
 		}
-		if got := core.MeaningQueueDegradedForTest(q); !slices.Equal(got, []string{core.SearchCauseGraphMissing}) {
-			t.Errorf("%s: the queue marked %q, want %s", row.name, got, core.SearchCauseGraphMissing)
+		if got := searchkit.MeaningQueueDegradedForTest(q); !slices.Equal(got, []string{searchkit.SearchCauseGraphMissing}) {
+			t.Errorf("%s: the queue marked %q, want %s", row.name, got, searchkit.SearchCauseGraphMissing)
 		}
 	}
+	filtered := searchkit.SearchParameters{Clock: clocktest.New(time.Now())}
+	(*searchkit.SearchParametersAuthorForTest(&filtered)) = "alice"
+	q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, filtered, (*searchkit.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test", nil)
+	searchkit.MeaningQueueBuildForTest(q, []searchkit.MeaningSliceForTest{*searchkit.NewMeaningSliceForTest(searchkit.MeaningSliceFieldsForTest{
+		Arm: searchkit.MeaningVectorIssueArmForTest, Project: "MOVE", Reach: store.MeaningReach{State: store.MeaningReachMoving, Copies: 1 << 20}})}, false)
+	requireQueue := func(when string, want ...string) {
+		t.Helper()
+		var kinds []string
+		for _, item := range searchkit.MeaningQueueSharedForTest(q) {
+			kinds = append(kinds, searchkit.MeaningItemMarkerForTest[searchkit.MeaningItemKindFieldForTest(item)])
+		}
+		slices.Sort(kinds)
+		if got := searchkit.MeaningQueueDegradedForTest(q); !slices.Equal(kinds, want) || !slices.Equal(got, []string{searchkit.SearchCauseGraphMissing}) {
+			t.Fatalf("a filtered issue slice, %s: the queue was given %q marked %q, want %q marked %s once", when, kinds, got, want, searchkit.SearchCauseGraphMissing)
+		}
+	}
+	requireQueue("as the search starts", "kept")
+	list := searchkit.MeaningQueueSharedForTest(q)[0]
+	(*searchkit.MeaningQueueRunningForTest(q))++
+	searchkit.MeaningQueueSettleForTest(q, t.Context(), searchkit.MeaningConn0ForTest, list, *searchkit.NewMeaningItemAnswerForTest(searchkit.MeaningItemAnswerFieldsForTest{Flag: true, Rows: "null"}), nil)
+	requireQueue("its list past the bound", "exact", "kept")
 }
 
 // TestTheReachReadsTheProjectsItsSearchReads holds the projects a search's reach reads
@@ -579,8 +603,8 @@ func TestTheQueueMarksASliceThatMoves(t *testing.T) {
 // project for a caller of every project.
 func TestTheReachReadsTheProjectsItsSearchReads(t *testing.T) {
 	t.Parallel()
-	search := func(change func(*core.SearchParameters)) core.SearchParameters {
-		parameters := core.SearchParameters{Viewer: model.Viewer{Sees: []string{"VLKA", "VLKB"}}}
+	search := func(change func(*searchkit.SearchParameters)) searchkit.SearchParameters {
+		parameters := searchkit.SearchParameters{Viewer: model.Viewer{Sees: []string{"VLKA", "VLKB"}}}
 		if change != nil {
 			change(&parameters)
 		}
@@ -593,17 +617,19 @@ func TestTheReachReadsTheProjectsItsSearchReads(t *testing.T) {
 		}
 	}
 	every := search(nil)
-	equal("a search of every project reads the projects its caller may read", core.MeaningVectorReadProjectsForTest(every), []string{"VLKA", "VLKB"})
-	one := search(func(p *core.SearchParameters) { (*core.SearchParametersProjectForTest(p)) = "VLKA" })
-	equal("a search of one project reads only it", core.MeaningVectorReadProjectsForTest(one), []string{"VLKA"})
-	hidden := search(func(p *core.SearchParameters) { (*core.SearchParametersProjectForTest(p)) = "VLKC" })
-	equal("a search of one project its caller may not read reaches no project", core.MeaningVectorReadProjectsForTest(hidden), []string{})
-	several := search(func(p *core.SearchParameters) {
-		(*core.SearchParametersProjectsForTest(p)), (*core.SearchParametersViewerForTest(p)).Sees = []string{"VLKB", "VLKA"}, []string{"VLKA"}
+	equal("a search of every project reads the projects its caller may read", searchkit.MeaningVectorReadProjectsForTest(every), []string{"VLKA", "VLKB"})
+	one := search(func(p *searchkit.SearchParameters) { (*searchkit.SearchParametersProjectForTest(p)) = "VLKA" })
+	equal("a search of one project reads only it", searchkit.MeaningVectorReadProjectsForTest(one), []string{"VLKA"})
+	hidden := search(func(p *searchkit.SearchParameters) { (*searchkit.SearchParametersProjectForTest(p)) = "VLKC" })
+	equal("a search of one project its caller may not read reaches no project", searchkit.MeaningVectorReadProjectsForTest(hidden), []string{})
+	several := search(func(p *searchkit.SearchParameters) {
+		(*searchkit.SearchParametersProjectsForTest(p)), (*searchkit.SearchParametersViewerForTest(p)).Sees = []string{"VLKB", "VLKA"}, []string{"VLKA"}
 	})
-	equal("a search of several projects reads only those its caller may read", core.MeaningVectorReadProjectsForTest(several), []string{"VLKA"})
-	equal("a caller who may read no project reaches no project", core.MeaningVectorReadProjectsForTest(search(func(p *core.SearchParameters) { (*core.SearchParametersViewerForTest(p)).Sees = nil })), []string{})
-	equal("a caller who reads every project reads every project", core.MeaningVectorReadProjectsForTest(search(func(p *core.SearchParameters) { (*core.SearchParametersViewerForTest(p)) = model.Viewer{All: true} })), []string(nil))
+	equal("a search of several projects reads only those its caller may read", searchkit.MeaningVectorReadProjectsForTest(several), []string{"VLKA"})
+	equal("a caller who may read no project reaches no project", searchkit.MeaningVectorReadProjectsForTest(search(func(p *searchkit.SearchParameters) { (*searchkit.SearchParametersViewerForTest(p)).Sees = nil })), []string{})
+	equal("a caller who reads every project reads every project", searchkit.MeaningVectorReadProjectsForTest(search(func(p *searchkit.SearchParameters) {
+		(*searchkit.SearchParametersViewerForTest(p)) = model.Viewer{All: true}
+	})), []string(nil))
 }
 
 // TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone holds where a server with its vector arms
@@ -671,7 +697,7 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 	}
 	core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
 	testwait.Until(t, "the server to read the fill's record done", func() (bool, bool) {
-		filled := core.ServerMeaningVectorsFillOnForTest(served.Server, ctx, database.Pool) == core.FillDoneForTest
+		filled := searchkit.ServerMeaningVectorsFillOnForTest(served.Server, ctx, database.Pool) == core.FillDoneForTest
 		return filled, filled
 	})
 	if got, degraded := found(); !slices.Equal(got, []string{later}) || degraded != "" {
@@ -716,7 +742,7 @@ func TestAWalkAtACutTestsTheCutInsideItsWalk(t *testing.T) {
 		cosine   float64
 		embedded string
 	}{{"after", 0.99, "2026-06-01T00:00:00Z"}, {"before", 0.6, "2025-06-01T00:00:00Z"}})
-	walk := vectorPartsItem(t, vectorPartsProbeArm("probe"), core.MeaningWalkItemForTest, vectorPartsCut, vectorPartsModel, vectorPartsWalk("VLKA", 1)...)
+	walk := vectorPartsItem(t, vectorPartsProbeArm("probe"), searchkit.MeaningWalkItemForTest, vectorPartsCut, vectorPartsModel, vectorPartsWalk("VLKA", 1)...)
 	gate, ids := vectorPartsRun(t, vectorPartsTx(t, db, "set local enable_sort = off"), walk)
 	if !gate || !slices.Equal(ids, []string{"before"}) {
 		t.Fatalf("the walk at the cut answered its gate %t and %v, want it open and before, the one window embedded at or before the cut", gate, ids)
@@ -728,8 +754,8 @@ func vectorPartsShortWalk(t *testing.T, db *store.Store) (walked, kept []string)
 	arm := vectorPartsProbeArm("probe")
 	tx := vectorPartsTx(t, db, "set local hnsw.ef_search = 1", "set local hnsw.iterative_scan = off",
 		"set local enable_seqscan = off", "set local enable_sort = off")
-	_, walked = vectorPartsRun(t, tx, vectorPartsItem(t, arm, core.MeaningWalkItemForTest, vectorPartsCut, vectorPartsModel, vectorPartsWalk("VLKA", 2)...))
-	short, read := vectorPartsRun(t, tx, vectorPartsItem(t, arm, core.MeaningShortItemForTest, vectorPartsCut, vectorPartsModel, []string{"VLKA"}, len(walked)))
+	_, walked = vectorPartsRun(t, tx, vectorPartsItem(t, arm, searchkit.MeaningWalkItemForTest, vectorPartsCut, vectorPartsModel, vectorPartsWalk("VLKA", 2)...))
+	short, read := vectorPartsRun(t, tx, vectorPartsItem(t, arm, searchkit.MeaningShortItemForTest, vectorPartsCut, vectorPartsModel, []string{"VLKA"}, len(walked)))
 	if !short {
 		return walked, walked
 	}
@@ -766,24 +792,24 @@ func TestAWalkThatComesBackShortIsReadExactly(t *testing.T) {
 func TestAFullWalkTakesNoCountAndNoExactRead(t *testing.T) {
 	t.Parallel()
 	arm := vectorPartsProbeArm("probe")
-	shortItems := func(handed int) []*core.MeaningItemForTest {
+	shortItems := func(handed int) []*searchkit.MeaningItemForTest {
 		t.Helper()
-		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, []*core.MeaningVectorArmKindForTest{arm}, nil, time.Now().Add(time.Minute), vectorPartsModel, nil)
+		q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{}, []*searchkit.MeaningVectorArmKindForTest{arm}, nil, time.Now().Add(time.Minute), vectorPartsModel, nil)
 		rows := make([]string, handed)
 		for index := range rows {
 			id := strconv.Itoa(index)
 			rows[index] = `{"meaning_id": "w` + id + `", "meaning_owner": "w` + id + `", "meaning_distance": ` + id + `}`
 		}
-		walk := core.NewMeaningItemForTest(core.MeaningItemFieldsForTest{Kind: core.MeaningWalkItemForTest, Arm: arm, Project: "VLKA", Copies: 7000})
-		if err := core.MeaningQueueRecordForTest(q, walk, *core.NewMeaningItemAnswerForTest(core.MeaningItemAnswerFieldsForTest{Flag: true, Held: true, Rows: "[" + strings.Join(rows, ", ") + "]"})); err != nil {
+		walk := searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{Kind: searchkit.MeaningWalkItemForTest, Arm: arm, Project: "VLKA", Copies: 7000})
+		if err := searchkit.MeaningQueueRecordForTest(q, walk, *searchkit.NewMeaningItemAnswerForTest(searchkit.MeaningItemAnswerFieldsForTest{Flag: true, Held: true, Rows: "[" + strings.Join(rows, ", ") + "]"})); err != nil {
 			t.Fatalf("record the walk's rows: %v", err)
 		}
-		return slices.DeleteFunc(slices.Clone(core.MeaningQueueSharedForTest(q)), func(item *core.MeaningItemForTest) bool {
-			return core.MeaningItemKindFieldForTest(item) != core.MeaningShortItemForTest
+		return slices.DeleteFunc(slices.Clone(searchkit.MeaningQueueSharedForTest(q)), func(item *searchkit.MeaningItemForTest) bool {
+			return searchkit.MeaningItemKindFieldForTest(item) != searchkit.MeaningShortItemForTest
 		})
 	}
-	depth := core.MeaningQueueWalkDepthForTest((core.NewMeaningQueueForTest(core.MeaningQueueFieldsForTest{S: &core.Server{}})), arm)
-	check := func(tb testing.TB, handed int, short []*core.MeaningItemForTest) {
+	depth := searchkit.MeaningQueueWalkDepthForTest((searchkit.NewMeaningQueueForTest(core.MeaningQueueFieldsForTest{S: &core.Server{}})), arm)
+	check := func(tb testing.TB, handed int, short []*searchkit.MeaningItemForTest) {
 		if len(short) != 0 {
 			tb.Errorf("after a walk that handed up %d windows, its limit %d, the queue sent %d short items, want none", handed, depth, len(short))
 		}
@@ -808,15 +834,15 @@ func TestAnUnregisteredArmReadsWhereItsStatementPlacesIt(t *testing.T) {
 		embedded string
 	}{{"near", 0.99, "2025-06-01T00:00:00Z"}, {"far", 0.6, "2025-06-01T00:00:00Z"}})
 	arm := vectorPartsProbeArm("leg")
-	if slices.Contains((*core.MeaningVectorArmKindsForTest()), arm) {
+	if slices.Contains((*searchkit.MeaningVectorArmKindsForTest()), arm) {
 		t.Fatal("control: the probe arm is registered")
 	}
 	for _, item := range []struct {
 		name      string
 		statement explaintest.Statement
 	}{
-		{"walked", vectorPartsItem(t, arm, core.MeaningWalkItemForTest, "", vectorPartsModel, vectorPartsWalk("VLKA", 10)...)},
-		{"read exactly", vectorPartsItem(t, arm, core.MeaningExactItemForTest, "", vectorPartsModel, []string{"VLKA"})},
+		{"walked", vectorPartsItem(t, arm, searchkit.MeaningWalkItemForTest, "", vectorPartsModel, vectorPartsWalk("VLKA", 10)...)},
+		{"read exactly", vectorPartsItem(t, arm, searchkit.MeaningExactItemForTest, "", vectorPartsModel, []string{"VLKA"})},
 	} {
 		if _, ids := vectorPartsRun(t, vectorPartsTx(t, db, "set local enable_sort = off"), item.statement); !slices.Equal(ids, []string{"near", "far"}) {
 			t.Errorf("%s: the unregistered arm read %v, want near then far", item.name, ids)
@@ -832,9 +858,9 @@ func TestTheSmallSlicesOfAKindAreReadInFewStatements(t *testing.T) {
 	t.Parallel()
 	arm := vectorPartsProbeArm("probe")
 	served := &api.ServerForTest{Server: &core.Server{}}
-	bound := int64(core.ServerMeaningGraphKindOfForTest(served.Server, arm).ExactBound)
-	q := core.ServerNewMeaningQueueForTest(served.Server, core.SearchParameters{}, []*core.MeaningVectorArmKindForTest{arm}, nil, time.Now().Add(time.Minute), vectorPartsModel, nil)
-	var read []core.MeaningSliceForTest
+	bound := int64(searchkit.ServerMeaningGraphKindOfForTest(served.Server, arm).ExactBound)
+	q := searchkit.ServerNewMeaningQueueForTest(served.Server, searchkit.SearchParameters{}, []*searchkit.MeaningVectorArmKindForTest{arm}, nil, time.Now().Add(time.Minute), vectorPartsModel, nil)
+	var read []searchkit.MeaningSliceForTest
 	for _, slice := range []struct {
 		project string
 		copies  int64
@@ -843,18 +869,18 @@ func TestTheSmallSlicesOfAKindAreReadInFewStatements(t *testing.T) {
 		{"EMPTY", 0, store.MeaningReachExact}, {"SMALL", 10, store.MeaningReachExact}, {"LARGE", bound - 10, store.MeaningReachExact},
 		{"OTHER", 20, store.MeaningReachExact}, {"WALK", bound + 1, store.MeaningReachWalked},
 	} {
-		read = append(read, *core.NewMeaningSliceForTest(core.MeaningSliceFieldsForTest{Arm: arm, Project: slice.project, Reach: store.MeaningReach{Copies: slice.copies, State: slice.state}}))
+		read = append(read, *searchkit.NewMeaningSliceForTest(searchkit.MeaningSliceFieldsForTest{Arm: arm, Project: slice.project, Reach: store.MeaningReach{Copies: slice.copies, State: slice.state}}))
 	}
-	core.MeaningQueueBuildForTest(q, read, false)
+	searchkit.MeaningQueueBuildForTest(q, read, false)
 	got := map[string]int64{}
-	for _, item := range core.MeaningQueueSharedForTest(q) {
-		projects := slices.Sorted(slices.Values(core.MeaningItemReadsForTest(item)))
-		got[core.MeaningItemMarkerForTest[core.MeaningItemKindFieldForTest(item)]+" "+strings.Join(projects, ",")] = core.MeaningItemCopiesForTest(item)
+	for _, item := range searchkit.MeaningQueueSharedForTest(q) {
+		projects := slices.Sorted(slices.Values(searchkit.MeaningItemReadsForTest(item)))
+		got[searchkit.MeaningItemMarkerForTest[searchkit.MeaningItemKindFieldForTest(item)]+" "+strings.Join(projects, ",")] = searchkit.MeaningItemCopiesForTest(item)
 	}
 	want := map[string]int64{
-		core.MeaningItemMarkerForTest[core.MeaningExactItemForTest] + " EMPTY,LARGE,SMALL": bound,
-		core.MeaningItemMarkerForTest[core.MeaningExactItemForTest] + " OTHER":             20,
-		core.MeaningItemMarkerForTest[core.MeaningWalkItemForTest] + " WALK":               bound + 1,
+		searchkit.MeaningItemMarkerForTest[searchkit.MeaningExactItemForTest] + " EMPTY,LARGE,SMALL": bound,
+		searchkit.MeaningItemMarkerForTest[searchkit.MeaningExactItemForTest] + " OTHER":             20,
+		searchkit.MeaningItemMarkerForTest[searchkit.MeaningWalkItemForTest] + " WALK":               bound + 1,
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("the queue's items read %v, want %v", got, want)

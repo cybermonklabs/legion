@@ -9,9 +9,11 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
@@ -26,6 +28,7 @@ func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 	contract := testserver.NewTourContract(t)
 	issue := tour.Issue(t)
 	ask := tour.Ask(t, issue)
+	comment := tour.Comment(t, issue)
 	for _, call := range []struct {
 		action    string
 		arguments map[string]any
@@ -39,6 +42,10 @@ func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 			"/api/v2/asks/" + ask + "/followers/" + apitest.TourRecipient, http.StatusOK},
 		{"dispatch_unfollow", map[string]any{"ask": ask}, "DELETE /api/v2/asks/{id}/followers/{session_id}",
 			"/api/v2/asks/" + ask + "/followers/" + apitest.TourRecipient, http.StatusNoContent},
+		{"dispatch_follow", map[string]any{"comment": comment}, "PUT /api/v2/comments/{id}/followers/{session_id}",
+			"/api/v2/comments/" + comment + "/followers/" + apitest.TourRecipient, http.StatusOK},
+		{"dispatch_unfollow", map[string]any{"comment": comment}, "DELETE /api/v2/comments/{id}/followers/{session_id}",
+			"/api/v2/comments/" + comment + "/followers/" + apitest.TourRecipient, http.StatusNoContent},
 		{"dispatch_resolve_ask", map[string]any{"ask": ask, "kind": "retracted", "reason": "The tour has its answer elsewhere."},
 			"PUT /api/v2/asks/{id}/state", "/api/v2/asks/" + ask + "/state", http.StatusOK},
 	} {
@@ -72,7 +79,7 @@ func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 
 func jsonMembersOf(body core.RequestBodyForTest) map[string]bool {
 	members := map[string]bool{}
-	for _, typ := range core.BodyTypesForTest(body) {
+	for _, typ := range access.BodyTypesForTest(body) {
 		for name := range core.MembersDeclaredByForTest(typ) {
 			members[name] = true
 		}
@@ -124,30 +131,30 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 	for _, call := range []struct {
 		name, action string
 		arguments    map[string]any
-		stored       func(core.CommentWriteResponseForTest) *string
+		stored       func(conversationkit.CommentWriteResponseForTest) *string
 		want         string
 	}{
 		{"a comment's quote", "dispatch_comment", map[string]any{"body": "On these words.", "artifact": "spec", "quote": "the tour reads"},
-			func(written core.CommentWriteResponseForTest) *string {
+			func(written conversationkit.CommentWriteResponseForTest) *string {
 				if written.Anchor == nil {
 					return nil
 				}
 				return &written.Anchor.Quote
 			}, "the tour reads"},
 		{"a suggestion's replacement", "dispatch_suggest", map[string]any{"artifact": "spec", "quote": "A passage", "replace_with": "Some words"},
-			func(written core.CommentWriteResponseForTest) *string {
+			func(written conversationkit.CommentWriteResponseForTest) *string {
 				if written.Suggestion == nil {
 					return nil
 				}
 				return &written.Suggestion.ReplaceWith
 			}, "Some words"},
 		{"a reply to an ask", "dispatch_comment", map[string]any{"body": "It goes west.", "reply_to_ask": ask},
-			func(written core.CommentWriteResponseForTest) *string { return written.AskID }, ask},
+			func(written conversationkit.CommentWriteResponseForTest) *string { return written.AskID }, ask},
 	} {
 		t.Run("v2 "+call.name, func(t *testing.T) {
 			call.arguments["issue"] = issue
 			response := perform(t, api.ServerGoingV2ForTest(tour.Served), http.StatusCreated, call.action, call.arguments)
-			if stored := call.stored(apitest.DecodeBody[core.CommentWriteResponseForTest](t, response)); stored == nil || *stored != call.want {
+			if stored := call.stored(apitest.DecodeBody[conversationkit.CommentWriteResponseForTest](t, response)); stored == nil || *stored != call.want {
 				t.Errorf("the stored comment holds no %q; the call answered %s", call.want, response.Body.String())
 			}
 		})

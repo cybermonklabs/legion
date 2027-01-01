@@ -15,7 +15,7 @@ type lease struct {
 	rights           string
 	released         bool
 	handedBack       bool
-	at               time.Time
+	at, backAt       time.Time
 }
 
 type stored struct {
@@ -53,9 +53,27 @@ func (w *world) push(l string) {
 	})
 }
 
-func (w *world) live(x *lease) bool {
+func (w *world) state(x *lease) native.HolderState {
 	at, stands := w.beat[x.session+x.process]
-	return x.session == otherSession || stands && time.Since(at) <= w.data.World.LiveFor.d()
+	switch age := time.Since(at); {
+	case x.session == otherSession && !w.otherGone:
+		return native.HolderLive
+	case x.session == otherSession, !stands, age > goneAfter:
+		return native.HolderGone
+	case age > w.data.World.LiveFor.d():
+		return native.HolderUnresponsive
+	}
+	return native.HolderLive
+}
+
+func (w *world) live(x *lease) bool { return w.state(x) == native.HolderLive }
+
+func (w *world) noneHolds(x *lease) bool {
+	return x == nil || x.released || x.handedBack && time.Since(x.backAt) >= w.data.World.LiveFor.d()
+}
+
+func (w *world) keeps(x *lease, previous, process string) bool {
+	return !w.noneHolds(x) && w.live(x) && !(x.session == previous && x.process == process)
 }
 
 func (w *world) nextEpoch() uint64 {
@@ -71,26 +89,26 @@ func (w *world) serve(c call, env Env, rights string, sentAt time.Time, misses f
 		return must(raw, err)
 	}
 	holder := func() *native.RoleLeaseHolder {
-		h := &native.RoleLeaseHolder{Session: x.session, ClientInstanceID: x.process, HolderState: native.HolderLive, HandedBack: x.handedBack}
-		if !w.live(x) {
-			h.HolderState = native.HolderGone
-		}
+		h := &native.RoleLeaseHolder{Session: x.session, ClientInstanceID: x.process, HolderState: w.state(x), HandedBack: x.handedBack}
 		return h
 	}
 	mine := x != nil && !x.released && x.session == env.Session && x.epoch == c.epoch
 	switch c.verb {
 	case native.RoleCallVerbClaim:
 		a := native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther}
-		free := x == nil || x.released || x.handedBack && now.Sub(x.at) > w.data.World.LiveFor.d()
-		same := !free && x.session == env.Session && x.process == c.process
-		last := !free && x.session == c.previous && x.process == c.process
+		same := !w.noneHolds(x) && x.session == env.Session && x.process == c.process
+		forced := c.mode == native.RoleClaimModeHard
 		switch {
 		case !w.sees(rights, l, nil):
 			a.Reason = native.RoleClaimRefusalNotAllowed
+		case now.Before(w.claimsWait):
+			return unavailable(c.verb, w.claimsWait.Sub(now))
+		case now.Before(w.ownUntil):
+			a.Holder = &native.RoleLeaseHolder{Session: env.Session, ClientInstanceID: c.process, HolderState: native.HolderLive}
 		case same && !x.handedBack:
 			x.rights = rights
 			a = native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: x.epoch}
-		case !free && !same && !last && w.live(x) && (c.mode == native.RoleClaimModeSoft || c.ifEpoch != nil && *c.ifEpoch != x.epoch):
+		case !w.noneHolds(x) && !same && (forced && c.ifEpoch != nil && *c.ifEpoch != x.epoch || !forced && w.keeps(x, c.previous, c.process)):
 			a.Holder = holder()
 		default:
 			w.judgeForce(c, x, sentAt)
@@ -106,9 +124,9 @@ func (w *world) serve(c call, env Env, rights string, sentAt time.Time, misses f
 	case native.RoleCallVerbRead:
 		a := native.RoleLeaseRead{Result: native.LeaseResultNoLease}
 		switch {
-		case !w.sees(rights, l, nil) && (x == nil || x.released || x.session != env.Session):
+		case !w.sees(rights, l, nil) && (w.noneHolds(x) || x.session != env.Session):
 			a.Result = native.LeaseResultNotAllowed
-		case x != nil && x.released:
+		case x != nil && w.noneHolds(x):
 			a = native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: x.epoch}
 		case x != nil:
 			a = native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: x.epoch, Holder: holder()}
@@ -157,7 +175,9 @@ func (w *world) serve(c call, env Env, rights string, sentAt time.Time, misses f
 		case !mine:
 			return ends(native.RoleEndResultSuperseded)
 		case c.mode == native.RoleReleaseModeHandBack:
-			x.handedBack, x.at = true, now
+			if !x.handedBack {
+				x.handedBack, x.backAt = true, now
+			}
 		default:
 			x.released = true
 		}

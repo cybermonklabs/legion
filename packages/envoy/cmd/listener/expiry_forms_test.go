@@ -117,7 +117,7 @@ func TestAPrivateRecordThatExpiresIsALossToTheSessionsThatFollowItsPublicForm(t 
 	follower.join(t, follower.sessionID, follow)
 	elsewhere.join(t, elsewhere.sessionID, other)
 	tokenless.join(t, tokenless.sessionID, follow)
-	event := routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), privateRecord, "")
+	event := dispatchEventFrame(t, "PRIV", "plan.recorded", map[string]string{"body": "private"}, privateRecord, "")
 	bustest.CarryPrivateRecords(t, rig.harness.client.JS())
 	sequence := rig.storeRaw(t, privateRecord, event)
 	rig.pass(t, walkedAge)

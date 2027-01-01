@@ -151,6 +151,8 @@ const FOCUSABLE = [
   "More",
   "Approve",
   "Decline",
+  "Approve v3",
+  "Request changes",
   "Title",
   "Key",
   "Summary",
@@ -225,6 +227,25 @@ for (const width of [1440, 390]) {
   });
 }
 
+for (const width of [1440, 390]) {
+  test(`a compact button has words of 12 px and sides of 8 px at ${width} px`, async ({ page }) => {
+    await open(page, width);
+    const drawn = await page
+      .locator('[data-row="compact"]')
+      .getByRole("button")
+      .evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const { fontSize, fontWeight, paddingLeft, paddingRight } = getComputedStyle(button);
+          return [button.textContent, fontSize, fontWeight, paddingLeft, paddingRight];
+        })
+      );
+    expect(drawn).toEqual([
+      ["Approve v3", "12px", "500", "8px", "8px"],
+      ["Request changes", "12px", "500", "8px", "8px"],
+    ]);
+  });
+}
+
 const radioRows = (page: Page) =>
   page
     .getByTestId("radio-list")
@@ -275,8 +296,33 @@ test.describe("with a touch screen", () => {
     await measureTargets(page);
   });
 
+  test("a checkbox with a hidden label and a press square takes a tap on 44 px, and no room beyond its box", async ({
+    page,
+  }) => {
+    await open(page, 1440);
+    const box = page.getByRole("checkbox", { name: "Select INFRA-1" });
+    const other = page.getByRole("checkbox", { name: "Select INFRA-2" });
+    expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+    const inset = await box.evaluate((face) => {
+      const cell = face.closest("td");
+      if (cell === null) throw new Error("the box stands in no cell");
+      const own = face.getBoundingClientRect();
+      return (
+        own.left -
+        cell.getBoundingClientRect().left -
+        parseFloat(getComputedStyle(cell).paddingLeft)
+      );
+    });
+    expect(inset, "the room beside the box in its cell").toBe(0);
+    await box.tap({ position: { x: 28, y: 28 } });
+    await expect(box).toBeChecked();
+    await box.tap({ position: { x: -14, y: -14 } });
+    await expect(box).not.toBeChecked();
+    await expect(other).not.toBeChecked();
+  });
+
   for (const width of [1280, 390]) {
-    test(`at ${width} px no press area lies over a neighbour, the words beside it or a scroll box's side`, async ({
+    test(`at ${width} px no press area lies over a neighbour or a scroll box, and over words only its own note, error or group heading by up to 8 px`, async ({
       page,
     }) => {
       await open(page, width);
@@ -351,6 +397,50 @@ test.describe("with a touch screen", () => {
       expect(read.hits, `${name} takes no press above its face`).toBe(true);
     }
   });
+
+  for (const { found, gap, height, title } of [
+    { found: [], gap: 0, height: 28, title: "a press area 8 px over its own note is allowed" },
+    {
+      found: ['Subject: it lies over the words "Note obscured"'],
+      gap: -21,
+      height: 28,
+      title: "a button over the whole of its own note is reported",
+    },
+    {
+      found: [
+        'Subject: its press area reaches more than 8 px past its face over the words "Note obscured"',
+      ],
+      gap: 0,
+      height: 20,
+      title: "a press area 12 px over its own note is reported",
+    },
+  ]) {
+    test(`at 1280 px ${title}`, async ({ page }) => {
+      await open(page, 1280);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      await textButtons(page)
+        .getByRole("button", { name: SHORT_NAME, exact: true })
+        .evaluate(
+          (shared, { gap, height }) => {
+            const button = shared.cloneNode(true) as HTMLButtonElement;
+            button.textContent = "Subject";
+            button.setAttribute("aria-describedby", "planted-note");
+            button.style.height = `${height}px`;
+            const note = document.createElement("p");
+            note.id = "planted-note";
+            note.textContent = "Note obscured";
+            note.style.cssText = `font: 12px/14px sans-serif; margin: ${gap}px 0 0`;
+            const place = document.createElement("div");
+            place.style.cssText = "display: grid; justify-items: start; padding: 40px";
+            place.append(button, note);
+            document.querySelector("main")?.append(place);
+          },
+          { gap, height }
+        );
+      expect(await targetsKeepOff(page)).toEqual(found);
+    });
+  }
 
   for (const [font, target] of TARGET_AT_ROOT_FONT) {
     test(`with a root font of ${font} px a button is pressed ${target} px high, and no press area lies over a neighbour`, async ({
@@ -431,7 +521,7 @@ test.describe("with a touch screen", () => {
     });
   }
 
-  test("text links, a disclosure button and a medium-weight checkbox each hold a 44 px target of their own", async ({
+  test("text links and a disclosure button each hold a 44 px target of their own", async ({
     page,
   }) => {
     await open(page, 1440);
@@ -656,7 +746,23 @@ for (const scheme of SCHEMES) {
       for (const side of ["top", "right", "bottom", "left"]) {
         await expect(link).toHaveCSS(`border-${side}-width`, "0px");
       }
+      await expect(link).toHaveCSS("text-decoration-line", "none");
+      await link.hover();
+      await expect(link).toHaveCSS("text-decoration-line", "underline");
     }
+  });
+
+  test(`a disclosure button's triangle has a colour of its own, and another under the pointer, in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    const roles = await expectedRoles(page, scheme);
+    const disclosure = button(page, "Past changes");
+    const triangle = disclosure.locator("svg");
+    await expect(disclosure).toHaveCSS("color", roles["disclosure"] ?? "no such role");
+    await expect(triangle).toHaveCSS("color", roles["text-disabled"] ?? "no such role");
+    await disclosure.hover();
+    await expect(triangle).toHaveCSS("color", roles["text-muted"] ?? "no such role");
   });
 }
 
@@ -684,10 +790,15 @@ test("a refused button keeps its label and focus", async ({ page }) => {
   );
 });
 
-const fill = (button: HTMLElement) => getComputedStyle(button).backgroundColor;
+const fill = (button: HTMLElement) => {
+  const { backgroundColor, color } = getComputedStyle(button);
+  return `${backgroundColor} ${color}`;
+};
 
 for (const scheme of SCHEMES) {
-  test(`a held button takes no fill under the pointer in ${scheme}`, async ({ page }) => {
+  test(`a held button takes no fill and no other words under the pointer in ${scheme}`, async ({
+    page,
+  }) => {
     await open(page, 1440, scheme);
     const acts = page.getByRole("button", { exact: true, name: "Edit" });
     const resting = await acts.evaluate(fill);
@@ -700,9 +811,13 @@ for (const scheme of SCHEMES) {
       "aria-busy",
       "true"
     );
-    for (const name of ["Merge", "Discard", "Publish", "Revert", "Rebuild"]) {
+    for (const name of ["Merge", "Discard", "Publish", "Revert", "Postpone", "Rebuild"]) {
       const button = page.getByRole("button", { exact: true, name });
       await expect(button, `${name} is not held`).toHaveAttribute("aria-disabled", "true");
+      await expect(button, `${name} is drawn as faint as a held button`).toHaveCSS(
+        "opacity",
+        "0.6"
+      );
       const before = await button.evaluate(fill);
       await button.hover();
       expect(await button.evaluate(fill), `${name} in ${scheme} under the pointer`).toBe(before);
@@ -1003,6 +1118,34 @@ for (const scheme of SCHEMES) {
   }
 }
 
+const THEME = ":root {}";
+const ISSUE_PAGE = {
+  light:
+    ":root { --color-success: #15803d; --color-danger: #b91c1c; --color-surface-hover: #efedea; }",
+  dark: ":root { --color-success: #05df72; --color-danger: #ff6467; --color-surface-hover: #1d293d; }",
+} as const;
+
+for (const [colours, sheet, scheme] of [
+  ["the theme's colours", THEME, "light"],
+  ["the theme's colours", THEME, "dark"],
+  ["the issue page's colours", ISSUE_PAGE.light, "light"],
+  ["the issue page's colours", ISSUE_PAGE.dark, "dark"],
+] as const) {
+  test(`a green and a red button are readable under the pointer in ${colours} in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    await page.addStyleTag({ content: sheet });
+    for (const name of ["Approve", "Decline"]) {
+      const button = page.getByRole("button", { exact: true, name });
+      await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await button.hover();
+      await expect(button).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      expect(await renderedContrast(button, "text"), name).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+}
+
 const PAST_TOOLTIP_DELAY_MS = 800;
 
 test("inside TooltipsOff no tooltip opens and the trigger keeps its accessible name", async ({
@@ -1107,6 +1250,31 @@ for (const [width, face] of [
     expect(short?.top).toBeGreaterThanOrEqual(long?.bottom ?? 0);
   });
 }
+
+test("a small button that wraps stays inside a place narrower than its words, and its words inside it, also in a font of 32 px", async ({
+  page,
+}) => {
+  await open(page, 390);
+  const place = page.locator('[data-case="wrapped-small"]');
+  for (const font of [16, 32]) {
+    await page.addStyleTag({ content: `html { font-size: ${font}px; }` });
+    const past = await place.evaluate((line) => {
+      const button = line.querySelector("button");
+      if (button === null) throw new Error("the small button is not drawn");
+      const drawn = document.createRange();
+      drawn.selectNodeContents(button);
+      const [frame, box, words] = [line, button, drawn].map((one) => one.getBoundingClientRect());
+      if (frame === undefined || box === undefined || words === undefined)
+        throw new Error("no box");
+      const sides = [box.right - frame.right, words.right - box.right, box.left - words.left];
+      return { lines: Math.round(words.height), px: Math.max(0, Math.round(Math.max(...sides))) };
+    });
+    expect(past.lines, `the words stand on one line in a font of ${font} px`).toBeGreaterThan(
+      font * 3
+    );
+    expect(past.px, `px past its place in a font of ${font} px`).toBe(0);
+  }
+});
 
 test("each control stays inside its row in order on a narrow screen", async ({ page }) => {
   await open(page, 1440);

@@ -14,6 +14,9 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 )
@@ -77,6 +80,19 @@ func (rig TaskWorkflowRig) SetPlan(t *testing.T, tasks ...map[string]any) {
 func (rig TaskWorkflowRig) Snapshot(t *testing.T) apitest.TaskWorkflowSnapshot {
 	t.Helper()
 	return apitest.DecodeBody[apitest.TaskWorkflowSnapshot](t, apitest.WantStatus(t, "read the intended issue's workflow", rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK))
+}
+
+// HeldWorkflow reads the issue's task workflow, holds the answer to the route's schema and decodes it
+// into the type that the route declares. The attempts come from the snapshot inside that type: if the
+// type declares attempts of its own, the decoder fills those and leaves the workflow's empty.
+func (rig TaskWorkflowRig) HeldWorkflow(t *testing.T, contract *TourContract) workflowstore.TaskWorkflow {
+	t.Helper()
+	response := apitest.WantStatus(t, "read the issue's task workflow",
+		rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK)
+	contract.Hold(t, rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
+	workflow := *apitest.DecodeBody[legion.IssueWorkflowReadForTest](t, response).TaskWorkflow
+	workflow.Attempts = apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, response).Attempts
+	return workflow
 }
 
 func (rig TaskWorkflowRig) Revision(t *testing.T, task string) int64 {

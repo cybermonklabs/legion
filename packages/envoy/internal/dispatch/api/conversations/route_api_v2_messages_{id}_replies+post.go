@@ -7,6 +7,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
@@ -44,9 +45,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: MessageRepliesV2Query{},
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: MessageReplyInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: core.ReplyRead{},
+			Status: http.StatusCreated, Response: ReplyRead{},
 			Also: []core.RouteAnswer{
-				{Status: http.StatusOK, Body: core.ReplyRead{}},
+				{Status: http.StatusOK, Body: ReplyRead{}},
 				{Status: http.StatusOK, Body: model.MessageDelivery{}},
 				{Status: http.StatusAccepted, Body: definitionAnswerRead{}},
 			},
@@ -58,10 +59,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&Server{Server: apiMoveServer}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.MessageMissingRefusal, laterPostRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
-			core.MessageInputRefusal, core.MessageInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversationkit.MessageMissingRefusal, laterPostRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
+			conversationkit.MessageInputRefusal, conversationkit.MessageInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
 			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal, definitionLateRefusal,
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

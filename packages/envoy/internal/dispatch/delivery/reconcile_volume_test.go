@@ -153,7 +153,7 @@ func movePastPageRetries(t *testing.T, waits *clocktest.Fake, read func()) []tim
 func TestWalkWindowedVisitsAWindowItCannotHalveWhole(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	until := since.Add(minimumSearchWindow)
+	until := since.Add(time.Second)
 	const maxResults = 10
 
 	walk := func(total int) (fetchedWindows, visited int, err error) {
@@ -178,14 +178,14 @@ func TestWalkWindowedVisitsAWindowItCannotHalveWhole(t *testing.T) {
 
 	windows, visited, err := walk(githubResultCap)
 	if err != nil {
-		t.Fatalf("a %s window holding %d results (past maxResults %d, at githubResultCap) failed: %v", minimumSearchWindow, githubResultCap, maxResults, err)
+		t.Fatalf("a one-second window holding %d results (past maxResults %d, at githubResultCap) failed: %v", githubResultCap, maxResults, err)
 	}
 	if windows != 1 || visited != githubResultCap {
-		t.Fatalf("a %s window holding %d results was fetched as %d windows and visited %d results, want 1 window visited whole", minimumSearchWindow, githubResultCap, windows, visited)
+		t.Fatalf("a one-second window holding %d results was fetched as %d windows and visited %d results, want 1 window visited whole", githubResultCap, windows, visited)
 	}
 
 	if _, visited, err := walk(githubResultCap + 1); err == nil || visited != 0 {
-		t.Fatalf("a %s window holding %d results visited %d and returned %v, want it refused with nothing visited", minimumSearchWindow, githubResultCap+1, visited, err)
+		t.Fatalf("a one-second window holding %d results visited %d and returned %v, want it refused with nothing visited", githubResultCap+1, visited, err)
 	}
 }
 

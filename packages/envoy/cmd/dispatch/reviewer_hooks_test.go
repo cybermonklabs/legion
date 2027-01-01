@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modelpace"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modeltest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
@@ -45,18 +46,18 @@ func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 		before := len(stand.Requests())
 		request := personRequest(t, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": ask, "words": []string{"the store"}}, "alice")
 		if c.header != "" {
-			request.Header.Set(core.TestModelHeader, c.header)
+			request.Header.Set(graphkit.TestModelHeader, c.header)
 		}
 		response := serve(handler, request)
 		if response.Code != http.StatusCreated {
-			t.Fatalf("%s %q: POST /api/v2/definitions answered %d %s, want 201", core.TestModelHeader, c.header, response.Code, response.Body.String())
+			t.Fatalf("%s %q: POST /api/v2/definitions answered %d %s, want 201", graphkit.TestModelHeader, c.header, response.Code, response.Body.String())
 		}
 		calls := testwait.Until(t, "the stand-in receives the Define", func() ([]modeltest.Request, bool) {
 			calls := stand.Requests()[before:]
 			return calls, len(calls) != 0
 		})
 		if len(calls) != 1 {
-			t.Fatalf("%s %q: the stand-in got %d requests, want the definition's one", core.TestModelHeader, c.header, len(calls))
+			t.Fatalf("%s %q: the stand-in got %d requests, want the definition's one", graphkit.TestModelHeader, c.header, len(calls))
 		}
 		var body map[string]any
 		if err := json.Unmarshal(calls[0].Body, &body); err != nil {
@@ -64,7 +65,7 @@ func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 		}
 		if calls[0].Protocol != c.protocol || calls[0].Model != c.model || body["reasoning_effort"] != c.effort {
 			t.Errorf("%s %q: the definition called %s %q with reasoning_effort %v, want %s %q with %v",
-				core.TestModelHeader, c.header, calls[0].Protocol, calls[0].Model, body["reasoning_effort"], c.protocol, c.model, c.effort)
+				graphkit.TestModelHeader, c.header, calls[0].Protocol, calls[0].Model, body["reasoning_effort"], c.protocol, c.model, c.effort)
 		}
 	}
 }

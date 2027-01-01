@@ -15,7 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/legionseed"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore"
 )
 
 var roles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
@@ -454,9 +456,9 @@ func copyHandoffs(ctx context.Context, pool *store.Pool, history infraHistory) e
 }
 
 func copyObservations(ctx context.Context, pool *store.Pool, history infraHistory) error {
-	var rows [][]any
+	var rows []legionseed.Observation
 	observe := func(issue, field, value string, at time.Time) {
-		rows = append(rows, []any{Project, issue, field, value, at})
+		rows = append(rows, legionseed.Observation{Issue: issue, Field: field, Value: value, At: at})
 	}
 	for _, issue := range history.issues {
 		if !issue.observed {
@@ -478,6 +480,30 @@ func copyObservations(ctx context.Context, pool *store.Pool, history infraHistor
 			observe(issue.key, legion.FieldSlot, "null", *issue.closed)
 		}
 	}
-	slices.SortStableFunc(rows, func(a, b []any) int { return a[4].(time.Time).Compare(b[4].(time.Time)) })
-	return copyRows(ctx, pool, "legion_observations", []string{"project", "issue_key", "field", "value", "observed_at"}, pgx.CopyFromRows(rows))
+	slices.SortStableFunc(rows, func(a, b legionseed.Observation) int { return a.At.Compare(b.At) })
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		batch := &pgx.Batch{}
+		var locks advisorystore.Batch
+		legion.QueueLockObservations(batch, &locks)
+		if err := locks.Send(ctx, tx, batch).Close(); err != nil {
+			return err
+		}
+		var legacy bool
+		if err := tx.QueryRow(ctx, `
+			select not exists (select from pg_attribute
+				where attrelid = 'legion_current'::regclass and attname = 'changed_at' and not attisdropped)
+		`).Scan(&legacy); err != nil {
+			return err
+		}
+		if legacy {
+			_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_observations"},
+				[]string{"project", "issue_key", "field", "value", "observed_at"},
+				pgx.CopyFromSlice(len(rows), func(i int) ([]any, error) {
+					row := rows[i]
+					return []any{Project, row.Issue, row.Field, row.Value, row.At}, nil
+				}))
+			return err
+		}
+		return legionseed.Write(ctx, tx, Project, rows)
+	})
 }

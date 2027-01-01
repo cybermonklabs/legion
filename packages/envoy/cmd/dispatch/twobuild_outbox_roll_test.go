@@ -7,18 +7,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/lockwaittest"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 )
 
 // outboxMarkLock is the advisory lock the test's trigger holds an outbox's marks behind.
@@ -42,15 +48,38 @@ func commentEvent(t *testing.T, builds *twoBuilds, writer *dispatchProcess, issu
 	return id
 }
 
-func storedTopicSends(t *testing.T, js natsgo.JetStreamContext, event int64) map[string]int {
+func commentsReadTogether(t *testing.T, builds *twoBuilds, writer *dispatchProcess, issue, body string) []model.Event {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	if _, err := builds.database.Pool.Exec(t.Context(), `
+		create function outbox_run_not_due() returns trigger language plpgsql as $$
+		begin new.next_attempt_at := now() + interval '1 hour'; return new; end $$;
+		create trigger outbox_run_not_due before insert on events
+		for each row when (new.issue_key = '`+issue+`') execute function outbox_run_not_due()`); err != nil {
+		t.Fatal(err)
+	}
+	run := make([]model.Event, 4)
+	for i := range run {
+		run[i].ID = commentEvent(t, builds, writer, issue, fmt.Sprintf("%s, %d.", body, i+1))
+	}
+	if _, err := builds.database.Pool.Exec(t.Context(), `
+		drop function outbox_run_not_due() cascade;
+		update events set next_attempt_at = null where issue_key = '`+issue+`' and published_at is null;
+		insert into events (seq, type, actor, payload, notify)
+		values (0, 'wakes.test', '{"kind":"user","id":"alice"}', '{}', false)`); err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+func storedTopicSends(t *testing.T, js natsgo.JetStreamContext, run []model.Event) map[string][]string {
+	t.Helper()
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored := map[string]int{}
+	stored := map[string][]string{}
 	for sequence := info.State.FirstSeq; sequence <= info.State.LastSeq && info.State.Msgs > 0; sequence++ {
-		message, err := js.GetMsg(bus.Stream, sequence)
+		message, err := js.GetMsg(testnatsstream.NotificationsStream, sequence)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			continue
 		}
@@ -58,22 +87,27 @@ func storedTopicSends(t *testing.T, js natsgo.JetStreamContext, event int64) map
 			t.Fatal(err)
 		}
 		var item contracts.Envelope
-		if json.Unmarshal(message.Data, &item) == nil && item.SourceEventID == fmt.Sprint(event) && strings.HasPrefix(message.Subject, bus.DispatchTopicPrefix) {
-			stored[message.Subject]++
+		if json.Unmarshal(message.Data, &item) == nil && strings.HasPrefix(message.Subject, envoybustest.DispatchTopicPrefix) &&
+			slices.ContainsFunc(run, func(event model.Event) bool { return item.SourceEventID == fmt.Sprint(event.ID) }) {
+			stored[message.Subject] = append(stored[message.Subject], item.SourceEventID)
 		}
 	}
 	return stored
 }
 
-func requireStoredOnce(t *testing.T, js natsgo.JetStreamContext, event int64) {
+func requireRunStoredOnceInOrder(t *testing.T, js natsgo.JetStreamContext, run []model.Event) {
 	t.Helper()
-	stored := storedTopicSends(t, js, event)
-	if len(stored) != 2 {
-		t.Fatalf("the stream holds event %d on %v, want it on both of its issue's subjects", event, stored)
+	want := make([]string, len(run))
+	for i, event := range run {
+		want[i] = fmt.Sprint(event.ID)
 	}
-	for subject, copies := range stored {
-		if copies != 1 {
-			t.Errorf("the stream holds event %d %d times on %s, want once", event, copies, subject)
+	stored := storedTopicSends(t, js, run)
+	if len(stored) != 2 {
+		t.Fatalf("the stream holds events %v on %v, want them on both of their issue's subjects", want, stored)
+	}
+	for subject, ids := range stored {
+		if !slices.Equal(ids, want) {
+			t.Errorf("%s holds events %v, want each once in order %v", subject, ids, want)
 		}
 	}
 }
@@ -134,21 +168,30 @@ func killBeforeMark(t *testing.T, builds *twoBuilds, publisher *dispatchProcess,
 	})
 }
 
-func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, js natsgo.JetStreamContext, writer, publisher *dispatchProcess, issue, body string) int64 {
+func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, conn *natsgo.Conn, js natsgo.JetStreamContext, writer, publisher *dispatchProcess, issue, body string) (run []model.Event, replies []string) {
 	t.Helper()
-	held, blocker := holdOutboxMarks(t, builds, issue)
-	event := commentEvent(t, builds, writer, issue, body)
-	testwait.Until(t, fmt.Sprintf("the stream storing event %d on both issue subjects", event), func() (map[string]int, bool) {
-		stored := storedTopicSends(t, js, event)
-		return stored, len(stored) == 2
-	})
-	killBeforeMark(t, builds, publisher, blocker)
-	var marked bool
-	if err := builds.database.Pool.QueryRow(t.Context(), `select published_at is not null from events where id = $1`, event).Scan(&marked); err != nil {
+	sends, err := conn.SubscribeSync(envoybustest.DispatchTopicPrefix + ">")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if marked {
-		t.Fatalf("setup: the killed %s marked event %d", builds.buildName(publisher), event)
+	defer func() { _ = sends.Unsubscribe() }()
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	held, blocker := holdOutboxMarks(t, builds, issue)
+	run = commentsReadTogether(t, builds, writer, issue, body)
+	testwait.Until(t, "the stream storing each comment of the run on both issue subjects", func() (map[string][]string, bool) {
+		stored := storedTopicSends(t, js, run)
+		count := 0
+		for _, ids := range stored {
+			count += len(ids)
+		}
+		return stored, count >= 2*len(run)
+	})
+	replies = repliesOf(t, conn, sends, run)
+	killBeforeMark(t, builds, publisher, blocker)
+	if marked := publishedOf(t, builds.database, run); len(marked) != 0 {
+		t.Fatalf("setup: the killed %s marked events %v", builds.buildName(publisher), marked)
 	}
 	if err := held.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
@@ -156,11 +199,19 @@ func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, js natsgo.JetStreamCo
 	if _, err := builds.database.Pool.Exec(t.Context(), `drop function outbox_mark_boundary() cascade`); err != nil {
 		t.Fatal(err)
 	}
-	return event
+	return run, replies
 }
 
+// An event that one build sent and did not mark is stored once, in its order, after the other build
+// takes the hold, whether it went in a fast batch or alone. One comment at a time makes two sends,
+// too few for a batch, so each direction kills the sender of four comments that the other build wrote
+// and that one read of the outbox took: under the lane window set here, a build that sends fast
+// batches sends six of their eight topic sends as one batch and the last two alone. The previous
+// release may send each alone. This tree's build has to show its batch, or the test would pass on
+// single sends.
 func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t *testing.T) {
 	t.Parallel()
+	const machine, laneWindow = "outbox-roll", 6
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	conn := testnats.Connect(t, builds.nats)
@@ -169,23 +220,31 @@ func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous := builds.startPrevious(t, nil)
+	envoybustest.SetStreamAllowsBatches(t, conn, true)
+	env := map[string]string{machineIDSetting: machine, outboxLaneWindowSetting: strconv.Itoa(laneWindow)}
+	previous := builds.startPrevious(t, env)
 	previous.awaitLoggedLine(t, outboxHoldTookLine)
-	current := builds.startCurrent(t, nil)
+	current := builds.startCurrent(t, env)
 	project := uniqueProjectKey(t, "ROLL")
 	previous.createProject(t, project, "The outbox across a roll")
 	issue, _ := previous.createIssueIn(t, project, "Across the roll", "")
 	waitForEveryEventPublished(t, builds.database)
 
-	sentByPrevious := sendKilledBeforeMark(t, builds, js, current, previous, issue, "Sent by the previous build.")
+	sentByPrevious, replies := sendKilledBeforeMark(t, builds, conn, js, current, previous, issue, "Sent by the previous build")
+	alone := slices.DeleteFunc(replies, func(reply string) bool { return strings.HasSuffix(reply, fastBatchReplySuffix) })
+	t.Logf("the %s sent the run's %d events with %d sends alone and the others in fast batches", builds.previousName(), len(sentByPrevious), len(alone))
 	current.awaitLoggedLine(t, outboxHoldTookLine)
 	waitForEveryEventPublished(t, builds.database)
-	requireStoredOnce(t, js, sentByPrevious)
+	requireRunStoredOnceInOrder(t, js, sentByPrevious)
 
-	previous = builds.startPrevious(t, nil)
-	sentByCurrent := sendKilledBeforeMark(t, builds, js, previous, current, issue, "Sent by this tree's build.")
+	previous = builds.startPrevious(t, env)
+	sentByCurrent, replies := sendKilledBeforeMark(t, builds, conn, js, previous, current, issue, "Sent by this tree's build")
+	batches := slices.Collect(maps.Values(fastBatchesOf(t, natsgrant.DispatchOutboxInbox(machine), replies)))
+	if len(replies) != 2*len(sentByCurrent) || !slices.Equal(batches, []int{laneWindow}) {
+		t.Fatalf("this tree's build sent the run in %d sends with fast batches of %v, want %d sends with one fast batch of %d", len(replies), batches, 2*len(sentByCurrent), laneWindow)
+	}
 	previous.awaitLoggedLine(t, outboxHoldTookLine)
 	waitForEveryEventPublished(t, builds.database)
-	requireStoredOnce(t, js, sentByCurrent)
+	requireRunStoredOnceInOrder(t, js, sentByCurrent)
 	stop(t, previous)
 }

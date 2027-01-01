@@ -14,6 +14,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/draftstream"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/apiform"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/reviewer"
@@ -44,6 +45,10 @@ type Kit interface {
 	// Writer is who writes, and the session to charge where the route goes on as them. It charges and
 	// records nothing, since a route may act as the caller's person instead. supplied is whom the body names.
 	Writer(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error)
+	// WriterOrPerson is Writer for a route that decides later whether the caller's person writes instead.
+	// It leaves a session with too long an id to asking.RefuseRewording and asking.RefuseResolving,
+	// which know who writes.
+	WriterOrPerson(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error)
 	// ChargeWriter charges the request's database time to the session that Writer returned for supplied,
 	// and records that this session is in use.
 	ChargeWriter(r *http.Request, session string, supplied *model.Actor) error
@@ -79,9 +84,11 @@ type Kit interface {
 	// RewriteModel is the model that a request rewords an ask with, and false where the deployment
 	// has none.
 	RewriteModel(r *http.Request) (reviewer.Model, bool, error)
+	ReserveRewrite() (*duty.Reservation, error)
+
 	// RunRewrite records that a person asked for a rewording on a route, and starts the model where
 	// a run began.
-	RunRewrite(ctx context.Context, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model)
+	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model)
 
 	// Stream is the request and the source that answer r with a stream of what read finds. The time
 	// that r spent on who its caller is ends there, and the source fails once r's credential has ended.
@@ -166,7 +173,7 @@ func (h *Routes) personWithAgent(w http.ResponseWriter, r *http.Request, supplie
 // route that goes on as the writer then charges session itself. A second charge of the same session
 // changes nothing, so such a route need not know whether the first was made.
 func (h *Routes) writerOrPerson(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (writer model.Actor, session string, ok bool) {
-	writer, session, err := h.Kit.Writer(r, supplied)
+	writer, session, err := h.Kit.WriterOrPerson(r, supplied)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return model.Actor{}, "", false

@@ -22,7 +22,7 @@ func TestDocumentAsksAndCommentsAreOwnerScoped(t *testing.T) {
 	}
 	artifact := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
 
-	askResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/asks", map[string]any{
+	askResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact.ID+"/asks", map[string]any{
 		"question": "Is this ready?", "anchor": map[string]string{"artifact": "design-notes", "quote": "Design"}, "actor": apitest.SessionActor(),
 	})
 	if askResponse.Code != http.StatusCreated {
@@ -44,7 +44,7 @@ func TestDocumentAsksAndCommentsAreOwnerScoped(t *testing.T) {
 		t.Fatalf("answer document ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 
-	commentResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/comments", map[string]any{
+	commentResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact.ID+"/comments", map[string]any{
 		"body":       "Use Plan.",
 		"anchor":     map[string]string{"artifact": "design-notes", "quote": "notes"},
 		"suggestion": map[string]string{"replace_with": "plan"},
@@ -68,7 +68,7 @@ func TestDocumentAsksAndCommentsAreOwnerScoped(t *testing.T) {
 	if accepted.Code != http.StatusOK || !strings.Contains(accepted.Body.String(), `"accepted":true`) {
 		t.Fatalf("accept document suggestion: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), "Design plan") {
 		t.Fatalf("read accepted document suggestion: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -105,7 +105,7 @@ func TestDocumentAsksAndCommentsAreOwnerScoped(t *testing.T) {
 		t.Fatalf("create issue comment: status=%d body=%s", issueComment.Code, issueComment.Body.String())
 	}
 	otherComment := apitest.DecodeBody[model.Comment](t, issueComment)
-	invalidReply := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/comments", map[string]string{
+	invalidReply := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact.ID+"/comments", map[string]string{
 		"body": "Wrong owner", "reply_to": otherComment.ID,
 	}, "alice")
 	if invalidReply.Code != http.StatusBadRequest || !strings.Contains(invalidReply.Body.String(), `"code":"INVALID_COMMENT"`) {
@@ -117,7 +117,7 @@ func TestOwnerRoutesRejectLinkedArtifact(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	base := "/api/v1/artifacts/" + issue.PrimaryArtifactID
+	base := "/api/v2/artifacts/" + issue.PrimaryArtifactID
 	for _, route := range []struct {
 		method string
 		suffix string
@@ -207,7 +207,7 @@ func TestDocumentAnchorMustTargetTheDocument(t *testing.T) {
 	first := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
 	second := testserver.CreateProjectDocument(t, handler, "CORE", "Other notes", "# Other notes\n")
 
-	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+first.ID+"/asks", map[string]any{
+	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+first.ID+"/asks", map[string]any{
 		"question": "Can I anchor elsewhere?", "anchor": map[string]string{"artifact": second.Slug, "quote": "Other"}, "actor": apitest.SessionActor(),
 	})
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_ANCHOR"`) || !strings.Contains(response.Body.String(), "anchor must target this document") {
@@ -232,7 +232,7 @@ func TestArtifactOwnerWritesAuthenticateBeforeResolvingOwner(t *testing.T) {
 	}
 	for _, target := range targets {
 		for _, write := range writes {
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+target+write.suffix, write.body, "")
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+target+write.suffix, write.body, "")
 			if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), `"code":"NO_IDENTITY"`) {
 				t.Fatalf("unauthenticated artifact write %s%s: status=%d body=%s", target, write.suffix, response.Code, response.Body.String())
 			}

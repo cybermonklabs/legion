@@ -26,6 +26,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow/workflowtest"
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/issues"
 )
 
 const livenessProject = "LIVE"
@@ -420,7 +421,7 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 	return answer, err
 }
 
-func (b *livenessBoard) decide(project string, returned, starting, holding, waiting []string) *dispatch.RankDecision {
+func (b *livenessBoard) decide(project string, returned, starting, holding, waiting []string) *issues.DeliveryRankDecision {
 	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting, Holding: holding, Waiting: waiting}
 	d := testrank.Decision(ask, record.PriorityFirst, b.clock.Now(), func(key string) testrank.Issue {
 		return testrank.Issue{Rank: b.issues[key].rank, Seq: b.issues[key].seq}
@@ -441,7 +442,7 @@ func (b *livenessBoard) decide(project string, returned, starting, holding, wait
 	if err != nil {
 		panic(err)
 	}
-	var decision dispatch.RankDecision
+	var decision issues.DeliveryRankDecision
 	if err := json.Unmarshal(wire, &decision); err != nil {
 		panic(err)
 	}

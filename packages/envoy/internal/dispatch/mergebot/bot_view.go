@@ -158,8 +158,8 @@ type ViewStore interface {
 	// IssueRevisions is, by issue key, the revision of what an issue's results, acceptance and
 	// design gate are computed from: its newest event, its newest design-gate change, the newest
 	// write of its plan, of a run of one of its acceptance steps or of a step that names a pull
-	// request, and the open heads of repo the gate places for it by explicit claims. An issue
-	// Dispatch holds no row of is left out.
+	// request, the open heads of repo the gate places for it by explicit claims, and the steps its
+	// project gates for it. An issue Dispatch holds no row of is left out.
 	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
 }
 

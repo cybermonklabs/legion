@@ -14,7 +14,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -459,7 +458,7 @@ func TestReviewIntakeRecordsTheSameDeliveryOnlyForAnEnrolledRepository(t *testin
 			if err != nil || ack.Sequence == 0 || ack.Duplicate {
 				t.Fatalf("the fresh stream did not store the review: %+v, %v", ack, err)
 			}
-			stored, err := client.JS().GetMsg(bus.Stream, ack.Sequence)
+			stored, err := client.JS().GetMsg(testnatsstream.NotificationsStream, ack.Sequence)
 			if err != nil {
 				t.Fatal(err)
 			}

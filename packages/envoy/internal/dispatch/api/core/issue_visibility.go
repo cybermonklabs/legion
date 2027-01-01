@@ -5,75 +5,80 @@ import (
 	"log/slog"
 	"slices"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
-
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
-func visibleIssueKeyColumn(key, viewerParam string) string {
-	return "case when not " + access.IssueKeyHiddenClause(key, viewerParam) + " then " + key + " end"
+type IssueKeyProjection struct {
+	Fields   []**string          `json:"-" dispatch:"private"`
+	Lists    []*[]string         `json:"-" dispatch:"private"`
+	Children *[]model.IssueChild `json:"-" dispatch:"private"`
 }
 
-func ProjectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {
-	ProjectIssueKeys(ctx, q, []*[]string{&issue.UnmetBlockers}, &issue.Parent, &issue.PriorityFrom)
+func (p *IssueKeyProjection) Issue(issue *model.Issue) {
+	p.Fields = append(p.Fields, &issue.Parent, &issue.PriorityFrom)
+	p.Lists = append(p.Lists, &issue.BlockedBy, &issue.Needs, &issue.UnmetBlockers)
 }
 
-func projectIssueKeyFields(ctx context.Context, q store.Queryer, fields ...**string) {
-	ProjectIssueKeys(ctx, q, nil, fields...)
-}
-
-// projectIssueKeys is hideUnseenIssueKeys for a write's reply, which the write has already
-// committed: where the read of what the viewer sees fails, it drops every key of the lists and
-// clears every field.
-func ProjectIssueKeys(ctx context.Context, q store.Queryer, lists []*[]string, fields ...**string) {
-	err := HideUnseenIssueKeys(ctx, q, lists, fields...)
-	if err == nil {
-		return
-	}
-	slog.WarnContext(ctx, "dispatch: omit unverified issue relationships from a write reply", "route", RouteName(ctx), "error", err)
-	for _, list := range lists {
-		if *list != nil {
-			*list = []string{}
-		}
-	}
-	for _, field := range fields {
-		*field = nil
-	}
-}
-
-// hideUnseenIssueKeys drops from each list, and clears in each field, every issue key the
-// request's viewer does not see. A list it drops a key from is a new slice, in the same order.
-func HideUnseenIssueKeys(ctx context.Context, q store.Queryer, lists []*[]string, fields ...**string) error {
-	if !ViewerHidesRows(ctx) {
-		return nil
-	}
+func (p IssueKeyProjection) Keys() []string {
 	var keys []string
-	for _, list := range lists {
-		keys = append(keys, *list...)
-	}
-	for _, field := range fields {
+	for _, field := range p.Fields {
 		if *field != nil {
 			keys = append(keys, **field)
 		}
 	}
+	for _, list := range p.Lists {
+		keys = append(keys, (*list)...)
+	}
+	if p.Children != nil {
+		for _, child := range *p.Children {
+			keys = append(keys, child.Key)
+			keys = append(keys, child.Needs...)
+			for _, blocker := range child.Blockers {
+				keys = append(keys, blocker.Key)
+			}
+		}
+	}
+	return keys
+}
+
+func (p IssueKeyProjection) Apply(ctx context.Context, q store.Queryer, committed bool) error {
+	if !ViewerHidesRows(ctx) {
+		return nil
+	}
+	keys := p.Keys()
 	if len(keys) == 0 {
 		return nil
 	}
 	hidden, err := HiddenIssueKeys(ctx, q, keys)
-	if err != nil {
+	if err != nil && !committed {
 		return err
 	}
-	isHidden := func(key string) bool { return hidden[key] }
-	for _, list := range lists {
-		if slices.ContainsFunc(*list, isHidden) {
-			*list = slices.DeleteFunc(slices.Clone(*list), isHidden)
-		}
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: omit unverified issue relationships from a write reply", "route", RouteName(ctx), "error", err)
 	}
-	for _, field := range fields {
-		if *field != nil && hidden[**field] {
+	p.Withhold(func(key string) bool { return err != nil || hidden[key] })
+	return nil
+}
+
+func (p IssueKeyProjection) Withhold(withheld func(key string) bool) {
+	for _, field := range p.Fields {
+		if *field != nil && withheld(**field) {
 			*field = nil
 		}
 	}
-	return nil
+	for _, list := range p.Lists {
+		if slices.ContainsFunc(*list, withheld) {
+			*list = slices.DeleteFunc(slices.Clone(*list), withheld)
+		}
+	}
+	if p.Children == nil {
+		return
+	}
+	*p.Children = slices.DeleteFunc(*p.Children, func(child model.IssueChild) bool { return withheld(child.Key) })
+	for i := range *p.Children {
+		child := &(*p.Children)[i]
+		child.Needs = slices.DeleteFunc(child.Needs, withheld)
+		child.Blockers = slices.DeleteFunc(child.Blockers, func(blocker model.IssueBlocker) bool { return withheld(blocker.Key) })
+	}
 }

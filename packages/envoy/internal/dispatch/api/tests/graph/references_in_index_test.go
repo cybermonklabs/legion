@@ -12,13 +12,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs/refstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 var tupleArmAlias = regexp.MustCompile(`^tuple(?:_\d+)?$`)
@@ -28,8 +28,21 @@ const currentInIndex = "graph_tuples_current_in"
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	seed := seedLinkedIntoIssue(t, 40, 500)
+	t.Run("TheReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead", func(t *testing.T) {
+		checkReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead(t, seed)
+	})
+	t.Run("TheEdgeReadIntoANodeOfEveryKind", func(t *testing.T) {
+		checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t, seed)
+	})
+	t.Run("TheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin", func(t *testing.T) {
+		checkReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t, seed)
+	})
+}
+
+func checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t *testing.T, seed linkedIntoIssue) {
+	t.Helper()
+	ctx := context.Background()
 	var document, slug, block string
 	if err := seed.served.Pool.QueryRow(ctx, `
 		select a.ref_key, a.slug,
@@ -107,16 +120,7 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 		edgeRead{"readEdgeRows' statement as GET /api/v1/references?to= sends it for the seed's artifact " + document, route.Holding(t, "select "+refs.EdgesTag), true},
 		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, referencedBy.Holding(t, "select "+refs.EdgesTag), false})
 
-	testwait.Until(t, "every page of graph_tuples all-visible", func() (string, bool) {
-		if _, err := seed.served.Pool.Exec(ctx, `vacuum graph_tuples`); err != nil {
-			t.Fatalf("vacuum graph_tuples: %v", err)
-		}
-		var pages, visible int
-		if err := seed.served.Pool.QueryRow(ctx, `select relpages, relallvisible from pg_class where oid = 'graph_tuples'::regclass`).Scan(&pages, &visible); err != nil {
-			t.Fatalf("read the visibility of graph_tuples: %v", err)
-		}
-		return fmt.Sprintf("%d of %d pages all-visible", visible, pages), pages > 0 && visible == pages
-	})
+	apitest.VacuumUntilAllVisible(t, seed.served, "graph_tuples")
 
 	keys := explaintest.NewIndexKeys(seed.served.Pool)
 	for _, read := range reads {

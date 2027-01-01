@@ -11,6 +11,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/prioritystore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
@@ -131,7 +132,7 @@ const priorityMemberFieldsDifferingQuery = `
 	      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq,
 	                        ` + issueNewestEventHour + `, i.rank, i.created_at)`
 
-func CensusPriorityMembers(ctx context.Context, database Snapshots) (*PriorityMembersReport, error) {
+func CensusPriorityMembers(ctx context.Context, database store.Snapshots) (*PriorityMembersReport, error) {
 	tx, err := beginCensus(ctx, database, priorityMembersCensus.table)
 	if err != nil {
 		return nil, err

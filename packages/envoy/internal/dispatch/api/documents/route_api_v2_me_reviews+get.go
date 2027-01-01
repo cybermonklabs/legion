@@ -21,13 +21,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that they may read. It is the same where the root filter names an intermediate issue. What stands in a " +
 			"project that the caller may not read is in neither items nor total. The root filter stops at an issue there " +
 			"and leaves out everything below it, and root= of such an issue answers as for an issue that does not exist. " +
+			"parent_issue_key is left out where the caller may not read that issue, and an agent of a project that they " +
+			"may not read is shown as the actor of kind system with id dispatch. " +
 			ownhistory.V2QueryDescription + " limit is an integer from 1 to 200 (default 50) and offset an integer of 0 " +
 			"or more, and any other value is 400 INVALID_LIMIT or INVALID_OFFSET. The answer is {items, total, limit, offset}, total exact also on a page past the last item.",
 		Handler:  (&Server{Server: s}).listMyReviewsV2,
 		Resource: "reviews", Kind: core.KindCollectionForAPI,
 		TimeFields:  []string{"created_at"},
 		Query:       ownhistory.V2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.MyReviewRead]{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[MyReviewRead]{}},
 		List:        core.ListBoundsForAPI{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
 		Refusals:    core.ListRefusals(ownhistory.V2FiltersRefusal),
 		RefusalForm: core.RefusalProblem,

@@ -4,11 +4,18 @@ package testserver
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
+
+func PostInterrupt(t *testing.T, handler http.Handler, turnID string) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turnID}, "alice")
+}
 
 func SendWithdrawalMessage(t *testing.T, handler http.Handler, issue, session string) model.Message {
 	t.Helper()

@@ -30,6 +30,7 @@ var (
 )
 
 type testHolds struct {
+	marks        []eventline.Option
 	lines        bool
 	serveFailure bool
 	stop         bool
@@ -41,7 +42,7 @@ func (build *buildOptions) readTestSettings() error {
 		if err != nil || every <= 0 {
 			return fmt.Errorf("main.eventMarkIntervalBuild=%q is no duration above zero", eventMarkIntervalBuild)
 		}
-		build.marks = append(build.marks, eventline.MarkEvery(every))
+		build.holds.marks = append(build.holds.marks, eventline.MarkEvery(every))
 	}
 	if headWriteMaxDeliveriesBuild != "" {
 		deliveries, err := strconv.ParseUint(headWriteMaxDeliveriesBuild, 10, 64)
@@ -97,6 +98,8 @@ func (h testHolds) diagnostics(standard *os.File) *os.File {
 	}
 	return standard
 }
+
+func (h testHolds) eventMarks() []eventline.Option { return h.marks }
 
 func (h testHolds) beforeLines() {
 	if h.lines {

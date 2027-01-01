@@ -90,8 +90,8 @@ func TestABodyWithinTheHeadroomGoesAsAMarker(t *testing.T) {
 					if item.GithubBody != "" || item.GithubBodyOmitted == nil || item.GithubBodyOmitted.BodyBytes != int64(len(body)) || item.Payload != probe.published[0].Payload {
 						t.Fatalf("%s carries %d bytes of body and marker %+v, want the marker of %d bytes with the capped payload", item.Topic, len(item.GithubBody), item.GithubBodyOmitted, len(body))
 					}
-				} else if item.GithubBody == "" || item.GithubBody != probe.published[0].GithubBody || item.GithubBodyOmitted != nil {
-					t.Fatalf("%s carries %d bytes of body and marker %+v, want the projection", item.Topic, len(item.GithubBody), item.GithubBodyOmitted)
+				} else if item.GithubBody == "" || item.GithubBody != probe.published[i].GithubBody || item.GithubBodyOmitted != nil {
+					t.Fatalf("%s carries %d bytes of body and marker %+v, want the projection the probe got there", item.Topic, len(item.GithubBody), item.GithubBodyOmitted)
 				}
 				if lines := bodyLines(logged.String()); len(lines) != 2 || !slices.Contains(lines[i], "body="+state) {
 					t.Fatalf("github published lines = %q, want two, each with body=%s", lines, state)

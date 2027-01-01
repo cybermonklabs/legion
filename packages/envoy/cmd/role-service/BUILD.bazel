@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/role-service",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/serviceboot",
     ],
@@ -15,6 +16,18 @@ go_binary(
     name = "role-service",
     embed = [":role-service_lib"],
     visibility = ["//visibility:public"],
+)
+
+# keep
+go_binary(
+    name = "role-service_test_plain",
+    basename = "role-service",
+    embed = [":role-service_lib"],
+    race = "off",
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
+    ],
 )
 
 go_test(
@@ -31,6 +44,7 @@ go_test(
         }],
     })},  # keep
     deps = [
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/testnats",

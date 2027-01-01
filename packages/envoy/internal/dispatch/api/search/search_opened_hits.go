@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -80,17 +81,24 @@ func (s *Server) requireOpenedHitAtRank(ctx context.Context, caller model.Actor,
 	if err != nil {
 		return err
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the read of search record %s: %w", search, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	readCtx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("read what the caller may read: %w", err)
+	}
 	var recordKind, recordID string
 	var offset int
 	var kinds, ids []string
-	err = tx.QueryRow(ctx, `
-		select caller_kind, caller_id, page_offset, result_kinds, result_ids
-		  from search_records where id = $1::uuid`, search).Scan(&recordKind, &recordID, &offset, &kinds, &ids)
+	stopRecord := core.AuthTimeOf(readCtx).Span()
+	err = tx.QueryRow(readCtx, `
+		select r.caller_kind, r.caller_id, r.page_offset, r.result_kinds, r.result_ids
+		  from search_records r where r.id = $1::uuid and `+searchRecordOfItsMakerSeenSQL("r", "$2", "$3", "$4"),
+		search, access.VisibilityArgument(viewer), callerKind, callerID).Scan(&recordKind, &recordID, &offset, &kinds, &ids)
+	stopRecord()
 	if errors.Is(err, pgx.ErrNoRows) {
 		return searchRecordMissing(search)
 	}
@@ -109,10 +117,6 @@ func (s *Server) requireOpenedHitAtRank(ctx context.Context, caller model.Actor,
 		return notAtRank
 	}
 	stored := searchRecordShown{Kind: kinds[place], ID: ids[place]}
-	readCtx, viewer, err := core.SnapshotViewerOf(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("read what the caller may read: %w", err)
-	}
 	stop := core.AuthTimeOf(readCtx).Span()
 	reading, err := s.readSearchRecordTargets(readCtx, tx, caller, viewer, []searchRecordShown{stored})
 	stop()

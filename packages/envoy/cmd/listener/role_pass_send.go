@@ -27,6 +27,14 @@ const keptHandOverWait = 2 * time.Second
 type vouchedSend struct {
 	envelope contracts.Envelope
 	attempt  int
+	origin   string
+}
+
+func (v *vouchedSend) firstPublishedOn(topic string) string {
+	if v == nil {
+		return topic
+	}
+	return v.origin
 }
 
 type passedKindKey struct{}
@@ -34,29 +42,38 @@ type passedKindKey struct{}
 func withPassedCaller(ctx context.Context, caller native.VerifiedDelegatedCaller) (context.Context, error) {
 	ctx = context.WithValue(ctx, passedKindKey{}, caller.Kind)
 	scope := caller.Scope
-	if caller.Identity == "" || !scope.MaySend() {
+	if err := checkPassedCaller(caller); err != nil {
+		return nil, err
+	}
+	if !scope.MaySend() {
 		return nil, errors.New("the hand-over names no caller that may send")
 	}
 	switch caller.Kind {
 	case native.RoleCallerDispatch:
-		if scope.Scope != native.RoleScopeAll {
-			return nil, errors.New("Dispatch sends to every project, and the hand-over's caller does not")
-		}
 		return context.WithValue(ctx, dispatchPrivateKey{}, true), nil
-	case native.RoleCallerSession:
-		if caller.Session != caller.Identity || scope.Scope == native.RoleScopeAll {
-			return nil, errors.New("the hand-over's session is not its caller, or holds a service's scope")
-		}
-		return withBrokerCaller(ctx, ciphertoken.Caller{Session: caller.Session, Projects: scope.Projects, ProjectScope: scope.Scope}), nil
 	case native.RoleCallerDaemon:
-		if scope.Scope != native.RoleScopeNamed || len(scope.Projects) != 1 {
-			return nil, errors.New("a Legion daemon sends for one project, and the hand-over's caller does not name one")
-		}
 		return withBrokerCaller(ctx, ciphertoken.Caller{
 			Session: ciphertoken.LegionDaemonSessionPrefix + scope.Projects[0], Projects: scope.Projects, ProjectScope: ciphertoken.ProjectScopeNamed, LegionStatus: true,
 		}), nil
 	}
-	return nil, fmt.Errorf("the publish route knows no caller of kind %q", caller.Kind)
+	return withBrokerCaller(ctx, ciphertoken.Caller{Session: caller.Session, Projects: scope.Projects, ProjectScope: scope.Scope}), nil
+}
+
+func checkPassedCaller(caller native.VerifiedDelegatedCaller) error {
+	scope := caller.Scope
+	switch {
+	case caller.Identity == "":
+		return errors.New("the role service names no caller")
+	case caller.Kind == native.RoleCallerDispatch && scope.Scope != native.RoleScopeAll:
+		return errors.New("Dispatch reaches every project, and the caller that the role service names does not")
+	case caller.Kind == native.RoleCallerSession && (caller.Session != caller.Identity || scope.Scope == native.RoleScopeAll):
+		return errors.New("the session that the role service names is not its caller, or holds a service's scope")
+	case caller.Kind == native.RoleCallerDaemon && (scope.Scope != native.RoleScopeNamed || len(scope.Projects) != 1):
+		return errors.New("a Legion daemon calls for one project, and the caller that the role service names does not name one")
+	case caller.Kind != native.RoleCallerDispatch && caller.Kind != native.RoleCallerSession && caller.Kind != native.RoleCallerDaemon:
+		return fmt.Errorf("the role service names a caller of kind %q, whose calls no listener takes", caller.Kind)
+	}
+	return nil
 }
 
 func passedRepeat(ctx context.Context, item contracts.Envelope) func(held contracts.Envelope) bool {
@@ -121,7 +138,11 @@ func readPassedSend(pass native.RolePassRequest, envelope contracts.Envelope, la
 		}
 		return request, nil, nil
 	}
-	vouched := &vouchedSend{envelope: envelope, attempt: passedAttempt(pass, envelope, lane)}
+	origin, err := native.RoleSendSubject(pass.Caller.Kind, pass.Caller.Identity, "")
+	if err != nil {
+		return refuse("the hand-over's caller has no subject of its own to send on: %w", err)
+	}
+	vouched := &vouchedSend{envelope: envelope, attempt: passedAttempt(pass, envelope, lane), origin: origin}
 	switch {
 	case isOutboxEvent(envelope):
 		request.Handoff = new(false)
@@ -198,8 +219,10 @@ func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequ
 	return request, err
 }
 
+func (s *roleSend) origin() string { return s.vouched.firstPublishedOn(s.item.Topic) }
+
 func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
-	retention := bus.ForwardKeep(s.item.Topic, s.retention)
+	retention := bus.ForwardKeep(s.origin(), s.retention)
 	if s.vouched == nil {
 		retention.Keyed = true
 		return keepForNextHolder(*s.d.delivery, s.role, s.item, retention)
@@ -235,15 +258,10 @@ func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
 				return nil, fmt.Errorf("read role %s's kept messages: %w", s.role, err)
 			}
 			after = stored.Sequence
-			admitted, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
-			if refusal != "" || keptCopyExpired(cfg.now(), stored) {
+			if keptCopyExpired(cfg.now(), stored) {
 				continue
 			}
-			frame, err := admitted.RoleFrame()
-			if err != nil {
-				continue
-			}
-			if held := frame.Envelope(); held.DedupeKey == s.item.DedupeKey && s.sender.repeats(held) && !bus.InvalidKeptIdentity(stored, held, s.role) {
+			if held, reaches := readKeptCopy(cfg, stored, s.role); reaches && held.DedupeKey == s.item.DedupeKey && s.sender.repeats(held) {
 				return &keptRoleCopy{item: held, until: keptCopyDeadline(stored).UnixMilli(), sequence: stored.Sequence, repeat: true}, nil
 			}
 		}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/config"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 )
@@ -93,13 +94,19 @@ func raiseHolderEpochsDialOptions(cfg config.Service) ([]bus.ConnectOption, erro
 }
 
 func raiseHolderEpochs(ctx context.Context, registry *store.Registry, out, stderr io.Writer) int {
-	raise, err := registry.RaiseHolderEpochs(ctx)
+	var stops kvwatch.ScanStops
+	defer stops.Wait() // the caller closes the connection, and a scan that stops after that warns of a failure
+	raise, err := registry.RaiseHolderEpochs(stops.Context(ctx))
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
 		return 1
 	}
-	if len(raise.Failures) > 0 {
-		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, errors.Join(raise.Failures...))
+	return writeEpochRaise(raise, out, stderr)
+}
+
+func writeEpochRaise(raise store.HolderEpochRaise, out, stderr io.Writer) int {
+	for _, failure := range raise.Failures {
+		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, failure)
 	}
 	if _, err := fmt.Fprintf(out, "raised %d; left %d that a write changed first; left %d unreadable; failed %d\n", raise.Raised, raise.Changed, raise.Unreadable, len(raise.Failures)); err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: write the result line: %v\n", raiseHolderEpochsCommand, err)

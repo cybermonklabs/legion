@@ -67,7 +67,7 @@ func TestReadDeliveredWaitsForTheRepliesItsConnectionReadWhenTheLinkDropsUnderIt
 		t.Fatalf("flush the second reply: %v", err)
 	}
 	consumers.client.subscriptionsMu.Lock()
-	replies := consumers.client.subscriptions[coreSubscription].active
+	replies := consumers.client.coreSubscriptions[inbox+".>"].active
 	consumers.client.subscriptionsMu.Unlock()
 	testwait.Until(t, "the connection to read the second reply and queue it behind the held handler", func() (string, bool) {
 		queued, _, err := replies.Pending()

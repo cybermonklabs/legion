@@ -3,12 +3,11 @@ package inbox
 import (
 	"github.com/jackc/pgx/v5"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
-
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
-func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]core.CommentSideRows) error {
+func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]conversationkit.CommentSideRows) error {
 	var isMention bool
 	kind := make([]any, fields)
 	kind[kindColumn] = &isMention
@@ -27,7 +26,7 @@ func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]cor
 		sides[commentID] = side
 		return nil
 	}
-	delivery, err := core.ScanCommentDelivery(row, nil)
+	delivery, err := conversationkit.ScanCommentDelivery(row, nil)
 	if err != nil {
 		return err
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
@@ -192,7 +193,7 @@ func TestSuggestionOffersOfAnAskOnAProjectDocumentAreRecorded(t *testing.T) {
 	document := testserver.UploadProjectDocument(t, fixture.handler, "XDOC", "backlog-notes.md",
 		"# Backlog notes\n\nWhat the weekly planning meeting decided.\n")
 
-	offered, askID := askTheQuestion(t, fixture, "/api/v1/artifacts/"+document+"/asks")
+	offered, askID := askTheQuestion(t, fixture, "/api/v2/artifacts/"+document+"/asks")
 	if ids := apitest.CrossProjectItemIDs(offered.OtherProjects); !slices.Equal(ids, fixture.offered) {
 		t.Fatalf("the document ask offered %v, want %v", ids, fixture.offered)
 	}
@@ -321,8 +322,8 @@ func seedWriteSuggestionOffers(t *testing.T, database *store.Store, offers []see
 				(created_at, source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id,
 				 role, rank, suggested_kind, suggested_id)
 			values ($1, $2, $3, $4, $5, 'user', 'alice', $6, $7, 'ask', $8)
-		`, offer.at, offer.sourceKind, core.NullableTextForTest(offer.issueKey), core.NullableTextForTest(offer.artifactID),
-			core.NullableTextForTest(offer.askID), offer.role, offer.rank, offer.suggestedID); err != nil {
+		`, offer.at, offer.sourceKind, searchkit.NullableTextForTest(offer.issueKey), searchkit.NullableTextForTest(offer.artifactID),
+			searchkit.NullableTextForTest(offer.askID), offer.role, offer.rank, offer.suggestedID); err != nil {
 			t.Fatalf("seed write_suggestions %+v: %v", offer, err)
 		}
 	}
@@ -343,7 +344,7 @@ func seedOfferReportSources(t *testing.T, project, other string) offerReportFixt
 	issue := apitest.CreateSearchIssue(t, handler, project, "Offer report fixture", "")
 	otherIssue := apitest.CreateSearchIssue(t, handler, other, "Other offer report fixture", "")
 	document := testserver.UploadProjectDocument(t, handler, project, "offers.md", "# Offers\n\nPlanning notes.\n")
-	documentAsk := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/asks",
+	documentAsk := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/asks",
 		map[string]any{"question": "Which store do we empty first?"}, "alice")
 	if documentAsk.Code != http.StatusCreated {
 		t.Fatalf("open the document ask: status=%d body=%s", documentAsk.Code, documentAsk.Body.String())

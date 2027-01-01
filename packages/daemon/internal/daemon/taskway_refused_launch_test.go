@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
@@ -259,23 +260,25 @@ func TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused(t *tes
 
 func TestARefusalLastsAcrossTheLongestWaitBetweenTwoReadings(t *testing.T) {
 	t.Parallel()
-	at, told := time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC), 0
-	refusals := &taskCustodyRefusals{now: func() time.Time { return at }, tell: func(context.Context, string, string, string) error {
-		told++
-		return nil
-	}}
-	role := mustClaimToken(t, startTaskIssue, claim.RoleImplementer)
-	launch := startTaskLaunchRow(role, startTaskSession, startTaskGeneration)
-	wait := productionRepositoryReads().retry.Max
-	for since := time.Duration(0); since <= reportUnansweredAfter+wait; since += wait {
-		if err := refusals.refused(t.Context(), role, launch, staleLaunch); err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		told := 0
+		refusals := &taskCustodyRefusals{tell: func(context.Context, string, string, string) error {
+			told++
+			return nil
+		}}
+		role := mustClaimToken(t, startTaskIssue, claim.RoleImplementer)
+		launch := startTaskLaunchRow(role, startTaskSession, startTaskGeneration)
+		wait := productionRepositoryReads().retry.Max
+		for since := time.Duration(0); since <= reportUnansweredAfter+wait; since += wait {
+			if err := refusals.refused(t.Context(), role, launch, staleLaunch); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(wait)
 		}
-		at = at.Add(wait)
-	}
-	if told != 1 {
-		t.Fatalf("Dispatch refused the launch every %s for over %s, and the architect got %d notices, want one", wait, reportUnansweredAfter, told)
-	}
+		if told != 1 {
+			t.Fatalf("Dispatch refused the launch every %s for over %s, and the architect got %d notices, want one", wait, reportUnansweredAfter, told)
+		}
+	})
 }
 
 func TestTheArchitectHearsOfALaunchThatDispatchForbidsAtTheStartOfItsProcess(t *testing.T) {
@@ -319,6 +322,9 @@ func TestTheArchitectHearsOfALaunchWhoseTextDispatchDoesNotTake(t *testing.T) {
 	for name, refusal := range map[string]*dispatch.Error{
 		"not found": {Status: http.StatusNotFound, Code: "RUN_REPORT_NOT_FOUND", Message: "no such attempt"},
 		"conflict":  {Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT", Message: "the plan of the text is not current"},
+		"forbidden": forbiddenLaunch,
+		"invalid":   {Status: http.StatusBadRequest, Code: "INVALID_INPUT", Message: "the text has no digest"},
+		"identity":  {Status: http.StatusServiceUnavailable, Code: launchPullIdentityUnavailable, Message: "GitHub contradicts itself"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -347,7 +353,14 @@ func TestTheArchitectHearsOfALaunchWhoseTextDispatchDoesNotTake(t *testing.T) {
 func TestWhoHearsOfARefusalOfALaunchThatHasItsAgent(t *testing.T) {
 	t.Parallel()
 	conflict := &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT", Message: "the pull request is closed"}
-	launch := startTaskLaunchRow("", startTaskSession, startTaskGeneration).TaskLaunch
+	row := startTaskLaunchRow("", startTaskSession, startTaskGeneration)
+	holds := func(r *taskNoticeRig, held bool) {
+		if err := r.workflow.settleTaskDelivery(t.Context(), dispatch.WorkflowSnapshot{Issue: startTaskIssue,
+			Attempts: []dispatch.WorkflowAttempt{{ID: startTaskAttempt, Current: true}},
+			Tasks:    []dispatch.WorkflowTaskSlot{{Key: row.Task, TeamRun: row.TeamRun, Attempt: startTaskAttempt, LaunchReady: !held}}}, row); err != nil {
+			t.Error(err)
+		}
+	}
 	for name, tc := range map[string]struct {
 		run  func(*taskNoticeRig)
 		want int
@@ -362,22 +375,39 @@ func TestWhoHearsOfARefusalOfALaunchThatHasItsAgent(t *testing.T) {
 			r.passes(20 * time.Minute)
 		}, 0},
 		"the workflow holds the task": {func(r *taskNoticeRig) {
-			r.notices.refusals.settle(launch, false, true)
+			holds(r, true)
 			r.passes(2 * time.Hour)
 		}, 0},
+		"the workflow holds the task for ten minutes between two refusals": {func(r *taskNoticeRig) {
+			r.passes(20 * time.Minute)
+			holds(r, true)
+			r.passes(10 * time.Minute)
+			holds(r, false)
+			r.passes(29 * time.Minute)
+			r.early = len(r.told)
+			r.passes(2 * time.Minute)
+		}, 1},
 		"the workflow holds the task for a while, and the refusal goes on": {func(r *taskNoticeRig) {
-			r.notices.refusals.settle(launch, false, true)
+			holds(r, true)
 			r.passes(time.Hour)
-			r.notices.refusals.settle(launch, false, false)
+			holds(r, false)
 			r.passes(29 * time.Minute)
 			r.early = len(r.told)
 			r.passes(2 * time.Minute)
 		}, 1},
 		"the launch is over": {func(r *taskNoticeRig) {
 			r.passes(10 * time.Minute)
-			r.notices.refusals.settle(launch, true, false)
+			r.notices.refusals.settle(row.TaskLaunch, true, false)
 			r.passes(2 * time.Hour)
 		}, 0},
+		"Dispatch finds the launch invalid": {func(r *taskNoticeRig) {
+			r.authority.err = &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_INPUT", Message: "the launch has no session"}
+			r.passes(2 * time.Hour)
+		}, 1},
+		"GitHub contradicts itself about the pull request": {func(r *taskNoticeRig) {
+			r.authority.err = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: launchPullIdentityUnavailable, Message: "GitHub contradicts itself"}
+			r.passes(2 * time.Hour)
+		}, 1},
 		"Dispatch takes no more requests for a while": {func(r *taskNoticeRig) {
 			r.authority.err = &dispatch.Error{Status: http.StatusTooManyRequests, Message: "too many requests"}
 			r.passes(2 * time.Hour)
@@ -395,6 +425,8 @@ func TestWhoHearsOfARefusalOfALaunchThatHasItsAgent(t *testing.T) {
 			t.Parallel()
 			rig := newNoticeRigOf(t)
 			rig.authority.err = conflict
+			rig.workflow = &workflowRuntime{}
+			rig.notices.refusals = &rig.workflow.custodyRefusals
 			rig.notices.refusals.now = rig.notices.now
 			rig.notices.refusals.tell = func(_ context.Context, _, _, reason string) error {
 				rig.told = append(rig.told, reason)

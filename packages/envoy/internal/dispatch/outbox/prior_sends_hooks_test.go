@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/lockwaittest"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 )
 
 func (s *laneScene) publishAsAnEarlierHolder(t *testing.T, written []model.Event) {
@@ -34,7 +34,7 @@ func (s *laneScene) publishAsAnEarlierHolder(t *testing.T, written []model.Event
 
 func (s *laneScene) stopWithItsBatchUnanswered(t *testing.T) []model.Event {
 	t.Helper()
-	held := s.proxy.WithholdPublishAck(bus.Stream, 40)
+	held := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 40)
 	defer held.Drop()
 	written := s.append(t, 20, 0, 0, 0)
 	ctx, stop := context.WithCancel(t.Context())

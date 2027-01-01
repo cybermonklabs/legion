@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
@@ -80,7 +80,7 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 			t.Errorf("the drain woke %d times while its room's append was held for %s, want none: its wait woke on something other than the append landing", woke, held)
 		}
 		appends.let()
-		if err := testwait.Receive(t, "Shutdown to return once the room's append was let go", shutdown); err != nil {
+		if err := endsAtOnce(t, shutdown, "Shutdown once the room's append was let go"); err != nil {
 			t.Fatalf("shutdown: %v", err)
 		}
 		if extra := clocktest.ArmedSince(before, serviceClock.Armed()); len(extra) != 0 {
@@ -110,23 +110,39 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 func openEveryConnectionOutsideTheBubble(t *testing.T, shared *store.Pool) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	acquires := []func() (*pgxpool.Conn, error){}
-	for range shared.Config().MaxConns {
-		acquires = append(acquires, func() (*pgxpool.Conn, error) { return shared.Acquire(ctx) })
+	const outside = "open a connection of the service's pools outside the bubble, which would own one opened inside it and panic at the pool's close: %v"
+	rooms, err := shared.Rooms()
+	if err != nil {
+		t.Fatalf("open the rooms' pool: %v", err)
 	}
-	for _, open := range []func() (*pgxpool.Pool, error){shared.Rooms, shared.RoomAppends, shared.DocumentChecks} {
-		separate, err := open()
-		if err != nil {
-			t.Fatalf("open a pool of the service: %v", err)
-		}
-		for range separate.Config().MaxConns {
-			acquires = append(acquires, func() (*pgxpool.Conn, error) { return separate.Acquire(ctx) })
+	checks, err := shared.DocumentChecks()
+	if err != nil {
+		t.Fatalf("open the pool of the document checks: %v", err)
+	}
+	appends, err := shared.RoomAppends()
+	if err != nil {
+		t.Fatalf("open the pool of the rooms' appends: %v", err)
+	}
+	for _, pool := range []struct {
+		size int32
+		open func() (pgx.Tx, error)
+	}{
+		{shared.Config().MaxConns, func() (pgx.Tx, error) { return shared.Snapshot(ctx) }},
+		{rooms.Config().MaxConns, func() (pgx.Tx, error) { return rooms.Snapshot(ctx, 0) }},
+		{checks.Config().MaxConns, func() (pgx.Tx, error) { return checks.Snapshot(ctx, 0) }},
+	} {
+		for range pool.size {
+			tx, err := pool.open()
+			if err != nil {
+				t.Fatalf(outside, err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
 		}
 	}
-	for _, acquire := range acquires {
-		conn, err := acquire()
+	for range appends.Config().MaxConns {
+		conn, err := appends.Acquire(ctx)
 		if err != nil {
-			t.Fatalf("open a connection of the service's pools outside the bubble, which would own one opened inside it and panic at the pool's close: %v", err)
+			t.Fatalf(outside, err)
 		}
 		defer conn.Release()
 	}

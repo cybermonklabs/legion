@@ -2,7 +2,6 @@ package cievents
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -29,7 +27,7 @@ var lockConflicts = []struct{ name, code string }{
 
 func raising(code string) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
+		_, err := storetest.ConnOf(tx).Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
 		return err
 	}
 }
@@ -152,7 +150,7 @@ func TestALockConflictHandsTheMessageBackOnEveryPath(t *testing.T) {
 						if results := applyCommitted(t, pool, NewRegistry(), raw); results[0].Parked != ParkedNoHandler {
 							t.Fatalf("the message with no handler = %+v, want it parked no_handler", results[0])
 						}
-						replayer := NewReplayer(registry, nil)
+						replayer := NewReplayer(registry)
 						if _, err := replayer.Batch(ctx, pool, time.Now()); !store.ReadSQLState(err).Is(conflict.code) {
 							t.Errorf("the replay that %s ended = %v; want SQLSTATE %s returned and the row left as it was", conflict.name, err, conflict.code)
 						}
@@ -259,7 +257,7 @@ func TestAWriteBehindAHeldRowIsHandedBackWhenItsWaitEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			pid := tx.Conn().PgConn().PID()
+			pid := store.BackendPID(tx)
 			applyCtx, cancel := context.WithCancel(ctx)
 			type answer struct {
 				result Result
@@ -367,7 +365,7 @@ func TestALockConflictInARetryLaterNeverParksARowAtTheAttemptCap(t *testing.T) {
 	replayer := NewReplayer(NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_waiting", Version: 1,
 		Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
 			return Applied{}, fmt.Errorf("%w: %w", RetryLater, raising(pgerrcode.DeadlockDetected)(ctx, tx))
-		}}), nil)
+		}}))
 	outcome, err := replayer.Batch(ctx, pool, time.Now())
 	if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) || outcome.Poisoned != 0 {
 		t.Errorf("the replay of the row at the attempt cap whose handler answered a deadlock in RetryLater = %+v, %v; want SQLSTATE %s returned and nothing poisoned",
@@ -376,38 +374,6 @@ func TestALockConflictInARetryLaterNeverParksARowAtTheAttemptCap(t *testing.T) {
 	after, ok := readParked(t, pool, applyEpoch, 1)
 	if !ok || after != before {
 		t.Errorf("the row at the attempt cap is now %+v (held %t), want %+v: the batch rolls back, leaving it as it was", after, ok, before)
-	}
-}
-
-// A message whose handler answers a lock conflict inside Held is handed back, not parked, whether
-// the message can be held or not: the message that cannot be held is no poison message, since its
-// handler held nothing, and the one that can is no held message, since the conflict ended its
-// writes. Mutant: Held read before the lock conflict (both cases park the message poison; fails).
-func TestALockConflictInAHeldAnswerIsHandedBack(t *testing.T) {
-	t.Parallel()
-	pool := storetest.Open(t).Pool
-	for i, c := range []struct {
-		name    string
-		canHold bool
-	}{{"a message that can be held", true}, {"a message that cannot", false}} {
-		t.Run(c.name, func(t *testing.T) {
-			seq := uint64(20 + i)
-			registry := NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_held_conflict", Version: 1,
-				Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
-					return Applied{}, fmt.Errorf("%w: %w", Held, raising(pgerrcode.DeadlockDetected)(ctx, tx))
-				}})
-			raw := deliveryRaw(t, fakeKind, applyEpoch, seq, fmt.Sprintf("delivery-held-%d", seq), `{}`)
-			if !c.canHold {
-				raw.CanHold, raw.Hold = nil, nil
-			}
-			result, err := applyAlone(t, pool, registry, raw)
-			if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) || result.Parked != "" {
-				t.Errorf("the apply alone whose handler answered a deadlock in Held = %+v, %v; want SQLSTATE %s returned and nothing parked", result, err, pgerrcode.DeadlockDetected)
-			}
-			if row, ok := readParked(t, pool, applyEpoch, seq); ok {
-				t.Errorf("the message whose handler answered a deadlock in Held is parked: %+v", row)
-			}
-		})
 	}
 }
 
@@ -454,7 +420,7 @@ func TestALockConflictJoinedBehindAnotherErrorIsHandedBack(t *testing.T) {
 			t.Fatalf("the message with no handler = %+v, want it parked no_handler", results[0])
 		}
 		before, _ := readParked(t, pool, applyEpoch, 2)
-		replayer := NewReplayer(NewRegistry(failingFirst("ci_fake_joined_replay", &handlerCalls{}, joining)), nil)
+		replayer := NewReplayer(NewRegistry(failingFirst("ci_fake_joined_replay", &handlerCalls{}, joining)))
 		outcome, err := replayer.Batch(ctx, pool, time.Now())
 		if !store.ReadSQLState(err).Is(pgerrcode.InFailedSQLTransaction) || outcome.Poisoned != 0 {
 			t.Errorf("the replay whose handler joined a %s in front of a deadlock = %+v, %v; want the error returned and nothing poisoned", pgerrcode.InFailedSQLTransaction, outcome, err)
@@ -464,43 +430,6 @@ func TestALockConflictJoinedBehindAnotherErrorIsHandedBack(t *testing.T) {
 			t.Errorf("the replayed row is now %+v (held %t), want %+v: the batch rolls back, leaving it as it was", after, ok, before)
 		}
 	})
-}
-
-// A parked delivery whose handler answers a lock conflict inside NeedsMessage is neither published
-// again nor parked poison, not even at the attempt the replay parks a row that waited
-// MaxReplayAttempts times: the batch returns the conflict and the row keeps its reason, its
-// attempts and its wait. Mutant: the replay's NeedsMessage taken before the lock conflict is read
-// (the row is published again and its parked row deleted; fails).
-func TestALockConflictInANeedsMessageNeverRepublishesARowAtTheAttemptCap(t *testing.T) {
-	t.Parallel()
-	pool := storetest.Open(t).Pool
-	ctx := t.Context()
-	raw := deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-needing", `{}`)
-	if results := applyCommitted(t, pool, NewRegistry(), raw); results[0].Parked != ParkedNoHandler {
-		t.Fatalf("the message with no handler = %+v, want it parked no_handler", results[0])
-	}
-	if _, err := pool.Exec(ctx, `update ci_event_parked set attempts = $1 where stream_epoch = $2 and stream_seq = $3`,
-		MaxReplayAttempts, applyEpoch, 1); err != nil {
-		t.Fatal(err)
-	}
-	before, _ := readParked(t, pool, applyEpoch, 1)
-	var published []contracts.Envelope
-	replayer := NewReplayer(NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_needing", Version: 1,
-		Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
-			return Applied{}, fmt.Errorf("%w: %w", NeedsMessage, raising(pgerrcode.DeadlockDetected)(ctx, tx))
-		}}), func(_ context.Context, item contracts.Envelope) error {
-		published = append(published, item)
-		return nil
-	})
-	outcome, err := replayer.Batch(ctx, pool, time.Now())
-	if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) || outcome.Poisoned != 0 || outcome.Republished != 0 || len(published) != 0 {
-		t.Errorf("the replay of the row at the attempt cap whose handler answered a deadlock in NeedsMessage = %+v, %v, %d published; want SQLSTATE %s returned, nothing poisoned and nothing published",
-			outcome, err, len(published), pgerrcode.DeadlockDetected)
-	}
-	after, ok := readParked(t, pool, applyEpoch, 1)
-	if !ok || after != before {
-		t.Errorf("the row at the attempt cap is now %+v (held %t), want %+v: the batch rolls back, leaving it as it was", after, ok, before)
-	}
 }
 
 // A statement a cancel request ends while the caller's context lives answers 57014, as one the
@@ -621,47 +550,6 @@ func TestALockConflictAnAsMethodAnswersIsHandedBack(t *testing.T) {
 	}
 }
 
-// A parked repair answer whose handler answers a lock conflict inside NeedsMessage is left as it
-// was at the attempt cap too. A repair answer is never published again, so the replay would hold it
-// by its retry, which parks it poison at the cap; only the conflict read before every branch keeps
-// the row. Mutant: the replay's NeedsMessage taken before the lock conflict is read (the row at the
-// cap is parked poison; fails).
-func TestALockConflictInARepairAnswersNeedsMessageLeavesTheRowAtTheAttemptCap(t *testing.T) {
-	t.Parallel()
-	pool := storetest.Open(t).Pool
-	ctx := t.Context()
-	answer := rawOf(t, repairOf(t, contracts.RepairInput{
-		Kind: contracts.GithubCheckRun, Repo: testRepo, ObjectID: 9501, Need: "4", HeadSHA: strings.Repeat("a", 40),
-		Reason: contracts.RepairUnresolved, Boundary: 1, BoundaryEpoch: testEpoch, ReadAt: time.Now(), Status: 200,
-		Phase: contracts.RepairPhaseObject, Body: json.RawMessage(`{"id":9501}`),
-	}, 1))
-	if results := applyCommitted(t, pool, NewRegistry(), answer); results[0].Parked != ParkedNoHandler {
-		t.Fatalf("the repair answer with no handler = %+v, want it parked no_handler", results[0])
-	}
-	if _, err := pool.Exec(ctx, `update ci_event_parked set attempts = $1 where stream_epoch = $2 and stream_seq = $3`,
-		MaxReplayAttempts, testEpoch, 1); err != nil {
-		t.Fatal(err)
-	}
-	before, _ := readParked(t, pool, testEpoch, 1)
-	var published []contracts.Envelope
-	replayer := NewReplayer(NewRegistry(Handler{Kind: contracts.GithubCheckRun, Effect: "ci_fake_repair_needing", Version: 1,
-		Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
-			return Applied{}, fmt.Errorf("%w: %w", NeedsMessage, raising(pgerrcode.DeadlockDetected)(ctx, tx))
-		}}), func(_ context.Context, item contracts.Envelope) error {
-		published = append(published, item)
-		return nil
-	})
-	outcome, err := replayer.Batch(ctx, pool, time.Now())
-	if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) || outcome.Poisoned != 0 || len(published) != 0 {
-		t.Errorf("the replay of the parked repair answer at the attempt cap = %+v, %v, %d published; want SQLSTATE %s returned, nothing poisoned and nothing published",
-			outcome, err, len(published), pgerrcode.DeadlockDetected)
-	}
-	after, ok := readParked(t, pool, testEpoch, 1)
-	if !ok || after != before {
-		t.Errorf("the repair answer's row at the attempt cap is now %+v (held %t), want %+v: the batch rolls back, leaving it as it was", after, ok, before)
-	}
-}
-
 // A message whose Raw has ParkLockConflict set (the intake sets it on a delivery applied alone once
 // the stream has held the message an hour) is parked lock_conflict when a lock conflict ends its
 // apply alone, and committed with none of its writes, so the server can drop it; the replayer
@@ -705,7 +593,7 @@ func TestALockConflictOnTheParkingDeliveryIsParkedForTheReplayer(t *testing.T) {
 			if n := claimsOf(t, pool, id); n != 0 {
 				t.Errorf("the parked message holds %d claims, want 0: its savepoint rolled back", n)
 			}
-			outcome, err := NewReplayer(registry, nil).Batch(ctx, pool, time.Now())
+			outcome, err := NewReplayer(registry).Batch(ctx, pool, time.Now())
 			if err != nil || outcome.Applied[fakeKind] != 1 {
 				t.Fatalf("the replay of the lock_conflict row = %+v, %v; want it applied once", outcome, err)
 			}

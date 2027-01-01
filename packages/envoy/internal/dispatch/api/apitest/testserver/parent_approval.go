@@ -12,6 +12,10 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/inbox"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
@@ -76,8 +80,8 @@ func (f parentApprovalFixture) SelectPlan(t *testing.T, issue, artifactID, task 
 	apitest.RequireTaken(t, "select the plan of "+issue+" with the daemon's credential", selected, http.StatusOK)
 }
 
-func ParentApprovalArchitectHolder(issue, session string) []core.IssueRoleHolderSetEntryForTest {
-	return []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session, Claim: ClaimTokenOf(issue, "architect"), WorksStep: true}}
+func ParentApprovalArchitectHolder(issue, session string) []legionkit.IssueRoleHolderSetEntryForTest {
+	return []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session, Claim: ClaimTokenOf(issue, "architect"), WorksStep: true}}
 }
 
 func (f parentApprovalFixture) Child(t *testing.T, serves string) model.Issue {
@@ -129,7 +133,7 @@ func (f parentApprovalFixture) RequireReview(t *testing.T, artifactID string, ve
 	t.Helper()
 	listed := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/reviews", nil, "alice")
 	apitest.RequireTaken(t, "list the reviews of "+artifactID, listed, http.StatusOK)
-	reviews := apitest.DecodeBody[[]core.ArtifactReviewRead](t, listed)
+	reviews := apitest.DecodeBody[[]documentkit.ArtifactReviewRead](t, listed)
 	if len(reviews) != 1 {
 		t.Fatalf("reviews of %s = %+v, want exactly one", artifactID, reviews)
 	}
@@ -142,7 +146,7 @@ func (f parentApprovalFixture) RequireReview(t *testing.T, artifactID string, ve
 	path := fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, version)
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, "alice")
 	apitest.RequireTaken(t, "read the reviewed version", read, http.StatusOK)
-	stored := apitest.DecodeBody[core.ArtifactVersionText](t, read)
+	stored := apitest.DecodeBody[documents.ArtifactVersionText](t, read)
 	if stored.Number != version || stored.SHA256 == nil || review.ContentSHA256 == nil || *review.ContentSHA256 != *stored.SHA256 {
 		t.Fatalf("review of %s v%d does not pin the stored version's content hash: review=%+v, version=%+v", artifactID, version, review, stored)
 	}
@@ -152,7 +156,8 @@ func (f parentApprovalFixture) RequireReviewHistory(t *testing.T, child string, 
 	t.Helper()
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/me/reviews?root="+child+"&through_token=true", nil, "alice")
 	apitest.RequireTaken(t, "read Alice's delegated reviews on the child", read, http.StatusOK)
-	page := apitest.DecodeBody[core.PageForTest[core.MyReviewRead]](t, read)
+	NewTourContract(t).Hold(t, TableRoute(t, "GET /api/v2/me/reviews"), read)
+	page := apitest.DecodeBody[core.PageForTest[documents.MyReviewRead]](t, read)
 	if len(page.Items) != len(wantVersions) || page.Total != len(wantVersions) {
 		t.Fatalf("delegated history = %s, want one review of each child document", read.Body)
 	}
@@ -177,7 +182,7 @@ func (f parentApprovalFixture) RequireNoAsk(t *testing.T, child string) {
 	asks := apitest.DecodeBody[[]displaymodel.IssueAskRow](t, read)
 	waiting := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/inbox?project="+apitest.BrokerTestProject, nil, "alice")
 	apitest.RequireTaken(t, "read Alice's Inbox", waiting, http.StatusOK)
-	inbox := apitest.DecodeBody[[]core.InboxAsk](t, waiting)
+	inbox := apitest.DecodeBody[[]inbox.InboxAsk](t, waiting)
 	if len(asks) != 0 || len(inbox) != 0 {
 		t.Fatalf("unexpected open asks on %s or cards in Alice's Inbox: asks=%+v inbox=%+v", child, asks, inbox)
 	}

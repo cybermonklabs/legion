@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
@@ -79,6 +80,7 @@ type fakeGraph struct {
 	build, wait     time.Duration
 	behind          string
 	fails, refused  error
+	progress        error
 }
 
 func (g fakeGraph) asBuild() MeaningGraphBuild {
@@ -176,6 +178,9 @@ func (f *fakeLauncher) pastBuild(_ context.Context, backends []uint32) ([]uint32
 	defer f.mu.Unlock()
 	var past []uint32
 	for _, b := range backends {
+		if err := f.graphs[f.running[b].Index.Index].progress; err != nil {
+			return nil, err
+		}
 		if f.past[b] {
 			past = append(past, b)
 		}
@@ -239,11 +244,54 @@ func TestAGraphBuildThatFailsHoldsNoGraphBehindIt(t *testing.T) {
 // TestADeferredGraphBuildEndsThePassAndHidesNoFailure: a graph build that finds another session's
 // index build, right before its statement or where it would start, ends the pass with no later start.
 // The pass answers the deferral where no build failed, and the failure alone where one did, since
-// the caller logs a deferral as a wait and a failure as an error.
+// the caller logs a deferral as a wait and a failure as an error. A graph build, a start and a read
+// of the builds' progress that a migration run cancelled end the pass in the same way.
 func TestADeferredGraphBuildEndsThePassAndHidesNoFailure(t *testing.T) {
 	t.Parallel()
+	t.Run("deferred", func(t *testing.T) {
+		t.Parallel()
+		requireThePassEndsAndHidesNoFailure(t, ErrIndexBuildDeferred)
+	})
+	t.Run("gave way", func(t *testing.T) {
+		t.Parallel()
+		requireThePassEndsAndHidesNoFailure(t, ErrIndexBuildGaveWay)
+		gaveWay := fmt.Errorf("read the progress: %w", ErrIndexBuildGaveWay)
+		budget := GraphBuildBudget{MemoryBytes: 1 << 30, CPUs: 1}
+		f, built, err := playScheduler(t, budget, budget, []fakeGraph{
+			{partition: "a", name: "a_300", needMB: 300, build: time.Minute, progress: gaveWay},
+			{partition: "b", name: "b_200", needMB: 200, build: time.Minute},
+		})
+		if !slices.Equal(f.launched, []string{"a_300"}) || !slices.Equal(built, []string{"a_300"}) || !errors.Is(err, ErrIndexBuildGaveWay) {
+			t.Errorf("the pass whose progress read gave way started %v, built %v and answered %v, want a_300 alone started and built, and the give-way", f.launched, built, err)
+		}
+	})
+}
+
+// TestAProgressReadThatGaveWayIsNoFailedRead: a migration cancels each read of the builds' progress
+// while the pass's one build runs. The first says that the pass starts no more builds, and no later
+// one is logged as a read that failed.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
+func TestAProgressReadThatGaveWayIsNoFailedRead(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	budget := GraphBuildBudget{MemoryBytes: 1 << 30, CPUs: 1}
+	playScheduler(t, budget, budget, []fakeGraph{
+		{partition: "a", name: "a_300", needMB: 300, build: time.Minute, progress: fmt.Errorf("read the progress: %w", ErrIndexBuildGaveWay)},
+	})
+	lines := map[string]int{}
+	for _, record := range records.Records() {
+		lines[record.Message]++
+	}
+	if lines[meaningGraphPassStopsLine] != 1 || lines[meaningGraphPhaseReadFailedLine] != 0 {
+		t.Errorf("the pass logged %v, want %q once and no failed read", lines, meaningGraphPassStopsLine)
+	}
+}
+
+func requireThePassEndsAndHidesNoFailure(t *testing.T, end error) {
+	t.Helper()
 	failure := errors.New("the build failed")
-	deferral := fmt.Errorf("build the graph: %w", ErrIndexBuildDeferred)
+	ended := fmt.Errorf("build the graph: %w", end)
 	budget := GraphBuildBudget{MemoryBytes: 1 << 30, CPUs: 1}
 	for _, row := range []struct {
 		name            string
@@ -251,10 +299,10 @@ func TestADeferredGraphBuildEndsThePassAndHidesNoFailure(t *testing.T) {
 		launched, built []string
 		failed          bool
 	}{
-		{"right before the first statement", fakeGraph{fails: deferral}, fakeGraph{}, []string{"a_300"}, nil, false},
-		{"at the second start", fakeGraph{}, fakeGraph{refused: deferral}, []string{"a_300", "b_200"}, []string{"a_300"}, false},
-		{"at the second start after a failure", fakeGraph{fails: failure}, fakeGraph{refused: deferral}, []string{"a_300", "b_200"}, nil, true},
-		{"right before the second statement after a failure", fakeGraph{fails: failure}, fakeGraph{fails: deferral}, []string{"a_300", "b_200"}, nil, true},
+		{"right before the first statement", fakeGraph{fails: ended}, fakeGraph{}, []string{"a_300"}, nil, false},
+		{"at the second start", fakeGraph{}, fakeGraph{refused: ended}, []string{"a_300", "b_200"}, []string{"a_300"}, false},
+		{"at the second start after a failure", fakeGraph{fails: failure}, fakeGraph{refused: ended}, []string{"a_300", "b_200"}, nil, true},
+		{"right before the second statement after a failure", fakeGraph{fails: failure}, fakeGraph{fails: ended}, []string{"a_300", "b_200"}, nil, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -265,8 +313,8 @@ func TestADeferredGraphBuildEndsThePassAndHidesNoFailure(t *testing.T) {
 			if !slices.Equal(f.launched, row.launched) || !slices.Equal(built, row.built) {
 				t.Errorf("the pass started %v and built %v, want %v started and %v built", f.launched, built, row.launched, row.built)
 			}
-			if errors.Is(err, failure) != row.failed || errors.Is(err, ErrIndexBuildDeferred) == row.failed {
-				t.Errorf("the pass answered %v, want the failure alone %t and else the deferral", err, row.failed)
+			if errors.Is(err, failure) != row.failed || errors.Is(err, end) == row.failed {
+				t.Errorf("the pass answered %v, want the failure alone %t and else %v", err, row.failed, end)
 			}
 		})
 	}

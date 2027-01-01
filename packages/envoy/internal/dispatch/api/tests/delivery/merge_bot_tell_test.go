@@ -14,6 +14,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
@@ -27,6 +28,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func newTellerCase(t *testing.T, mode string) (*delivery.MergeBotTeller, *store.Store, mergebot.StagingLeft) {
@@ -124,6 +126,27 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 				t.Fatalf("comment events = %d: %v", n, err)
 			}
 		})
+	}
+}
+
+func TestATellReturnsOnceItsHeldTreeStoreEnded(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newTellerCase(t, mergebot.ModeStage)
+	holder := apitest.LockedTable(t, database, "text_trees")
+	told := make(chan error, 1)
+	go func() {
+		_, err := teller.Tell(context.Background(), left)
+		told <- err
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	testwait.Quiet(t, "the tell's return", told, apitest.HeldTreeStoreQuiet,
+		"the tell's tree store waits on the test's lock of text_trees, and no state shows a return that the store's end did not precede")
+	apitest.ReleaseLock(t, holder)
+	if err := testwait.Receive(t, "the tell to return once its tree store ended", told); err != nil {
+		t.Fatalf("Tell: %v", err)
+	}
+	if stored := apitest.CountRows(t, database, `select count(*) from text_trees`); stored == 0 {
+		t.Fatal("the tell returned with no display tree stored, want its tree store ended before it returned")
 	}
 }
 

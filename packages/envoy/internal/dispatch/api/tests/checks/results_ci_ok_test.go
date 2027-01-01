@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -46,8 +47,8 @@ func ciOKCheckOf(issue, ciCheck string) displaymodel.CheckBlock {
 func ciOKDerived(t *testing.T, served *api.ServerForTest, issue string, check displaymodel.CheckBlock) displaymodel.CheckBlock {
 	t.Helper()
 	checks := []displaymodel.CheckBlock{check}
-	reader := api.NewComparisonReaderForTest(served, core.NoCommitNamedForTest, false, map[string]core.RepositoryAnswerForTest{})
-	core.ComparisonReaderLearnForTest(reader, t.Context(), checks)
+	reader := api.NewComparisonReaderForTest(served, checkkit.NoCommitNamedForTest, false, map[string]core.RepositoryAnswerForTest{})
+	checkkit.ComparisonReaderLearnForTest(reader, t.Context(), checks)
 	if _, err := api.ServerDeriveCIResultsForTest(served, t.Context(), reader, issue, checks, nil); err != nil {
 		t.Fatalf("derive the CI results of %s: %v", issue, err)
 	}
@@ -87,18 +88,18 @@ func TestACIOKRunFromTheEvidenceEndOnDerivesNoResult(t *testing.T) {
 	}{
 		{name: "a ci-ok success that started an hour after the end", ciCheck: "ci-ok",
 			runs:  []map[string]any{ciOKRunStarted(101, "ci-ok", "success", end.Add(time.Hour))},
-			state: model.CIStateNoResult, ciCase: core.CiCaseAbsentForTest},
+			state: model.CIStateNoResult, ciCase: checkkit.CiCaseAbsentForTest},
 		{name: "a ci-ok success that started at the end", ciCheck: "ci-ok",
 			runs:  []map[string]any{ciOKRunStarted(102, "ci-ok", "success", end)},
-			state: model.CIStateNoResult, ciCase: core.CiCaseAbsentForTest},
+			state: model.CIStateNoResult, ciCase: checkkit.CiCaseAbsentForTest},
 		{name: "a ci-ok failure that started after the end", ciCheck: "ci-ok",
 			runs:  []map[string]any{ciOKRunStarted(103, "ci-ok", "failure", end.Add(time.Minute))},
-			state: model.CIStateNoResult, ciCase: core.CiCaseAbsentForTest},
+			state: model.CIStateNoResult, ciCase: checkkit.CiCaseAbsentForTest},
 		{name: "a run of another name of ci-ok's after the end", ciCheck: "ci-ok (run 7 tests this head)",
 			runs:  []map[string]any{ciOKRunStarted(104, "ci-ok (run 7 tests this head)", "success", end.Add(time.Hour))},
-			state: model.CIStateNoResult, ciCase: core.CiCaseAbsentForTest},
+			state: model.CIStateNoResult, ciCase: checkkit.CiCaseAbsentForTest},
 		{name: "a ci-ok success GitHub gives no start", ciCheck: "ci-ok", runs: []map[string]any{noStart},
-			state: model.CIStateNoResult, ciCase: core.CiCaseAbsentForTest},
+			state: model.CIStateNoResult, ciCase: checkkit.CiCaseAbsentForTest},
 		{name: "a ci-ok success that started a second before the end and completed after it", ciCheck: "ci-ok",
 			runs:  []map[string]any{ciOKRunStarted(105, "ci-ok", "success", end.Add(-time.Second))},
 			state: model.CIStatePass, ciCase: "success", verdict: model.CIStatePass, runID: 105},
@@ -135,7 +136,7 @@ func TestACIOKRunFromTheEvidenceEndOnDerivesNoResult(t *testing.T) {
 				ciOKRunStarted(119, "ci-ok", "success", end.Add(time.Hour)),
 				ciOKRunStarted(120, "ci-ok", "success", end.Add(2*time.Hour)),
 			},
-			state: model.CIStateNoResult, ciCase: core.CiCaseAbsentForTest},
+			state: model.CIStateNoResult, ciCase: checkkit.CiCaseAbsentForTest},
 		{name: "another job's success after the end", ciCheck: "go-checks",
 			runs:  []map[string]any{ciOKRunStarted(107, "go-checks", "success", end.Add(time.Hour))},
 			state: model.CIStatePass, ciCase: "success", verdict: model.CIStatePass, runID: 107},

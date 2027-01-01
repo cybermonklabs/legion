@@ -18,6 +18,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
@@ -39,12 +40,12 @@ func priorityIDRefusal(id string) string {
 		return fmt.Sprintf("an id is at most %d characters, and this one is %d", priorityIDMax, characters)
 	case !priorityIDPattern.MatchString(id):
 		return fmt.Sprintf("%q is no priority id: an id is lowercase letters and digits in groups joined by single hyphens", id)
-	case id == core.NoAdvancesFilter:
+	case id == NoAdvancesFilter:
 		return fmt.Sprintf("%q is no priority id: the issue listing reads advances=%s as the work under no priority, so no filter could ask for the work under a priority of that id",
-			id, core.NoAdvancesFilter)
-	case id == core.AnyAdvancesFilter:
+			id, NoAdvancesFilter)
+	case id == AnyAdvancesFilter:
 		return fmt.Sprintf("%q is no priority id: the issue listing reads advances=%s as the work under any priority, so no filter could ask for the work under a priority of that id",
-			id, core.AnyAdvancesFilter)
+			id, AnyAdvancesFilter)
 	}
 	return ""
 }
@@ -105,7 +106,7 @@ func (s *Server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 		}
 		cited[index] = references
 		for _, reference := range references {
-			if _, seen := at[reference]; !seen && len(distinct) < core.ReferenceTargetsMax {
+			if _, seen := at[reference]; !seen && len(distinct) < graphkit.ReferenceTargetsMax {
 				at[reference] = len(distinct)
 				distinct = append(distinct, reference)
 			}
@@ -119,7 +120,7 @@ func (s *Server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 	err := core.ErrNoAdmittedCaller
 	if ok {
 		trees := s.ReadDisplayTrees(r.Context(), true)
-		if answers, err = s.ReferenceTargets(r.Context(), actor, actor.Reader(), distinct, trees); err == nil {
+		if answers, err = graphkit.Of(s.Server).ReferenceTargets(r.Context(), actor, actor.Reader(), distinct, trees); err == nil {
 			trees.Resolve()
 		}
 	}
@@ -137,7 +138,7 @@ func (s *Server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 }
 
 func descriptionReferences(description string, origins text.Origins) ([]string, error) {
-	located, err := mentions.Mentions(description, origins, core.EveryKeyIsAnIssue{})
+	located, err := mentions.Mentions(description, origins, EveryKeyIsAnIssue{})
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +159,7 @@ func descriptionReferences(description string, origins text.Origins) ([]string, 
 			continue
 		}
 		seen[reference] = true
-		if _, err := core.ParseRequestRef(reference, origins); err != nil {
+		if _, err := graphkit.ParseRequestRef(reference, origins); err != nil {
 			continue
 		}
 		references = append(references, reference)
@@ -273,7 +274,7 @@ func (s *Server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		MadeAt:      at,
 		MadeBy:      actor,
 	}, texttrees.Wanted(r))
-	s.StoreDisplayTrees(r.Context(), id, input.Description)
+	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), id, input.Description)
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
@@ -433,7 +434,7 @@ func (s *Server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	s.Publish(r.Context(), event)
 	answer := priorityAnswer(priorityFrom(node), texttrees.Wanted(r))
 	if input.Description != nil {
-		s.StoreDisplayTrees(r.Context(), id, *input.Description)
+		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), id, *input.Description)
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }
@@ -638,7 +639,7 @@ func priorityIDFromTitle(title string) string {
 		return priorityIDHash(title)
 	}
 	id := priorityIDCut(model.ArtifactSlug(title))
-	if id == core.NoAdvancesFilter || id == core.AnyAdvancesFilter {
+	if id == NoAdvancesFilter || id == AnyAdvancesFilter {
 		return priorityIDHash(title)
 	}
 	return id
@@ -658,3 +659,17 @@ func priorityIDHash(title string) string {
 	sum := sha256.Sum256([]byte(title))
 	return "priority-" + hex.EncodeToString(sum[:6])
 }
+
+type EveryKeyIsAnIssue struct{}
+
+func (EveryKeyIsAnIssue) Issues(keys []string) (map[string]bool, error) {
+	issues := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		issues[key] = true
+	}
+	return issues, nil
+}
+
+func (EveryKeyIsAnIssue) Questions() (map[string]text.Ref, error) { return nil, nil }
+
+func (EveryKeyIsAnIssue) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }

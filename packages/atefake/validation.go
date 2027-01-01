@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
-	"github.com/sjawhar/legion/atefake/internal/fork/ateinterceptors"
-	"github.com/sjawhar/legion/atefake/internal/fork/preview"
-	"github.com/sjawhar/legion/atefake/internal/fork/resources"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/apierror"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/ateinterceptors"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/preview"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/resources"
 	"google.golang.org/grpc"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -24,7 +24,16 @@ func checkRequest[T any](ctx context.Context, gates *preview.Gates, method strin
 	if prepare != nil {
 		prepare()
 	}
-	return toStatus(validate(ctx, gates, req))
+	return toStatus(validate(previewContext(ctx, gates), gates, req))
+}
+
+func previewContext(ctx context.Context, gates *preview.Gates) context.Context {
+	out := ctx
+	_, _ = gates.UnaryServerInterceptor(nil)(ctx, nil, &grpc.UnaryServerInfo{}, func(ctx context.Context, _ any) (any, error) {
+		out = ctx
+		return nil, nil
+	})
+	return out
 }
 
 func toStatus(errs field.ErrorList) error {

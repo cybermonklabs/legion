@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
@@ -23,7 +24,7 @@ func messagesAtTheCut(ctx context.Context, reads []messageRead, at func(index in
 		if core.DeletedSinceTheCut(message.DeletedAt, cut) {
 			asof.LeaveOut(ctx, place+"/body")
 		}
-		core.LeaveOutUndatedAttempts(ctx, place, message.Deliveries, func(attempt model.MessageDelivery) string { return attempt.State }, undatedMessageAttempt)
+		conversationkit.LeaveOutUndatedAttempts(ctx, place, message.Deliveries, func(attempt model.MessageDelivery) string { return attempt.State }, undatedMessageAttempt)
 		places, blocks = append(places, place), append(blocks, message.ReplyBlock)
 	}
 	for index, read := range reads {
@@ -39,6 +40,6 @@ func messagesAtTheCut(ctx context.Context, reads []messageRead, at func(index in
 
 func replyBlocksAtTheCut(ctx context.Context, blocks []*model.ReplyBlock, at func(index int) string, trees bool) {
 	for index, block := range blocks {
-		core.ReplyBlockAtTheCut(ctx, block, at(index), trees)
+		conversationkit.ReplyBlockAtTheCut(ctx, block, at(index), trees)
 	}
 }

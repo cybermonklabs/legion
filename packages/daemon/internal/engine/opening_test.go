@@ -68,7 +68,7 @@ func TestTheOpeningBatchCarriesLocksConsumeAndMark(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	const kind engine.Kind = "test.opening"
-	e := newEngine(t, engine.Config{Pool: pool, Project: "p", Owners: finalFactOwners(t, kind)})
+	e := newEngine(t, engine.Config{Pool: pool, Project: "p"})
 	task := engine.Task{
 		Name: "opening", Keys: []engine.Key{engine.Tree("b"), engine.Tree("a")}, Root: engine.NoTree(),
 		Fact: &engine.FactMark{Kind: kind, Repeat: engine.Final, Source: "test", EventID: "opening"},

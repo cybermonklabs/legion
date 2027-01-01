@@ -16,9 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
@@ -27,6 +30,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/horizontest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
@@ -46,6 +50,7 @@ type HubRig struct {
 	notes []core.DeliveryHubNoteForTest
 	noted chan struct{}
 	Stop  func()
+	Join  func()
 }
 
 func NewHubRig(t *testing.T, configure func(*core.DeliveryHubForTest)) *HubRig {
@@ -168,6 +173,8 @@ func deafHubOnStore(t *testing.T, handler http.Handler, database *store.Store, d
 	(*api.ServerEventRelayForTest(hubServed)) = rig.Relay
 	(*api.ServerDeliveryChangesForTest(hubServed)) = delivery.NewChangeMover(lifetime, hubStore.Pool)
 	rig.Hub = api.NewDeliveryHubForTest(hubServed, lifetime, clock)
+	hubServed.DeliveryHub = rig.Hub
+	rig.Join = JoinOf(hubServed)
 	rig.Hub.Listen(rig.Notices.Hub)
 	rig.observeHub()
 	if configure != nil {
@@ -175,9 +182,7 @@ func deafHubOnStore(t *testing.T, handler http.Handler, database *store.Store, d
 	}
 	rig.Stop = func() {
 		cancel()
-		testwait.Returns(t, "the hub's goroutines (each generation's intake and worker) to return once its lifetime ended", core.DeliveryHubWaitFuncForTest(rig.Hub))
-		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", rig.Relay.Wait)
-		testwait.Returns(t, "the mover's own move of the delivery changes to return once its lifetime ended", (*api.ServerDeliveryChangesForTest(hubServed)).Close)
+		testwait.Returns(t, "the goroutines of the hub (each generation's intake, worker and access check), of the relay (each generation's listener and run) and of the change mover to return once their lifetime ended", rig.Join)
 	}
 	testcleanup.Add(t, rig.Stop)
 	return rig
@@ -448,6 +453,17 @@ func (r *HubRig) WaitForEvent(t *testing.T, since int, what string, match func(c
 	horizontest.PollInProcess(t, what, r.Database, func() bool { return r.Count(since, match) > 0 })
 }
 
+// LoseNextAccessCheck closes the connection of the next read of what a reader sees, as it starts, and
+// closes lost then.
+func LoseNextAccessCheck(gate *storetest.StatementGate) (lost chan struct{}) {
+	lost = make(chan struct{})
+	gate.Arm(func(query pgx.TraceQueryStartData) bool { return query.SQL == access.VisibleProjectsSQL }, func(ctx context.Context, conn *pgx.Conn) {
+		_ = conn.Close(ctx)
+		close(lost)
+	})
+	return lost
+}
+
 func RecomputeBegin(cause string) func(core.DeliveryHubNoteForTest) bool {
 	return func(note core.DeliveryHubNoteForTest) bool {
 		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && (cause == "" || core.DeliveryHubNoteCauseForTest(&note) == cause)
@@ -660,7 +676,7 @@ func CreateHubIssue(t *testing.T, handler http.Handler, fields map[string]any) s
 	for name, value := range fields {
 		body[name] = value
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create issue %v: status = %d, body = %s", fields, response.Code, response.Body.String())
 	}

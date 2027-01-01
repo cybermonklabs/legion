@@ -14,6 +14,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
@@ -50,7 +51,7 @@ func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 	contributor, contributingTeam := testserver.ActiveTaskTeam(t, source.RouteTour)
 	planRevision := func() int64 {
 		t.Helper()
-		workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
+		workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
 			source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 		if workflow.PlanCustody == nil || workflow.PlanCustody.ReadinessRevision < 1 {
 			t.Fatalf("no plan task in the source workflow: %+v", workflow)
@@ -146,7 +147,7 @@ func TestAWriteOfAHeldPlanIsJudgedAsItsCall(t *testing.T) {
 		map[string]any{"source": "owner", "artifact_id": selected.ID, "version": 1, "generation": 1,
 			"tasks": []map[string]any{apitest.GraphTask("work")}}), http.StatusOK)
 	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
-	workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
+	workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if workflow.PlanCustody == nil {
 		t.Fatalf("no plan task in the source workflow: %+v", workflow)

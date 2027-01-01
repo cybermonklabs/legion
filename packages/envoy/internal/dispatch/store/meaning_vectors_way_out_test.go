@@ -94,7 +94,7 @@ func TestABatchOutWaitsForNoWriterOfTwoOwners(t *testing.T) {
 		wrote <- err
 	}()
 	testwait.Until(t, "the writer to have written its first owner", func() (int, bool) {
-		return p.waitingFor(t, int(gate.Conn().PgConn().PID()))
+		return p.waitingFor(t, int(BackendPID(gate)))
 	})
 	p.stepOf(t, 4)
 	if stays := p.rows(t, `select id from public.`+p.partition+` order by id`); !slices.Equal(stays, []string{"MVPAIR-1"}) {

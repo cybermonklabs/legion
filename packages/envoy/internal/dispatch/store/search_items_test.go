@@ -13,6 +13,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/searchtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -244,6 +245,7 @@ func requireSearchItems(t *testing.T, got, want map[SearchItemKey]searchItemRow)
 func TestSearchTableWorkerWritesEveryItem(t *testing.T) {
 	t.Parallel()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	f := seedSearchItems(t, store)
 	drainSearchItems(t, store)
 
@@ -515,6 +517,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	f := seedSearchItems(t, store)
 	long := searchtest.DistinctWords(120_000, "\n")
 	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, long); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
@@ -639,7 +642,9 @@ func searchVectorsOf(t *testing.T, store *Store, query string) map[SearchItemKey
 func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) {
 	t.Parallel()
 	kept := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, kept.Pool)
 	off := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, off.Pool)
 	for _, trigger := range searchColumnTriggers {
 		seedSearchItemsExec(t, off, "turn "+trigger.name+" off", `alter table `+trigger.table+` disable trigger `+trigger.name)
 	}
@@ -697,7 +702,7 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 			seedSearchItemsVersion(t, store, document, 3, "The third version names the axolotl.")
 			seedSearchItemsExec(t, store, "the comment's edit",
 				`update comments set body = 'A comment on the issue, edited.', edited_at = now() where id = $1`, issueComment)
-			seedSearchItemsExec(t, store, "the block ask's answer", `
+			facts.ExecItems(t, store.Pool, `
 				update asks set state = 'answered',
 				       answer = '{"user":"bob","selected":[],"text":"ship the table first","at":"2026-12-02T00:00:00Z"}'
 				 where id = $1`, blockAsk)

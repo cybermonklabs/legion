@@ -14,6 +14,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -22,7 +23,7 @@ import (
 // The live socket's mount signals its upgrade's resolution (liveUpgradeResolved, which the sight
 // gate's viewer read sends, liveSocketViewer): the socket's checks start only once it has, so a
 // mount whose chain never sends it leaves its socket unchecked for its whole life
-// (whileCallerResolves). The server is mounted as a checkProcess mounts it, on a
+// (WhileCallerResolves). The server is mounted as a checkProcess mounts it, on a
 // routing.RecordingMux, which records each pattern register mounted, with a fake clock and a check
 // each second. register mounts liveSocketPattern once: a mux serves a path from one mount, so a
 // second would be one no dial reaches. That mount is dialled with the shared bearer: its socket
@@ -56,7 +57,7 @@ func TestTheLiveSocketsMountSignalsItsUpgradesResolution(t *testing.T) {
 		}
 		return open[0], true
 	})
-	resolved, carried := core.LiveSocketCtxForTest(socket).Value(api.LiveUpgradeResolvedKeyForTest{}).(chan struct{})
+	resolved, carried := core.LiveSocketCtxForTest(socket).Value(requestkit.LiveUpgradeResolvedKeyForTest{}).(chan struct{})
 	if !carried || !apitest.Ended(resolved) {
 		t.Fatalf("the live socket mounted at %q opened with its upgrade's resolution never signalled (signal carried: %t): its checks never start", mounts[0], carried)
 	}

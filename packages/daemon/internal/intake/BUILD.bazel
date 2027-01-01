@@ -1,5 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:export_data.bzl", "go_export_data")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+
+# gazelle:build_tags legion_stagefault
 
 CHECK_STATES_TESTS = [
     "TestTheIntakeDecodesACheckStateChangedEvent",
@@ -7,7 +8,6 @@ CHECK_STATES_TESTS = [
 
 _SOURCE_WALK = [
     "TestIntakeSpellsNoConsumerNameItself",
-    "TestTheVocabularyNamesEveryFactType",
 ]
 
 _PARENT_CHANGE_HINT = [
@@ -32,9 +32,9 @@ go_library(
         "goal_check.go",
         "handoff.go",
         "label_setter.go",
+        "own_reading.go",
         "own_write_ahead.go",
         "own_write_order.go",
-        "owners.go",
         "position.go",
         "rank.go",
         "reads.go",
@@ -45,13 +45,15 @@ go_library(
         "status_change.go",
         "task_issue.go",
         "wait.go",
+        "wake_rehearsal.go",
+        "wake_rehearsal_off.go",
+        "wake_rehearsal_on.go",
     ],
     importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/intake",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/dispatch",
-        "//packages/daemon/internal/engine",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/phase",
@@ -162,7 +164,6 @@ go_test(
         "own_wakes_external_test.go",
         "own_wakes_test.go",
         "own_write_asker_test.go",
-        "owners_test.go",
         "per_session_copies_test.go",
         "person_actor_test.go",
         "plan_refusals_test.go",
@@ -181,6 +182,7 @@ go_test(
         "resolved_decode_test.go",
         "review_kind_test.go",
         "scoped_intake_test.go",
+        "scoped_position_test.go",
         "scoped_read_test.go",
         "status_change_test.go",
         "status_changed_test.go",
@@ -192,10 +194,13 @@ go_test(
         "task_reopen_latest_admission_test.go",
         "task_reopen_recovery_test.go",
         "task_result_retraction_test.go",
+        "task_stop_parent_history_test.go",
         "task_unobserved_close_reader_test.go",
         "unexpected_message_test.go",
         "version_refusal_test.go",
         "wake_project_test.go",
+        "wake_rehearsal_release_test.go",
+        "wake_rehearsal_test.go",
         "wake_retry_test.go",
         "wake_test.go",
         "withdrawn_decode_test.go",
@@ -229,7 +234,6 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
-        "//packages/daemon/internal/engine",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/phase",
@@ -260,10 +264,10 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/subjectforms",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testforeigndelivery",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsinprocess",
+        "//packages/envoy/testnatsstream",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -271,8 +275,18 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
         "@org_golang_x_sync//errgroup",
-        "@org_golang_x_tools//go/packages",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "intake_stagefault_test",
+    size = "small",
+    of = "intake_test",
+    data = [],
+    deadline = 60,
+    env = {},
+    tag = "legion_stagefault",
 )
 
 # keep
@@ -289,12 +303,6 @@ go_test_part(
     shared = True,
 )
 
-go_export_data(
-    name = "intake_source_exports",
-    testonly = True,
-    dep = ":intake",
-)
-
 # keep
 go_test_part(
     name = "intake_source_walk_test",
@@ -305,12 +313,9 @@ go_test_part(
         "-test.run",
         anchored(_SOURCE_WALK),
     ],
-    data = [
-        ":go_files",
-        ":intake_source_exports",
-    ],
+    data = [":go_files"],
     deadline = 60,
-    env = {"INTAKE_SOURCE_EXPORTS": "$(rlocationpath :intake_source_exports)"},
+    env = {},
     services = [],
     tags = [],
 )

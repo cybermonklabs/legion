@@ -17,14 +17,14 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
-// AnchorBlockBackfill counts the comments that were given the block of their mark and those whose
-// mark stands in no block or in several places, or, once closed, on other words than their quote.
+// AnchorBlockBackfill counts the comments that were given the block of their place and those that
+// have no place, or one in no block.
 type AnchorBlockBackfill struct {
 	Comments int
 	Skipped  int
 }
 
-// BackfillAnchorBlocks gives the anchor of each comment that names no block the block of its mark.
+// BackfillAnchorBlocks gives the anchor of each comment that names no block the block of its place.
 func (s *Service) BackfillAnchorBlocks(ctx context.Context) (AnchorBlockBackfill, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	candidates, err := s.anchorBlockCandidates(ctx)
@@ -91,11 +91,11 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, 
 	var encoded []byte
 	row := anchoredMark{id: id}
 	switch err := tx.QueryRow(ctx, `
-		select anchor, `+commentMarkType("comments")+`, not (`+commentsAnchorTarget.open+`)
+		select anchor, `+commentMarkType("comments")+`
 		from comments
 		where id = $1 and anchor is not null and nullif(anchor->>'block_id', '') is null
 			and not anchor ? 'cleared_block_id'
-	`, id).Scan(&encoded, &row.markType, &row.closed); {
+	`, id).Scan(&encoded, &row.markType); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, false, nil
 	case err != nil:
@@ -130,20 +130,17 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, 
 	return command.RowsAffected() > 0, false, nil
 }
 
-func (s *Service) blockOfTheRowsMark(ctx context.Context, row anchoredMark) (string, error) {
-	ref := row.markRef()
-	tree, err := s.docTree(ctx, row.anchor.ArtifactID)
+func (s *Service) blockOfTheRowsMark(ctx context.Context, mark anchoredMark) (string, error) {
+	tree, err := s.docTree(ctx, mark.anchor.ArtifactID)
 	if err != nil {
 		return "", err
 	}
-	if len(pmdoc.MarkSpans(tree, ref.Type, ref.ID)) > 1 {
-		return "", nil
+	row := placeRowOf(mark, nil)
+	place, found, err := pmdoc.NewPlaceFinder(pmdoc.NewQuoteFinder(tree), []pmdoc.PlaceRow{row}).Find(row)
+	if err != nil || !found || len(place.Beside) > 0 {
+		return "", documentSchemaError(err)
 	}
-	anchored, err := readAnchored(tree, MarkKind(ref.Type), ref.ID)
-	if errors.Is(err, ErrAnchorMissing) || (err == nil && row.closed && anchored.Quote != row.anchor.Quote) {
-		return "", nil
-	}
-	return anchored.BlockID, err
+	return blockNamedFor(tree, place.Range)
 }
 
 var ErrAnchorArtifactSpellingFillGone = errors.New("the anchor artifact spelling fill has no record to keep its counts in")

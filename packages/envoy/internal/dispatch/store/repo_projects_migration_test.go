@@ -128,7 +128,7 @@ func TestMigrationCountsAnOverDeepIssueCommittedWhileItWaits(t *testing.T) {
 	}
 	applied := make(chan error, 1)
 	go func() { applied <- store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion)) }()
-	awaitMigrationLockWait(t, store, writer.Conn().PgConn().PID())
+	awaitMigrationLockWait(t, store, BackendPID(writer))
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the writer: %v", err)
 	}

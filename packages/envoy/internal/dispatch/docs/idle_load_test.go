@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -115,6 +116,69 @@ func TestARebuildOutwaitsASlowReadOfItsStoredUpdates(t *testing.T) {
 	if text, err := service.Text(context.Background(), artifactID); err != nil || text != "One.\n" {
 		t.Fatalf("the rebuilt document reads %q (%v), want %q", text, err, "One.\n")
 	}
+}
+
+func TestARebuildsWriteStartsItsIdleLimitAgainOnceItsTextIsRead(t *testing.T) {
+	t.Parallel()
+	type session struct {
+		writer int
+		read   time.Time
+	}
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Saved.\n")
+	appendUpdates(t, NewPgVersioned(database), artifactID, newProofHistory(t, 1).write("One.\n"))
+	service, held, _ := newUnloadableService(t, database)
+	var writer int
+	judging, judge := make(chan session, 1), make(chan struct{})
+	letJudge := sync.OnceFunc(func() { close(judge) })
+	held.afterSourceRead = func(source RebuildSource) {
+		at := session{writer: writer}
+		if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&at.read); err != nil {
+			t.Errorf("read the time at which the stored updates were read: %v", err)
+		}
+		holds := make(chan struct{})
+		go source.Doc.Transact(func(*crdt.Transaction) {
+			close(holds)
+			<-judge
+		})
+		<-holds
+		judging <- at
+	}
+	held.broken.Store(true)
+	var report RebuildReport
+	rebuilt := make(chan error, 1)
+	var workers sync.WaitGroup
+	testcleanup.Add(t, workers.Wait)
+	testcleanup.Add(t, letJudge)
+	workers.Go(func() {
+		rebuilt <- joinedWrite(service, func(ctx context.Context) (err error) {
+			tx, joined := txFromContext(ctx)
+			if !joined {
+				return errUnjoined
+			}
+			if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writer); err != nil {
+				return err
+			}
+			report, _, err = service.RebuildDocument(ctx, artifactID, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
+			return err
+		})
+	})
+	at := testwait.Receive(t, "the rebuild to read its stored updates", judging)
+	testwait.Until(t, "the write to set its longer limit again before it judges the text that it read", func() (string, bool) {
+		var state, last string
+		var sinceRead bool
+		if err := database.Pool.QueryRow(context.Background(), `
+			select state, query, state_change > $2 from pg_stat_activity where pid = $1
+		`, at.writer, at.read).Scan(&state, &last, &sinceRead); err != nil {
+			t.Fatalf("read the write's session: %v", err)
+		}
+		return state + ": " + last, sinceRead && state == "idle in transaction" && strings.Contains(last, "set_config('idle_in_transaction_session_timeout'")
+	})
+	letJudge()
+	if err := testwait.Receive(t, "the rebuild to end once it may judge its text", rebuilt); err != nil {
+		t.Fatalf("rebuild the document: %v", err)
+	}
+	requireSource(t, report, FromStoredUpdates, 1)
 }
 
 func TestATableEditOutwaitsTheLoadThatFollowsItsEarlyCheck(t *testing.T) {
@@ -304,7 +368,7 @@ func TestAWriteThatLosesItsSessionDuringALoadFailsNoRoom(t *testing.T) {
 	go func() {
 		wrote <- joinedWrite(service, func(ctx context.Context) error {
 			tx, _ := txFromContext(ctx)
-			waiting <- tx.Conn().PgConn().PID()
+			waiting <- store.BackendPID(tx)
 			_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Bravo"}}, model.Actor{Kind: "user", ID: "alice"}, nil)
 			return err
 		})
@@ -821,12 +885,12 @@ func TestACompactionOutwaitsItsFoldSlot(t *testing.T) {
 }
 
 type slowlyComputedChecks struct {
-	StoredOrderDB
+	store.Snapshots
 	compute func()
 }
 
-func (db slowlyComputedChecks) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := db.StoredOrderDB.BeginTx(ctx, options)
+func (db slowlyComputedChecks) Snapshot(ctx context.Context) (pgx.Tx, error) {
+	tx, err := db.Snapshots.Snapshot(ctx)
 	return slowlyComputedTx{tx, db.compute}, err
 }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow/workflowtest"
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/issues"
 )
 
 func TestDeliveryRankReaderRetriesTheBootAsk(t *testing.T) {
@@ -283,9 +284,9 @@ func TestDeliveryRankStampsTheDecisionBeforeSendingTheRequest(t *testing.T) {
 		if !slices.Equal(holding, ask.Holding) || !slices.Equal(waiting, ask.Waiting) {
 			t.Errorf("holding = %v and waiting = %v, want %v and %v", holding, waiting, ask.Holding, ask.Waiting)
 		}
-		return dispatch.DeliveryRankAnswer{Decision: &dispatch.RankDecision{
-			Project: ask.Project, HiddenInputs: true, ReadAt: dispatchRead, First: "RANK-1",
-			Holders: []dispatch.RankHolder{{Issue: "RANK-2", BelowFirst: true}},
+		return dispatch.DeliveryRankAnswer{Decision: &issues.DeliveryRankDecision{
+			Project: ask.Project, HiddenInputs: true, ReadAt: dispatchRead, First: new("RANK-1"),
+			Holders: []issues.RankHolder{{Issue: "RANK-2", BelowFirst: true}},
 		}}, nil
 	}}}
 	before := time.Now()

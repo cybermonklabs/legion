@@ -17,20 +17,19 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
 )
 
-// airlockSlots is a session's release of g, a granted name behind the airlock, served as served,
-// for a session that acts for person (releasePerson), which only the userdata metadata reads. For a
-// minted type it answers the slots the type's value would fill and the shape the session holds in
-// its place, read from the type's metadata (Machine.Minters) with no minter called, and handled
-// true. A name of no minted type is answered unhandled: its release reads the stored value as every
-// release does, and takes the slots from that document's own fields (airlockSplitOf). So is a name
-// whose source cannot be read, which that release refuses in its own words.
+// airlockSlots is a session's release of g, a granted name behind the airlock, served as served.
+// For a minted type it answers the slots the type's value would fill and the shape the session
+// holds in its place, read from the type's metadata (Machine.Minters) with no minter called, and
+// handled true. A name of no minted type is answered unhandled: its release reads the stored value
+// as every release does, and takes the slots from that document's own fields (airlockSplitOf). So
+// is a name whose source cannot be read, which that release refuses in its own words.
 //
 // The metadata read makes every refusal the type's minter makes before it asks an upstream for a
 // credential, and its failure is answered as a failed mint (typeRefused): a release whose metadata
 // GitHub did not answer, or answered in a form it cannot read, writes no placeholder and no
 // grant.used row. GitHub says whether an installation reaches a repository the scope names only to
 // a token request, so that refusal is the proxy's to answer, at the grant's first call.
-func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked grantRelease, g requestedSecret, served policy.Secret, person string) (released releasedName, handled bool, err error) {
+func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked grantRelease, g requestedSecret, served policy.Secret) (released releasedName, handled bool, err error) {
 	secretType, source, minted, err := m.readSource(g, served)
 	if err != nil || !minted {
 		return releasedName{}, false, nil
@@ -43,7 +42,7 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name,
 			fmt.Errorf("secret %s is a minted type %q, but this broker has no metadata reader for it", g.name, secretType))
 	}
-	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, person)
+	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, checked)
 	if err != nil {
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, err)
 	}
@@ -86,9 +85,9 @@ func placeholderExpiry(grantEnds *time.Time, now time.Time) time.Time {
 // value takes:
 //
 //   - an App's own JSON Web Token, a GitHub profile's bare token, and a value of every type whose
-//     release is one string (google-login, google-service-account, anthropic-federation,
-//     slack-login, userdata) are the value slot's placeholder alone; a bare token's slot names the
-//     installation the metadata selected;
+//     release is one string (google-login, google-service-account, google-session,
+//     anthropic-federation, slack-login, userdata) are the value slot's placeholder alone; a bare
+//     token's slot names the installation the metadata selected;
 //   - a GitHub profile of installations is one slot per installation, under its account
 //     (GitHubSlot), in the installations document a minter writes: each installation's
 //     installation_id, the placeholder as its token, and expires as its expires_at;

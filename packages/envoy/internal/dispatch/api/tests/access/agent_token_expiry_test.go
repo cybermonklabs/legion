@@ -17,17 +17,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
-
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/apiform"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -213,7 +212,7 @@ func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 						t.Fatalf("a mint naming %s, with the database's clock at %s: status=%d body=%s, want %d",
 							apiform.Timestamp(row.expiresAt), apiform.Timestamp(clock), response.Code, response.Body.String(), row.status)
 					}
-					minted := slices.ContainsFunc(listedTokens(t, handler, "/api/v1", tokenExpiryLogin), func(token apitest.AgentTokenRow) bool {
+					minted := slices.ContainsFunc(listedTokens(t, handler, version, tokenExpiryLogin), func(token apitest.AgentTokenRow) bool {
 						return token.Name == name
 					})
 					if row.status == http.StatusBadRequest {
@@ -243,11 +242,11 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 	whoamiAt := func(t *testing.T, token string, at time.Time) *httptest.ResponseRecorder {
 		t.Helper()
 		reader, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: databaseClockAt(t, database, at), IdentityCache: identity.NewCache(clocktest.New(at))})
-		return apitest.AgentRequest(t, reader, http.MethodGet, "/api/v1/whoami", nil, token)
+		return apitest.AgentRequest(t, reader, http.MethodGet, "/api/v2/me", nil, token)
 	}
 	for _, kind := range tokenKinds {
 		t.Run(kind.name, func(t *testing.T) {
-			minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, kind.name, kind.scopes, nil)
+			minted := mintTokenAt(t, handler, "/api/v2/me/agent-tokens", tokenExpiryLogin, kind.name, kind.scopes, nil)
 			expiry := testserver.DatabaseNow(t, database.Pool).Add(time.Hour)
 			setTokenExpiry(t, database, kind, minted.ID, expiry)
 			for _, moment := range []struct {
@@ -267,7 +266,7 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 				if moment.status != http.StatusUnauthorized {
 					continue
 				}
-				if code, message := testserver.RefusalOf(t, response); code != apicode.TokenExpired.V1Name() || !strings.Contains(message, apiform.Timestamp(expiry)) {
+				if code, message := testserver.RefusalOf(t, response); code != apicode.TokenExpired.Name() || !strings.Contains(message, apiform.Timestamp(expiry)) {
 					t.Errorf("%s: whoami answered %s %q, want TOKEN_EXPIRED naming the expiry %s", moment.name, code, message, apiform.Timestamp(expiry))
 				}
 			}
@@ -275,8 +274,8 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 	}
 	t.Run("a revoked token past its expiry", func(t *testing.T) {
 		kind := tokenKinds[0]
-		minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "revoked, then expired", kind.scopes, nil)
-		if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+minted.ID, nil, tokenExpiryLogin); response.Code != http.StatusNoContent {
+		minted := mintTokenAt(t, handler, "/api/v2/me/agent-tokens", tokenExpiryLogin, "revoked, then expired", kind.scopes, nil)
+		if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/agent-tokens/"+minted.ID, nil, tokenExpiryLogin); response.Code != http.StatusNoContent {
 			t.Fatalf("revoke the token: status=%d body=%s", response.Code, response.Body.String())
 		}
 		expiry := testserver.DatabaseNow(t, database.Pool).Add(time.Hour)
@@ -295,7 +294,7 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: databaseClockAt(t, database, at), IdentityCache: identity.NewCache(fake)})
 	kind := tokenKinds[0]
-	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "joined past its expiry", kind.scopes, nil)
+	minted := mintTokenAt(t, handler, "/api/v2/me/agent-tokens", tokenExpiryLogin, "joined past its expiry", kind.scopes, nil)
 	const left = 3 * time.Second
 	setTokenExpiry(t, database, kind, minted.ID, at.Add(left))
 
@@ -310,7 +309,7 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 	whoami := func() <-chan *httptest.ResponseRecorder {
 		answer := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			answer <- apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, minted.Token)
+			answer <- apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, minted.Token)
 		}()
 		return answer
 	}
@@ -324,7 +323,7 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 	}
 	for n, answer := range answers {
 		response := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer)
-		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusUnauthorized || code != apicode.TokenExpired.V1Name() {
+		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusUnauthorized || code != apicode.TokenExpired.Name() {
 			t.Errorf("request %d, answered after the lookup's deadline on the cache's clock, got %d %s, want 401 TOKEN_EXPIRED", n+1, response.Code, response.Body.String())
 		}
 	}
@@ -358,7 +357,7 @@ func TestATokenWhoseLookupWaitsForAConnectionAcrossItsLastSecondsIsAdmitted(t *t
 	fake := clocktest.New(time.Now())
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: single, IdentityCache: identity.NewCache(fake)})
 	kind := tokenKinds[0]
-	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "waits for a connection", kind.scopes, nil)
+	minted := mintTokenAt(t, handler, "/api/v2/me/agent-tokens", tokenExpiryLogin, "waits for a connection", kind.scopes, nil)
 	const left, wait = time.Second, 3 * time.Second
 	setTokenExpiry(t, database, kind, minted.ID, at.Add(left))
 
@@ -369,7 +368,7 @@ func TestATokenWhoseLookupWaitsForAConnectionAcrossItsLastSecondsIsAdmitted(t *t
 	testcleanup.Add(t, held.Release)
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answer <- apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, minted.Token)
+		answer <- apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, minted.Token)
 	}()
 	apitest.WaitUntil(t, "the request's lookup to wait for the store's one connection", func() bool { return lookupsWaitingForAConnection() == 1 })
 	fake.Advance(wait)
@@ -378,6 +377,38 @@ func TestATokenWhoseLookupWaitsForAConnectionAcrossItsLastSecondsIsAdmitted(t *t
 	if response := testwait.Receive(t, "the request's answer", answer); response.Code != http.StatusOK {
 		t.Fatalf("a token whose lookup waited %s for a connection and read %s left from its statement's start got %d %s, want 200",
 			wait, left, response.Code, response.Body.String())
+	}
+}
+
+func TestATokenLookupIsOneRoundTripOnAConnectionThatThePoolKeeps(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	kind := tokenKinds[0]
+	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "counts its round trips", kind.scopes, nil)
+	sent := new(storetest.SentStatements)
+	deps.Store = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
+	deps.IdentityCache = identity.NewCache(clocktest.New(time.Now()))
+	served := testserver.DirectServer(deps)
+	hash := sha256.Sum256([]byte(minted.Token))
+	look := func() {
+		t.Helper()
+		if token, found, err := core.ServerLookUpPersonalTokenForTest(served.Server, ctx, hash, identity.Read{}); err != nil || !found || token.Owner != tokenExpiryLogin {
+			t.Fatalf("look the token up: %+v, found %t, %v", token, found, err)
+		}
+	}
+	look()
+	backend := apitest.SingleConnectionBackend(t, ctx, deps.Store)
+	before := sent.RoundTripCount()
+	look()
+	trips := slices.DeleteFunc(sent.RoundTripsSince(before), func(trip storetest.RoundTrip) bool {
+		return len(trip.Statements) == 1 && trip.Statements[0].SQL == storetest.PoolPing
+	})
+	if len(trips) != 1 || len(trips[0].Statements) != 1 {
+		t.Errorf("a lookup whose text its connection prepared made %d round trips, want one of one statement: %+v", len(trips), trips)
+	}
+	if after := apitest.SingleConnectionBackend(t, ctx, deps.Store); after != backend {
+		t.Errorf("backend %d follows the lookup on %d, want the same connection", after, backend)
 	}
 }
 
@@ -407,12 +438,12 @@ func TestARequestWhoseTwoLookupsOutliveTheTokensExpiryIsRefused401(t *testing.T)
 	fake := clocktest.New(time.Now())
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: databaseClockAt(t, database, at), IdentityCache: identity.NewCache(fake)})
 	kind := tokenKinds[0]
-	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "expires during two late lookups", kind.scopes, nil)
+	minted := mintTokenAt(t, handler, "/api/v2/me/agent-tokens", tokenExpiryLogin, "expires during two late lookups", kind.scopes, nil)
 
 	releaseRow := apitest.HoldLock(t, database, `select 1 from `+kind.table+` where id = $1 for update`, minted.ID)
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answer <- apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, minted.Token)
+		answer <- apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, minted.Token)
 	}()
 	apitest.WaitForLockWait(t, database, "update "+kind.table+" set last_used_at%", answer)
 	fake.Advance(identity.IdentityCacheTTL)
@@ -447,7 +478,7 @@ func TestARequestWhoseTwoLookupsOutliveTheTokensExpiryIsRefused401(t *testing.T)
 		t.Fatalf("a request whose two lookups each answered %s after they began, the second past the token's expiry on the cache's clock, got %d %s, want 401 TOKEN_EXPIRED",
 			identity.IdentityCacheTTL, response.Code, response.Body.String())
 	}
-	if code, message := testserver.RefusalOf(t, response); code != apicode.TokenExpired.V1Name() || !strings.Contains(message, apiform.Timestamp(expiry)) {
+	if code, message := testserver.RefusalOf(t, response); code != apicode.TokenExpired.Name() || !strings.Contains(message, apiform.Timestamp(expiry)) {
 		t.Fatalf("the request was refused %s %q, want TOKEN_EXPIRED naming the expiry %s", code, message, apiform.Timestamp(expiry))
 	}
 }
@@ -469,7 +500,7 @@ func TestADropBetweenTwoMissesOnATokenSendsItsUseOnce(t *testing.T) {
 	cache := identity.NewCache(clocktest.New(time.Now()))
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, statements), IdentityCache: cache})
 	kind := tokenKinds[0]
-	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "dropped between two misses", kind.scopes, nil)
+	minted := mintTokenAt(t, handler, "/api/v2/me/agent-tokens", tokenExpiryLogin, "dropped between two misses", kind.scopes, nil)
 	hash := sha256.Sum256([]byte(minted.Token))
 	useWrite := "update " + kind.table + " set last_used_at%"
 	since := statements.Mark()
@@ -478,7 +509,7 @@ func TestADropBetweenTwoMissesOnATokenSendsItsUseOnce(t *testing.T) {
 	whoami := func() <-chan *httptest.ResponseRecorder {
 		answer := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			answer <- apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, minted.Token)
+			answer <- apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, minted.Token)
 		}()
 		return answer
 	}
@@ -558,7 +589,7 @@ func TestTheUseUpdateSkipsAnExpiredToken(t *testing.T) {
 			{"before its expiry", false},
 		} {
 			t.Run(kind.name+" "+row.name, func(t *testing.T) {
-				minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, kind.name+" "+row.name, kind.scopes, nil)
+				minted := mintTokenAt(t, handler, "/api/v2/me/agent-tokens", tokenExpiryLogin, kind.name+" "+row.name, kind.scopes, nil)
 				if row.expired {
 					setTokenExpiry(t, database, kind, minted.ID, testserver.DatabaseNow(t, database.Pool).Add(-time.Minute))
 				}

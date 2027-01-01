@@ -124,6 +124,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit"
@@ -272,13 +273,12 @@ type Reconciler struct {
 	servedAt      time.Time
 	servingSince  time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
-	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
-	// repositories projects default to with the App's installations (checkApp). startRead says
+	// (learnGitHubName), keyed by the row's name. startRead says
 	// this process's start read has run (readStart), at its first pass that read the heads it
 	// takes up. Only Pass touches them.
-	githubNames  map[string]string
-	appCheckedAt time.Time
-	startRead    bool
+	githubNames map[string]string
+	appCoverage delivery.ProjectAppCoverage
+	startRead   bool
 
 	// readRequestsRead counts the read requests this process's verify loop answered with a whole
 	// read since the last pass line, and readRequestCalls the GitHub requests every read of a read
@@ -306,8 +306,8 @@ func (s *stop) ended(where string) error {
 
 // endedThe is the failure of what this limit ended: the limit's scope and end, and what.
 func (s *stop) endedThe(what string) error {
-	return fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
-		s.scope, s.until.UTC().Format(time.RFC3339), what)
+	return githubreads.OfKind(githubreads.RateLimited, fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
+		s.scope, s.until.UTC().Format(time.RFC3339), what))
 }
 
 // limited reads the shared GitHub rate limits and reports the limit in force on the scopes it is

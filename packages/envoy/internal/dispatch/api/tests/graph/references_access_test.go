@@ -87,13 +87,17 @@ func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotR
 // c-access with a private project, over the backlinks read of each issue: whole and by relation, and
 // of each but Y by its counts and by windows of one row too, a request for each offset. Each answer
 // of the second reader, of the agent and of the third must be the same on both databases, and the second reader's
-// reads must hold every readable row.
+// reads must hold every readable row. On the full seed, whose rows include private, reserved and
+// deleted ones and then the rows of linkBothWays, the summary and the pages of its mentions must be
+// the parts of the whole lists.
 //
 //nolint:paralleltest // its two databases and their reads already run side by side (withReferencesAccessArms) to end within a case's 60-second cap, and a test beside it would share their processors.
 func TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
 	withReferencesAccessArms(t, apitest.NewReferencesAccessWorld(), func(t *testing.T, full, without referencesAccessArm) {
 		compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return read.Backlinks })
 		requireReadableRows(t, full)
+		linkBothWays(t, full)
+		requireSummaryOfTheWholeList(t, full)
 	})
 }
 

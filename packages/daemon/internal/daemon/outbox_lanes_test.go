@@ -14,7 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/cybermonklabs/legion/packages/daemon/internal/admit"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
+
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/corerun/workflowcore"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
@@ -31,7 +32,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testlog"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow/workflowtest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
@@ -184,25 +184,13 @@ func (d *postingDispatch) Approval(context.Context, string) (dispatch.Approval, 
 func (d *postingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
-func (d *postingDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *postingDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *postingDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
 }
 func (d *postingDispatch) PutGatedSteps(context.Context, string, []string) error {
-	return nil
-}
-func (d *postingDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-func (d *postingDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-func (d *postingDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-func (d *postingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
 func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
@@ -272,21 +260,13 @@ func (d *laneBoard) Approval(context.Context, string) (dispatch.Approval, error)
 	return dispatch.Approval{}, nil
 }
 func (d *laneBoard) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
-func (d *laneBoard) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *laneBoard) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *laneBoard) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
 }
-func (d *laneBoard) PutGatedSteps(context.Context, string, []string) error             { return nil }
-func (d *laneBoard) PutStep(context.Context, string, string, dispatch.StepWrite) error { return nil }
-func (d *laneBoard) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-func (d *laneBoard) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-func (d *laneBoard) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
+func (d *laneBoard) PutGatedSteps(context.Context, string, []string) error { return nil }
 func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
@@ -553,25 +533,51 @@ func TestAWorkerStartRunsOnItsLaneWithoutASweep(t *testing.T) {
 	}
 }
 
+type nextDueClockStep struct {
+	projectRecords
+	advance func()
+	once    sync.Once
+}
+
+func (r *nextDueClockStep) NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []record.OutboxKind, now time.Time) (time.Time, bool, error) {
+	at, found, err := r.projectRecords.NextDue(ctx, tx, issue, kinds, now)
+	if err == nil && found {
+		r.once.Do(r.advance)
+	}
+	return at, found, err
+}
+
 func TestARowDueLaterRunsWhenItsLanesTimerFires(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &postingDispatch{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	const lookupTime = time.Microsecond
+	runner.records = &nextDueClockStep{
+		projectRecords: wakingRecords(runner),
+		advance:        func() { clock.advance(lookupTime) },
+	}
 	runLanes(t, runner, clock)
 
 	commitRows(t, pool, wakingRecords(runner), "later", mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "due in an hour"}, clock.Now().Add(time.Hour)))
-	testwait.Eventually(t, "the lane armed its wait for the hour", func() bool {
-		live, total := clock.armed(time.Hour)
-		return live == 1 && total == 1
+	remaining := time.Hour - lookupTime
+	shifted := false
+	testwait.Eventually(t, "the lane armed its wait for the stored deadline", func() bool {
+		_, late := clock.armed(time.Hour)
+		shifted = late != 0
+		live, total := clock.armed(remaining)
+		return shifted || live == 1 && total == 1
 	})
+	if shifted {
+		t.Fatal("reading the deadline moved the lane's timer past the stored time")
+	}
 	if posts, left := client.postsTo("LEGION-208"), outboxRows(t, pool); posts != 0 || left != 1 {
 		t.Fatalf("before the hour: %d posts with %d rows left, want none and the row waiting", posts, left)
 	}
 
-	clock.advance(time.Hour)
-	if fired := clock.fire(time.Hour); fired != 1 {
+	clock.advance(remaining)
+	if fired := clock.fire(remaining); fired != 1 {
 		t.Fatalf("hour timers fired = %d, want the lane's", fired)
 	}
 	testwait.Eventually(t, "the row ran at its hour", func() bool {
@@ -670,85 +676,6 @@ func TestProjectRecordsExpediteWakesOnlyWhenItMovedARow(t *testing.T) {
 	expedite(false)
 	if len(wakes) != 0 {
 		t.Fatalf("wakes after a no-op expedite = %v, want none", wakes)
-	}
-}
-
-func TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	clock := microClock()
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	records := wakingRecords(runner)
-	runner.records = records
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-	admission.UseClock(clock.Now)
-	runLanes(t, runner, clock)
-
-	const issue = "LEGION-208"
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "held-todo", intake.DispatchIssue{Key: issue, Seq: 1,
-		Type: "issue.updated", Status: "todo", Title: "An unlabelled todo", ResolvedRepo: "acme/widgets"}, admission); err != nil {
-		t.Fatalf("commit the todo event: %v", err)
-	}
-	heldWait := record.TodoHeldAt.Sub(clock.Now())
-	testwait.Eventually(t, "the todo lane armed its held-row timer", func() bool {
-		live, total := clock.armed(heldWait)
-		return liveLanes(runner) == 1 && live == 1 && total == 1
-	})
-	var heldID int64
-	var next time.Time
-	if err := pool.QueryRow(ctx, `select id, next_at from outbox
-		where kind = 'controller_notice' and issue = $1 and payload->>'kind' = 'todo'`, issue).Scan(&heldID, &next); err != nil {
-		t.Fatalf("read the held intent: %v", err)
-	}
-	if !next.Equal(record.TodoHeldAt) {
-		t.Fatalf("todo row is due %s, want held at %s", next, record.TodoHeldAt)
-	}
-	abort := errors.New("abort the paying pass")
-	if _, err := intake.ApplyFact(ctx, pool, "owed-pass", "consume-todo", intake.OwedPass{}, admission,
-		applyFunc(func(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
-			var left bool
-			if err := tx.QueryRow(ctx, "select exists(select 1 from outbox where id = $1)", heldID).Scan(&left); err != nil {
-				return intake.Result{}, err
-			}
-			if left {
-				t.Fatal("the paying pass did not consume its held intent before the rollback")
-			}
-			return intake.Result{}, abort
-		})); !errors.Is(err, abort) {
-		t.Fatalf("aborted payment returned %v, want %v", err, abort)
-	}
-	var afterID int64
-	if err := pool.QueryRow(ctx, `select id, next_at from outbox
-		where kind = 'controller_notice' and issue = $1 and payload->>'kind' = 'todo'`, issue).Scan(&afterID, &next); err != nil {
-		t.Fatalf("read the held intent after rollback: %v", err)
-	}
-	if afterID != heldID || !next.Equal(record.TodoHeldAt) {
-		t.Fatalf("rollback left todo row %d due %s, want original row %d still held", afterID, next, heldID)
-	}
-	if live, total := clock.armed(heldWait); live != 1 || total != 1 || liveLanes(runner) != 1 {
-		t.Fatalf("rollback left %d live held timers of %d armed and %d lanes, want the original timer and lane", live, total, liveLanes(runner))
-	}
-	if owed, paid, _ := admission.OwedPasses(); owed != 1 || paid != 0 {
-		t.Fatalf("rollback left owed=%d paid=%d, want 1, 0", owed, paid)
-	}
-
-	if result, err := intake.ApplyFact(ctx, pool, "owed-pass", "consume-todo", intake.OwedPass{}, admission); err != nil || result.Duplicate {
-		t.Fatalf("commit the paying pass: %+v, %v; want a new committed payment", result, err)
-	}
-	testwait.Eventually(t, "the consumed todo's lane retired and stopped its held timer", func() bool {
-		live, _ := clock.armed(heldWait)
-		return liveLanes(runner) == 0 && live == 0 && outboxRowsOf(t, pool, issue) == 0
-	})
-	if owed, paid, _ := admission.OwedPasses(); owed != 1 || paid != 1 {
-		t.Fatalf("committed payment left owed=%d paid=%d, want 1, 1", owed, paid)
-	}
-	if _, total := clock.armed(heldWait); total != 1 {
-		t.Fatalf("the held timer was armed %d times, want once and stopped without firing", total)
-	}
-	if live, total := clock.armed(runner.sweepInterval()); live != 1 || total != 1 {
-		t.Fatalf("sweep timers: %d live of %d armed, want the original unfired sweep", live, total)
 	}
 }
 

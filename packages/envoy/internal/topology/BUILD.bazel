@@ -25,6 +25,7 @@ go_library(
         "check.go",
         "create.go",
         "filestore.go",
+        "identity.go",
         "topology.go",
     ],
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/topology",
@@ -32,8 +33,10 @@ go_library(
     deps = [
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/id",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -43,8 +46,10 @@ go_test(
     srcs = [
         "create_test.go",
         "export_test.go",
+        "identity_test.go",
         "isolation_test.go",
         "presence_row_test.go",
+        "session_records_row_test.go",
         "show_internal_test.go",
         "topology_test.go",
         "waiting_items_row_test.go",

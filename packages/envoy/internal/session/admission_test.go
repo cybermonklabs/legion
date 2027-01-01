@@ -62,7 +62,8 @@ func TestOnlyARegistrationChangesTheAdmissionToken(t *testing.T) {
 			return err
 		}},
 		{"claim credential", false, func() error {
-			return reg.ClaimCredentialWithin(t.Context(), key, ClaimRegistration{UpdatedAt: 9}, TokenProjects{Named: []string{"PRIV"}}, true)
+			_, err := reg.ClaimCredentialWithin(t.Context(), key, ClaimRegistration{UpdatedAt: 9}, TokenProjects{Named: []string{"PRIV"}}, true)
+			return err
 		}},
 		{"edge renewal", true, func() error {
 			_, err := reg.RenewWithin(t.Context(), key, func(SessionEntry) bool { return true }, nil)

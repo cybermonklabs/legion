@@ -20,6 +20,10 @@ const conversationHolder = `(while :; do for f in "$XDG_STATE_HOME"/claude/proje
 if [ -e "$f" ]; then exec 3>>"$f"; exec sleep 600; fi; done; sleep 0.05; done) </dev/null >/dev/null 2>&1 &
 exec "$@"`
 
+// killedProcessesEnd is how long this test waits for the processes that the end of their namespace
+// killed. In gVisor one took 2 ms; the process that holds the conversation would stay for 600 s.
+const killedProcessesEnd = 10 * time.Second
+
 type processKey struct {
 	pid   int
 	start uint64
@@ -133,8 +137,17 @@ func TestNothingOfAKilledLaunchersAgentIsAliveWhenTheNextRunnerRecovers(t *testi
 			}
 			if !tc.beside {
 				<-g.result
-				if alive := stillAlive(t, agent); len(alive) > 0 {
-					t.Errorf("%d of the agent's %d processes are alive after the launcher's container ended: %v; the next runner would read a conversation that is still being written", len(alive), len(agent), alive)
+				// When the first process of a PID namespace ends, the kernel kills every other process in it.
+				// Linux reports that end only after they have ended. gVisor, the issue pods' default runtime
+				// and the test Jobs', reports it at once, while a process it killed can still be ending its
+				// threads (pkg/sentry/kernel/task_exit.go, exitChildrenLocked). So a process may end a little
+				// later, and none may stay.
+				var alive []processKey
+				if !testwait.Holds(killedProcessesEnd, testwait.Poll, func() bool {
+					alive = stillAlive(t, agent)
+					return len(alive) == 0
+				}) {
+					t.Errorf("%d of the agent's %d processes are alive %s after the launcher's container ended: %v; the next runner would read a conversation that is still being written", len(alive), len(agent), killedProcessesEnd, alive)
 				}
 				return
 			}

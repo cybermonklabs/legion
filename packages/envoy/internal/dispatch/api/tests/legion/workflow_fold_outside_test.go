@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
@@ -40,11 +41,11 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	parentRig := source
 	parentRig.Issue = parent
 	apitest.WantStatus(t, "publish the proven parent architect", parentRig.Call(t, http.MethodPut, "/role-holder-session-set", source.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
 
-	read := func() core.IssueWorkflowSnapshotForTest {
+	read := func() legionkit.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source task custody",
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source task custody",
 			source.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
 	}
 	localTeam := testserver.ActivateTaskTeam(t, source)
@@ -235,5 +236,15 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	}
 	if other := apitest.TaskSlotIn(t, *released.TaskWorkflow, outsideTask); other.Attempt != outside.Attempt || other.ClosedAt != nil {
 		t.Errorf("releasing the stopped attempt changed the other outside slot: %+v", other)
+	}
+
+	localRelease := "/tasks/" + localTask + "/release"
+	localClosed := apitest.DecodeBody[workflowstore.TaskRelease](t, apitest.WantStatus(t, "the source daemon closes its own revoked grant",
+		source.Call(t, http.MethodPost, localRelease+"/close", source.Daemon, map[string]string{"team_run": localTeam, "attempt": local}), http.StatusOK))
+	apitest.AssertRefusedOnClosedIssue(t, "open the folded source's own task", source.Call(t, http.MethodPost, localRelease+"/open", source.Daemon,
+		report.TaskOpenInput{TeamRun: localTeam, ReleaseID: localClosed.ReleaseID,
+			Ended: []report.LaunchEnd{{Attempt: local, Number: 1, BindingID: localBinding}}}))
+	if slot := apitest.TaskSlotIn(t, *read().TaskWorkflow, localTask); slot.ClosedAt == nil || slot.Attempt != local {
+		t.Errorf("the refused open changed the folded source's own task: %+v", slot)
 	}
 }

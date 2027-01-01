@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
@@ -23,7 +22,6 @@ type RowDrive struct {
 	AlsoStatement    *regexp.Regexp
 	FromMemory       string
 	Status           int
-	PersonalRefusal  apicode.Code
 	ReadOnlyRefused  bool
 	Volatile         []VolatileMember
 	Credential       *CredentialAnswer
@@ -113,7 +111,6 @@ func SendsItsRow(rows *http.ServeMux, pattern, target string) bool {
 
 type DriveSend struct {
 	Who      string
-	Personal bool
 	ReadOnly bool
 	Request  func(t *testing.T, target string) *http.Request
 }

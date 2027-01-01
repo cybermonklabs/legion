@@ -17,6 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
@@ -528,16 +529,16 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "", "")
 		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
-		if at := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1); len(at) != 1 || at[0].State() != "no" || at[0].Payload.CICase != core.CiCaseNotCompletedForTest {
-			t.Fatalf("k3 at H1 while its run goes on: %v, want no for %s", apitest.EventLines(at), core.CiCaseNotCompletedForTest)
+		if at := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1); len(at) != 1 || at[0].State() != "no" || at[0].Payload.CICase != checkkit.CiCaseNotCompletedForTest {
+			t.Fatalf("k3 at H1 while its run goes on: %v, want no for %s", apitest.EventLines(at), checkkit.CiCaseNotCompletedForTest)
 		}
 		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		testserver.SettleOwed(t, rig)
 		rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH2, apitest.CheckStatesJob, 702, "completed", "success", "2026-11-21T10:00:20Z")
 		events := testserver.SettleOwed(t, rig)
 		apitest.WantEvents(t, "the run at H2 concludes", events, apitest.StateWant{Check: "k3", Head: eachHeadH2, State: "yes", Reason: ""})
-		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held || row.State != "no" || row.CiCase != core.CiCaseNotCompletedForTest {
-			t.Fatalf("k3 at H1 after the run at H2 passed is %s/%s (held %v), want no for %s", row.State, row.CiCase, held, core.CiCaseNotCompletedForTest)
+		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held || row.State != "no" || row.CiCase != checkkit.CiCaseNotCompletedForTest {
+			t.Fatalf("k3 at H1 after the run at H2 passed is %s/%s (held %v), want no for %s", row.State, row.CiCase, held, checkkit.CiCaseNotCompletedForTest)
 		}
 		rig.Owe(t, rig.Issue)
 		if at := eventsAt(testserver.SettleOwed(t, rig), apitest.CiJobRepository, apitest.EachHeadH1); len(at) != 0 {
@@ -577,8 +578,8 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		owner, name, _ := strings.Cut(apitest.CiJobRepository, "/")
 		rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "", "")
 		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
-		if at := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1); len(at) != 1 || at[0].State() != "no" || at[0].Payload.CICase != core.CiCaseNotCompletedForTest {
-			t.Fatalf("k3 at H1 while its run goes on: %v, want no for %s", apitest.EventLines(at), core.CiCaseNotCompletedForTest)
+		if at := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1); len(at) != 1 || at[0].State() != "no" || at[0].Payload.CICase != checkkit.CiCaseNotCompletedForTest {
+			t.Fatalf("k3 at H1 while its run goes on: %v, want no for %s", apitest.EventLines(at), checkkit.CiCaseNotCompletedForTest)
 		}
 		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		testserver.SettleOwed(t, rig)
@@ -586,8 +587,8 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		rig.Owe(t, rig.Issue)
 		events := testserver.SettleOwed(t, rig)
 		apitest.WantEvents(t, "the run at H2 concludes", events, apitest.StateWant{Check: "k3", Head: eachHeadH2, State: "yes", Reason: ""})
-		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held || row.State != "no" || row.CiCase != core.CiCaseNotCompletedForTest {
-			t.Fatalf("k3 at H1 after the run at H2 passed is %s/%s (held %v), want no for %s", row.State, row.CiCase, held, core.CiCaseNotCompletedForTest)
+		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held || row.State != "no" || row.CiCase != checkkit.CiCaseNotCompletedForTest {
+			t.Fatalf("k3 at H1 after the run at H2 passed is %s/%s (held %v), want no for %s", row.State, row.CiCase, held, checkkit.CiCaseNotCompletedForTest)
 		}
 
 		h1 := rig.Listener.Revision(owner, name, 70, apitest.EachHeadH1)
@@ -634,8 +635,8 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		if after := rig.Listener.Revision(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1); after != h1 {
 			t.Fatalf("the CI reconcile wrote H1's record (revision %d to %d), want it as it was", h1, after)
 		}
-		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held || row.State != "no" || row.CiCase != core.CiCaseNotCompletedForTest {
-			t.Fatalf("k3 at H1 is %s/%s (held %v), want no for %s", row.State, row.CiCase, held, core.CiCaseNotCompletedForTest)
+		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held || row.State != "no" || row.CiCase != checkkit.CiCaseNotCompletedForTest {
+			t.Fatalf("k3 at H1 is %s/%s (held %v), want no for %s", row.State, row.CiCase, held, checkkit.CiCaseNotCompletedForTest)
 		}
 	})
 	t.Run("3b(i) a move while the pass reads a head it listed before H1", func(t *testing.T) {

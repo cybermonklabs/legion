@@ -7,12 +7,12 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 )
 
-type replyPathAt bus.ReplyPathStatus
+type replyPathAt envoybustest.ReplyPathStatus
 
-func (s replyPathAt) Status() bus.ReplyPathStatus { return bus.ReplyPathStatus(s) }
+func (s replyPathAt) Status() envoybustest.ReplyPathStatus { return envoybustest.ReplyPathStatus(s) }
 
 // /healthz and /readyz answer from the reply path's status alone (outboxProbe). A server confirmed
 // once is ready, through a lost connection, a reconnect's pending life and a later refusal. Before
@@ -25,7 +25,7 @@ func TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation(t *testing.T) {
 	const refusal = `nats: permissions violation for subscription to "_INBOX_envoy.dispatch.host-1.outbox.>"`
 	for _, row := range []struct {
 		name   string
-		status *bus.ReplyPathStatus
+		status *envoybustest.ReplyPathStatus
 		alone  bool
 		ready  bool
 		body   string
@@ -37,46 +37,46 @@ func TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation(t *testing.T) {
 		},
 		{
 			name:   "nothing settled, the subscription not yet sent while NATS is down",
-			status: &bus.ReplyPathStatus{State: bus.ReplyNotSubscribed},
+			status: &envoybustest.ReplyPathStatus{State: envoybustest.ReplyNotSubscribed},
 			ready:  true,
 			body:   `{"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null,"outbox_one_at_a_time":false}`,
 		},
 		{
 			name:   "nothing settled, the subscription sent and not yet confirmed",
-			status: &bus.ReplyPathStatus{Up: true, State: bus.ReplyPending},
+			status: &envoybustest.ReplyPathStatus{Up: true, State: envoybustest.ReplyPending},
 			body:   `{"outbox_nats":true,"outbox_inbox":"pending","outbox_inbox_refused":null,"outbox_one_at_a_time":false}`,
 		},
 		{
 			name:   "settled confirmed, the current life's subscription pending",
-			status: &bus.ReplyPathStatus{Up: true, State: bus.ReplyPending, Settled: bus.ConfirmedOutcome{}, EverConfirmed: true},
+			status: &envoybustest.ReplyPathStatus{Up: true, State: envoybustest.ReplyPending, Settled: envoybustest.ConfirmedOutcome{}, EverConfirmed: true},
 			ready:  true,
 			body:   `{"outbox_nats":true,"outbox_inbox":"pending","outbox_inbox_refused":null,"outbox_one_at_a_time":false}`,
 		},
 		{
 			name:   "settled refused after a confirmation, the grant withdrawn from a running Dispatch",
-			status: &bus.ReplyPathStatus{Up: true, State: bus.ReplyRefused, Settled: bus.RefusedOutcome{Reason: refusal}, EverConfirmed: true},
+			status: &envoybustest.ReplyPathStatus{Up: true, State: envoybustest.ReplyRefused, Settled: envoybustest.RefusedOutcome{Reason: refusal}, EverConfirmed: true},
 			ready:  true,
 			body:   `{"outbox_nats":true,"outbox_inbox":"refused","outbox_inbox_refused":` + quoted(t, refusal) + `,"outbox_one_at_a_time":false}`,
 		},
 		{
 			name:   "settled refused, never confirmed",
-			status: &bus.ReplyPathStatus{Up: true, State: bus.ReplyRefused, Settled: bus.RefusedOutcome{Reason: refusal}},
+			status: &envoybustest.ReplyPathStatus{Up: true, State: envoybustest.ReplyRefused, Settled: envoybustest.RefusedOutcome{Reason: refusal}},
 			body:   `{"outbox_nats":true,"outbox_inbox":"refused","outbox_inbox_refused":` + quoted(t, refusal) + `,"outbox_one_at_a_time":false}`,
 		},
 		{
 			name:   "settled refused, never confirmed, its connection lost since",
-			status: &bus.ReplyPathStatus{State: bus.ReplyNotSubscribed, Settled: bus.RefusedOutcome{Reason: refusal}},
+			status: &envoybustest.ReplyPathStatus{State: envoybustest.ReplyNotSubscribed, Settled: envoybustest.RefusedOutcome{Reason: refusal}},
 			body:   `{"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":` + quoted(t, refusal) + `,"outbox_one_at_a_time":false}`,
 		},
 		{
 			name:   "the connection lost, ConfirmedOutcome settled",
-			status: &bus.ReplyPathStatus{State: bus.ReplyNotSubscribed, Settled: bus.ConfirmedOutcome{}, EverConfirmed: true},
+			status: &envoybustest.ReplyPathStatus{State: envoybustest.ReplyNotSubscribed, Settled: envoybustest.ConfirmedOutcome{}, EverConfirmed: true},
 			ready:  true,
 			body:   `{"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null,"outbox_one_at_a_time":false}`,
 		},
 		{
 			name:   "settled confirmed, an outbox that sends one publish at a time",
-			status: &bus.ReplyPathStatus{Up: true, State: bus.ReplyConfirmed, Settled: bus.ConfirmedOutcome{}, EverConfirmed: true},
+			status: &envoybustest.ReplyPathStatus{Up: true, State: envoybustest.ReplyConfirmed, Settled: envoybustest.ConfirmedOutcome{}, EverConfirmed: true},
 			alone:  true,
 			ready:  true,
 			body:   `{"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null,"outbox_one_at_a_time":true}`,

@@ -165,7 +165,7 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 		return ReleasedNames{}, m.writeFailed("ReleaseHolds", err)
 	}
 	m.confirmWork(c.WorkAdvance)
-	m.rowState = c.State
+	m.rowWritten(c.State)
 	m.claim.Abandoned.Released = c.Abandoned.Released
 	m.settleOwedWrite(ctx, "ReleaseHolds")
 	m.recorded(ctx, nil)

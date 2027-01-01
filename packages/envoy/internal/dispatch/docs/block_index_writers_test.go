@@ -14,6 +14,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/lockwaittest"
 )
@@ -264,6 +265,7 @@ func requireTheItemBlockPassWritesNoStoreRow(t *testing.T, database *store.Store
 	t.Helper()
 	ctx := context.Background()
 	drainBlockIndex(t, service, "every document before the item block pass")
+	facts.LetRowsDiffer(t, database.Pool)
 	var comment string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into comments (issue_key, author, body)

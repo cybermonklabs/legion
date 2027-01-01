@@ -12,7 +12,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/searchorigin"
 )
@@ -22,13 +23,13 @@ func TestTheAnswerersSearchSaysWhetherItWasIncomplete(t *testing.T) {
 	const refused = "lighthouse roster"
 	embedder := apitest.RefusingQueryEmbedder{FakeEmbedder: &apitest.FakeEmbedder{}, Refused: refused}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder})
-	dropSearchIndex(t, database, core.SearchBM25CountIndexForTest)
+	dropSearchIndex(t, database, searchkit.SearchBM25CountIndexForTest)
 	issue := apitest.CreateInteractionIssue(t, handler, "GAPS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.").Key
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	search := api.ServerGoingSearchForTest(served, searchorigin.ForAnswerRun(asking), "GAPS", model.Actor{}, model.BrowserActor("alice"))
 
 	if found, err := search(t.Context(), "lighthouse"); err != nil || !found.Incomplete {
-		t.Errorf("with %s missing, the answerer's search answers %+v, %v; want it incomplete", core.SearchBM25CountIndexForTest, found, err)
+		t.Errorf("with %s missing, the answerer's search answers %+v, %v; want it incomplete", searchkit.SearchBM25CountIndexForTest, found, err)
 	}
 	if _, err := database.BuildSearchIndexes(t.Context()); err != nil {
 		t.Fatalf("build the search indexes: %v", err)

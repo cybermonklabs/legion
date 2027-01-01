@@ -9,7 +9,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
-// a write made for the run (withinGoingRun) hold its owner to goingRunIsTheCallers, which asks the
+// a write made for the run (WithinGoingRun) hold its owner to goingRunIsTheCallers, which asks the
 func TestARunRecordedBeforeTheProvenMarkIsItsOwnCredentialsStill(t *testing.T) {
 	t.Parallel()
 	named := func(name string) *string { return &name }

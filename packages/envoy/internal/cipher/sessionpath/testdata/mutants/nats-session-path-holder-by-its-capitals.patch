@@ -8,10 +8,10 @@
  
  	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 -	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
+ 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
  )
  
- // Path is the way a session takes its mail.
-@@ -75,7 +74,7 @@
+@@ -80,7 +79,7 @@
  func HolderOf(person, service string) string {
  	switch {
  	case person != "":

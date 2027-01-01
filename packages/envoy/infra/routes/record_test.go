@@ -52,6 +52,65 @@ func TestRecordAndCheckRunWithoutAKubeconfig(t *testing.T) {
 	})
 }
 
+func TestRoutesRefusesAHubThatEachStageRestarts(t *testing.T) {
+	run := func(t *testing.T, args []string, volume string, env, restarted bool) (code int, stdout, stderr, calls string) {
+		t.Helper()
+		h := cleanHub()
+		if restarted {
+			for i := range h.pods {
+				h.pods[i].UID = podUID(10 + i)
+			}
+		}
+		src, dir := fakeKubeHub(t, h)
+		require.NoError(t, src.Close())
+		if env {
+			defer h.atEnv()()
+		}
+		var sts map[string]any
+		body, err := os.ReadFile(filepath.Join(dir, "statefulset.json"))
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(body, &sts))
+		sts["spec"].(map[string]any)["template"] = map[string]any{"spec": map[string]any{"volumes": []any{
+			map[string]any{"name": "pid", "emptyDir": map[string]any{}}, map[string]any{"name": volume},
+		}}}
+		body, err = json.Marshal(sts)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "statefulset.json"), body, 0o600))
+		require.NoError(t, os.Remove(filepath.Join(dir, "calls")))
+		var outs, errs bytes.Buffer
+		code = routes.Command(context.Background(), append(args, "--namespace", "envoy", "--statefulset", "envoy-nats",
+			"--kubectl", filepath.Join(dir, "kubectl")), &outs, &errs, fakeKubectlOpener(dir))
+		body, err = os.ReadFile(filepath.Join(dir, "calls"))
+		require.NoError(t, err)
+		return code, outs.String(), errs.String(), string(body)
+	}
+	const refusal = `the StatefulSet envoy/envoy-nats has the volume "hub-file"`
+	atEnv := filepath.Join(t.TempDir(), "routes.json")
+	code, _, stderr, _ := run(t, []string{"record", "--out", atEnv}, "config", true, false)
+	require.Equal(t, 0, code, "control: a hub whose servers reload their file: %s", stderr)
+
+	t.Run("record", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "routes.json")
+		code, stdout, stderr, calls := run(t, []string{"record", "--out", out}, "hub-file", true, false)
+		require.Equal(t, 2, code, stdout)
+		require.Contains(t, stderr, refusal)
+		require.NoFileExists(t, out)
+		require.NotContains(t, calls, " get pod ")
+	})
+	t.Run("check", func(t *testing.T) {
+		code, stdout, stderr, calls := run(t, []string{"check", "--record", atEnv}, "hub-file", false, true)
+		require.Equal(t, 2, code, stdout)
+		require.Contains(t, stderr, refusal)
+		require.Empty(t, stdout, "no verdict on the password")
+		require.NotContains(t, calls, " get pod ")
+	})
+	t.Run("control: check of new pods on a hub whose servers reload their file", func(t *testing.T) {
+		code, stdout, _, _ := run(t, []string{"check", "--record", atEnv}, "config", false, true)
+		require.Equal(t, 1, code, stdout)
+		require.Contains(t, stdout, "envoy-nats-0: password read: has run a new container since the record")
+	})
+}
+
 func TestKubectlRecordWaitsForTheControllerToObserveTheSpec(t *testing.T) {
 	h := cleanHub()
 	src, dir := fakeKubeHub(t, h)

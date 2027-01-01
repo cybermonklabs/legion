@@ -25,7 +25,9 @@ import (
 	"testing"
 	"time"
 
+	legionclaim "github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claudebridge"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claudelaunch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/programbound"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
@@ -131,6 +133,58 @@ func TestClaudeBridgePreservesLongToolDescriptions(t *testing.T) {
 	}
 	t.Fatalf("Claude Code sent %d authenticated model requests with at most %d tool description bytes, want the full %d bytes",
 		requests, longest, len(want))
+}
+
+// TestAResumedClaudeConversationReadsTheRoleTextOfItsLaunch starts the pinned Claude Code twice in one
+// conversation, with the command that Legion gives it and another role text each time.
+func TestAResumedClaudeConversationReadsTheRoleTextOfItsLaunch(t *testing.T) {
+	t.Parallel()
+	claude := nativeClaudeForBridge(t)
+	gateway := recordingClaudeGateway(t, false)
+	dir := t.TempDir()
+	plugins, servers, role := filepath.Join(dir, "plugins"), filepath.Join(dir, "mcp.json"), filepath.Join(dir, "role.md")
+	for _, plugin := range append(claudelaunch.RolePluginDirs(plugins, legionclaim.RoleReviewer), plugins) {
+		manifest := filepath.Join(plugin, ".claude-plugin", "plugin.json")
+		if err := os.MkdirAll(filepath.Dir(manifest), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(manifest, []byte(`{"name":"`+filepath.Base(plugin)+`","version":"1.0.0"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(servers, []byte(`{"mcpServers":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "CLAUDE_CONFIG_DIR=" + t.TempDir(),
+		"TMPDIR=" + testtmp.Dir(t, claudebridge.InboxLongestPath), testMainEnv + "=1",
+		"LEGION_ROLE=reviewer", "LEGION_ISSUE=ACME-7", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+		"DISABLE_AUTOUPDATER=1", "ANTHROPIC_MODEL=claude-sonnet-4-6",
+		"ANTHROPIC_BASE_URL=" + gateway.URL, "ANTHROPIC_API_KEY=synthetic-model-credential-role-text"}
+	texts := []string{"You are the reviewer of the first release.", "You are the reviewer of the second release."}
+	for launch, text := range texts {
+		if err := os.WriteFile(role, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := len(gateway.requests())
+		argv := claudelaunch.Argv(claudelaunch.Paths{Legion: legionCopy(t), Claude: claude, PluginDir: plugins}, claudelaunch.Args{
+			Role: legionclaim.RoleReviewer, MCPConfig: servers, Session: "5f0c5a34-2b56-4d0e-9a53-6a1f0c1f7a10", Resume: launch > 0, PromptFile: role})
+		claudeTurns(t, dir, env, argv, "completed", nil)
+		asked := 0
+		for _, request := range gateway.requests()[before:] {
+			if !request.message || request.tools == 0 {
+				continue
+			}
+			asked++
+			for other, words := range texts {
+				if got, want := strings.Contains(request.system, words), other == launch; got != want {
+					t.Errorf("launch %d: the system prompt holds the role text of launch %d: %t, want %t", launch+1, other+1, got, want)
+				}
+			}
+		}
+		if asked == 0 {
+			t.Fatalf("launch %d: Claude Code sent the model no request with tools", launch+1)
+		}
+	}
 }
 
 func claudeToolDescription() string {
@@ -645,11 +699,20 @@ func readClaudeCommandEnvironment(t *testing.T, path, kind string, want, repoPro
 
 func nativeClaudeKeyTurns(t *testing.T, dir string, env []string, binary, flag, session, wantStatus string, refreshed func() bool) string {
 	t.Helper()
+	return claudeTurns(t, dir, env, []string{legionCopy(t), "claude-bridge", "--", binary, "-p",
+		"--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+		"--strict-mcp-config", "--replay-user-messages", flag, session}, wantStatus, refreshed)
+}
+
+func claudeTurns(t *testing.T, dir string, env, argv []string, wantStatus string, refreshed func() bool) string {
+	t.Helper()
+	flag := "--session-id"
+	if slices.Contains(argv, "--resume") {
+		flag = "--resume"
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, 30*time.Second, 10*time.Second))
 	defer cancel()
-	cmd := exec.CommandContext(ctx, legionCopy(t), "claude-bridge", "--", binary, "-p",
-		"--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--strict-mcp-config", "--replay-user-messages", flag, session)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	var stderr bytes.Buffer
 	cmd.Dir, cmd.Env, cmd.Stderr = dir, env, &stderr
 	cmd.WaitDelay = testwait.Bounded(t, 5*time.Second, 5*time.Second)
@@ -714,6 +777,8 @@ type claudeKeyRequest struct {
 	key, model      string
 	toolDescription string
 	credentials     []string
+	system          string
+	tools           int
 	message         bool
 	repoRoute       bool
 }
@@ -745,8 +810,9 @@ func recordingClaudeGateway(t *testing.T, https bool) *claudeKeyGateway {
 		}
 		message := strings.HasSuffix(req.URL.Path, "/messages")
 		var body struct {
-			Model string
-			Tools []struct{ Name, Description string }
+			Model  string
+			System json.RawMessage
+			Tools  []struct{ Name, Description string }
 		}
 		if message {
 			_ = json.NewDecoder(req.Body).Decode(&body)
@@ -760,6 +826,7 @@ func recordingClaudeGateway(t *testing.T, https bool) *claudeKeyGateway {
 		}
 		g.mu.Lock()
 		g.received = append(g.received, claudeKeyRequest{key: key, model: body.Model, toolDescription: description, credentials: credentials, message: message,
+			system: string(body.System), tools: len(body.Tools),
 			repoRoute: req.Header.Get("X-Repository-Route") != "" || req.Header.Get("Authorization") == "Bearer repo-auth-marker"})
 		g.mu.Unlock()
 		if !message {

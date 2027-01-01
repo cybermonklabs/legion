@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const missingPost = "b9000000-0000-4000-8000-000000000009"
@@ -73,6 +75,7 @@ func TestARowWithoutAnOwnerIsClosedWhileItsSourceIsMissing(t *testing.T) {
 		t.Run(table, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			facts.LoadHandWrittenRows(t, database.Pool)
 			seedContentProjects(t, database)
 			contentExec(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by)
 				values ('`+document+`', 'SEEDA', 'a-document', 'A document', 'doc', '{"kind":"user","id":"carol"}')`)
@@ -101,6 +104,7 @@ func TestACopyNeverKeepsTheMarkOfAMissingSource(t *testing.T) {
 	t.Parallel()
 	const request = "e7400000-0000-4000-8000-0000000000f1"
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into going_requests (id, author, project, words, created_at, ends_at)
 		values ('`+request+`', '{"kind":"user","id":"carol"}', 'SEEDA', 'words', now(), now())`)
@@ -163,6 +167,7 @@ func TestANoticeOfUndeliveredEventsNamesEveryProject(t *testing.T) {
 				database = openMigratedTestStore(t, migrationBefore(t, triggers))
 			} else {
 				database = openTestStore(t)
+				facts.LoadHandWrittenRows(t, database.Pool)
 			}
 			seedContentProjects(t, database)
 			contentExec(t, database, `insert into messages (id, issue_key, author, body) values ('b3000000-0000-4000-8000-000000000001', 'KEYCASE-1', $1, 'Dispatch did not deliver 1 event.')`, outbox)

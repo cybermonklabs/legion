@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 )
 
 // removalScript is the migration's by-hand removal script, which case i runs to put the database
@@ -230,7 +231,7 @@ const dropTheTriggers = `drop trigger if exists embeddings_write_counts_insert o
 
 func duplicateObject(err error) bool {
 	return store.ReadSQLState(err).Is(pgerrcode.DuplicateObject) ||
-		err != nil && store.TextNamesSQLState(err.Error(), pgerrcode.DuplicateObject)
+		err != nil && sqlstatetest.InText(err.Error(), pgerrcode.DuplicateObject)
 }
 
 // caseI checks the install of the triggers after boot (Verification's case i).
@@ -376,7 +377,7 @@ func caseI(ctx context.Context, c *caseRun) error {
 		if err != nil {
 			return err
 		}
-		if store.TextNamesSQLState(string(logged), pgerrcode.DuplicateObject) || strings.Contains(string(logged), "already exists") {
+		if sqlstatetest.InText(string(logged), pgerrcode.DuplicateObject) || strings.Contains(string(logged), "already exists") {
 			duplicates++
 		}
 	}
@@ -447,7 +448,7 @@ func caseI(ctx context.Context, c *caseRun) error {
 	}
 	creators := 0
 	for i, a := range attempts {
-		if a.Error != "" && !store.TextNamesSQLState(a.Error, pgerrcode.DuplicateObject) {
+		if a.Error != "" && !sqlstatetest.InText(a.Error, pgerrcode.DuplicateObject) {
 			c.fail("i/race", "racing attempt %d ended in %s, want success or already installed", i+1, a.Error)
 		}
 		if a.Created {

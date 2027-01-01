@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -26,14 +28,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-func leaderEntry(t *testing.T, rig *privateRig, sessionID string) session.SessionEntry {
-	t.Helper()
-	entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), sessionID)
-	if err != nil || !found {
-		t.Fatalf("read %s's entry: found %t, %v", sessionID, found, err)
-	}
-	return entry
-}
+const rowReadForTheRefusedTopics = 2
 
 func TestARefusedRoleClaimLeavesTheSessionsCredential(t *testing.T) {
 	t.Parallel()
@@ -110,25 +105,6 @@ func TestTheAnswerOfARoleClaimsUnwrittenRecordNamesNoSession(t *testing.T) {
 			t.Errorf("%s: the answer reads %q, want %q", row.name, row.text, row.want)
 		}
 	}
-}
-
-func requireClaimFaultAnswered(t *testing.T, recorder *httptest.ResponseRecorder, logs, code, text, role, previous, claimant, failure string) {
-	t.Helper()
-	if answer := requireRoleNamedAlone(t, recorder, http.StatusServiceUnavailable, text, previous, claimant); answer.Code != code {
-		t.Errorf("the claim answered the code %q, want %s", answer.Code, code)
-	}
-	for line := range strings.Lines(logs) {
-		var record struct {
-			Role     string `json:"role"`
-			Previous string `json:"previous_session_id"`
-			Claimant string `json:"session_id"`
-			Error    string `json:"error"`
-		}
-		if json.Unmarshal([]byte(line), &record) == nil && record.Role == role && record.Previous == previous && record.Claimant == claimant && strings.Contains(record.Error, failure) {
-			return
-		}
-	}
-	t.Errorf("no log line names role %s, the session %s it is taken from, the claimant %s and %q, so nobody can tell what failed:\n%s", role, previous, claimant, failure, logs)
 }
 
 func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) {
@@ -762,7 +738,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if err := rig.deps.sessions.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, session.TokenProjects{Named: []string{"INFRA", "PRIV"}, CheckedAt: time.Now().UnixMilli()}, true); err != nil {
+						if _, err := rig.deps.sessions.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, session.TokenProjects{Named: []string{"INFRA", "PRIV"}, CheckedAt: time.Now().UnixMilli()}, true); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -970,7 +946,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 					return nil, natsgo.ErrKeyNotFound
 				})
 			}
-			runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
+			runAfterLeaderRead(t, rig.harness.registry, sessionID, rowReadForTheRefusedTopics, func() {
 				requireCacheMiss("when the refusal judges its interest row")
 				generation := rig.deps.consumers.registrations.begin(sessionID)
 				rig.deps.consumers.registrations.finish(sessionID, generation, &keptRegistration{})
@@ -1091,9 +1067,9 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		_, held := heldMetrics(t, rig.sessionConsumerRig)
 		before := filters(t, rig)
 		deleteRow(t, rig)
-		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, 1)
-		retryable(t, refuse(t, rig, token), logs, "")
-		if got := reads.Load(); got < 2 {
+		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, rowReadForTheRefusedTopics)
+		retryable(t, refuse(t, rig, token), logs, "judge the missing interest row")
+		if got := reads.Load(); got <= rowReadForTheRefusedTopics {
 			t.Fatalf("UNKNOWN: the refusal made %d leader reads of the row, so the judgement's read never failed and the case tests nothing", got)
 		}
 		if got := filters(t, rig); !slices.Equal(got, before) {
@@ -1108,9 +1084,9 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		rig, token, logs := registered(t, false, stored, public)
 		before := recorded(t, rig)
 		deleteRow(t, rig)
-		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, 1)
-		retryable(t, refuse(t, rig, token), logs, "")
-		if got := reads.Load(); got < 2 {
+		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, rowReadForTheRefusedTopics)
+		retryable(t, refuse(t, rig, token), logs, "judge the missing interest row")
+		if got := reads.Load(); got <= rowReadForTheRefusedTopics {
 			t.Fatalf("UNKNOWN: the refusal made %d leader reads of the row, so the judgement's read never failed and the case tests nothing", got)
 		}
 		if got := recorded(t, rig); !slices.Equal(got, before) {
@@ -1230,7 +1206,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		}
 		deleteRow(t, rig)
 		holdInterestCopyAt(t, rig.harness.registry, stale)
-		runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
+		runAfterLeaderRead(t, rig.harness.registry, sessionID, rowReadForTheRefusedTopics, func() {
 			generation := rig.deps.consumers.registrations.begin(sessionID)
 			rig.deps.consumers.registrations.finish(sessionID, generation, &keptRegistration{})
 		})
@@ -1268,7 +1244,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			t.Errorf("after the refusal over the row the leader lost %s's entry names %v, want [INFRA]", sessionID, got)
 		}
 	})
-	t.Run("row_lost_after_the_first_leader_read", func(t *testing.T) {
+	t.Run("row_lost_after_the_read_for_its_topics", func(t *testing.T) {
 		t.Parallel()
 		rig, token, _ := registeredUnder(t, true, []string{"INFRA", "PRIV"}, stored, public)
 		counted, held := heldMetrics(t, rig.sessionConsumerRig)
@@ -1306,13 +1282,13 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			return stale, nil
 		})
 		var lost atomic.Bool
-		runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
+		runAfterLeaderRead(t, rig.harness.registry, sessionID, rowReadForTheRefusedTopics, func() {
 			deleteRow(t, rig)
 			lost.Store(true)
 		})
 		requireStatus(t, refuse(t, rig, token), http.StatusForbidden, "the refusal whose filter repair found the row lost")
 		if !lost.Load() || gets.Load() == 0 {
-			t.Fatal("UNKNOWN: the row was not lost after the first leader read and read missing by the repair")
+			t.Fatal("UNKNOWN: the row was not lost after the read for its topics and read missing by the repair")
 		}
 		if got := gets.Load(); got != 1 {
 			t.Errorf("the refusal made %d direct gets, want only the repair's miss: a held repair must skip the record write", got)
@@ -1338,7 +1314,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			t.Errorf("the held repair left %s's entry naming %v, want [INFRA]", sessionID, got)
 		}
 	})
-	t.Run("row_restored_after_the_first_leader_miss", func(t *testing.T) {
+	t.Run("row_restored_after_the_read_for_its_topics_missed", func(t *testing.T) {
 		t.Parallel()
 		rig, token, _ := registeredUnder(t, true, []string{"INFRA", "PRIV"}, stored, public)
 		counted, held := heldMetrics(t, rig.sessionConsumerRig)
@@ -1352,16 +1328,16 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		}
 		deleteRow(t, rig)
 		var restored atomic.Bool
-		runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
+		runAfterLeaderRead(t, rig.harness.registry, sessionID, rowReadForTheRefusedTopics, func() {
 			if _, err := kv.Put(sessionID, saved.Value()); err != nil {
-				t.Errorf("restore %s's row after its first leader read: %v", sessionID, err)
+				t.Errorf("restore %s's row after the read for its topics: %v", sessionID, err)
 				return
 			}
 			restored.Store(true)
 		})
 		requireStatus(t, refuse(t, rig, token), http.StatusForbidden, "the refusal whose missing row returned before its judgement")
 		if !restored.Load() {
-			t.Fatal("UNKNOWN: no row returned after the first leader miss")
+			t.Fatal("UNKNOWN: no row returned after the read for its topics missed")
 		}
 		row, _, err := rig.deps.registry.FromLeader(testwait.Context(t), sessionID)
 		if err != nil || slices.Contains(row.Topics, stored) || !slices.Contains(row.Topics, public) {

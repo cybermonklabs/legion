@@ -21,7 +21,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
-func replacedMyReviews(t *testing.T, served *api.ServerForTest, login string, filters ownhistory.Filters, limit, offset int) core.MyReviewsRead {
+func replacedMyReviews(t *testing.T, served *api.ServerForTest, login string, filters ownhistory.Filters, limit, offset int) documents.MyReviewsRead {
 	t.Helper()
 	args := []any{login, limit, offset}
 	where := filters.Where(&args, ownhistory.Columns{

@@ -3,12 +3,12 @@
 package testserver
 
 import (
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/github"
 )
 
-func githubTestInput(options apitest.GithubTestOptions) api.GitHubDepsInput {
-	return api.GitHubDepsInput{
+func githubTestInput(options apitest.GithubTestOptions) github.GitHubDepsInput {
+	return github.GitHubDepsInput{
 		App:                      options.App,
 		GitHubAPIBase:            options.GithubAPIBase,
 		ResultsGitHubTokenSource: options.ResultsGitHubTokenSource,

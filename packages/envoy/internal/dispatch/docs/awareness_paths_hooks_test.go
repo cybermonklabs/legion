@@ -8,11 +8,44 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
+
+func tapBusAwareness(t *testing.T, pair processPair) <-chan string {
+	t.Helper()
+	subject, err := envoybus.RoomSubject(pair.artifactID, string(roombus.KindAwareness))
+	if err != nil {
+		t.Fatalf("name the document's awareness subject: %v", err)
+	}
+	payloads := make(chan string, 256)
+	tap, err := pair.roomsB.Subscribe(subject, envoybus.QueueBound{Messages: 256, Bytes: 4 << 20}, func(message envoybus.RoomMessage) {
+		select {
+		case payloads <- string(message.Data):
+		default:
+			t.Errorf("the test read no awareness message on %s", message.Subject)
+		}
+	}, func(message envoybus.RoomMessage) {
+		t.Errorf("the tap dropped an awareness message on %s", message.Subject)
+	})
+	if err != nil {
+		t.Fatalf("tap the document's awareness subject: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = tap.Close() })
+	awaitTap(t, pair)
+	return payloads
+}
+
+func answersFor(service *Service, room string, client uint64) bool {
+	relay := service.awarenessRelay
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	_, listed := relay.roomIn(room).local[client]
+	return listed
+}
 
 func TestAPeerSeesOneCursorChangeOnce(t *testing.T) {
 	t.Parallel()
@@ -20,6 +53,7 @@ func TestAPeerSeesOneCursorChangeOnce(t *testing.T) {
 	postgres, bus := tapPostgresAwareness(t, pair), tapBusAwareness(t, pair)
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
+	askInAnOutage(t, pair)
 
 	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
 	onPostgres := awaitRelayedState(t, postgres, pair.taskA, aliceClient, documentAwarenessChannel)
@@ -32,7 +66,7 @@ func TestAPeerSeesOneCursorChangeOnce(t *testing.T) {
 	}
 
 	const lastOnPostgres, lastOnBus uint64 = 7_001, 7_002
-	if err := pair.taskA.roomSyncSender.Notify(testwait.Context(t), documentAwarenessChannel, lastStateOnOnePath(t, pair, lastOnPostgres)); err != nil {
+	if err := pair.taskA.notifyPostgresAwareness(testwait.Context(t), lastStateOnOnePath(t, pair, lastOnPostgres)); err != nil {
 		t.Fatalf("send the last state on Postgres: %v", err)
 	}
 	pair.taskA.roomBus.PublishAwareness(pair.artifactID, []byte(lastStateOnOnePath(t, pair, lastOnBus)))
@@ -62,6 +96,7 @@ func TestACursorThatLeftStaysGoneUntilItsBrowserReturns(t *testing.T) {
 	if err := pair.taskA.SetRoomFaults(roombus.FaultSettings{Hold: []roombus.Kind{roombus.KindAwareness}}); err != nil {
 		t.Fatalf("hold task A's awareness back from the bus: %v", err)
 	}
+	askInAnOutage(t, pair)
 	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
 	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 1)), "alice's cursor reaching bob on Postgres")
 	alice.Close()
@@ -101,23 +136,6 @@ func TestACursorThatLeftStaysGoneUntilItsBrowserReturns(t *testing.T) {
 	}
 	setAwareness(t, returned, aliceClient, cursorOf("alice", 3))
 	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 3)), "alice's next cursor, at a higher clock, reaching bob")
-}
-
-func TestEachChangeOfTheBusConnectionAsksForTheOpenRoomsAwareness(t *testing.T) {
-	t.Parallel()
-	pair := newBusProcessPair(t)
-	unread := createIssueDocument(t, pair.database, 2, "# No reader")
-	if err := pair.taskA.warmLiveDocument(context.Background(), unread); err != nil {
-		t.Fatalf("load task A's room of a document with no reader: %v", err)
-	}
-	postgres := tapPostgresAwareness(t, pair)
-	pair.openReader(t, pair.serverA, "alice")
-	pair.openReader(t, pair.serverB, "bob")
-
-	pair.busServer.Stop(t)
-	requireAwarenessQueries(t, postgres, pair, true, "once their bus connections ended")
-	pair.busServer.Start(t)
-	requireAwarenessQueries(t, postgres, pair, false, "once their bus connections were back")
 }
 
 func TestABrowserThatReconnectsToAnotherProcessNeverLeavesTheOthersView(t *testing.T) {
@@ -174,6 +192,50 @@ func TestABrowserThatReconnectsToAnotherProcessNeverLeavesTheOthersView(t *testi
 	}
 }
 
+func TestAProcessHearsABrowserThatOnlyAnotherProcessHolds(t *testing.T) {
+	t.Parallel()
+	pair := newBusProcessPair(t)
+	alice := pair.openReader(t, pair.serverA, "alice")
+	if pair.taskB.awarenessRelay.hearsRemote(pair.artifactID) {
+		t.Fatal("task B hears a browser before one announced itself")
+	}
+
+	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
+	testwait.Eventually(t, "task B, which holds no room, to hear alice's browser", func() bool {
+		return pair.taskB.awarenessRelay.hearsRemote(pair.artifactID)
+	})
+	if slices.Contains(pair.taskB.srv.Rooms(), pair.artifactID) {
+		t.Fatal("hearing alice's browser loaded a room on task B, where nobody reads the document")
+	}
+	if pair.taskA.awarenessRelay.hearsRemote(pair.artifactID) {
+		t.Fatal("task A counts its own browser as one of another process")
+	}
+
+	alice.Close()
+	testwait.Until(t, "task B to stop hearing alice's browser once she left task A", func() (bool, bool) {
+		hears := pair.taskB.awarenessRelay.hearsRemote(pair.artifactID)
+		return hears, !hears
+	})
+}
+
+func TestEachChangeOfTheBusConnectionAsksForTheOpenRoomsAwareness(t *testing.T) {
+	t.Parallel()
+	pair := newBusProcessPair(t)
+	unread := createIssueDocument(t, pair.database, 2, "# No reader")
+	if err := pair.taskA.warmLiveDocument(context.Background(), unread); err != nil {
+		t.Fatalf("load task A's room of a document with no reader: %v", err)
+	}
+	postgres := tapPostgresAwareness(t, pair)
+	pair.openReader(t, pair.serverA, "alice")
+	pair.openReader(t, pair.serverB, "bob")
+
+	pair.busServer.Stop(t)
+	requireAwarenessQueries(t, postgres, pair, true, "once their bus connections ended")
+	askInAnOutage(t, pair)
+	pair.busServer.Start(t)
+	requireAwarenessQueries(t, postgres, pair, false, "once their bus connections were back")
+}
+
 func TestARoomLoadDoesNotStopAnEditorInAnotherDocument(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -189,7 +251,11 @@ func TestARoomLoadDoesNotStopAnEditorInAnotherDocument(t *testing.T) {
 	})
 	setAwareness(t, carol, carolClient, cursorOf("carol", 1))
 	testwait.Eventually(t, "task B to hear carol while its room load remains held", func() bool {
-		return pair.taskB.awarenessRelay.hearsRemote(pair.artifactID)
+		relay := pair.taskB.awarenessRelay
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		_, heard := relay.roomIn(pair.artifactID).states[heardClient{sender: pair.taskA.ProcessID(), client: carolClient}]
+		return heard
 	})
 
 	requireTypingGoesOn(t, pair, typingRoom, alice, observer)

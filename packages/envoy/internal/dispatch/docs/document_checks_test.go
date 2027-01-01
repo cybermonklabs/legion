@@ -4,8 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
@@ -14,7 +12,7 @@ const documentChecksConnections = 3
 
 type acquireCounts struct{ acquired, empty, canceled int64 }
 
-func acquireCountsOf(pool *pgxpool.Pool) acquireCounts {
+func acquireCountsOf(pool store.SeparatePool) acquireCounts {
 	stat := pool.Stat()
 	return acquireCounts{acquired: stat.AcquireCount(), empty: stat.EmptyAcquireCount(), canceled: stat.CanceledAcquireCount()}
 }

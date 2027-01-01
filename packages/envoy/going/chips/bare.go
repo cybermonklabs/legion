@@ -6,7 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts/keyshape"
 )
 
 func LinkBareKeys(answer string, returned func(key string) bool) string {
@@ -45,7 +45,7 @@ func writeLink(out *strings.Builder, written, _, _ string) {
 	out.WriteString(written)
 }
 
-var issueKey = regexp.MustCompile(text.IssueKeyShape)
+var issueKey = regexp.MustCompile(keyshape.IssueKeyShape)
 
 func wholeKey(text string, start, end int) bool {
 	before, _ := utf8.DecodeLastRuneInString(text[:start])

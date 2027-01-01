@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const OutsideOddsSession = "session-asks-at-odds"
@@ -140,7 +141,7 @@ func CreateOutsideIssue(t *testing.T, handler http.Handler, project, title, spec
 		map[string]any{"key": project, "name": project + " project"}); project.Code != http.StatusCreated && project.Code != http.StatusConflict {
 		t.Fatalf("create the project: status=%d body=%s", project.Code, project.Body.String())
 	}
-	return DecodeBody[OutsideIssue](t, OutsidePerson("alice").Must(t, handler, http.MethodPost, "/api/v1/issues",
+	return DecodeBody[OutsideIssue](t, OutsidePerson("alice").Must(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": project, "title": title, "spec": spec, "force": true}, http.StatusCreated))
 }
 
@@ -191,10 +192,11 @@ type asksAtOdds struct{ ClosedIssue, OpenRow, OpenNode askAtOdds }
 
 func PutAsksAtOdds(t *testing.T, database *store.Store, decided, open string) {
 	t.Helper()
+	facts.LetRowsDiffer(t, database.Pool)
 	moved, err := database.Pool.Exec(t.Context(), `
 		update graph_tuples set from_id = $2
 		where from_kind = 'ask' and from_id = $1
-			and kind in ('answer_state', 'answer', 'answered_at', 'answered_by', 'selected', 'resolution', 'decided_by')
+			and kind in ('answer_state', 'answer', 'answered_at', 'answer_act', 'answered_by', 'selected', 'resolution', 'decided_by')
 	`, decided, open)
 	if err != nil || moved.RowsAffected() == 0 {
 		t.Fatalf("move the decision on the node of %s to %s: %d tuples moved, %v", decided, open, moved.RowsAffected(), err)

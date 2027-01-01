@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/roleresolution"
 )
 
 func TestAControllerClaimWatchThatEndsStartsAgainWhileItsTurnGoesOn(t *testing.T) {
@@ -80,10 +80,10 @@ func TestATurnWarnsWhenItReadsRoleClaimsAndNoClaimWatchIsWired(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
-		claims roles.ClaimStore
+		claims roleresolution.ClaimStore
 		warns  bool
 	}{
-		{"role claims are read", &roles.Buckets{}, true},
+		{"role claims are read", &roleresolution.Buckets{}, true},
 		{"no role claims are read", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

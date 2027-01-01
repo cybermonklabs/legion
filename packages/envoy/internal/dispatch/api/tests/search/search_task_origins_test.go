@@ -23,10 +23,11 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 	askrows "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -298,7 +299,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			source = ""
 		}
 		record.MarkedMarkdown = pmdoc.SearchSnippet(record.Headline, source, record.StartSel, record.StopSel, mode).Markdown
-		record.StatementSnippet = core.MarkSnippetForTest(record.MarkedMarkdown, record.StartSel, record.StopSel)
+		record.StatementSnippet = searchkit.MarkSnippetForTest(record.MarkedMarkdown, record.StartSel, record.StopSel)
 		if record.Snippet != nil && record.StatementSnippet != *record.Snippet {
 			t.Fatalf("%s: SearchSnippet differs from the real scanner's snippet", fixture.Name)
 		}
@@ -403,7 +404,7 @@ func searchTaskOriginColumns(t *testing.T, database *store.Store, statement apit
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), time.Minute) {
+	for _, setting := range searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), time.Minute) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatal(err)
 		}

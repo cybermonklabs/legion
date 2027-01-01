@@ -20,7 +20,7 @@ func TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads(t *
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "healthy.md", "content": "before\n",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -41,10 +41,10 @@ func TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads(t *
 		t.Fatalf("count document updates before rebuild: %v", err)
 	}
 
-	path := "/api/v1/artifacts/" + artifact.ID + "/rebuild"
+	path := "/api/v2/artifacts/" + artifact.ID + "/rebuilds"
 	bearer := apitest.SessionRequest(t, handler, http.MethodPost, path, map[string]any{"actor": apitest.SessionActor()})
-	if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
-		t.Fatalf("the shared token's rebuild: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
+	if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.Name()+`"`) {
+		t.Fatalf("the shared token's rebuild: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.Name())
 	}
 	human := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{}, "alice")
 	if human.Code != http.StatusConflict || !strings.Contains(human.Body.String(), `"code":"DOCUMENT_LOADS"`) {
@@ -66,7 +66,7 @@ func TestAHistoryThatCannotLoadReadsAsDocumentUnloadable(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := testserver.NewBrokenTestServer(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "unloadable.md", "content": "before\n",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -75,7 +75,7 @@ func TestAHistoryThatCannotLoadReadsAsDocumentUnloadable(t *testing.T) {
 	artifact := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, created).Artifact
-	path := "/api/v1/artifacts/" + artifact.ID + "/text"
+	path := "/api/v2/artifacts/" + artifact.ID + "?include=text"
 	broken.FailNextLoad(artifact.ID)
 	unloadable := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 	if unloadable.Code != http.StatusConflict || !strings.Contains(unloadable.Body.String(), `"code":"DOCUMENT_UNLOADABLE"`) {
@@ -93,7 +93,7 @@ func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *
 	issue := apitest.CreateArtifactIssue(t, handler)
 	createBrokenDocument := func(t *testing.T, name, markdown string) model.Artifact {
 		t.Helper()
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
 			"name": name, "content": markdown,
 		}, "alice")
 		if created.Code != http.StatusCreated {
@@ -107,7 +107,7 @@ func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *
 	}
 	requestApproval := func(t *testing.T, artifactID string) {
 		t.Helper()
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", map[string]any{
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/approval-requests", map[string]any{
 			"actor": apitest.SessionActor(),
 		})
 		if response.Code != http.StatusCreated {
@@ -125,7 +125,7 @@ func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *
 
 	latest := createBrokenDocument(t, "latest.md", "latest source\n")
 	requestApproval(t, latest.ID)
-	rebuilt := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+latest.ID+"/rebuild", map[string]any{}, "alice")
+	rebuilt := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+latest.ID+"/rebuilds", map[string]any{}, "alice")
 	if rebuilt.Code != http.StatusOK || !strings.Contains(rebuilt.Body.String(), `"source_version":1`) {
 		t.Fatalf("rebuild from latest version: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 	}
@@ -141,7 +141,7 @@ func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *
 
 	supplied := createBrokenDocument(t, "supplied.md", "before\n")
 	requestApproval(t, supplied.ID)
-	rebuilt = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+supplied.ID+"/rebuild", map[string]any{
+	rebuilt = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+supplied.ID+"/rebuilds", map[string]any{
 		"markdown": "",
 	}, "alice")
 	if rebuilt.Code != http.StatusOK || !strings.Contains(rebuilt.Body.String(), `"source_version":2`) {
@@ -159,7 +159,7 @@ func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *
 	if moved := count(t, `select count(*) from asks where kind = 'approval' and state = 'open' and approval->>'artifact_id' = $1 and (approval->>'version')::int = 2 and (approval->>'requested_version')::int = 1`, supplied.ID); moved != 1 {
 		t.Fatalf("supplied rebuild left %d open approval requests at version 2 requested at version 1, want the original request moved", moved)
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+supplied.ID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+supplied.ID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":""`) {
 		t.Fatalf("read supplied empty rebuild: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -169,7 +169,7 @@ func TestSuppliedRebuildThatFailsBeforeItsVersionLeavesTheDocument(t *testing.T)
 	t.Parallel()
 	handler, database, broken := testserver.NewBrokenTestServer(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "failing.md", "content": "before\n",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -203,7 +203,7 @@ func TestSuppliedRebuildThatFailsBeforeItsVersionLeavesTheDocument(t *testing.T)
 	}
 
 	broken.FailNextLoad(artifact.ID)
-	rebuilt := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/rebuild", map[string]any{"markdown": "changed\n"}, "alice")
+	rebuilt := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact.ID+"/rebuilds", map[string]any{"markdown": "changed\n"}, "alice")
 	if rebuilt.Code != http.StatusInternalServerError {
 		t.Fatalf("rebuild whose version fails: status=%d body=%s, want 500", rebuilt.Code, rebuilt.Body.String())
 	}
@@ -220,7 +220,7 @@ func TestSuppliedRebuildThatFailsBeforeItsVersionLeavesTheDocument(t *testing.T)
 	if versions != 1 || events != 0 {
 		t.Fatalf("failed rebuild left %d versions and %d artifact.version events, want 1 and 0", versions, events)
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"before\n"`) {
 		t.Fatalf("document after failed rebuild: status=%d body=%s, want unchanged before text", text.Code, text.Body.String())
 	}

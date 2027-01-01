@@ -17,6 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files/filestest"
@@ -121,7 +122,7 @@ func requireVersionMarkdown(t *testing.T, handler http.Handler, artifactID strin
 			t.Errorf("GET %s: status=%d Content-Type=%q body=%s; want 200 JSON", read.path, response.Code, response.Header().Get("Content-Type"), response.Body.String())
 			continue
 		}
-		answered := apitest.DecodeBody[core.ArtifactVersionTextForTest](t, response)
+		answered := apitest.DecodeBody[documents.ArtifactVersionTextForTest](t, response)
 		want := markdown
 		if strings.HasSuffix(read.path, "?blocks=true") {
 			rendered, _, err := docs.VersionBlocks(artifactID, versions.Stored{Text: markdown})

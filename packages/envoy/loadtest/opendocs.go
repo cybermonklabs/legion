@@ -178,7 +178,8 @@ null.
                               (X-Dispatch-Process of the upgrade's answer), opened and closed
   connects, connect_failures  the connections that opened, and the dials that failed, by reason:
                               "http <status>" for a refused upgrade, else "dial"
-  closes                      the connections that the drive did not end, by close code or reason
+  closes                      the connections that the drive did not end, by close code (4503 past
+                              the server's limits) or reason
   updates                     sent; acknowledged and refused, as the room answered; and not_sent, the
                               updates due and not sent, by reason
   urls, markers               each -url, and whether the drive typed markers
@@ -436,7 +437,7 @@ func (dr *openDocsDrive) createIssue(ctx context.Context, d int, doc *openDocsDo
 	if doc.target > 0 {
 		body["spec"] = openDocsSpecText(rand.New(rand.NewPCG(dr.rngSeed, uint64(d))), title, int(doc.target))
 	}
-	res := dr.api.callRetry(ctx, "POST", "/api/v1/issues", who{}, body)
+	res := dr.api.callRetry(ctx, "POST", "/api/v2/issues", who{}, body)
 	if !res.ok() {
 		return fmt.Errorf("create document %d (row %d): %d %s %v", d, doc.row, res.status, trunc(res.body), res.err)
 	}
@@ -451,7 +452,7 @@ func (dr *openDocsDrive) createIssue(ctx context.Context, d int, doc *openDocsDo
 }
 
 func (dr *openDocsDrive) storedSize(ctx context.Context, id string) (int64, error) {
-	return openDocsFetchArtifactSizeAt(ctx, dr.api.client, dr.api.base, dr.api.token, id, openDocsNewestVersion)
+	return openDocsFetchArtifactSizeAt(ctx, dr.api, id, openDocsNewestVersion)
 }
 
 func openDocsSpecText(r *rand.Rand, title string, target int) string {

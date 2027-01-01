@@ -13,7 +13,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 	"github.com/cybermonklabs/legion/packages/envoy/infra/nats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
-	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 func protectedHubArgs() *ProtectedConsumersArgs {
@@ -169,15 +168,10 @@ func TestProtectedConsumerHubRefusesAConsumerNamingUserWithout(t *testing.T) {
 		require.Len(t, auth.Users, 1)
 		require.Equal(t, core.ClickHousePermissions(), protectedHubRules(t, auth, user.Name))
 	})
-	t.Run("an unknown kind needs an inventory and keeps no protected calls", func(t *testing.T) {
-		kind := userKind{input: "future", grant: func(string) core.Permissions { return core.ListenerPermissions("gke") }}
-		_, err := protectedUserPermissions(kind, "gke", nil)
-		requireProtectedHubInput(t, err, "protectedConsumers")
-		pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"gke"})
-		require.NoError(t, err)
-		got, err := protectedUserPermissions(kind, "gke", pc)
-		require.NoError(t, err)
-		require.Contains(t, got.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
+	t.Run("an account with no grant is refused even with an inventory", func(t *testing.T) {
+		user := protectedHubUser(t, "unclassified")
+		_, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, nil, protectedHubArgs())
+		requireProtectedHubInput(t, err, "users")
 	})
 }
 

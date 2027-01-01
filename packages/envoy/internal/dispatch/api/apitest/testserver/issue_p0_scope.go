@@ -16,7 +16,7 @@ func (rig *LegionStatusRig) PersonIssue(t *testing.T, fields map[string]any) mod
 	t.Helper()
 	body := map[string]any{"project": apitest.BrokerTestProject, "title": rig.Title(), "force": true}
 	maps.Copy(body, fields)
-	created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)
+	created := rig.AsPerson(t, http.MethodPost, "/api/v2/issues", body)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("make an issue %v as a person: status=%d body=%s", fields, created.Code, created.Body.String())
 	}

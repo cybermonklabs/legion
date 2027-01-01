@@ -20,9 +20,10 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testrank"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/issues"
 )
 
-func fixtureRank(project string, returned, starting, holding, waiting []string, issue func(string) dispatch.IssueSummary) *dispatch.RankDecision {
+func fixtureRank(project string, returned, starting, holding, waiting []string, issue func(string) dispatch.IssueSummary) *issues.DeliveryRankDecision {
 	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting, Holding: holding, Waiting: waiting}
 	var lookup func(string) testrank.Issue
 	if issue != nil {
@@ -37,17 +38,17 @@ func fixtureRank(project string, returned, starting, holding, waiting []string, 
 		}
 	}
 	decision := testrank.PriorityDecision(ask, lookup)
-	bands := make([]dispatch.RankBand, len(decision.Bands))
+	bands := make([]issues.RankBand, len(decision.Bands))
 	for i, band := range decision.Bands {
-		bands[i] = dispatch.RankBand(band)
+		bands[i] = issues.RankBand(band)
 	}
-	holders := make([]dispatch.RankHolder, len(decision.Holders))
+	holders := make([]issues.RankHolder, len(decision.Holders))
 	for i, holder := range decision.Holders {
-		holders[i] = dispatch.RankHolder(holder)
+		holders[i] = issues.RankHolder(holder)
 	}
-	return &dispatch.RankDecision{
-		Project: decision.Project, Setting: string(decision.Setting), Bands: bands, First: decision.First, Holders: holders,
-		ReadSet:      dispatch.RankReadSet(decision.ReadSet),
+	return &issues.DeliveryRankDecision{
+		Project: decision.Project, Setting: string(decision.Setting), Bands: bands, First: &decision.First, Holders: holders,
+		ReadSet:      issues.RankReadSet(decision.ReadSet),
 		HiddenInputs: decision.HiddenInputs, ReadAt: decision.ReadAt,
 	}
 }
@@ -98,7 +99,7 @@ func startFixtureRankReader(t *testing.T, w *workflowRuntime) {
 }
 
 func serveFixtureRank(t *testing.T, w http.ResponseWriter, r *http.Request, project string, issue func(string) dispatch.IssueSummary) bool {
-	if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/"+project+"/delivery-rank" {
+	if r.Method != http.MethodPost || r.URL.Path != "/api/v2/projects/"+project+"/delivery-rank" {
 		return false
 	}
 	var ask struct{ Returned, Starting, Holding, Waiting []string }

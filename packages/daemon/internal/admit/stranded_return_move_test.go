@@ -1,15 +1,11 @@
 package admit
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
@@ -63,11 +59,11 @@ func TestATreesReturnReentersAStrandedChildOnlyOnTheMoveItsLogProvesNow(t *testi
 			leftOut := func(when string) {
 				t.Helper()
 				got := issue(t, pool, child)
-				if notices := childReenteredNotices(t, pool, child); got.Phase != phase.Done || got.Generation != 2 || got.ReadmittedGeneration != 0 ||
-					got.ReadmittedSeq != 0 || got.TodoMoveSeq != 0 || notices != 0 {
-					t.Fatalf("%s %s = %s at generation %d, re-admitted at generation %d, sequence %d, move %d, %d child-status notices; want it left at done, generation 2, "+
-						"with no move and no notice: its record held the move at 2, and only its event log can tell whether that move opened the todo Dispatch shows now",
-						child, when, got.Phase, got.Generation, got.ReadmittedGeneration, got.ReadmittedSeq, got.TodoMoveSeq, notices)
+				if got.Phase != phase.Done || got.Generation != 2 || got.ReadmittedGeneration != 0 ||
+					got.ReadmittedSeq != 0 || got.TodoMoveSeq != 0 {
+					t.Fatalf("%s %s = %s at generation %d, re-admitted at generation %d, sequence %d, move %d; want it left at done, generation 2, "+
+						"with no move: its record held the move at 2, and only its event log can tell whether that move opened the todo Dispatch shows now",
+						child, when, got.Phase, got.Generation, got.ReadmittedGeneration, got.ReadmittedSeq, got.TodoMoveSeq)
 				}
 			}
 			leftOut("after its tree's return")
@@ -97,21 +93,8 @@ func TestATreesReturnReentersAStrandedChildOnlyOnTheMoveItsLogProvesNow(t *testi
 					t.Fatalf("%s after read %d of its log, which proves its move to todo at %d = %s at generation %d, re-admitted at generation %d, sequence %d, move %d; want admitted at generation 3, re-admitted at 3 with that move",
 						child, read, tc.moved, got.Phase, got.Generation, got.ReadmittedGeneration, got.ReadmittedSeq, got.TodoMoveSeq)
 				}
-				if n := childReenteredNotices(t, pool, child); n != 1 {
-					t.Fatalf("child-status notices of %s after read %d of its log = %d, want 1: the child re-enters once", child, read, n)
-				}
+				wantNoChildStatus(t, pool, child)
 			}
 		})
 	}
-}
-
-func childReenteredNotices(t *testing.T, pool *pgxpool.Pool, key string) int {
-	t.Helper()
-	var n int
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := tx.QueryRow(context.Background(), `select count(*) from outbox where kind = 'notice' and issue = $1 and payload->>'kind' = 'child-status'`, key).Scan(&n); err != nil {
-			t.Fatalf("count the child-status notices of %s: %v", key, err)
-		}
-	})
-	return n
 }

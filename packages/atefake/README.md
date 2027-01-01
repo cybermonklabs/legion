@@ -24,6 +24,10 @@ For example, `{"templates":{"local":{"command":["sleep","60"]}},"workers":{"loca
 The command receives the paths `ATEFAKE_SHARE`, `ATEFAKE_VOLUME` and `ATEFAKE_METADATA`.
 The last path stands in for the guest's SystemInfo mount, with `actor-name`, `atespace`, `actor-uid` and `activation-uid` files.
 
+Set `"external_volume": true` on a template to give its actors an external volume, as Legion's templates have.
+The fake acts as a server with the ExternalVolumes preview gate on, so a create from that template needs the `Ate-Preview-Allowed: true` header, which `ctl create --preview` sends.
+The actor's `status.external_volumes` names the volume `volume` at create, and gets its `ExternalVolume` at the first resume.
+
 On Linux the server uses a delegated cgroup v2 directory when available; set `cgroup_root` in the configuration to require one.
 The fake stops a cgroup through its `cgroup.kill` file, which Linux added in 5.14: on an older kernel a found cgroup is not used, and a required one makes each resume fail.
 Without a cgroup, suspend stops the process group, so it cannot freeze children that leave the group.
@@ -39,5 +43,5 @@ When the shutdown budget expires, it stops each signaled process that still runs
 An actor suspended or resumed on another worker since the signal keeps its process.
 Use `serve --termination-budget` to shorten the budget in a test.
 
-Tests in another Go workspace can import `github.com/sjawhar/legion/atefake`.
-Add the fork replacement from `packages/atefake/go.mod` to the consuming module or workspace: Go does not apply a dependency's replacements.
+A test of this repository's root module can import `github.com/cybermonklabs/legion/packages/atefake`, as `packages/daemon` does.
+Another module that imports it needs the `replace` of `go.ate.dev/substrate` from the root `go.mod` in its own `go.mod`, because Go does not apply a dependency's replacements.

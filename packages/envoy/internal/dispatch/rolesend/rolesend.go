@@ -10,14 +10,15 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // Sender makes one try of a send. It returns no error, so that every try has a decision: a try that
 // nobody answers, or whose answer cannot be read, is Unavailable with MaybeStored, one that nobody
 // listens for is Unavailable with no reason, and one that the role service answers with a bare status
-// is StatusAnswer. Send returns once ctx ends: a pass of the outbox that stops waits for its answer,
-// and nothing but ctx can end it.
+// is StatusAnswer. Send returns soon after ctx ends, and the pass of the outbox that stops waits for
+// its answer.
 type Sender interface {
 	Send(ctx context.Context, request Request) Answer
 }
@@ -136,15 +137,20 @@ const (
 	Ended Decision = "ended"
 )
 
-// DecidePost decides on the answer to a comment or a message. Every refusal ends it, but not one for
-// a right that Dispatch lacks: that is a fault of the deployment, and must end no message.
+// LacksRight says that Envoy refused a message for a right that Dispatch lacks. That is a fault of the
+// deployment, and must end no message.
+func (a Answer) LacksRight() bool {
+	return a.Outcome == Refused && (a.Reason == forbiddenCaller || a.Reason == topicNotInProject)
+}
+
+// DecidePost decides on the answer to a comment or a message. Every refusal ends it but one for a right
+// that Dispatch lacks (LacksRight).
 func DecidePost(answer Answer) Decision {
 	switch answer.Outcome {
 	case Delivered, Stored:
 		return Settled
 	case Refused:
-		switch answer.Reason {
-		case forbiddenCaller, topicNotInProject:
+		if answer.LacksRight() {
 			return TryAgain
 		}
 		return Ended
@@ -272,33 +278,64 @@ func TellAnswer(kept string, answer Answer) Account {
 	}
 }
 
-// TellExpiry tells of a message that Envoy kept for the role until its time ran out. No session took
+// TellExpiry is Tell for a message that Envoy kept for the role until its time ran out. No session took
 // it, unless Envoy forwarded it and heard nothing of that forward (forwardUnconfirmed).
-func TellExpiry(forwardUnconfirmed bool) Account {
+func TellExpiry(kept string, forwardUnconfirmed bool) Account {
 	if forwardUnconfirmed {
-		return Tell("", contracts.KeptForwardUnconfirmedCause)
+		return Tell(kept, contracts.KeptForwardUnconfirmedCause)
 	}
-	return Tell("", Words(expired))
+	return Tell(kept, Words(expired))
+}
+
+// EarlierCause is what is known of intent's tries before this one. A tried intent with no last error means that
+// a send began and that nothing was recorded after it, and nothing else, so its post may have arrived. Every
+// other way to that row writes the cause with the try's time.
+func EarlierCause(intent model.DeliveryIntent) string {
+	if intent.LastError != nil && *intent.LastError != "" {
+		return *intent.LastError
+	}
+	if intent.FirstTriedAt != nil {
+		return UnconfirmedCause
+	}
+	return ""
+}
+
+// LastingCause is the kept Failure where it says that a try may have arrived, and empty otherwise. A
+// later try that Envoy keeps for the role's next holder does not take it back: the session that may have
+// the message is not the one that Envoy keeps it for.
+func LastingCause(kept string) string {
+	if mayHaveArrived(kept) {
+		return kept
+	}
+	return ""
 }
 
 // Tell combines the Failure that was kept of the earlier tries, or none, with the text of the last one:
 // a failure of the listener, or the kept Failure itself where a send ends without a new try. A later
 // text cannot take back that an earlier try may have arrived, so a cause that says so stays the
-// Failure.
+// Failure. The role service's own cause also replaces one of the listener: after a turn of the setting, the
+// end of a post that has it is told on its issue.
 func Tell(kept, last string) Account {
 	told := Account{Failure: last, Arrival: NotDelivered, Why: last, Own: ownSentences[last]}
 	if mayHaveArrived(kept) {
-		told.Failure, told.Arrival, told.Why = kept, MayHaveArrived, last+", but an earlier try may have arrived"
+		told = told.AfterLostTry(kept)
 	}
 	switch {
 	case last == UnreadCause:
 		told.Arrival, told.Why, told.Own = NoReadRecorded, withReason("no session confirmed it in time", expired), true
 	case last == UnconfirmedCause:
-		told.Arrival, told.Why, told.Own = MayHaveArrived, Words(MaybeStored), true
+		told.Failure, told.Arrival, told.Why, told.Own = last, MayHaveArrived, Words(MaybeStored), true
 	case mayHaveArrived(last):
 		told.Arrival, told.Why, told.Own = MayHaveArrived, plainWords[MaybeStored], true
 	}
 	return told
+}
+
+// AfterLostTry is a where an earlier try may have arrived, for the cause that is one of
+// PossiblyDeliveredCauses.
+func (a Account) AfterLostTry(cause string) Account {
+	a.Failure, a.Arrival, a.Why = cause, MayHaveArrived, a.Why+", but an earlier try may have arrived"
+	return a
 }
 
 func mayHaveArrived(text string) bool {

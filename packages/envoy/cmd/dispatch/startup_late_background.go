@@ -1,11 +1,16 @@
 package main
 
 import (
+	"cmp"
 	"log/slog"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access/lossnotes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/usecases"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cipher"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingrun"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legionfacts"
@@ -22,7 +27,7 @@ func (state *startupState) startLateBackgroundLoops() {
 		runner.startJob(jobGitHubSnippetEvictions, func() { background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority) })
 	}
 	runner.startJob(jobSuggestionOutcomeSweep, func() {
-		api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake, boot.SuggestionOutcomePeriod)
+		asks.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake, boot.SuggestionOutcomePeriod)
 	})
 	runner.startJob(jobCheckStates, func() {
 		background.RunCheckStates(ctx, leases.jobs[jobCheckStates], checkStatesWake)
@@ -42,19 +47,23 @@ func (state *startupState) startLateBackgroundLoops() {
 		})
 	})
 	runner.startJob(jobDeliveryChangesAge, func() { delivery.RunWaitingAge(ctx, database.Pool, state.met, clock.Real()) })
-	maintenanceInterval := api.MaintenanceSweepInterval
-	if boot.MaintenanceSweepInterval > 0 {
-		maintenanceInterval = boot.MaintenanceSweepInterval
-	}
+	maintenanceInterval := cmp.Or(boot.MaintenanceSweepInterval, usecases.MaintenanceSweepInterval)
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
 	runner.startJob(jobMaintenanceSweep, func() {
-		api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
+		usecases.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
 	})
 	runner.startJob(jobDeliveryResume, func() {
 		conversations.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], background.SettleDeliveries)
 	})
 	runner.startJob(jobKeptCounts, func() {
 		(&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
+	})
+	runner.startJob(jobAccessLosses, func() {
+		var broker lossnotes.Broker
+		if boot.AgentSecretsURL != "" {
+			broker = cipher.New(boot.AgentSecretsURL, boot.AgentSecretsTokenFile)
+		}
+		lossnotes.Run(ctx, database.Pool, broker, state.met)
 	})
 	if !boot.MigrateStep {
 		state.startEventStoreMigrations()

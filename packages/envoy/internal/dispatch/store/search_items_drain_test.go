@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -44,6 +45,7 @@ func TestTheSearchItemsDrainSizesItsBatchesByTheirTime(t *testing.T) {
 func searchItemsTheLimitEnds(t *testing.T, most int, comments ...string) *Store {
 	t.Helper()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedSearchItemsProject(t, database)
 	seedSearchItemsIssue(t, database, 1, "The comments' issue")
 	drainSearchItems(t, database)
@@ -248,7 +250,7 @@ func TestTheMoveOfARowThatCannotBeWrittenIsNotLostToAnotherProcess(t *testing.T)
 			rows, err := process.DrainSearchItemsQueue(ctx, versions.HeadForm)
 			ended <- drain{rows, err}
 		}()
-		if early, answered := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), pid, ended); answered {
+		if early, answered := awaitBlockedBy(t, database, BackendPID(holder), pid, ended); answered {
 			t.Fatalf("a drain answered %+v while another transaction held the search items lock", early)
 		}
 		return ended
@@ -291,6 +293,7 @@ func TestTheSearchItemsDrainKeepsItsSizeForShortRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	database.locking.Clock = clocktest.New(time.Unix(0, 0).UTC())
 	seedSearchItemsProject(t, database)
 	seedSearchItemsIssue(t, database, 1, "The comments' issue")
@@ -331,6 +334,7 @@ func TestAWaitForTheSearchItemsLockIsNoPartOfABatchsTime(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedSearchItemsProject(t, database)
 	seedSearchItemsIssue(t, database, 1, "The comments' issue")
 	drainSearchItems(t, database)
@@ -357,7 +361,7 @@ func TestAWaitForTheSearchItemsLockIsNoPartOfABatchsTime(t *testing.T) {
 		taken, more, held, err := worker.TryDrainSearchItemsQueue(ctx, versions.HeadForm)
 		ended <- batch{taken, more, held, err}
 	}()
-	if early, answered := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), pid, ended); answered {
+	if early, answered := awaitBlockedBy(t, database, BackendPID(holder), pid, ended); answered {
 		t.Fatalf("the batch answered %+v while another transaction held the search items lock", early)
 	}
 	fake.Advance(time.Minute)

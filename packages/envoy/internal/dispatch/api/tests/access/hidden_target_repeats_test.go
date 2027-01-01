@@ -15,7 +15,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/usecases"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apptest"
 )
 
@@ -119,7 +120,7 @@ func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 func keyedAskWrites() []apitest.AskWrite {
 	keyed := map[string]bool{}
 	for _, route := range apptest.Table(false) {
-		keyed[route.Method+" "+route.Pattern] = core.KeyedMethodForTest(route) && strings.Contains(route.Pattern, "{")
+		keyed[route.Method+" "+route.Pattern] = usecases.KeyedMethodForTest(route) && strings.Contains(route.Pattern, "{")
 	}
 	return slices.DeleteFunc(askWrites(), func(write apitest.AskWrite) bool { return !keyed[write.Route] })
 }

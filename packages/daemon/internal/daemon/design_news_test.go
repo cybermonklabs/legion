@@ -28,6 +28,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/documents"
 )
 
 const (
@@ -42,7 +43,7 @@ var reconcilePair = record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}
 type changeSetDispatch struct {
 	dispatch.Client
 	mu      sync.Mutex
-	answer  func(pair record.VersionPair) (dispatch.ArtifactChanges, error)
+	answer  func(pair record.VersionPair) (documents.ArtifactChanges, error)
 	before  func(artifact string, version int) (int, error)
 	passed  []dispatch.Review
 	changes []record.VersionPair
@@ -54,7 +55,7 @@ func (d *changeSetDispatch) IssueEvent(_ context.Context, key string, id int64) 
 	return dispatchtest.NoStoredEvents(d.t, "changeSetDispatch", key, id)
 }
 
-func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, from, to int) (dispatch.ArtifactChanges, error) {
+func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, from, to int) (documents.ArtifactChanges, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	pair := record.VersionPair{ArtifactID: artifact, From: from, To: to}
@@ -62,9 +63,9 @@ func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, 
 	if d.answer != nil {
 		return d.answer(pair)
 	}
-	return dispatch.ArtifactChanges{ArtifactID: artifact, From: from, To: to,
-		Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}},
-		Blocks:   []dispatch.BlockChange{{ID: "r2", Type: "requirement", Change: dispatch.ChangeChanged}}}, nil
+	return documents.ArtifactChanges{ArtifactID: artifact, From: from, To: to,
+		Sections: []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}},
+		Blocks:   []documents.ArtifactBlockChange{{ID: "r2", Type: "requirement", Change: documents.ChangeChanged}}}, nil
 }
 
 func (d *changeSetDispatch) ApprovedVersionBefore(_ context.Context, artifact string, version int) (int, []dispatch.Review, error) {
@@ -405,12 +406,12 @@ func TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttemp
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
-			r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
+			r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
 				if len(r.client.changes) > tc.refused {
-					return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
-						Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}}, nil
+					return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
+						Sections: []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}}}, nil
 				}
-				return dispatch.ArtifactChanges{}, fmt.Errorf("%w: NOT_FOUND: no route for GET /api/v1/artifacts/%s/changes", dispatch.ErrNoChangesRoute, reconcileDoc)
+				return documents.ArtifactChanges{}, fmt.Errorf("%w: NOT_FOUND: no route for GET /api/v2/artifacts/%s/changes", dispatch.ErrNoChangesRoute, reconcileDoc)
 			}
 
 			attempts := min(tc.refused+1, designChangesAttempts)
@@ -452,8 +453,8 @@ func TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry(t
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
-	r.client.answer = func(record.VersionPair) (dispatch.ArtifactChanges, error) {
-		return dispatch.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v1/artifacts/%s/changes: 404 ARTIFACT_NOT_FOUND: artifact not found",
+	r.client.answer = func(record.VersionPair) (documents.ArtifactChanges, error) {
+		return documents.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v2/artifacts/%s/changes: 404 ARTIFACT_NOT_FOUND: artifact not found",
 			dispatch.ErrDocumentNotFound, reconcileDoc)
 	}
 
@@ -508,8 +509,8 @@ func TestARunOfFailedReadsIsRetriedThenRecordedUnavailable(t *testing.T) {
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
-	r.client.answer = func(record.VersionPair) (dispatch.ArtifactChanges, error) {
-		return dispatch.ArtifactChanges{}, errors.New("dispatch: 500 INTERNAL: the database is restarting")
+	r.client.answer = func(record.VersionPair) (documents.ArtifactChanges, error) {
+		return documents.ArtifactChanges{}, errors.New("dispatch: 500 INTERNAL: the database is restarting")
 	}
 
 	for attempts := range designChangesAttempts - 1 {
@@ -551,8 +552,8 @@ func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T
 	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 	r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
-	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
+	r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
+		return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 	}
 
 	if err := r.reconcile(0); err != nil {
@@ -591,12 +592,12 @@ func TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews(t *test
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		answer dispatch.ArtifactChanges
+		answer documents.ArtifactChanges
 		took   int
 		starts []string
 	}{
-		{name: "an unchanged version", answer: dispatch.ArtifactChanges{Unchanged: true}, took: 5, starts: []string{}},
-		{name: "a changed section", answer: dispatch.ArtifactChanges{Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}},
+		{name: "an unchanged version", answer: documents.ArtifactChanges{Unchanged: true}, took: 5, starts: []string{}},
+		{name: "a changed section", answer: documents.ArtifactChanges{Sections: []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}}},
 			took: 4, starts: []string{reconcileRoot + "/architect@", reconcileRoot + "/reviewer@reviewing", reconcileChild + "/implementer@implementing"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -609,7 +610,7 @@ func TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews(t *test
 			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateWorking, 1)
 			r.holder(reconcileChild, claim.RoleImplementer, supervise.StateWorking, 1)
 			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
-			r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
+			r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
 				answer := tc.answer
 				answer.ArtifactID, answer.From, answer.To = pair.ArtifactID, pair.From, pair.To
 				return answer, nil

@@ -8,6 +8,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/rolestart"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/shellprefix"
 )
 
@@ -33,7 +34,7 @@ func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 		t.Errorf("the agent command ends %q, want %q", argv[max(len(argv)-4, 0):], want)
 	}
 	home := scratchRoot + "/state/implementer"
-	if claude := claudeCodeBinary(home, spec.Generation); !slices.Contains(argv, claude) {
+	if claude := rolestart.ClaudeCodeBinary(home, spec.Generation); !slices.Contains(argv, claude) {
 		t.Errorf("the agent command %q does not run the Claude Code installed under its agent's state home, %s", argv, claude)
 	}
 	start := launcherCommand(l, r)
@@ -68,7 +69,7 @@ func TestTwoClaimsOfOneRoleKeepTwoStateHomes(t *testing.T) {
 		if got := startEnv(start)["XDG_STATE_HOME"]; got != tc.home {
 			t.Errorf("%s on the role %s is told XDG_STATE_HOME=%q, want %q", tc.spec.Claim, tc.spec.Role, got, tc.home)
 		}
-		genDir := pluginGenDir(tc.home, tc.spec.Generation)
+		genDir := rolestart.PluginGenDir(tc.home, tc.spec.Generation)
 		if !slices.ContainsFunc(start.Argv, func(arg string) bool {
 			return strings.Contains(arg, "mkdir -p -- "+shellprefix.Literal(genDir))
 		}) {

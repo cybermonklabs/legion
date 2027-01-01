@@ -52,11 +52,13 @@ func requireAskReaches(t *testing.T, handler http.Handler, roster *apitest.FakeR
 	}
 	for askID, want := range expected {
 		before := lookups()
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice")
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID+"?include=thread", nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read %s ask: status=%d body=%s", want.name, read.Code, read.Body.String())
 		}
-		if got := apitest.DecodeBody[testserver.AskReachRead](t, read); !got.Matches(want.want) {
+		if got := apitest.DecodeBody[struct {
+			Thread testserver.AskReachRead `json:"thread"`
+		}](t, read).Thread; !got.Matches(want.want) {
 			t.Fatalf("%s: ask read %s, want %s", want.name, got, want.want)
 		}
 		wantCalls := int32(0)
@@ -69,19 +71,15 @@ func requireAskReaches(t *testing.T, handler http.Handler, roster *apitest.FakeR
 	}
 
 	before := lookups()
-	inbox := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
-	if inbox.Code != http.StatusOK {
-		t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
-	}
+	inboxRows := inboxAsks[struct {
+		ID     string                  `json:"id"`
+		Thread testserver.AskReachRead `json:"thread"`
+	}](t, handler, "alice")
 	if roster != nil {
 		if calls := lookups() - before; calls != 1 {
 			t.Fatalf("an inbox read made %d listener calls, want 1 for every routed ask on it", calls)
 		}
 	}
-	inboxRows := apitest.DecodeBody[[]struct {
-		ID     string                  `json:"id"`
-		Thread testserver.AskReachRead `json:"thread"`
-	}](t, inbox)
 	seen := map[string]bool{}
 	for _, row := range inboxRows {
 		want, ok := expected[row.ID]
@@ -101,7 +99,7 @@ func requireAskReaches(t *testing.T, handler http.Handler, roster *apitest.FakeR
 		if want.issueKey == "" {
 			continue
 		}
-		rows := listIssueAskRows(t, handler, want.issueKey, "?thread=1")
+		rows := listIssueAskRows(t, handler, want.issueKey, "?include=thread")
 		if len(rows) != 1 || rows[0].ID != askID || rows[0].Thread == nil {
 			t.Fatalf("%s: issue ask list = %#v, want its one ask with a thread", want.name, rows)
 		}
@@ -151,7 +149,7 @@ func TestAskReadsCarryTheIssueClaimantAndRoute(t *testing.T) {
 	})
 
 	artifact := testserver.CreateProjectDocument(t, handler, "TEST", "Design notes", "# Design notes\n")
-	documentAsk := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/asks", map[string]any{
+	documentAsk := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact.ID+"/asks", map[string]any{
 		"question": "Document question", "actor": apitest.SessionActor(),
 	})
 	if documentAsk.Code != http.StatusCreated {

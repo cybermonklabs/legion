@@ -175,7 +175,7 @@ func freshSessionCases() []freshSessionCase {
 			},
 		},
 		{
-			name: "a failed phase worker", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1,
+			name: "an exhausted phase worker", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1,
 			start: func(t *testing.T, h *harness) claim.Token {
 				t.Helper()
 				token := readyImplementer(t, h)
@@ -191,8 +191,8 @@ func freshSessionCases() []freshSessionCase {
 				}); err == nil {
 					t.Fatal("the relaunches the runtime refused answered no error")
 				}
-				if got := m.Claim().State; got != supervise.StateFailed {
-					t.Fatalf("the worker is %s, want failed", got)
+				if got := m.Claim().State; got != supervise.StateExhausted {
+					t.Fatalf("the worker is %s, want exhausted: its relaunches ran out", got)
 				}
 				return token
 			},

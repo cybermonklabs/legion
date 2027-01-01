@@ -2,6 +2,8 @@ package conversations
 
 import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
@@ -11,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/issues/{key}/messages", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Post a message on an issue, a bearer naming its session in actor. " +
-			core.ProjectNamesDescription + core.LimitedLinkMentionDescription +
+			issuekit.ProjectNamesDescription + issuekit.LimitedLinkMentionDescription +
 			"A reply names the message of this issue it answers in in_reply_to and " +
 			"one block of it in in_reply_to_block; target (role:<name> or session:<id>) with delivery (btw, aside or " +
 			"steer) delivers it, and a person's reply that names no target is delivered as its thread was; urgency is " +
@@ -26,8 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:      core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
 		Delegation: core.DelegationIssueMessageForAPI,
 		Scope:      core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Replay:      core.ReplayRecovered(s, (&Server{Server: s}).replayIssueMessage),
-		Refusals:    core.MessageWriteRefusals(core.IssueMissingRefusal, core.OwnerBusyRefusal, core.RecoveryUnreadableRefusal),
-		RefusalForm: core.RefusalProblem,
+		Replay:   core.ReplayRecovered(s, (&Server{Server: s}).replayIssueMessage),
+		Refusals: MessageWriteRefusals(documentkit.IssueMissingRefusal, core.OwnerBusyRefusal, RecoveryUnreadableRefusal),
 	}
 })

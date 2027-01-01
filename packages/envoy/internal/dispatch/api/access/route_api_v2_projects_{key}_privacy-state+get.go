@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/privacy-state", Caller: core.CallerRule{Kind: core.CallerPrivacyStoreForAPI},
+		Method: http.MethodGet, Pattern: "/projects/{key}/privacy-state", Caller: core.CallerRule{Kind: core.CallerPrivacyStoreForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI, PrivacyStoresReach: true,
 		Description: "Read the project's current privacy state and revision from the database. " +
 			"Only a verified service account listed in DISPATCH_PRIVACY_STORES can read it. " +

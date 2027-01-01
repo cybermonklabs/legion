@@ -16,6 +16,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubauthority"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/issues"
@@ -110,7 +111,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	owner, name, _ = strings.Cut(repository, "/")
 	warn := func(message string, err error) {
 		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClient(w, err) {
-			slog.Warn(message, "repository", repository, "blob", query.Blob, "error", err)
+			slog.Warn(message, append([]any{"repository", repository, "blob", query.Blob}, apirefusal.LogFields(err)...)...)
 		}
 	}
 	reader, as, err := s.snippetReader(r, caller, human)
@@ -161,7 +162,10 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
-		if err := s.recheckSnippetAuthority(r.Context(), pool, repository, owner, name, reader, as, verdict); err != nil {
+		endWait := s.TimeGitHubSnippetWait(snippetWaitRecheck)
+		err = s.recheckSnippetAuthority(r.Context(), pool, repository, owner, name, reader, as, verdict)
+		endWait()
+		if err != nil {
 			warn("dispatch: the authority of a GitHub snippet's repository could not be checked again", err)
 			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return

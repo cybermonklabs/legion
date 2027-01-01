@@ -2,25 +2,27 @@ package session
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 type stopScopeRig struct {
 	r     *SessionRegistry
 	known *KnownSessions
+	clock *clocktest.Fake
 }
 
 const stopScopeSession, stopScopePrincipal = "ses_stop_scope", "person:ada@example.com"
 
 func newStopScopeRig(t *testing.T) stopScopeRig {
 	t.Helper()
-	clock := time.Now()
-	now := func() time.Time { return clock }
-	return stopScopeRig{r: openBindingRegistry(t, setupNATS(t), WithSessionClock(now)), known: openKnown(t, now)}
+	clock := clocktest.New(time.Now())
+	return stopScopeRig{r: openBindingRegistry(t, setupNATS(t), WithSessionClock(clock.Now)), known: openKnown(t, clock.Now), clock: clock}
 }
 
 func (s stopScopeRig) registers(t *testing.T, admission string, projects ...string) {
@@ -38,22 +40,58 @@ func (s stopScopeRig) registers(t *testing.T, admission string, projects ...stri
 	})
 }
 
-func (s stopScopeRig) claimsLive(t *testing.T, projects ...string) ClaimRegistration {
+func (s stopScopeRig) refreshes(t *testing.T) ClaimRegistration {
 	t.Helper()
 	_, _, registration, err := s.r.PutClearingGap(testwait.Context(t), stopScopeSession, "edge-a", true)
 	if err != nil {
 		t.Fatalf("refresh the session for the claim: %v", err)
 	}
-	if err := s.r.ClaimCredentialWithin(testwait.Context(t), stopScopeSession, registration, TokenProjects{Named: projects}, true); err != nil {
+	return registration
+}
+
+func (s stopScopeRig) recordsLive(t *testing.T, registration ClaimRegistration, projects ...string) {
+	t.Helper()
+	if _, err := s.r.ClaimCredentialWithin(testwait.Context(t), stopScopeSession, registration, TokenProjects{Named: projects}, true); err != nil {
 		t.Fatalf("write the claim's credential: %v", err)
 	}
+}
+
+func (s stopScopeRig) claimsLive(t *testing.T, projects ...string) ClaimRegistration {
+	t.Helper()
+	registration := s.refreshes(t)
+	s.recordsLive(t, registration, projects...)
 	return registration
+}
+
+// renewsAsTheReleaseBefore renews the session's entry as a listener of the release before does: with
+// the time of its clock, also where the entry has a later one.
+func (s stopScopeRig) renewsAsTheReleaseBefore(t *testing.T) int64 {
+	t.Helper()
+	at := s.clock.Now().UnixMilli()
+	if _, err := s.r.rewriteStoredEntry(testwait.Context(t), stopScopeSession, "renew it", nil, func(entry *SessionEntry) bool {
+		entry.UpdatedAt, entry.CredentialAt = at, at
+		return true
+	}, nil); err != nil {
+		t.Fatalf("renew the session's entry: %v", err)
+	}
+	return at
 }
 
 func (s stopScopeRig) claimsKnown(t *testing.T, registration ClaimRegistration, projects ...string) {
 	t.Helper()
+	s.claimsKnownPausing(t, registration, func() {}, projects...)
+}
+
+func (s stopScopeRig) claimsKnownPausing(t *testing.T, registration ClaimRegistration, pause func(), projects ...string) {
+	t.Helper()
+	paused := false
 	live := func(ctx context.Context) (SessionEntry, bool, error) {
-		return s.r.StoredByWriter(ctx, stopScopeSession)
+		entry, found, err := s.r.StoredByWriter(ctx, stopScopeSession)
+		if !paused {
+			paused = true
+			pause()
+		}
+		return entry, found, err
 	}
 	if err := s.known.RecordClaimScopeWithin(testwait.Context(t), stopScopeSession, TokenProjects{Named: projects}, registration, live, nil); err != nil {
 		t.Fatalf("write the claim's scope on the known-session record: %v", err)
@@ -86,6 +124,283 @@ func TestAClaimsScopeSurvivesACleanStopBetweenItsTwoWrites(t *testing.T) {
 	s.claimsKnown(t, claim, "PRIV")
 	touch()
 	s.requireScope(t, "PRIV")
+}
+
+// TestAClaimThatEndsAfterAStopLeavesTheLaterClaimsScope: a claim whose token names INFRA and PRIV has
+// written its projects on the session's entry, and a later claim whose token names PRIV alone has
+// written both. The session stops. The first claim then ends, and the stopped session stays one of
+// PRIV, which a token of INFRA alone does not see.
+func TestAClaimThatEndsAfterAStopLeavesTheLaterClaimsScope(t *testing.T) {
+	t.Parallel()
+	s := newStopScopeRig(t)
+	s.registers(t, "admission-a", "INFRA", "PRIV")
+	first := s.claimsLive(t, "INFRA", "PRIV")
+	s.claimsKnown(t, s.claimsLive(t, "PRIV"), "PRIV")
+	touch := s.stops(t)
+	s.claimsKnown(t, first, "INFRA", "PRIV")
+	touch()
+	s.requireScope(t, "PRIV")
+}
+
+// TestAClaimPausedAfterItsLookAtTheEntryLeavesTheScopeOfWhatCameNext: a claim whose token names INFRA
+// and PRIV has read the session's entry and is about to write its scope on the record, which names PRIV
+// alone. What comes next names PRIV alone too, so it finds the record as it would write it. The claim
+// then goes on, and the record stays one of PRIV, which a token of INFRA alone does not see.
+func TestAClaimPausedAfterItsLookAtTheEntryLeavesTheScopeOfWhatCameNext(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		registered bool
+		next       func(t *testing.T, s stopScopeRig)
+	}{
+		{"a later claim and a stop", false, func(t *testing.T, s stopScopeRig) {
+			s.claimsKnown(t, s.claimsLive(t, "PRIV"), "PRIV")
+			s.stops(t)
+		}},
+		{"a later claim that the stop overtakes", false, func(t *testing.T, s stopScopeRig) {
+			s.claimsLive(t, "PRIV")
+			s.stops(t)
+		}},
+		{"a later registration", true, func(t *testing.T, s stopScopeRig) { s.registers(t, "admission-b", "PRIV") }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStopScopeRig(t)
+			s.registers(t, "admission-a", "PRIV")
+			if !row.registered {
+				s.claimsKnown(t, s.claimsLive(t, "PRIV"), "PRIV")
+			}
+			paused := s.claimsLive(t, "INFRA", "PRIV")
+			s.claimsKnownPausing(t, paused, func() { row.next(t, s) }, "INFRA", "PRIV")
+			s.requireScope(t, "PRIV")
+		})
+	}
+}
+
+// TestAClaimsSecondLookLeavesTheRecordOfAnotherPerson: a claim has written its projects on the record
+// and is about to look at the entry again. Another person's registration clears the record, before the
+// claim's check or after its write, and stores its entry between the claim's two looks. The claim
+// writes nothing more. So a cleared record still names the entry that was replaced, and the new one is
+// known as the later. The registration then records itself. Where the claim's first write came after
+// its clear, that is refused, and the registration has to clear the record again.
+func TestAClaimsSecondLookLeavesTheRecordOfAnotherPerson(t *testing.T) {
+	t.Parallel()
+	const next = "person:grace@example.com"
+	for _, row := range []struct {
+		name                   string
+		clearedFirst, recorded bool
+	}{
+		{name: "cleared after the claim's write"},
+		{name: "cleared before the claim's check", clearedFirst: true},
+		{name: "recorded before the claim's second look", recorded: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStopScopeRig(t)
+			ctx := testwait.Context(t)
+			s.registers(t, "admission-a", "INFRA")
+			credential := func(ctx context.Context) EntryCredential {
+				held, err := s.r.ReadCredential(ctx, stopScopeSession)
+				if err != nil {
+					t.Errorf("read the entry's credential: %v", err)
+				}
+				return held
+			}
+			revision := func() uint64 {
+				t.Helper()
+				stored, err := s.known.watch().KV().ReadFromLeader(ctx, stopScopeSession)
+				if err != nil {
+					t.Fatalf("read the known-session record's revision: %v", err)
+				}
+				return stored.Revision
+			}
+			var admitted Admission
+			clears := func() {
+				t.Helper()
+				var err error
+				if admitted, err = s.known.AdmitRegistration(ctx, stopScopeSession, next, nil, func(Admission) (StandingEntry, error) { return credential, nil }); err != nil {
+					t.Fatalf("clear the record for the other person: %v", err)
+				}
+			}
+			records := func() {
+				t.Helper()
+				if err := s.known.RecordRegistrationWithin(ctx, admitted, scoped(stopScopeSession, next, []string{"PUB"}), nil); err != nil {
+					t.Errorf("the other person's registration could not record itself: %v", err)
+				}
+			}
+			if row.clearedFirst {
+				clears()
+			}
+			checked, err := s.known.AdmitRegistration(ctx, stopScopeSession, stopScopePrincipal, nil, nil)
+			if err != nil {
+				t.Fatalf("check whose the claim's record is: %v", err)
+			}
+			claim := s.claimsLive(t, "INFRA", "PRIV").WithAuthority(checked)
+			var left uint64
+			looks := 0
+			live := func(ctx context.Context) (SessionEntry, bool, error) {
+				if looks++; looks == 2 {
+					if !row.clearedFirst {
+						clears()
+					}
+					entry := SessionEntry{MachineID: "edge-a", Projects: []string{"PUB"}, BrokerToken: true, AdmissionToken: "admission-b"}
+					if _, _, err := s.r.PutWithin(ctx, stopScopeSession, entry, nil); err != nil {
+						return SessionEntry{}, false, err
+					}
+					if row.recorded {
+						records()
+					}
+					left = revision()
+				}
+				return s.r.StoredByWriter(ctx, stopScopeSession)
+			}
+			if err := s.known.RecordClaimScopeWithin(ctx, stopScopeSession, TokenProjects{Named: []string{"INFRA", "PRIV"}}, claim, live, nil); err != nil {
+				t.Fatalf("write the claim's scope on the known-session record: %v", err)
+			}
+			if looks < 2 {
+				t.Fatalf("the claim looked at the entry %d times, so nothing came between its write and its second look", looks)
+			}
+			if now := revision(); now != left {
+				t.Errorf("the claim wrote on the other person's record: revision %d, want %d", now, left)
+			}
+			if !row.recorded {
+				_, unnamed, err := s.known.JudgeRegistration(ctx, stopScopeSession, stopScopePrincipal, nil)
+				if err != nil {
+					t.Fatalf("judge a registration while the other person's runs: %v", err)
+				}
+				if !unnamed.Precedes(credential(ctx)) {
+					t.Error("the cleared record names the other person's entry as the one that was replaced")
+				}
+			}
+			if row.clearedFirst {
+				if err := s.known.RecordRegistrationWithin(ctx, admitted, scoped(stopScopeSession, next, []string{"PUB"}), nil); !errors.Is(err, ErrPrincipalUnrecorded) {
+					t.Errorf("the other person's registration recorded itself over the claim's write: %v", err)
+				}
+				clears()
+				records()
+			}
+			if !row.recorded && !row.clearedFirst {
+				records()
+			}
+			s.requireScope(t, "PUB")
+		})
+	}
+}
+
+// TestALandedClaimRecordsItsProjectsUnlessALaterOneDid: claims of one session refresh its entry one
+// after the other, and those that land record their projects in any order. The entry, the session's
+// record and the stopped session name the projects of the latest that landed. A later one that is
+// refused has refreshed the entry too, and takes nothing from the ones before it. So it is where the
+// entry's time was set back to that of an earlier claim.
+func TestALandedClaimRecordsItsProjectsUnlessALaterOneDid(t *testing.T) {
+	t.Parallel()
+	both, infra, priv := []string{"INFRA", "PRIV"}, []string{"INFRA"}, []string{"PRIV"}
+	for _, row := range []struct {
+		name    string
+		had     []string
+		claims  [][]string
+		records []int
+		setBack bool
+		want    []string
+	}{
+		{name: "a claim with fewer projects before a refused one", had: both, claims: [][]string{priv, nil}, records: []int{0}, want: priv},
+		{name: "a claim with more projects before a refused one", had: infra, claims: [][]string{both, nil}, records: []int{0}, want: both},
+		{name: "two claims before a refused one", had: both, claims: [][]string{infra, priv, nil}, records: []int{0, 1}, want: priv},
+		{name: "two claims before a refused one, the later records first", had: both, claims: [][]string{infra, priv, nil}, records: []int{1, 0}, want: priv},
+		{name: "the entry's time is set back to the earlier claim's", had: both, claims: [][]string{infra, priv}, records: []int{1, 0}, setBack: true, want: priv},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStopScopeRig(t)
+			s.registers(t, "admission-a", row.had...)
+			var refreshed []ClaimRegistration
+			for range row.claims {
+				refreshed = append(refreshed, s.refreshes(t))
+			}
+			for i, claim := range row.records {
+				if row.setBack && i == len(row.records)-1 {
+					s.clock.Advance(time.UnixMilli(refreshed[claim].UpdatedAt).Sub(time.UnixMilli(s.clock.Now().UnixMilli())))
+					if at := s.renewsAsTheReleaseBefore(t); at != refreshed[claim].UpdatedAt {
+						t.Fatalf("the renewal stamped the entry %d, want the earlier claim's %d", at, refreshed[claim].UpdatedAt)
+					}
+				}
+				s.recordsLive(t, refreshed[claim], row.claims[claim]...)
+				s.claimsKnown(t, refreshed[claim], row.claims[claim]...)
+			}
+			entry, found, err := s.r.StoredByWriter(testwait.Context(t), stopScopeSession)
+			if err != nil || !found || !entry.CredentialRecorded() || !slices.Equal(entry.Projects, row.want) {
+				t.Errorf("the entry names %v (recorded %t, found %t, %v), want %v", entry.Projects, entry.CredentialRecorded(), found, err, row.want)
+			}
+			s.requireScope(t, row.want...)
+			s.stops(t)()
+			s.requireScope(t, row.want...)
+		})
+	}
+}
+
+// TestTheEarlierOfTwoClaimsInOneMillisecondLeavesTheLatersCredential: two claims refresh the session's
+// entry in one millisecond, and the later one records its credential first. The earlier one then
+// records none.
+func TestTheEarlierOfTwoClaimsInOneMillisecondLeavesTheLatersCredential(t *testing.T) {
+	t.Parallel()
+	s := newStopScopeRig(t)
+	ctx := testwait.Context(t)
+	s.registers(t, "admission-a", "INFRA", "PRIV")
+	_, _, earlier, err := s.r.PutClearingGap(ctx, stopScopeSession, "edge-a", true)
+	if err != nil {
+		t.Fatalf("refresh the session for the earlier claim: %v", err)
+	}
+	later := s.claimsLive(t, "PRIV")
+	if claimed, err := s.r.ClaimCredentialWithin(ctx, stopScopeSession, earlier, TokenProjects{Named: []string{"INFRA", "PRIV"}}, true); err != nil || claimed != (ClaimedCredential{LaterClaimAt: later.UpdatedAt}) {
+		t.Fatalf("the earlier claim's credential: %+v, %v; want the later one's of %d kept", claimed, err, later.UpdatedAt)
+	}
+	if entry, found, err := s.r.StoredByWriter(ctx, stopScopeSession); err != nil || !found || !slices.Equal(entry.Projects, []string{"PRIV"}) {
+		t.Fatalf("the entry names %v (found %t, %v), want the later claim's PRIV", entry.Projects, found, err)
+	}
+}
+
+// TestAStopRecordsNoScopeWhereABrokerTokensEntryHasNone: a registration refused for its topics has
+// narrowed the projects of the session's entry, and none is left on it after that or after a claim
+// of no project. The stopped session's record then names none either, though it named more before.
+func TestAStopRecordsNoScopeWhereABrokerTokensEntryHasNone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		kept   []string
+		claims bool
+	}{
+		{"the narrowing left one project and a claim of none followed", []string{"PRIV"}, true},
+		{"the narrowing left none", nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStopScopeRig(t)
+			s.registers(t, "admission-a", "INFRA", "PRIV")
+			held, err := s.r.ReadCredential(testwait.Context(t), stopScopeSession)
+			if err != nil {
+				t.Fatalf("read the entry's credential: %v", err)
+			}
+			if narrowed, err := s.r.NarrowTokenProjectsWithin(testwait.Context(t), stopScopeSession, held, TokenProjects{Named: row.kept}, time.Second, false); err != nil || narrowed.Mark == 0 {
+				t.Fatalf("narrow the entry's projects to %v: mark %d, %v", row.kept, narrowed.Mark, err)
+			}
+			var claim ClaimRegistration
+			if row.claims {
+				claim = s.claimsLive(t)
+			}
+			touch := s.stops(t)
+			if row.claims {
+				s.claimsKnown(t, claim)
+			}
+			touch()
+			record, found, err := s.known.Read(testwait.Context(t), stopScopeSession)
+			if err != nil || !found {
+				t.Fatalf("read the known-session record: found %t, %v", found, err)
+			}
+			if record.ScopeRecorded() || len(record.ScopeProjects()) != 0 {
+				t.Errorf("the stopped session's record is scoped to %v (recorded %t), want none", record.ScopeProjects(), record.ScopeRecorded())
+			}
+		})
+	}
 }
 
 func TestAStopAndAClaimOfAnOlderRegistrationLeaveANewerRegistrationsScope(t *testing.T) {
@@ -231,4 +546,49 @@ func TestAStopOfALiveRegistrationWhoseRecordNamesAnotherDeletesIt(t *testing.T) 
 	if err != nil || record.Scope == nil || record.Scope.Registration() != "admission-b" {
 		t.Errorf("the stopped session's record names registration %q (%v), want B's admission-b", record.Scope.Registration(), err)
 	}
+}
+
+// TestAnEarlierClaimRecordsNothingAfterARenewalOnAClockBehindIt: a claim has refreshed the session's
+// entry, and an edge listener whose clock is behind that time renews it. A later claim refreshes the
+// entry too and records its projects. The first one records last and leaves them.
+func TestAnEarlierClaimRecordsNothingAfterARenewalOnAClockBehindIt(t *testing.T) {
+	t.Parallel()
+	s := newStopScopeRig(t)
+	s.registers(t, "admission-a", "INFRA", "PRIV")
+	s.refreshes(t)
+	earlier := s.refreshes(t)
+	if behind := s.clock.Now().UnixMilli(); behind >= earlier.UpdatedAt-1 {
+		t.Fatalf("the clock reads %d, want it at least two behind the claim's %d", behind, earlier.UpdatedAt)
+	}
+	if at, err := s.r.RenewWithin(testwait.Context(t), stopScopeSession, func(SessionEntry) bool { return true }, nil); err != nil || at != earlier.UpdatedAt {
+		t.Errorf("the renewal stamped the entry %d (%v), want the claim's %d kept", at, err, earlier.UpdatedAt)
+	}
+	s.claimsKnown(t, s.claimsLive(t, "PRIV"), "PRIV")
+	s.recordsLive(t, earlier, "INFRA")
+	s.claimsKnown(t, earlier, "INFRA")
+	entry, found, err := s.r.StoredByWriter(testwait.Context(t), stopScopeSession)
+	if err != nil || !found || !slices.Equal(entry.Projects, []string{"PRIV"}) {
+		t.Errorf("the entry names %v (found %t, %v), want the later claim's PRIV", entry.Projects, found, err)
+	}
+	s.requireScope(t, "PRIV")
+}
+
+// TestAClaimRecordsItsProjectsAfterARenewalSetTheEntrysTimeBack: a listener of the release before renews
+// the entry with a time before that of the last claim that recorded its projects. The next claim is
+// still the later one.
+func TestAClaimRecordsItsProjectsAfterARenewalSetTheEntrysTimeBack(t *testing.T) {
+	t.Parallel()
+	s := newStopScopeRig(t)
+	s.registers(t, "admission-a", "INFRA", "PRIV")
+	s.claimsLive(t, "INFRA")
+	recorded := s.claimsLive(t, "INFRA")
+	if at := s.renewsAsTheReleaseBefore(t); at >= recorded.UpdatedAt-1 {
+		t.Fatalf("the renewal stamped the entry %d, want a time at least two before the claim's %d", at, recorded.UpdatedAt)
+	}
+	s.claimsKnown(t, s.claimsLive(t, "PRIV"), "PRIV")
+	entry, found, err := s.r.StoredByWriter(testwait.Context(t), stopScopeSession)
+	if err != nil || !found || !slices.Equal(entry.Projects, []string{"PRIV"}) {
+		t.Errorf("the entry names %v (found %t, %v), want the last claim's PRIV", entry.Projects, found, err)
+	}
+	s.requireScope(t, "PRIV")
 }

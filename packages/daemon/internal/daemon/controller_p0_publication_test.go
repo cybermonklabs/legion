@@ -18,6 +18,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/legion"
 )
 
 func TestControllerPublicationSendsTheSessionOnlyUnderControllerP0(t *testing.T) {
@@ -43,13 +44,13 @@ func TestControllerPublicationSendsTheSessionOnlyUnderControllerP0(t *testing.T)
 			runner.controllerP0 = tc.on
 			var publications int
 			var sent dispatch.ProjectControllerPublication
-			runner.putProjectController = func(_ context.Context, project string, publication dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error) {
+			runner.putProjectController = func(_ context.Context, project string, publication dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error) {
 				if project != "LEGION" {
 					t.Fatalf("published to project %s, want LEGION", project)
 				}
 				publications++
 				sent = publication
-				return dispatch.ProjectControllerRecord{Session: sent.Session, StatusSession: sent.StatusSession, Revision: &sent.Revision}, nil
+				return legion.ProjectControllerRecord{Session: sent.Session, StatusSession: sent.StatusSession, Revision: &sent.Revision}, nil
 			}
 			if err := runner.publishProjectController(t.Context(), "LEGION"); err != nil {
 				t.Fatalf("publish the controller: %v", err)
@@ -79,7 +80,7 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 		t.Helper()
 		dispatchCallAs(t, board.base, method, path, body, answer, asPerson)
 	}
-	person(http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Publication proof"}, nil)
+	person(http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Publication proof"}, nil)
 	var parent, child scratchIssue
 	person(http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "Maintain the release manifest"}, &parent)
 	person(http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "Verify the installer checksum", "parent": parent.Key}, &child)
@@ -107,7 +108,7 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 	if err := runner.publishProjectController(ctx, project); err != nil {
 		t.Fatalf("publish the default controller to scratch Dispatch: %v", err)
 	}
-	var published dispatch.ProjectControllerRecord
+	var published legion.ProjectControllerRecord
 	person(http.MethodGet, "/api/v1/projects/"+project+"/controller", nil, &published)
 	if published.Session != nil || published.Revision == nil || *published.Revision <= 0 {
 		t.Fatalf("default publication returned %+v, want a positive revision without a P0 binding", published)

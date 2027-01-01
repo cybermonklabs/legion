@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The daemon's /state waiting line shows the ranked place of ready task work alongside new starts.
+time: 2026-12-31T07:30:28Z
+custom:
+  Issue: INFRA-9347

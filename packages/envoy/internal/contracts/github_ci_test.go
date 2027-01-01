@@ -152,10 +152,17 @@ func TestACICopyWithoutItsStoredBodyIsTheSameMessage(t *testing.T) {
 			if err != nil {
 				t.Fatalf("UNKNOWN: the fixture's delivery has no receipt: %v", err)
 			}
-			reference := GitHubCICopyReference(copied, receipt)
+			const place = 11
+			reference, err := GitHubCICopyReference(copied, receipt, place)
+			if err != nil {
+				t.Fatal(err)
+			}
 			named, ok := DecodeGitHubCICopyReference(reference.Topic, reference)
 			if !ok {
 				t.Fatalf("UNKNOWN: the reference %+v cannot be read", reference)
+			}
+			if named.ReceiptSequence != place {
+				t.Errorf("the reference names its receipt at %d, want %d", named.ReceiptSequence, place)
 			}
 			got := GitHubCICopyWithoutBody(reference, named)
 			if err := got.Validate(); err != nil {

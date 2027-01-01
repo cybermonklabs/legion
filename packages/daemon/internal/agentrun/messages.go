@@ -1,0 +1,364 @@
+package agentrun
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/acphub"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/journal"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/backoff"
+	"github.com/cybermonklabs/legion/packages/envoy/acpclient"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
+)
+
+const (
+	slowestLate = 10 * time.Second
+	mostLost    = 3
+)
+
+type message struct {
+	actor   string
+	blocks  []acp.ContentBlock
+	turn    *turn
+	going   bool
+	steered bool
+	unsure  bool
+}
+
+func (a asked) firstWriter(m acphub.Message) string {
+	if known := a.journal.Message(m.ID); known.State != "" {
+		return known.Actor
+	}
+	return m.Actor
+}
+
+func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.SteeringResult, refusal *acp.RequestError) {
+	if refusal := a.refuses(m); refusal != nil {
+		return answer, refusal
+	}
+	m.Actor, m.Blocks = a.firstWriter(m), a.taken(m.Blocks)
+	for {
+		in, refusal := a.wentIn(ctx, m)
+		switch {
+		case refusal != nil:
+			return answer, refusal
+		case in:
+			return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
+		}
+		a.mu.Lock()
+		changed, t := a.changed, a.turn
+		switch {
+		case a.messages[m.ID] != nil:
+			a.mu.Unlock()
+			continue
+		case a.free():
+			answer = legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}
+			if a.stopHolds(m.ID) {
+				answer.Reason = legionacp.ReasonStopped
+			}
+			a.mu.Unlock()
+			return answer, nil
+		case t == nil || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram:
+			a.mu.Unlock()
+			if refusal := await(ctx, changed); refusal != nil {
+				return answer, refusal
+			}
+			continue
+		case a.commands[commandIn(m.Blocks)], a.journal.Message(m.ID).Alone:
+			a.mu.Unlock()
+			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonCommand}, nil
+		}
+		if err := a.failure(a.journal.Steer(m.ID, m.Actor, wordsOf(m.Blocks))); err != nil {
+			a.mu.Unlock()
+			return answer, internal(err)
+		}
+		held := &message{actor: m.Actor, blocks: m.Blocks, turn: t, going: true, steered: true}
+		a.messages[m.ID] = held
+		session := a.session
+		a.mu.Unlock()
+
+		err := session.Steer(a.life, m.Blocks, nil)
+		took := err == nil || errors.Is(err, acpclient.ErrSteerStartedTurn)
+		a.mu.Lock()
+		if took {
+			held.going = false
+			a.hub.Message(m)
+			a.watchers.Go(func() { a.watchFor(t, m.ID) })
+		} else {
+			delete(a.messages, m.ID)
+		}
+		a.notify()
+		a.mu.Unlock()
+		switch {
+		case took:
+			return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
+		case !errors.Is(err, acpclient.ErrIdle) && !errors.Is(err, acpclient.ErrNoSteering) && !errors.Is(err, acpclient.ErrSteerRefused):
+			return answer, internal(err)
+		}
+	}
+}
+
+func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *acp.RequestError) {
+	if refusal := a.refuses(m); refusal != nil {
+		return "", refusal
+	}
+	m.Actor, m.Blocks = a.firstWriter(m), a.taken(m.Blocks)
+	for {
+		in, refusal := a.wentIn(ctx, m)
+		if refusal != nil {
+			return "", refusal
+		}
+		a.mu.Lock()
+		changed, t, held := a.changed, a.turn, a.messages[m.ID]
+		switch {
+		case held != nil:
+		case in && t != nil && t.id == a.journal.Message(m.ID).Turn:
+			held = &message{turn: t}
+		case in:
+			a.mu.Unlock()
+			return a.stopReason(a.journal.Message(m.ID).Turn), nil
+		case a.free() && a.stopHolds(m.ID):
+			a.mu.Unlock()
+			return "", acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonStopped})
+		case a.free() && !a.owes():
+			held = &message{actor: m.Actor, blocks: m.Blocks}
+			a.messages[m.ID] = held
+			kind := journal.KindWork
+			if commandIn(m.Blocks) == "compact" {
+				kind = journal.KindCompact
+			}
+			if err := a.begin(kind, m.ID, m.Blocks); err != nil {
+				delete(a.messages, m.ID)
+				a.mu.Unlock()
+				return "", internal(err)
+			}
+		case t != nil:
+			a.mu.Unlock()
+			return "", acp.NewInvalidRequest(map[string]string{"reason": "session_busy", "turn": t.id})
+		default:
+			a.mu.Unlock()
+			if refusal := await(ctx, changed); refusal != nil {
+				return "", refusal
+			}
+			continue
+		}
+		a.mu.Unlock()
+		if refusal := await(ctx, held.turn.done); refusal != nil {
+			return "", refusal
+		}
+		return held.turn.stopReason(), nil
+	}
+}
+
+func (r *runner) stopHolds(id string) bool {
+	if !r.journal.Message(id).Dropped {
+		return false
+	}
+	r.hub.MessageState(id, legionacp.MessageDropped)
+	return true
+}
+
+func (r *runner) stopReason(turn string) acp.StopReason {
+	if end, known := r.journal.End(turn); known {
+		return stopReason(end.Ending)
+	}
+	return acp.StopReasonEndTurn
+}
+
+func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.RequestError) {
+	for looked := false; ; {
+		a.mu.Lock()
+		changed, held, saved := a.changed, a.messages[m.ID], a.journal.Message(m.ID)
+		runs := a.turn != nil && a.turn.id == saved.Turn
+		switch {
+		case a.closing || a.session == nil:
+			a.mu.Unlock()
+			return false, acp.NewInternalError(map[string]string{"reason": legionacp.ErrSessionEnded})
+		case saved.State == journal.MessageStarted, a.saved[m.ID]:
+			if !looked {
+				a.hub.MessageState(m.ID, legionacp.MessageSaved)
+			}
+			a.mu.Unlock()
+			return true, nil
+		case held != nil && !held.going && (held.turn.runs() || !saved.Dropped):
+			a.mu.Unlock()
+			return true, nil
+		case held == nil && saved.State == journal.MessageUnknown:
+			a.mu.Unlock()
+			return false, nil
+		}
+		a.mu.Unlock()
+		switch {
+		case held != nil || runs:
+			if refusal := await(ctx, changed); refusal != nil {
+				return false, refusal
+			}
+		case looked:
+			return false, internal(errors.New("the conversation cannot be read"))
+		case a.absent(launcherwire.TurnRequest{Message: m.ID, Blocks: m.Blocks}, saved):
+			if saved.Lost >= mostLost {
+				return false, a.refuse(m, legionacp.ReasonProgramDied)
+			}
+			return false, nil
+		default:
+			looked = true
+		}
+	}
+}
+
+func (r *runner) watchFor(t *turn, id string) {
+	most, late, newest := slowestLook, 0, ""
+	for wait := firstLook; ; wait = min(2*wait, most) {
+		over, end := !t.runs(), r.newestEnd()
+		shown, read := r.look(t, id)
+		if shown {
+			return
+		}
+		if over {
+			if end != newest {
+				most, late, newest, wait = slowestLook, 0, end, firstLook
+			}
+			if late++; r.settle(t, id, late, read) {
+				return
+			}
+		}
+		if late < missedLooks {
+			if backoff.Sleep(r.life, wait) != nil {
+				return
+			}
+			continue
+		}
+		most = slowestLate
+		if r.untilTurnEnds(end, wait); r.life.Err() != nil {
+			return
+		}
+	}
+}
+
+func (r *runner) look(t *turn, id string) (shown, read bool) {
+	if id == t.message {
+		return r.lookForPrompt(t)
+	}
+	r.mu.Lock()
+	m := r.messages[id]
+	if m == nil || m.turn != t {
+		r.mu.Unlock()
+		return false, true
+	}
+	s := r.steered(id, m)
+	r.mu.Unlock()
+	return r.find(s)
+}
+
+func (r *runner) newestEnd() string {
+	end, _ := r.journal.LastEnd()
+	return end.Turn
+}
+
+func (r *runner) untilTurnEnds(newest string, within time.Duration) {
+	ctx, done := context.WithTimeout(r.life, within)
+	defer done()
+	for {
+		r.mu.Lock()
+		changed := r.changed
+		r.mu.Unlock()
+		if r.newestEnd() != newest || await(ctx, changed) != nil {
+			return
+		}
+	}
+}
+
+func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m, named := r.messages[id], id == t.message && len(t.took) > 0
+	if looks == missedLooks && id == t.message && commandIn(t.blocks) == "" && (named || t.answered()) {
+		r.log.Error("the program took the prompt of a message, and the conversation does not show it",
+			"turn", t.id, "message", id, "conversation", t.conversation)
+	}
+	switch {
+	case looks >= missedLooks && read && id == t.message && r.hadPrompt(t, true):
+		return r.prove(r.promptOf(t), Place{}, true)
+	case m == nil:
+		return !named
+	case m.turn != t:
+		return true
+	case looks < missedLooks:
+		return false
+	case t.stopped, read && r.journal.Message(id).Dropped:
+		r.forgetMessage(t, id, read)
+		return true
+	case read && r.journal.Message(id).Lost >= mostLost:
+		delete(r.messages, id)
+		delete(r.unshown, id)
+		r.refuse(acphub.Message{ID: id, Actor: m.actor, Blocks: m.blocks}, legionacp.ReasonProgramDied)
+		r.notify()
+		return true
+	case !read || !r.free() || r.owes() || r.triesAgain() || r.behind(id):
+		return false
+	}
+	if err := r.begin(journal.KindWork, id, m.blocks); err != nil {
+		r.log.Error("the turn for a message that the last one did not read did not start", "message", id, "turn", t.id, "error", err)
+		return false
+	}
+	return true
+}
+
+func (r *runner) behind(id string) bool {
+	went := r.journal.Message(id).Went
+	for other, m := range r.messages {
+		if m.steered && !m.turn.runs() && cmp.Or(r.journal.Message(other).Went.Compare(went), strings.Compare(other, id)) < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *runner) forgetMessage(t *turn, id string, certain bool) {
+	if m := r.messages[id]; m == nil || m.turn != t {
+		return
+	}
+	delete(r.messages, id)
+	if certain && (t.stopped || r.journal.Message(id).Dropped) {
+		delete(r.unshown, id)
+		r.hub.MessageState(id, legionacp.MessageDropped)
+	}
+	r.notify()
+}
+
+func (r *runner) writer(id string) string {
+	if id == "" || slices.ContainsFunc(r.items, func(it *item) bool { return it.id == id }) {
+		return legionacp.ActorLegion
+	}
+	if m := r.messages[id]; m != nil {
+		return m.actor
+	}
+	return r.journal.Message(id).Actor
+}
+
+func wordsOf(blocks []acp.ContentBlock) string {
+	words, _ := json.Marshal(blocks)
+	return fmt.Sprintf("%x", sha256.Sum256(words))
+}
+
+func await(ctx context.Context, ready <-chan struct{}) *acp.RequestError {
+	select {
+	case <-ready:
+		return nil
+	case <-ctx.Done():
+		return internal(ctx.Err())
+	}
+}
+
+func internal(err error) *acp.RequestError {
+	return acp.NewInternalError(map[string]string{"error": err.Error()})
+}

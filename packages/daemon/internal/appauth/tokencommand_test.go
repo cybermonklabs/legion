@@ -239,8 +239,8 @@ func TestTokenModeMintsTheOwnersEntryAndRefreshes(t *testing.T) {
 			users++
 		}
 	}
-	if viewers != 3 || apps != 3 || users != 1 {
-		t.Fatalf("GitHub was asked %v, want the App checked for each of the three releases and the bot user read once", github.asked)
+	if viewers != 3 || apps != 1 || users != 1 {
+		t.Fatalf("GitHub was asked %v, want the viewer read for each of the three releases, and the App's id and its bot user read once", github.asked)
 	}
 }
 

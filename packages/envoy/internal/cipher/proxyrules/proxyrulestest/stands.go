@@ -619,7 +619,7 @@ type DispatchOptions struct {
 // /api/v1/asks/{id}, which answers one ask of an issue. It answers all three from a fixture,
 // since a Dispatch of its own would want Postgres and a sign-in, and it keeps the one thing of
 // the real API a fixture could quietly lose: a request carrying no bearer is refused 401 before
-// the route reads anything (the scope part of the caller gate, api.gateCallerScopes, which holds
+// the route reads anything (the scope part of the caller gate, requestkit.GateCallerScopes, which holds
 // each of the three routes to its caller rule, callerSignedIn), so a caller that presented no
 // token reads that refusal rather than an issue.
 //

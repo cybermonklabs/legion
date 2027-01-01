@@ -25,6 +25,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
+var walkProjectionSQL = eventidtest.Walk
+
 var anchorKeysOutsideTheTuple = []string{"block_id", "orphaned", "quote"}
 
 type sqlProjectionFinding struct {
@@ -48,7 +50,7 @@ type sqlProjectionReport struct {
 func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
 	columns := censustest.ProjectedColumns()
 	var out sqlProjectionReport
-	err := eventidtest.Walk(sql, eventidtest.Visitor{
+	err := walkProjectionSQL(sql, eventidtest.Visitor{
 		SQLNode: func(kind string, body json.RawMessage, statement string) error {
 			switch kind {
 			case "InsertStmt":
@@ -516,7 +518,7 @@ func sameSQLTree(left, right string) bool {
 	tree := func(sql string) (string, bool) {
 		var roots []json.RawMessage
 		current := ""
-		err := eventidtest.Walk(sql, eventidtest.Visitor{
+		err := walkProjectionSQL(sql, eventidtest.Visitor{
 			SQLNode: func(kind string, body json.RawMessage, statement string) error {
 				if current != statement {
 					current = statement
@@ -617,7 +619,7 @@ var (
 	runsTextAsSQL    = regexp.MustCompile(`(?i)\bexecute\b|dblink|ts_stat|ts_rewrite|query_to_xml`)
 	languageWord     = regexp.MustCompile(`(?i)\blanguage\b`)
 	readableLanguage = regexp.MustCompile(`\b[lL][aA][nN][gG][uU][aA][gG][eE]\s+(?:[pP][lL][pP][gG])?[sS][qQ][lL](?:[\s;]|$)`)
-	hidesText        = regexp.MustCompile(`\\|[uU]&|'(?:[ \t\f\v]|--[^\n\r]*)*[\n\r](?:[ \t\f\v\n\r]|--[^\n\r]*[\n\r])*'`)
+	continuedString  = regexp.MustCompile(`'(?:[ \t\f\v]|--[^\n\r]*)*[\n\r](?:[ \t\f\v\n\r]|--[^\n\r]*[\n\r])*'`)
 )
 
 // couldWriteAProjection says whether sql needs the parser to clear it. A statement that writes a
@@ -628,14 +630,23 @@ var (
 // PL/pgSQL can run a variable named function, so the two words do not tell them apart.
 func couldWriteAProjection(sql string) bool {
 	lower := strings.ToLower(sql)
-	for table := range censustest.ProjectedColumns() {
+	for _, table := range projectedTables {
 		if strings.Contains(lower, table) {
 			return true
 		}
 	}
-	languages := len(languageWord.FindAllStringIndex(sql, -1))
-	return runsTextAsSQL.MatchString(sql) || hidesText.MatchString(sql) ||
-		languages != len(readableLanguage.FindAllStringIndex(sql, -1))
+	if strings.ContainsRune(sql, '\\') || strings.Contains(lower, "u&") || continuedString.MatchString(sql) {
+		return true
+	}
+	const longS = 'ſ'
+	if (strings.Contains(lower, "execute") || strings.Contains(lower, "dblink") ||
+		strings.Contains(lower, "ts_stat") || strings.Contains(lower, "ts_rewrite") ||
+		strings.Contains(lower, "query_to_xml") || strings.ContainsRune(sql, longS)) &&
+		runsTextAsSQL.MatchString(sql) {
+		return true
+	}
+	return strings.Contains(lower, "language") &&
+		len(languageWord.FindAllStringIndex(sql, -1)) != len(readableLanguage.FindAllStringIndex(sql, -1))
 }
 
 type sqlInspection struct {

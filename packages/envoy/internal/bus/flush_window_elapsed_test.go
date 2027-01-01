@@ -29,7 +29,7 @@ func TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd(t *testing.T) {
 
 		proxy.FreezeServerReplies()
 		flushed := runCall(func() (struct{}, error) {
-			return struct{}{}, client.flushWithin(t.Context(), conn, timeout)
+			return struct{}{}, flushWithin(t.Context(), client.ownFlushClock(), conn, timeout)
 		})
 		t.Cleanup(func() {
 			proxy.Restore()
@@ -70,7 +70,7 @@ func TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd(t *testing.T) {
 				wait, want = time.Hour, context.DeadlineExceeded
 			}
 			answered := make(chan error, 1)
-			go func() { answered <- client.flushWithin(ctx, client.Connection(), wait) }()
+			go func() { answered <- flushWithin(ctx, client.ownFlushClock(), client.Connection(), wait) }()
 			testwait.Receive(t, "the flush's PONG to be withheld", held.Withheld())
 			fake.AwaitArmedAt(t, "the flush's or caller's deadline", at)
 			select {

@@ -12,165 +12,199 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/subjectnames"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/roleresolution"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 )
 
-//nolint:paralleltest // its bounds are on time, so it runs alone (ALONE in BUILD.bazel).
-func TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond(t *testing.T) {
-	requireBurstWithinASecond(t, laneSubjects(), "", func(scene *laneScene, t *testing.T, count int) []model.Event {
-		return scene.append(t, count, 0, 0, 0)
-	})
+type laneBurst struct {
+	topics []string
+	copies string
+	form   subjectnames.SessionCopyForm
+	write  func(*laneScene, *testing.T, int) []model.Event
 }
 
-//nolint:paralleltest // its bounds are on time, so it runs alone (ALONE in BUILD.bazel).
-func TestACommitOfManyEventsThatEachWakeAParentReachesTheBusWithinASecond(t *testing.T) {
-	requireBurstWithinASecond(t, laneSubjectsOf(laneWakingType), laneWakeSubject(), (*laneScene).appendWaking)
+type laneTrips struct {
+	topics, copies      int
+	lastTopic, lastCopy time.Duration
 }
 
-//nolint:paralleltest // its bounds are on time, so it runs alone (ALONE in BUILD.bazel).
-func TestACommitOfManyEventsThatEachCopyASessionReachesTheBusWithinASecond(t *testing.T) {
-	requireBurstWithinASecond(t, laneSubjects(), laneReaderSubject(), (*laneScene).appendCopied)
-}
-
-// requireBurstWithinASecond commits 1, 50 and 200 events behind a round trip of 10 ms and bounds the
-// time to the last acknowledged send. Each event goes to topics and, where copies is set, to that
-// subject too, whose sends wait for the topic's: how many of them go alone before the rest goes as a
-// batch depends on when the topic's answers are read, so their round trips are bounded, not counted.
-func requireBurstWithinASecond(t *testing.T, topics []string, copies string, write func(*laneScene, *testing.T, int) []model.Event) {
+func (s *laneScene) burstOf(t *testing.T, count int, lane laneBurst) laneTrips {
 	t.Helper()
-	subjects := slices.Clone(topics)
-	if copies != "" {
-		subjects = append(subjects, copies)
+	s.outbox.deps.SessionCopyForm = lane.form
+	s.proxy.SetLatency(10 * time.Millisecond)
+	atRest := restReading(t, s.outbox)
+	stop := runOn(t, s.outbox)
+	defer stop()
+	atRest("the empty outbox listening and resting before the commit")
+	written := lane.write(s, t, count)
+	committed := time.Now()
+	for _, event := range written {
+		s.broker.Publish(event)
 	}
-	elapsed := map[int]time.Duration{}
-	for _, count := range []int{1, 50, 200} {
-		t.Run(fmt.Sprint(count), func(t *testing.T) {
-			scene := newLaneScene(t)
-			scene.proxy.SetLatency(10 * time.Millisecond)
-			atRest := restReading(t, scene.outbox)
-			stop := runOn(t, scene.outbox)
-			defer stop()
-			atRest("the empty outbox listening and resting before the commit")
-			written := write(scene, t, count)
-			committed := time.Now()
-			for _, event := range written {
-				scene.broker.Publish(event)
-			}
-			type lastSends struct{ topic, copy time.Time }
-			last := testwait.Until(t, "every send of every committed event acknowledged", func() (lastSends, bool) {
-				scene.publisher.mu.Lock()
-				defer scene.publisher.mu.Unlock()
-				var latest lastSends
-				for _, event := range written {
-					for _, subject := range subjects {
-						at, ok := scene.publisher.answered[subject+"\x00"+fmt.Sprint(event.ID)]
-						if !ok {
-							return latest, false
-						}
-						switch {
-						case subject == copies && at.After(latest.copy):
-							latest.copy = at
-						case subject != copies && at.After(latest.topic):
-							latest.topic = at
-						}
-					}
+	subjects := slices.Clone(lane.topics)
+	if lane.copies != "" {
+		subjects = append(subjects, lane.copies)
+	}
+	trips := testwait.Until(t, "every send of every committed event acknowledged", func() (laneTrips, bool) {
+		s.publisher.mu.Lock()
+		defer s.publisher.mu.Unlock()
+		var latest laneTrips
+		for _, event := range written {
+			for _, subject := range subjects {
+				at, ok := s.publisher.answered[subject+"\x00"+fmt.Sprint(event.ID)]
+				if !ok {
+					return latest, false
 				}
-				return latest, true
-			})
-			elapsed[count] = last.topic.Sub(committed)
-			if copies != "" {
-				elapsed[count] = max(elapsed[count], last.copy.Sub(committed))
-				t.Logf("T(%d): the last topic send at %s, the last copy at %s", count, last.topic.Sub(committed), last.copy.Sub(committed))
-			}
-			t.Logf("T(%d)=%s lane_window=%d rtt=10ms", count, elapsed[count], scene.outbox.deps.LaneWindow)
-			waitFor(t, "the burst's events marked published", func() bool { return unpublishedCount(t, scene.database) == 0 })
-			scene.assertStoredOn(t, written, subjects...)
-			calls, singles := scene.publisher.snapshot()
-			trips := 0
-			for _, call := range calls {
-				t.Logf("batch: %s items=%d Sent=%d Stored=%d Err=%v", call.items[0].Topic, len(call.items), call.outcome.Sent, call.outcome.Stored, call.outcome.Err)
-				if call.items[0].Topic == copies {
-					trips += 2
+				if subject == lane.copies {
+					latest.lastCopy = max(latest.lastCopy, at.Sub(committed))
+				} else {
+					latest.lastTopic = max(latest.lastTopic, at.Sub(committed))
 				}
 			}
-			for _, single := range singles {
-				if single.Topic == copies {
-					trips++
-				}
-			}
-			switch {
-			case copies != "":
-				t.Logf("round trips to %s: %d", copies, trips)
-				if count == 200 && trips >= 100 {
-					t.Errorf("the %d sends to %s took %d round trips one after the other, want fewer than 100", count, copies, trips)
-				}
-			case scene.outbox.deps.LaneWindow == 1 && len(calls) != 0:
-				t.Fatalf("a window of 1 handed %d runs to a fast batch", len(calls))
-			case scene.outbox.deps.LaneWindow == 1:
-			case count == 50:
-				scene.requireCovered(t, 100)
-			case count == 200:
-				scene.requireCovered(t, 200, 200)
+		}
+		return latest, true
+	})
+	waitFor(t, "the burst's events marked published", func() bool { return unpublishedCount(t, s.database) == 0 })
+	s.assertStoredOn(t, written, subjects...)
+	calls, singles := s.publisher.snapshot()
+	add := func(subject string, trip int) {
+		if subject == lane.copies {
+			trips.copies += trip
+		} else {
+			trips.topics += trip
+		}
+	}
+	for _, call := range calls {
+		t.Logf("batch: %s items=%d Sent=%d Stored=%d Err=%v", call.items[0].Topic, len(call.items), call.outcome.Sent, call.outcome.Stored, call.outcome.Err)
+		add(call.items[0].Topic, 2)
+	}
+	for _, single := range singles {
+		add(single.Topic, 1)
+	}
+	t.Logf("%d events, lane_window=%d, rtt=10ms: %d round trips to the topics, the last answered %s after the commit", count, s.outbox.deps.LaneWindow, trips.topics, trips.lastTopic)
+	if lane.copies != "" {
+		t.Logf("%d round trips to %s, the last answered %s after the commit", trips.copies, lane.copies, trips.lastCopy)
+	}
+	return trips
+}
+
+//nolint:paralleltest // it bounds a time, so it runs alone (ALONE in BUILD.bazel).
+func TestACommitOfManyEventsTakesAFewRoundTrips(t *testing.T) {
+	lane := laneBurst{topics: laneSubjects(), write: func(scene *laneScene, t *testing.T, count int) []model.Event {
+		return scene.append(t, count, 0, 0, 0)
+	}}
+	inMemory := true
+	commit := func(name string, count, most int) (last time.Duration) {
+		t.Run(name, func(t *testing.T) {
+			server, url := testnats.StartOnMemoryFilesystem(t)
+			inMemory = inMemory && strings.HasPrefix(server.StoreDir(), "/dev/shm/")
+			trips := newLaneSceneAt(t, url, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now()))).burstOf(t, count, lane)
+			last = trips.lastTopic
+			if trips.topics > most {
+				t.Errorf("%d events took %d round trips to their topics, want at most %d", count, trips.topics, most)
 			}
 		})
+		return last
 	}
-	t.Logf("T(1)=%s T(50)=%s T(200)=%s T(200)-T(50)=%s", elapsed[1], elapsed[50], elapsed[200], elapsed[200]-elapsed[50])
-	if elapsed[200] > time.Second {
-		t.Errorf("T(200) = %s, want at most 1s", elapsed[200])
+	commit("50 events", 50, 2)
+	times := make([]time.Duration, 3)
+	for i := range times {
+		times[i] = commit(fmt.Sprintf("200 events, commit %d", i+1), 200, 4)
+		if times[i] > time.Second {
+			t.Logf("commit %d had its last event acknowledged after %s, over 1s", i+1, times[i])
+		}
 	}
-	if growth := elapsed[200] - elapsed[50]; growth >= 750*time.Millisecond {
-		t.Errorf("T(200)-T(50) = %s, want less than 750ms, half of 150 round trips of 10ms", growth)
+	t.Logf("the three commits of 200 events had their last event acknowledged after %s", times)
+	if !inMemory {
+		t.Log("NATS kept its files on a disk, whose stalls can outlast three commits, so this run judges the counts alone")
+		return
+	}
+	if fastest := slices.Min(times); fastest > time.Second {
+		t.Errorf("the fastest of three commits of 200 events had its last event acknowledged after %s, want at most 1s", fastest)
+	}
+}
+
+func requireFewTripsToTheCopies(t *testing.T, lane laneBurst) {
+	t.Helper()
+	const count, mostTopics, mostCopies = 200, 4, 50
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	trips := scene.burstOf(t, count, lane)
+	if trips.topics > mostTopics {
+		t.Errorf("%d events took %d round trips to their topics beside their copies, want at most %d", count, trips.topics, mostTopics)
+	}
+	if trips.copies > mostCopies {
+		t.Errorf("%d events took %d round trips to %s, want at most %d", count, trips.copies, lane.copies, mostCopies)
+	}
+}
+
+func TestACommitOfManyEventsThatEachWakeAParentTakesAFewRoundTrips(t *testing.T) {
+	t.Parallel()
+	requireFewTripsToTheCopies(t, laneBurst{topics: laneSubjectsOf(laneWakingType), copies: laneWakeSubject(), write: (*laneScene).appendWaking})
+}
+
+func TestACommitOfManyEventsThatEachCopyASessionTakesAFewRoundTrips(t *testing.T) {
+	t.Parallel()
+	for _, form := range []subjectnames.SessionCopyForm{false, true} {
+		t.Run(fmt.Sprintf("session copy form %t", form), func(t *testing.T) {
+			t.Parallel()
+			copies := laneReadsOn(form)
+			requireFewTripsToTheCopies(t, laneBurst{topics: copies.topics, copies: copies.subject, form: form, write: copies.append})
+		})
 	}
 }
 
 func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 	t.Parallel()
-	t.Run("lost answer", func(t *testing.T) {
-		t.Parallel()
-		acknowledgements := clocktest.New(time.Now())
-		scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
-		written := scene.append(t, 20, 0, 0, 0)
-		held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
-		defer held.Release()
-		run := scene.scan(t)
-		testwait.Receive(t, "the commit's answer withheld after the stream stored all 40", held.Held())
-		expireAcknowledgement(t, acknowledgements, "the commit's acknowledgement wait")
-		written = append(written, scene.append(t, 5, 20, 0, 0)...)
-		first := scene.firstBatch(t, run)
-		if !errors.Is(first.outcome.Err, bus.ErrNotAcknowledged) || first.outcome.Sent != 40 {
-			t.Fatalf("the batch whose commit answer was lost = %+v, want 40 sent and not acknowledged", first.outcome)
-		}
-		run.await(t)
-		if row := readRefusedRow(t, scene.database, written[0].ID); row.attempts != 1 || row.publishedAt != nil || row.nextAttempt == nil {
-			t.Fatalf("the first uncovered event has %+v, want it backed off once", row)
-		}
-		scene.assertStored(t, written[:20], "")
-		held.Release()
-		scene.makeDue(t)
-		scene.scan(t).await(t)
-		scene.assertStored(t, written, "")
-		calls, singles := scene.publisher.snapshot()
-		if len(calls) != 2 || len(calls[1].items) != 10 || calls[1].outcome.Err != nil || calls[1].outcome.Stored != 10 || len(singles) != 40 || scene.publisher.plainPeak != 1 {
-			t.Fatalf("batches %+v and %d one-at-a-time sends, %d outstanding at once; want the 20 events the first attempt sent one at a time and the 5 new ones as one covered batch",
-				calls, len(singles), scene.publisher.plainPeak)
-		}
-		for index, single := range singles {
-			if single.SourceEventID != fmt.Sprint(written[index/2].ID) {
-				t.Fatalf("one-at-a-time send %d is of event %s, want event %d", index, single.SourceEventID, written[index/2].ID)
+	for _, keyed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lost answer, message-id key %t", keyed), func(t *testing.T) {
+			t.Parallel()
+			acknowledgements := clocktest.New(time.Now())
+			scene := newLaneSceneKeyed(t, keyed, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
+			written := scene.append(t, 20, 0, 0, 0)
+			held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 40)
+			defer held.Release()
+			run := scene.scan(t)
+			testwait.Receive(t, "the commit's answer withheld after the stream stored all 40", held.Held())
+			expireAcknowledgement(t, acknowledgements, "the commit's acknowledgement wait")
+			written = append(written, scene.append(t, 5, 20, 0, 0)...)
+			first := scene.firstBatch(t, run)
+			if !errors.Is(first.outcome.Err, envoybustest.ErrNotAcknowledged) || first.outcome.Sent != 40 {
+				t.Fatalf("the batch whose commit answer was lost = %+v, want 40 sent and not acknowledged", first.outcome)
 			}
-		}
-		for index, item := range calls[1].items {
-			if item.SourceEventID != fmt.Sprint(written[20+index/2].ID) {
-				t.Fatalf("batch item %d is of event %s, want event %d", index, item.SourceEventID, written[20+index/2].ID)
+			run.await(t)
+			if row := readRefusedRow(t, scene.database, written[0].ID); row.attempts != 1 || row.publishedAt != nil || row.nextAttempt == nil {
+				t.Fatalf("the first uncovered event has %+v, want it backed off once", row)
 			}
-		}
-	})
+			scene.assertStored(t, written[:20], "")
+			held.Release()
+			scene.makeDue(t)
+			scene.scan(t).await(t)
+			scene.assertStored(t, written, "")
+			scene.requireStorageIDs(t, keyed)
+			calls, singles := scene.publisher.snapshot()
+			if len(calls) != 2 || len(calls[1].items) != 10 || calls[1].outcome.Err != nil || calls[1].outcome.Stored != 10 || len(singles) != 40 || scene.publisher.plainPeak != 1 {
+				t.Fatalf("batches %+v and %d one-at-a-time sends, %d outstanding at once; want the 20 events the first attempt sent one at a time and the 5 new ones as one covered batch",
+					calls, len(singles), scene.publisher.plainPeak)
+			}
+			for index, single := range singles {
+				if single.SourceEventID != fmt.Sprint(written[index/2].ID) {
+					t.Fatalf("one-at-a-time send %d is of event %s, want event %d", index, single.SourceEventID, written[index/2].ID)
+				}
+			}
+			for index, item := range calls[1].items {
+				if item.SourceEventID != fmt.Sprint(written[20+index/2].ID) {
+					t.Fatalf("batch item %d is of event %s, want event %d", index, item.SourceEventID, written[20+index/2].ID)
+				}
+			}
+		})
+	}
 	t.Run("first stored", func(t *testing.T) {
 		t.Parallel()
 		scene := newLaneScene(t)
@@ -193,7 +227,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 	})
 	t.Run("past the max payload", func(t *testing.T) {
 		t.Parallel()
-		scene := newLaneScene(t, bus.WithMaxPayloadCap(4096))
+		scene := newLaneScene(t, envoybustest.WithMaxPayloadCap(4096))
 		written := scene.append(t, 20, 0, 5, 0)
 		scene.scan(t).await(t)
 		scene.requireCovered(t, 40)
@@ -202,7 +236,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		refusedOn := map[string]bool{}
 		for _, preflight := range scene.publisher.preflights {
 			for index, refusal := range preflight.refusals {
-				if item := preflight.items[index]; item.SourceEventID == fmt.Sprint(written[4].ID) && errors.Is(refusal, bus.ErrTooLarge) {
+				if item := preflight.items[index]; item.SourceEventID == fmt.Sprint(written[4].ID) && errors.Is(refusal, envoybustest.ErrTooLarge) {
 					refusedOn[item.Topic] = true
 				}
 			}
@@ -237,9 +271,9 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		t.Parallel()
 		scene := newLaneScene(t)
 		written := scene.append(t, 20, 0, 5, 0)
-		bustest.SetStreamMaxMsgSize(t, scene.conn, 4096)
+		envoybustest.SetStreamMaxMsgSize(t, scene.conn, 4096)
 		run := scene.scanHandingOff(t, 40)
-		if call := scene.firstBatch(t, run); !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Sent < 16 {
+		if call := scene.firstBatch(t, run); !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) || call.outcome.Sent < 16 {
 			t.Fatalf("the batch the stream refused part-way = %+v, want stopped with the 8th event handed off", call.outcome)
 		}
 		run.await(t)
@@ -252,7 +286,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 				t.Fatalf("event %d has %+v, want it waiting unpublished behind the 5th with no attempt", event.ID, row)
 			}
 		}
-		bustest.SetStreamMaxMsgSize(t, scene.conn, -1)
+		envoybustest.SetStreamMaxMsgSize(t, scene.conn, -1)
 		scene.makeDue(t)
 		scene.scan(t).await(t)
 		scene.assertStored(t, written, "")
@@ -262,7 +296,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		scene := newLaneScene(t)
 		rig := newRoleRigOn(t, scene.url, scene.client, scene.conn)
 		const role, holder = "lane-reviewer", "lane-holder"
-		rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+		rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 		roleDeps := rig.deps()
 		scene.outbox.deps.RoleClaims, scene.outbox.deps.Sessions = roleDeps.RoleClaims, roleDeps.Sessions
 		if _, err := scene.database.Pool.Exec(t.Context(), `update issues set route = $1 where key = 'T-1'`, "role:"+role); err != nil {
@@ -311,10 +345,9 @@ func TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches(t *testing.T) {
 			held := scene.proxy.Withhold(laneSubjects()[0], "lane-event-005-only")
 			defer held.Drop()
 			run := scene.scanHandingOff(t, min(row.window, 40), held)
-			testwait.Receive(t, "the 5th event's legacy send withheld", held.Held())
 			call := scene.firstBatch(t, run)
 			scene.assertStored(t, written[:4], "")
-			if !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Stored > 8 || call.outcome.Sent < 16 {
+			if !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) || call.outcome.Stored > 8 || call.outcome.Sent < 16 {
 				t.Fatalf("the batch that lost the 5th = %+v, want stopped, the 8th event handed off and at most 8 covered", call.outcome)
 			}
 			held.Drop()
@@ -363,17 +396,17 @@ func TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesTh
 	var logs logtest.Recorder
 	logtest.SetDefault(t, &logs)
 	scene := newLaneScene(t)
-	bustest.SetStreamAllowsBatches(t, scene.conn, false)
+	envoybustest.SetStreamAllowsBatches(t, scene.conn, false)
 	written := scene.append(t, 20, 0, 0, 0)
 	scene.scan(t).await(t)
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
 	calls, singles := scene.publisher.snapshot()
-	if len(calls) != 1 || calls[0].outcome.Sent != 0 || !errors.Is(calls[0].outcome.Err, bus.ErrBatchStopped) || len(singles) != 40 {
+	if len(calls) != 1 || calls[0].outcome.Sent != 0 || !errors.Is(calls[0].outcome.Err, envoybustest.ErrBatchStopped) || len(singles) != 40 {
 		t.Fatalf("on a stream that refuses batches: batches %+v and %d one-at-a-time sends, want one stop with nothing sent and 40", calls, len(singles))
 	}
 	scene.requireWindowCount(t, "one_at_a_time", 1)
-	bustest.SetStreamAllowsBatches(t, scene.conn, true)
+	envoybustest.SetStreamAllowsBatches(t, scene.conn, true)
 	written = append(written, scene.append(t, 20, 20, 0, 0)...)
 	scene.scan(t).await(t)
 	scene.assertStored(t, written, "")
@@ -412,8 +445,8 @@ func TestAnOldServerGetsNoFastBatch(t *testing.T) {
 func TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch(t *testing.T) {
 	t.Parallel()
 	scene, acknowledgements := newOldServerScene(t)
-	bustest.SetStreamAllowsBatches(t, scene.conn, false)
-	message, err := scene.conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	envoybustest.SetStreamAllowsBatches(t, scene.conn, false)
+	message, err := scene.conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+testnatsstream.NotificationsStream, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +465,7 @@ func TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch(t *testing.T
 func TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
 	scene.publisher.stopped = make(chan struct{})
 	if _, err := scene.database.Pool.Exec(t.Context(), `
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -515,8 +548,8 @@ func TestARunCutsBeforeASubjectOnlyASinglePublishTakes(t *testing.T) {
 				continue
 			}
 			asked = true
-			if refusal := preflight.refusals[index]; !errors.Is(refusal, bus.ErrBatchSubjectTooLong) {
-				t.Fatalf("the window answered %v for a batch message on %d bytes of subject, want %v", refusal, len(item.Topic), bus.ErrBatchSubjectTooLong)
+			if refusal := preflight.refusals[index]; !errors.Is(refusal, envoybustest.ErrBatchSubjectTooLong) {
+				t.Fatalf("the window answered %v for a batch message on %d bytes of subject, want %v", refusal, len(item.Topic), envoybustest.ErrBatchSubjectTooLong)
 			}
 		}
 	}

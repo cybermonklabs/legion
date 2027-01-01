@@ -11,20 +11,31 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/crdt"
-	"github.com/reearth/ygo/persistence"
-
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 )
 
 func writeIssueClosed(t *testing.T, database *store.Store, issueKey string, closed bool) {
+	t.Helper()
+	storeIssueClosed(t, database, issueKey, closed)
+	signalIssueChange(t, database, issueKey)
+}
+
+func signalIssueChange(t *testing.T, database *store.Store, issueKey string) {
+	t.Helper()
+	signalFromAnotherProcess(t, database, roombus.Signal{Change: roombus.ChangeIssue, Issue: issueKey})
+}
+
+func storeIssueClosed(t *testing.T, database *store.Store, issueKey string, closed bool) {
 	t.Helper()
 	statement := `update issues set closed_at = null where key = $1`
 	if closed {
@@ -41,6 +52,7 @@ func writeIssueClosedAgo(t *testing.T, database *store.Store, issueKey string, c
 		`update issues set closed_at = now() - make_interval(secs => $2) where key = $1`, issueKey, closedAgo.Seconds()); err != nil {
 		t.Fatalf("close issue %s %v ago: %v", issueKey, closedAgo, err)
 	}
+	signalIssueChange(t, database, issueKey)
 }
 
 func waitPastCloseMargin(t *testing.T, database *store.Store, issueKey string) {
@@ -50,7 +62,7 @@ func waitPastCloseMargin(t *testing.T, database *store.Store, issueKey string) {
 		select pg_sleep(greatest(0::double precision,
 			$2::double precision - extract(epoch from clock_timestamp() - closed_at)::double precision))
 		from issues where key = $1
-	`, issueKey, (closeMargin + 50*time.Millisecond).Seconds()); err != nil {
+	`, issueKey, (2*time.Second + 50*time.Millisecond).Seconds()); err != nil {
 		t.Fatalf("wait out issue %s's close margin: %v", issueKey, err)
 	}
 	var micros *int64
@@ -62,9 +74,9 @@ func waitPastCloseMargin(t *testing.T, database *store.Store, issueKey string) {
 	if micros == nil {
 		t.Fatalf("issue %s is open, so no close margin applies and nothing waits it out", issueKey)
 	}
-	if closedFor := time.Duration(*micros) * time.Microsecond; closedFor <= closeMargin {
-		t.Fatalf("the database's clock stands %s past issue %s's close, want more than the gate's close margin of %s",
-			closedFor.Round(time.Millisecond), issueKey, closeMargin)
+	if closedFor := time.Duration(*micros) * time.Microsecond; closedFor <= 2*time.Second {
+		t.Fatalf("the database's clock stands %s past issue %s's close, want more than two seconds",
+			closedFor.Round(time.Millisecond), issueKey)
 	}
 }
 
@@ -300,7 +312,7 @@ func TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect(t *tes
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
 	room := service.srv.GetDoc(artifactID)
 
-	writeIssueClosed(t, database, "DOC-1", true)
+	storeIssueClosed(t, database, "DOC-1", true)
 	close(up)
 	requireEnds(t, alice, "the issue closed while the listener was down, and the reconnect left alice's browser connected")
 	waitForRoomGone(t, service, artifactID, "DOC-1", room)

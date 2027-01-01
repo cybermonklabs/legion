@@ -26,9 +26,6 @@ type Publisher struct {
 	Bus     *bus.Client
 	Readers map[string]Reader
 	Now     func() time.Time
-	// RawStream selects the read boundary, not the transport for published answers.
-	// Receipt recovery defaults to the dedicated copy stream.
-	RawStream string
 }
 
 func (p *Publisher) now() time.Time {
@@ -40,9 +37,6 @@ func (p *Publisher) now() time.Time {
 
 // CopyStream names the stream whose positions receipt recovery uses.
 func (p *Publisher) CopyStream() string {
-	if p.RawStream != "" {
-		return p.RawStream
-	}
 	return cievidence.CopiesStream
 }
 

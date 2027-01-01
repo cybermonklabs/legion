@@ -6,14 +6,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/experiment"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
-	"github.com/jackc/pgx/v5"
 )
 
 func PlanID(issue string, generation uint64) string {
@@ -67,10 +67,6 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 	return experiment.GroupOf(rows[issue]), nil
 }
 
-func takesNoPlan(group record.Assignment) bool {
-	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
-}
-
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	var work issueWork
 	choice, err := e.selectFirstPlan(ctx, tx, &issue, false, &work)
@@ -99,7 +95,7 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 			reasons = append(reasons, reason.Reason)
 		}
 		why := "Legion did not pass over the earlier owner's plan."
-		if takesNoPlan(choice.group) && choice.plan.Version.Source == record.PlanSourceOwner {
+		if experiment.TakesNoPlan(choice.group) && choice.plan.Version.Source == record.PlanSourceOwner {
 			if err := e.store.MarkOwnerPlanSelected(ctx, tx, issue.Key, issue.Generation); err != nil {
 				return err
 			}
@@ -111,7 +107,7 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect,
 			Reason: why + " " + strings.Join(reasons, " ")})
 	}
-	if takesNoPlan(choice.group) {
+	if experiment.TakesNoPlan(choice.group) {
 		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, nil); err != nil {
 			return err
 		}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
@@ -65,13 +66,14 @@ var RoutePostV1Issues = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).createIssue(arg0, arg1)
 	},
-	Successor:  core.SuccessorIs(http.MethodPost, "/issues"),
-	WriteClass: core.ScopeProjectInBodyForAPI,
+	AuthorizeStoredSuccess: (*core.Server).AuthorizeStoredIssue,
+	Successor:              core.SuccessorIs(http.MethodPost, "/issues"),
+	WriteClass:             core.ScopeProjectInBodyForAPI,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: model.Issue{}, Request: core.CreateIssueInput{}, Advice: displaymodel.WriteAdvice{},
+		Status: http.StatusCreated, Response: model.Issue{}, Request: issuekit.CreateIssueInput{}, Advice: displaymodel.WriteAdvice{},
 		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: model.Issue{}}},
 		Refusals: []core.RouteAnswer{
-			{Status: http.StatusConflict, Body: core.IssueDuplicateError{}},
+			{Status: http.StatusConflict, Body: issuekit.IssueDuplicateError{}},
 			{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 		},
 	},

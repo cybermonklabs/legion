@@ -103,3 +103,22 @@ var (
 
 	SearchPipelineInputsOfForTest = SearchPipelineInputsOf
 )
+
+// What the tests of search alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var SearchTermItemsSQLForTest = searchTermItemsSQL
+
+const SearchTermModeFullForTest = SearchTermModeFull
+
+const SearchTermModeStepForTest = searchTermModeStep
+
+// What the tests of search alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+// What the tests of search alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var RunSearchCountsOnForTest = runSearchCountsOn
+
+var RunKeyFillOnForTest = runKeyFillOn

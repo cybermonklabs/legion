@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -259,7 +260,13 @@ func TestAFifthKindPairANewerBuildsSubjectsCaptureIsLeftOutOfTheRegistration(t *
 		t.Errorf("the interest row of %s holds %v, without %s", sesNewer, row.Topics, kept)
 	}
 	assertCounts(t, rig.publish(t, kept, "newer-kept"), 1, 1)
-	assertCounts(t, rig.publish(t, subject, "newer-pair"), 0, 0)
+	total, connected := recipientCounts(t.Context(), rig.deps, subject, recipientSender, true)
+	if total == nil || connected == nil {
+		t.Fatalf("a message on %s carries no counts, so they cannot be read", subject)
+	}
+	if *total != 0 || *connected != 0 {
+		t.Errorf("a message on %s counts %d recipients, %d of them connected, want none: only the left-out %v match it", subject, *total, *connected, pair)
+	}
 }
 
 func TestOlderClientShortTopicIsRefusedRatherThanSilentlyRegistered(t *testing.T) {
@@ -299,6 +306,53 @@ func TestOlderClientEdgeRefusalNamesItsShortTopic(t *testing.T) {
 	token := rig.personToken(sessionID, "PRIV")
 	const short = "github.acme.priv.>"
 	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, short), "topic_not_in_project", short)
+}
+
+func TestNoSessionFollowsAPrivateProjectsWake(t *testing.T) {
+	t.Parallel()
+	const wake = "private.PRIV.notifications.legion.wake"
+	wildcards := []string{"private.*.notifications.legion.wake", "private.>"}
+	requireLeftOut := func(t *testing.T, rig *sessionConsumerRig, sessionID, answered string, topics ...string) {
+		t.Helper()
+		var answer interestSubscribeAnswer
+		if err := json.Unmarshal([]byte(answered), &answer); err != nil {
+			t.Fatalf("decode answer %s: %v", answered, err)
+		}
+		row, err := rig.harness.registry.Get(t.Context(), sessionID)
+		if err != nil {
+			t.Fatalf("read registered interest: %v", err)
+		}
+		for _, topic := range topics {
+			if !slices.ContainsFunc(answer.Warnings, func(warning string) bool { return strings.HasPrefix(warning, topic+" was not registered:") }) {
+				t.Errorf("warnings %q, want one that %s was not registered", answer.Warnings, topic)
+			}
+			if slices.Contains(row.Topics, topic) {
+				t.Errorf("stored topics %q hold %s", row.Topics, topic)
+			}
+		}
+		for _, filter := range rig.filters(t, sessionID) {
+			if bus.SubjectsOverlap(filter, bus.PrivateLegionWakeSubjects()) {
+				t.Errorf("the consumer of %s filters %s, which takes a private project's wake", sessionID, filter)
+			}
+		}
+	}
+	t.Run("a shared listener", func(t *testing.T) {
+		t.Parallel()
+		rig := newSessionConsumerRig(t)
+		const sessionID = "ses_follows_private_wakes"
+		topics := append([]string{wake}, wildcards...)
+		requireLeftOut(t, rig, sessionID, rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topics...)).raw, topics...)
+	})
+	t.Run("an edge listener that serves the project", func(t *testing.T) {
+		t.Parallel()
+		rig := newEdgeRig(t)
+		const sessionID = "ses_edge_private_wakes"
+		token := rig.personToken(sessionID, "PRIV")
+		requireTopicRefusal(t, rig.subscribe(t, token, sessionID, wildcards...), "topic_not_in_project", wildcards...)
+		answer := rig.subscribe(t, token, sessionID, wake)
+		requireStatus(t, answer, http.StatusOK, "a registration for the wake of the session's own project")
+		requireLeftOut(t, rig.sessionConsumerRig, sessionID, answer.Body.String(), wake)
+	})
 }
 
 func TestUnsubscribeRemovesTheExactShortTopicInAnEarlierInterestRow(t *testing.T) {

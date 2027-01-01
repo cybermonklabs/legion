@@ -19,7 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/sjawhar/legion/atefake/internal/fork/store"
+	"github.com/cybermonklabs/legion/packages/atefake/internal/fork/store"
 )
 
 const pageTokenVersion = 1

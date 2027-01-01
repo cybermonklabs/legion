@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
@@ -116,7 +117,7 @@ func watchWrites(ctx context.Context, client Watched, changed <-chan struct{}, w
 		return fmt.Errorf("watch the merge-state records: %w", err)
 	}
 	defer func() {
-		_ = watcher.Stop()
+		eventline.APIError("watchWrites", "CONSUMER.DELETE", watcher.Stop())
 		go bus.DrainWatcher(watcher)
 	}()
 	wrote()

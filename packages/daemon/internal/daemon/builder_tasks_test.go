@@ -304,7 +304,6 @@ func TestEachBuildersTaskReachesItsOwnRoleOnce(t *testing.T) {
 		name string
 		run  func(r *builderRig)
 	}{
-		{"a production check's look reaches its role naming no phase", aLookNamesNoPhase},
 		{"the root architect's start from admission reaches the architect naming no phase", theArchitectsStartNamesNoPhase},
 		{"a mid-phase re-admission sends the phase owner alone its task", aReadmissionSendsThePhaseOwnerAlone},
 		{"the resume task of a phase owner that comes back ready is sent once", aReadyOwnersResumeTaskIsSentOnce},
@@ -312,27 +311,6 @@ func TestEachBuildersTaskReachesItsOwnRoleOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.run(newBuilderRig(t)) })
 	}
-}
-
-func aLookNamesNoPhase(r *builderRig) {
-	root := checkRoot()
-	check := openCheck(root, "a1b2c3d4")
-	check.LookOpen = false
-	r.put(root)
-	putProductionCheck(r.t, r.pool, r.records, check)
-	r.openTree(root.Key)
-	r.admitClaims(r.suspended(root.Key, root.Key, claim.RoleImplementer))
-	r.restoreClaims()
-
-	r.apply("check-wake", intake.CheckWakeDue{Issue: root.Key, Look: 1, OpenedAt: check.OpenedAt, Reason: "the deploy has not carried the merge"})
-	r.run()
-	r.boot(root.Key, claim.RoleImplementer)
-
-	look := r.heldTask(root.Key, claim.RoleImplementer)
-	if look.Phase != "" || look.CheckLook.Look != 2 || !strings.HasPrefix(look.Task, "Production check of ") {
-		r.t.Fatalf("the implementer holds %+v, want look 2 of the check, naming no phase", look)
-	}
-	r.wantSent(root.Key, claim.RoleImplementer, look.ID)
 }
 
 func theArchitectsStartNamesNoPhase(r *builderRig) {

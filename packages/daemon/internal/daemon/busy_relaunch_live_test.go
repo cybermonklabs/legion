@@ -130,6 +130,11 @@ type busyPane struct {
 	stand    *scriptedStandin
 }
 
+// A whole run took 235 s in a Legion worker pod (omp/19.4.8) with a warm Go build cache, the
+// steps 222 s of them, and the first build of the driver 135 s: five panes start Oh My Pi and four
+// relaunches start it again, and the waits are two held recalls of 20 s, a 20 s background job,
+// two prompts held 12 s each and those four relaunches of about five seconds each.
+//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive(t *testing.T) {
 	fixtureenv.Live(t)

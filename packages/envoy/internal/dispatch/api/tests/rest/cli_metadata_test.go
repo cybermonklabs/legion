@@ -16,6 +16,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 )
 
 func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
@@ -31,7 +33,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 	t.Run("emitted", func(t *testing.T) {
 		routes := mountedCLIFixtureRows()
 		assertCLIFault(t, routes, "")
-		operations := cliMemberOperations(t, core.ApiV2ForTest, api.ServedAtForTest(core.ApiV2ForTest, routes))
+		operations := cliMemberOperations(t, core.ApiV2ForTest, requestkit.ServedAtForTest(core.ApiV2ForTest, routes))
 		if len(operations) != 8 {
 			t.Fatalf("the document describes %d operations, want 8", len(operations))
 		}
@@ -57,7 +59,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 		} {
 			assertCLIJSON(t, name, operations[name], []byte(want))
 		}
-		legacy := cliMemberOperations(t, core.ApiV1ForTest, api.ServedAtForTest(core.ApiV1ForTest, routes))
+		legacy := cliMemberOperations(t, core.ApiV1ForTest, requestkit.ServedAtForTest(core.ApiV1ForTest, routes))
 		for _, name := range []string{"PATCH /api/v1/comments/{id}", "GET /api/v1/settings/delivery", "GET /api/v1/delivery-rank"} {
 			assertCLIJSON(t, name, legacy[name], []byte("{}"))
 		}
@@ -69,7 +71,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 	t.Run("both", func(t *testing.T) {
 		row := cliInputRow()
 		row.NoCommand = "program-only:test"
-		assertCLIFault(t, api.MountRowForTest(row), "CLI and NoCommand")
+		assertCLIFault(t, requestkit.MountRowForTest(row), "CLI and NoCommand")
 	})
 
 	t.Run("undeclared-input", func(t *testing.T) {
@@ -79,7 +81,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			fault  string
 		}{
 			{"path", func(r *core.RouteRowForTest) {
-				r.CLI[0].Bind = []core.CLIBind{{CLIInput: core.CLIInput{In: api.PartPath, Name: "key"}, Item: true}}
+				r.CLI[0].Bind = []core.CLIBind{{CLIInput: core.CLIInput{In: requestkit.PartPath, Name: "key"}, Item: true}}
 			}, `path input "key"`},
 			{"query", func(r *core.RouteRowForTest) {
 				r.CLI[0].Bind = []core.CLIBind{{CLIInput: core.CLIInput{In: core.PartQuery, Name: "q"}, Flag: "--search"}}
@@ -108,10 +110,10 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 				selectCLIArm(r, core.PartBody, "state", "missing", "reason")
 				r.CLI[0].Bind = nil
 			}, `state "missing"`},
-			{"other-kind-arm", func(r *core.RouteRowForTest) { selectCLIArm(r, api.PartPath, "kind", "open", "reason") }, `body input "reason"`},
-			{"selected-kind-arm", func(r *core.RouteRowForTest) { selectCLIArm(r, api.PartPath, "kind", "closed", "reason") }, ""},
+			{"other-kind-arm", func(r *core.RouteRowForTest) { selectCLIArm(r, requestkit.PartPath, "kind", "open", "reason") }, `body input "reason"`},
+			{"selected-kind-arm", func(r *core.RouteRowForTest) { selectCLIArm(r, requestkit.PartPath, "kind", "closed", "reason") }, ""},
 			{"unknown-path-kind", func(r *core.RouteRowForTest) {
-				selectCLIArm(r, api.PartPath, "kind", "missing", "reason")
+				selectCLIArm(r, requestkit.PartPath, "kind", "missing", "reason")
 				r.CLI[0].Bind = nil
 			}, `kind "missing"`},
 			{"other-body-kind-arm", func(r *core.RouteRowForTest) { selectCLIArm(r, core.PartBody, "kind", "open", "reason") }, `body input "reason"`},
@@ -121,19 +123,19 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 				r.CLI[0].Bind = nil
 			}, `kind "missing"`},
 			{"data-check", func(r *core.RouteRowForTest) {
-				r.DataChecks = []core.DataCheckForTest{{Check: "author only", Input: core.CLIInput{In: api.PartPath, Name: "key"}, Code: apicode.NotAuthor.Name()}}
+				r.DataChecks = []core.DataCheckForTest{{Check: "author only", Input: core.CLIInput{In: requestkit.PartPath, Name: "key"}, Code: apicode.NotAuthor.Name()}}
 			}, `path input "key"`},
 			{"empty-check", func(r *core.RouteRowForTest) {
-				r.DataChecks = []core.DataCheckForTest{{Check: "", Input: core.CLIInput{In: api.PartPath, Name: "id"}, Code: apicode.NotAuthor.Name()}}
+				r.DataChecks = []core.DataCheckForTest{{Check: "", Input: core.CLIInput{In: requestkit.PartPath, Name: "id"}, Code: apicode.NotAuthor.Name()}}
 			}, "empty check"},
 			{"empty-code", func(r *core.RouteRowForTest) {
-				r.DataChecks = []core.DataCheckForTest{{Check: "author only", Input: core.CLIInput{In: api.PartPath, Name: "id"}, Code: ""}}
+				r.DataChecks = []core.DataCheckForTest{{Check: "author only", Input: core.CLIInput{In: requestkit.PartPath, Name: "id"}, Code: ""}}
 			}, "empty code"},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				row := cliInputRow()
 				test.change(&row)
-				assertCLIFault(t, api.MountRowForTest(row), test.fault)
+				assertCLIFault(t, requestkit.MountRowForTest(row), test.fault)
 			})
 		}
 	})
@@ -142,7 +144,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 		for _, path := range []string{"a b c d", "", "issue  view", "issue\tview"} {
 			row := cliInputRow()
 			row.CLI[0].Path = path
-			assertCLIFault(t, api.MountRowForTest(row), "command path")
+			assertCLIFault(t, requestkit.MountRowForTest(row), "command path")
 		}
 	})
 
@@ -163,11 +165,11 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 				left.CLI[0].Variant, right.CLI[0].Variant = test.left, test.right
 				if test.sameRow {
 					left.CLI = append(left.CLI, right.CLI...)
-					assertCLIFault(t, api.MountRowForTest(left), "issue view")
+					assertCLIFault(t, requestkit.MountRowForTest(left), "issue view")
 					return
 				}
 				right.Pattern = "/other/{id}"
-				assertCLIFault(t, append(api.MountRowForTest(left), api.MountRowForTest(right)...), "issue view")
+				assertCLIFault(t, append(requestkit.MountRowForTest(left), requestkit.MountRowForTest(right)...), "issue view")
 			})
 		}
 	})
@@ -176,7 +178,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 		for _, examples := range [][]string{nil, {"comment update first"}, {"comment update first", ""}} {
 			row := cliInputRow()
 			row.CLI[0].Examples = examples
-			assertCLIFault(t, api.MountRowForTest(row), "examples")
+			assertCLIFault(t, requestkit.MountRowForTest(row), "examples")
 		}
 	})
 
@@ -187,7 +189,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 		} {
 			row := cliInputRow()
 			row.CLI[0].Bind = []core.CLIBind{bind}
-			assertCLIFault(t, api.MountRowForTest(row), "item or flag")
+			assertCLIFault(t, requestkit.MountRowForTest(row), "item or flag")
 		}
 	})
 }
@@ -210,7 +212,7 @@ func selectCLIArm(row *core.RouteRowForTest, in api.RequestPartForTest, name, va
 	if name == "kind" {
 		kind = core.BodyKindUnionForTest
 	}
-	if in == api.PartPath {
+	if in == requestkit.PartPath {
 		row.Pattern += "/{kind}"
 	}
 	row.Body = core.RequestBodyForTest{Kind: kind, Arms: map[string]reflect.Type{
@@ -225,11 +227,11 @@ func selectCLIArm(row *core.RouteRowForTest, in api.RequestPartForTest, name, va
 
 func mountedCLIFixtureRows() []core.ApiRouteForTest {
 	shape := core.RouteShapeForTest{Status: http.StatusNoContent}
-	check := []core.DataCheckForTest{{Check: "author only", Input: core.CLIInput{In: api.PartPath, Name: "id"}, Code: apicode.NotAuthor.Name()}}
+	check := []core.DataCheckForTest{{Check: "author only", Input: core.CLIInput{In: requestkit.PartPath, Name: "id"}, Code: apicode.NotAuthor.Name()}}
 	update := cliInputRow()
 	update.CLI[0].Fixed = []core.CLIFixed{{CLIInput: core.CLIInput{In: core.PartQuery, Name: "limit"}, Value: 3}}
 	update.CLI[0].Bind = []core.CLIBind{
-		{CLIInput: core.CLIInput{In: api.PartPath, Name: "id"}, Flag: "--comment"},
+		{CLIInput: core.CLIInput{In: requestkit.PartPath, Name: "id"}, Flag: "--comment"},
 		{CLIInput: core.CLIInput{In: core.PartQuery, Name: "session"}, Flag: "--session"},
 		{CLIInput: core.CLIInput{In: core.PartBody, Name: "body"}, Item: true},
 	}
@@ -242,7 +244,7 @@ func mountedCLIFixtureRows() []core.ApiRouteForTest {
 	for _, row := range []core.RouteRowForTest{
 		update,
 		{Method: http.MethodPost, Pattern: "/issues/{key}/artifacts", Versions: core.OnlyV2ForTest, Shape: shape,
-			Body: core.RequestBodyForTest{Kind: core.BodyUploadForTest, Type: core.JsonArtifactUploadForTest{}}, CLI: []core.CliBindingForTest{{
+			Body: core.RequestBodyForTest{Kind: core.BodyUploadForTest, Type: documentkit.JsonArtifactUploadForTest{}}, CLI: []core.CliBindingForTest{{
 				Path: "artifact upload", Bind: []core.CLIBind{{CLIInput: core.CLIInput{In: core.PartBody, Name: "file"}, Flag: "--file"}},
 				Examples: []string{"artifact upload --file spec.md", "artifact upload --file log.txt"},
 			}}},
@@ -255,17 +257,17 @@ func mountedCLIFixtureRows() []core.ApiRouteForTest {
 			}, Examples: []string{"delivery list --search deploy", "delivery list --session s1"}}}},
 		{Method: http.MethodDelete, Pattern: "/comments/{id}", Versions: core.OnlyV2ForTest, Shape: shape, DataChecks: check},
 		{Method: http.MethodGet, Pattern: "/issues/{key}/comments", Versions: core.OnlyV2ForTest, Shape: shape, CLI: []core.CliBindingForTest{{
-			Path: "comment list", Bind: []core.CLIBind{{CLIInput: core.CLIInput{In: api.PartPath, Name: "key"}, Flag: "--issue"}},
+			Path: "comment list", Bind: []core.CLIBind{{CLIInput: core.CLIInput{In: requestkit.PartPath, Name: "key"}, Flag: "--issue"}},
 			Variant:  &core.CLIVariant{TargetFlag: "--issue", Flags: []string{"--issue", "--artifact-filter"}, Output: "issue comments"},
 			Examples: []string{"comment list --issue ACME-1", "comment list --issue ACME-2"},
 		}}},
 		{Method: http.MethodGet, Pattern: "/artifacts/{id}/comments", Versions: core.OnlyV2ForTest, Shape: shape, CLI: []core.CliBindingForTest{{
-			Path: "comment list", Bind: []core.CLIBind{{CLIInput: core.CLIInput{In: api.PartPath, Name: "id"}, Flag: "--artifact"}},
+			Path: "comment list", Bind: []core.CLIBind{{CLIInput: core.CLIInput{In: requestkit.PartPath, Name: "id"}, Flag: "--artifact"}},
 			Variant:  &core.CLIVariant{TargetFlag: "--artifact", Flags: []string{"--artifact"}, Output: "artifact comments"},
 			Examples: []string{"comment list --artifact a1", "comment list --artifact a2"},
 		}}},
 	} {
-		routes = append(routes, api.MountRowForTest(row)...)
+		routes = append(routes, requestkit.MountRowForTest(row)...)
 	}
 	return routes
 }

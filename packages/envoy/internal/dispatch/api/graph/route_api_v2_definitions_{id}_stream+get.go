@@ -24,8 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Opaque:             "the draft is a text/event-stream of event:/data: frames, not one JSON body",
 			OpaqueContentTypes: []string{"text/event-stream"},
 		},
-		IDs:         &core.IdRoute{Reason: "a uuid of one person's definition, of no kind a prefix resolves"},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, definitionMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		IDs:      &core.IdRoute{Reason: "a uuid of one person's definition, of no kind a prefix resolves"},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, definitionMissingRefusal},
 	}
 })
