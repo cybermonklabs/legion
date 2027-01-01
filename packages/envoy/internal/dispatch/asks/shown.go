@@ -540,6 +540,14 @@ func (r *Reads) ReadWith(ctx context.Context, first *pgx.Batch, reader Reader, c
 	}
 	give := r.QueueBeside(ctx, hanging, reader.Who, answer)
 	beside(hanging, answer, answer.ids)
+	if _, past := asof.CutFrom(ctx); !past && c.ids == nil && r.pool != nil {
+		for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			var running int
+			if err := r.pool.QueryRow(context.WithoutCancel(ctx), "select count(*) from ask_rewrites where ask_id = any($1) and state = 'rewriting'", answer.ids).Scan(&running); err != nil || running == 0 {
+				break
+			}
+		}
+	}
 	if err := r.Send(ctx, hanging); err != nil {
 		return Answer{}, err
 	}
