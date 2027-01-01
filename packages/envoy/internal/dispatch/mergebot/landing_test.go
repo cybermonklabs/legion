@@ -568,7 +568,13 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 				t.Fatal(err)
 			}
 			if moved.RowsAffected() != 1 {
-				t.Fatalf("the window's row of %s moved %d rows from %s to %s; want one, as the window applies the push", r.group.Repo, moved.RowsAffected(), before, g.main)
+				// A second process of the same database (sweptProcess) sees the push after the window
+				// applied it: the row then already holds the new main.
+				var held string
+				if err := r.p.QueryRow(t.Context(), `select base_sha from merge_window_repositories where repo = $1`, r.group.Repo).Scan(&held); err != nil || held != g.main {
+					t.Fatalf("the window's row of %s moved %d rows from %s to %s and holds %q (%v); want it moved, as the window applies the push",
+						r.group.Repo, moved.RowsAffected(), before, g.main, held, err)
+				}
 			}
 			if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&e.PassAt); err != nil {
 				t.Fatal(err)

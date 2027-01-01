@@ -49,6 +49,7 @@ const (
 	windowOffConflictFile              = "shared.txt"
 	windowOffQueueState                = "AWAITING_CHECKS"
 	windowOffConflictAnswered          = "worker answered the conflict"
+	windowOffBaseAnswered              = "worker answered the heads against main"
 	windowOffContentsFetch             = "origin accepted a contents-token upload-pack"
 	windowOffReaderFetchDenied         = "origin denied a reader-token fetch"
 	windowOffReadinessRead             = "POST /graphql (readiness)"
@@ -213,7 +214,7 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 		requests := g.requests(false)
 		seen := []string{
 			windowOffMetadataRead, windowOffQueueRead, "GET " + windowOffRepoPath + "/rules/branches/main",
-			windowOffReadinessRead, windowOffReaderFetchDenied, windowOffContentsFetch, windowOffConflictAnswered,
+			windowOffReadinessRead, windowOffReaderFetchDenied, windowOffContentsFetch, windowOffBaseAnswered, windowOffConflictAnswered,
 		}
 		missing := slices.DeleteFunc(seen, func(want string) bool { return slices.Contains(requests, want) })
 		if err == nil && metadataBranch == "main" && windowBranch == "main" && base == f.base &&
@@ -959,9 +960,35 @@ func (g *windowOffGitHub) startBrokerWorker(t *testing.T) string {
 		body, err := io.ReadAll(r.Body)
 		var request conflicts.Request
 		if err != nil || json.Unmarshal(body, &request) != nil || request.Repo != windowOffRepo ||
-			request.Base != f.base || request.FetchToken != windowOffContentsToken || !slices.Equal(request.Questions, []conflicts.Question{question}) {
-			t.Error("the window did not send the scoped Contents request for the exact repository, base and peer")
+			request.Base != f.base || request.FetchToken != windowOffContentsToken {
+			t.Error("the window did not send the scoped Contents request for the exact repository and base")
 			http.Error(w, "invalid conflict request", http.StatusBadRequest)
+			return
+		}
+		// The window's pass first asks whether each head merges with main (the base questions, whose
+		// protected head is main itself), then asks of the peer: each in a request of its own.
+		base := len(request.Questions) > 0 && !slices.ContainsFunc(request.Questions, func(q conflicts.Question) bool {
+			return q.Below != "" || q.Protected != f.base || q.Head != f.head && q.Head != f.peer
+		})
+		if !base && !slices.Equal(request.Questions, []conflicts.Question{question}) {
+			t.Errorf("the window asked %+v, want the base questions of #7 and #8 or the question of #7 against the peer", request.Questions)
+			http.Error(w, "invalid conflict request", http.StatusBadRequest)
+			return
+		}
+		if base {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, r)
+			var result conflicts.Response
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != http.StatusOK || len(result.Answers) != len(request.Questions) ||
+				slices.ContainsFunc(result.Answers, func(a conflicts.Answer) bool { return a.Verdict != conflicts.VerdictClean }) {
+				t.Errorf("real conflict worker did not answer the base questions clean (status=%d, decode error=%t): %+v", response.Code, err != nil, result.Answers)
+			} else {
+				g.recordRequest(windowOffBaseAnswered, true)
+			}
+			w.Header().Set("Content-Type", response.Header().Get("Content-Type"))
+			w.WriteHeader(response.Code)
+			_, _ = w.Write(response.Body.Bytes())
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
