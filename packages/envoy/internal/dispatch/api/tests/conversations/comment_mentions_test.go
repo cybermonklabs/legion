@@ -185,7 +185,19 @@ func TestMentionedCommentRejectsInvalidMentionInput(t *testing.T) {
 			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"MENTION_INPUT"`) {
 				t.Fatalf("%s: status=%d body=%s", tc.name, response.Code, response.Body.String())
 			}
+			tc.input["actor"] = apitest.SessionActor()
+			bySession := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", tc.input)
+			if bySession.Code != http.StatusBadRequest || !strings.Contains(bySession.Body.String(), `"code":"MENTION_INPUT"`) {
+				t.Fatalf("%s, sent by a session: status=%d body=%s", tc.name, bySession.Code, bySession.Body.String())
+			}
 		})
+	}
+	if rows := apitest.CountCommentRows(t, handler, issue.Key); rows != 0 {
+		t.Fatalf("comments after the refused mentions = %d, want none", rows)
+	}
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	if events.Code != http.StatusOK || strings.Contains(events.Body.String(), `"type":"comment.created"`) {
+		t.Fatalf("the events after the refused mentions: status=%d body=%s, want no comment.created", events.Code, events.Body.String())
 	}
 }
 

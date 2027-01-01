@@ -120,7 +120,7 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 		{"/api/v2/agents/" + apitest.AgentSession + "/artifacts?slug=" + agentFile, http.StatusOK},
 		{"/api/v2/asks/" + ask, http.StatusOK},
 		{"/api/v2/comments/" + comment.ID, http.StatusOK},
-		{"/api/v2/messages/" + message.ID, http.StatusOK},
+		{"/api/v2/comments/" + message.ID, http.StatusOK},
 		{"/api/v2/issues/" + issue.Key, http.StatusOK},
 		{"/api/v2/projects/CORE/architecture", http.StatusOK},
 		{"/api/v2/projects/CORE/artifacts?issue=none&slug=" + document.Slug, http.StatusOK},

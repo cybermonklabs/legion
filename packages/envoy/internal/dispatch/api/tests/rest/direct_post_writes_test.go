@@ -99,7 +99,7 @@ func TestAPostToASessionThatNoTargetCanNameIsRefused(t *testing.T) {
 	rig := testserver.NewDirectPostRig(t)
 	before := directPostCount(t, rig)
 	for path, code := range map[string]string{
-		"/api/v1/agents/%s/messages": "MESSAGE_INPUT", "/api/v2/agents/%s/messages": "MESSAGE_INPUT", "/api/v2/agents/%s/comments": "MENTION_INPUT",
+		"/api/v1/agents/%s/messages": "MESSAGE_INPUT", "/api/v2/agents/%s/comments": "MENTION_INPUT",
 	} {
 		for _, session := range []string{"role:keeper", "keeper.one", "keeper@one"} {
 			text := apitest.DirectText("A direct post to " + session)
@@ -114,7 +114,7 @@ func TestAPostToASessionThatNoTargetCanNameIsRefused(t *testing.T) {
 }
 
 // TestADirectPostCreateNeedsThePersonScope: the create is a person's, as POST
-// /agents/{session_id}/messages is: the shared agent token, which holds no scope, is refused 403
+// /api/v1/agents/{session_id}/messages is: the shared agent token, which holds no scope, is refused 403
 // OAUTH_SCOPE_REQUIRED, and so is a token that proves a session and holds no person scope, each
 // storing nothing. A create that took a session's actor, as the comment routes take it, fails.
 func TestADirectPostCreateNeedsThePersonScope(t *testing.T) {

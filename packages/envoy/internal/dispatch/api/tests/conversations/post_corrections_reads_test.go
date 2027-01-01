@@ -183,8 +183,8 @@ func TestMyRepliesCarriesTheEditTimeOfAnEditedRoot(t *testing.T) {
 		"body": "Friday works.", "reply_to": root.ID,
 	})
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Status?"}, "alice")
-	if answer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Green.", "in_reply_to": message.ID, "actor": apitest.SessionActor(),
+	if answer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Green.", "reply_to": message.ID, "actor": apitest.SessionActor(),
 	}); answer.Code != http.StatusCreated {
 		t.Fatalf("session message reply: status=%d body=%s", answer.Code, answer.Body.String())
 	}

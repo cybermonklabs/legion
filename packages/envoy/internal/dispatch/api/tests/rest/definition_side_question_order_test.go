@@ -3,6 +3,7 @@
 package rest_test
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"net/http"
@@ -25,7 +26,7 @@ const nobodysMessage = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
 
 func definitionReplyPath(version, id string) string {
 	if version == "v2" {
-		return "/api/v2/messages/" + id + "/replies"
+		return "/api/v2/comments/" + id + "/replies"
 	}
 	return "/api/v1/messages/" + id + "/reply"
 }
@@ -40,18 +41,26 @@ func definitionReply(t *testing.T, version, id, body string) *http.Request {
 }
 
 // Both versions of the reply route decide on an answer to a definition's side question alike: they
-// refuse the same bad inputs under the same codes, and an answer or an error report that comes after
+// refuse the same bad inputs, v1 under a message's codes and v2 under a comment's, and an answer or an error report that comes after
 // the side question's wait ended with no answer kept. A refused answer changes nothing.
 func TestADefinitionsAnswerIsRefusedAlikeOnBothVersions(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 	defined, question := rig.SentSideQuestion(askID)
-	refuses := func(name string, fields map[string]any, status int, code string) {
+	commentCodes := map[string]string{"MESSAGE_INPUT": "MENTION_INPUT", "INVALID_MESSAGE": "INVALID_COMMENT"}
+	refuses := func(name string, fields map[string]any, status int, v1Code string) {
 		t.Helper()
 		for _, version := range definitionReplyVersions {
-			payload := map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.AskWriter}, "attempt": 1}
+			payload, code := map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.AskWriter}, "attempt": 1}, v1Code
 			maps.Copy(payload, fields)
+			if version == "v2" {
+				code = cmp.Or(commentCodes[v1Code], v1Code)
+				if block, named := payload["in_reply_to_block"]; named {
+					delete(payload, "in_reply_to_block")
+					payload["reply_to_block"] = block
+				}
+			}
 			response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, definitionReplyPath(version, defined.ID), payload)
 			if response.Code != status || apitest.ResponseCode(t, response) != code {
 				t.Errorf("%s on %s: %d %s, want %d %s", name, version, response.Code, response.Body.String(), status, code)

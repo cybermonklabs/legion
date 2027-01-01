@@ -54,25 +54,32 @@ func TestDelegationAllowedOperations(t *testing.T) {
 					rig.RequireRecordedOperation(t, operation, response)
 				})
 			}
-			suffix := "/reply"
+			posts, suffix := prefix+"/messages/", "/reply"
 			if prefix == "/api/v2" {
-				suffix = "/replies"
+				posts, suffix = prefix+"/comments/", "/replies"
 			}
 			operation := apitest.DelegationOperation{
 				Name: "own conversation reply", Method: http.MethodPost, Kind: "comment", Event: "comment.answered",
-				Path: prefix + "/messages/" + scene.Conversation + suffix,
+				Path: posts + scene.Conversation + suffix,
 				Body: map[string]any{"attempt": 1, "body": "The stopped subject's conversation answer."},
 			}
 			rig.RequireRecordedOperation(t, operation, rig.Send(t, operation.Method, operation.Path, operation.Body, ""))
 			operation.Name, operation.Path = "own conversation follow-up", operation.Path+"?follow_up=true"
 			operation.Body["body"] = "An additional text answer."
-			rig.RequireRecordedOperation(t, operation, rig.Send(t, operation.Method, operation.Path, operation.Body, ""))
+			before := delegationEffectSnapshot(t, rig)
+			followed := rig.Send(t, operation.Method, operation.Path, operation.Body, "")
+			if prefix == "/api/v1" {
+				rig.RequireRecordedOperation(t, operation, followed)
+			} else {
+				requireDelegationRefusal(t, operation.Name, followed)
+				delegationUnchanged(t, rig, before, operation.Name)
+			}
 
 			other := rig.DeliveredMessage(t, func() string {
 				return testserver.CreatedID(t, apitest.PostAgentMessage(t, rig.Handler, "another-subject", map[string]any{"body": "Not this subject's question.", "delivery": "btw"}, "alice"))
 			})
-			before := delegationEffectSnapshot(t, rig)
-			refused := rig.Send(t, http.MethodPost, prefix+"/messages/"+other+suffix, map[string]any{"attempt": 1, "body": "Not my delivery."}, "other-conversation-"+strings.TrimPrefix(prefix, "/api/"))
+			before = delegationEffectSnapshot(t, rig)
+			refused := rig.Send(t, http.MethodPost, posts+other+suffix, map[string]any{"attempt": 1, "body": "Not my delivery."}, "other-conversation-"+strings.TrimPrefix(prefix, "/api/"))
 			if refused.Code != http.StatusForbidden {
 				t.Fatalf("another subject's conversation = %d %s; want 403", refused.Code, refused.Body.String())
 			}

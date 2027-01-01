@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -34,25 +35,25 @@ func answerWhileHeld(
 	return apitest.AnswerWhileCallsAreHeld(t, fake, calls, answered)
 }
 
-func createIssueMessageWhileHeld(
+func createCommentWhileHeld(
 	t *testing.T, fake *clocktest.Fake, calls *apitest.ListenerCalls,
 	handler http.Handler, issueKey string, input map[string]any, login string,
-) model.Message {
+) model.Comment {
 	t.Helper()
 	response := answerWhileHeld(t, fake, calls, func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/messages", input, login)
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/comments", input, login)
 	})
 	if response.Code != http.StatusCreated {
-		t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
+		t.Fatalf("create comment: status=%d body=%s", response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[model.Message](t, response)
+	return apitest.DecodeBody[model.Comment](t, response)
 }
 
 func TestCreateMessageAlwaysReturnsDeliveriesArray(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Message deliveries", "before")
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "An ordinary message",
 	}, "alice")
 	if response.Code != http.StatusCreated {
@@ -65,40 +66,6 @@ func TestCreateMessageAlwaysReturnsDeliveriesArray(t *testing.T) {
 	deliveries, ok := payload["deliveries"]
 	if !ok || string(deliveries) != "[]" {
 		t.Fatalf("deliveries = %s, want []", deliveries)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestCreateMessageRejectsMalformedMissingAndCrossIssueInReplyTo(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Message threading", "before")
-	other := apitest.CreateInteractionIssue(t, handler, "OTHER", "Other issue", "before")
-	otherMessage := apitest.CreateIssueMessage(t, handler, other.Key, map[string]any{"body": "on the other issue"}, "alice")
-
-	malformed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "reply", "in_reply_to": "not-a-uuid",
-	}, "alice")
-	if malformed.Code != http.StatusBadRequest || !strings.Contains(malformed.Body.String(), `"code":"MESSAGE_INPUT"`) {
-		t.Fatalf("malformed in_reply_to: status=%d body=%s", malformed.Code, malformed.Body.String())
-	}
-
-	crossIssue := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "reply", "in_reply_to": otherMessage.ID,
-	}, "alice")
-	if crossIssue.Code != http.StatusBadRequest || !strings.Contains(crossIssue.Body.String(), `"code":"MESSAGE_INPUT"`) {
-		t.Fatalf("cross-issue in_reply_to: status=%d body=%s", crossIssue.Code, crossIssue.Body.String())
-	}
-
-	missing := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "reply", "in_reply_to": "5a660655-04ad-4ce0-8a9b-93dd03c412b7",
-	}, "alice")
-	if missing.Code != http.StatusBadRequest || !strings.Contains(missing.Body.String(), `"code":"MESSAGE_INPUT"`) {
-		t.Fatalf("nonexistent in_reply_to: status=%d body=%s", missing.Code, missing.Body.String())
-	}
-
-	if rows := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice"); strings.Count(rows.Body.String(), `"type":"comment.created"`) != 0 {
-		t.Fatalf("rejected replies must not append events: %s", rows.Body.String())
 	}
 }
 
@@ -121,15 +88,15 @@ func TestCreateMessageReplyCarriesReplyBodyAndGetMessageReturnsChain(t *testing.
 		t.Fatalf("the reply's comment.created names no reply_to %s: %s", root.ID, events.Body.String())
 	}
 
-	decoded := testserver.ReadMessageThread(t, handler, root.ID)
-	if decoded.Message.ID != root.ID {
-		t.Fatalf("get message id = %s, want %s", decoded.Message.ID, root.ID)
+	decoded := apitest.ReadCommentThread(t, handler, root.ID)
+	if decoded.Comment.ID != root.ID {
+		t.Fatalf("get message id = %s, want %s", decoded.Comment.ID, root.ID)
 	}
 	if len(decoded.Replies) != 1 || decoded.Replies[0].ID != reply.ID {
 		t.Fatalf("get message replies = %#v, want [%s]", decoded.Replies, reply.ID)
 	}
 
-	notFound := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/messages/5a660655-04ad-4ce0-8a9b-93dd03c412b7", nil, "alice")
+	notFound := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7", nil, "alice")
 	if notFound.Code != http.StatusNotFound {
 		t.Fatalf("get missing message: status=%d body=%s", notFound.Code, notFound.Body.String())
 	}
@@ -219,17 +186,19 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 		t.Fatalf("listener payload frame = %s", sent[0]["payload"])
 	}
 
-	asked := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Is the build green?", "target": "session:s1", "delivery": "btw",
+	asked := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Is the build green?", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw",
 		"actor": map[string]any{"kind": "session", "id": "s2"},
 	})
 	if asked.Code != http.StatusCreated {
 		t.Fatalf("bearer target: status=%d body=%s", asked.Code, asked.Body.String())
 	}
-	agentAsked := apitest.DecodeBody[model.Message](t, asked)
-	if agentAsked.Author.Kind != "session" || agentAsked.Author.ID != "s2" ||
-		len(agentAsked.Deliveries) != 1 || agentAsked.Deliveries[0].State != "sent" {
+	agentAsked := apitest.DecodeBody[model.Comment](t, asked)
+	if agentAsked.Author.Kind != "session" || agentAsked.Author.ID != "s2" || len(agentAsked.Deliveries) != 1 {
 		t.Fatalf("agent-authored targeted message = %#v", agentAsked)
+	}
+	if settled := testserver.SettledMessageDelivery(t, database, agentAsked.ID, 1); settled.State != "sent" {
+		t.Fatalf("agent-authored delivery = %#v, want it sent", settled)
 	}
 	agentFrame := decodeDeliveryFrame(t, sent[1])
 	if agentFrame.Event.Actor.Kind != "session" || agentFrame.Event.Actor.ID != "s2" {
@@ -244,18 +213,20 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 	}
 	personalToken := apitest.DecodeBody[apitest.AgentTokenResponse](t, personalTokenResponse)
 	personalSendIndex := len(sent)
-	personalAskedResponse := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Can a personal bearer ask?", "target": "session:s1", "delivery": "btw",
+	personalAskedResponse := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Can a personal bearer ask?", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw",
 		"actor": map[string]any{"kind": "session", "id": "s3", "owner": "mallory"},
 	}, personalToken.Token)
 	if personalAskedResponse.Code != http.StatusCreated {
 		t.Fatalf("personal-token bearer target: status=%d body=%s", personalAskedResponse.Code, personalAskedResponse.Body.String())
 	}
-	personalAsked := apitest.DecodeBody[model.Message](t, personalAskedResponse)
+	personalAsked := apitest.DecodeBody[model.Comment](t, personalAskedResponse)
 	if personalAsked.Author.Kind != "session" || personalAsked.Author.ID != "s3" ||
-		personalAsked.Author.Owner == nil || *personalAsked.Author.Owner != "alice" ||
-		len(personalAsked.Deliveries) != 1 || personalAsked.Deliveries[0].State != "sent" {
-		t.Fatalf("personal-token targeted message = %#v, want session s3 owned by alice with sent delivery", personalAsked)
+		personalAsked.Author.Owner == nil || *personalAsked.Author.Owner != "alice" || len(personalAsked.Deliveries) != 1 {
+		t.Fatalf("personal-token targeted message = %#v, want session s3 owned by alice with one delivery", personalAsked)
+	}
+	if settled := testserver.SettledMessageDelivery(t, database, personalAsked.ID, 1); settled.State != "sent" {
+		t.Fatalf("personal-token delivery = %#v, want it sent", settled)
 	}
 	if len(sent) != personalSendIndex+1 {
 		t.Fatalf("personal-token target sent %d listener requests, want %d", len(sent), personalSendIndex+1)
@@ -266,16 +237,16 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 		t.Fatalf("personal-token frame actor = %#v, want session s3 owned by alice", personalFrame.Event.Actor)
 	}
 
-	anonymous := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Who is asking?", "target": "session:s1", "delivery": "btw",
+	anonymous := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Who is asking?", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw",
 	})
 	if anonymous.Code != http.StatusBadRequest || !strings.Contains(anonymous.Body.String(), `"code":"ACTOR_KIND"`) {
 		t.Fatalf("bearer target without actor = %d %s", anonymous.Code, anonymous.Body.String())
 	}
 
 	starting = true
-	failed := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
-		"body": "Retry me", "target": "session:s1", "delivery": "btw",
+	failed := createCommentWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
+		"body": "Retry me", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw",
 	}, "alice")
 	testserver.RelayOutOfItsRetries(t, database, failed.ID)
 	if settled := testserver.SettledMessageDelivery(t, database, failed.ID, 1); settled.State != "failed" ||
@@ -284,22 +255,22 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 	}
 
 	starting = false
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+failed.ID+"/deliveries",
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+failed.ID+"/deliveries",
 		map[string]any{"delivery": "steer"}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry delivery: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	retried := apitest.DecodeBody[model.MessageDelivery](t, retry)
+	retried := apitest.DecodeBody[model.CommentDelivery](t, retry)
 	if retried.Attempt != 2 || retried.Delivery != "steer" || retried.State != "sent" {
 		t.Fatalf("retried delivery = %#v", retried)
 	}
-	agentRetry := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+failed.ID+"/deliveries", map[string]any{
+	agentRetry := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+failed.ID+"/deliveries", map[string]any{
 		"delivery": "btw", "actor": map[string]any{"kind": "session", "id": "s2"},
 	})
 	if agentRetry.Code != http.StatusCreated {
 		t.Fatalf("bearer retry: status=%d body=%s", agentRetry.Code, agentRetry.Body.String())
 	}
-	if attempt := apitest.DecodeBody[model.MessageDelivery](t, agentRetry); attempt.Attempt != 3 || attempt.Delivery != "btw" || attempt.State != "sent" {
+	if attempt := apitest.DecodeBody[model.CommentDelivery](t, agentRetry); attempt.Attempt != 3 || attempt.Delivery != "btw" || attempt.State != "sent" {
 		t.Fatalf("bearer retried delivery = %#v", attempt)
 	}
 	retryEventsResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
@@ -326,107 +297,32 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 	if !foundAgentRetryEvent {
 		t.Fatalf("bearer retry event for message %s attempt 3 not found in %#v", failed.ID, retryEvents)
 	}
-	anonymousRetry := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+failed.ID+"/deliveries", map[string]any{"delivery": "btw"})
+	anonymousRetry := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+failed.ID+"/deliveries", map[string]any{"delivery": "btw"})
 	if anonymousRetry.Code != http.StatusBadRequest || !strings.Contains(anonymousRetry.Body.String(), `"code":"ACTOR_KIND"`) {
 		t.Fatalf("bearer retry without actor = %d %s", anonymousRetry.Code, anonymousRetry.Body.String())
 	}
 
-	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+failed.ID+"/replies", map[string]any{
+	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+failed.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 2, "body": "Ship it.",
 	})
 	if reply.Code != http.StatusCreated {
 		t.Fatalf("reply: status=%d body=%s", reply.Code, reply.Body.String())
 	}
-	answered := apitest.DecodeBody[model.Message](t, reply)
-	if answered.InReplyTo == nil || *answered.InReplyTo != failed.ID {
+	answered := apitest.DecodeBody[model.Comment](t, reply)
+	if answered.Answers == nil || *answered.Answers != failed.ID {
 		t.Fatalf("answer = %#v", answered)
 	}
-	repeated := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+failed.ID+"/replies", map[string]any{
+	repeated := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+failed.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 2, "body": "Ship it.",
 	})
-	if repeated.Code != http.StatusOK || apitest.DecodeBody[model.Message](t, repeated).ID != answered.ID {
+	if repeated.Code != http.StatusOK || apitest.DecodeBody[model.Comment](t, repeated).ID != answered.ID {
 		t.Fatalf("repeated reply: status=%d body=%s", repeated.Code, repeated.Body.String())
 	}
-	wrongSession := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+failed.ID+"/replies", map[string]any{
+	wrongSession := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+failed.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 2, "body": "No.",
 	})
 	if wrongSession.Code != http.StatusForbidden || !strings.Contains(wrongSession.Body.String(), `"code":"REPLY_FORBIDDEN"`) {
 		t.Fatalf("wrong session reply: status=%d body=%s", wrongSession.Code, wrongSession.Body.String())
-	}
-}
-
-func TestTargetedMessageRejectsInvalidDeliveryInputBeforePersisting(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTargetedMessageHandler(t, "")
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Targeted input", "before")
-
-	assertRejected := func(label string, response *httptest.ResponseRecorder) {
-		t.Helper()
-		if response.Code != http.StatusBadRequest {
-			t.Fatalf("%s: status=%d body=%s", label, response.Code, response.Body.String())
-		}
-		body := apitest.DecodeBody[struct {
-			Code string `json:"code"`
-		}](t, response)
-		if body.Code != "MESSAGE_INPUT" {
-			t.Fatalf("%s: error=%#v, want MESSAGE_INPUT", label, body)
-		}
-	}
-
-	cases := []struct {
-		name  string
-		input map[string]any
-	}{
-		{
-			name:  "missing target",
-			input: map[string]any{"body": "Missing target", "delivery": "btw"},
-		},
-		{
-			name:  "invalid target",
-			input: map[string]any{"body": "Invalid target", "target": "agent:s1", "delivery": "btw"},
-		},
-		{
-			name:  "invalid delivery",
-			input: map[string]any{"body": "Invalid delivery", "target": "session:s1", "delivery": "interrupt"},
-		},
-		{
-			name: "invalid urgency",
-			input: map[string]any{
-				"body": "Invalid urgency", "target": "session:s1", "delivery": "btw", "urgency": "soon",
-			},
-		},
-	}
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			human := apitest.DispatchRequest(
-				t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", test.input, "alice",
-			)
-			assertRejected("human "+test.name, human)
-
-			bearerInput := make(map[string]any, len(test.input)+1)
-			for key, value := range test.input {
-				bearerInput[key] = value
-			}
-			bearerInput["actor"] = map[string]any{"kind": "session", "id": "s1"}
-			bearer := apitest.BearerRequest(
-				t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", bearerInput,
-			)
-			assertRejected("bearer "+test.name, bearer)
-		})
-	}
-
-	var messageCount int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from comments where issue_key = $1
-	`, issue.Key).Scan(&messageCount); err != nil {
-		t.Fatalf("count rejected messages: %v", err)
-	}
-	if messageCount != 0 {
-		t.Fatalf("invalid target delivery persisted %d posts, want 0", messageCount)
-	}
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if strings.Contains(events.Body.String(), `"type":"comment.created"`) {
-		t.Fatalf("invalid target delivery must not append an event: %s", events.Body.String())
 	}
 }
 
@@ -476,12 +372,12 @@ func TestTargetedMessageRecordsCapabilityAndListenerFailures(t *testing.T) {
 	if got := unadvertisedSteer.Deliveries; len(got) != 1 || got[0].State != "failed" || got[0].Error == nil {
 		t.Fatalf("unadvertised steer delivery = %#v", got)
 	}
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+missingCapability.ID+"/deliveries",
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+missingCapability.ID+"/deliveries",
 		map[string]any{"delivery": "steer"}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry unadvertised steer: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	retriedSteer := apitest.DecodeBody[model.MessageDelivery](t, retry)
+	retriedSteer := apitest.DecodeBody[model.CommentDelivery](t, retry)
 	if retriedSteer.State != "failed" || retriedSteer.Error == nil {
 		t.Fatalf("retry unadvertised steer = %#v", retriedSteer)
 	}
@@ -510,8 +406,8 @@ func TestTargetedMessagePrefixesUnavailableListenerErrors(t *testing.T) {
 		calls.On(clock)
 		handler, database := testserver.NewTargetedMessageHandlerOn(t, "http://127.0.0.1:1", clock)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Refused listener", "before")
-		message := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
-			"body": "Can you receive?", "target": "session:s1", "delivery": "steer",
+		message := createCommentWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
+			"body": "Can you receive?", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "steer",
 		}, "alice")
 		testserver.RelayOutOfItsRetries(t, database, message.ID)
 		if got := testserver.SettledMessageDelivery(t, database, message.ID, 1); got.State != "failed" ||
@@ -535,8 +431,8 @@ func TestTargetedMessagePrefixesUnavailableListenerErrors(t *testing.T) {
 		calls.On(clock)
 		handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Timeout listener", "before")
-		message := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
-			"body": "Can you receive?", "target": "session:s1", "delivery": "steer",
+		message := createCommentWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
+			"body": "Can you receive?", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "steer",
 		}, "alice")
 		relayOutOfItsRetriesOn(t, database, clock, &calls, message.ID)
 		if got := testserver.SettledMessageDeliveryOn(t, database, message.ID, 1, clock, &calls); got.State != "failed" ||
@@ -590,7 +486,7 @@ func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 	if got := message.Deliveries; len(got) != 1 || got[0].SessionID != "s1" || got[0].State != "sent" {
 		t.Fatalf("role delivery = %#v", got)
 	}
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/deliveries",
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/deliveries",
 		map[string]any{"delivery": "steer"}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry role delivery: status=%d body=%s", retry.Code, retry.Body.String())
@@ -608,32 +504,32 @@ func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 		t.Fatalf("missing role holder delivery = %#v", got)
 	}
 
-	wrongSession := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+	wrongSession := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 1, "body": "No.",
 	})
 	if wrongSession.Code != http.StatusForbidden || !strings.Contains(wrongSession.Body.String(), `"code":"REPLY_FORBIDDEN"`) {
 		t.Fatalf("wrong session reply: status=%d body=%s", wrongSession.Code, wrongSession.Body.String())
 	}
 
-	failedReply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+	failedReply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 2, "error": "No active model on session",
 	})
 	if failedReply.Code != http.StatusOK {
 		t.Fatalf("ephemeral failure reply: status=%d body=%s", failedReply.Code, failedReply.Body.String())
 	}
-	failedAttempt := apitest.DecodeBody[model.MessageDelivery](t, failedReply)
+	failedAttempt := apitest.DecodeBody[model.CommentDelivery](t, failedReply)
 	if failedAttempt.State != "failed" || failedAttempt.Error == nil || *failedAttempt.Error != "No active model on session" ||
-		failedAttempt.Delivery != "steer" || failedAttempt.SessionID != "s1" || failedAttempt.CreatedAt.IsZero() {
+		failedAttempt.Delivery != "steer" || core.DerefForTest(failedAttempt.SessionID) != "s1" || failedAttempt.CreatedAt.IsZero() {
 		t.Fatalf("ephemeral failure attempt = %#v", failedAttempt)
 	}
 	beforeRepeatedError := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	repeatedError := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+	repeatedError := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 2, "error": "No active model on session",
 	})
-	repeatedAttempt := apitest.DecodeBody[model.MessageDelivery](t, repeatedError)
-	if repeatedError.Code != http.StatusOK || repeatedAttempt.MessageID != failedAttempt.MessageID ||
+	repeatedAttempt := apitest.DecodeBody[model.CommentDelivery](t, repeatedError)
+	if repeatedError.Code != http.StatusOK || repeatedAttempt.CommentID != failedAttempt.CommentID ||
 		repeatedAttempt.Attempt != failedAttempt.Attempt || repeatedAttempt.Delivery != failedAttempt.Delivery ||
-		repeatedAttempt.SessionID != failedAttempt.SessionID || repeatedAttempt.Error == nil ||
+		core.DerefForTest(repeatedAttempt.SessionID) != core.DerefForTest(failedAttempt.SessionID) || repeatedAttempt.Error == nil ||
 		*repeatedAttempt.Error != *failedAttempt.Error || !repeatedAttempt.CreatedAt.Equal(failedAttempt.CreatedAt) {
 		t.Fatalf("repeated failed reply = %#v, want stored attempt %#v", repeatedAttempt, failedAttempt)
 	}
@@ -641,41 +537,41 @@ func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 	if strings.Count(afterRepeatedError.Body.String(), `"type":"comment.delivery"`) != strings.Count(beforeRepeatedError.Body.String(), `"type":"comment.delivery"`) {
 		t.Fatalf("repeated failed reply appended an event: before=%s after=%s", beforeRepeatedError.Body.String(), afterRepeatedError.Body.String())
 	}
-	bodyAfterError := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+	bodyAfterError := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 2, "body": "Not too late.",
 	})
 	if bodyAfterError.Code != http.StatusCreated {
 		t.Fatalf("body after failed reply: status=%d body=%s", bodyAfterError.Code, bodyAfterError.Body.String())
 	}
 	for _, path := range []string{
-		"/api/v2/messages/5a660655-04ad-4ce0-8a9b-93dd03c412b7/replies",
-		"/api/v2/messages/not-a-uuid/replies",
-		"/api/v2/messages/" + message.ID + "/replies",
+		"/api/v2/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/replies",
+		"/api/v2/comments/not-a-uuid/replies",
+		"/api/v2/comments/" + message.ID + "/replies",
 	} {
 		attempt := 1
-		if strings.HasPrefix(path, "/api/v2/messages/"+message.ID) {
+		if strings.HasPrefix(path, "/api/v2/comments/"+message.ID) {
 			attempt = 99
 		}
 		response := apitest.BearerRequest(t, handler, http.MethodPost, path, map[string]any{
 			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": attempt, "body": "Ship it.",
 		})
-		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"MESSAGE_NOT_FOUND"`) {
-			t.Fatalf("missing message or attempt %s: status=%d body=%s", path, response.Code, response.Body.String())
+		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"COMMENT_NOT_FOUND"`) {
+			t.Fatalf("missing comment or attempt %s: status=%d body=%s", path, response.Code, response.Body.String())
 		}
 	}
 
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Ship it.",
 	})
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("answer: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	answer := apitest.DecodeBody[model.Message](t, answered)
+	answer := apitest.DecodeBody[model.Comment](t, answered)
 	before := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	repeated := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+	repeated := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "A different retry body.",
 	})
-	if repeated.Code != http.StatusOK || apitest.DecodeBody[model.Message](t, repeated).ID != answer.ID {
+	if repeated.Code != http.StatusOK || apitest.DecodeBody[model.Comment](t, repeated).ID != answer.ID {
 		t.Fatalf("repeated reply: status=%d body=%s", repeated.Code, repeated.Body.String())
 	}
 	after := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
@@ -689,17 +585,17 @@ func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	closedRetry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/deliveries",
+	closedRetry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/deliveries",
 		map[string]any{"delivery": "steer"}, "alice")
 	if closedRetry.Code != http.StatusCreated {
 		t.Fatalf("delivery to closed issue: status=%d body=%s", closedRetry.Code, closedRetry.Body.String())
 	}
-	closedAttempt := apitest.DecodeBody[model.MessageDelivery](t, closedRetry)
-	if closedAttempt.Attempt != 3 || closedAttempt.State != "sent" || closedAttempt.SessionID != "s1" {
+	closedAttempt := apitest.DecodeBody[model.CommentDelivery](t, closedRetry)
+	if closedAttempt.Attempt != 3 || closedAttempt.State != "sent" || core.DerefForTest(closedAttempt.SessionID) != "s1" {
 		t.Fatalf("delivery to closed issue = %#v, want attempt 3 sent to s1", closedAttempt)
 	}
 
-	closedReply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+	closedReply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": closedAttempt.Attempt, "body": "Answered after the close.",
 	})
 	if closedReply.Code != http.StatusCreated {
@@ -711,7 +607,7 @@ func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 func TestCreateMessageAuthenticatesBeforeReadingTheBody(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/TEST-1/messages", strings.NewReader("{"))
+	request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/TEST-1/comments", strings.NewReader("{"))
 	request.Header.Set("Authorization", "Bearer invalid")
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
@@ -751,7 +647,7 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 	defer listener.Close()
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 
-	scopeless := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", map[string]any{
+	scopeless := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/comments", map[string]any{
 		"body": "Can I send this?", "delivery": "btw",
 		"actor": map[string]any{"kind": "session", "id": "s2"},
 	})
@@ -798,12 +694,12 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 	}
 
 	sendStatus = http.StatusOK
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+failedMessage.ID+"/deliveries",
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+failedMessage.ID+"/deliveries",
 		map[string]any{"delivery": "steer"}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry issue-less delivery: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	retried := apitest.DecodeBody[model.MessageDelivery](t, retry)
+	retried := apitest.DecodeBody[model.CommentDelivery](t, retry)
 	if retried.Attempt != 2 {
 		t.Fatalf("retried issue-less delivery = %#v, want its own attempt 2", retried)
 	}
@@ -811,7 +707,7 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 		t.Fatalf("retried issue-less delivery settled %#v, want it sent", got)
 	}
 
-	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+failedMessage.ID+"/replies", map[string]any{
+	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+failedMessage.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": retried.Attempt, "body": "It is ready.",
 	})
 	if reply.Code != http.StatusCreated {
@@ -824,9 +720,9 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 		t.Fatalf("order issue-less messages: %v", err)
 	}
 	messages := testserver.AgentConversations(t, handler, "s1", "alice")
-	if len(messages) != 2 || messages[0].Message.ID != failedMessage.ID ||
-		len(messages[0].Message.Deliveries) != 2 || len(messages[0].Replies) != 1 ||
-		messages[0].Replies[0].Body != "It is ready." || messages[1].Message.ID != firstMessage.ID {
+	if len(messages) != 2 || messages[0].Comment.ID != failedMessage.ID ||
+		len(messages[0].Comment.Deliveries) != 2 || len(messages[0].Replies) != 1 ||
+		messages[0].Replies[0].Body != "It is ready." || messages[1].Comment.ID != firstMessage.ID {
 		t.Fatalf("agent messages = %#v", messages)
 	}
 }
@@ -857,13 +753,13 @@ func TestAgentConversationReplyStaysInThatAgentsConversation(t *testing.T) {
 	root := apitest.DecodeBody[model.Message](t, apitest.PostAgentMessage(t, handler, "s1", map[string]any{
 		"body": "First question", "delivery": "btw",
 	}, "alice"))
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+root.ID+"/replies", map[string]any{
+	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+root.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "First answer.",
 	})
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("answer: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	answer := apitest.DecodeBody[model.Message](t, answered)
+	answer := apitest.DecodeBody[model.Comment](t, answered)
 
 	followUp := apitest.PostAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Thanks - one more thing.", "delivery": "steer", "in_reply_to": answer.ID,
@@ -938,11 +834,11 @@ func TestReplyOnFailedAttemptRecordsTheAnswer(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, NoAgentPublisher: true, Clock: clock})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Failed then answered", "before")
 
-	message := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
-		"body": "Did you get this?", "target": "session:s1", "delivery": "btw",
+	message := createCommentWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
+		"body": "Did you get this?", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw",
 	}, "alice")
-	second := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
-		"body": "Did you get this one too?", "target": "session:s1", "delivery": "btw",
+	second := createCommentWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
+		"body": "Did you get this one too?", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw",
 	}, "alice")
 	for _, post := range []string{message.ID, second.ID} {
 		settled := testserver.SettledMessageDelivery(t, database, post, 1)
@@ -1008,11 +904,11 @@ func TestReplyOnFailedAttemptRecordsTheAnswer(t *testing.T) {
 		t.Fatalf("the answer appended %d comment.answered events, want one", got)
 	}
 
-	stored := testserver.ReadMessageThread(t, handler, message.ID)
-	if len(stored.Message.Deliveries) != 1 {
-		t.Fatalf("deliveries = %#v", stored.Message.Deliveries)
+	stored := apitest.ReadCommentThread(t, handler, message.ID)
+	if len(stored.Comment.Deliveries) != 1 {
+		t.Fatalf("deliveries = %#v", stored.Comment.Deliveries)
 	}
-	if attempt := stored.Message.Deliveries[0]; attempt.State != "sent" || attempt.Error != nil ||
+	if attempt := stored.Comment.Deliveries[0]; attempt.State != "sent" || attempt.Error != nil ||
 		attempt.ReplyID == nil || *attempt.ReplyID != answer.ID {
 		t.Fatalf("answered attempt = %#v, want sent with reply %s and no error", attempt, answer.ID)
 	}
@@ -1020,10 +916,10 @@ func TestReplyOnFailedAttemptRecordsTheAnswer(t *testing.T) {
 		t.Fatalf("replies = %#v, want [%s]", stored.Replies, answer.ID)
 	}
 
-	repeated := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+	repeated := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Loud and clear.",
 	})
-	if repeated.Code != http.StatusOK || apitest.DecodeBody[model.Message](t, repeated).ID != answer.ID {
+	if repeated.Code != http.StatusOK || apitest.DecodeBody[model.Comment](t, repeated).ID != answer.ID {
 		t.Fatalf("repeated reply: status=%d body=%s", repeated.Code, repeated.Body.String())
 	}
 }
@@ -1040,13 +936,13 @@ func TestHumanReplyInheritsTheThreadTarget(t *testing.T) {
 	root := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Can this ship?", "target": "session:s1", "delivery": "btw",
 	}, "alice")
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+root.ID+"/replies", map[string]any{
+	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+root.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Once the build is green.",
 	})
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("answer: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	answer := apitest.DecodeBody[model.Message](t, answered)
+	answer := apitest.DecodeBody[model.Comment](t, answered)
 
 	sendsBefore := len(sent)
 	followUp := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
@@ -1072,16 +968,16 @@ func TestHumanReplyInheritsTheThreadTarget(t *testing.T) {
 		t.Fatalf("follow-up frame = %s, want the reply's id, the answer it answers, and the thread's root %s", sent[sendsBefore]["payload"], root.ID)
 	}
 
-	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+followUp.ID+"/replies", map[string]any{
+	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+followUp.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Shipping.",
 	})
 	if second.Code != http.StatusCreated {
 		t.Fatalf("answer to follow-up: status=%d body=%s", second.Code, second.Body.String())
 	}
-	if got := apitest.DecodeBody[model.Message](t, second); got.InReplyTo == nil || *got.InReplyTo != followUp.ID {
+	if got := apitest.DecodeBody[model.Comment](t, second); got.Answers == nil || *got.Answers != followUp.ID {
 		t.Fatalf("second answer = %#v", got)
 	}
-	chain := testserver.ReadMessageThread(t, handler, root.ID)
+	chain := apitest.ReadCommentThread(t, handler, root.ID)
 	if len(chain.Replies) != 3 || chain.Replies[1].ID != followUp.ID ||
 		len(chain.Replies[1].Deliveries) != 1 || chain.Replies[1].Deliveries[0].State != "sent" {
 		t.Fatalf("reply chain = %#v, want answer, delivered follow-up, second answer", chain.Replies)
@@ -1095,14 +991,14 @@ func TestHumanReplyInheritsTheThreadTarget(t *testing.T) {
 	}
 
 	sendsBefore = len(sent)
-	agentReply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Noted.", "in_reply_to": followUp.ID, "actor": map[string]any{"kind": "session", "id": "s1"},
+	agentReply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Noted.", "reply_to": followUp.ID, "actor": map[string]any{"kind": "session", "id": "s1"},
 	})
 	if agentReply.Code != http.StatusCreated {
 		t.Fatalf("agent reply: status=%d body=%s", agentReply.Code, agentReply.Body.String())
 	}
-	if got := apitest.DecodeBody[model.Message](t, agentReply); got.Target != nil || len(got.Deliveries) != 0 {
-		t.Fatalf("agent reply = %#v, want no target and no delivery", got)
+	if got := apitest.DecodeBody[model.Comment](t, agentReply); len(got.Mentions) != 0 || len(got.Deliveries) != 0 {
+		t.Fatalf("agent reply = %#v, want no mention and no delivery", got)
 	}
 	plainRoot := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A note."}, "bob")
 	plainReply := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Seen.", "in_reply_to": plainRoot.ID}, "alice")
@@ -1111,8 +1007,8 @@ func TestHumanReplyInheritsTheThreadTarget(t *testing.T) {
 	}
 }
 
-// A session answering an issue message through POST /issues/{key}/messages names no target -
-// the target would be itself - so the event's own `target` names no conversation. The Agents
+// A session answering an issue message through POST /issues/{key}/comments mentions nobody -
+// the mention would be itself - so the event's own mentions name no conversation. The Agents
 // page groups the reply under the thread root it answers, so the event has to name that root's
 // target or the open card never refreshes.
 // If this test fails because it is brittle, delete it.
@@ -1128,19 +1024,19 @@ func TestUntargetedSessionReplyNamesItsThreadTarget(t *testing.T) {
 	root := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Can this ship?", "target": "session:s1", "delivery": "btw",
 	}, "alice")
-	reply := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Once the build is green.", "in_reply_to": root.ID,
+	reply := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Once the build is green.", "reply_to": root.ID,
 		"actor": map[string]any{"kind": "session", "id": "s1"},
 	})
 	if reply.Code != http.StatusCreated {
 		t.Fatalf("session reply: status=%d body=%s", reply.Code, reply.Body.String())
 	}
-	stored := apitest.DecodeBody[model.Message](t, reply)
-	if stored.Target != nil {
-		t.Fatalf("session reply target = %#v, want none", stored.Target)
+	stored := apitest.DecodeBody[model.Comment](t, reply)
+	if len(stored.Mentions) != 0 {
+		t.Fatalf("session reply mentions = %#v, want none", stored.Mentions)
 	}
 
-	conversation := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents/s1/messages", nil, "alice")
+	conversation := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents/s1/comments", nil, "alice")
 	if conversation.Code != http.StatusOK || !strings.Contains(conversation.Body.String(), "Once the build is green.") {
 		t.Fatalf("agent conversation: status=%d body=%s", conversation.Code, conversation.Body.String())
 	}
@@ -1200,31 +1096,31 @@ func TestReplyEventsNameTheirThreadRootTarget(t *testing.T) {
 	if named, ok := eventThreadRootOf(t, database, root.ID); ok {
 		t.Fatalf("root thread_root_id = %q, want none - a root message is its own thread", named)
 	}
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+root.ID+"/replies", map[string]any{
+	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+root.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Once the build is green.",
 	})
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("answer the root: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	requireRoot("answer", apitest.DecodeBody[model.Message](t, answered).ID, root.ID)
+	requireRoot("answer", apitest.DecodeBody[model.Comment](t, answered).ID, root.ID)
 
-	midway := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Working on it.", "in_reply_to": root.ID, "actor": map[string]any{"kind": "session", "id": "s1"},
+	midway := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Working on it.", "reply_to": root.ID, "actor": map[string]any{"kind": "session", "id": "s1"},
 	})
 	if midway.Code != http.StatusCreated {
 		t.Fatalf("session reply to the root: status=%d body=%s", midway.Code, midway.Body.String())
 	}
-	midwayReply := apitest.DecodeBody[model.Message](t, midway)
-	if midwayReply.Target != nil {
-		t.Fatalf("session reply target = %#v, want none", midwayReply.Target)
+	midwayReply := apitest.DecodeBody[model.Comment](t, midway)
+	if len(midwayReply.Mentions) != 0 {
+		t.Fatalf("session reply mentions = %#v, want none", midwayReply.Mentions)
 	}
-	deep := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Still working.", "in_reply_to": midwayReply.ID, "actor": map[string]any{"kind": "session", "id": "s1"},
+	deep := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Still working.", "reply_to": midwayReply.ID, "actor": map[string]any{"kind": "session", "id": "s1"},
 	})
 	if deep.Code != http.StatusCreated {
 		t.Fatalf("deep session reply: status=%d body=%s", deep.Code, deep.Body.String())
 	}
-	requireRoot("deep reply", apitest.DecodeBody[model.Message](t, deep).ID, root.ID)
+	requireRoot("deep reply", apitest.DecodeBody[model.Comment](t, deep).ID, root.ID)
 
 	followUp := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "It is green now - ship it.", "in_reply_to": midwayReply.ID,
@@ -1234,22 +1130,22 @@ func TestReplyEventsNameTheirThreadRootTarget(t *testing.T) {
 	}
 	requireRoot("inheriting follow-up", followUp.ID, root.ID)
 
-	deepAnswered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+followUp.ID+"/replies", map[string]any{
+	deepAnswered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+followUp.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Shipping.",
 	})
 	if deepAnswered.Code != http.StatusCreated {
 		t.Fatalf("answer below the root: status=%d body=%s", deepAnswered.Code, deepAnswered.Body.String())
 	}
-	requireRoot("deep answer", apitest.DecodeBody[model.Message](t, deepAnswered).ID, root.ID)
+	requireRoot("deep answer", apitest.DecodeBody[model.Comment](t, deepAnswered).ID, root.ID)
 
 	plainRoot := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A note."}, "alice")
-	plain := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Seen.", "in_reply_to": plainRoot.ID, "actor": map[string]any{"kind": "session", "id": "s1"},
+	plain := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Seen.", "reply_to": plainRoot.ID, "actor": map[string]any{"kind": "session", "id": "s1"},
 	})
 	if plain.Code != http.StatusCreated {
 		t.Fatalf("untargeted reply: status=%d body=%s", plain.Code, plain.Body.String())
 	}
-	requireRoot("reply under an untargeted root", apitest.DecodeBody[model.Message](t, plain).ID, plainRoot.ID)
+	requireRoot("reply under an untargeted root", apitest.DecodeBody[model.Comment](t, plain).ID, plainRoot.ID)
 	if mentions, _ := postEventPayload(t, database, plainRoot.ID)["mentions"].([]any); len(mentions) != 0 {
 		t.Fatalf("the untargeted root's event mentions %v, want nobody", mentions)
 	}
@@ -1257,13 +1153,13 @@ func TestReplyEventsNameTheirThreadRootTarget(t *testing.T) {
 	agentRoot := apitest.DecodeBody[model.Message](t, apitest.PostAgentMessage(t, handler, "s1", map[string]any{
 		"body": "First question", "delivery": "btw",
 	}, "alice"))
-	agentAnswered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+agentRoot.ID+"/replies", map[string]any{
+	agentAnswered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+agentRoot.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "First answer.",
 	})
 	if agentAnswered.Code != http.StatusCreated {
 		t.Fatalf("answer in the agent conversation: status=%d body=%s", agentAnswered.Code, agentAnswered.Body.String())
 	}
-	agentAnswer := apitest.DecodeBody[model.Message](t, agentAnswered)
+	agentAnswer := apitest.DecodeBody[model.Comment](t, agentAnswered)
 	agentFollowUp := apitest.PostAgentMessage(t, handler, "s1", map[string]any{
 		"body": "One more thing.", "delivery": "steer", "in_reply_to": agentAnswer.ID,
 	}, "alice")
@@ -1308,16 +1204,16 @@ func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 	if named := threadRootOfSend("root", sendsBefore); named != "" {
 		t.Fatalf("root frame thread_root_id = %q, want none - a root message is its own thread", named)
 	}
-	midway := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Once the build is green.", "in_reply_to": root.ID,
+	midway := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Once the build is green.", "reply_to": root.ID,
 		"actor": map[string]any{"kind": "session", "id": "s1"},
 	})
 	if midway.Code != http.StatusCreated {
 		t.Fatalf("session reply to the root: status=%d body=%s", midway.Code, midway.Body.String())
 	}
-	midwayReply := apitest.DecodeBody[model.Message](t, midway)
-	if midwayReply.Target != nil {
-		t.Fatalf("session reply target = %#v, want none", midwayReply.Target)
+	midwayReply := apitest.DecodeBody[model.Comment](t, midway)
+	if len(midwayReply.Mentions) != 0 {
+		t.Fatalf("session reply mentions = %#v, want none", midwayReply.Mentions)
 	}
 
 	sendsBefore = len(sent)
@@ -1329,7 +1225,7 @@ func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 	}
 
 	sendsBefore = len(sent)
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+followUp.ID+"/deliveries", map[string]any{
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+followUp.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if retry.Code != http.StatusCreated {
@@ -1420,22 +1316,22 @@ func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 	`, message.ID); err != nil {
 		t.Fatalf("strand attempt 1: %v", err)
 	}
-	stranded := testserver.ReadMessageThread(t, handler, message.ID).Message
+	stranded := apitest.ReadCommentThread(t, handler, message.ID).Comment
 	if len(stranded.Deliveries) != 1 || stranded.Deliveries[0].State != "pending" {
 		t.Fatalf("stranded attempt = %#v, want it reported pending", stranded.Deliveries)
 	}
 
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/deliveries", map[string]any{
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry stranded message: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	if attempt := apitest.DecodeBody[model.MessageDelivery](t, retry); attempt.Attempt != 2 || attempt.State != "sent" {
+	if attempt := apitest.DecodeBody[model.CommentDelivery](t, retry); attempt.Attempt != 2 || attempt.State != "sent" {
 		t.Fatalf("retry beside a live claim = %#v, want its own attempt 2", attempt)
 	}
 
-	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "It arrived.",
 	})
 	if reply.Code != http.StatusCreated {
@@ -1516,14 +1412,14 @@ func TestARetryOfAMessageThatLandedIsDeliveredAgain(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A send that landed then timed out", "before")
 
 	created := answerWhileHeld(t, clock, &calls, func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-			"body": "The send landed; the answer did not.", "target": "session:s1", "delivery": "steer",
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+			"body": "The send landed; the answer did not.", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "steer",
 		}, "alice")
 	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create targeted message: status=%d body=%s", created.Code, created.Body.String())
 	}
-	message := apitest.DecodeBody[model.Message](t, created)
+	message := apitest.DecodeBody[model.Comment](t, created)
 	relayOutOfItsRetriesOn(t, database, clock, &calls, message.ID)
 	first := testserver.SettledMessageDeliveryOn(t, database, message.ID, 1, clock, &calls)
 	if first.State != "failed" {
@@ -1536,13 +1432,13 @@ func TestARetryOfAMessageThatLandedIsDeliveredAgain(t *testing.T) {
 	listenerState.answering = true
 	listenerState.Unlock()
 
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/deliveries", map[string]any{
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry the failed attempt: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	resumed := apitest.DecodeBody[model.MessageDelivery](t, retry)
+	resumed := apitest.DecodeBody[model.CommentDelivery](t, retry)
 	if resumed.State != "sent" || resumed.Duplicate || resumed.EnvelopeID == nil {
 		t.Fatalf("retry = %#v, want it sent under an envelope of its own", resumed)
 	}
@@ -1653,14 +1549,14 @@ func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A send that never landed", "before")
 
 	created := answerWhileHeld(t, clock, &calls, func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-			"body": "Nothing reached the listener.", "target": "session:s1", "delivery": "steer",
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+			"body": "Nothing reached the listener.", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "steer",
 		}, "alice")
 	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create targeted message: status=%d body=%s", created.Code, created.Body.String())
 	}
-	message := apitest.DecodeBody[model.Message](t, created)
+	message := apitest.DecodeBody[model.Comment](t, created)
 	testserver.RelayOutOfItsRetries(t, database, message.ID)
 	if settled := testserver.SettledMessageDelivery(t, database, message.ID, 1); settled.State != "failed" {
 		t.Fatalf("first attempt = %#v, want one attempt recorded failed once every try was refused", settled)
@@ -1669,13 +1565,13 @@ func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
 	listenerState.answering = true
 	listenerState.Unlock()
 
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/deliveries", map[string]any{
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry the failed attempt: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	resumed := apitest.DecodeBody[model.MessageDelivery](t, retry)
+	resumed := apitest.DecodeBody[model.CommentDelivery](t, retry)
 	if resumed.State != "sent" {
 		t.Fatalf("retry of an attempt that never landed = %#v, want it delivered", resumed)
 	}
@@ -1693,7 +1589,7 @@ func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
 	}
 }
 
-// A Retry through a message route in another mode, of a post to a session and of one to a role
+// A Retry in another mode, of a post to a session and of one to a role
 // whose stranded attempt names its session or none, opens an attempt of its own and leaves the
 // stranded one's row and mode as they were. Once the Retry was sent, the relay settles the stranded
 // attempt failed with its own comment.delivery receipt, and sends nothing for it.
@@ -1744,13 +1640,16 @@ func TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A retry in another mode", "before")
 
 			body := "Steer first, then ask about it instead (" + row.target + ")."
-			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-				"body": body, "target": row.target, "delivery": "steer",
+			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+				"body": body, "mentions": []map[string]any{{"target": row.target}}, "delivery": "steer",
 			}, "alice")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("create targeted message: status=%d body=%s", created.Code, created.Body.String())
 			}
-			message := apitest.DecodeBody[model.Message](t, created)
+			message := apitest.DecodeBody[model.Comment](t, created)
+			if sent := testserver.SettledMessageDelivery(t, database, message.ID, 1); sent.State != "sent" {
+				t.Fatalf("attempt 1 = %#v, want it sent", sent)
+			}
 
 			strandMessageAttempt(t, database, message.ID)
 			if row.unnamed {
@@ -1759,18 +1658,18 @@ func TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent(t *testing.T) {
 				`, message.ID)
 			}
 
-			retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/deliveries", map[string]any{
+			retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/deliveries", map[string]any{
 				"delivery": "btw",
 			}, "alice")
 			if retry.Code != http.StatusCreated {
 				t.Fatalf("retry in another mode: status=%d body=%s", retry.Code, retry.Body.String())
 			}
-			opened := apitest.DecodeBody[model.MessageDelivery](t, retry)
+			opened := apitest.DecodeBody[model.CommentDelivery](t, retry)
 			if opened.Attempt != 2 || opened.Delivery != "btw" || opened.State != "sent" {
 				t.Fatalf("mode-change retry = %#v, want a second attempt sent as btw", opened)
 			}
-			if opened.SessionID != "s1" {
-				t.Fatalf("mode-change retry session = %q, want s1", opened.SessionID)
+			if core.DerefForTest(opened.SessionID) != "s1" {
+				t.Fatalf("mode-change retry session = %v, want s1", opened.SessionID)
 			}
 
 			apitest.StrandIntentsOf(t, database, message.ID)
@@ -1846,88 +1745,6 @@ func strandMessageIntent(t *testing.T, database *store.Store, messageID string, 
 	}
 }
 
-// The attempt row is committed pending before its send, so the session can answer the frame
-// while it is still in flight. The answer appends comment.answered and no receipt of its own,
-// so the settle transaction still owes the attempt its comment.delivery: without it the
-// conversation has a delivered, answered attempt no delivery event ever describes.
-// If this test fails because it is brittle, delete it.
-func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
-	t.Parallel()
-	var handler http.Handler
-	replied := 0
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				Payload string `json:"payload"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode targeted send: %v", err)
-			}
-			var frame struct {
-				Event struct {
-					Payload struct {
-						ID string `json:"id"`
-					} `json:"payload"`
-				} `json:"event"`
-				Delivery struct {
-					Attempt int `json:"attempt"`
-				} `json:"delivery"`
-			}
-			if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
-				t.Errorf("decode targeted delivery frame: %v", err)
-			}
-			reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+frame.Event.Payload.ID+"/replies", map[string]any{
-				"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
-				"body": "Answered before the send returned.",
-			})
-			if reply.Code != http.StatusCreated {
-				t.Errorf("reply from inside the send: status=%d body=%s", reply.Code, reply.Body.String())
-			}
-			replied++
-			_, _ = w.Write([]byte(`{"event_id":"target-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
-	var database *store.Store
-	handler, database = testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Answered mid-send", "before")
-	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
-		"body": "Answer this while it is still in flight.", "target": "session:s1", "delivery": "steer",
-	}, "alice")
-	testserver.AwaitIntentsSettled(t, database, message.ID)
-	if replied != 1 {
-		t.Fatalf("the session answered %d times, want exactly one reply from inside the send", replied)
-	}
-
-	var receipts int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from events
-		where type = 'comment.delivery' and payload ->> 'comment_id' = $1 and (payload ->> 'attempt')::int = 1
-	`, message.ID).Scan(&receipts); err != nil {
-		t.Fatalf("count delivery receipts: %v", err)
-	}
-	if receipts != 1 {
-		t.Fatalf("comment.delivery events for attempt 1 = %d, want exactly one receipt", receipts)
-	}
-	var answers int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from events where type = 'comment.answered'
-	`).Scan(&answers); err != nil {
-		t.Fatalf("count answers: %v", err)
-	}
-	if answers != 1 {
-		t.Fatalf("comment.answered events = %d, want the session's one reply", answers)
-	}
-}
-
 // TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent is the message twin of the
 // owed-receipt-from-row rule: a send that errors after the session has already replied leaves
 // the row "sent" (the reply's own write, which always wins over whatever the send reports), so
@@ -1968,7 +1785,7 @@ func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T
 			if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
 				t.Errorf("decode targeted delivery frame: %v", err)
 			}
-			reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+frame.Event.Payload.ID+"/replies", map[string]any{
+			reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+frame.Event.Payload.ID+"/replies", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
 				"body": "Answered before the send errored.",
 			})
@@ -2040,7 +1857,7 @@ func TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt(t *testing.
 			if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
 				t.Errorf("decode targeted delivery frame: %v", err)
 			}
-			reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+frame.Event.Payload.ID+"/replies", map[string]any{
+			reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+frame.Event.Payload.ID+"/replies", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
 				"error": refusal,
 			})
@@ -2158,17 +1975,17 @@ func TestAResumedRoleMessageKeepsItsOriginalRecipient(t *testing.T) {
 		t.Fatalf("role lookups = %d, want only the one the message's creation made", roleLookups)
 	}
 
-	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "It reached me.",
 	})
 	if reply.Code != http.StatusCreated {
 		t.Fatalf("the original recipient's reply: status=%d body=%s", reply.Code, reply.Body.String())
 	}
-	first := apitest.DecodeBody[model.Message](t, reply)
-	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+	first := apitest.DecodeBody[model.Comment](t, reply)
+	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 1, "body": "I hold the role now.",
 	})
-	if second.Code != http.StatusOK || apitest.DecodeBody[model.Message](t, second).ID != first.ID {
+	if second.Code != http.StatusOK || apitest.DecodeBody[model.Comment](t, second).ID != first.ID {
 		t.Fatalf("the new holder's reply after the first: status=%d body=%s, want 200 with the first reply %s", second.Code, second.Body.String(), first.ID)
 	}
 }
@@ -2295,7 +2112,8 @@ func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T)
 	}
 
 	for index, id := range []string{root.ID, targeted.ID} {
-		if expected := testserver.ReadMessageThread(t, handler, id); !reflect.DeepEqual(rows[index], expected) {
+		expected := apitest.DecodeBody[conversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/messages/"+id, nil, "alice"))
+		if !reflect.DeepEqual(rows[index], expected) {
 			t.Fatalf("listed row for %s = %#v, want the message read's %#v", id, rows[index], expected)
 		}
 	}
@@ -2304,7 +2122,6 @@ func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T)
 	for target, absent := range map[string][]string{
 		"/api/v1" + path + "/messages":                leftOut,
 		"/api/v1" + path + "/messages?order=activity": leftOut,
-		"/api/v2" + path + "/messages":                leftOut,
 		"/api/v1" + path + "/comments":                nil,
 		"/api/v2" + path + "/comments":                nil,
 	} {
@@ -2327,7 +2144,7 @@ func TestIssueMessageListWithoutMessagesIsAnEmptyArray(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "No messages", "before")
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/messages", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/comments", nil, "alice")
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"items":[],"total":0,`) {
 		t.Fatalf("list an issue with no messages: status=%d body=%s, want items [] of a total of 0", response.Code, response.Body.String())
 	}

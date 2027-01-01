@@ -41,7 +41,7 @@ func (f CommandReplyFixture) Reply(id string, attempt int, session string, follo
 	f.T.Helper()
 	path := "/api/v1/messages/" + id + "/reply"
 	if f.Version == 2 {
-		path = "/api/v2/messages/" + id + "/replies"
+		path = "/api/v2/comments/" + id + "/replies"
 	}
 	if followUp {
 		path += "?follow_up=true"
@@ -61,7 +61,14 @@ func (f CommandReplyFixture) Body(id, body, outcome string, followUp bool, statu
 	if response.Code != status {
 		f.T.Fatalf("reply: status=%d body=%s, want %d", response.Code, response.Body.String(), status)
 	}
-	return DecodeBody[model.Message](f.T, response)
+	reply := DecodeBody[struct {
+		model.Message
+		Answers *string `json:"answers"`
+	}](f.T, response)
+	if f.Version == 2 {
+		reply.InReplyTo = reply.Answers
+	}
+	return reply.Message
 }
 
 func (f CommandReplyFixture) Fail(id, message, outcome string) model.MessageDelivery {

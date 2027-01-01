@@ -295,10 +295,10 @@ func (w *sightWalk) direct() {
 		{who: "outsiders-agent", agent: w.agentOf("session-of-outsider-1", apitest.SightOutsider, apitest.SightSeen)},
 		w.unseeing,
 	} {
-		for _, one := range []struct{ version, pattern, step string }{
-			{"/api/v1", messages, "a direct message to the hidden agent"},
-			{"/api/v2", messages, "a direct message to the hidden agent"},
-			{"/api/v2", comments, "a direct comment to the hidden agent"},
+		for _, one := range []struct{ version, pattern, item, step string }{
+			{"/api/v1", messages, "/messages/", "a direct message to the hidden agent"},
+			{"/api/v2", messages, "/messages/", "a direct message to the hidden agent"},
+			{"/api/v2", comments, "/comments/", "a direct comment to the hidden agent"},
 		} {
 			pattern, on := one.version+one.pattern, one.version+strings.Replace(one.pattern, "{session_id}", hidden, 1)
 			sent := w.try(writer, "", sightWrite{step: one.step, method: post, pattern: pattern, path: on,
@@ -313,7 +313,7 @@ func (w *sightWalk) direct() {
 			if answered.Code != http.StatusCreated {
 				w.t.Errorf("seed the hidden agent's answer to %s: %d %.300s", writer.who, answered.Code, answered.Body.String())
 			}
-			w.try(writer, "", sightWrite{step: "the own direct message, once the hidden agent has answered it", method: get, pattern: one.version + "/messages/{id}", path: one.version + "/messages/" + message, sent: []string{hidden}, later: true})
+			w.try(writer, "", sightWrite{step: "the own direct message, once the hidden agent has answered it", method: get, pattern: one.version + one.item + "{id}", path: one.version + one.item + message, sent: []string{hidden}, later: true})
 			w.try(writer, "", sightWrite{step: "the conversation with the hidden agent, once it has answered", method: get, pattern: pattern, path: on, sent: []string{hidden}, later: true})
 			w.try(w.member, "", sightWrite{step: "the conversation of " + writer.who + " with the hidden agent", method: get, pattern: pattern, path: on, sent: []string{hidden}, later: true})
 		}

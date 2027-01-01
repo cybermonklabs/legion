@@ -397,7 +397,11 @@ func readStepConversations(t *testing.T, handler http.Handler, version, issue, l
 
 func checkStepConversationDestination(t *testing.T, handler http.Handler, version, login, session, root string) {
 	t.Helper()
-	path := version + "/agents/" + session + "/messages"
+	list := "/messages"
+	if version == "/api/v2" {
+		list = "/comments"
+	}
+	path := version + "/agents/" + session + list
 	response := apitest.WantStatus(t, "read "+path+" as "+login,
 		apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login), http.StatusOK)
 	var ids []string
@@ -408,7 +412,7 @@ func checkStepConversationDestination(t *testing.T, handler http.Handler, versio
 			ids = append(ids, row.Message.ID)
 		}
 	} else {
-		page := apitest.DecodeBody[core.PageForTest[model.Message]](t, response)
+		page := apitest.DecodeBody[core.PageForTest[model.Comment]](t, response)
 		if page.Total != len(page.Items) {
 			t.Errorf("%s as %s returned a count outside its page: %s", path, login, response.Body)
 		}

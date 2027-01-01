@@ -151,7 +151,7 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 		t.Helper()
 		return apitest.StoredText(t, database, "the stored body of "+id, query, id)
 	}
-	for _, routes := range []struct{ prefix, replies string }{{"/api/v1", "reply"}, {"/api/v2", "replies"}} {
+	for _, routes := range []struct{ prefix, messages, replies string }{{"/api/v1", "messages", "reply"}, {"/api/v2", "comments", "replies"}} {
 		t.Run("a free-standing ask through "+routes.prefix, func(t *testing.T) {
 			id := created(t, apitest.DispatchRequest(t, handler, http.MethodPost, routes.prefix+"/issues/"+key+"/asks", map[string]any{
 				"question": "Which one\rships first?",
@@ -179,7 +179,7 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 			message := apitest.CreateIssueMessage(t, handler, key, map[string]any{
 				"body": "Ship tonight?", "target": "session:s1", "delivery": "btw",
 			}, "alice")
-			id := created(t, apitest.BearerRequest(t, handler, http.MethodPost, routes.prefix+"/messages/"+message.ID+"/"+routes.replies, map[string]any{
+			id := created(t, apitest.BearerRequest(t, handler, http.MethodPost, routes.prefix+"/"+routes.messages+"/"+message.ID+"/"+routes.replies, map[string]any{
 				"actor": session, "attempt": 1, "body": body,
 			}), "the session's reply")
 			requireLineFeeds(t, "the reply's body", storedBody(t, `select body from comments where id = $1`, id), body)

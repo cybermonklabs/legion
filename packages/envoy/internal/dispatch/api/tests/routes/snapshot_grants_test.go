@@ -245,7 +245,7 @@ func TestTheShortReferencesReadsHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *te
 	}
 	for read, mentions := range map[string]int{
 		"/reference-summary": 1, "/references?relation=mentions_in": 1, "/references?relation=mentions_out": 0, "/ask-threads": 0,
-		"/comment-threads": 0, "/message-threads": 0,
+		"/comment-threads": 0,
 	} {
 		t.Run("an asked issue of the lost project"+read, func(t *testing.T) {
 			t.Parallel()

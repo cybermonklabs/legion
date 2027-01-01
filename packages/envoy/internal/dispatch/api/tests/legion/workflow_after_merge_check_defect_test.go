@@ -183,8 +183,8 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 				t.Fatalf("UNKNOWN: the notice's first intent is %+v (%v), want one keyed %s", first, err, core.CheckDefectNoticeKeyPrefix+failed)
 			}
 			retried := apitest.WantStatus(t, "retry the notice in another mode", apitest.DispatchRequest(t, f.Handler, http.MethodPost,
-				"/api/v2/messages/"+notice.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"), http.StatusCreated)
-			if attempt := apitest.DecodeBody[model.MessageDelivery](t, retried); attempt.Attempt != 2 {
+				"/api/v2/comments/"+notice.ID+"/deliveries", map[string]any{"target": notice.Target, "delivery": "steer"}, "alice"), http.StatusCreated)
+			if attempt := apitest.DecodeBody[model.CommentDelivery](t, retried); attempt.Attempt != 2 {
 				t.Fatalf("UNKNOWN: the retry made attempt %+v, want attempt 2", attempt)
 			}
 			second, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool, `post_kind = 'comment' and post_id = $1 and attempt = 2`, notice.ID)

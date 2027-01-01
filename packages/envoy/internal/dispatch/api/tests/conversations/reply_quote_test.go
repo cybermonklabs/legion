@@ -168,7 +168,7 @@ func frameRead(listener *quoteListener) quoteRead {
 	}}
 }
 
-// R8 through each of its six routes: a reply to a block of a comment on an issue, of a comment on
+// On each route that writes a reply, a reply to a block of a comment on an issue, of a comment on
 // a project document, of an ask's part and of a message, each holding the word twice, quotes its
 // second match, and every answer that carries the reply's block - the write's 201, the read of the
 // reply, its owner's list and the reply's own event or delivery frame - carries the quote and the
@@ -205,14 +205,6 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 	}
 	commentPage := getThreadPageRead(handler, "/api/v1/issues/"+issue+"/comments?order=activity")
 	commentPostReads := append([]quoteRead{commentPage}, commentReads...)
-	messageReads := func(list, event string) []quoteRead {
-		return []quoteRead{
-			getRead(handler, "GET /api/v2/messages/{id}", "/api/v2/messages/{id}"),
-			getRead(handler, "GET /api/v2/issues/{key}/"+list, "/api/v2/issues/"+issue+"/"+list),
-			getThreadPageRead(handler, "/api/v1/issues/"+issue+"/"+list+"?order=activity"),
-			eventRead(handler, issueFeed, event),
-		}
-	}
 	post := func(path string, input map[string]any) func(*testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			t.Helper()
@@ -225,7 +217,7 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 			return apitest.BearerRequest(t, handler, http.MethodPost, path, apitest.CallbackAs(quoteSession, input))
 		}
 	}
-	issueComments, issueMessages := "/api/v2/issues/"+issue+"/comments", "/api/v2/issues/"+issue+"/messages"
+	issueComments := "/api/v2/issues/" + issue + "/comments"
 	rows := []struct {
 		name   string
 		send   func(*testing.T) *httptest.ResponseRecorder
@@ -263,22 +255,21 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 			reads: []quoteRead{commentReads[0], commentReads[1], eventRead(handler, issueFeed, "comment.answered"), commentPage},
 		},
 		{
-			name: "POST /api/v2/issues/{key}/messages",
-			send: post(issueMessages, apitest.WithQuote(map[string]any{"body": "On the message's second alpha.", "in_reply_to": message}, "in_reply_to_block", "b1", quotedWord, 1)),
-			want: apitest.Quoting(quotedWord, 1), reads: messageReads("comments", "comment.created"), edited: true,
+			name: "POST /api/v2/comments/{id}/replies, on an issue message",
+			send: bearer("/api/v2/comments/"+targeted+"/replies", apitest.WithQuote(map[string]any{"body": "The session on the second alpha."}, "reply_to_block", "b1", quotedWord, 1)),
+			want: apitest.Quoting(quotedWord, 1), edited: true,
+			reads: []quoteRead{
+				commentReads[0], commentReads[1], eventRead(handler, issueFeed, "comment.answered"),
+				getThreadPageRead(handler, "/api/v1/issues/"+issue+"/messages?order=activity"),
+			},
 		},
 		{
-			name: "POST /api/v2/messages/{id}/replies",
-			send: bearer("/api/v2/messages/"+targeted+"/replies", apitest.WithQuote(map[string]any{"body": "The session on the second alpha."}, "in_reply_to_block", "b1", quotedWord, 1)),
-			want: apitest.Quoting(quotedWord, 1), reads: messageReads("messages", "comment.answered"), edited: true,
-		},
-		{
-			name: "POST /api/v2/agents/{session_id}/messages",
-			send: post("/api/v2/agents/"+quoteSession+"/messages", apitest.WithQuote(map[string]any{"body": "On the direct second alpha.", "delivery": "btw", "in_reply_to": direct}, "in_reply_to_block", "b1", quotedWord, 1)),
+			name: "POST /api/v2/agents/{session_id}/comments",
+			send: post("/api/v2/agents/"+quoteSession+"/comments", apitest.WithQuote(map[string]any{"body": "On the direct second alpha.", "delivery": "btw", "reply_to": direct}, "reply_to_block", "b1", quotedWord, 1)),
 			want: apitest.Quoting(quotedWord, 1),
 			reads: []quoteRead{
-				getRead(handler, "GET /api/v2/messages/{id}", "/api/v2/messages/{id}"),
-				getRead(handler, "GET /api/v2/agents/{session_id}/messages", "/api/v2/agents/"+quoteSession+"/messages"),
+				getRead(handler, "GET /api/v2/comments/{id}", "/api/v2/comments/{id}"),
+				getRead(handler, "GET /api/v2/agents/{session_id}/comments", "/api/v2/agents/"+quoteSession+"/comments"),
 				frameRead(listener),
 			},
 		},
@@ -304,8 +295,8 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 		},
 		{
 			name: "a quote past the 480th character of a message block",
-			send: post(issueMessages, apitest.WithQuote(map[string]any{"body": "On the far word.", "in_reply_to": message}, "in_reply_to_block", "b2", "zarquonfar", -1)),
-			want: apitest.Quoting("zarquonfar", 0), reads: messageReads("comments", "comment.created"), edited: true,
+			send: post(issueComments, apitest.WithQuote(map[string]any{"body": "On the far word.", "reply_to": message}, "reply_to_block", "b2", "zarquonfar", -1)),
+			want: apitest.Quoting("zarquonfar", 0), reads: commentPostReads, edited: true,
 		},
 		{
 			name: "a reply naming a block and quoting none of it",
@@ -339,13 +330,13 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 	}
 }
 
-// R8's refusals, through each of its six routes: occurrence without quote, quote without the
+// On each route of /api/v1 and /api/v2 that writes a reply, occurrence without quote, quote without the
 // block field, an empty quote and an occurrence below 0 are each refused 400 with the code the
 // route gives a bad block field, its message naming the field; a quote the block does not hold and
 // an occurrence past its last match are 404 TARGET_NOT_FOUND; a word the block holds twice, with
 // no occurrence, is 409 TARGET_AMBIGUOUS, which names the count and asks for an occurrence. No
 // refused write stores a reply. The control: each route then takes the quote it was refused once
-// it names the occurrence. Each route's /api/v2 successor answers the same.
+// it names the occurrence.
 func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newQuoteHandler(t)
@@ -364,9 +355,6 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 	commentV2 := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue, map[string]any{
 		"body": quotedTwice, "mentions": []map[string]any{{"target": "session:" + quoteSession}},
 	})).ID
-	targetedV2 := apitest.CreateIssueMessage(t, handler, issue, map[string]any{
-		"body": quotedTwice, "target": "session:" + quoteSession, "delivery": "btw",
-	}, "alice").ID
 
 	routes := []struct {
 		route, code, field string
@@ -405,16 +393,9 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 		{"POST /api/v2/comments/{id}/replies", "INVALID_COMMENT", "reply_to_block", func(t *testing.T, input map[string]any) *httptest.ResponseRecorder {
 			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+commentV2+"/replies", apitest.CallbackAs(quoteSession, input))
 		}},
-		{"POST /api/v2/issues/{key}/messages", "INVALID_MESSAGE", "in_reply_to_block", func(t *testing.T, input map[string]any) *httptest.ResponseRecorder {
-			input["in_reply_to"] = message
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/messages", input, "alice")
-		}},
-		{"POST /api/v2/messages/{id}/replies", "INVALID_MESSAGE", "in_reply_to_block", func(t *testing.T, input map[string]any) *httptest.ResponseRecorder {
-			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+targetedV2+"/replies", apitest.CallbackAs(quoteSession, input))
-		}},
-		{"POST /api/v2/agents/{session_id}/messages", "INVALID_MESSAGE", "in_reply_to_block", func(t *testing.T, input map[string]any) *httptest.ResponseRecorder {
-			input["in_reply_to"], input["delivery"] = direct, "btw"
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/"+quoteSession+"/messages", input, "alice")
+		{"POST /api/v2/agents/{session_id}/comments", "INVALID_COMMENT", "reply_to_block", func(t *testing.T, input map[string]any) *httptest.ResponseRecorder {
+			input["reply_to"], input["delivery"] = direct, "btw"
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/"+quoteSession+"/comments", input, "alice")
 		}},
 	}
 	refusals := []struct {
@@ -541,16 +522,15 @@ func newQuotedPosts(t *testing.T) *quotedPosts {
 			return apitest.KeyedSessionRequest(t, handler, http.MethodPost, path, apitest.CallbackAs(quoteSession, input), key)
 		}
 	}
-	issueComments, issueMessages := "/api/v2/issues/"+f.issue+"/comments", "/api/v2/issues/"+f.issue+"/messages"
-	agentMessages := "/api/v2/agents/" + quoteSession + "/messages"
+	issueComments, agentComments := "/api/v2/issues/"+f.issue+"/comments", "/api/v2/agents/"+quoteSession+"/comments"
 	onComment := func(body string) map[string]any {
 		return apitest.WithQuote(map[string]any{"body": body, "reply_to": f.posts["comment"]}, "reply_to_block", "b1", quotedWord, 1)
 	}
 	onMessage := func(body string) map[string]any {
-		return apitest.WithQuote(map[string]any{"body": body, "in_reply_to": f.posts["message"]}, "in_reply_to_block", "b1", quotedWord, 1)
+		return apitest.WithQuote(map[string]any{"body": body, "reply_to": f.posts["message"]}, "reply_to_block", "b1", quotedWord, 1)
 	}
 	callback := apitest.WithQuote(map[string]any{"body": "The session on the second alpha."}, "reply_to_block", "b1", quotedWord, 1)
-	answer := apitest.WithQuote(map[string]any{"body": "The session on the message's second alpha."}, "in_reply_to_block", "b1", quotedWord, 1)
+	answer := apitest.WithQuote(map[string]any{"body": "The session on the message's second alpha."}, "reply_to_block", "b1", quotedWord, 1)
 	for _, reply := range []struct {
 		name, answers string
 		status        int
@@ -567,17 +547,14 @@ func newQuotedPosts(t *testing.T) *quotedPosts {
 		}, "reply_to_block", "b1", quotedWord, 1))},
 		{"callback", "comment", http.StatusCreated, session("/api/v2/comments/"+f.posts["comment"]+"/replies", callback)},
 		{"callback again", "comment", http.StatusOK, session("/api/v2/comments/"+f.posts["comment"]+"/replies", callback)},
-		{"message", "message", http.StatusCreated, person(issueMessages, onMessage("On the message's second alpha."))},
-		{"message spare 0", "message", http.StatusCreated, person(issueMessages, onMessage("A spare on the message's second alpha."))},
-		{"message spare 1", "message", http.StatusCreated, person(issueMessages, onMessage("Another spare on the message's second alpha."))},
-		{"session", "message", http.StatusCreated, session("/api/v2/messages/"+f.posts["message"]+"/replies", answer)},
-		{"session again", "message", http.StatusOK, session("/api/v2/messages/"+f.posts["message"]+"/replies", answer)},
-		{"direct", "direct", http.StatusCreated, person(agentMessages, apitest.WithQuote(map[string]any{
-			"body": "On the direct second alpha.", "delivery": "btw", "in_reply_to": f.posts["direct"],
-		}, "in_reply_to_block", "b1", quotedWord, 1))},
-		{"copy", "copy", http.StatusCreated, person(agentMessages, apitest.WithQuote(map[string]any{
-			"body": "On the broadcast's second alpha.", "delivery": "btw", "in_reply_to": f.posts["copy"],
-		}, "in_reply_to_block", "b1", quotedWord, 1))},
+		{"message", "message", http.StatusCreated, person(issueComments, onMessage("On the message's second alpha."))},
+		{"session", "message", http.StatusCreated, session("/api/v2/comments/"+f.posts["message"]+"/replies", answer)},
+		{"direct", "direct", http.StatusCreated, person(agentComments, apitest.WithQuote(map[string]any{
+			"body": "On the direct second alpha.", "delivery": "btw", "reply_to": f.posts["direct"],
+		}, "reply_to_block", "b1", quotedWord, 1))},
+		{"copy", "copy", http.StatusCreated, person(agentComments, apitest.WithQuote(map[string]any{
+			"body": "On the broadcast's second alpha.", "delivery": "btw", "reply_to": f.posts["copy"],
+		}, "reply_to_block", "b1", quotedWord, 1))},
 	} {
 		key := "quoted-" + strings.ReplaceAll(reply.name, " ", "-")
 		first := reply.send(t, key)
@@ -612,7 +589,7 @@ func deleteAsAnOlderBuild(t *testing.T, database *store.Store, id string) {
 	}
 }
 
-// R8 once the answered post is deleted: every answer that carries a reply's reply_block leaves
+// Once the answered post is deleted, every answer that carries a reply's reply_block leaves
 // out quote and occurrence, and its deleted_at is set. It says so with quote_withheld, but where the
 // route declares the plain stored post, as the comment reply for an attempt already answered does.
 // The comment and the issue message are deleted through their routes; a direct message and a
@@ -632,9 +609,6 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 	standing := apitest.CreateThreadComment(t, handler, f.issue, map[string]any{"body": quotedTwice}, "alice").ID
 	standingReply := testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments",
 		apitest.WithQuote(map[string]any{"body": "On the standing alpha.", "reply_to": standing}, "reply_to_block", "b1", quotedWord, 1), "alice"))
-	standingMessage := apitest.CreateIssueMessage(t, handler, f.issue, map[string]any{"body": quotedTwice}, "alice").ID
-	standingMessageReply := testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/messages",
-		apitest.WithQuote(map[string]any{"body": "On the standing message's alpha.", "in_reply_to": standingMessage}, "in_reply_to_block", "b1", quotedWord, 1), "alice"))
 	apitest.EditThreadComment(t, handler, reply("comment"), "On the second alpha, first edited.", "alice")
 	apitest.EditIssueMessage(t, handler, reply("message"), "On the message's second alpha, first edited.", "alice")
 	apitest.RequireQuoted(t, "GET the comment's reply before the delete", apitest.GetRaw(t, handler, "/api/v2/comments/"+reply("comment")),
@@ -643,7 +617,7 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 	apitest.DeleteThreadComment(t, handler, f.posts["comment"], "alice")
 	apitest.DeleteIssueMessage(t, handler, f.posts["message"], "alice")
 	for _, issueless := range []string{"direct", "copy"} {
-		refused := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/messages/"+f.posts[issueless], nil, "alice")
+		refused := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+f.posts[issueless], nil, "alice")
 		if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), `"code":"NOT_AN_ISSUE_MESSAGE"`) {
 			t.Fatalf("delete the %s message: status=%d body=%s, want 409 NOT_AN_ISSUE_MESSAGE", issueless, refused.Code, refused.Body.String())
 		}
@@ -663,8 +637,8 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 			return f.replies[name].repeat(t).Body.Bytes()
 		}
 	}
-	issueComments, issueMessages := "/api/v2/issues/"+f.issue+"/comments", "/api/v2/issues/"+f.issue+"/messages"
-	agentMessages, broadcast := "/api/v2/agents/"+quoteSession+"/messages", "/api/v2/broadcasts/"+f.broadcast
+	issueComments := "/api/v2/issues/" + f.issue + "/comments"
+	agentComments, broadcast := "/api/v2/agents/"+quoteSession+"/comments", "/api/v2/broadcasts/"+f.broadcast
 	getPage := func(collection string) func(*testing.T) []byte {
 		return func(t *testing.T) []byte {
 			t.Helper()
@@ -685,19 +659,18 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		{"GET /api/v1/artifacts/{id}/comments", "document", get("/api/v1/artifacts/" + f.document + "/comments")},
 		{"the repeat of POST /api/v1/artifacts/{id}/comments", "document", repeat("document")},
 		{"GET /api/v1/issues/{key}/messages/{id}", "message", get("/api/v1/issues/" + f.issue + "/messages/" + reply("message"))},
-		{"GET /api/v2/issues/{key}/messages", "message", get(issueMessages)},
-		{"GET /api/v2/messages/{id}", "message", get("/api/v2/messages/" + reply("message"))},
-		{"the repeat of POST /api/v2/issues/{key}/messages", "message", repeat("message")},
+		{"GET /api/v2/issues/{key}/comments", "message", get(issueComments)},
+		{"GET /api/v2/comments/{id}", "message", get("/api/v2/comments/" + reply("message"))},
+		{"the repeat of POST /api/v2/issues/{key}/comments", "message", repeat("message")},
 		{"GET /api/v1/issues/{key}/messages/{id}", "session", get("/api/v1/issues/" + f.issue + "/messages/" + reply("session"))},
-		{"GET /api/v2/issues/{key}/messages", "session", get(issueMessages)},
-		{"the repeat of POST /api/v2/messages/{id}/replies", "session", repeat("session")},
-		{"the repeat of POST /api/v2/messages/{id}/replies for an attempt already answered", "session", repeat("session again")},
-		{"GET /api/v2/messages/{id}", "direct", get("/api/v2/messages/" + reply("direct"))},
-		{"GET /api/v2/agents/{session_id}/messages", "direct", get(agentMessages)},
-		{"the repeat of POST /api/v2/agents/{session_id}/messages", "direct", repeat("direct")},
+		{"GET /api/v2/issues/{key}/comments", "session", get(issueComments)},
+		{"the repeat of POST /api/v2/comments/{id}/replies", "session", repeat("session")},
+		{"GET /api/v2/comments/{id}", "direct", get("/api/v2/comments/" + reply("direct"))},
+		{"GET /api/v2/agents/{session_id}/comments", "direct", get(agentComments)},
+		{"the repeat of POST /api/v2/agents/{session_id}/comments", "direct", repeat("direct")},
 		{"GET /api/v2/broadcasts/{id}", "copy", get(broadcast)},
-		{"GET /api/v2/agents/{session_id}/messages", "copy", get(agentMessages)},
-		{"GET /api/v2/messages/{id}", "copy", get("/api/v2/messages/" + reply("copy"))},
+		{"GET /api/v2/agents/{session_id}/comments", "copy", get(agentComments)},
+		{"GET /api/v2/comments/{id}", "copy", get("/api/v2/comments/" + reply("copy"))},
 		{"the comment thread page", "comment", getPage("comments")},
 		{"the comment thread page", "callback", getPage("comments")},
 		{"the message thread page", "message", getPage("messages")},
@@ -755,22 +728,16 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 	}
 
 	apitest.DeleteThreadComment(t, handler, standingReply, "alice")
-	apitest.DeleteIssueMessage(t, handler, standingMessageReply, "alice")
-	for _, own := range []struct{ created, deleted, id string }{
-		{"comment.created", "comment.deleted", standingReply},
-		{"comment.created", "comment.deleted", standingMessageReply},
-	} {
-		created := feedPayloads(t, handler, issueFeed, own.created, own.id)
-		if len(created) != 1 {
-			t.Fatalf("the %s events of the standing post's reply: %d, want 1", own.created, len(created))
-		}
-		apitest.RequireQuoted(t, "the control: the reply's "+own.created, created[0], own.id, kept)
-		deleted := feedPayloads(t, handler, issueFeed, own.deleted, own.id)
-		if len(deleted) != 1 {
-			t.Fatalf("the %s events of the standing post's reply: %d, want 1", own.deleted, len(deleted))
-		}
-		apitest.RequireQuoted(t, "the reply's own "+own.deleted, deleted[0], own.id, apitest.Unquoted)
+	created := feedPayloads(t, handler, issueFeed, "comment.created", standingReply)
+	if len(created) != 1 {
+		t.Fatalf("the comment.created events of the standing post's reply: %d, want 1", len(created))
 	}
+	apitest.RequireQuoted(t, "the control: the reply's comment.created", created[0], standingReply, kept)
+	deleted := feedPayloads(t, handler, issueFeed, "comment.deleted", standingReply)
+	if len(deleted) != 1 {
+		t.Fatalf("the comment.deleted events of the standing post's reply: %d, want 1", len(deleted))
+	}
+	apitest.RequireQuoted(t, "the reply's own comment.deleted", deleted[0], standingReply, apitest.Unquoted)
 }
 
 func TestABlockThatNamesAHiddenIssueTakesNoQuote(t *testing.T) {

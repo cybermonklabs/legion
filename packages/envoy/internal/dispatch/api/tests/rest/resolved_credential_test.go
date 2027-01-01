@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
@@ -276,7 +276,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			func() *http.Request { return decidedAs(personalCaller, http.MethodPost, "/api/v2/going-runs") }},
 		{"the message list of a session's conversations, for a personal token that holds person",
 			func(http.HandlerFunc) http.HandlerFunc { return api.ServerListAgentMessagesFuncForTest(served) },
-			func() *http.Request { return decidedAs(personalCaller, http.MethodGet, "/api/v2/agents/s-1/messages") }},
+			func() *http.Request { return decidedAs(personalCaller, http.MethodGet, "/api/v1/agents/s-1/messages") }},
 		{"the comment list of a session's conversations, for a personal token that holds person",
 			func(http.HandlerFunc) http.HandlerFunc { return api.ServerListAgentCommentsFuncForTest(served) },
 			func() *http.Request { return decidedAs(personalCaller, http.MethodGet, "/api/v2/agents/s-1/comments") }},
@@ -366,7 +366,7 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 	reading := func(id string) layer {
 		return func(served *api.ServerForTest, _ core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
-				if conversationkit.Of(served.Server).RequireMessageV2(w, r, id) {
+				if (&conversations.Server{Server: served.Server}).RequireCommentV2(w, r, id) {
 					next(w, r)
 				}
 			}
@@ -414,8 +414,8 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 			api.ServerGateControllerRuleForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a write in a project by a broker token that names one", http.MethodPut, "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}", `{}`, ofProject,
 			api.ServerWithinProjectScopeForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
-		{"a read of a message by what is no id", http.MethodGet, "/api/v2/messages/{id}", "", proven, reading("no-message"), http.StatusNotFound, "MESSAGE_NOT_FOUND"},
-		{"a read of a message by an id", http.MethodGet, "/api/v2/messages/{id}", "", proven, reading(held), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
+		{"a read of a comment by what is no id", http.MethodGet, "/api/v2/comments/{id}", "", proven, reading("no-comment"), http.StatusNotFound, "COMMENT_NOT_FOUND"},
+		{"a read of a comment by an id", http.MethodGet, "/api/v2/comments/{id}", "", proven, reading(held), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a read of an ask by a short id", http.MethodGet, "/api/v2/asks/{id}", "", proven,
 			api.ServerResolveIDPrefixesForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a read of a post whose conversation decides", http.MethodGet, "/api/v2/comments/{id}", "", proven,

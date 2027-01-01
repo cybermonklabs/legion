@@ -33,14 +33,13 @@ func (rig *AnswersRig) CheckSendCapability(t *testing.T) {
 		session, personToken, retry, early bool
 	}{
 		{name: "v1 web Send", path: "/api/v1/agents/s-connected/messages", capabilities: "document-delete, " + capability, early: true},
-		{name: "v2 web Send", path: "/api/v2/agents/s-connected/messages", capabilities: capability, early: true},
 		{name: "CLI without page headers", path: "/api/v1/agents/s-connected/messages", personToken: true},
 		{name: "earlier web page", path: "/api/v1/agents/s-connected/messages", capabilities: "document-delete"},
 		{name: "unknown token", path: "/api/v1/agents/s-connected/messages", capabilities: capability + "-extra"},
 		{name: "agent sends for a person", path: "/api/v1/agents/s-connected/messages?session=s-role-holder", capabilities: capability, personToken: true},
 		{name: "session creates an issue message", path: "/api/v1/issues/" + rig.Issue + "/messages", capabilities: capability, session: true},
 		{name: "v1 message Retry", path: "/api/v1/messages/%s/deliveries", capabilities: capability, retry: true},
-		{name: "v2 message Retry", path: "/api/v2/messages/%s/deliveries", capabilities: capability, retry: true},
+		{name: "v2 comment Retry", path: "/api/v2/comments/%s/deliveries", capabilities: capability, retry: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := t.Name()

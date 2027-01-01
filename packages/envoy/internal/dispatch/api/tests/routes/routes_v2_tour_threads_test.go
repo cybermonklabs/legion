@@ -84,16 +84,14 @@ func TestTheIssueCommentListAnswersEachVersionItsOwnShape(t *testing.T) {
 	}
 }
 
-// TestV2PostCorrections holds the corrections of a comment and of an issue message, and their
-// edits and deletes, to the architect's rulings of 2026-11-24 on #3512's rows: each corrections
+// TestV2PostCorrections holds the corrections of a comment, its edits and its delete: the corrections
 // read is a log by edited_at,id, its before and after refused 400 POSITION_INVALID where they are
 // no RFC3339 time and correction id and its after where no correction was written at or after it,
 // its envelope answering the post's own deleted_at and deleted_by beside the items; two corrections
 // written at one time are paged across one at a time, neither lost nor repeated; a deleted post's
 // corrections answer deleted_at set and every body empty; an id no post has is the post's own 404;
-// and the edit and the delete of either post refuse a caller that is not its author 403
-// NOT_AUTHOR, a deleted post's edit 409
-// POST_DELETED.
+// and the edit and the delete refuse a caller that is not the author 403 NOT_AUTHOR, and a deleted
+// post's edit is 409 POST_DELETED.
 func TestV2PostCorrections(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
@@ -136,100 +134,90 @@ func TestV2PostCorrections(t *testing.T) {
 		return when.UTC().Format(time.RFC3339Nano) + "," + strconv.FormatInt(id, 10)
 	}
 
-	for _, post := range []struct {
-		kind, pattern, corrections string
-		make                       func(*testing.T) string
-		missing                    apicode.Code
-	}{
-		{"comment", "/comments/{id}", "/comments/{id}/corrections", func(t *testing.T) string { return tour.Comment(t, tour.Issue(t)) }, apicode.CommentNotFound},
-		{"message", "/messages/{id}", "/messages/{id}/corrections", func(t *testing.T) string { return tour.TargetedMessage(t, tour.Issue(t)) }, apicode.MessageNotFound},
-	} {
-		t.Run(post.kind, func(t *testing.T) {
-			id := post.make(t)
-			if fresh := read(t, post.corrections, id, nil); len(fresh.Items) != 0 || fresh.Total != 0 || fresh.DeletedAt != nil {
-				t.Fatalf("a %s nobody corrected: %+v, want no item, total 0 and no delete mark", post.kind, fresh)
-			}
-			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"after": {at(time.Now().Add(-time.Hour), 1)}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid)
-
-			refused(t, send(t, http.MethodPatch, post.pattern, id, nil, map[string]any{"body": "Bob's words."}, bob),
-				http.StatusForbidden, apicode.NotAuthor)
-			refused(t, send(t, http.MethodDelete, post.pattern, id, nil, nil, bob), http.StatusForbidden, apicode.NotAuthor)
-			for _, body := range []string{"The first correction.", "The second correction."} {
-				if edited := send(t, http.MethodPatch, post.pattern, id, nil, map[string]any{"body": body}, alice); edited.Code != http.StatusOK {
-					t.Fatalf("PATCH /api/v2%s by its author: %d %s", post.pattern, edited.Code, edited.Body.String())
-				}
-			}
-
-			both := read(t, post.corrections, id, nil)
-			if len(both.Items) != 2 || both.Total != 2 || both.Limit != 200 || both.DeletedAt != nil || both.DeletedBy != nil ||
-				both.Items[0].Body != "The first correction." || !both.Items[1].EditedAt.Before(both.Items[0].EditedAt) {
-				t.Fatalf("two corrections: %+v, want the two bodies they replaced newest first, total 2, limit 200, no delete mark", both)
-			}
-			newer, older := both.Items[0], both.Items[1]
-			if after := read(t, post.corrections, id, url.Values{"after": {at(older.EditedAt, older.ID)}}); len(after.Items) != 1 ||
-				after.Total != 1 || after.Items[0].ID != newer.ID {
-				t.Fatalf("after the older correction: %+v, want the newer alone", after)
-			}
-			if before := read(t, post.corrections, id, url.Values{"before": {at(newer.EditedAt, newer.ID)}}); len(before.Items) != 1 ||
-				before.Total != 1 || before.Items[0].ID != older.ID {
-				t.Fatalf("before the newer correction: %+v, want the older alone", before)
-			}
-			if paged := read(t, post.corrections, id, url.Values{"limit": {"1"}, "offset": {"1"}}); len(paged.Items) != 1 || paged.Total != 2 ||
-				paged.Items[0].ID != older.ID {
-				t.Fatalf("limit 1, offset 1: %+v, want the older alone, total 2", paged)
-			}
-			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"before": {"yesterday,1"}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid)
-			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"before": {at(newer.EditedAt, 0)}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid)
-			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"after": {newer.EditedAt.UTC().Format(time.RFC3339Nano)}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid)
-			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"after": {at(newer.EditedAt.Add(time.Minute), newer.ID)}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid)
-
-			tied := newer.EditedAt.Add(time.Hour)
-			if _, err := tour.Database.Pool.Exec(t.Context(), `
-				insert into post_body_history (comment_id, body, edited_by, edited_at)
-				values ($1, 'tied one', '{"kind":"user","id":"alice"}', $2), ($1, 'tied two', '{"kind":"user","id":"alice"}', $2)
-			`, id, tied); err != nil {
-				t.Fatalf("write two corrections at one time: %v", err)
-			}
-			first := read(t, post.corrections, id, url.Values{"limit": {"1"}})
-			if len(first.Items) != 1 || first.Total != 4 || first.Items[0].Body != "tied two" {
-				t.Fatalf("the newest page of one: %+v, want the later tied correction, total 4", first)
-			}
-			second := read(t, post.corrections, id, url.Values{"limit": {"1"}, "before": {at(first.Items[0].EditedAt, first.Items[0].ID)}})
-			if len(second.Items) != 1 || second.Items[0].Body != "tied one" || !second.Items[0].EditedAt.Equal(first.Items[0].EditedAt) {
-				t.Fatalf("the page of one before the later tied correction: %+v, want the earlier one at the same time", second)
-			}
-			up := read(t, post.corrections, id, url.Values{"limit": {"1"}, "after": {at(newer.EditedAt, newer.ID)}})
-			if len(up.Items) != 1 || up.Total != 2 || up.Items[0].ID != second.Items[0].ID {
-				t.Fatalf("the page of one after the older edits: %+v, want the earlier tied correction, total 2", up)
-			}
-			if next := read(t, post.corrections, id, url.Values{"limit": {"1"}, "after": {at(up.Items[0].EditedAt, up.Items[0].ID)}}); len(next.Items) != 1 ||
-				next.Total != 1 || next.Items[0].ID != first.Items[0].ID {
-				t.Fatalf("the page of one after the earlier tied correction: %+v, want the later one, total 1", next)
-			}
-
-			if deleted := send(t, http.MethodDelete, post.pattern, id, nil, nil, alice); deleted.Code != http.StatusOK {
-				t.Fatalf("DELETE /api/v2%s by its author: %d %s", post.pattern, deleted.Code, deleted.Body.String())
-			}
-			gone := read(t, post.corrections, id, nil)
-			if gone.DeletedAt == nil || gone.DeletedBy == nil || gone.DeletedBy.ID != "alice" || len(gone.Items) != 5 || gone.Total != 5 {
-				t.Fatalf("the deleted %s's corrections: %+v, want its delete mark, alice's, and five items", post.kind, gone)
-			}
-			for _, item := range gone.Items {
-				if item.Body != "" {
-					t.Fatalf("the deleted %s's corrections give the body %q, want every body empty", post.kind, item.Body)
-				}
-			}
-			refused(t, send(t, http.MethodPatch, post.pattern, id, nil, map[string]any{"body": "Back again."}, alice),
-				http.StatusConflict, apicode.PostDeleted)
-
-			missing := uuid.NewString()
-			refused(t, send(t, http.MethodGet, post.corrections, missing, nil, nil, alice), http.StatusNotFound, post.missing)
-			refused(t, send(t, http.MethodDelete, post.pattern, missing, nil, nil, alice), http.StatusNotFound, post.missing)
-		})
+	const pattern, log = "/comments/{id}", "/comments/{id}/corrections"
+	id := tour.Comment(t, tour.Issue(t))
+	if fresh := read(t, log, id, nil); len(fresh.Items) != 0 || fresh.Total != 0 || fresh.DeletedAt != nil {
+		t.Fatalf("a comment nobody corrected: %+v, want no item, total 0 and no delete mark", fresh)
 	}
+	refused(t, send(t, http.MethodGet, log, id, url.Values{"after": {at(time.Now().Add(-time.Hour), 1)}}, nil, alice),
+		http.StatusBadRequest, apicode.PositionInvalid)
+
+	refused(t, send(t, http.MethodPatch, pattern, id, nil, map[string]any{"body": "Bob's words."}, bob),
+		http.StatusForbidden, apicode.NotAuthor)
+	refused(t, send(t, http.MethodDelete, pattern, id, nil, nil, bob), http.StatusForbidden, apicode.NotAuthor)
+	for _, body := range []string{"The first correction.", "The second correction."} {
+		if edited := send(t, http.MethodPatch, pattern, id, nil, map[string]any{"body": body}, alice); edited.Code != http.StatusOK {
+			t.Fatalf("PATCH /api/v2%s by its author: %d %s", pattern, edited.Code, edited.Body.String())
+		}
+	}
+
+	both := read(t, log, id, nil)
+	if len(both.Items) != 2 || both.Total != 2 || both.Limit != 200 || both.DeletedAt != nil || both.DeletedBy != nil ||
+		both.Items[0].Body != "The first correction." || !both.Items[1].EditedAt.Before(both.Items[0].EditedAt) {
+		t.Fatalf("two corrections: %+v, want the two bodies they replaced newest first, total 2, limit 200, no delete mark", both)
+	}
+	newer, older := both.Items[0], both.Items[1]
+	if after := read(t, log, id, url.Values{"after": {at(older.EditedAt, older.ID)}}); len(after.Items) != 1 ||
+		after.Total != 1 || after.Items[0].ID != newer.ID {
+		t.Fatalf("after the older correction: %+v, want the newer alone", after)
+	}
+	if before := read(t, log, id, url.Values{"before": {at(newer.EditedAt, newer.ID)}}); len(before.Items) != 1 ||
+		before.Total != 1 || before.Items[0].ID != older.ID {
+		t.Fatalf("before the newer correction: %+v, want the older alone", before)
+	}
+	if paged := read(t, log, id, url.Values{"limit": {"1"}, "offset": {"1"}}); len(paged.Items) != 1 || paged.Total != 2 ||
+		paged.Items[0].ID != older.ID {
+		t.Fatalf("limit 1, offset 1: %+v, want the older alone, total 2", paged)
+	}
+	refused(t, send(t, http.MethodGet, log, id, url.Values{"before": {"yesterday,1"}}, nil, alice),
+		http.StatusBadRequest, apicode.PositionInvalid)
+	refused(t, send(t, http.MethodGet, log, id, url.Values{"before": {at(newer.EditedAt, 0)}}, nil, alice),
+		http.StatusBadRequest, apicode.PositionInvalid)
+	refused(t, send(t, http.MethodGet, log, id, url.Values{"after": {newer.EditedAt.UTC().Format(time.RFC3339Nano)}}, nil, alice),
+		http.StatusBadRequest, apicode.PositionInvalid)
+	refused(t, send(t, http.MethodGet, log, id, url.Values{"after": {at(newer.EditedAt.Add(time.Minute), newer.ID)}}, nil, alice),
+		http.StatusBadRequest, apicode.PositionInvalid)
+
+	tied := newer.EditedAt.Add(time.Hour)
+	if _, err := tour.Database.Pool.Exec(t.Context(), `
+		insert into post_body_history (comment_id, body, edited_by, edited_at)
+		values ($1, 'tied one', '{"kind":"user","id":"alice"}', $2), ($1, 'tied two', '{"kind":"user","id":"alice"}', $2)
+	`, id, tied); err != nil {
+		t.Fatalf("write two corrections at one time: %v", err)
+	}
+	first := read(t, log, id, url.Values{"limit": {"1"}})
+	if len(first.Items) != 1 || first.Total != 4 || first.Items[0].Body != "tied two" {
+		t.Fatalf("the newest page of one: %+v, want the later tied correction, total 4", first)
+	}
+	second := read(t, log, id, url.Values{"limit": {"1"}, "before": {at(first.Items[0].EditedAt, first.Items[0].ID)}})
+	if len(second.Items) != 1 || second.Items[0].Body != "tied one" || !second.Items[0].EditedAt.Equal(first.Items[0].EditedAt) {
+		t.Fatalf("the page of one before the later tied correction: %+v, want the earlier one at the same time", second)
+	}
+	up := read(t, log, id, url.Values{"limit": {"1"}, "after": {at(newer.EditedAt, newer.ID)}})
+	if len(up.Items) != 1 || up.Total != 2 || up.Items[0].ID != second.Items[0].ID {
+		t.Fatalf("the page of one after the older edits: %+v, want the earlier tied correction, total 2", up)
+	}
+	if next := read(t, log, id, url.Values{"limit": {"1"}, "after": {at(up.Items[0].EditedAt, up.Items[0].ID)}}); len(next.Items) != 1 ||
+		next.Total != 1 || next.Items[0].ID != first.Items[0].ID {
+		t.Fatalf("the page of one after the earlier tied correction: %+v, want the later one, total 1", next)
+	}
+
+	if deleted := send(t, http.MethodDelete, pattern, id, nil, nil, alice); deleted.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/v2%s by its author: %d %s", pattern, deleted.Code, deleted.Body.String())
+	}
+	gone := read(t, log, id, nil)
+	if gone.DeletedAt == nil || gone.DeletedBy == nil || gone.DeletedBy.ID != "alice" || len(gone.Items) != 5 || gone.Total != 5 {
+		t.Fatalf("the deleted comment's corrections: %+v, want its delete mark, alice's, and five items", gone)
+	}
+	for _, item := range gone.Items {
+		if item.Body != "" {
+			t.Fatalf("the deleted comment's corrections give the body %q, want every body empty", item.Body)
+		}
+	}
+	refused(t, send(t, http.MethodPatch, pattern, id, nil, map[string]any{"body": "Back again."}, alice),
+		http.StatusConflict, apicode.PostDeleted)
+
+	missing := uuid.NewString()
+	refused(t, send(t, http.MethodGet, log, missing, nil, nil, alice), http.StatusNotFound, apicode.CommentNotFound)
+	refused(t, send(t, http.MethodDelete, pattern, missing, nil, nil, alice), http.StatusNotFound, apicode.CommentNotFound)
 }

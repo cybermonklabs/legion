@@ -115,37 +115,28 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 					apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
 				}
 		}},
-		{"PATCH /api/v2/messages/{id}", func(t *testing.T, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
-			message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Before the edit."}, "alice")
+		{"POST /api/v2/comments/{id}/replies, the reply deleted", func(t *testing.T, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Over to the session."}, "alice")
+			seedMention(t, comment.ID)
 			return func(key string) *httptest.ResponseRecorder {
-					return apitest.KeyedRequest(t, handler, http.MethodPatch, "/api/v2/messages/"+message.ID,
-						map[string]any{"body": "Edited, " + phrase + "."}, "alice", key)
-				}, func(*httptest.ResponseRecorder) {
-					apitest.DeleteIssueMessage(t, handler, message.ID, "alice")
-				}
-		}},
-		{"POST /api/v2/messages/{id}/replies", func(t *testing.T, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
-			message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Over to the session."}, "alice")
-			seedMention(t, message.ID)
-			return func(key string) *httptest.ResponseRecorder {
-					return apitest.KeyedSessionRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+					return apitest.KeyedSessionRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 						"actor": apitest.SessionActor(), "attempt": 1, "body": "Answered, " + phrase + ".",
 					}, key)
 				}, func(first *httptest.ResponseRecorder) {
-					apitest.DeleteIssueMessage(t, handler, apitest.DecodeBody[replyResponse](t, first).ID, "")
+					apitest.DeleteThreadComment(t, handler, apitest.DecodeBody[replyResponse](t, first).ID, "")
 				}
 		}},
-		{"POST /api/v2/messages/{id}/replies, a duplicate", func(t *testing.T, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
-			message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Over to the session again."}, "alice")
-			seedMention(t, message.ID)
+		{"POST /api/v2/comments/{id}/replies, the reply of an attempt already answered deleted", func(t *testing.T, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Over to the session again."}, "alice")
+			seedMention(t, comment.ID)
 			reply := map[string]any{"actor": apitest.SessionActor(), "attempt": 1, "body": "Answered again, " + phrase + "."}
-			if answered := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", reply); answered.Code != http.StatusCreated {
+			if answered := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", reply); answered.Code != http.StatusCreated {
 				t.Fatalf("the session answers the attempt: status=%d body=%s", answered.Code, answered.Body.String())
 			}
 			return func(key string) *httptest.ResponseRecorder {
-					return apitest.KeyedSessionRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", reply, key)
+					return apitest.KeyedSessionRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", reply, key)
 				}, func(first *httptest.ResponseRecorder) {
-					apitest.DeleteIssueMessage(t, handler, apitest.DecodeBody[replyResponse](t, first).ID, "")
+					apitest.DeleteThreadComment(t, handler, apitest.DecodeBody[replyResponse](t, first).ID, "")
 				}
 		}},
 	}

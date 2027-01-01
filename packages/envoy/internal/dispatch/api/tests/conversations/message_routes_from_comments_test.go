@@ -42,7 +42,7 @@ type messageRouteRig struct {
 func newMessageRouteRig(t *testing.T) *messageRouteRig {
 	t.Helper()
 	contracts := map[string]*testserver.TourContract{}
-	for _, path := range []string{api.OpenAPIDocumentPath, api.OpenAPIV2DocumentPath, api.OpenAPITestHooksDocumentPath} {
+	for _, path := range []string{api.OpenAPIDocumentPath, api.OpenAPITestHooksDocumentPath} {
 		contracts[path] = testserver.NewDocumentContract(t, path)
 	}
 	return &messageRouteRig{
@@ -169,7 +169,7 @@ func instantOf(value any) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
 
-func (rig *messageRouteRig) requireHeld(t *testing.T, version core.ApiVersionForTest, method, pattern string, response *httptest.ResponseRecorder) any {
+func (rig *messageRouteRig) requireHeld(t *testing.T, method, pattern string, response *httptest.ResponseRecorder) any {
 	t.Helper()
 	if response.Code < 200 || response.Code > 299 {
 		t.Fatalf("%s %s: status=%d body=%s, want a 2xx", method, pattern, response.Code, response.Body.String())
@@ -188,192 +188,172 @@ func (rig *messageRouteRig) requireHeld(t *testing.T, version core.ApiVersionFor
 	} else {
 		held.Body.Write(response.Body.Bytes())
 	}
-	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: pattern}, Version: version})
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: pattern}, Version: core.ApiV1ForTest})
 	rig.contracts[testserver.OpenAPIPathOf(route)].Hold(t, route, held)
 	return decodedAnswer(t, method+" "+pattern, response)
 }
 
 type messageRouteRow struct {
-	version         core.ApiVersionForTest
 	method, pattern string
 	call            func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder
 	check           func(t *testing.T, rig *messageRouteRig, answer any)
 }
 
 func messageRouteFiles() []messageRouteRow {
-	var rows []messageRouteRow
-	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
-		prefix := fmt.Sprintf("/api/v%d", version)
-		var posted, recorded written
-		rows = append(rows,
-			messageRouteRow{version: version, method: http.MethodGet, pattern: prefix + "/agents/{session_id}/messages",
-				call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
-					posted, recorded = rig.directPostTo(t, kind, apitest.DirectSession), rig.listedPost(t, kind)
-					return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, prefix+"/agents/"+apitest.DirectSession+"/messages", nil, "alice")
-				},
-				check: func(t *testing.T, rig *messageRouteRig, answer any) {
-					rows, _ := answer.([]any)
-					if version == core.ApiV2ForTest {
-						rows, _ = apitest.Member(answer, "items").([]any)
-					}
-					found := map[string]any{}
-					for _, row := range rows {
-						message := row
-						if version == core.ApiV1ForTest {
-							message = apitest.Member(row, "message")
-						}
-						id, _ := apitest.Member(message, "id").(string)
-						found[id] = message
-					}
-					for _, post := range []written{posted, recorded} {
-						message, held := found[post.id]
-						if !held {
-							t.Fatalf("the list %v lacks the conversation %s", slices.Sorted(maps.Keys(found)), post.id)
-						}
-						rig.requireMessageFields(t, "a listed conversation", message, post.id, post.body, "session:"+apitest.DirectSession, "")
-					}
-				},
+	var posted, recorded written
+	rows := []messageRouteRow{
+		{
+			method: http.MethodGet, pattern: "/api/v1/agents/{session_id}/messages",
+			call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
+				posted, recorded = rig.directPostTo(t, kind, apitest.DirectSession), rig.listedPost(t, kind)
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents/"+apitest.DirectSession+"/messages", nil, "alice")
 			},
-			messageRouteRow{version: version, method: http.MethodPost, pattern: prefix + "/agents/{session_id}/messages",
-				call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
-					body := map[string]any{"body": apitest.DirectText("A send"), "delivery": "steer"}
-					recorded = written{}
-					if kind == movedPost {
-						recorded = rig.directPostTo(t, kind, apitest.DirectSession)
-						body["in_reply_to"] = recorded.id
+			check: func(t *testing.T, rig *messageRouteRig, answer any) {
+				rows, _ := answer.([]any)
+				found := map[string]any{}
+				for _, row := range rows {
+					message := apitest.Member(row, "message")
+					id, _ := apitest.Member(message, "id").(string)
+					found[id] = message
+				}
+				for _, post := range []written{posted, recorded} {
+					message, held := found[post.id]
+					if !held {
+						t.Fatalf("the list %v lacks the conversation %s", slices.Sorted(maps.Keys(found)), post.id)
 					}
-					posted = written{body: body["body"].(string)}
-					return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, prefix+"/agents/"+apitest.DirectSession+"/messages", body, "alice")
-				},
-				check: func(t *testing.T, rig *messageRouteRig, answer any) {
-					id, _ := apitest.Member(answer, "id").(string)
-					rig.requireMessageFields(t, "the send", answer, id, posted.body, "session:"+apitest.DirectSession, recorded.id)
-					if session, _ := apitest.Member(decodedAnswer(t, "the send's comment", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/comments/"+id, nil, "alice")), "comment", "direct_session_id").(string); session != apitest.DirectSession {
-						t.Errorf("the send's comment is of session %q, want a direct post of %s", session, apitest.DirectSession)
-					}
-				},
+					rig.requireMessageFields(t, "a listed conversation", message, post.id, post.body, "session:"+apitest.DirectSession, "")
+				}
 			},
-			messageRouteRow{version: version, method: http.MethodGet, pattern: prefix + "/issues/{key}/messages",
-				call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
-					recorded = rig.listedPost(t, kind)
-					return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, prefix+"/issues/"+rig.Issue+"/messages", nil, "alice")
-				},
-				check: func(t *testing.T, rig *messageRouteRig, answer any) {
-					rows, _ := answer.([]any)
-					if version == core.ApiV2ForTest {
-						rows, _ = apitest.Member(answer, "items").([]any)
-					}
-					for _, row := range rows {
-						message := row
-						if version == core.ApiV1ForTest {
-							message = apitest.Member(row, "message")
-						}
-						if apitest.Member(message, "id") == recorded.id {
-							rig.requireMessageFields(t, "the listed thread", message, recorded.id, recorded.body, "session:"+apitest.DirectSession, "")
-							return
-						}
-					}
-					t.Fatalf("the issue's threads lack %s: %v", recorded.id, answer)
-				},
-			},
-			messageRouteRow{version: version, method: http.MethodPost, pattern: prefix + "/issues/{key}/messages",
-				call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
-					body := map[string]any{"body": apitest.DirectText("An issue message"), "target": "session:" + apitest.DirectSession, "delivery": "steer"}
-					recorded = written{}
-					if kind == movedPost {
-						recorded = rig.issuePost(t, kind)
-						body = map[string]any{"body": body["body"], "in_reply_to": recorded.id}
-					}
-					posted = written{body: body["body"].(string)}
-					return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, prefix+"/issues/"+rig.Issue+"/messages", body, "alice")
-				},
-				check: func(t *testing.T, rig *messageRouteRig, answer any) {
-					id, _ := apitest.Member(answer, "id").(string)
-					rig.requireMessageFields(t, "the issue message", answer, id, posted.body, "session:"+apitest.DirectSession, recorded.id)
-				},
-			},
-		)
-		for _, read := range []struct{ method, pattern, path string }{
-			{http.MethodGet, prefix + "/messages/{id}", prefix + "/messages/%s"},
-			{http.MethodGet, prefix + "/messages/{id}" + map[core.ApiVersionForTest]string{core.ApiV1ForTest: "/history", core.ApiV2ForTest: "/corrections"}[version], prefix + "/messages/%s" + map[core.ApiVersionForTest]string{core.ApiV1ForTest: "/history", core.ApiV2ForTest: "/corrections"}[version]},
-		} {
-			rows = append(rows, messageRouteRow{version: version, method: read.method, pattern: read.pattern,
-				call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
+		},
+		{
+			method: http.MethodPost, pattern: "/api/v1/agents/{session_id}/messages",
+			call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
+				body := map[string]any{"body": apitest.DirectText("A send"), "delivery": "steer"}
+				recorded = written{}
+				if kind == movedPost {
 					recorded = rig.directPostTo(t, kind, apitest.DirectSession)
-					return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, fmt.Sprintf(read.path, recorded.id), nil, "alice")
-				},
-				check: func(t *testing.T, rig *messageRouteRig, answer any) {
-					if strings.HasSuffix(read.pattern, "{id}") {
-						root := answer
-						if version == core.ApiV1ForTest {
-							root = apitest.Member(answer, "message")
-						}
-						rig.requireMessageFields(t, "the conversation's root", root, recorded.id, recorded.body, "session:"+apitest.DirectSession, "")
+					body["in_reply_to"] = recorded.id
+				}
+				posted = written{body: body["body"].(string)}
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+apitest.DirectSession+"/messages", body, "alice")
+			},
+			check: func(t *testing.T, rig *messageRouteRig, answer any) {
+				id, _ := apitest.Member(answer, "id").(string)
+				rig.requireMessageFields(t, "the send", answer, id, posted.body, "session:"+apitest.DirectSession, recorded.id)
+				if session, _ := apitest.Member(decodedAnswer(t, "the send's comment", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/comments/"+id, nil, "alice")), "comment", "direct_session_id").(string); session != apitest.DirectSession {
+					t.Errorf("the send's comment is of session %q, want a direct post of %s", session, apitest.DirectSession)
+				}
+			},
+		},
+		{
+			method: http.MethodGet, pattern: "/api/v1/issues/{key}/messages",
+			call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
+				recorded = rig.listedPost(t, kind)
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/messages", nil, "alice")
+			},
+			check: func(t *testing.T, rig *messageRouteRig, answer any) {
+				rows, _ := answer.([]any)
+				for _, row := range rows {
+					message := apitest.Member(row, "message")
+					if apitest.Member(message, "id") == recorded.id {
+						rig.requireMessageFields(t, "the listed thread", message, recorded.id, recorded.body, "session:"+apitest.DirectSession, "")
+						return
 					}
-				},
-			})
-		}
-		for _, write := range []struct {
-			method string
-			body   map[string]any
-		}{{http.MethodPatch, map[string]any{"body": "The edited issue message."}}, {http.MethodDelete, nil}} {
-			rows = append(rows, messageRouteRow{version: version, method: write.method, pattern: prefix + "/messages/{id}",
-				call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
+				}
+				t.Fatalf("the issue's threads lack %s: %v", recorded.id, answer)
+			},
+		},
+		{
+			method: http.MethodPost, pattern: "/api/v1/issues/{key}/messages",
+			call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
+				body := map[string]any{"body": apitest.DirectText("An issue message"), "target": "session:" + apitest.DirectSession, "delivery": "steer"}
+				recorded = written{}
+				if kind == movedPost {
 					recorded = rig.issuePost(t, kind)
-					return apitest.DispatchRequest(t, rig.Handler, write.method, prefix+"/messages/"+recorded.id, write.body, "alice")
-				},
-				check: func(t *testing.T, rig *messageRouteRig, answer any) {
-					body := ""
-					if write.method == http.MethodPatch {
-						body = "The edited issue message."
-					}
-					rig.requireMessageFields(t, "the corrected message", answer, recorded.id, body, "session:"+apitest.DirectSession, "")
-				},
-			})
-		}
-		rows = append(rows,
-			messageRouteRow{version: version, method: http.MethodPost, pattern: prefix + "/messages/{id}/deliveries",
-				call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
-					recorded = rig.issuePost(t, kind)
-					return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, prefix+"/messages/"+recorded.id+"/deliveries", map[string]any{"delivery": "aside"}, "alice")
-				},
-				check: func(t *testing.T, rig *messageRouteRig, answer any) {
-					requireAttemptOf(t, "the Retry", answer, recorded.id, 2, "aside")
-				},
+					body = map[string]any{"body": body["body"], "in_reply_to": recorded.id}
+				}
+				posted = written{body: body["body"].(string)}
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/messages", body, "alice")
 			},
-			messageRouteRow{version: version, method: map[core.ApiVersionForTest]string{core.ApiV1ForTest: http.MethodPost, core.ApiV2ForTest: http.MethodPut}[version],
-				pattern: prefix + map[core.ApiVersionForTest]string{core.ApiV1ForTest: "/messages/{id}/deliveries/{attempt}/accept", core.ApiV2ForTest: "/messages/{id}/deliveries/{attempt}/state"}[version],
-				call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
-					recorded = rig.directPostTo(t, kind, apitest.DirectSession)
-					if version == core.ApiV1ForTest {
-						return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+recorded.id+"/deliveries/1/accept", map[string]any{"actor": apitest.SessionActorOf(apitest.DirectSession)})
-					}
-					return apitest.BearerRequest(t, rig.Handler, http.MethodPut, "/api/v2/messages/"+recorded.id+"/deliveries/1/state", map[string]any{"state": "accepted", "actor": apitest.SessionActorOf(apitest.DirectSession)})
-				},
-				check: func(t *testing.T, rig *messageRouteRig, answer any) {
-					requireAttemptOf(t, "the take", answer, recorded.id, 1, "steer")
-					if apitest.Member(answer, "body") != recorded.body || apitest.Member(answer, "accepted_as") != "user_turn" {
-						t.Errorf("the take answers body %v accepted as %v, want the post's body taken as user_turn", apitest.Member(answer, "body"), apitest.Member(answer, "accepted_as"))
-					}
-				},
+			check: func(t *testing.T, rig *messageRouteRig, answer any) {
+				id, _ := apitest.Member(answer, "id").(string)
+				rig.requireMessageFields(t, "the issue message", answer, id, posted.body, "session:"+apitest.DirectSession, recorded.id)
 			},
-			messageRouteRow{version: version, method: http.MethodPost, pattern: prefix + map[core.ApiVersionForTest]string{core.ApiV1ForTest: "/messages/{id}/reply", core.ApiV2ForTest: "/messages/{id}/replies"}[version],
-				call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
-					recorded = rig.directPostTo(t, kind, apitest.DirectSession)
-					posted = written{body: apitest.DirectText("S answers")}
-					path := prefix + map[core.ApiVersionForTest]string{core.ApiV1ForTest: "/messages/%s/reply", core.ApiV2ForTest: "/messages/%s/replies"}[version]
-					return apitest.BearerRequest(t, rig.Handler, http.MethodPost, fmt.Sprintf(path, recorded.id), apitest.SessionAnswerOf(apitest.DirectSession, posted.body))
-				},
-				check: func(t *testing.T, rig *messageRouteRig, answer any) {
-					id, _ := apitest.Member(answer, "id").(string)
-					rig.requireMessageFields(t, "S's answer", answer, id, posted.body, "session:"+apitest.DirectSession, recorded.id)
-				},
+		},
+		{
+			method: http.MethodGet, pattern: "/api/v1/messages/{id}",
+			call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
+				recorded = rig.directPostTo(t, kind, apitest.DirectSession)
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/messages/"+recorded.id, nil, "alice")
 			},
-		)
+			check: func(t *testing.T, rig *messageRouteRig, answer any) {
+				rig.requireMessageFields(t, "the conversation's root", apitest.Member(answer, "message"), recorded.id, recorded.body, "session:"+apitest.DirectSession, "")
+			},
+		},
+		{
+			method: http.MethodGet, pattern: "/api/v1/messages/{id}/history",
+			call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/messages/"+rig.directPostTo(t, kind, apitest.DirectSession).id+"/history", nil, "alice")
+			},
+			check: func(*testing.T, *messageRouteRig, any) {},
+		},
+		{
+			method: http.MethodPost, pattern: "/api/v1/messages/{id}/deliveries",
+			call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
+				recorded = rig.issuePost(t, kind)
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+recorded.id+"/deliveries", map[string]any{"delivery": "aside"}, "alice")
+			},
+			check: func(t *testing.T, rig *messageRouteRig, answer any) {
+				requireAttemptOf(t, "the Retry", answer, recorded.id, 2, "aside")
+			},
+		},
+		{
+			method: http.MethodPost, pattern: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
+			call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
+				recorded = rig.directPostTo(t, kind, apitest.DirectSession)
+				return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+recorded.id+"/deliveries/1/accept", map[string]any{"actor": apitest.SessionActorOf(apitest.DirectSession)})
+			},
+			check: func(t *testing.T, rig *messageRouteRig, answer any) {
+				requireAttemptOf(t, "the take", answer, recorded.id, 1, "steer")
+				if apitest.Member(answer, "body") != recorded.body || apitest.Member(answer, "accepted_as") != "user_turn" {
+					t.Errorf("the take answers body %v accepted as %v, want the post's body taken as user_turn", apitest.Member(answer, "body"), apitest.Member(answer, "accepted_as"))
+				}
+			},
+		},
+		{
+			method: http.MethodPost, pattern: "/api/v1/messages/{id}/reply",
+			call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
+				recorded = rig.directPostTo(t, kind, apitest.DirectSession)
+				posted = written{body: apitest.DirectText("S answers")}
+				return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+recorded.id+"/reply", apitest.SessionAnswerOf(apitest.DirectSession, posted.body))
+			},
+			check: func(t *testing.T, rig *messageRouteRig, answer any) {
+				id, _ := apitest.Member(answer, "id").(string)
+				rig.requireMessageFields(t, "S's answer", answer, id, posted.body, "session:"+apitest.DirectSession, recorded.id)
+			},
+		},
 	}
-	var recorded written
+	for _, write := range []struct {
+		method string
+		body   map[string]any
+	}{{http.MethodPatch, map[string]any{"body": "The edited issue message."}}, {http.MethodDelete, nil}} {
+		rows = append(rows, messageRouteRow{
+			method: write.method, pattern: "/api/v1/messages/{id}",
+			call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
+				recorded = rig.issuePost(t, kind)
+				return apitest.DispatchRequest(t, rig.Handler, write.method, "/api/v1/messages/"+recorded.id, write.body, "alice")
+			},
+			check: func(t *testing.T, rig *messageRouteRig, answer any) {
+				body := ""
+				if write.method == http.MethodPatch {
+					body = "The edited issue message."
+				}
+				rig.requireMessageFields(t, "the corrected message", answer, recorded.id, body, "session:"+apitest.DirectSession, "")
+			},
+		})
+	}
 	rows = append(rows,
-		messageRouteRow{version: core.ApiV1ForTest, method: http.MethodGet, pattern: "/api/v1/issues/{key}/messages/{id}",
+		messageRouteRow{method: http.MethodGet, pattern: "/api/v1/issues/{key}/messages/{id}",
 			call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
 				recorded = rig.issuePost(t, kind)
 				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/messages/"+recorded.id, nil, "alice")
@@ -382,7 +362,7 @@ func messageRouteFiles() []messageRouteRow {
 				rig.requireMessageFields(t, "the issue's message", apitest.Member(answer, "message"), recorded.id, recorded.body, "session:"+apitest.DirectSession, "")
 			},
 		},
-		messageRouteRow{version: core.ApiV1ForTest, method: http.MethodGet, pattern: "/api/v1/messages/{id}/blocks",
+		messageRouteRow{method: http.MethodGet, pattern: "/api/v1/messages/{id}/blocks",
 			call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
 				recorded = rig.issuePost(t, kind)
 				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/messages/"+recorded.id+"/blocks", nil, "alice")
@@ -393,7 +373,7 @@ func messageRouteFiles() []messageRouteRow {
 				}
 			},
 		},
-		messageRouteRow{version: core.ApiV1ForTest, method: http.MethodGet, pattern: "/api/v1/messages/_test/queued",
+		messageRouteRow{method: http.MethodGet, pattern: "/api/v1/messages/_test/queued",
 			call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
 				recorded = rig.directPostTo(t, kind, unheardSession)
 				if kind == movedPost {
@@ -429,7 +409,7 @@ func requireAttemptOf(t *testing.T, what string, attempt any, post string, numbe
 	}
 }
 
-// TestEachMessageRouteAnswersInItsShapeFromComments: each of the 25 message route files, called on
+// TestEachMessageRouteAnswersInItsShapeFromComments: each message route file of /api/v1, called on
 // a moved post (a base write the bridge made a comment) and on a post release 1 wrote as a
 // comment, answers 2xx in the shape the committed document declares for it, with the comment's
 // own fields, and every write lands on the comment; the agent list holds a carried
@@ -448,7 +428,7 @@ func TestEachMessageRouteAnswersInItsShapeFromComments(t *testing.T) {
 	}
 	var served []string
 	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
-		if strings.Contains(route.Pattern, "/messages") && !strings.HasPrefix(route.Pattern, "/api/v2/_test") {
+		if strings.Contains(route.Pattern, "/messages") && strings.HasPrefix(route.Pattern, "/api/v1/") {
 			served = append(served, route.Method+" "+route.Pattern)
 		}
 	}
@@ -457,13 +437,13 @@ func TestEachMessageRouteAnswersInItsShapeFromComments(t *testing.T) {
 			t.Errorf("%s is a message route and no row calls it", name)
 		}
 	}
-	if len(rows) != 25 {
-		t.Errorf("the table holds %d message route files, want 25", len(rows))
+	if len(rows) != len(served) {
+		t.Errorf("the table holds %d message route files, want the %d served", len(rows), len(served))
 	}
 	for _, row := range rows {
 		for _, kind := range postKinds {
 			t.Run(fmt.Sprintf("%s %s on %s", row.method, strings.ReplaceAll(row.pattern, "/", "."), kind), func(t *testing.T) {
-				answer := rig.requireHeld(t, row.version, row.method, row.pattern, row.call(t, rig, kind))
+				answer := rig.requireHeld(t, row.method, row.pattern, row.call(t, rig, kind))
 				row.check(t, rig, answer)
 			})
 		}
@@ -522,9 +502,7 @@ func (rig *messageRouteRig) requireMessageReadsAsCommentReads(t *testing.T) {
 	}
 	pairs := []struct{ message, comment string }{
 		{"/api/v1/messages/%s", "/api/v1/comments/%s"},
-		{"/api/v2/messages/%s", "/api/v2/comments/%s"},
 		{"/api/v1/messages/%s/history", "/api/v1/comments/%s/history"},
-		{"/api/v2/messages/%s/corrections", "/api/v2/comments/%s/corrections"},
 		{"/api/v1/messages/%s/blocks", "/api/v1/comments/%s/blocks"},
 	}
 	for _, reader := range readers {
@@ -533,10 +511,8 @@ func (rig *messageRouteRig) requireMessageReadsAsCommentReads(t *testing.T) {
 				compareReads(t, reader.name, post.body, reader.read(fmt.Sprintf(pair.message, post.id)), reader.read(fmt.Sprintf(pair.comment, post.id)))
 			}
 		}
-		for _, version := range []string{"v1", "v2"} {
-			compareReads(t, reader.name, posts[0].body,
-				reader.read("/api/"+version+"/issues/"+issue+"/messages"), reader.read("/api/"+version+"/issues/"+issue+"/comments"))
-		}
+		compareReads(t, reader.name, posts[0].body,
+			reader.read("/api/v1/issues/"+issue+"/messages"), reader.read("/api/v1/issues/"+issue+"/comments"))
 	}
 }
 
@@ -735,53 +711,51 @@ func TestAKeptSendResumesOnTheRouteItWentOutOn(t *testing.T) {
 
 // TestAMessageWriteAppendsCommentCreated: each create of a message route appends comment.created
 // for the post it answers, and no message.* event: an issue message, a reply in its thread and an
-// agent message, at each version. A route that still wrote a message would append message.created.
+// agent message. A route that still wrote a message would append message.created.
 func TestAMessageWriteAppendsCommentCreated(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRouteRig(t)
-	for _, version := range []string{"v1", "v2"} {
-		for _, write := range []struct {
-			name, path string
-			body       func() map[string]any
-		}{
-			{"an issue message", "/api/" + version + "/issues/" + rig.Issue + "/messages", func() map[string]any {
-				return map[string]any{"body": apitest.DirectText("An issue message"), "target": "role:" + apitest.DirectRole, "delivery": "btw"}
-			}},
-			{"a reply in an issue thread", "/api/" + version + "/issues/" + rig.Issue + "/messages", func() map[string]any {
-				return map[string]any{"body": apitest.DirectText("A reply"), "in_reply_to": rig.issuePost(t, movedPost).id}
-			}},
-			{"an agent message", "/api/" + version + "/agents/" + apitest.DirectSession + "/messages", func() map[string]any {
-				return map[string]any{"body": apitest.DirectText("An agent message"), "delivery": "aside"}
-			}},
-		} {
-			t.Run(version+" "+write.name, func(t *testing.T) {
-				var since int64
-				if err := rig.Database.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&since); err != nil {
+	for _, write := range []struct {
+		name, path string
+		body       func() map[string]any
+	}{
+		{"an issue message", "/api/v1/issues/" + rig.Issue + "/messages", func() map[string]any {
+			return map[string]any{"body": apitest.DirectText("An issue message"), "target": "role:" + apitest.DirectRole, "delivery": "btw"}
+		}},
+		{"a reply in an issue thread", "/api/v1/issues/" + rig.Issue + "/messages", func() map[string]any {
+			return map[string]any{"body": apitest.DirectText("A reply"), "in_reply_to": rig.issuePost(t, movedPost).id}
+		}},
+		{"an agent message", "/api/v1/agents/" + apitest.DirectSession + "/messages", func() map[string]any {
+			return map[string]any{"body": apitest.DirectText("An agent message"), "delivery": "aside"}
+		}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			var since int64
+			if err := rig.Database.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&since); err != nil {
+				t.Fatal(err)
+			}
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, write.path, write.body(), "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("the write: status=%d body=%s", response.Code, response.Body.String())
+			}
+			id := testserver.PostID(t, response)
+			testserver.AwaitIntentsSettled(t, rig.Database, id)
+			if created := postEventCount(t, rig.Database, "comment.created", id); created != 1 {
+				t.Errorf("the write appended %d comment.created events of %s, want one", created, id)
+			}
+			rows, err := rig.Database.Pool.Query(context.Background(), `select type from events where id > $1 and type like 'message.%'`, since)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var kind string
+				if err := rows.Scan(&kind); err != nil {
 					t.Fatal(err)
 				}
-				response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, write.path, write.body(), "alice")
-				if response.Code != http.StatusCreated {
-					t.Fatalf("the write: status=%d body=%s", response.Code, response.Body.String())
-				}
-				id := testserver.PostID(t, response)
-				testserver.AwaitIntentsSettled(t, rig.Database, id)
-				if created := postEventCount(t, rig.Database, "comment.created", id); created != 1 {
-					t.Errorf("the write appended %d comment.created events of %s, want one", created, id)
-				}
-				rows, err := rig.Database.Pool.Query(context.Background(), `select type from events where id > $1 and type like 'message.%'`, since)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer rows.Close()
-				for rows.Next() {
-					var kind string
-					if err := rows.Scan(&kind); err != nil {
-						t.Fatal(err)
-					}
-					t.Errorf("the write appended a %s event", kind)
-				}
-			})
-		}
+				t.Errorf("the write appended a %s event", kind)
+			}
+		})
 	}
 }
 
@@ -828,8 +802,8 @@ func TestAnOlderPluginsMessageReplyToADirectPostIsStored(t *testing.T) {
 
 // TestAPersonsDirectPostReplyMarksTheSessionsRepliesRead: a person's own reply in a direct
 // conversation marks the session's unread replies there read for that person, as their reply to
-// a direct message did before release 1 (ownAgentReplyMarksRead), at both agent message routes and
-// at the direct post route; a reply an agent writes for the person (a personal token) marks
+// a direct message did before release 1 (ownAgentReplyMarksRead), at the agent message route and at
+// the direct post route; a reply an agent writes for the person (a personal token) marks
 // nothing. The conversation is one the release before began, whose Agent row the Inbox reads
 // today. With the mark taken out of the direct post's write, the session's reply stays unread and
 // each person's row fails.
@@ -842,7 +816,6 @@ func TestAPersonsDirectPostReplyMarksTheSessionsRepliesRead(t *testing.T) {
 		marks                     bool
 	}{
 		{"v1 agent message", "/api/v1/agents/%s/messages", "in_reply_to", "", true},
-		{"v2 agent message", "/api/v2/agents/%s/messages", "in_reply_to", "", true},
 		{"direct post", "/api/v2/agents/%s/comments", "reply_to", "", true},
 		{"an agent's reply for alice", "/api/v1/agents/%s/messages", "in_reply_to", token, false},
 	} {
@@ -889,7 +862,7 @@ func agentRepliesRead(t *testing.T, database *store.Store, login, session string
 }
 
 // TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule: POST /api/v1/messages/{id}/reply and
-// POST /api/v2/messages/{id}/replies on a direct post, a moved one and one release 1 wrote, take
+// POST /api/v2/comments/{id}/replies on a direct post, a moved one and one release 1 wrote, take
 // S's answer and refuse T's 403 REPLY_FORBIDDEN, under the shared agent token and under a broker
 // token naming a project, storing nothing for T; and take a successor's body and refuse its command
 // outcome on a command S took. A route that took any session's answer stores T's; one that held the
@@ -911,7 +884,7 @@ func TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule(t *testing.T) {
 			return rig.AsSession(t, rig.SessionToken(session, false), http.MethodPost, path, body)
 		}},
 	}
-	routes := []string{"/api/v1/messages/%s/reply", "/api/v2/messages/%s/replies"}
+	routes := []string{"/api/v1/messages/%s/reply", "/api/v2/comments/%s/replies"}
 	for _, route := range routes {
 		for _, kind := range postKinds {
 			for _, credential := range credentials {
@@ -943,7 +916,7 @@ func TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule(t *testing.T) {
 }
 
 // TestTheMessageReplyRoutesTakeADelegatedTokenOnlyOnItsSessionsPost: POST
-// /api/v1/messages/{id}/reply and POST /api/v2/messages/{id}/replies, on a direct post, a moved one
+// /api/v1/messages/{id}/reply and POST /api/v2/comments/{id}/replies, on a direct post, a moved one
 // and one release 1 wrote, take S's answer through the token a real broker delegated to S, and
 // refuse that token with the delegated-token code on another session's post. It is a test of its
 // own, beside TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule, so the broker it starts
@@ -975,7 +948,7 @@ func TestTheMessageReplyRoutesTakeADelegatedTokenOnlyOnItsSessionsPost(t *testin
 		testserver.RelaySeededIntents(t, delegated.Served, delegated.Database, id)
 		return id
 	}
-	for _, route := range []string{"/api/v1/messages/%s/reply", "/api/v2/messages/%s/replies"} {
+	for _, route := range []string{"/api/v1/messages/%s/reply", "/api/v2/comments/%s/replies"} {
 		for _, kind := range postKinds {
 			t.Run(strings.ReplaceAll(strings.ReplaceAll(route, "/", "."), "%s", "{id}")+" on "+string(kind), func(t *testing.T) {
 				if response := delegated.Send(t, http.MethodPost, fmt.Sprintf(route, post(t, kind, delegated.Subject)), map[string]any{"attempt": 1, "body": "The subject's answer."}, ""); response.Code != http.StatusCreated {
@@ -1068,7 +1041,7 @@ func TestAnUnknownSessionIsQueuedForAPostSentToItAloneAndNotForAMention(t *testi
 			if len(published) != 1 {
 				t.Fatalf("%s: Dispatch published %d envelopes, want exactly one", row.name, len(published))
 			}
-			assertQueuedEnvelope(t, published[0], "s1", model.Message{ID: id}, "steer", 1, "steer")
+			assertQueuedEnvelope(t, published[0], "s1", id, "steer", 1, "steer")
 			if attempt.EnvelopeID == nil || *attempt.EnvelopeID != published[0].EventID || attempt.Duplicate {
 				t.Fatalf("%s's queued attempt names envelope %v (duplicate %v), want the published envelope %s",
 					row.name, attempt.EnvelopeID, attempt.Duplicate, published[0].EventID)
@@ -1088,7 +1061,7 @@ func TestAnUnknownSessionIsQueuedForAPostSentToItAloneAndNotForAMention(t *testi
 			if published := publishedBy(t, deps); len(published) != 2 {
 				t.Fatalf("%s: Dispatch published %d envelopes after the Retry, want two", row.name, len(published))
 			} else {
-				assertQueuedEnvelope(t, published[1], "s1", model.Message{ID: id}, "steer", 2, "btw")
+				assertQueuedEnvelope(t, published[1], "s1", id, "steer", 2, "btw")
 			}
 		})
 	}
@@ -1168,24 +1141,28 @@ func TestAPostToOneAgentWhoseTextNamesAnotherIsThatAgentsMessageOnEveryRoute(t *
 		}
 	}
 
-	requireMessage := func(path, post string) {
+	requirePost := func(path, post, addressee string) map[string]any {
 		t.Helper()
 		answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice")
-		found := postNamed(apitest.DecodeBody[any](t, answer), post)
-		if answer.Code != http.StatusOK || found == nil || found["target"] != target {
-			t.Errorf("GET %s: status=%d, message %v, want 200 with %s as its target: %s", path, answer.Code, found, target, answer.Body.String())
-			return
+		found := postNamed(apitest.DecodeBody[any](t, answer), post, addressee)
+		if answer.Code != http.StatusOK || found == nil || found[addressee] != target {
+			t.Fatalf("GET %s: status=%d, post %v, want 200 with %s as its %s: %s", path, answer.Code, found, target, addressee, answer.Body.String())
 		}
-		for _, attempt := range found["deliveries"].([]any) {
+		return found
+	}
+	requireMessage := func(path, post string) {
+		t.Helper()
+		for _, attempt := range requirePost(path, post, "target")["deliveries"].([]any) {
 			if session := attempt.(map[string]any)["session_id"]; session != apitest.DirectSession {
 				t.Errorf("GET %s holds an attempt to %v, want %s's alone", path, session, apitest.DirectSession)
 			}
 		}
 	}
-	for _, path := range []string{
-		"/api/v1/messages/" + id, messages + "/" + id, messages, "/api/v2/messages/" + id, "/api/v2/issues/" + rig.Issue + "/messages",
-	} {
+	for _, path := range []string{"/api/v1/messages/" + id, messages + "/" + id, messages} {
 		requireMessage(path, id)
+	}
+	for _, path := range []string{"/api/v2/comments/" + id, "/api/v2/issues/" + rig.Issue + "/comments"} {
+		requirePost(path, id, "addressed_to")
 	}
 
 	reply := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, messages, map[string]any{"body": "And the slow checks.", "in_reply_to": id}, "alice")
@@ -1363,20 +1340,20 @@ func TestAReplyOnAHiddenIssueTellsNothingOfThePostItNames(t *testing.T) {
 	}
 }
 
-func postNamed(answer any, id string) map[string]any {
+func postNamed(answer any, id, member string) map[string]any {
 	switch value := answer.(type) {
 	case map[string]any:
-		if _, targeted := value["target"]; targeted && value["id"] == id {
+		if _, held := value[member]; held && value["id"] == id {
 			return value
 		}
-		for _, member := range value {
-			if found := postNamed(member, id); found != nil {
+		for _, inner := range value {
+			if found := postNamed(inner, id, member); found != nil {
 				return found
 			}
 		}
 	case []any:
-		for _, member := range value {
-			if found := postNamed(member, id); found != nil {
+		for _, inner := range value {
+			if found := postNamed(inner, id, member); found != nil {
 				return found
 			}
 		}
@@ -1490,76 +1467,71 @@ func TestAReplyThatNamesNobodyTakesTheModeOfTheNewestDeliveryToItsThreadsTarget(
 func TestASessionsAnswerNamesThePartyOfThePostItAnswers(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRouteRig(t)
-	for _, version := range []string{"v1", "v2"} {
-		reply, edit := "/api/v1/messages/%s/reply", "/api/v1/messages/%s"
-		if version == "v2" {
-			reply, edit = "/api/v2/messages/%s/replies", "/api/v2/messages/%s"
-		}
-		for _, target := range []string{"session:" + apitest.DirectSession, "role:" + apitest.DirectRole} {
-			t.Run(version+" "+target, func(t *testing.T) {
-				root := apitest.CreateIssueMessage(t, rig.Handler, rig.Issue, map[string]any{
-					"body": apitest.DirectText("A message to " + target), "target": target, "delivery": "steer",
-				}, "alice")
-				testserver.AwaitIntentsSettled(t, rig.Database, root.ID)
-				requireTarget := func(what string, response *httptest.ResponseRecorder, status int, want string) string {
-					t.Helper()
-					if response.Code != status {
-						t.Fatalf("%s: status=%d body=%s, want %d", what, response.Code, response.Body.String(), status)
-					}
-					message := apitest.DecodeBody[model.Message](t, response)
-					if core.DerefForTest(message.Target) != want {
-						t.Errorf("%s names the target %q, want %q", what, core.DerefForTest(message.Target), want)
-					}
-					return message.ID
+	const reply, edit = "/api/v1/messages/%s/reply", "/api/v1/messages/%s"
+	for _, target := range []string{"session:" + apitest.DirectSession, "role:" + apitest.DirectRole} {
+		t.Run(target, func(t *testing.T) {
+			root := apitest.CreateIssueMessage(t, rig.Handler, rig.Issue, map[string]any{
+				"body": apitest.DirectText("A message to " + target), "target": target, "delivery": "steer",
+			}, "alice")
+			testserver.AwaitIntentsSettled(t, rig.Database, root.ID)
+			requireTarget := func(what string, response *httptest.ResponseRecorder, status int, want string) string {
+				t.Helper()
+				if response.Code != status {
+					t.Fatalf("%s: status=%d body=%s, want %d", what, response.Code, response.Body.String(), status)
 				}
-				first, key := apitest.SessionAnswerOf(apitest.DirectSession, "The answer."), uuid.NewString()
-				keyed := func() *httptest.ResponseRecorder {
-					return rig.SendUnderKey(t, rig.SessionToken(apitest.DirectSession, false), http.MethodPost, fmt.Sprintf(reply, root.ID), key, first)
+				message := apitest.DecodeBody[model.Message](t, response)
+				if core.DerefForTest(message.Target) != want {
+					t.Errorf("%s names the target %q, want %q", what, core.DerefForTest(message.Target), want)
 				}
-				answer := requireTarget("S's answer", keyed(), http.StatusCreated, target)
-				requireTarget("S's repeat under its key", keyed(), http.StatusCreated, target)
-				requireTarget("S's repeat", apitest.BearerRequest(t, rig.Handler, http.MethodPost, fmt.Sprintf(reply, root.ID), first), http.StatusOK, target)
-				more := requireTarget("S's follow-up", apitest.BearerRequest(t, rig.Handler, http.MethodPost, fmt.Sprintf(reply, root.ID)+"?follow_up=true",
-					apitest.SessionAnswerOf(apitest.DirectSession, "And more.")), http.StatusCreated, target)
-				plain := requireTarget("S's own post", apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/messages",
-					map[string]any{"body": "A post of its own.", "in_reply_to": root.ID, "actor": apitest.SessionActorOf(apitest.DirectSession)}), http.StatusCreated, "")
-				better, editKey := map[string]any{"body": "The better answer.", "actor": apitest.SessionActorOf(apitest.DirectSession)}, uuid.NewString()
-				keyedEdit := func() *httptest.ResponseRecorder {
-					return rig.SendUnderKey(t, rig.SessionToken(apitest.DirectSession, false), http.MethodPatch, fmt.Sprintf(edit, answer), editKey, better)
-				}
-				requireTarget("S's edit of its answer", keyedEdit(), http.StatusOK, target)
-				again := keyedEdit()
-				requireTarget("S's repeat of the edit under its key", again, http.StatusOK, target)
-				if !apitest.Replayed(again) {
-					t.Errorf("S's repeat of the edit ran again: %s", again.Body.String())
-				}
-				listed := apitest.DecodeBody[conversations.MessageReadForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/messages/"+answer, nil, "alice"))
-				got := map[string]string{}
-				for _, reply := range listed.Replies {
-					got[reply.ID] = core.DerefForTest(reply.Target)
-				}
-				if want := map[string]string{answer: target, more: target, plain: ""}; !maps.Equal(got, want) {
-					t.Errorf("the thread's replies name the targets %v, want %v", got, want)
-				}
-				mentions := func() int {
-					mentioned, _ := apitest.Member(decodedAnswer(t, "the answer's comment",
-						apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/comments/"+answer, nil, "alice")), "comment", "mentions").([]any)
-					return len(mentioned)
-				}
-				if held := mentions(); held != 0 {
-					t.Errorf("the answer's comment mentions %d parties before the Retry, want none", held)
-				}
-				retried := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/"+version+"/messages/"+answer+"/deliveries", map[string]any{"delivery": "aside"}, "alice")
-				if retried.Code != http.StatusCreated {
-					t.Fatalf("alice's Retry of the answer: status=%d body=%s, want 201", retried.Code, retried.Body.String())
-				}
-				requireAttemptOf(t, "the Retry of the answer", decodedAnswer(t, "the Retry", retried), answer, 1, "aside")
-				testserver.AwaitIntentsSettled(t, rig.Database, answer)
-				if held := mentions(); held != 1 {
-					t.Errorf("the answer's comment mentions %d parties after the Retry, want the one it went to", held)
-				}
-			})
-		}
+				return message.ID
+			}
+			first, key := apitest.SessionAnswerOf(apitest.DirectSession, "The answer."), uuid.NewString()
+			keyed := func() *httptest.ResponseRecorder {
+				return rig.SendUnderKey(t, rig.SessionToken(apitest.DirectSession, false), http.MethodPost, fmt.Sprintf(reply, root.ID), key, first)
+			}
+			answer := requireTarget("S's answer", keyed(), http.StatusCreated, target)
+			requireTarget("S's repeat under its key", keyed(), http.StatusCreated, target)
+			requireTarget("S's repeat", apitest.BearerRequest(t, rig.Handler, http.MethodPost, fmt.Sprintf(reply, root.ID), first), http.StatusOK, target)
+			more := requireTarget("S's follow-up", apitest.BearerRequest(t, rig.Handler, http.MethodPost, fmt.Sprintf(reply, root.ID)+"?follow_up=true",
+				apitest.SessionAnswerOf(apitest.DirectSession, "And more.")), http.StatusCreated, target)
+			plain := requireTarget("S's own post", apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/messages",
+				map[string]any{"body": "A post of its own.", "in_reply_to": root.ID, "actor": apitest.SessionActorOf(apitest.DirectSession)}), http.StatusCreated, "")
+			better, editKey := map[string]any{"body": "The better answer.", "actor": apitest.SessionActorOf(apitest.DirectSession)}, uuid.NewString()
+			keyedEdit := func() *httptest.ResponseRecorder {
+				return rig.SendUnderKey(t, rig.SessionToken(apitest.DirectSession, false), http.MethodPatch, fmt.Sprintf(edit, answer), editKey, better)
+			}
+			requireTarget("S's edit of its answer", keyedEdit(), http.StatusOK, target)
+			again := keyedEdit()
+			requireTarget("S's repeat of the edit under its key", again, http.StatusOK, target)
+			if !apitest.Replayed(again) {
+				t.Errorf("S's repeat of the edit ran again: %s", again.Body.String())
+			}
+			listed := apitest.DecodeBody[conversations.MessageReadForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/messages/"+answer, nil, "alice"))
+			got := map[string]string{}
+			for _, reply := range listed.Replies {
+				got[reply.ID] = core.DerefForTest(reply.Target)
+			}
+			if want := map[string]string{answer: target, more: target, plain: ""}; !maps.Equal(got, want) {
+				t.Errorf("the thread's replies name the targets %v, want %v", got, want)
+			}
+			mentions := func() int {
+				mentioned, _ := apitest.Member(decodedAnswer(t, "the answer's comment",
+					apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/comments/"+answer, nil, "alice")), "comment", "mentions").([]any)
+				return len(mentioned)
+			}
+			if held := mentions(); held != 0 {
+				t.Errorf("the answer's comment mentions %d parties before the Retry, want none", held)
+			}
+			retried := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+answer+"/deliveries", map[string]any{"delivery": "aside"}, "alice")
+			if retried.Code != http.StatusCreated {
+				t.Fatalf("alice's Retry of the answer: status=%d body=%s, want 201", retried.Code, retried.Body.String())
+			}
+			requireAttemptOf(t, "the Retry of the answer", decodedAnswer(t, "the Retry", retried), answer, 1, "aside")
+			testserver.AwaitIntentsSettled(t, rig.Database, answer)
+			if held := mentions(); held != 1 {
+				t.Errorf("the answer's comment mentions %d parties after the Retry, want the one it went to", held)
+			}
+		})
 	}
 }
 
@@ -1723,17 +1695,17 @@ func publishedBy(t *testing.T, deps core.Deps) []contracts.Envelope {
 }
 
 func assertQueuedEnvelope(
-	t *testing.T, envelope contracts.Envelope, session string, message model.Message, mentionMode string, attempt int, mode string,
+	t *testing.T, envelope contracts.Envelope, session, postID, mentionMode string, attempt int, mode string,
 ) {
 	t.Helper()
-	wantKey := contracts.AgentSendDedupeKey(session, model.CommentMentionIdempotencyKey(message.ID, "session:"+session, mentionMode, attempt))
+	wantKey := contracts.AgentSendDedupeKey(session, model.CommentMentionIdempotencyKey(postID, "session:"+session, mentionMode, attempt))
 	if envelope.Topic != contracts.LegacyAgentSubject(session) || envelope.DedupeKey != wantKey || envelope.Source != "dispatch" {
 		t.Fatalf("queued envelope on %q under %q from %q, want %q under %q from dispatch",
 			envelope.Topic, envelope.DedupeKey, envelope.Source, contracts.LegacyAgentSubject(session), wantKey)
 	}
 	frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
-	if frame.Event.Type != "comment.created" || frame.Event.Payload.ID != message.ID ||
+	if frame.Event.Type != "comment.created" || frame.Event.Payload.ID != postID ||
 		frame.Delivery.Attempt != attempt || frame.Delivery.Mode != mode {
-		t.Fatalf("queued frame = %s, want post %s's attempt %d in %s", envelope.Payload, message.ID, attempt, mode)
+		t.Fatalf("queued frame = %s, want post %s's attempt %d in %s", envelope.Payload, postID, attempt, mode)
 	}
 }

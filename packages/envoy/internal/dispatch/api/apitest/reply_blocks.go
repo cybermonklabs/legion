@@ -53,5 +53,10 @@ func ReadCommentThread(t *testing.T, handler http.Handler, id string) CommentThr
 	if response.Code != http.StatusOK {
 		t.Fatalf("read comment %s: status=%d body=%s", id, response.Code, response.Body.String())
 	}
-	return DecodeThread(t, response.Body.Bytes(), func(read *CommentThreadRead) any { return &read.Comment })
+	return DecodeCommentThread(t, response.Body.Bytes())
+}
+
+func DecodeCommentThread(t testing.TB, body []byte) CommentThreadRead {
+	t.Helper()
+	return DecodeThread(t, body, func(read *CommentThreadRead) any { return &read.Comment })
 }

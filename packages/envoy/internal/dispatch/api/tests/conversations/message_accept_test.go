@@ -3,6 +3,7 @@
 package conversations_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,7 +30,7 @@ import (
 
 func bearerRetryDelivery(t *testing.T, handler http.Handler, messageID, delivery, session string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+messageID+"/deliveries", map[string]any{
+	return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+messageID+"/deliveries", map[string]any{
 		"delivery": delivery, "actor": map[string]any{"kind": "session", "id": session},
 	})
 }
@@ -59,7 +60,7 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 		t.Fatalf("accepted attempt = %+v, want the stored body sent as an aside", attempt)
 	}
 
-	read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/messages/"+root.ID+"?session=s1", nil)
+	read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/comments/"+root.ID+"?session=s1", nil)
 	var thread struct {
 		Deliveries []apitest.AcceptedAttempt `json:"deliveries"`
 	}
@@ -128,8 +129,8 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	}
 	for _, row := range cases {
 		apiVersion := row.apiVersion
-		sendPath := "/api/" + apiVersion + "/agents/s1/messages"
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, sendPath, map[string]any{
+		posts := map[string]string{"v1": "messages", "v2": "comments"}[apiVersion]
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+apiVersion+"/agents/s1/"+posts, map[string]any{
 			"body": body, "delivery": "steer",
 		}, "alice")
 		if response.Code != http.StatusCreated {
@@ -141,16 +142,14 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 			t.Fatalf("the %s Send must return attempt 1 with the listener's envelope ID", apiVersion)
 		}
 
-		path := "/api/" + apiVersion + "/messages/" + root.ID + "/deliveries/1/"
+		path := "/api/" + apiVersion + "/" + posts + "/" + root.ID + "/deliveries/1/"
 		method := http.MethodPost
 		state := map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}
 		maps.Copy(state, row.timing)
-		repeatStatus := http.StatusConflict
 		if apiVersion == "v2" {
 			path += "state"
 			method = http.MethodPut
 			state["state"] = "accepted"
-			repeatStatus = http.StatusOK
 		} else {
 			path += "accept"
 		}
@@ -166,8 +165,11 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		t.Logf("the %s accept %s", apiVersion, row.name)
 		apitest.Carries(t, apitest.OneAccessLogLine(t, logged, before),
 			"message_id="+root.ID, "envoy_stored_at="+wantStoredAt, "plugin_receipt_to_accept_ms="+wantElapsed)
-		delivery := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, accepted)
-		if delivery.AcceptedAt == nil || delivery.MessageID != root.ID || delivery.Body != body {
+		delivery := apitest.DecodeBody[struct {
+			core.AcceptedDeliveryForTest
+			CommentID string `json:"comment_id"`
+		}](t, accepted)
+		if delivery.AcceptedAt == nil || cmp.Or(delivery.MessageID, delivery.CommentID) != root.ID || delivery.Body != body {
 			t.Fatalf("the %s accept did not return the Send's id, body and acceptance time", apiVersion)
 		}
 		sum += delivery.AcceptedAt.Sub(delivery.CreatedAt).Seconds()
@@ -175,15 +177,8 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		repeat := apitest.BearerRequest(t, handler, method, path, state)
 		apitest.Carries(t, apitest.OneAccessLogLine(t, logged, before),
 			"message_id=", "envoy_stored_at=", "plugin_receipt_to_accept_ms=")
-		if repeat.Code != repeatStatus {
-			t.Errorf("the repeated %s accept answered %d, want %d", apiVersion, repeat.Code, repeatStatus)
-		} else if apiVersion == "v2" {
-			replayed := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, repeat)
-			if replayed.AcceptedAt == nil || !replayed.AcceptedAt.Equal(*delivery.AcceptedAt) ||
-				replayed.MessageID != root.ID || replayed.Body != body ||
-				!apitest.DecodeBody[apitest.AcceptedAttempt](t, repeat).AlreadyAccepted {
-				t.Errorf("the v2 no-op must return the original accepted attempt and body, and say already_accepted")
-			}
+		if repeat.Code != http.StatusConflict {
+			t.Errorf("the repeated %s accept answered %d, want 409", apiVersion, repeat.Code)
 		}
 	}
 	samples := apitest.Scrape(t, registry)

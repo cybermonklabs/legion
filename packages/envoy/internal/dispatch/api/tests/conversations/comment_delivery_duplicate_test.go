@@ -19,14 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// LEGION-271, acceptance 7's other half. A timeout resolving the target sent nothing, so its
+// A timeout resolving the target sent nothing, so its
 // text must not tell a human the message may already have been delivered; only the send half
 // carries that promise. deliveryErrorText is shared between the two, which is why this is its
 // own test rather than a line in the one above. The lookup's window runs on the server's clock,
 // which the test moves to the window's end once the stand-in holds the lookup. The relay is what
 // makes that lookup, after the write, and tries it again until the day it gives a transport
 // failure runs out, so the attempt is read once the test has run those tries out
-// (relayOutOfItsRetriesOn, dispatch://INFRA-7343).
+// (relayOutOfItsRetriesOn).
 func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 	t.Parallel()
 	held := make(chan struct{})
@@ -54,15 +54,15 @@ func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 
 	sent := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		sent <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-			"body": "The listener never answered the lookup.", "target": "session:s1", "delivery": "steer",
+		sent <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+			"body": "The listener never answered the lookup.", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "steer",
 		}, "alice")
 	}()
 	created := apitest.AnswerWhileCallsAreHeld(t, clock, &calls, sent)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create targeted message: status=%d body=%s", created.Code, created.Body.String())
 	}
-	message := apitest.DecodeBody[model.Message](t, created)
+	message := apitest.DecodeBody[model.Comment](t, created)
 	relayOutOfItsRetriesOn(t, database, clock, &calls, message.ID)
 	settled := testserver.SettledMessageDeliveryOn(t, database, message.ID, 1, clock, &calls)
 	if settled.State != "failed" {

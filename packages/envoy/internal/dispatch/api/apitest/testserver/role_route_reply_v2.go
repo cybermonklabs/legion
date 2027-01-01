@@ -15,7 +15,7 @@ func (rig *RoleRouteReplies) ReplyMessageV2(t *testing.T, message model.Message,
 	t.Helper()
 	reply["actor"] = map[string]any{"kind": "session", "id": session}
 	reply["attempt"] = 1
-	return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", reply)
+	return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/replies", reply)
 }
 
 func (rig *RoleRouteReplies) ReplyCommentV2(t *testing.T, comment apitest.MentionedCommentRead, session string, reply map[string]any) *httptest.ResponseRecorder {

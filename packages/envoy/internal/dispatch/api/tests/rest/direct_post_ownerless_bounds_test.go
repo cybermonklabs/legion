@@ -45,7 +45,6 @@ func TestAReplyNamesOnlyADirectPostItsWriterReads(t *testing.T) {
 	}
 	for _, route := range []struct{ version, collection, field, blockField, refusal string }{
 		{"v1", "messages", "in_reply_to", "in_reply_to_block", "MESSAGE_INPUT"},
-		{"v2", "messages", "in_reply_to", "in_reply_to_block", "MESSAGE_INPUT"},
 		{"v2", "comments", "reply_to", "reply_to_block", "INVALID_COMMENT"},
 	} {
 		for what, naming := range map[string]map[string]any{
@@ -117,7 +116,7 @@ func TestAShortIDOfADirectPostIsUnknownToACallerWhoDoesNotReadIt(t *testing.T) {
 		},
 	}
 	for _, path := range []string{
-		"/api/v2/asks?source=comment:", "/api/v1/references/questions?kind=comment&id=", "/api/v1/comments/", "/api/v2/comments/", "/api/v1/messages/", "/api/v2/messages/",
+		"/api/v2/asks?source=comment:", "/api/v1/references/questions?kind=comment&id=", "/api/v1/comments/", "/api/v2/comments/", "/api/v1/messages/",
 	} {
 		for caller, read := range outside {
 			for _, held := range []string{two, one} {
@@ -226,12 +225,8 @@ func directPostReads(post, text, reply, replyText string) []directPostRead {
 		{"/api/v1/messages/" + post, text, "NOT_FOUND"},
 		{"/api/v1/messages/" + post + "/blocks", "", "NOT_FOUND"},
 		{"/api/v1/messages/" + post + "/history", "", "NOT_FOUND"},
-		{"/api/v2/messages/" + post, text, "MESSAGE_NOT_FOUND"},
-		{"/api/v2/messages/" + post + "/corrections", "", "MESSAGE_NOT_FOUND"},
 		{"/api/v1/messages/" + reply, replyText, "NOT_FOUND"},
-		{"/api/v2/messages/" + reply, replyText, "MESSAGE_NOT_FOUND"},
 		{"/api/v1/messages/" + post[:13], text, "NOT_FOUND"},
-		{"/api/v2/messages/" + post[:13], text, "MESSAGE_NOT_FOUND"},
 	}
 }
 

@@ -225,7 +225,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	token := apitest.MintPersonalToken(t, handler, apitest.SightOutsider, "a writer", []string{model.ScopePerson}).Token
 	writes := []struct{ hidden, missing string }{
 		{"/api/v2/issues/" + fixture.Hidden.Issue + "/comments", "/api/v2/issues/" + apitest.SightHidden + "-404/comments"},
-		{"/api/v2/messages/" + fixture.Hidden.Message + "/replies", "/api/v2/messages/" + uuid.NewString() + "/replies"},
+		{"/api/v2/comments/" + fixture.Hidden.Message + "/replies", "/api/v2/comments/" + uuid.NewString() + "/replies"},
 	}
 	body := map[string]any{"body": "A write that reaches nothing."}
 	admitsABearerAlone := func(route core.ApiRouteForTest) bool {

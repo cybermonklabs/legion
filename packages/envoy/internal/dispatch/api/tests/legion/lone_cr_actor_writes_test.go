@@ -36,7 +36,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		for _, kind := range []string{"comments", "messages", "asks"} {
 			for _, method := range []string{http.MethodPatch, http.MethodDelete} {
-				if kind == "asks" && method == http.MethodDelete {
+				if kind == "asks" && method == http.MethodDelete || kind == "messages" && prefix == "/api/v2" {
 					continue
 				}
 				t.Run(method+" "+prefix+"/"+kind+"/{id}", func(t *testing.T) {

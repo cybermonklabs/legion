@@ -116,7 +116,7 @@ func newUnderFixture(t *testing.T) underFixture {
 	}
 	f.message = postUnderMessage(t, handler, f.issue, "A message.")
 	f.deletedMessage = postUnderMessage(t, handler, f.issue, "A message taken back.")
-	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/messages/"+f.deletedMessage, map[string]any{}, "alice"); response.Code != http.StatusOK {
+	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+f.deletedMessage, map[string]any{}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("delete the message: status=%d body=%s", response.Code, response.Body.String())
 	}
 	f.ask = testserver.OpenAskAs(t, handler, f.issue, "session-0123456789abcdef", "First question?")

@@ -566,6 +566,12 @@ func TestCreateCommentSeparatesMalformedAndWrongOwnerThreadIDs(t *testing.T) {
 			message: "reply_to must identify a comment on this owner",
 		},
 		{
+			name:    "reply_to of no comment",
+			input:   map[string]any{"body": "reply", "reply_to": "5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
+			code:    "INVALID_COMMENT",
+			message: "reply_to must identify a comment on this owner",
+		},
+		{
 			name:    "short ask_id",
 			input:   map[string]any{"body": "reply", "ask_id": "aabbccdd"},
 			code:    "ASK_ID_INPUT",
@@ -588,6 +594,10 @@ func TestCreateCommentSeparatesMalformedAndWrongOwnerThreadIDs(t *testing.T) {
 	}
 	if rows := apitest.CountCommentRows(t, handler, issue.Key); rows != 1 {
 		t.Fatalf("comments after rejected thread ids = %d, want the one posted before them", rows)
+	}
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	if created := strings.Count(events.Body.String(), `"type":"comment.created"`); events.Code != http.StatusOK || created != 1 {
+		t.Fatalf("comment.created events after rejected thread ids = %d (status=%d), want the one posted before them", created, events.Code)
 	}
 }
 

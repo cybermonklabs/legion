@@ -28,9 +28,13 @@ type agentCommentsPage struct {
 		DirectSessionID *string `json:"direct_session_id"`
 		SendRequestKey  *string `json:"send_request_key"`
 		Unread          bool    `json:"unread"`
-		Replies         []struct {
-			ID   string `json:"id"`
-			Body string `json:"body"`
+		Deliveries      []struct {
+			Attempt int `json:"attempt"`
+		} `json:"deliveries"`
+		Replies []struct {
+			ID             string  `json:"id"`
+			Body           string  `json:"body"`
+			SendRequestKey *string `json:"send_request_key"`
 		} `json:"replies"`
 	} `json:"items"`
 	Total int `json:"total"`
@@ -155,15 +159,13 @@ func TestTheAgentListShowsNoCommentTheCallerCannotRead(t *testing.T) {
 			t.Errorf("the private project's owner's list lacks %q", text)
 		}
 	}
-	for _, version := range []string{"v1", "v2"} {
-		messages := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/"+version+"/agents/"+apitest.DirectSession+"/messages", nil, "alice")
-		if messages.Code != http.StatusOK {
-			t.Errorf("%s: the private project's owner's message list: status=%d body=%s, want 200", version, messages.Code, messages.Body.String())
-		}
-		for _, text := range append(hidden, publicText) {
-			if strings.Contains(messages.Body.String(), text) {
-				t.Errorf("%s: the private project's owner's message list holds %q, which a comment route wrote", version, text)
-			}
+	messages := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents/"+apitest.DirectSession+"/messages", nil, "alice")
+	if messages.Code != http.StatusOK {
+		t.Errorf("the private project's owner's message list: status=%d body=%s, want 200", messages.Code, messages.Body.String())
+	}
+	for _, text := range append(hidden, publicText) {
+		if strings.Contains(messages.Body.String(), text) {
+			t.Errorf("the private project's owner's message list holds %q, which a comment route wrote", text)
 		}
 	}
 }

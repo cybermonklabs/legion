@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveConversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -82,14 +81,14 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store) {
 			t.Errorf("%s's v1 read gives the messages %v, want %v", login, v1, wants)
 		}
 		v2 := map[string]string{}
-		for _, item := range apitest.DecodeBody[core.PageForTest[apiMoveConversations.AgentMessageV2ForTest]](t, conversations("/api/v2/agents/s1/messages", login)).Items {
+		for _, item := range readAgentComments(t, conversations("/api/v2/agents/s1/comments", login)).Items {
 			v2[item.ID] = gives(item.SendRequestKey)
 			for _, reply := range item.Replies {
 				v2[reply.ID] = gives(reply.SendRequestKey)
 			}
 		}
 		if !maps.Equal(v2, wants) {
-			t.Errorf("%s's v2 read gives the messages %v, want %v", login, v2, wants)
+			t.Errorf("%s's v2 read gives the posts %v, want %v", login, v2, wants)
 		}
 	}
 

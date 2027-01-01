@@ -100,11 +100,11 @@ func TestAgentMessageListKeepsDirectConversationsWithPrivateProjects(t *testing.
 	if rows := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, v1); len(rows) != 1 || rows[0].Message.ID != id {
 		t.Errorf("v1 hid the session owner's direct message: %s", v1.Body.String())
 	}
-	v2 := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/agents/s1/messages?session=s1", nil, token.Token)
+	v2 := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/agents/s1/comments?session=s1", nil, token.Token)
 	if v2.Code != http.StatusOK {
 		t.Fatalf("v2 as the session owner's token: %d %s", v2.Code, v2.Body.String())
 	}
-	if read := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, v2); read.Total != 1 || len(read.Items) != 1 || read.Items[0].ID != id {
+	if read := readAgentComments(t, v2); read.Total != 1 || len(read.Items) != 1 || read.Items[0].ID != id {
 		t.Errorf("v2 hid the session owner's direct message: %s", v2.Body.String())
 	}
 }
@@ -223,15 +223,9 @@ func assertAgentMessageList(t *testing.T, handler http.Handler, login string, wa
 
 func assertAgentMessagePage(t *testing.T, handler http.Handler, login, query string, total int, want []string) {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents/s1/messages"+query, nil, login)
-	if response.Code != http.StatusOK {
-		t.Fatalf("v2%s as %s: %d %s", query, login, response.Code, response.Body.String())
-	}
-	read := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, response)
-	ids := make([]string, 0, len(read.Items))
-	for _, item := range read.Items {
-		ids = append(ids, item.ID)
-	}
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents/s1/comments"+query, nil, login)
+	read := readAgentComments(t, response)
+	ids := read.roots()
 	if read.Items == nil || !slices.Equal(ids, want) || read.Total != total {
 		t.Errorf("v2%s as %s: got %v (null: %t), total %d; want %v, total %d", query, login, ids, read.Items == nil, read.Total, want, total)
 	}
@@ -239,7 +233,7 @@ func assertAgentMessagePage(t *testing.T, handler http.Handler, login, query str
 
 func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"v1", "v2"} {
+	for version, path := range map[string]string{"v1": "/api/v1/agents/s1/messages", "v2": "/api/v2/agents/s1/comments"} {
 		t.Run(version, func(t *testing.T) {
 			database := storetest.Open(t)
 			probe := &apitest.HoldConversationStatement{Prefix: conversations.AgentCommentRootsForTest}
@@ -279,7 +273,6 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 				`, message.ID)
 			}
 			probe.Before.Store(&before)
-			path := "/api/" + version + "/agents/s1/messages"
 			answer := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
 			if probe.Before.Load() != nil {
 				t.Fatal("the read never reached the statement that releases the private write")
@@ -287,28 +280,33 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 			if answer.Code != http.StatusOK {
 				t.Fatalf("read as Bob: %d %s", answer.Code, answer.Body.String())
 			}
-			var root conversations.AgentConversationMessageForTest
+			var attempts []int
+			var sendRequestKey *string
 			switch version {
 			case "v1":
 				rows := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, answer)
 				if len(rows) != 1 || rows[0].Message.ID != message.ID || len(rows[0].Replies) != 0 {
 					t.Fatalf("v1 exposed a row or reply written after the visibility read: %s", answer.Body.String())
 				}
-				root = rows[0].Message
+				for _, delivery := range rows[0].Message.Deliveries {
+					attempts = append(attempts, delivery.Attempt)
+				}
+				sendRequestKey = rows[0].Message.SendRequestKey
 			case "v2":
-				read := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, answer)
+				read := readAgentComments(t, answer)
 				if read.Total != 1 || len(read.Items) != 1 || read.Items[0].ID != message.ID || len(read.Items[0].Replies) != 0 {
 					t.Fatalf("v2 exposed a row, count, or reply written after the visibility read: %s", answer.Body.String())
 				}
-				root = conversations.AgentMessageV2AgentConversationMessageForTest(&read.Items[0])
+				for _, delivery := range read.Items[0].Deliveries {
+					attempts = append(attempts, delivery.Attempt)
+				}
+				sendRequestKey = read.Items[0].SendRequestKey
 			}
-			if len(root.Deliveries) != len(message.Deliveries) || slices.ContainsFunc(root.Deliveries, func(delivery model.MessageDelivery) bool {
-				return delivery.Attempt == 2
-			}) {
+			if len(attempts) != len(message.Deliveries) || slices.Contains(attempts, 2) {
 				t.Errorf("the delivery list included a late attempt or lost an existing one: %s", answer.Body.String())
 			}
-			if root.SendRequestKey != nil {
-				t.Errorf("the read included the late request key %q", *root.SendRequestKey)
+			if sendRequestKey != nil {
+				t.Errorf("the read included the late request key %q", *sendRequestKey)
 			}
 		})
 	}

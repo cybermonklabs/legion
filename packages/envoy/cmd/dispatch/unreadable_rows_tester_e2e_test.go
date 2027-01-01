@@ -176,9 +176,9 @@ func (p *unreadableProof) requireReaderSetup(t *testing.T, route unreadableRoute
 			t.Fatalf("reader setup %s as %s left unexpected comment %s: %.1024s", route.label, caller.name, row.id, read.body)
 		}
 	case unreadableMessage:
-		read := p.send(t, reader, http.MethodGet, "/api/v2/messages/"+row.id, nil, "")
+		read := p.send(t, reader, http.MethodGet, "/api/v2/comments/"+row.id, nil, "")
 		read.require(t, http.StatusOK, "")
-		stored := openAPILiveJSON[model.Message](t, read)
+		stored := openAPILiveJSON[model.Comment](t, read)
 		if stored.ID != row.id || stored.Body != "The message of the "+route.label+" row." || stored.EditedAt != nil ||
 			stored.DeletedAt != nil || stored.Author.Kind != "session" || stored.Author.ID != unreadableOwnerSession {
 			t.Fatalf("reader setup %s as %s changed message %s: %.1024s", route.label, caller.name, row.id, read.body)

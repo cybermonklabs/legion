@@ -85,7 +85,6 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 				{"artifact", http.MethodPost, "/api/v2/artifacts/" + issue.Document + "/comments", map[string]any{"body": "A scoped remark."}},
 				{"ask", http.MethodPatch, "/api/v2/asks/" + tour.Ask(t, issue), map[string]any{"question": "Which way now?"}},
 				{"comment", http.MethodPut, "/api/v2/comments/" + tour.Comment(t, issue) + "/state", map[string]any{"state": "resolved"}},
-				{"message", http.MethodPost, "/api/v2/messages/" + tour.TargetedMessage(t, issue) + "/deliveries", map[string]any{"delivery": "btw"}},
 				{"result", http.MethodPut, "/api/v2/results/" + tour.Result(t, issue) + "/state", map[string]any{"state": "retracted", "reason": "Scoped."}},
 			}
 		}

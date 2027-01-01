@@ -384,7 +384,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 			t.Errorf("%s, %s answers %s\n%s\nwant\n%s", when, path, owner.login, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 		for query, want := range map[string][]string{"": want, "?unread=true": wantUnread} {
-			path := "/api/v2/agents/" + owner.session + "/messages" + query
+			path := "/api/v2/agents/" + owner.session + "/comments" + query
 			var v2 struct {
 				Items []struct {
 					message
@@ -406,7 +406,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 	wantAttempts := func(when string, owner *conversationOwner) {
 		t.Helper()
 		for _, conversation := range owner.conversations {
-			path := "/api/v2/messages/" + conversation.root
+			path := "/api/v2/comments/" + conversation.root
 			var message struct {
 				Deliveries []struct {
 					Reply *string `json:"reply_id"`

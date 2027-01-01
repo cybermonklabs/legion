@@ -114,9 +114,8 @@ func TestTheCommentRelayMarksAPersonsDirectSendOnly(t *testing.T) {
 
 // TestALateTakeOfAPersonsDirectSendIsTakenOnItsFirstHandling holds each keyed take route of a
 // direct post to main's late acceptance, with its case on comment_deliveries: the comment take (PUT
-// /api/v2/comments/{id}/deliveries/{attempt}/state) and both message take routes (POST
-// /api/v1/messages/{id}/deliveries/{attempt}/accept, PUT
-// /api/v2/messages/{id}/deliveries/{attempt}/state). S's take of a person's direct Send requested
+// /api/v2/comments/{id}/deliveries/{attempt}/state) and the message take route (POST
+// /api/v1/messages/{id}/deliveries/{attempt}/accept). S's take of a person's direct Send requested
 // more than a minute ago, which S first handled after a relay pause, is S's turn on the listener's
 // record of that first handling, read once for the take's Idempotency-Key and first_handling token,
 // and appends one comment.accepted of attempt 1; a record more than a minute old or dated in the
@@ -133,7 +132,6 @@ func TestALateTakeOfAPersonsDirectSendIsTakenOnItsFirstHandling(t *testing.T) {
 	}{
 		{"the comment take at /api/v2", http.MethodPut, "/api/v2/comments/%s/deliveries/1/state", true},
 		{"the message accept at /api/v1", http.MethodPost, "/api/v1/messages/%s/deliveries/1/accept", false},
-		{"the message take at /api/v2", http.MethodPut, "/api/v2/messages/%s/deliveries/1/state", true},
 	}
 	for _, row := range []struct {
 		name          string

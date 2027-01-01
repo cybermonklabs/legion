@@ -145,7 +145,7 @@ func (rig *dispatchListenerReplyRig) v2Reply(t *testing.T, message, session, tok
 	if err != nil {
 		t.Fatalf("encode %s's reply: %v", session, err)
 	}
-	request := httptest.NewRequest(http.MethodPost, apitest.TestServerURL+"/api/v2/messages/"+message+"/replies", bytes.NewReader(body))
+	request := httptest.NewRequest(http.MethodPost, apitest.TestServerURL+"/api/v2/comments/"+message+"/replies", bytes.NewReader(body))
 	rig.present(t, token)(request)
 	request.Header.Set("Content-Type", "application/json")
 	answer := httptest.NewRecorder()
@@ -156,7 +156,7 @@ func (rig *dispatchListenerReplyRig) v2Reply(t *testing.T, message, session, tok
 func (rig *dispatchListenerReplyRig) requireReply(t *testing.T, message, id string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	apitest.RequireTaken(t, "the actual receiver replies to the original attempt", response, http.StatusCreated)
-	reply := decodeRigBody[model.Message](t, response)
+	reply := decodeRigBody[model.Comment](t, response)
 	if reply.Author.ID != id || !reply.Author.Proven {
 		t.Fatalf("reply author = %+v, want proven %s", reply.Author, id)
 	}

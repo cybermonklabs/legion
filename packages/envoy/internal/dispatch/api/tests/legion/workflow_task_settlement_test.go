@@ -930,12 +930,12 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 		if err != nil || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
 			t.Errorf("finding %s reached a repair after the round finished: %+v %v", intent.PostID, delivery, err)
 		}
-		retry := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/messages/"+intent.PostID+"/deliveries",
-			map[string]any{"delivery": "aside"}, "alice")
+		retry := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/comments/"+intent.PostID+"/deliveries",
+			map[string]any{"target": intent.Target, "delivery": "aside"}, "alice")
 		if retry.Code != http.StatusCreated {
 			t.Fatalf("UNKNOWN: the signed operator did not reach the mounted retry route: HTTP %d %s", retry.Code, retry.Body)
 		}
-		retryAttempt := apitest.DecodeBody[model.MessageDelivery](t, retry)
+		retryAttempt := apitest.DecodeBody[model.CommentDelivery](t, retry)
 		if retryAttempt.Attempt != 2 || retryAttempt.Delivery != "aside" {
 			t.Fatalf("UNKNOWN: the retry did not create the exact new-mode attempt: %+v", retryAttempt)
 		}
@@ -1057,9 +1057,9 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			}
 			publisher := conversations.NewAgentPublishRecorder()
 			api.ServerDepsForTest(f.Served).AgentPublisher = publisher
-			retry := apitest.DecodeBody[model.MessageDelivery](t, apitest.WantStatus(t, "retry through the mounted route",
-				apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/messages/"+original.PostID+"/deliveries",
-					map[string]string{"delivery": "aside"}, "alice"), http.StatusCreated))
+			retry := apitest.DecodeBody[model.CommentDelivery](t, apitest.WantStatus(t, "retry through the mounted route",
+				apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/comments/"+original.PostID+"/deliveries",
+					map[string]string{"target": original.Target, "delivery": "aside"}, "alice"), http.StatusCreated))
 			retries, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool, `post_kind = 'comment' and post_id = $1 and attempt = 2 and state = 'pending'`, original.PostID)
 			if err != nil || retry.Attempt != 2 || len(retries) != 1 {
 				t.Fatalf("UNKNOWN: no mounted retry pending for the exact finding: %+v (%v)", retries, err)

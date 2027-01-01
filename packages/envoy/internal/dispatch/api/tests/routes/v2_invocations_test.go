@@ -96,7 +96,7 @@ func TestAnInvocationBindsItsFirstDigestAtomically(t *testing.T) {
 	if title.Code != http.StatusOK {
 		t.Fatalf("first title step: %d %s", title.Code, title.Body)
 	}
-	note := apitest.InvocationRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/messages", map[string]any{"body": "A mismatched invocation must post no note."}, "alice", "title-then-note", strings.Repeat("f", 64), "note")
+	note := apitest.InvocationRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "A mismatched invocation must post no note."}, "alice", "title-then-note", strings.Repeat("f", 64), "note")
 	if code, _ := testserver.RefusalOf(t, note); note.Code != http.StatusUnprocessableEntity || code != "KEY_REUSED" {
 		t.Fatalf("mismatched invocation after title: %d %s, want 422 KEY_REUSED", note.Code, note.Body)
 	}

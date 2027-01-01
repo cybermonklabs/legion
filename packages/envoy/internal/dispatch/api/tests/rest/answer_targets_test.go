@@ -6,6 +6,8 @@ import (
 	"cmp"
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,25 +38,57 @@ func TestASessionsOrdinaryPostUnderItsOwnAnswerKeepsTheTargetItNamesOrNone(t *te
 				t.Fatalf("the first answer: status=%d body=%s", first.Code, first.Body.String())
 			}
 			answer := apitest.DecodeBody[model.Message](t, first)
-			input := map[string]any{"actor": apitest.SessionActorOf(holder), "body": "An ordinary note.", "in_reply_to": answer.ID}
-			if target != "" {
-				input["target"], input["delivery"] = target, "steer"
+			input := map[string]any{"actor": apitest.SessionActorOf(holder), "body": "An ordinary note."}
+			path, kinds := "/api/v1/issues/"+rig.Issue+"/messages", []string{"messages", "comments"}
+			if version == "v1" {
+				input["in_reply_to"] = answer.ID
+			} else {
+				input["reply_to"] = answer.ID
+				path, kinds = "/api/v2/issues/"+rig.Issue+"/comments", []string{"comments"}
 			}
-			path := "/api/" + version + "/issues/" + rig.Issue + "/messages"
+			if target != "" {
+				input["delivery"] = "steer"
+				if version == "v1" {
+					input["target"] = target
+				} else {
+					input["mentions"] = []map[string]any{{"target": target}}
+				}
+			}
 			created := apitest.KeyedAnswerTargetRequest(t, rig.Handler, path, input, "ordinary-under-answer")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("the ordinary post: status=%d body=%s", created.Code, created.Body.String())
 			}
-			ordinary := apitest.DecodeBody[model.Message](t, created)
-			apitest.RequireStoredAnswerTarget(t, "create", ordinary, ordinary.ID, target)
-			testserver.RequireAnswerTargetInThread(t, rig.Handler, "/api/"+version+"/messages/"+ordinary.ID, ordinary.ID, target)
+			ordinary := apitest.DecodeBody[struct {
+				ID string `json:"id"`
+			}](t, created)
+			requireTarget := func(what string, response *httptest.ResponseRecorder) {
+				t.Helper()
+				if version == "v1" {
+					apitest.RequireStoredAnswerTarget(t, what, apitest.DecodeBody[model.Message](t, response), ordinary.ID, target)
+					return
+				}
+				comment := apitest.DecodeBody[model.Comment](t, response)
+				var named []string
+				for _, mention := range comment.Mentions {
+					named = append(named, mention.Target)
+				}
+				if comment.ID != ordinary.ID || !slices.Equal(named, strings.Fields(target)) {
+					t.Errorf("%s = id %s mentions %q, want id %s and %q alone", what, comment.ID, named, ordinary.ID, target)
+				}
+			}
+			requireTarget("create", created)
+			if version == "v2" {
+				requireTarget("the v2 read", apitest.WantStatus(t, "read the ordinary post",
+					apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/comments/"+ordinary.ID, nil, "alice"), http.StatusOK))
+			}
+			testserver.RequireAnswerTargetInThread(t, rig.Handler, "/api/v1/messages/"+ordinary.ID, ordinary.ID, target)
 			testserver.RequireAnswerTargetInIssueList(t, rig.Handler, rig.Issue, ordinary.ID, target)
 			repeated := apitest.KeyedAnswerTargetRequest(t, rig.Handler, path, input, "ordinary-under-answer")
 			if repeated.Code != http.StatusCreated || !apitest.Replayed(repeated) {
 				t.Fatalf("the keyed repeat: status=%d replayed=%v body=%s", repeated.Code, apitest.Replayed(repeated), repeated.Body.String())
 			}
-			apitest.RequireStoredAnswerTarget(t, "keyed repeat", apitest.DecodeBody[model.Message](t, repeated), ordinary.ID, target)
-			for _, kind := range []string{"messages", "comments"} {
+			requireTarget("keyed repeat", repeated)
+			for _, kind := range kinds {
 				if target != "" {
 					break
 				}
@@ -261,9 +295,15 @@ func TestAnAnswerTargetAloneAddsNoRecipientsOrDelivery(t *testing.T) {
 		if retried.Code != http.StatusNotFound {
 			t.Errorf("comment Retry: status=%d body=%s, want 404", retried.Code, retried.Body.String())
 		}
-		for _, callback := range []string{"/api/v1/messages/" + id + "/reply", "/api/v2/messages/" + id + "/replies"} {
-			apitest.RequireDirectRefusal(t, "an answer to the attempt that the answer does not have, at "+callback,
-				apitest.BearerRequest(t, rig.Handler, http.MethodPost, callback, apitest.SessionAnswerOf(holder, "Again.")), http.StatusNotFound, "MESSAGE_NOT_FOUND", "")
+		for _, callback := range []struct {
+			path, code string
+			status     int
+		}{
+			{"/api/v1/messages/" + id + "/reply", "MESSAGE_NOT_FOUND", http.StatusNotFound},
+			{"/api/v2/comments/" + id + "/replies", "MENTION_INPUT", http.StatusBadRequest},
+		} {
+			apitest.RequireDirectRefusal(t, "an answer to the attempt that the answer does not have, at "+callback.path,
+				apitest.BearerRequest(t, rig.Handler, http.MethodPost, callback.path, apitest.SessionAnswerOf(holder, "Again.")), callback.status, callback.code, "")
 		}
 	}
 }

@@ -80,10 +80,11 @@ func TestCommandReplyRecordsTerminalMetadata(t *testing.T) {
 func TestCommandReplyOnlyTheAcceptedOriginalSessionMayReportAnOutcome(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		version int
-		mode    string
+		version       int
+		mode, invalid string
 	}{
-		{1, "steer"}, {1, "aside"}, {2, "steer"}, {2, "aside"},
+		{1, "steer", "INVALID_MESSAGE"}, {1, "aside", "INVALID_MESSAGE"},
+		{2, "steer", "INVALID_COMMENT"}, {2, "aside", "INVALID_COMMENT"},
 	} {
 		t.Run(fmt.Sprintf("v%d/%s", tc.version, tc.mode), func(t *testing.T) {
 			f := testserver.NewCommandReplyFixture(t, tc.version)
@@ -111,7 +112,7 @@ func TestCommandReplyOnlyTheAcceptedOriginalSessionMayReportAnOutcome(t *testing
 
 			command := f.Send("/cost", tc.mode, true)
 			for _, invalid := range []string{"", "unknown", "not_known"} {
-				refuse(command.ID, 1, "s1", invalid, false, http.StatusBadRequest, "INVALID_MESSAGE")
+				refuse(command.ID, 1, "s1", invalid, false, http.StatusBadRequest, tc.invalid)
 			}
 			retry := apitest.RetryDelivery(t, f.Handler, command.ID, "steer", "alice")
 			if retry.Code != http.StatusCreated || apitest.DecodeBody[model.MessageDelivery](t, retry).Attempt != 2 {

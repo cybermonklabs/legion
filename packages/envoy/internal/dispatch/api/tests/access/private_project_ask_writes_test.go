@@ -239,7 +239,7 @@ func TestASessionAnswersTheSideQuestionsOfTheProjectsItsPersonSees(t *testing.T)
 
 	for _, person := range []string{apitest.ListedPerson, apitest.UnlistedPerson} {
 		token := rig.NamingTokenOf(person)
-		for _, path := range []string{"/api/v1/messages/{id}/reply", "/api/v2/messages/{id}/replies"} {
+		for _, path := range []string{"/api/v1/messages/{id}/reply", "/api/v2/comments/{id}/replies"} {
 			reply := func(id string) *httptest.ResponseRecorder {
 				return rig.Send(t, token, http.MethodPost, strings.ReplaceAll(path, "{id}", id), map[string]any{
 					"actor": map[string]any{"kind": "session", "id": apitest.BrokerTestSession}, "attempt": 1, "body": "The machine it runs on.",
@@ -292,7 +292,7 @@ func TestAKeyedRepeatOfADefinitionsAnswerGoesToItsWriterAlone(t *testing.T) {
 		refused int
 	}{
 		"v1": {"/api/v1/messages/{id}/reply", http.StatusForbidden},
-		"v2": {"/api/v2/messages/{id}/replies", http.StatusNotFound},
+		"v2": {"/api/v2/comments/{id}/replies", http.StatusNotFound},
 	}
 	for version, route := range routes {
 		path := strings.ReplaceAll(route.path, "{id}", storeSideQuestion(t, rig, "ask_id", ask, apitest.BrokerTestProject, apitest.BrokerTestSession))
@@ -348,18 +348,24 @@ func TestAReplyToAPrivateProjectsDefinitionAnswersAsAMissingOne(t *testing.T) {
 			"actor": map[string]any{"kind": "session", "id": apitest.BrokerTestSession}, "attempt": 1, "body": "The machine it runs on.",
 		})
 	}
-	paths := []string{"/api/v1/messages/{id}/reply", "/api/v2/messages/{id}/replies"}
-	for _, path := range paths {
+	paths := map[string]struct {
+		status int
+		code   apicode.Code
+	}{
+		"/api/v1/messages/{id}/reply":   {http.StatusNotFound, apicode.MessageNotFound},
+		"/api/v2/comments/{id}/replies": {http.StatusForbidden, apicode.ProjectScope},
+	}
+	for path := range paths {
 		apitest.RequireTaken(t, "the asked session's answer while the project is not private, on "+path,
 			reply(path, define(apitest.BrokerTestSession)), http.StatusAccepted)
 	}
 	asked, anothers := define(apitest.BrokerTestSession), define("ses_another_writer")
 	rig.MakePrivate(t)
 
-	for _, path := range paths {
+	for path, refusal := range paths {
 		missing := reply(path, apitest.MissingAsk)
-		if missing.Code != http.StatusNotFound || !answerRefusesWith(t, missing, apicode.MessageNotFound) {
-			t.Fatalf("a reply on %s to an id that names nothing: %d %s, want 404 MESSAGE_NOT_FOUND", path, missing.Code, missing.Body.String())
+		if missing.Code != refusal.status || !answerRefusesWith(t, missing, refusal.code) {
+			t.Fatalf("a reply on %s to an id that names nothing: %d %s, want %d %s", path, missing.Code, missing.Body.String(), refusal.status, refusal.code)
 		}
 		for name, hidden := range map[string]string{"this session": asked, "another session": anothers} {
 			names := strings.NewReplacer(apitest.MissingAsk, hidden)

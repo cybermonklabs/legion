@@ -62,7 +62,7 @@ func TestATargetedMessageToASessionNoStoreHoldsIsQueuedByDispatch(t *testing.T) 
 	if len(published) != 1 {
 		t.Fatalf("Dispatch published %d envelopes, want exactly one", len(published))
 	}
-	assertQueuedEnvelope(t, published[0], "ghost", message, "steer", 1, "steer")
+	assertQueuedEnvelope(t, published[0], "ghost", message.ID, "steer", 1, "steer")
 	if published[0].PayloadSummary != "Anyone there?" || published[0].ExpectsReply != contracts.ExpectsReplyOptional {
 		t.Fatalf("queued envelope summary %q, expects_reply %q, want the message's first line and optional",
 			published[0].PayloadSummary, published[0].ExpectsReply)
@@ -123,7 +123,7 @@ func TestASuccessorsRelayQueuesAMessageTheExitingProcessLeftPending(t *testing.T
 	if len(published) != 1 {
 		t.Fatalf("the successor published %d envelopes, want one", len(published))
 	}
-	assertQueuedEnvelope(t, published[0], "ghost", message, "steer", 1, "steer")
+	assertQueuedEnvelope(t, published[0], "ghost", message.ID, "steer", 1, "steer")
 	if got := published[0]; got.PayloadSummary != message.Body || got.ExpectsReply != contracts.ExpectsReplyOptional {
 		t.Fatalf("queued envelope summary %q, expects_reply %q; want %q and optional", got.PayloadSummary, got.ExpectsReply, message.Body)
 	}
@@ -150,10 +150,10 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 		handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A send that finds no session", "before")
 
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-			"body": "Can this ship?\nThe canary is green.", "target": "session:s1", "delivery": "btw", "urgency": "high",
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+			"body": "Can this ship?\nThe canary is green.", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw",
 		}, "alice")
-		message := requireCreatedMessage(t, created)
+		message := requireCreatedComment(t, created)
 		attempt := testserver.QueuedAttempt(t, database, message.ID)
 		if attempt.State != "queued" || attempt.Error != nil || attempt.SessionID != "s1" {
 			t.Fatalf("delivery whose send was answered 404 = %#v, want it queued for s1 with no error", attempt)
@@ -164,7 +164,7 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 			t.Fatalf("published %d envelopes after %d sends, want one after the sends the listener refused",
 				len(published), len(asked))
 		}
-		assertQueuedEnvelope(t, published[0], "s1", message, "btw", 1, "btw")
+		assertQueuedEnvelope(t, published[0], "s1", message.ID, "btw", 1, "btw")
 		if want := asked[len(asked)-1].storedBy(t, published[0]); !reflect.DeepEqual(published[0], want) {
 			t.Fatalf("queued envelope = %#v, want the one the listener stores for Dispatch's own send %#v", published[0], want)
 		}
@@ -173,12 +173,12 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 				attempt.EnvelopeID, attempt.Duplicate, published[0].EventID)
 		}
 
-		retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/deliveries",
+		retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/deliveries",
 			map[string]any{"delivery": "btw"}, "alice")
 		if retry.Code != http.StatusCreated {
 			t.Fatalf("same-mode retry: status=%d body=%s", retry.Code, retry.Body.String())
 		}
-		if repeated := apitest.DecodeBody[model.MessageDelivery](t, retry); repeated.Attempt != 2 {
+		if repeated := apitest.DecodeBody[model.CommentDelivery](t, retry); repeated.Attempt != 2 {
 			t.Fatalf("same-mode retry = %#v, want its own attempt 2", repeated)
 		}
 		testserver.RelayOutOfItsRetries(t, database, message.ID)
@@ -186,7 +186,7 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 		if queued := publishedBy(t, deps); len(queued) != 2 {
 			t.Fatalf("the recorder holds %d envelopes after a Retry, want each attempt's", len(queued))
 		} else {
-			assertQueuedEnvelope(t, queued[1], "s1", message, "btw", 2, "btw")
+			assertQueuedEnvelope(t, queued[1], "s1", message.ID, "btw", 2, "btw")
 			if repeated.State != "queued" || repeated.Duplicate || core.DerefForTest(repeated.EnvelopeID) != queued[1].EventID {
 				t.Fatalf("same-mode retry = %#v, want attempt 2 queued as its own envelope %s", repeated, queued[1].EventID)
 			}
@@ -201,10 +201,10 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 		})
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A queue that fails", "before")
 
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-			"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+			"body": "Can this ship?", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "steer",
 		}, "alice")
-		message := requireCreatedMessage(t, created)
+		message := requireCreatedComment(t, created)
 		attempt := testserver.QueuedAttempt(t, database, message.ID)
 		if attempt.State != "failed" || attempt.Error == nil ||
 			!strings.HasPrefix(*attempt.Error, "no live session s1") ||
@@ -379,7 +379,7 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 			`).Scan(&messageID); err != nil {
 				t.Errorf("read the attempt the session was handed: %v", err)
 			} else {
-				replied = apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+messageID+"/replies", map[string]any{
+				replied = apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+messageID+"/replies", map[string]any{
 					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Already on it.",
 				})
 			}
@@ -451,8 +451,8 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 
 	created := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		created <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-			"body": "The text its author withdraws.", "target": "session:s1", "delivery": "btw",
+		created <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+			"body": "The text its author withdraws.", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw",
 		}, "alice")
 	}()
 	key := testwait.Receive(t, "the message's send at the listener", landed)
@@ -524,11 +524,11 @@ func TestAMessageToARoleWhoseHolderIsGoneStillFails(t *testing.T) {
 
 			var created *httptest.ResponseRecorder
 			testwait.Returns(t, "the message's answer for a role whose holder is gone", func() {
-				created = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-					"body": "Who is planning?", "target": "role:legion-planner", "delivery": "steer",
+				created = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+					"body": "Who is planning?", "mentions": []map[string]any{{"target": "role:legion-planner"}}, "delivery": "steer",
 				}, "alice")
 			})
-			message := requireCreatedMessage(t, created)
+			message := requireCreatedComment(t, created)
 			attempt := testserver.QueuedAttempt(t, database, message.ID)
 			if attempt.State != "failed" || attempt.Error == nil {
 				t.Fatalf("delivery to a role whose holder is gone = %#v, want it failed", attempt)
@@ -834,7 +834,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			var queued contracts.Envelope
 			if wantPublishes != 0 {
 				queued = <-published
-				assertQueuedEnvelope(t, queued, "ghost", message, "steer", 1, "steer")
+				assertQueuedEnvelope(t, queued, "ghost", message.ID, "steer", 1, "steer")
 			}
 			attempt := testserver.ReadMessageDelivery(t, database, message.ID, 1)
 			wantAttemptFailure := tc.wantFailure
@@ -948,8 +948,8 @@ func TestAQueuedMessageRefusedForItsSizeIsQueuedWithoutItsPayload(t *testing.T) 
 				t.Fatalf("Dispatch published %d copies, want the whole one and the small one", len(copies))
 			}
 			whole, small := <-copies, <-copies
-			assertQueuedEnvelope(t, whole, "ghost", message, "steer", 1, "steer")
-			assertQueuedEnvelope(t, small, "ghost", message, "steer", 1, "steer")
+			assertQueuedEnvelope(t, whole, "ghost", message.ID, "steer", 1, "steer")
+			assertQueuedEnvelope(t, small, "ghost", message.ID, "steer", 1, "steer")
 			want := whole
 			want.Payload = model.StandInFrame(whole.Payload)
 			if !reflect.DeepEqual(small, want) || small.Payload == whole.Payload {

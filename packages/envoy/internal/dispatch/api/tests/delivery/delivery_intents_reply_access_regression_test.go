@@ -47,7 +47,7 @@ func TestUnpinnedSessionRoutesDoNotAuthorizeDeliveryReplies(t *testing.T) {
 						messagePath := "/api/" + version + "/messages/" + message.ID + "/reply"
 						commentPath := "/api/" + version + "/comments/" + comment.ID + "/reply"
 						if version == "v2" {
-							messagePath = "/api/v2/messages/" + message.ID + "/replies"
+							messagePath = "/api/v2/comments/" + message.ID + "/replies"
 							commentPath = "/api/v2/comments/" + comment.ID + "/replies"
 						}
 						apitest.ReplyRefused(t, fmt.Sprintf("%s %s message callback by %s", version, kind, session), apitest.BearerRequest(t, rig.Handler, http.MethodPost, messagePath, payload))
@@ -98,8 +98,9 @@ func TestUnpinnedSessionRoutesDoNotAuthorizeDeliveryReplies(t *testing.T) {
 	}
 }
 
-// Both acceptance routes use the same ownership test. The v2 repeat must not
-// disclose the body of an already-accepted row while the row names no session.
+// Both acceptance routes use the same ownership test. A second v2 accept
+// discloses no body of the accepted row, and while the row names no session it
+// is refused as the first accept of such a row is.
 func TestUnpinnedSessionRouteDoesNotAuthorizeAcceptanceOrItsReplay(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_access_accept", "ses_access_accept_other"
@@ -111,7 +112,7 @@ func TestUnpinnedSessionRouteDoesNotAuthorizeAcceptanceOrItsReplay(t *testing.T)
 			path := "/api/v1/messages/" + message.ID + "/deliveries/1/accept"
 			method := http.MethodPost
 			if version == "v2" {
-				path = "/api/v2/messages/" + message.ID + "/deliveries/1/state"
+				path = "/api/v2/comments/" + message.ID + "/deliveries/1/state"
 				method = http.MethodPut
 			}
 			accept := func(session string) {
@@ -137,7 +138,7 @@ func TestUnpinnedSessionRouteDoesNotAuthorizeAcceptanceOrItsReplay(t *testing.T)
 			failedPath := "/api/v1/messages/" + failed.ID + "/deliveries/1/accept"
 			failedBody := map[string]any{"actor": map[string]any{"kind": "session", "id": addressed}}
 			if version == "v2" {
-				failedPath = "/api/v2/messages/" + failed.ID + "/deliveries/1/state"
+				failedPath = "/api/v2/comments/" + failed.ID + "/deliveries/1/state"
 				failedBody["state"] = "accepted"
 			}
 			refused := apitest.BearerRequest(t, rig.Handler, method, failedPath, failedBody)
@@ -170,19 +171,19 @@ func TestUnpinnedSessionRouteDoesNotAuthorizeAcceptanceOrItsReplay(t *testing.T)
 			}
 			if version == "v2" {
 				repeated := apitest.BearerRequest(t, rig.Handler, method, path, body)
-				if repeated.Code != http.StatusOK || apitest.DecodeBody[apitest.AcceptedAttempt](t, repeated).Body != "Take this as your turn" ||
-					!apitest.DecodeBody[apitest.AcceptedAttempt](t, repeated).AlreadyAccepted {
-					t.Fatalf("pinned v2 replay: %d %s, want 200, the stored body and already_accepted", repeated.Code, repeated.Body.String())
+				if repeated.Code != http.StatusConflict || apitest.ResponseCode(t, repeated) != "ACCEPT_ALREADY_ACCEPTED" ||
+					strings.Contains(repeated.Body.String(), "Take this as your turn") {
+					t.Fatalf("pinned second v2 accept: %d %s, want 409 ACCEPT_ALREADY_ACCEPTED without the stored body", repeated.Code, repeated.Body.String())
 				}
 				if len(apitest.AcceptedEvents(t, rig.Database, message.ID)) != 1 {
-					t.Fatal("pinned v2 replay changed acceptance events")
+					t.Fatal("pinned second v2 accept changed acceptance events")
 				}
 				if _, err := rig.Database.Pool.Exec(t.Context(), `update comment_deliveries set session_id = null where comment_id = $1 and attempt = 1`, message.ID); err != nil {
 					t.Fatal(err)
 				}
 				accept(addressed)
 				if len(apitest.AcceptedEvents(t, rig.Database, message.ID)) != 1 {
-					t.Fatal("refused v2 replay changed acceptance events")
+					t.Fatal("refused second v2 accept changed acceptance events")
 				}
 			}
 		})
@@ -411,7 +412,7 @@ func TestMentionIntentAddresseeAndReachedRoleHolderMayReply(t *testing.T) {
 		}
 		for path, body := range map[string]map[string]any{
 			"/api/v2/comments/" + comment.ID + "/deliveries/1/state": {"state": "accepted"},
-			"/api/v2/messages/" + message.ID + "/deliveries/1/state": {"state": "accepted"},
+			"/api/v2/comments/" + message.ID + "/deliveries/1/state": {"state": "accepted"},
 		} {
 			body["actor"] = map[string]any{"kind": "session", "id": name}
 			if take := apitest.BearerRequest(t, rig.Handler, http.MethodPut, path, body); take.Code != http.StatusForbidden || apitest.ResponseCode(t, take) != "ACCEPT_FORBIDDEN" {

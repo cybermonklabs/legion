@@ -65,7 +65,7 @@ func TestARepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
 	}
 	issue, document := rig.Private.Issue, rig.Private.Document
 	question, remark := map[string]any{"question": sentFirst}, map[string]any{"body": sentFirst}
-	var writes []write
+	writes := []write{{name: "a message on an issue", path: "/api/v1/issues/" + issue + "/messages", body: remark, later: edited, keptToo: true}}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		onIssue, onDocument := version+"/issues/"+issue, version+"/artifacts/"+document
 		writes = append(writes,
@@ -75,7 +75,6 @@ func TestARepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
 			write{name: "a question on a document, answered", path: onDocument + "/asks", body: question, later: answered},
 			write{name: "a comment on an issue", path: onIssue + "/comments", body: remark, later: edited, keptToo: true},
 			write{name: "a comment on a document", path: onDocument + "/comments", body: remark, later: edited, keptToo: true},
-			write{name: "a message on an issue", path: onIssue + "/messages", body: remark, later: edited, keptToo: true},
 			write{name: "a file on an issue", path: onIssue + "/artifacts", later: renamed},
 			write{name: "a file of the project", path: version + "/projects/" + apitest.PrivateTestProject + "/artifacts", later: renamed},
 		)

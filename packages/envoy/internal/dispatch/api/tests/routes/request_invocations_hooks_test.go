@@ -22,14 +22,14 @@ func TestInvocationSendCorrelationAndReceiptUseLogicalKeys(t *testing.T) {
 	t.Run("send correlation", func(t *testing.T) {
 		listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
 		handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
-		const path = "/api/v2/agents/s1/messages"
+		const path = "/api/v2/agents/s1/comments"
 		const logical = "invocation-send"
 		body := map[string]any{"body": "Correlate the invocation's direct send.", "delivery": "aside"}
 		first := apitest.InvocationRequest(t, handler, http.MethodPost, path, body, "alice", "send-correlation", strings.Repeat("a", 64), `"`+logical+`"`)
 		if first.Code != http.StatusCreated || first.Header().Get("Idempotency-Key") != `"`+logical+`"` {
 			t.Fatalf("invocation send: %d %s echo=%q", first.Code, first.Body, first.Header().Get("Idempotency-Key"))
 		}
-		message := apitest.DecodeBody[model.Message](t, first)
+		message := apitest.DecodeBody[model.Comment](t, first)
 		var public, physical string
 		if err := database.Pool.QueryRow(t.Context(), `
 			select c.send_request_key, s.physical_key
@@ -50,7 +50,10 @@ func TestInvocationSendCorrelationAndReceiptUseLogicalKeys(t *testing.T) {
 				t.Fatalf("%s's conversation reads: v1=%d %s v2=%d %s", login, v1.Code, v1.Body, v2.Code, v2.Body)
 			}
 			old := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, v1)
-			current := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, v2)
+			current := apitest.DecodeBody[core.PageForTest[struct {
+				ID             string  `json:"id"`
+				SendRequestKey *string `json:"send_request_key"`
+			}]](t, v2)
 			if len(old) != 1 || len(current.Items) != 1 || old[0].Message.ID != message.ID || current.Items[0].ID != message.ID {
 				t.Fatalf("%s's reads do not show the invocation send: v1=%s v2=%s", login, v1.Body, v2.Body)
 			}
@@ -67,7 +70,7 @@ func TestInvocationSendCorrelationAndReceiptUseLogicalKeys(t *testing.T) {
 			}
 		}
 		again := apitest.InvocationRequest(t, handler, http.MethodPost, path, body, "alice", "send-correlation", strings.Repeat("a", 64), logical)
-		if again.Code != http.StatusCreated || !apitest.Replayed(again) || apitest.DecodeBody[model.Message](t, again).ID != message.ID ||
+		if again.Code != http.StatusCreated || !apitest.Replayed(again) || apitest.DecodeBody[model.Comment](t, again).ID != message.ID ||
 			again.Header().Get("Idempotency-Key") != logical {
 			t.Fatalf("invocation send replay: %d %s echo=%q", again.Code, again.Body, again.Header().Get("Idempotency-Key"))
 		}
@@ -100,7 +103,7 @@ func TestInvocationSendCorrelationAndReceiptUseLogicalKeys(t *testing.T) {
 			t.Fatalf("age the pinned Send for its first-handling proof: %v", err)
 		}
 		send := func() *httptest.ResponseRecorder {
-			request := apitest.JsonRequest(t, http.MethodPut, "/api/v2/messages/"+messageID+"/deliveries/1/state",
+			request := apitest.JsonRequest(t, http.MethodPut, "/api/v2/comments/"+messageID+"/deliveries/1/state",
 				map[string]any{"state": "accepted", "actor": map[string]string{"kind": "session", "id": "s1"}, "first_handling": token}, nil)
 			request.Header.Set("Authorization", "Bearer agent-token")
 			request.Header.Set("Idempotency-Key", `"`+key+`"`)

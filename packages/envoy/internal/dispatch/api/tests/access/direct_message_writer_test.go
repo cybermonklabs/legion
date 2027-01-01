@@ -32,8 +32,9 @@ type messageCaller struct {
 type messageConversation struct {
 	name, word string
 	// ids are the conversation's messages in the order in which they were written, and hidden the place of the hidden agent's.
-	ids    []string
-	hidden int
+	ids           []string
+	hidden        int
+	lastHoldsWord bool
 	// answers maps each reader to what the first message, the hidden agent's and the last one answer it.
 	answers map[string][]string
 }
@@ -56,7 +57,8 @@ const (
 // Dispatch stores what it writes as that person's, with its session beside the name. The control makes the project public
 // again, and everybody then reads every message whole, but the limited member the conversation of their own agent alone. An agent
 // that answered in a conversation that the hidden agent began reads that conversation by its own answer only while the project is
-// public. The history, blocks and corrections of a comment answer the agent's own words alone, so no row asks for them there.
+// public. The comment reads of /api/v2 answer it its own words alone, and so do the history and the blocks of a comment at
+// /api/v1, so no row asks for them there.
 func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
@@ -172,7 +174,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	asked := post(member, visibleAgent, "What stands there?", "")
 	joined := post(hidden, visibleAgent, "It stands: hiddenwordtwo.", asked)
 	joinedByHidden := messageConversation{name: "the hidden agent writes in the visible one's conversation, and the member answers", word: "hiddenwordtwo",
-		ids: []string{asked, joined, post(member, visibleAgent, "Good.", joined)}, hidden: 1, answers: map[string][]string{
+		ids: []string{asked, joined, post(member, visibleAgent, "Good.", joined)}, hidden: 1, lastHoldsWord: true, answers: map[string][]string{
 			member.who: {whole, whole, whole}, hidden.who: {whole, whole, whole}, visible.who: {whole, whole, whole},
 			outsider.who: {cut, none, cut}, visiblePerson: {cut, none, cut},
 		}}
@@ -207,7 +209,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 			outsider.who: {cut, none, cut}, visible.who: {cut, none, cut}, visiblePerson: {cut, none, cut},
 		}}
 	begunBefore := messageConversation{name: "the older build stored what the hidden agent writes to the visible one, which answers, and the copy moved it", word: "hiddenwordten",
-		ids: []string{uuid.NewString(), uuid.NewString()}, answers: begunByHidden.answers}
+		ids: []string{uuid.NewString(), uuid.NewString()}, lastHoldsWord: true, answers: begunByHidden.answers}
 	plantMovedConversation(t, f, begunBefore, visibleAgent)
 	for what, conversation := range map[string]struct {
 		id    string
@@ -272,20 +274,23 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 			for _, reader := range readers {
 				expected := want(conversation, reader)
 				for at, id := range []string{conversation.ids[0], conversation.ids[conversation.hidden], conversation.ids[len(conversation.ids)-1]} {
-					for _, version := range []string{"v1", "v2"} {
-						path := "/api/" + version + "/messages/"
-						response, missing := serve(reader.request(t, http.MethodGet, path+id, nil)), serve(reader.request(t, http.MethodGet, path+uuid.NewString(), nil))
+					for _, path := range []string{"/api/v1/messages/", "/api/v2/comments/"} {
+						want, nobodys := expected[at], uuid.NewString()
+						if want == whole && path == "/api/v2/comments/" && at == 2 && !conversation.lastHoldsWord && conversation.hidden != len(conversation.ids)-1 {
+							want = cut
+						}
+						response, missing := serve(reader.request(t, http.MethodGet, path+id, nil)), serve(reader.request(t, http.MethodGet, path+nobodys, nil))
 						got := whole
 						switch held := strings.Contains(response.Body.String(), conversation.word); {
 						case response.Code == http.StatusOK && !held:
 							got = cut
-						case response.Code == missing.Code && response.Body.String() == missing.Body.String():
+						case response.Code == missing.Code && response.Body.String() == strings.ReplaceAll(missing.Body.String(), nobodys, id):
 							got = none
 						case response.Code != http.StatusOK:
 							got = response.Body.String()
 						}
-						if got != expected[at] {
-							t.Errorf("%s, %s: %s gets message %d by %s %q, want %q", when, conversation.name, reader.who, at, version, got, expected[at])
+						if got != want {
+							t.Errorf("%s, %s: %s gets message %d at %s %q, want %q", when, conversation.name, reader.who, at, path, got, want)
 						}
 					}
 				}
@@ -351,11 +356,11 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	read("while HIDDEN is private", expected)
 	readEvents("while HIDDEN is private", expected)
 	readBroadcasts("while HIDDEN is private", false)
-	below := map[string][]string{"v1": {"/blocks", "/history"}, "v2": {"?include=blocks", "/corrections"}}
-	for version, routes := range below {
+	below := map[string][]string{"/api/v1/messages/": {"/blocks", "/history"}, "/api/v2/comments/": {"?include=blocks", "/corrections"}}
+	for item, routes := range below {
 		for _, route := range routes {
 			for _, conversation := range conversations {
-				path := "/api/" + version + "/messages/" + conversation.ids[conversation.hidden] + route
+				path := item + conversation.ids[conversation.hidden] + route
 				if response := serve(member.request(t, http.MethodGet, path, nil)); response.Code != http.StatusOK || strings.HasSuffix(route, "blocks") && conversation.name != begunBefore.name && !strings.Contains(response.Body.String(), conversation.word) {
 					t.Errorf("%s: the member's read of %s answers %d %.300s", conversation.name, path, response.Code, response.Body.String())
 				}
@@ -450,22 +455,28 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		t.Errorf("control: once HIDDEN is public, an agent that answered in the hidden agent's conversation reads %d %s there", response.Code, response.Body.String())
 	}
 	followers := []string{"v1/comments/{id}/followers", "v2/comments/{id}/followers"}
-	ofTheConversation := append([]string{"v1/messages/{id}", "v2/messages/{id}", "v2/messages/{id}?include=blocks", "v1/messages/{id}/blocks",
-		"v1/messages/{id}/history", "v2/messages/{id}/corrections"}, followers...)
-	for _, route := range ofTheConversation {
+	ofTheConversation := append([]string{"v1/messages/{id}", "v1/messages/{id}/blocks", "v1/messages/{id}/history"}, followers...)
+	ofTheAnswer := []string{"v2/comments/{id}", "v2/comments/{id}?include=blocks", "v2/comments/{id}/corrections"}
+	for _, route := range slices.Concat(ofTheConversation, ofTheAnswer) {
 		if response := readOwn(route, ownAnswer); response.Code != http.StatusOK {
 			t.Errorf("control: once HIDDEN is public, by its own answer there an agent gets %d %s at %s, want 200", response.Code, response.Body.String(), route)
 		}
 	}
 	setVisibility(model.ProjectPrivate)
 	for _, route := range ofTheConversation {
-		response, missing := readOwn(route, ownAnswer), readOwn(route, uuid.NewString())
-		same := response.Body.String() == missing.Body.String()
+		nobodys := uuid.NewString()
+		response, missing := readOwn(route, ownAnswer), readOwn(route, nobodys)
+		same := response.Body.String() == strings.ReplaceAll(missing.Body.String(), nobodys, ownAnswer)
 		if slices.Contains(followers, route) {
 			same = apitest.GateRefusalOf(response).Code == apitest.GateRefusalOf(missing).Code
 		}
 		if response.Code != http.StatusNotFound || response.Code != missing.Code || !same {
 			t.Errorf("HIDDEN is private again: by its own answer an agent reads the hidden agent's conversation at %s: %d %s, want %d %s", route, response.Code, response.Body.String(), missing.Code, missing.Body.String())
+		}
+	}
+	for _, route := range ofTheAnswer {
+		if response := readOwn(route, ownAnswer); response.Code != http.StatusOK || strings.Contains(response.Body.String(), begunByHidden.word) {
+			t.Errorf("HIDDEN is private again: an agent reads its own answer at %s: %d %s, want 200 without the hidden agent's words", route, response.Code, response.Body.String())
 		}
 	}
 	if response := reportAgain("while-hidden-is-public"); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), joinedByHidden.word) {

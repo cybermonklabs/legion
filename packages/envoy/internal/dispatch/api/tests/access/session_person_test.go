@@ -409,7 +409,7 @@ func TestAForeignSessionDoesNotRevealAmbiguousDirectMessages(t *testing.T) {
 	`, issueMessage, p.key, apitest.IdPrefixAuthor)
 	bob, alice := p.tokens(t, []string{})
 	bobPerson := apitest.MintPersonalToken(t, p.rig.Handler, apitest.SessionPersonOther, "bobs person token", []string{model.ScopePerson})
-	for _, posts := range []string{"/api/v1/messages/", "/api/v2/messages/", "/api/v1/comments/", "/api/v2/comments/"} {
+	for _, posts := range []string{"/api/v1/messages/", "/api/v1/comments/", "/api/v2/comments/"} {
 		read := posts + "e0000002?session=" + apitest.BrokerTestSession
 		own := apitest.AgentRequest(t, p.rig.Handler, http.MethodGet, read, nil, alice.Token)
 		if apitest.ResponseCode(t, own) != "ID_AMBIGUOUS" || !strings.Contains(own.Body.String(), "A private first line.") {
@@ -474,11 +474,11 @@ func TestATokenReadsNoDirectConversationAsAnotherPersonsSession(t *testing.T) {
 	message := apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, sent).ID
-	for _, version := range []string{"v1", "v2"} {
-		read := "/api/" + version + "/messages/" + message + "?session=" + apitest.BrokerTestSession
-		apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token reads, in "+version+", as alice's session",
+	for _, posts := range []string{"/api/v1/messages/", "/api/v2/comments/"} {
+		read := posts + message + "?session=" + apitest.BrokerTestSession
+		apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token reads, at "+posts+", as alice's session",
 			apitest.AgentRequest(t, handler, http.MethodGet, read, nil, bob.Token))
-		apitest.WantStatus(t, "alice's token reads, in "+version+", as her own session",
+		apitest.WantStatus(t, "alice's token reads, at "+posts+", as her own session",
 			apitest.AgentRequest(t, handler, http.MethodGet, read, nil, alice.Token), http.StatusOK)
 	}
 }

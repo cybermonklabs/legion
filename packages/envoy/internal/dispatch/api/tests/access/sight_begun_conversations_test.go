@@ -412,8 +412,8 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 			return asking(http.MethodPost, "/api/v1/agents/"+of.session+"/messages", of.key, map[string]any{"body": "Which port is it?", "delivery": "btw"})
 		},
 	}
-	for name, path := range map[string]string{"v1": "/api/v1/messages/", "v2": "/api/v2/messages/"} {
-		reads["the read by "+name] = func(of sent) *httptest.ResponseRecorder { return asking(http.MethodGet, path+of.id, "", nil) }
+	reads["the read by v1"] = func(of sent) *httptest.ResponseRecorder {
+		return asking(http.MethodGet, "/api/v1/messages/"+of.id, "", nil)
 	}
 	for name, after := range map[string]string{"thread": "", "thread with its blocks": "?include=blocks", "followers": "/followers"} {
 		reads["the read of its "+name] = func(of sent) *httptest.ResponseRecorder {
@@ -528,8 +528,7 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 	}
 
 	keys := map[string]string{
-		"/api/v1/messages/": uuid.NewString(), "/api/v2/messages/": uuid.NewString(),
-		"/api/v1/comments/": uuid.NewString(), "/api/v2/comments/": uuid.NewString(),
+		"/api/v1/messages/": uuid.NewString(), "/api/v1/comments/": uuid.NewString(), "/api/v2/comments/": uuid.NewString(),
 	}
 	type retried struct {
 		model.CommentDelivery

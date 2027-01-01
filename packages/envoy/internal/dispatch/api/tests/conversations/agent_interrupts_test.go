@@ -492,9 +492,9 @@ func withdrawalEvents(t *testing.T, database *store.Store) []withdrawalEventRow 
 	return recorded
 }
 
-func readWithdrawnMessage(t *testing.T, handler http.Handler, id string) model.Message {
+func readWithdrawnMessage(t *testing.T, handler http.Handler, id string) model.Comment {
 	t.Helper()
-	read := testserver.ReadMessageThread(t, handler, id).Message.Message
+	read := apitest.ReadCommentThread(t, handler, id).Comment
 	if len(read.Deliveries) == 0 {
 		t.Fatalf("message %s has no delivery attempts: %#v", id, read)
 	}
@@ -704,14 +704,14 @@ func TestTheStopRouteAdmitsExactlyTheCallersTheSendRouteAdmits(t *testing.T) {
 	refusal := func(response *httptest.ResponseRecorder) apitest.RefusalAnswer {
 		return apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	}
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+	for prefix, posts := range map[string]string{"/api/v1": "/messages", "/api/v2": "/comments"} {
 		t.Run(prefix, func(t *testing.T) {
 			base := prefix + "/agents/" + apitest.InterruptTestSession
 			admitted := 0
 			for _, row := range rows {
 				t.Run(row.name, func(t *testing.T) {
 					before := len(stream.Interrupts(apitest.InterruptTestSession))
-					send := rig.Serve(row.request(base+"/messages", map[string]string{"body": "Send this", "delivery": "steer"}))
+					send := rig.Serve(row.request(base+posts, map[string]string{"body": "Send this", "delivery": "steer"}))
 					stop := rig.Serve(row.request(base+"/interrupts", map[string]string{"turn_id": row.name}))
 					got := stream.Interrupts(apitest.InterruptTestSession)[before:]
 					if send.Code == http.StatusCreated {

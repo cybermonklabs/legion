@@ -288,14 +288,14 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 			{"person nodes", http.MethodGet, "/api/v2/nodes?person=" + reader, nil, http.StatusOK, title, 3},
 			{"short id", http.MethodGet, "/api/v1/comments/" + shortID, nil, http.StatusConflict, firstLine, 2},
 			{"message", http.MethodGet, "/api/v1/messages/" + ids[0], nil, http.StatusOK, whole, 1},
-			{"message on v2", http.MethodGet, "/api/v2/messages/" + ids[0], nil, http.StatusOK, whole, 1},
+			{"comment", http.MethodGet, "/api/v2/comments/" + ids[0], nil, http.StatusOK, whole, 1},
 			{"message of its issue", http.MethodGet, "/api/v1/issues/" + parent + "/messages/" + ids[0], nil, http.StatusOK, whole, 1},
 			{"short id of a message", http.MethodGet, "/api/v1/messages/" + shortID, nil, http.StatusConflict, firstLine, 2},
 			{"message blocks", http.MethodGet, "/api/v1/messages/" + ids[0] + "/blocks", nil, http.StatusOK, whole, 0},
 			{"message history", http.MethodGet, "/api/v1/messages/" + ids[0] + "/history", nil, http.StatusOK, whole, 0},
-			{"message corrections", http.MethodGet, "/api/v2/messages/" + ids[0] + "/corrections", nil, http.StatusOK, whole, 0},
+			{"comment corrections", http.MethodGet, "/api/v2/comments/" + ids[0] + "/corrections", nil, http.StatusOK, whole, 0},
 			{"messages of its issue", http.MethodGet, "/api/v1/issues/" + parent + "/messages", nil, http.StatusOK, whole, 0},
-			{"messages of its issue on v2", http.MethodGet, "/api/v2/issues/" + parent + "/messages", nil, http.StatusOK, whole, 0},
+			{"comments of its issue", http.MethodGet, "/api/v2/issues/" + parent + "/comments", nil, http.StatusOK, whole, 3},
 			{"message threads of its issue", http.MethodGet, "/api/v1/issues/" + parent + "/messages?order=activity&limit=50", nil, http.StatusOK, whole, 0},
 		} {
 			t.Run(reader+"/"+read.name, func(t *testing.T) {

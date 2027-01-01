@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -16,8 +17,8 @@ import (
 )
 
 // The committed intent lets its recipient accept a pending attempt before the relay pins it.
-// The first PUT pins the recipient. Repeating it neither rewrites the accept nor appends an
-// event (dispatch://INFRA-4071/spec R8).
+// The first PUT pins the recipient. Repeating it is refused, and neither rewrites the accept nor
+// appends an event.
 func TestTheV2AcceptRepeatedWhileTheAttemptNamesItsSessionChangesNothing(t *testing.T) {
 	t.Parallel()
 	const recipient = "ses_v2_accept_pending"
@@ -34,7 +35,7 @@ func TestTheV2AcceptRepeatedWhileTheAttemptNamesItsSessionChangesNothing(t *test
 		t.Fatalf("the direct message's deliveries = %#v, want attempt 1 pending and naming no session", got)
 	}
 
-	path := "/api/v2/messages/" + message.ID + "/deliveries/1/state"
+	path := "/api/v2/comments/" + message.ID + "/deliveries/1/state"
 	acceptAs := func(session string) *httptest.ResponseRecorder {
 		return apitest.BearerRequest(t, handler, http.MethodPut, path, map[string]any{
 			"state": "accepted", "actor": map[string]any{"kind": "session", "id": session},
@@ -58,20 +59,19 @@ func TestTheV2AcceptRepeatedWhileTheAttemptNamesItsSessionChangesNothing(t *test
 		t.Fatalf("the accepted attempt = %+v, want a pending attempt pinned to %s and accepted as its turn", accepted, recipient)
 	}
 	if n := len(apitest.AcceptedEvents(t, database, message.ID)); n != 1 {
-		t.Fatalf("the first accept appended %d message.accepted events, want one", n)
+		t.Fatalf("the first accept appended %d comment.accepted events, want one", n)
 	}
 
 	again := acceptAs(recipient)
-	if again.Code != http.StatusOK {
-		t.Fatalf("the same PUT again: status=%d body=%s, want 200 with the attempt", again.Code, again.Body.String())
+	if again.Code != http.StatusConflict || apitest.ResponseCode(t, again) != "ACCEPT_ALREADY_ACCEPTED" {
+		t.Fatalf("the same PUT again: status=%d body=%s, want 409 ACCEPT_ALREADY_ACCEPTED", again.Code, again.Body.String())
 	}
-	if repeated := apitest.DecodeBody[apitest.AcceptedAttempt](t, again); repeated.AcceptedAt == nil ||
-		!repeated.AcceptedAt.Equal(*accepted.AcceptedAt) || !repeated.AlreadyAccepted {
-		t.Fatalf("the repeat answered accepted_at %v and already_accepted %v, want the first accept's %v, unwritten, and true",
-			repeated.AcceptedAt, repeated.AlreadyAccepted, accepted.AcceptedAt)
+	var acceptedAt time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select accepted_at from comment_deliveries where comment_id = $1 and attempt = 1`, message.ID).Scan(&acceptedAt); err != nil || !acceptedAt.Equal(*accepted.AcceptedAt) {
+		t.Fatalf("after the repeat the attempt is accepted at %v (%v), want the first accept's %v, unwritten", acceptedAt, err, accepted.AcceptedAt)
 	}
 	if after := len(apitest.AcceptedEvents(t, database, message.ID)); after != 1 {
-		t.Fatalf("the repeat left %d message.accepted events, want the one from the first accept", after)
+		t.Fatalf("the repeat left %d comment.accepted events, want the one from the first accept", after)
 	}
 }
 
@@ -85,7 +85,7 @@ func commandTo(t *testing.T, handler http.Handler, recipient, command string) (m
 	return message, func(session, key string, more map[string]any) *httptest.ResponseRecorder {
 		body := map[string]any{"state": "accepted", "actor": map[string]any{"kind": "session", "id": session}}
 		maps.Copy(body, more)
-		return apitest.KeyedSessionRequest(t, handler, http.MethodPut, "/api/v2/messages/"+message.ID+"/deliveries/1/state", body, key)
+		return apitest.KeyedSessionRequest(t, handler, http.MethodPut, "/api/v2/comments/"+message.ID+"/deliveries/1/state", body, key)
 	}
 }
 
@@ -97,23 +97,17 @@ func TestAV2AcceptUnderAnotherKeySaysThatTheAttemptWasAccepted(t *testing.T) {
 	message, accept := commandTo(t, handler, recipient, command)
 
 	first := accept(recipient, "accept-one", nil)
-	if first.Code != http.StatusOK || strings.Contains(first.Body.String(), "already_accepted") ||
-		apitest.DecodeBody[apitest.AcceptedAttempt](t, first).Body != command {
-		t.Fatalf("the first accept: status=%d body=%s, want 200 with the command and no already_accepted", first.Code, first.Body.String())
+	if first.Code != http.StatusOK || apitest.DecodeBody[apitest.AcceptedAttempt](t, first).Body != command {
+		t.Fatalf("the first accept: status=%d body=%s, want 200 with the command", first.Code, first.Body.String())
 	}
-	accepted := apitest.DecodeBody[apitest.AcceptedAttempt](t, first)
 	for key, more := range map[string]map[string]any{
 		"accept-two":   nil,
 		"accept-three": {"first_handling": "ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
 		"accept-four":  {"envoy_stored_at": "2026-12-31T17:30:00Z", "plugin_receipt_to_accept_ms": 12},
 	} {
 		other := accept(recipient, key, more)
-		if other.Code != http.StatusOK {
-			t.Fatalf("an accept under %s with %v: status=%d body=%s, want 200", key, more, other.Code, other.Body.String())
-		}
-		if repeated := apitest.DecodeBody[apitest.AcceptedAttempt](t, other); !repeated.AlreadyAccepted || repeated.Body != command ||
-			repeated.Attempt != 1 || repeated.SessionID != recipient || repeated.AcceptedAt == nil || !repeated.AcceptedAt.Equal(*accepted.AcceptedAt) {
-			t.Fatalf("an accept under %s with %v: %s, want the accepted attempt with already_accepted true", key, more, other.Body.String())
+		if other.Code != http.StatusConflict || apitest.ResponseCode(t, other) != "ACCEPT_ALREADY_ACCEPTED" {
+			t.Fatalf("an accept under %s with %v: status=%d body=%s, want 409 ACCEPT_ALREADY_ACCEPTED", key, more, other.Code, other.Body.String())
 		}
 	}
 	if refused := accept("ses_v2_accept_command_other", "accept-other", nil); refused.Code != http.StatusForbidden ||
@@ -125,42 +119,7 @@ func TestAV2AcceptUnderAnotherKeySaysThatTheAttemptWasAccepted(t *testing.T) {
 			again.Code, again.Body.String(), apitest.Replayed(again), first.Body.String())
 	}
 	if n := len(apitest.AcceptedEvents(t, database, message.ID)); n != 1 {
-		t.Fatalf("the accepts appended %d message.accepted events, want one", n)
-	}
-}
-
-type watchedWriter struct {
-	http.ResponseWriter
-	onWrite func()
-}
-
-func (w watchedWriter) Write(body []byte) (int, error) {
-	w.onWrite()
-	return w.ResponseWriter.Write(body)
-}
-
-func TestARepeatedV2AcceptIsAnsweredWithTheMessageUnlocked(t *testing.T) {
-	t.Parallel()
-	const recipient = "ses_v2_accept_unlocked"
-	listener := apitest.NewRoleRouteListener(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL})
-	message, accept := commandTo(t, handler, recipient, "!deploy staging")
-	if first := accept(recipient, "accept-one", nil); first.Code != http.StatusOK {
-		t.Fatalf("the first accept: status=%d body=%s, want 200", first.Code, first.Body.String())
-	}
-	writes := 0
-	watched := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(watchedWriter{ResponseWriter: w, onWrite: func() {
-			writes++
-			if _, err := database.Pool.Exec(t.Context(), `select 1 from comments where id = $1 for no key update nowait`, message.ID); err != nil {
-				t.Errorf("lock the message while its repeated accept is answered: %v", err)
-			}
-		}}, r)
-	})
-	again := apitest.BearerRequest(t, watched, http.MethodPut, "/api/v2/messages/"+message.ID+"/deliveries/1/state",
-		map[string]any{"state": "accepted", "actor": map[string]any{"kind": "session", "id": recipient}})
-	if again.Code != http.StatusOK || writes == 0 || !apitest.DecodeBody[apitest.AcceptedAttempt](t, again).AlreadyAccepted {
-		t.Fatalf("the repeated accept: status=%d body=%s after %d writes, want 200 with already_accepted true", again.Code, again.Body.String(), writes)
+		t.Fatalf("the accepts appended %d comment.accepted events, want one", n)
 	}
 }
 
@@ -191,17 +150,16 @@ func TestOneOfTwoV2AcceptsAtTheSameMomentIsTheFirst(t *testing.T) {
 	firsts := 0
 	for range 2 {
 		answer := apitest.AwaitResponse(t, answers)
-		if answer.Code != http.StatusOK {
-			t.Fatalf("an accept at the same moment: status=%d body=%s, want 200", answer.Code, answer.Body.String())
-		}
-		if !apitest.DecodeBody[apitest.AcceptedAttempt](t, answer).AlreadyAccepted {
+		if answer.Code == http.StatusOK {
 			firsts++
+		} else if answer.Code != http.StatusConflict || apitest.ResponseCode(t, answer) != "ACCEPT_ALREADY_ACCEPTED" {
+			t.Fatalf("an accept at the same moment: status=%d body=%s, want 200 or 409 ACCEPT_ALREADY_ACCEPTED", answer.Code, answer.Body.String())
 		}
 	}
 	if firsts != 1 {
-		t.Fatalf("%d of the two answers carry no already_accepted, want one", firsts)
+		t.Fatalf("%d of the two accepts took the attempt, want one", firsts)
 	}
 	if n := len(apitest.AcceptedEvents(t, database, message.ID)); n != 1 {
-		t.Fatalf("the two accepts appended %d message.accepted events, want one", n)
+		t.Fatalf("the two accepts appended %d comment.accepted events, want one", n)
 	}
 }

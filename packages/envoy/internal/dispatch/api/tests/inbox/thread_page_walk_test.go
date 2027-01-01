@@ -32,7 +32,7 @@ func pageJSON(t *testing.T, handler http.Handler, target, query string) apitest.
 		t.Fatalf("GET %s unexpectedly carries an ETag", target)
 	}
 	page := apitest.DecodeThreadPage(t, response.Body.Bytes(), response.Code, target+query)
-	if !strings.HasSuffix(target, "/asks") {
+	if strings.HasSuffix(target, "/comments") {
 		if log := threadLogPageJSON(t, handler, target, query); !reflect.DeepEqual(log, page) {
 			t.Fatalf("%s gives other threads than %s?order=activity%s\n got: %#v\nwant: %#v", threadLogOf(target), target, query, log, page)
 		}

@@ -257,10 +257,9 @@ func TestAMessageRoutesPostMentionsItsTargetAlone(t *testing.T) {
 			t.Errorf("the post mentions %q and has attempts at %q, want %q alone", mentions, attempts, want)
 		}
 	}
-	for _, row := range []struct{ name, target, edit string }{
-		{"to a session, edited at v1", target, "/api/v1/messages/"},
-		{"to a session, edited at v2", target, "/api/v2/messages/"},
-		{"to nobody, edited at v1", "", "/api/v1/messages/"},
+	for _, row := range []struct{ name, target string }{
+		{"to a session", target},
+		{"to nobody", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			input := map[string]any{"body": named}
@@ -270,7 +269,7 @@ func TestAMessageRoutesPostMentionsItsTargetAlone(t *testing.T) {
 			post := apitest.CreateIssueMessage(t, rig.Handler, rig.Issue, input, "alice")
 			requirePartiesOf(t, post.ID, row.target)
 
-			edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, row.edit+post.ID, map[string]any{
+			edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/messages/"+post.ID, map[string]any{
 				"body": named + " And [gamma](dispatch://agent/" + apitest.DirectSession + "-gamma).",
 			}, "alice")
 			apitest.RequireTaken(t, "edit the message", edited, http.StatusOK)
@@ -298,10 +297,10 @@ func TestAMessageRoutesPostMentionsItsTargetAlone(t *testing.T) {
 
 func targetOf(t *testing.T, rig *testserver.DirectPostRig, post string) string {
 	t.Helper()
-	read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/messages/"+post, nil, "alice")
-	apitest.RequireTaken(t, "read "+post+" at the v2 message route", read, http.StatusOK)
+	read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/messages/"+post, nil, "alice")
+	apitest.RequireTaken(t, "read "+post+" at the v1 message route", read, http.StatusOK)
 	thread := apitest.DecodeBody[struct {
-		model.Message
+		Message model.Message   `json:"message"`
 		Replies []model.Message `json:"replies"`
 	}](t, read)
 	for _, message := range append(thread.Replies, thread.Message) {

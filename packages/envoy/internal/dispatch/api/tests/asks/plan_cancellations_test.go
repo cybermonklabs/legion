@@ -202,16 +202,16 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 		metadata.Recipients.EventIDs[0] != original || metadata.Recipients.EventIDs[1] != noticeEvent {
 		t.Errorf("cancellation-response-events: got %+v, want plan event %d and notice event %d", metadata.Recipients, original, noticeEvent)
 	}
-	route := f.RequireMounted(t, http.MethodGet, "/messages/{id}")
+	route := f.RequireMounted(t, http.MethodGet, "/comments/{id}")
 	read := func(caller testserver.TourCaller) *httptest.ResponseRecorder {
 		return f.Serve(f.Request(t, route, testserver.TourRequest{
 			Path: map[string]string{"id": messageID}, Query: url.Values{"session": {caller.Token}}, As: caller,
 		}, ""))
 	}
-	message := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "read the committed notice as the reviewer", read(reviewer), http.StatusOK))
-	if message.ID != messageID || message.Target == nil || *message.Target != target ||
-		message.Body != "Task `review` was cancelled. Reason: "+reason {
-		t.Fatalf("reviewer's direct notice = %+v", message)
+	notice := apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, "read the committed notice as the reviewer", read(reviewer), http.StatusOK))
+	if notice.ID != messageID || len(notice.Mentions) != 1 || notice.Mentions[0].Target != target ||
+		notice.Body != "Task `review` was cancelled. Reason: "+reason {
+		t.Fatalf("reviewer's direct notice = %+v", notice)
 	}
 	for _, other := range []testserver.TourCaller{tester, architect} {
 		answer := read(other)

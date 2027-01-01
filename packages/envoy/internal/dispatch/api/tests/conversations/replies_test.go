@@ -195,13 +195,13 @@ func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 	apitest.SessionComment(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "Yes.", "reply_to": documentRoot.ID})
 
 	message := apitest.CreateIssueMessage(t, handler, other.Key, map[string]any{"body": "Status?"}, "alice")
-	answer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+other.Key+"/messages", map[string]any{
-		"body": "Green.", "in_reply_to": message.ID, "actor": apitest.SessionActor(),
+	answer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+other.Key+"/comments", map[string]any{
+		"body": "Green.", "reply_to": message.ID, "actor": apitest.SessionActor(),
 	})
 	if answer.Code != http.StatusCreated {
 		t.Fatalf("session message reply: status=%d body=%s", answer.Code, answer.Body.String())
 	}
-	messageReply := apitest.DecodeBody[model.Message](t, answer)
+	messageReply := apitest.DecodeBody[model.Comment](t, answer)
 
 	page := apitest.GetMyReplies(t, handler, "alice", "")
 	if page.Total != 3 {
@@ -406,7 +406,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			marked, replied := apitest.Race(t, round,
 				func() *httptest.ResponseRecorder { return apitest.MarkThreadRead(t, handler, "alice", root.ID, mark) },
 				func() *httptest.ResponseRecorder {
-					return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+root.ID+"/replies?follow_up=true", map[string]any{
+					return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+root.ID+"/replies?follow_up=true", map[string]any{
 						"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": body,
 					})
 				})
@@ -486,13 +486,13 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Status?"}, "alice")
 	apitest.RequireThreadLogins(t, database, "comment.created", message.ID, "alice")
-	answered := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Green.", "in_reply_to": message.ID, "actor": apitest.SessionActor(),
+	answered := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Green.", "reply_to": message.ID, "actor": apitest.SessionActor(),
 	})
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("session reply: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	answer := apitest.DecodeBody[model.Message](t, answered)
+	answer := apitest.DecodeBody[model.Comment](t, answered)
 	apitest.RequireThreadLogins(t, database, "comment.created", answer.ID, "alice")
 	deeper := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Thanks.", "in_reply_to": answer.ID}, "bob")
 	apitest.RequireThreadLogins(t, database, "comment.created", deeper.ID, "alice", "bob")

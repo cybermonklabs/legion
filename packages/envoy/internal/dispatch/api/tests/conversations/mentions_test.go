@@ -506,13 +506,13 @@ func TestAMentionInAnIssueMessageReachesThePerson(t *testing.T) {
 	}
 	f.threadRowCount(t, apitest.MentionCarol, root.ID, 0)
 	body := "Can " + apitest.CarolLink + " deploy it?"
-	response := f.Request(t, mentionAlice, http.MethodPost, f.issuePath("messages"), map[string]any{
-		"body": body, "in_reply_to": parent.ID,
+	response := f.Request(t, mentionAlice, http.MethodPost, f.issuePath("comments"), map[string]any{
+		"body": body, "reply_to": parent.ID,
 	}, http.StatusCreated)
-	written := apitest.DecodeBody[model.Message](t, response)
+	written := apitest.DecodeBody[model.Comment](t, response)
 	apitest.RequireMentionPeople(t, response, apitest.MentionCarol)
-	if written.InReplyTo == nil || *written.InReplyTo != parent.ID {
-		t.Fatalf("mention message parent = %v, want the intermediate reply %s", written.InReplyTo, parent.ID)
+	if written.Answers == nil || *written.Answers != parent.ID {
+		t.Fatalf("mention message parent = %v, want the intermediate reply %s", written.Answers, parent.ID)
 	}
 	row := mentionInboxThread(t, f.inbox(t, apitest.MentionCarol, inbox.StateUnread), root.ID)
 	requireMentionNewest(t, "inbox.Read for the message root", row, root.ID, "reply", body, mentionAlice, written.CreatedAt, 1)
@@ -600,12 +600,6 @@ func TestAMentionInV2WritesReachesThePerson(t *testing.T) {
 	apitest.RequireMentionPeople(t, commentResponse, apitest.MentionCarol)
 	comment := apitest.DecodeBody[model.Comment](t, commentResponse)
 	f.threadRowCount(t, apitest.MentionCarol, comment.ID, 1)
-
-	messageResponse := f.Request(t, mentionAlice, http.MethodPost, issue+"/messages",
-		map[string]any{"body": "For " + apitest.CarolLink}, http.StatusCreated)
-	apitest.RequireMentionPeople(t, messageResponse, apitest.MentionCarol)
-	message := apitest.DecodeBody[model.Message](t, messageResponse)
-	f.threadRowCount(t, apitest.MentionCarol, message.ID, 1)
 
 	askResponse := f.Request(t, mentionAlice, http.MethodPost, issue+"/asks",
 		map[string]any{"question": "Can " + apitest.CarolLink + " check the rollout?", "asked_of": apitest.MentionBob}, http.StatusCreated)

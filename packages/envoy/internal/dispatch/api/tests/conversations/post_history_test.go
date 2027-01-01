@@ -34,24 +34,10 @@ func TestPostHistoryOfAPostNobodyEditedIsEmptyAndNotAnError(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Untouched posts", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "stands as written"}, "alice")
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"actor": apitest.SessionActor(), "body": "also stands as written",
-	})
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create message: status=%d body=%s", created.Code, created.Body.String())
-	}
-	message := apitest.DecodeBody[model.Message](t, created)
 
-	for name, target := range map[string]string{
-		"comment": "/api/v2/comments/" + comment.ID + "/corrections",
-		"message": "/api/v2/messages/" + message.ID + "/corrections",
-	} {
-		t.Run(name, func(t *testing.T) {
-			history := testserver.ReadPostHistory(t, handler, target)
-			if len(history.Entries) != 0 || history.DeletedAt != nil || history.DeletedBy != nil {
-				t.Fatalf("history of an untouched %s = %#v, want no entries and no deleted mark", name, history)
-			}
-		})
+	history := testserver.ReadPostHistory(t, handler, "/api/v2/comments/"+comment.ID+"/corrections")
+	if len(history.Entries) != 0 || history.DeletedAt != nil || history.DeletedBy != nil {
+		t.Fatalf("history of an untouched comment = %#v, want no entries and no deleted mark", history)
 	}
 }
 
@@ -337,94 +323,65 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 // its settle behind it; the write commits, and the settle meets a row its read did not find. The
 // delete answers 409 DELETE_CONTENDED with Retry-After: 1 and writes nothing - the body stands,
 // no deleted_at, no kept body, the attempt still pending - and the same delete sent again reads
-// the attempt as it stands then and answers 200. An issue message is a comment, so its delete
-// through the message route meets the same refusal.
+// the attempt as it stands then and answers 200.
 func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := context.Background()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A send that moves under its delete", "before")
-	for _, kind := range []struct {
-		name  string
-		open  func(t *testing.T) string
-		route string
-	}{
-		{
-			name: "comment",
-			open: func(t *testing.T) string {
-				t.Helper()
-				comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "a comment whose send moves"}, "alice")
-				if _, err := database.Pool.Exec(ctx, seedPendingCommentAttempt, comment.ID); err != nil {
-					t.Fatalf("seed the pending attempt of comment %s: %v", comment.ID, err)
-				}
-				return comment.ID
-			},
-			route: "/api/v2/comments/",
-		},
-		{
-			name: "message",
-			open: func(t *testing.T) string {
-				t.Helper()
-				message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "a message whose send moves"}, "alice")
-				if _, err := database.Pool.Exec(ctx, seedPendingCommentAttempt, message.ID); err != nil {
-					t.Fatalf("seed the pending attempt of message %s: %v", message.ID, err)
-				}
-				return message.ID
-			},
-			route: "/api/v2/messages/",
-		},
-	} {
-		t.Run(kind.name, func(t *testing.T) {
-			id := kind.open(t)
-			holder, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the sender's transaction: %v", err)
-			}
-			defer holder.Rollback(ctx)
-			if _, err := holder.Exec(ctx, movePendingCommentAttempt, id); err != nil {
-				t.Fatalf("move the pending attempt as its sender does: %v", err)
-			}
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "a comment whose send moves"}, "alice")
+	if _, err := database.Pool.Exec(ctx, seedPendingCommentAttempt, comment.ID); err != nil {
+		t.Fatalf("seed the pending attempt of comment %s: %v", comment.ID, err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the sender's transaction: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, movePendingCommentAttempt, comment.ID); err != nil {
+		t.Fatalf("move the pending attempt as its sender does: %v", err)
+	}
 
-			deleted := make(chan *httptest.ResponseRecorder, 1)
-			go func() { deleted <- apitest.DispatchRequest(t, handler, http.MethodDelete, kind.route+id, nil, "alice") }()
-			apitest.AwaitWaitersBehind(t, holder, 1, "the delete to queue behind the sender's write", "the sender's write", func() {
-				select {
-				case early := <-deleted:
-					t.Fatalf("the delete answered %d %s before it queued behind the sender's write", early.Code, early.Body.String())
-				default:
-				}
-			})
-			if err := holder.Commit(ctx); err != nil {
-				t.Fatalf("commit the sender's write: %v", err)
-			}
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		deleted <- apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+comment.ID, nil, "alice")
+	}()
+	apitest.AwaitWaitersBehind(t, holder, 1, "the delete to queue behind the sender's write", "the sender's write", func() {
+		select {
+		case early := <-deleted:
+			t.Fatalf("the delete answered %d %s before it queued behind the sender's write", early.Code, early.Body.String())
+		default:
+		}
+	})
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit the sender's write: %v", err)
+	}
 
-			refused := testwait.Receive(t, "the delete's answer once the sender's write committed", deleted)
-			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != apicode.DeleteContended.Name() {
-				t.Fatalf("a delete whose send moved under it: status=%d body=%s, want 409 DELETE_CONTENDED",
-					refused.Code, refused.Body.String())
-			}
-			if got := refused.Header().Get("Retry-After"); got != "1" {
-				t.Fatalf("the refusal's Retry-After = %q, want 1", got)
-			}
-			var body, state string
-			var markedDeleted bool
-			var kept int
-			if err := database.Pool.QueryRow(ctx, `
-				select p.body, p.deleted_at is not null,
-				       (select count(*) from post_body_history h where h.comment_id = p.id),
-				       (select state from comment_deliveries d where d.comment_id = p.id)
-				from comments p where p.id = $1
-			`, id).Scan(&body, &markedDeleted, &kept, &state); err != nil {
-				t.Fatalf("read the post after the refused delete: %v", err)
-			}
-			if body == "" || markedDeleted || kept != 0 || state != model.DeliveryStatePending {
-				t.Fatalf("after the refused delete the post reads body %q, deleted %v, %d kept bodies, its attempt %s; "+
-					"want it standing with nothing kept and the attempt pending: the delete wrote nothing", body, markedDeleted, kept, state)
-			}
+	refused := testwait.Receive(t, "the delete's answer once the sender's write committed", deleted)
+	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != apicode.DeleteContended.Name() {
+		t.Fatalf("a delete whose send moved under it: status=%d body=%s, want 409 DELETE_CONTENDED",
+			refused.Code, refused.Body.String())
+	}
+	if got := refused.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("the refusal's Retry-After = %q, want 1", got)
+	}
+	var body, state string
+	var markedDeleted bool
+	var kept int
+	if err := database.Pool.QueryRow(ctx, `
+		select p.body, p.deleted_at is not null,
+		       (select count(*) from post_body_history h where h.comment_id = p.id),
+		       (select state from comment_deliveries d where d.comment_id = p.id)
+		from comments p where p.id = $1
+	`, comment.ID).Scan(&body, &markedDeleted, &kept, &state); err != nil {
+		t.Fatalf("read the post after the refused delete: %v", err)
+	}
+	if body == "" || markedDeleted || kept != 0 || state != model.DeliveryStatePending {
+		t.Fatalf("after the refused delete the post reads body %q, deleted %v, %d kept bodies, its attempt %s; "+
+			"want it standing with nothing kept and the attempt pending: the delete wrote nothing", body, markedDeleted, kept, state)
+	}
 
-			if again := apitest.DispatchRequest(t, handler, http.MethodDelete, kind.route+id, nil, "alice"); again.Code != http.StatusOK {
-				t.Fatalf("the same delete sent again: status=%d body=%s, want 200", again.Code, again.Body.String())
-			}
-		})
+	if again := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+comment.ID, nil, "alice"); again.Code != http.StatusOK {
+		t.Fatalf("the same delete sent again: status=%d body=%s, want 200", again.Code, again.Body.String())
 	}
 }

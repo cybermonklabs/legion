@@ -710,7 +710,7 @@ func TestAFailedDeliverysReasonIsJudgedByNoStatementWhileNothingIsPrivate(t *tes
 		w = public
 		w.plantOnComment(t, w.Seen.Comment)
 		w.plantOnRoleMessage(t, w.Seen.Message)
-		paths = []string{"/api/v2/comments/" + w.Seen.Comment, "/api/v2/messages/" + w.Seen.Message}
+		paths = []string{"/api/v2/comments/" + w.Seen.Comment, "/api/v1/messages/" + w.Seen.Message}
 		for index, reasons := range []reasonsOf{reasonsOnComment, reasonsOnRoleMessage} {
 			requireReasons(t, "GET "+paths[index]+" by a restricted member while nothing is private",
 				w.send(t, w.restricted, http.MethodGet, paths[index], nil, ""), reasons(false))
@@ -864,7 +864,7 @@ func TestAReasonThatCannotBeJudgedIsHidden(t *testing.T) {
 				r.read("/api/v2/comments/{id}", []reasonReader{w.member, w.outsider}, "/api/v2/comments/"+w.Seen.Comment, nil)
 				r.write("PUT /api/v2/issues/{id}/claim", []reasonReader{w.member, w.outsider}, func(*testing.T, reasonReader) string { return w.Seen.Issue }, map[string]any{}, nil)
 			} else {
-				r.retry("POST /api/v2/messages/{id}/deliveries", role, "", nil, w.member, w.outsider)
+				r.retry("POST /api/v1/messages/{id}/deliveries", role, "", nil, w.member, w.outsider)
 			}
 			fault.begun.Store(true)
 			for _, row := range r.rows {

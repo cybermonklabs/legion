@@ -42,6 +42,14 @@ func requireCreatedMessage(t *testing.T, response *httptest.ResponseRecorder) mo
 	return apitest.DecodeBody[model.Message](t, response)
 }
 
+func requireCreatedComment(t *testing.T, response *httptest.ResponseRecorder) model.Comment {
+	t.Helper()
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create comment: status=%d body=%s", response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[model.Comment](t, response)
+}
+
 type failingAgentPublisher struct{ err error }
 
 func (p failingAgentPublisher) PublishSessionCopy(context.Context, string, contracts.Envelope, string) (bool, error) {
@@ -200,7 +208,7 @@ func (rig *queuedPublishRig) requireLastTryEnds(t *testing.T, state, failure str
 		t.Fatalf("the relay published %d times, want %d", len(rig.published), publishes)
 	}
 	for _, envelope := range rig.published {
-		assertQueuedEnvelope(t, envelope, "ghost", rig.message, "steer", 1, "steer")
+		assertQueuedEnvelope(t, envelope, "ghost", rig.message.ID, "steer", 1, "steer")
 	}
 }
 
@@ -547,7 +555,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 					t.Fatalf("renew the claim as the outbox does: %v", err)
 				}
 			}
-			reply := requireCreatedMessage(t, apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+messageID+"/replies", map[string]any{
+			reply := requireCreatedComment(t, apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+messageID+"/replies", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "ghost"}, "attempt": frame.Delivery.Attempt,
 				"body": "Already on it.",
 			}))

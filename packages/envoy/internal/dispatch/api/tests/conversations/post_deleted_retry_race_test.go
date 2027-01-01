@@ -83,7 +83,7 @@ func readyRetryOfADeletedMessage(t *testing.T, base testserver.RouteFixture) api
 	}
 	write := fixture.RouteWrite(t, "the delivery attempt it claims",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/deliveries",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+message.ID+"/deliveries",
 				map[string]any{"delivery": "btw"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {

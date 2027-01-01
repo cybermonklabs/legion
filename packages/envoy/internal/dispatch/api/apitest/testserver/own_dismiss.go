@@ -186,35 +186,34 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 			}},
 		{Name: "session's comment reply", Site: apitest.SessionCommentSite, Route: "POST /api/v1/comments/{id}/reply", Drive: f.sessionCommentReply("v1")},
 		{Name: "session's comment reply v2", Site: apitest.SessionCommentSite, Route: "POST /api/v2/comments/{id}/replies", Drive: f.sessionCommentReply("v2")},
-		{Name: "issue message reply", Site: apitest.CommentSite, Route: "POST /api/v1/issues/{key}/messages (in_reply_to)", Keeps: true, Drive: f.issueMessageReply("v1", apitest.SeededByBob)},
-		{Name: "issue message reply v2", Site: apitest.CommentSite, Route: "POST /api/v2/issues/{key}/messages (in_reply_to)", Keeps: true, Drive: f.issueMessageReply("v2", apitest.SeededByBob)},
-		{Name: "issue message reply after a session's reply", Site: apitest.CommentSite, Route: "POST /api/v1/issues/{key}/messages (in_reply_to)", Keeps: true, Drive: f.issueMessageReply("v1", apitest.SeededBySession)},
+		{Name: "issue message reply", Site: apitest.CommentSite, Route: "POST /api/v1/issues/{key}/messages (in_reply_to)", Keeps: true, Drive: f.issueMessageReply(apitest.SeededByBob)},
+		{Name: "issue message reply after a session's reply", Site: apitest.CommentSite, Route: "POST /api/v1/issues/{key}/messages (in_reply_to)", Keeps: true, Drive: f.issueMessageReply(apitest.SeededBySession)},
 		{Name: "root issue message", Site: apitest.QueueCommentSite, Route: "POST /api/v1/issues/{key}/messages",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				root := apitest.OwnDismissMessage(t, f.Handler, "/api/v1/issues/"+f.Issue+"/messages", map[string]any{"body": "Who takes the pager tonight?"}, "alice")
 				return apitest.OwnWrite{Person: "alice", RootID: root.ID}
 			}},
-		{Name: "reply to a session's direct message", Site: apitest.CommentSite, Route: "POST /api/v1/agents/{session_id}/messages (in_reply_to)", Keeps: true, Drive: f.agentReply("v1", "")},
-		{Name: "reply to a session's direct message v2", Site: apitest.CommentSite, Route: "POST /api/v2/agents/{session_id}/messages (in_reply_to)", Keeps: true, Drive: f.agentReply("v2", "")},
+		{Name: "reply to a session's direct message", Site: apitest.CommentSite, Route: "POST /api/v1/agents/{session_id}/messages (in_reply_to)", Keeps: true, Drive: f.agentReply("")},
+		{Name: "reply to a session's direct message v2", Site: apitest.CommentSite, Route: "POST /api/v2/agents/{session_id}/comments (reply_to)", Keeps: true, Drive: f.directPostReply},
 		{Name: "root direct message", Site: apitest.CommentSite, Route: "POST /api/v1/agents/{session_id}/messages",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				response := apitest.PostAgentMessage(t, f.Handler, "s1", map[string]any{"body": "Start the canary.", "delivery": "btw"}, "alice")
 				apitest.RequireOwnWriteStatus(t, response, http.StatusCreated)
 				return apitest.OwnWrite{Person: "alice", RootID: apitest.DecodeBody[model.Message](t, response).ID, Agent: true}
 			}},
-		{Name: "reply through a personal token", Site: apitest.CommentSite, Route: "POST /api/v1/agents/{session_id}/messages (in_reply_to), as an agent acting for alice", Drive: f.agentReply("v1", f.token)},
+		{Name: "reply through a personal token", Site: apitest.CommentSite, Route: "POST /api/v1/agents/{session_id}/messages (in_reply_to), as an agent acting for alice", Drive: f.agentReply(f.token)},
 		{Name: "session's message reply", Site: apitest.SessionCommentSite, Route: "POST /api/v1/messages/{id}/reply",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				root, _ := apitest.AgentThread(t, f.Handler, "btw", "Did the migration run?", "It ran.")
 				f.RequireInboxThread(t, root.ID)
 				return apitest.OwnWrite{Person: "alice", RootID: root.ID, Agent: true}
 			}},
-		{Name: "session's message reply v2", Site: apitest.SessionCommentSite, Route: "POST /api/v2/messages/{id}/replies",
+		{Name: "session's message reply v2", Site: apitest.SessionCommentSite, Route: "POST /api/v2/comments/{id}/replies, on a direct post",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				response := apitest.PostAgentMessage(t, f.Handler, "s1", map[string]any{"body": "Did the migration run?", "delivery": "btw"}, "alice")
 				apitest.RequireOwnWriteStatus(t, response, http.StatusCreated)
 				root := apitest.DecodeBody[model.Message](t, response)
-				response = apitest.BearerRequest(t, f.Handler, http.MethodPost, "/api/v2/messages/"+root.ID+"/replies", map[string]any{
+				response = apitest.BearerRequest(t, f.Handler, http.MethodPost, "/api/v2/comments/"+root.ID+"/replies", map[string]any{
 					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "It ran.",
 				})
 				apitest.RequireOwnWriteStatus(t, response, http.StatusCreated)
@@ -411,21 +410,20 @@ func (f *OwnDismissFixture) commentReply(version, owner string, by apitest.Reply
 	}
 }
 
-func (f *OwnDismissFixture) issueMessageReply(version string, by apitest.ReplySeed) func(*testing.T) apitest.OwnWrite {
+func (f *OwnDismissFixture) issueMessageReply(by apitest.ReplySeed) func(*testing.T) apitest.OwnWrite {
 	return func(t *testing.T) apitest.OwnWrite {
-		resource := "/issues/" + f.Issue + "/messages"
-		seed := "/api/v1" + resource
-		root := apitest.OwnDismissMessage(t, f.Handler, seed, map[string]any{"body": "Is the deploy window open?"}, "bob")
-		apitest.OwnDismissMessage(t, f.Handler, seed, map[string]any{"body": "Checking.", "in_reply_to": root.ID}, "alice")
+		messages := "/api/v1/issues/" + f.Issue + "/messages"
+		root := apitest.OwnDismissMessage(t, f.Handler, messages, map[string]any{"body": "Is the deploy window open?"}, "bob")
+		apitest.OwnDismissMessage(t, f.Handler, messages, map[string]any{"body": "Checking.", "in_reply_to": root.ID}, "alice")
 		unread := map[string]any{"body": "Until six.", "in_reply_to": root.ID}
 		if by == apitest.SeededBySession {
 			unread["actor"] = apitest.SessionActor()
 			apitest.SessionMessage(t, f.Handler, f.Issue, unread)
 		} else {
-			apitest.OwnDismissMessage(t, f.Handler, seed, unread, "bob")
+			apitest.OwnDismissMessage(t, f.Handler, messages, unread, "bob")
 		}
 		f.RequireInboxThread(t, root.ID)
-		reply := apitest.OwnDismissMessage(t, f.Handler, "/api/"+version+resource, map[string]any{"body": "Thanks.", "in_reply_to": root.ID}, "alice")
+		reply := apitest.OwnDismissMessage(t, f.Handler, messages, map[string]any{"body": "Thanks.", "in_reply_to": root.ID}, "alice")
 		return apitest.OwnWrite{Person: "alice", RootID: root.ID, At: reply.CreatedAt}
 	}
 }
@@ -461,13 +459,24 @@ func (f *OwnDismissFixture) sessionCommentReply(version string) func(*testing.T)
 	}
 }
 
-func (f *OwnDismissFixture) agentReply(version, token string) func(*testing.T) apitest.OwnWrite {
+func (f *OwnDismissFixture) agentReply(token string) func(*testing.T) apitest.OwnWrite {
 	return func(t *testing.T) apitest.OwnWrite {
 		root, answer := apitest.AgentThread(t, f.Handler, "btw", "Can you look at the build?", "Looking now.")
 		f.RequireInboxThread(t, root.ID)
-		reply := apitest.OwnDismissAgentReplyAt(t, f.Handler, "/api/"+version+"/agents/s1/messages", answer.ID, "Thanks, tell me when it is green.", token)
+		reply := apitest.OwnDismissAgentReplyAt(t, f.Handler, "/api/v1/agents/s1/messages", answer.ID, "Thanks, tell me when it is green.", token)
 		return apitest.OwnWrite{Person: "alice", RootID: root.ID, At: reply.CreatedAt, Agent: true}
 	}
+}
+
+func (f *OwnDismissFixture) directPostReply(t *testing.T) apitest.OwnWrite {
+	t.Helper()
+	root, answer := apitest.AgentThread(t, f.Handler, "btw", "Can you look at the build?", "Looking now.")
+	f.RequireInboxThread(t, root.ID)
+	reply := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/agents/s1/comments", map[string]any{
+		"body": "Thanks, tell me when it is green.", "delivery": "btw", "reply_to": answer.ID,
+	}, "alice")
+	apitest.RequireOwnWriteStatus(t, reply, http.StatusCreated)
+	return apitest.OwnWrite{Person: "alice", RootID: root.ID, At: apitest.DecodeBody[model.Comment](t, reply).CreatedAt, Agent: true}
 }
 
 func (f *OwnDismissFixture) RequireInboxThread(t *testing.T, id string) {
