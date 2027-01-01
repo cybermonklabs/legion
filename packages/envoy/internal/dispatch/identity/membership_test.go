@@ -527,3 +527,21 @@ func TestACookieWhoseSessionEndedDuringTheRefreshIsNotAdmitted(t *testing.T) {
 		t.Fatalf("Confirm after the refresh: %v, want the address's membership to stand", err)
 	}
 }
+
+// A cookie whose session has already ended asks the issuer nothing, even where its address's
+// confirmation has lapsed: the cookie's generation is read before the refresh as well
+// (CookieIdentity.confirmSession), so the refresh never starts.
+func TestACookieWhoseSessionEndedAsksTheIssuerNothing(t *testing.T) {
+	rig := newDomainMembershipRig(t)
+	rig.now = rig.now.Add(2 * MembershipMaxAge)
+	login := CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions, Membership: rig.membership}
+	if err := rig.sessions.RevokeSessions(t.Context(), memberEmail); err != nil {
+		t.Fatalf("end the session: %v", err)
+	}
+	if _, err := login.Login(cookieRequest(t, memberEmail, 0)); !errors.Is(err, ErrNoIdentity) {
+		t.Fatalf("the cookie whose session ended: err = %v, want ErrNoIdentity", err)
+	}
+	if refreshes := rig.issuer.Refreshes(); refreshes != 0 {
+		t.Fatalf("refreshes = %d, want 0: the ended cookie's generation is read before the refresh", refreshes)
+	}
+}
