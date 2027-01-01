@@ -130,7 +130,7 @@ func meTourSteps() []TourStep {
 			Setup: onToken(nil), Missing: tokenMissing,
 		},
 		{
-			Method: http.MethodDelete, Pattern: "/agent-tokens/{id}", Status: http.StatusNoContent,
+			Method: http.MethodDelete, Pattern: "/tokens/{id}", Status: http.StatusNoContent,
 			Setup: onToken(nil), Missing: tokenMissing,
 		},
 		{

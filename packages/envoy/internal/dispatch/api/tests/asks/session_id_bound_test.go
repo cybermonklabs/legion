@@ -38,28 +38,36 @@ func TestASessionThatWritesOrFollowsHasAnIDOfAtMost1024Bytes(t *testing.T) {
 			"body": "A remark.", "actor": apitest.NamedSession(session),
 		})
 	}
-	follower := func(method, version, session string) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, method, "/api/"+version+"/asks/"+ask+"/followers/"+session, map[string]any{}, "alice")
+	opened := comment("v2", "session-asker")
+	if opened.Code != http.StatusCreated {
+		t.Fatalf("open a comment thread: status=%d body=%.400s", opened.Code, opened.Body.String())
+	}
+	thread := apitest.DecodeBody[model.Comment](t, opened).ID
+	follower := func(method, version, followed, session string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, method, "/api/"+version+"/"+followed+"/followers/"+session, map[string]any{}, "alice")
 	}
 
 	for _, version := range []string{"v1", "v2"} {
 		if written := comment(version, atBound); written.Code != http.StatusCreated {
 			t.Errorf("a %s comment of a session of 1024 bytes: status=%d body=%.400s, want 201", version, written.Code, written.Body.String())
 		}
-		if followed := follower(http.MethodPut, version, atBound); followed.Code/100 != 2 {
-			t.Errorf("a %s follow of a session of 1024 bytes: status=%d body=%.400s, want success", version, followed.Code, followed.Body.String())
+		for _, followed := range []string{"asks/" + ask, "comments/" + thread} {
+			if stored := follower(http.MethodPut, version, followed, atBound); stored.Code/100 != 2 {
+				t.Errorf("a %s follow of %s by a session of 1024 bytes: status=%d body=%.400s, want success", version, followed, stored.Code, stored.Body.String())
+			}
+			refusedFor1025Bytes(t, "a "+version+" follow of "+followed+" by a session of 1025 bytes", follower(http.MethodPut, version, followed, past), "FOLLOWER_INPUT")
 		}
 		refusedFor1025Bytes(t, "a "+version+" comment of a session of 1025 bytes", comment(version, past), "ACTOR_KIND")
-		refusedFor1025Bytes(t, "a "+version+" follow of a session of 1025 bytes", follower(http.MethodPut, version, past), "FOLLOWER_INPUT")
 
 		if rows := apitest.CountRows(t, database, `
 			select (select count(*) from comments where author->>'id' = $1) + (select count(*) from ask_followers where session_id = $1)
+				+ (select count(*) from comment_thread_follows where session_id = $1)
 		`, past); rows != 0 {
 			t.Errorf("the refused %s requests left %d rows, want none", version, rows)
 		}
 
 		apitest.SeedExec(t, database, "a stored follower past the bound", `insert into ask_followers (ask_id, session_id) values ($1, $2) on conflict do nothing`, ask, past)
-		if left := follower(http.MethodDelete, version, past); left.Code != http.StatusNoContent {
+		if left := follower(http.MethodDelete, version, "asks/"+ask, past); left.Code != http.StatusNoContent {
 			t.Errorf("a %s unfollow of a stored session of 1025 bytes: status=%d body=%.400s, want 204", version, left.Code, left.Body.String())
 		}
 	}

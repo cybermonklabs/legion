@@ -36,6 +36,7 @@ import { humanEditHead } from "../human-edit";
 import { nodeChangeHead } from "../node-change";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
+import { indexOwedLines } from "./index-owed";
 import { linkFor } from "./links";
 import {
   type EdgeDirection,
@@ -527,7 +528,10 @@ export function issueSummary(
       : [`Spec ${specApproval.replace(/^Approval/, "approval")}`]),
     ...(typeof coverage === "string"
       ? [`Coverage: ${coverage}`]
-      : (coverage.gaps ?? []).map((gap) => `Coverage: ${gap}`)),
+      : [
+          ...(coverage.gaps ?? []).map((gap) => `Coverage: ${gap}`),
+          ...indexOwedLines(coverage.index_owed),
+        ]),
     "External links:",
     ...(links.length === 0
       ? ["- none"]

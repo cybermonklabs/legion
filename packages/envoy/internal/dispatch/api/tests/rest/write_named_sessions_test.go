@@ -121,7 +121,7 @@ func TestAFollowHoldsItsPathsSessionToItsPerson(t *testing.T) {
 	other := writeNamedSession{"actor-of-another-session", apitest.SessionPersonUnprovedID, apitest.CallRefused("ACTOR_SESSION_MISMATCH")}
 	refusals := map[string]string{}
 	for _, person := range []string{apitest.BrokerTestPerson, apitest.SessionPersonOther} {
-		if err := access.TieSession(t.Context(), rig.Database.Pool, apitest.BrokerTestSession, person); err != nil {
+		if _, err := access.TieSession(t.Context(), rig.Database.Pool, apitest.BrokerTestSession, person, access.ProofHeld); err != nil {
 			t.Fatalf("another process ties %s to %s: %v", apitest.BrokerTestSession, person, err)
 		}
 		t.Run("path-session-of-"+person, func(t *testing.T) {
