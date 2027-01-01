@@ -31,11 +31,36 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// TestTaskWorkflowImportContinuesAReleasedWriterLive imports the work the legion-v34.1.0 writer left.
 func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
+	runTaskWorkflowImport(t, taskWorkflowImportInput(t, "legion-v34.1.0"), taskImportAnyTurn)
+}
+
+// TestTaskWorkflowImportContinuesAnOpenTurnLive imports the work the legion-v35.2.2 writer left
+// while its implementer's turn is still open.
+func TestTaskWorkflowImportContinuesAnOpenTurnLive(t *testing.T) {
+	runTaskWorkflowImport(t, taskWorkflowImportInput(t, "legion-v35.2.2"), taskImportOpenTurn)
+}
+
+// TestTaskWorkflowImportContinuesAnIdleImplementerLive imports the work the legion-v35.2.2 writer
+// left while its implementer is idle between two turns.
+func TestTaskWorkflowImportContinuesAnIdleImplementerLive(t *testing.T) {
+	runTaskWorkflowImport(t, taskWorkflowImportInput(t, "legion-v35.2.2"), taskImportIdleTurn)
+}
+
+type taskImportTurn int
+
+const (
+	taskImportAnyTurn taskImportTurn = iota
+	taskImportOpenTurn
+	taskImportIdleTurn
+)
+
+func taskWorkflowImportInput(t *testing.T, release string) *twoTreeInputs {
+	t.Helper()
 	const setup = "scripts/e2e/composed-workflows.sh --cases upgrade --seed writers"
 	if os.Getenv("LEGION_E2E_TASK_UPGRADE") != "1" {
 		t.Skip(setup + " supplies exact earlier writer binaries and live services")
@@ -44,7 +69,9 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	requireHandoffReportInputs(t, setup, "LEGION_E2E_TWO_TREE_INPUT", liveOmpPathEnv, liveNATSURLEnv, "LEGION_TEST_PG_DSN",
 		"LEGION_E2E_PREBUILT_ENVOY", "LEGION_E2E_TASK_UPGRADE_DISPATCH")
 	input := loadTwoTreeInputs(t)
-	natsURL := lateCompletionNATSURL(t, input)
+	if input.Server.Ref != release {
+		t.Fatalf("this import needs the %s writer, and the driver run supplies %s", release, input.Server.Ref)
+	}
 	switch input.Server.Ref {
 	case "legion-v34.1.0":
 		if input.Server.Commit != "6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865" || input.Server.Tree != "60d69bceeb87b719c7974917acf60bf62518b3a8" {
@@ -60,27 +87,17 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if input.Server.Commit == input.Client.Commit || input.Old != nil || input.ViaSupport || input.Controls["twoTree"] != "" || input.Controls["rollback"] != "" {
 		t.Fatal("this case needs the pinned earlier writer and a separate candidate")
 	}
-	if input.Server.Ref == "legion-v35.2.2" {
-		t.Run("open_turn", func(t *testing.T) {
-			runTaskWorkflowImport(t, input, true)
-		})
-		t.Run("idle_between_turns", func(t *testing.T) {
-			testnats.Empty(t, natsURL)
-			runTaskWorkflowImport(t, input, false)
-		})
-		return
-	}
-	runTaskWorkflowImport(t, input, false)
+	return input
 }
 
-func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool) {
+func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTurn) {
 	t.Helper()
 	writerInput := *input
 	writerInput.Old = &writerInput.Server
 	r := newLateCompletionLive(t, runtime.BackendOmp, &writerInput, "task-import", "")
 	worker := r.token(claim.RoleImplementer)
 	tester := r.token(claim.RoleTester)
-	idleBetweenTurns := input.Server.Ref == "legion-v35.2.2" && !keepTurnOpen
+	keepTurnOpen, idleBetweenTurns := turn == taskImportOpenTurn, turn == taskImportIdleTurn
 	const originalLaunch = 1
 	assertUnchangedLaunch := func(at string, current api.OperatorClaim) {
 		t.Helper()

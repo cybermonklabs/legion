@@ -81,9 +81,9 @@ func requireEditStored(t *testing.T, what string, response *httptest.ResponseRec
 	}
 }
 
-// requireEditRefused fails the test unless the edit wrote nothing and was refused with status
+// requireRefusedUnwritten fails the test unless the edit wrote nothing and was refused with status
 // and code, and returns the words the refusal reads.
-func requireEditRefused(t *testing.T, what string, database *store.Store, document string, status int, code string, send func() *httptest.ResponseRecorder) string {
+func requireRefusedUnwritten(t *testing.T, what string, database *store.Store, document string, status int, code string, send func() *httptest.ResponseRecorder) string {
 	t.Helper()
 	updates, versions, _ := apitest.DocumentMutationCounts(t, database, document)
 	response := send()
@@ -208,7 +208,7 @@ func TestAnEditAfterAResolvedAskIsStoredAtTheCountItsReadPrinted(t *testing.T) {
 		{"the block's own token", blockGuard("a1", blockTokenOf(t, handler, spec, "a1"))},
 	} {
 		what := "a delete of the retracted ask's block under " + guard.name + " naming --delete-count 1, the deletes in the change"
-		words := requireEditRefused(t, what, database, spec, http.StatusBadRequest, "DELETE_COUNT_NOT_READ", func() *httptest.ResponseRecorder {
+		words := requireRefusedUnwritten(t, what, database, spec, http.StatusBadRequest, "DELETE_COUNT_NOT_READ", func() *httptest.ResponseRecorder {
 			return sessionEdit(t, handler, spec, deleteA1, guard.precondition, 1)
 		})
 		requireNamesBothCounts(t, what, words, 1, 0)
@@ -228,7 +228,7 @@ func TestAnEditAfterAResolvedAskIsStoredAtTheCountItsReadPrinted(t *testing.T) {
 	insert := map[string]string{"op": "insert", "after": "end", "markdown": "Never written."}
 	for _, path := range []string{"/api/v1/artifacts/" + spec + "/edits", "/api/v2/artifacts/" + spec + "/edits"} {
 		above := "an insert at " + path + " naming count 2 of a document deleted once"
-		requireNamesBothCounts(t, above, requireEditRefused(t, above, database, spec, http.StatusBadRequest, "DELETE_COUNT_NOT_READ", func() *httptest.ResponseRecorder {
+		requireNamesBothCounts(t, above, requireRefusedUnwritten(t, above, database, spec, http.StatusBadRequest, "DELETE_COUNT_NOT_READ", func() *httptest.ResponseRecorder {
 			return sessionEditAt(t, handler, path, insert, documentGuard(restored), 2)
 		}), 2, 1)
 	}
@@ -250,7 +250,7 @@ func TestAnEditMadeBeforeADeleteAndARestoreIsStillRefusedAsDeletedSinceRead(t *t
 
 	deleteA1 := map[string]string{"op": "delete", "block": "a1"}
 	stale := "a delete made at the count before the delete and the restore"
-	if words := requireEditRefused(t, stale, database, spec, http.StatusConflict, "DOCUMENT_DELETED_SINCE_READ", func() *httptest.ResponseRecorder {
+	if words := requireRefusedUnwritten(t, stale, database, spec, http.StatusConflict, "DOCUMENT_DELETED_SINCE_READ", func() *httptest.ResponseRecorder {
 		return sessionEdit(t, handler, spec, deleteA1, documentGuard(after), before.deletes)
 	}); words != docs.DocumentDeletedSinceReadMessage {
 		t.Errorf("%s: the refusal reads %q, want %q", stale, words, docs.DocumentDeletedSinceReadMessage)

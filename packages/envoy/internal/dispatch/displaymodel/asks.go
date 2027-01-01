@@ -38,12 +38,13 @@ type RewriteWordingRead struct {
 }
 
 type AskRewriteRead struct {
-	State        string             `json:"state"`
-	By           string             `json:"by"`
-	At           time.Time          `json:"at"`
-	Original     RewriteWordingRead `json:"original"`
-	Reason       string             `json:"reason,omitempty"`
-	Instructions string             `json:"instructions,omitempty"`
+	State        string                     `json:"state"`
+	By           string                     `json:"by"`
+	At           time.Time                  `json:"at"`
+	Original     RewriteWordingRead         `json:"original"`
+	Reason       string                     `json:"reason,omitempty"`
+	Instructions string                     `json:"instructions,omitempty"`
+	BlockReceipt *model.BlockRewriteReceipt `json:"block_receipt,omitempty"`
 }
 
 type ShapedAsk struct {
@@ -107,6 +108,12 @@ type AskWriteV2 struct {
 	LastReply       *model.AskLastReply `json:"last_reply"`
 	QuestionBlockID string              `json:"question_block_id,omitempty"`
 	ScopeArtifactID string              `json:"scope_artifact_id,omitempty"`
+}
+
+// AskEditV2 is the answer to an edit of an ask on /api/v2.
+type AskEditV2 struct {
+	AskWriteV2
+	WordsRevision string `json:"words_revision" description:"The revision of the ask's words, for the words_revision of the next reword."`
 }
 
 type AskV2 struct {

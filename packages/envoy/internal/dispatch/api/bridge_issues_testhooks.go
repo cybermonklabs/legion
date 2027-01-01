@@ -45,16 +45,6 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 	return core.ReplayRecovered[T](s.Server, replay)
 }
 
-var RunParentStatusRepairAtBootForTest = func(arg0 apiMoveContext.Context, arg1 apiMoveCore.Deps) (*server, error) {
-	result0, result1 := usecases.RunParentStatusRepairAtBootForAPI(arg0, arg1)
-	return func(state *apiMoveCore.Server) *server {
-		if state == nil {
-			return nil
-		}
-		return &server{Server: state}
-	}(result0), result1
-}
-
 var ServerAskUsesForTest = (*server).AskUses
 
 func ServerConfiguredNewIssueForTest(v *server, r *http.Request) (core.NewIssueSettings, error) {
@@ -78,7 +68,7 @@ func ServerGetNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 var ServerInPlainReadSnapshotForTest = (*server).InPlainReadSnapshot
 
 func ServerIssueStreamBeforeFetchForTest(v *server) *func(ctx context.Context, fetch int, tx pgx.Tx) error {
-	return &v.IssueStreamBeforeFetch
+	return &v.Hooks.IssueStreamBeforeFetch
 }
 
 func ServerIssueStreamBlockCapForTest(v *server) *int { return &v.IssueStreamBlockCap }
@@ -95,7 +85,7 @@ var ServerListRouteRosterForTest = (*server).ListRouteRoster
 
 var ServerLoadIssueWithProgressForTest = (*server).LoadIssueWithProgress
 
-func ServerPriorityPageOffForTest(v *server) *bool { return &v.PriorityPageOff }
+func ServerPriorityPageOffForTest(v *server) *bool { return &v.Hooks.PriorityPageOff }
 
 func ServerPublishPendingRankOrderForTest(v *server, ctx context.Context) (bool, error) {
 	return apiissues.ServerPublishPendingRankOrderForTest(&apiissues.Server{Server: v.Server}, ctx)

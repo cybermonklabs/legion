@@ -37,7 +37,7 @@ body: |-
   an issue that Dispatch shows open, while the release before could still launch a stopped claim
   from a start before its stop, or while an outbox row carries `approvalSeq`, which the release
   before cannot read. Each refusal names what it found and ends in the course of the work, with no
-  step by a person. It runs in one grouped transaction with every way back printed before it, so a
+  step by a person. It runs in one grouped transaction with every way back before it, so a
   refusal leaves the store as it found it.
   A listing that re-admits an issue records the sequence of the issue's own move back to `todo` in
   Dispatch's event log, whoever made it, not the listing's newest sequence, so a stop sent after that

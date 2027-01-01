@@ -24,7 +24,7 @@ func TestAPassActsWhileAWriteHoldsTheChangeLog(t *testing.T) {
 		mover := delivery.NewChangeMover(ctx, run.database.Pool)
 		testcleanup.Add(t, func() {
 			stop()
-			testwait.Returns(t, "a process's move of the waiting changes to end", mover.Close)
+			testwait.Returns(t, "a process's move of the waiting changes to end", mover.Work().Close)
 		})
 		run.deps.Changes = mover
 		return run
