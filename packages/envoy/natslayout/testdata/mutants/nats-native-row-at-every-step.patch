@@ -1,0 +1,14 @@
+# nats-native-row-at-every-step: the row of the numbered barriers counts on every server.
+# package: ./natslayout/reviewed/
+# must fail: TestTheNumberedBarriersOfRoleMailHaveTheirRowAtNativeAlone
+--- a/packages/envoy/natslayout/reviewed/reviewed.go
++++ b/packages/envoy/natslayout/reviewed/reviewed.go
+@@ -156,7 +156,7 @@
+ // exceptions that hold there alone.
+ func FamiliesAt(step string) []Family {
+ 	families := Families()
+-	if step != NativeStep {
++	if step == "" {
+ 		return families
+ 	}
+ 	for index, family := range families {

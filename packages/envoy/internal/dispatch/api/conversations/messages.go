@@ -952,6 +952,6 @@ var messageReplyChainsQuery = `
 		       ` + refs.ReplyBlockScopeColumn("listed.replies_to_block", "$2") + `,
 		       ` + core.ReplyVisibility + `
 		from listed
-		where seed or not ` + access.ViewerFlag(core.ReplyVisibility, "private") + ` or ` + access.MessageClause("listed", core.ReplyVisibility) + `
+		where seed or ` + access.EveryRowSeen(core.ReplyVisibility) + ` or ` + access.MessageClause("listed", core.ReplyVisibility) + `
 		order by created_at, id
 	`

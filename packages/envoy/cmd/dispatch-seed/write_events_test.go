@@ -39,7 +39,7 @@ func TestTheEventCountersOnTheSeedsPoolWaitOutALockPastTheRolesDefault(t *testin
 		t.Fatalf("hold the project's row: %v", err)
 	}
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
-	seeding, err := openSeedStore(ctx, databaseURLOf(t, database))
+	seeding, err := openSeedStore(ctx, databaseURLOf(t, database), nil)
 	if err != nil {
 		t.Fatalf("open the seed's pool: %v", err)
 	}
