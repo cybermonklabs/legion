@@ -249,6 +249,7 @@ const (
 	windowWakeGap        = 2 * time.Second
 	windowHeadReads      = 20
 	windowLinkRetryAfter = time.Minute
+	windowBaseLag        = time.Minute
 )
 
 // Run runs the reconcile until ctx ends. The ordinary repair passes and refreshes share one
@@ -298,7 +299,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 	}
 	var refreshAfterPass bool
 	pass := func(ctx context.Context) {
-		whole, err := r.Sweep(ctx, false)
+		whole, err := r.Sweep(ctx)
 		refreshAfterPass = err != nil || !whole
 		if err != nil {
 			r.logger.Error("dispatch: merge window reconcile", "error", err)
@@ -460,8 +461,9 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return whole, err
 	}
 	ctx = cost.requests.Observe(ctx, repo.full)
-	var prior string
-	if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = $1`, full).Scan(&prior); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var prior, storedBranch string
+	var priorMovedAt *time.Time
+	if err := r.pool.QueryRow(ctx, `select base_sha, default_branch, base_moved_at from merge_window_repositories where repo = $1`, full).Scan(&prior, &storedBranch, &priorMovedAt); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return whole, err
 	}
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
@@ -478,9 +480,10 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	stage = "base moves"
 	moved := prior != "" && queue.base != prior
+	lagging := false
 	if moved {
 		whole = true
-		contained, err := askGitHubCommitOnBranch(ctx, r.github, full, queue.base, prior)
+		comparison, err := askGitHubBranchComparison(ctx, r.github, full, queue.base, prior)
 		if errors.Is(err, githubapp.ErrCompareNotFound) {
 			if held, heldErr := RepositoryHoldsCommit(ctx, r.github, full, prior); held || heldErr != nil {
 				return whole, errors.Join(err, heldErr)
@@ -488,8 +491,12 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		} else if err != nil {
 			return whole, err
 		}
-		if !contained {
-			if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior); err != nil {
+		lagging = comparison == "ahead" && storedBranch == queue.branch && priorMovedAt != nil && priorMovedAt.After(queue.started.Add(-windowBaseLag))
+		switch {
+		case lagging:
+			whole, moved = wantWhole, false
+		case comparison != "behind" && comparison != "identical":
+			if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior, priorMovedAt); err != nil {
 				return whole, err
 			}
 		}
@@ -527,7 +534,8 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			return whole, keep(err)
 		}
 	}
-	complete := whole
+	complete := whole && !lagging
+	whole = complete
 	stage = "prune checks"
 	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_window_checks c
@@ -591,7 +599,8 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, reviews_read, private, complete_read_at)
 		values ($1, $2, $3, '{}', coalesce($4, $7::timestamptz), false, $8, case when $6 then $7::timestamptz end)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
-			base_sha = case when merge_window_repositories.base_sha = $5 or merge_window_repositories.default_branch <> excluded.default_branch
+			base_sha = case when not $10 and (merge_window_repositories.base_sha = $5 and merge_window_repositories.base_moved_at is not distinct from $11::timestamptz
+					or merge_window_repositories.default_branch <> excluded.default_branch)
 				then excluded.base_sha else merge_window_repositories.base_sha end,
 			required_checks = case when merge_window_repositories.default_branch = excluded.default_branch
 				then merge_window_repositories.required_checks else '{}' end,
@@ -607,7 +616,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		)
 		select prior.effective is distinct from `+store.RepositoryDefaultBranch+`
 		from prior cross join written r left join repository_default_branches b using (repo)`,
-			full, queue.branch, queue.base, readAt, prior, complete, queue.started, queue.private, forced).Scan(&changed)
+			full, queue.branch, queue.base, readAt, prior, complete, queue.started, queue.private, forced, lagging, priorMovedAt).Scan(&changed)
 		if err == nil {
 			_, err = tx.Exec(writeCtx, hiddenCreditReadsOwed, full, turned, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 		}
@@ -1137,9 +1146,7 @@ func (r *WindowReconcile) oweWindowReadAgain(ctx context.Context, repo windowRep
 	}
 	ctx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	_, err := duty.ExecFenced(ctx, r.pool, `
-		insert into merge_window_repairs (repo, number, reason, owed_at, read_owed) values ($1, $2, $3, clock_timestamp(), true)
-		`+windowRepairOwedAgain, repo.full, number, windowRepairReadFailed)
+	_, err := duty.ExecFenced(ctx, r.pool, windowRepairOwed, repo.full, number, windowRepairReadFailed)
 	return errors.Join(readErr, err)
 }
 
@@ -1212,9 +1219,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	inserted, err := tx.Exec(ctx, `
-		insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
-		on conflict do nothing`, repo.full, p.Number, p.Head)
+	inserted, err := tx.Exec(ctx, windowFactsInsert, repo.full, p.Number, p.Head)
 	if err != nil {
 		return false, err
 	}
@@ -1329,6 +1334,9 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 	}
 	read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, nil, repo.gitHubName(), p.Number, r.clock.Now(), headReadMode{ownPullRequest: true})
 	failure := errors.Join(err, read.refusal)
+	if failure == nil && read.refused {
+		failure = errors.New("the head row kept its stored facts against GitHub's answer")
+	}
 	if failure != nil {
 		marked := false
 		if open {
@@ -1711,6 +1719,8 @@ func (row windowChecksRow) table() string {
 
 const windowChecksVersionLock = `select version is not distinct from $4::bigint from pull_request_event_window_checks
 	where repo = $1 and number = $2 and head_sha = $3 for update`
+
+const windowFactsInsert = `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3) on conflict do nothing`
 
 const windowFactsLock = `select from pull_request_window_facts where repo = $1 and number = $2 for update`
 

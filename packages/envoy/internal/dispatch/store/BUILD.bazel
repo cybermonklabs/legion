@@ -13,7 +13,7 @@ ISOLATED = {
 _DOWN_FILES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUp"]
 
 # keep
-_DOWN_FILE_PARTS = 10
+_DOWN_FILE_PARTS = 20
 
 # keep
 _BY_SERVICE = {
@@ -203,6 +203,7 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/roles/rolestest",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
@@ -211,6 +212,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/internal/sqlparse",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
+        "//packages/envoy/internal/dispatch/store/meaningwork",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",

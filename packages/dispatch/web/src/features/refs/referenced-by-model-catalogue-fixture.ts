@@ -75,6 +75,7 @@ export function setupNamed(name: string): Setup {
 export interface NamedCase {
   readonly name: string;
   readonly group:
+    | "access change"
     | "read again"
     | "read again, edit"
     | "read again, newer count"
@@ -138,6 +139,26 @@ const COUNTED_46_COUNTING_45 =
   "Details, 45 rows counted 46, the server counting 45, window 60, pages held";
 
 export const NAMED_CASES: readonly NamedCase[] = [
+  {
+    group: "access change",
+    name: "the reader's access changes while a press waits for its page, and the first page then fails",
+    prefix: ["press", "access", "fail page@0"],
+    setup: setupNamed("Details, 65 rows, window 40, pages held"),
+  },
+  {
+    group: "access change",
+    name: "the reader's access changes while a failed press stands, and the first page then fails",
+    prefix: ["press", "fail page@40", "access", "fail page@0"],
+    setup: setupNamed("Details, 65 rows, window 40, pages held"),
+  },
+  ...[DETAILS, HEADER].map((form) => ({
+    group: "access change" as const,
+    name: "the reader's access changes after a refresh failed",
+    prefix: ["add-first", "fail page@0", "access"],
+    setup: setupNamed(
+      `${form === DETAILS ? "Details" : "the header"}, 21 rows, window 20, pages held`
+    ),
+  })),
   {
     group: "read again",
     name: "the read again of 45 rows counted 46 ends Show more",

@@ -48,6 +48,7 @@ import { inboxList } from "./inbox-pane";
 import { compactInboxLink } from "./inbox-threads";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { besideTouchTest } from "./mouse-beside-touch";
+import { expectClearPresses } from "./press-areas";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
 import { closeControlPanel } from "./table-controls";
@@ -1915,6 +1916,8 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
     expect((await directory.boundingBox())?.width ?? 0).toBeGreaterThan(0);
 
     if (isPhone) {
+      const shortest = agentRow(page, shortName.session_id).locator("[data-agent-toggle]");
+      await expectClearPresses(shortest, "in the row of a name of one letter");
       await expect(directory).toHaveText(`build-host · ${dir70}`);
       const nameBox = await name.boundingBox();
       const ageBox = await age.boundingBox();
