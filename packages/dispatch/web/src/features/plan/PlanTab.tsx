@@ -413,7 +413,7 @@ export function PlanTab({
   }, [addressPosition]);
   if (artifact === undefined) {
     return (
-      <div className="space-y-4" data-testid="plan-empty">
+      <div data-testid="plan-empty">
         <EmptyState
           elementTiming="issue-panel-empty"
           label="Plan empty state"
