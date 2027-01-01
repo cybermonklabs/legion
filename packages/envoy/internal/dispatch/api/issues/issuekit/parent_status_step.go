@@ -13,8 +13,8 @@ import (
 
 // WriteParentStatusRepair reopens one issue as a step of the server's own work. The step takes in its
 // opening each lock that the write below asks for, so the write waits for none of them while it holds
-// an issue.
-func (s *Server) WriteParentStatusRepair(ctx context.Context, call core.IssueWriteCall) (_ IssueWriteResult, err error) {
+// an issue. project is the issue's own.
+func (s *Server) WriteParentStatusRepair(ctx context.Context, project string, call core.IssueWriteCall) (_ IssueWriteResult, err error) {
 	ctx, ended := core.MarkDependencyWrites(ctx)
 	defer ended()
 	MarkDependencyWrite(ctx)
@@ -35,9 +35,9 @@ func (s *Server) WriteParentStatusRepair(ctx context.Context, call core.IssueWri
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (written IssueWriteResult, err error) {
 		err = pool.InBackground(ctx, store.BackgroundStep{
 			Name: "parent-statuses", Subject: call.Key, OutsidePlaces: true,
-			Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+			Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, Settings: s.issueWriteSettings(),
 			Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
-				return s.lockParentStatusRepair(ctx, tx, scope, call, read)
+				return s.lockParentStatusRepair(ctx, tx, scope, project, call, read)
 			},
 			Work: func(ctx context.Context, tx pgx.Tx) (err error) {
 				defer tx.Rollback(ctx)
@@ -58,12 +58,8 @@ func (s *Server) WriteParentStatusRepair(ctx context.Context, call core.IssueWri
 	})
 }
 
-func (s *Server) lockParentStatusRepair(ctx context.Context, tx pgx.Tx, scope issueWriteScope, call core.IssueWriteCall, read core.IssueWriteRead) error {
+func (s *Server) lockParentStatusRepair(ctx context.Context, tx pgx.Tx, scope issueWriteScope, project string, call core.IssueWriteCall, read core.IssueWriteRead) error {
 	key, actor := call.Key, call.Writer.Actor
-	var project string
-	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
-		return err
-	}
 	if _, err := scope.readProvenSessions(ctx, tx, key, project); err != nil {
 		return err
 	}
