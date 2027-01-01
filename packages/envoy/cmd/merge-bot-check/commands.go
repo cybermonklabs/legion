@@ -41,9 +41,13 @@ type options struct {
 	cacheFirst, cacheSecond, cacheTarget                                 string
 	cluster, project, namespace, principal                               string
 	foreignJob, ownJob, ownJobToCancel                                   string
+	jobPrefix                                                            string
 	session                                                              string
 	recordIssue, recordArtifact                                          string
 	queryDir                                                             string
+	shadowGroup, shadowPlanted, shadowIssue                              string
+	shadowGroupStaging, shadowPlantedStaging                             string
+	trainRuns                                                            []string
 	live                                                                 bool
 	command                                                              commandRunner
 }

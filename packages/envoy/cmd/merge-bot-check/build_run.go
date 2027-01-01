@@ -213,7 +213,7 @@ type buildStaging struct {
 	StartedAt time.Time       `json:"started_at"`
 	EndedAt   *time.Time      `json:"ended_at"`
 	Verdict   string          `json:"verdict"`
-	Tester    string          `json:"tester"`
+	Tester    string          `json:"tester" strict:"absent=github" enum:"github|build"`
 	Members   []goalMember    `json:"members"`
 	Pushes    []buildPush     `json:"pushes,omitempty"`
 	MainRuns  []buildMainRead `json:"main_runs,omitempty"`
@@ -222,10 +222,12 @@ type buildStaging struct {
 type buildPush struct {
 	N          int           `json:"n"`
 	Ref        string        `json:"ref"`
-	Reason     string        `json:"reason,omitempty"`
+	Reason     string        `json:"reason,omitempty" enum:"first|outside_cancel|runs_again|retry|second_run"`
 	IntendedAt time.Time     `json:"intended_at,omitempty"`
 	SentAt     *time.Time    `json:"sent_at,omitempty"`
 	Build      *buildService `json:"build,omitempty"`
+	Named      []string      `json:"named,omitempty"`
+	NamedOf    *int          `json:"named_of,omitempty"`
 }
 
 type buildMainRead struct {
@@ -242,16 +244,16 @@ type buildService struct {
 type buildJob struct {
 	Name       string        `json:"name"`
 	Run        string        `json:"run,omitempty"`
-	Role       string        `json:"role"`
+	Role       string        `json:"role" enum:"plan|part"`
 	Part       int           `json:"part"`
 	ManagerUID string        `json:"manager_uid"`
-	End        string        `json:"end"`
+	End        string        `json:"end" enum:"running|complete|lost"`
 	GroupExit  string        `json:"group_exit,omitempty"`
 	Objects    []buildObject `json:"objects"`
 }
 
 type buildResult struct {
-	Outcome    string     `json:"outcome"`
+	Outcome    string     `json:"outcome" enum:"passed|failed|none"`
 	Reason     string     `json:"reason,omitempty"`
 	RecordedAt *time.Time `json:"recorded_at,omitempty"`
 }
@@ -270,19 +272,24 @@ type buildAuditCreate struct {
 type testCase = dispatchTestCase
 
 type buildPartRead struct {
-	Job       string                `json:"job"`
-	Exit      *int                  `json:"exit"`
-	BaseFiles map[string]string     `json:"base_files"`
-	BEP       *bepRead              `json:"bep"`
-	TestXML   map[string][]testCase `json:"test_xml,omitempty"`
+	Job       string            `json:"job"`
+	Exit      *int              `json:"exit"`
+	Commit    string            `json:"commit,omitempty"`
+	Base      string            `json:"base,omitempty"`
+	BaseFiles map[string]string `json:"base_files,omitzero" strict:"optional"`
+	// Share is the targets part.json gives the part: empty for a part the bot gave none, nil when
+	// part.json names no share (an older bot's).
+	Share   []string              `json:"share,omitzero" strict:"optional"`
+	BEP     *bepRead              `json:"bep"`
+	TestXML map[string][]testCase `json:"test_xml,omitempty"`
 }
 
 type buildEvidence struct {
 	Commit     string             `json:"commit,omitempty"`
 	IntendedAt *time.Time         `json:"intended_at,omitempty"`
 	Build      *buildService      `json:"build,omitempty"`
-	Audit      []buildAuditCreate `json:"audit"`
-	Parts      []buildPartRead    `json:"parts"`
+	Audit      []buildAuditCreate `json:"audit,omitzero" strict:"optional"`
+	Parts      []buildPartRead    `json:"parts,omitzero" strict:"optional"`
 }
 
 type bepRead struct {
@@ -295,13 +302,24 @@ type bepRead struct {
 	Built       []string           `json:"built"`
 	Failed      map[string]string  `json:"failed,omitempty"`
 	Tests       map[string]bepTest `json:"tests"`
+	Exit        *int               `json:"exit,omitempty"`
+	// Empty marks a bep.json of 0 bytes, which a part that ran no Bazel stores.
+	Empty bool `json:"empty,omitempty"`
 }
 
 type bepTest struct {
-	Status string `json:"status"`
-	Ran    bool   `json:"ran"`
-	Cached bool   `json:"cached"`
-	Remote bool   `json:"remote"`
+	Status   string                 `json:"status"`
+	Ran      bool                   `json:"ran"`
+	Cached   bool                   `json:"cached"`
+	Remote   bool                   `json:"remote"`
+	Aborted  bool                   `json:"aborted,omitempty"`
+	Attempts map[string]bepAttempts `json:"attempts,omitempty"`
+}
+
+type bepAttempts struct {
+	Runs      *int     `json:"runs"`
+	Positions int      `json:"positions"`
+	Repeated  []string `json:"repeated,omitempty"`
 }
 
 type queryTarget struct {
@@ -354,7 +372,18 @@ type buildRunRecord struct {
 }
 
 func readBuildStagings(source string, raw []byte) ([]buildStaging, gaps) {
-	return readStagingRows(source, raw, func(s buildStaging) string { return s.ID })
+	rows, g := readStagingRows(source, raw, func(s buildStaging) string { return s.ID })
+	for i := range rows {
+		rows[i].Tester = stagingTester(rows[i].Tester)
+	}
+	return rows, g
+}
+
+func stagingTester(tester string) string {
+	if tester == "" {
+		return "github"
+	}
+	return tester
 }
 
 func readStagingRows[S any](source string, raw []byte, id func(S) string) ([]S, gaps) {
@@ -395,7 +424,7 @@ func (c *apiClient) readBuildRun(ctx context.Context, repo string, id buildRunID
 }
 
 type evidenceReads struct {
-	audit, exitAndBase, testXML bool
+	audit, exitAndBase, testXML, keepGoing bool
 }
 
 func readBuildEvidence(ctx context.Context, cmd commandRunner, o options, since time.Time, build *buildService, reads evidenceReads, e *buildEvidence) error {
@@ -412,6 +441,7 @@ func readBuildEvidence(ctx context.Context, cmd commandRunner, o options, since 
 		}
 		e.Audit = rows
 	}
+	var errs []error
 	for _, job := range build.Jobs {
 		if job.Role != "part" || job.End != "complete" {
 			continue
@@ -419,11 +449,14 @@ func readBuildEvidence(ctx context.Context, cmd commandRunner, o options, since 
 		read := buildPartRead{Job: job.Name}
 		err := readPart(ctx, cmd, o.objects, job, reads, &read)
 		e.Parts = append(e.Parts, read)
-		if err != nil {
+		if err != nil && !reads.keepGoing {
 			return err
 		}
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func objectRoot(root string) string {
@@ -434,6 +467,25 @@ func objectURL(root, job string, object buildObject) string {
 	return objectRoot(root) + "/" + job + "/" + object.Name + "#" + strconv.FormatInt(object.Generation, 10)
 }
 
+// fetchJobObject reads an object at its generation and checks its size and digest. An object of 0
+// bytes is an object: a part that ran no Bazel stores a bep.json of 0 bytes.
+func fetchJobObject(ctx context.Context, cmd commandRunner, root string, job buildJob, o buildObject) ([]byte, error) {
+	if o.Generation <= 0 || o.Size < 0 || len(o.SHA256) != sha256.Size*2 {
+		return nil, fmt.Errorf("part %s's object %s has no valid generation, size or digest", job.Name, o.Name)
+	}
+	at := objectURL(root, job.Run, o)
+	b, err := cmd(ctx, "gcloud", "storage", "cat", at)
+	if err != nil {
+		return nil, fmt.Errorf("part %s's object %s at %s was not read: %w", job.Name, o.Name, at, err)
+	}
+	sum := sha256.Sum256(b)
+	read := objectRead{Name: o.Name, Generation: o.Generation, Size: int64(len(b)), SHA256: hex.EncodeToString(sum[:]), Present: true}
+	if g := readObject("objects", o, read); len(g) != 0 {
+		return nil, buildReadError(g.from("part " + job.Name))
+	}
+	return b, nil
+}
+
 func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob, reads evidenceReads, read *buildPartRead) error {
 	if job.Run == "" || strings.ContainsAny(job.Run, "/#*?[]\\") || job.Run == "." || job.Run == ".." {
 		return fmt.Errorf("part %s has no valid journal run key", job.Name)
@@ -442,21 +494,7 @@ func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob,
 	if len(duplicates) != 0 {
 		return buildReadError(duplicates.from("part " + job.Name))
 	}
-	fetch := func(o buildObject) ([]byte, error) {
-		if o.Generation <= 0 || o.Size <= 0 || len(o.SHA256) != sha256.Size*2 {
-			return nil, fmt.Errorf("part %s's object %s has no valid generation, size or digest", job.Name, o.Name)
-		}
-		b, err := cmd(ctx, "gcloud", "storage", "cat", objectURL(root, job.Run, o))
-		if err != nil {
-			return nil, err
-		}
-		sum := sha256.Sum256(b)
-		read := objectRead{Name: o.Name, Generation: o.Generation, Size: int64(len(b)), SHA256: hex.EncodeToString(sum[:]), Present: true}
-		if g := readObject("objects", o, read); len(g) != 0 {
-			return nil, buildReadError(g.from("part " + job.Name))
-		}
-		return b, nil
-	}
+	fetch := func(o buildObject) ([]byte, error) { return fetchJobObject(ctx, cmd, root, job, o) }
 	var bepBytes []byte
 	names := []string{runner.BazelBEPFile}
 	if reads.exitAndBase {
@@ -481,13 +519,22 @@ func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob,
 			read.Exit = &exit
 		case "part.json":
 			spec, g := decodeStrict[struct {
+				Commit    string            `json:"commit,omitempty"`
+				Base      string            `json:"base,omitempty"`
 				BaseFiles map[string]string `json:"base_files"`
+				Share     []string          `json:"share,omitzero" strict:"optional"`
 			}]("part "+job.Name+" part.json", b, false)
 			if len(g) != 0 {
 				return buildReadError(g)
 			}
-			read.BaseFiles = spec.BaseFiles
-		default:
+			read.Commit, read.Base, read.BaseFiles, read.Share = spec.Commit, spec.Base, spec.BaseFiles, spec.Share
+		case runner.BazelBEPFile:
+			if len(b) == 0 {
+				// A part that ran no Bazel stores a bep.json of 0 bytes. The check decides from
+				// the part's share and exit whether it tested nothing (testedNothing).
+				read.BEP = &bepRead{Empty: true, Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
+				continue
+			}
 			bep, err := readBEP(bytes.NewReader(b))
 			if err != nil {
 				return fmt.Errorf("part %s's bep.json: %w", job.Name, err)
@@ -495,7 +542,7 @@ func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob,
 			read.BEP, bepBytes = &bep, b
 		}
 	}
-	if !reads.testXML {
+	if !reads.testXML || read.BEP == nil || !read.BEP.Complete {
 		return nil
 	}
 	positions, g := readBEPPositions("part "+job.Name+" BEP", bytes.NewReader(bepBytes))
@@ -799,6 +846,7 @@ func checkBuildRun(r *buildRunRecord, _ options) result {
 	checkTested(&out, r)
 	listed := checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of //... at its commit was given (--query-file)")
 	if listed {
+		checkSizeFilters(&out, "the run", r.Group.Parts)
 		checkCoverage(&out, "the run", r.Query, r.Group.Parts)
 	}
 	checkCachePair(&out, r.Cache)
@@ -944,15 +992,18 @@ func checkTested(out *result, r *buildRunRecord) {
 		}
 	}
 	for _, part := range r.Group.Parts {
-		if part.BEP == nil || !part.BEP.Complete {
+		switch {
+		case testedNothing(part):
+		case part.BEP == nil || !part.BEP.Complete:
 			out.unread("part %s's BEP was not read whole", part.Job)
 			continue
-		}
-		if part.BEP.Commit != s.SHA {
-			out.fail("part %s's BEP names commit %q, not the staging commit %s", part.Job, part.BEP.Commit, s.SHA)
-		}
-		if part.BEP.Base != s.BaseSHA {
-			out.fail("part %s's BEP names base %q, not the staging's base %s", part.Job, part.BEP.Base, s.BaseSHA)
+		default:
+			if part.BEP.Commit != s.SHA {
+				out.fail("part %s's BEP names commit %q, not the staging commit %s", part.Job, part.BEP.Commit, s.SHA)
+			}
+			if part.BEP.Base != s.BaseSHA {
+				out.fail("part %s's BEP names base %q, not the staging's base %s", part.Job, part.BEP.Base, s.BaseSHA)
+			}
 		}
 		if len(part.BaseFiles) == 0 {
 			out.unread("part %s records no staged base file", part.Job)
@@ -977,6 +1028,17 @@ func checkTested(out *result, r *buildRunRecord) {
 	}
 }
 
+func checkSizeFilters(out *result, what string, parts []buildPartRead) {
+	for _, part := range parts {
+		if part.BEP == nil {
+			continue
+		}
+		for _, filter := range part.BEP.SizeFilters {
+			out.fail("%s: part %s's Bazel command holds the size filter --test_size_filters=%s", what, part.Job, filter)
+		}
+	}
+}
+
 func checkCoverage(out *result, what string, query []queryTarget, parts []buildPartRead) {
 	if len(parts) == 0 {
 		out.unread("%s holds no part result", what)
@@ -987,9 +1049,6 @@ func checkCoverage(out *result, what string, query []queryTarget, parts []buildP
 		if part.BEP == nil {
 			out.unread("%s: part %s's BEP was not read", what, part.Job)
 			return
-		}
-		for _, filter := range part.BEP.SizeFilters {
-			out.fail("%s: part %s's Bazel command holds the size filter --test_size_filters=%s", what, part.Job, filter)
 		}
 		for _, label := range part.BEP.Built {
 			built[label] = true
@@ -1049,6 +1108,23 @@ func checkCachePair(out *result, pair *cachePairRead) {
 	}
 }
 
+func passedBuildOnly(part buildPartRead) bool {
+	return part.Exit != nil && *part.Exit == 4 && part.BEP != nil && len(part.BEP.Tests) == 0 && len(part.BEP.Failed) == 0
+}
+
+// testedNothing reports a part the bot gave no target. With an empty share, part.sh runs no
+// Bazel: the part exits 4 and stores a bep.json of 0 bytes. Such a part is read whole, holds no
+// result and names no remote cache. A part with a share, or one whose part.json names no share,
+// and an empty bep.json is not read whole.
+func testedNothing(part buildPartRead) bool {
+	return part.Share != nil && len(part.Share) == 0 && part.Exit != nil && *part.Exit == 4 && part.BEP != nil && part.BEP.Empty
+}
+
+// bepWhole reports a part whose BEP was read whole, or that tested nothing.
+func bepWhole(part buildPartRead) bool {
+	return part.BEP != nil && part.BEP.Complete || testedNothing(part)
+}
+
 func partsOutcome(parts []buildPartRead) (string, error) {
 	if len(parts) == 0 {
 		return "", errors.New("it holds no part result")
@@ -1060,6 +1136,7 @@ func partsOutcome(parts []buildPartRead) (string, error) {
 			return "", fmt.Errorf("part %s's Bazel exit was not read", part.Job)
 		case *part.Exit == 1 || *part.Exit == 3:
 			outcome = "failed"
+		case passedBuildOnly(part):
 		case *part.Exit != 0:
 			return "none", nil
 		case part.BEP != nil && slices.ContainsFunc(slices.Collect(maps.Values(part.BEP.Tests)), func(t bepTest) bool {
@@ -1135,6 +1212,7 @@ func checkMainRun(out *result, r *buildRunRecord, listed bool) {
 	}
 	for _, part := range run.Parts {
 		switch {
+		case testedNothing(part):
 		case part.BEP == nil || !part.BEP.Complete:
 			out.unread("%s: part %s's BEP was not read whole", what, part.Job)
 		case part.BEP.Commit != landed:
@@ -1146,6 +1224,7 @@ func checkMainRun(out *result, r *buildRunRecord, listed bool) {
 	case r.Landed.Tree == "" || r.Landed.Tree != r.Staging.Tree:
 		out.unread("%s: its tree %q is not the staging's tree %s, so the list of //... is not its", what, r.Landed.Tree, r.Staging.Tree)
 	default:
+		checkSizeFilters(out, what, run.Parts)
 		checkCoverage(out, what, r.Query, run.Parts)
 	}
 	checkRunEnd(out, what, run.Build, run.Parts)
@@ -1167,18 +1246,31 @@ func checkActions(out *result, ref, prefix string, runs []workflowRun) {
 type bepEvent struct {
 	runner.BazelBEPFrame
 	ID struct {
-		Summary    *struct{ Label string }         `json:"testSummary"`
-		Result     *struct{ Label string }         `json:"testResult"`
-		Completed  *struct{ Label, Aspect string } `json:"targetCompleted"`
-		Configured *struct{ Label string }         `json:"targetConfigured"`
+		Summary *struct {
+			Label         string
+			Configuration struct{ ID string } `json:"configuration"`
+		} `json:"testSummary"`
+		Result *struct {
+			Label               string
+			Run, Shard, Attempt int
+			Configuration       struct{ ID string } `json:"configuration"`
+		} `json:"testResult"`
+		Completed *struct {
+			Label, Aspect string
+			Configuration struct{ ID string } `json:"configuration"`
+		} `json:"targetCompleted"`
+		Configured *struct{ Label string } `json:"targetConfigured"`
 	} `json:"id"`
 	Summary *struct {
 		OverallStatus string `json:"overallStatus"`
+		TotalRunCount int    `json:"totalRunCount"`
 	} `json:"testSummary"`
 	Result *struct {
-		CachedLocally bool `json:"cachedLocally"`
+		Status        string `json:"status"`
+		CachedLocally bool   `json:"cachedLocally"`
 		ExecutionInfo struct {
 			CachedRemotely bool `json:"cachedRemotely"`
+			ExitCode       int  `json:"exitCode"`
 		} `json:"executionInfo"`
 	} `json:"testResult"`
 	Completed *struct {
@@ -1245,9 +1337,35 @@ func (bep *bepRead) commandLine(line *runner.BazelCommandLine) error {
 	return nil
 }
 
+type bepPosition struct{ run, shard, attempt int }
+
+type bepLabelEvents struct {
+	summaries map[string][]string
+	runs      map[string]int
+	attempts  map[string]map[bepPosition]bepAttemptEvent
+	built     map[string]bool
+	builds    map[string]int
+	aborted   bool
+}
+
+type bepAttemptEvent struct {
+	status string
+	exit   int
+}
+
+var bepFailedStatuses = []string{"TIMEOUT", "REMOTE_FAILURE", "FLAKY", "FAILED"}
+
 func readBEP(r io.Reader) (bepRead, error) {
 	bep := bepRead{Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
 	built := map[string]bool{}
+	events := map[string]*bepLabelEvents{}
+	of := func(label string) *bepLabelEvents {
+		if events[label] == nil {
+			events[label] = &bepLabelEvents{summaries: map[string][]string{}, runs: map[string]int{}, attempts: map[string]map[bepPosition]bepAttemptEvent{}, built: map[string]bool{},
+				builds: map[string]int{}}
+		}
+		return events[label]
+	}
 	run, err := runner.ScanBazelBEP[bepEvent](r, func(e *bepEvent) error {
 		if e.BuildMetadata != nil {
 			bep.Commit = e.BuildMetadata.Metadata["COMMIT_SHA"]
@@ -1267,26 +1385,94 @@ func readBEP(r io.Reader) (bepRead, error) {
 			if test.Status == "" || test.Status == "PASSED" {
 				test.Status = e.Summary.OverallStatus
 			}
+			l, config := of(label), e.ID.Summary.Configuration.ID
+			if _, seen := l.summaries[config]; !seen {
+				l.runs[config] = e.Summary.TotalRunCount
+			}
+			l.summaries[config] = append(l.summaries[config], e.Summary.OverallStatus)
 			bep.Tests[label] = test
 		case e.ID.Result != nil && e.Result != nil:
 			remote := e.Result.ExecutionInfo.CachedRemotely
 			cached := remote || e.Result.CachedLocally
 			test.Cached, test.Ran, test.Remote = test.Cached || cached, test.Ran || !cached, test.Remote || remote
+			id, l := e.ID.Result, of(label)
+			if l.attempts[id.Configuration.ID] == nil {
+				l.attempts[id.Configuration.ID] = map[bepPosition]bepAttemptEvent{}
+			}
+			at := bepPosition{id.Run, id.Shard, id.Attempt}
+			if _, repeated := l.attempts[id.Configuration.ID][at]; repeated || min(id.Run, id.Shard, id.Attempt) < 1 {
+				l.aborted = true
+			}
+			l.attempts[id.Configuration.ID][at] = bepAttemptEvent{status: e.Result.Status, exit: e.Result.ExecutionInfo.ExitCode}
 			bep.Tests[label] = test
 		case e.ID.Completed != nil && e.Completed != nil && e.Completed.Success:
 			built[label] = true
+			l := of(label)
+			l.built[e.ID.Completed.Configuration.ID] = true
+			l.builds[e.ID.Completed.Configuration.ID]++
 		case e.ID.Completed != nil && e.Completed != nil:
 			failure := "not built"
 			if detail := e.Completed.FailureDetail; detail != nil && detail.Message != "" {
 				failure = detail.Message
 			}
 			bep.Failed[label] = failure
+			of(label).builds[e.ID.Completed.Configuration.ID]++
 		}
 		return nil
 	})
 	if err != nil {
 		return bep, err
 	}
-	bep.Complete, bep.Command, bep.Built = run.Complete, run.Command, slices.Sorted(maps.Keys(built))
+	bep.Complete, bep.Command, bep.Built = run.Complete, run.Command, append([]string{}, slices.Sorted(maps.Keys(built))...)
+	for label, test := range bep.Tests {
+		bep.Tests[label] = events[label].judge(test)
+	}
+	if run.Complete {
+		bep.Exit = &run.ExitCode
+	}
 	return bep, nil
+}
+
+func (l *bepLabelEvents) judge(test bepTest) bepTest {
+	configs := maps.Clone(l.built)
+	for config := range l.summaries {
+		configs[config] = true
+	}
+	for config := range l.attempts {
+		configs[config] = true
+	}
+	test.Attempts, test.Aborted = map[string]bepAttempts{}, l.aborted
+	for config := range configs {
+		a := bepAttempts{Positions: len(l.attempts[config])}
+		if runs, summarized := l.runs[config]; summarized {
+			a.Runs = &runs
+		}
+		if len(l.summaries[config]) > 1 {
+			a.Repeated = append(a.Repeated, "summary")
+		}
+		if l.builds[config] > 1 {
+			a.Repeated = append(a.Repeated, "build result")
+		}
+		test.Attempts[config] = a
+	}
+	statuses := map[string]bool{}
+	for config, summaries := range l.summaries {
+		for _, status := range summaries {
+			statuses[status] = true
+			if status == "PASSED" && slices.ContainsFunc(slices.Collect(maps.Values(l.attempts[config])), func(a bepAttemptEvent) bool { return a.status != "PASSED" || a.exit != 0 }) {
+				statuses["FLAKY"] = true
+			}
+		}
+	}
+	for _, held := range l.attempts {
+		for _, a := range held {
+			if slices.Contains(bepFailedStatuses, a.status) {
+				statuses[a.status] = true
+			}
+		}
+	}
+	if i := slices.IndexFunc(bepFailedStatuses, func(status string) bool { return statuses[status] }); i >= 0 {
+		test.Status = bepFailedStatuses[i]
+	}
+	return test
 }

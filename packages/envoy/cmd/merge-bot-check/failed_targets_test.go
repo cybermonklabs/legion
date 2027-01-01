@@ -1022,3 +1022,48 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 		t.Fatalf("a failed test %+v (file mark %q) carries a build failure's class, log line or mark", target, file.Infrastructure)
 	}
 }
+
+// The failed-targets command reads a failed target's log by the tags its rule gives, as the bot's
+// writer does: a target tagged biome-output gets one record for each Biome diagnostic, not the
+// whole log that the generic reading gives. The control reads the same log under a rule with no
+// tag and gets the whole log.
+func TestFailedTargetsReadsABiomeOutputLogByItsRulesTags(t *testing.T) {
+	t.Parallel()
+	const log = "b/probe.ts:1:26 lint/suspicious/noExplicitAny ━━━━━━━━━━\n\n" +
+		"  × Unexpected any. Specify a different type.\n\n" +
+		"Checked 1 file in 5ms. No fixes applied.\nFound 1 error.\n" +
+		"check ━━━━━━━━━━\n\n  × Some errors were emitted while running checks.\n"
+	for _, tc := range []struct {
+		name, tags string
+		want       []string
+	}{
+		{"biome-output", `["biome-output"]`, []string{"b/probe.ts:1:26 lint/suspicious/noExplicitAny\n\n  × Unexpected any. Specify a different type."}},
+		{"control-no-tag", `[]`, []string{"b/probe.ts:1:26 lint/suspicious/noExplicitAny ━━━━━━━━━━\n\n" +
+			"  × Unexpected any. Specify a different type.\n\n" +
+			"Checked 1 file in 5ms. No fixes applied.\nFound 1 error.\n" +
+			"check ━━━━━━━━━━\n\n  × Some errors were emitted while running checks."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newLegWorkspace(t)
+			rewrite(t, w.in.rules, `"stringListValue":[]`, `"stringListValue":`+tc.tags)
+			outputs := filepath.Join(w.dir, "outputs")
+			if err := os.MkdirAll(outputs, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, text := range map[string]string{"1.label": "//a:a_test\n", "1.log": log} {
+				if err := os.WriteFile(filepath.Join(outputs, name), []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			leg := getRecordedLeg(t, w, "--outputs", outputs)
+			target, ok := leg.Targets["//a:a_test"]
+			if !ok {
+				t.Fatalf("UNKNOWN: the written file holds no //a:a_test: %+v", leg)
+			}
+			if !slices.Equal(target.Records, tc.want) {
+				t.Fatalf("records %q, want %q", target.Records, tc.want)
+			}
+		})
+	}
+}

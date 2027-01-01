@@ -312,6 +312,7 @@ type strictField struct {
 	name     string
 	typ      reflect.Type
 	optional bool
+	absent   string
 	enum     []string
 }
 
@@ -327,7 +328,7 @@ func strictStruct(value any, t reflect.Type, path string, closed bool, g *gaps) 
 		known[f.name] = true
 		raw, present := fields[f.name]
 		if !present {
-			if !f.optional {
+			if !f.optional && f.absent == "" {
 				g.at(strictPath(path, f.name), "is absent")
 			}
 			continue
@@ -409,8 +410,11 @@ func strictFields(t reflect.Type) []strictField {
 			name = field.Name
 		}
 		entry := strictField{name: name, typ: field.Type, optional: slices.Contains(strings.Split(options, ","), "omitempty")}
-		if field.Tag.Get("strict") == "optional" {
+		switch strict := field.Tag.Get("strict"); {
+		case strict == "optional":
 			entry.optional = true
+		case strings.HasPrefix(strict, "absent="):
+			entry.absent = strings.TrimPrefix(strict, "absent=")
 		}
 		if values, listed := field.Tag.Lookup("enum"); listed {
 			entry.enum = strings.Split(values, "|")

@@ -6,7 +6,8 @@ Run from `packages/envoy`.
 go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json --run "$run" --sha "$staged_sha" \
   --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" [--shared-cache required|none]
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
-  --before ruleset-before.json --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID"
+  --before ruleset-before.json --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
+  --window-app-id "$WINDOW_APP_ID" --window-check merge-window
 git fetch origin && go run ./cmd/merge-bot-check writer --repo OWNER/REPO --day "$day"
 go run ./cmd/merge-bot-check goal --repo OWNER/REPO --from "$window_start" --days 7 \
   --actions-config actions.json --main-record-workflow .github/workflows/ci-main-record.yaml \
@@ -16,8 +17,9 @@ go run ./cmd/merge-bot-check verdict-time --repo OWNER/REPO --day "$day" \
 go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json \
   --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" \
   --ref-prefix "$STAGING_REF_PREFIX" --since "$window_start" --until "$window_end" [--shared-cache required|none]
-go run ./cmd/merge-bot-check build-shadow --repo OWNER/REPO --since "$first_stage_group" --until "$cutover" \
-  --objects "$OBJECTS" --query-dir queries \
+go run ./cmd/merge-bot-check build-shadow --repo OWNER/REPO --group "$group_commit" --planted "$planted_commit" \
+  --group-staging "$group_staging" --planted-staging "$planted_staging" \
+  --train-run "$train_part_1" --train-run "$train_part_2" --objects "$OBJECTS" --query-dir queries \
   --cluster "$CLUSTER" --project "$PROJECT" --namespace "$NAMESPACE" --principal "$PRINCIPAL"
 ```
 
@@ -49,7 +51,7 @@ For `goal`, `--main-record-workflow` identifies the publisher of the main record
 `--main-cache-workflow` and `--main-cache-job` identify the workflow and job that publish main-branch Bazel evidence for a failed sole staging job.
 Pass the sole job's display name if it publishes `bazel-bep`.
 For matrix jobs named `<job> (<part>)` that publish `bazel-bep-<part>`, pass the display name before the part suffix.
-`build-shadow` and `writer` read the merge-bot session's record from Dispatch. The merge train's
+`writer` reads the merge-bot session's record from Dispatch. The merge train's
 session writes it as an uploaded JSON file, artifact `merge-bot-record-json` of issue
 `INFRA-7964` (`--record-artifact` and `--record-issue` name another), with one `train_merges`
 entry per UTC day. A run reads the newest version as `dispatch doc-read` does:
@@ -58,27 +60,24 @@ entry per UTC day. A run reads the newest version as `dispatch doc-read` does:
 SHA-256 and the JSON read, so `--from-file` judges the same record. No such artifact, bytes that
 differ from the listed SHA-256, JSON that cannot be read, a key outside the shape, an unset
 `DISPATCH_URL` or a refused read is UNKNOWN naming the issue and the artifact. `--session FILE` is
-a test override, read in place of the artifact. The JSON has these keys, each optional:
+a test override, read in place of the artifact. The JSON has one key, which is optional:
 
 ```json
 {
-  "passed": ["<staging id>"],
-  "failed": [{"staging": "<staging id>", "cause": "<verdict>", "members": [101]}],
-  "merged_stack": "https://github.com/<owner>/<repo>/pull/<number>",
   "train_merges": {"YYYY-MM-DD": ["<RFC 3339 time>"]}
 }
 ```
 
-`passed` names the groups that passed; `failed` gives each failed group's `staging`, its judged
-`cause` as the journal's verdict, and the `members` that cause names; `merged_stack` links a pull
-request of the stack the bot merged in a test repository; `train_merges` gives, for each UTC day,
-the times of the merge train's merges, from the train's own log. `writer` judges `train_merges`:
+`train_merges` gives, for each UTC day, the times of the merge train's merges, from the train's
+own log. `writer` judges `train_merges`:
 from the cutover's write until a way back the train merges nothing, and a day from the write that
 the record does not give is UNKNOWN. `writer` takes the branch, ruleset and App from GitHub where `--branch`,
 `--ruleset-id` and `--merge-bot-app-id` are not given. `--query-dir` holds, for each
 staging commit, `<commit>.jsonl` from `bazel query --output=streamed_jsonproto //...` at it and
 `<commit>.json` with that query's commit, exit and target count. Without `--ref-prefix`, the
-test-branch prefix comes from the journal's push refs.
+test-branch prefix comes from the journal's push refs. Without `--job-prefix`, `own-jobs` and
+`build-time` take the build service's Job name prefix from the Job names they read, and Job
+names with two prefixes are UNKNOWN.
 One replay rule holds for each setting a command takes from the operator: the record's value
 wins, a flag naming another value gives UNKNOWN (exit 3) and names the flag, a record written
 before a setting was recorded takes it from the flag, and with neither the result is UNKNOWN. No
@@ -125,7 +124,7 @@ Every command supports `--record path.json` and `--from-file path.json`:
 ```sh
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
   --before before.json --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
-  --record ruleset.json
+  --window-app-id "$WINDOW_APP_ID" --record ruleset.json
 go run ./cmd/merge-bot-check required-set --from-file ruleset.json
 ```
 

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `merge-bot-check required-set` takes the App of each of Dispatch's two checks on its own: `merge-bot` from `--merge-bot-app-id` and the window's check from `--window-app-id`, which a live run now requires. `--window-check` names the window's check, `merge-window` by default. `cutover` requires each check from its App, `cutover-rollback` removes both, and a record holds both settings, so a replay that names another App or check is UNKNOWN.
+time: 2027-01-01T08:48:04Z
+custom:
+  Issue: INFRA-7964

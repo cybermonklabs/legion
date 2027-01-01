@@ -6,7 +6,9 @@
     "branch": "main",
     "ci_app_id": 15368,
     "ci_check": "ci",
-    "merge_bot_app_id": 5341240
+    "merge_bot_app_id": 5341240,
+    "window_app_id": 5341240,
+    "window_check": "merge-window"
   },
   "ruleset": {
     "id": 12331919,

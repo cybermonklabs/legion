@@ -6,6 +6,8 @@ go_library(
         "bind.go",
         "build_run.go",
         "build_shadow.go",
+        "build_shadow_check.go",
+        "build_shadow_reads.go",
         "build_time.go",
         "cause.go",
         "cause_base.go",
@@ -93,6 +95,7 @@ go_test(
         "build_run_test.go",
         "build_shadow_faults_test.go",
         "build_shadow_test.go",
+        "build_shadow_world_test.go",
         "build_time_test.go",
         "cause_test.go",
         "contract_test.go",
@@ -152,7 +155,11 @@ go_test(
         ":merge-bot-check",
         "//:.github/workflows/ci.yaml",
         "//packages/contracts:api_documents",
-    ],
+    ] + glob(
+        # TestBuildShadowCodeNamesNoLocation scans the package's production sources.
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
     embed = [":merge-bot-check_lib"],
     env = {
         "MERGE_BOT_CHECK_TEST_RUNFILE": "$(rlocationpath :merge-bot-check)",

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -32,6 +33,7 @@ type strictClosedShape struct {
 	Ended   *time.Time `json:"ended"`
 	Items   []string   `json:"items"`
 	Comment string     `json:"comment,omitempty"`
+	Kind    string     `json:"kind" strict:"absent=github" enum:"github|build"`
 }
 
 type strictOpenShape struct {
@@ -47,6 +49,7 @@ func strictShapeJSON(changes ...string) string {
 		"when":   "2026-12-24T10:00:00Z",
 		"ended":  nil,
 		"items":  []string{"x"},
+		"kind":   "build",
 	}
 	for _, change := range changes {
 		key, value, _ := strings.Cut(change, "=")
@@ -78,6 +81,8 @@ func TestDecodeStrictNamesTheGapAtItsPath(t *testing.T) {
 		{"null into a pointer", strictShapeJSON(`ended=null`), "", ""},
 		{"a key the shape does not hold", strictShapeJSON(`extra="x"`), "extra", "is a key the shape does not hold"},
 		{"an enum outside its values", strictShapeJSON(`tester="shadow"`), "tester", "is not one of github, build"},
+		{"a key the producer may leave out, absent", strictShapeJSON("kind="), "", ""},
+		{"a key the producer may leave out, outside its values", strictShapeJSON(`kind="shadow"`), "kind", "is not one of github, build"},
 		{"a number where a string belongs", strictShapeJSON(`name=7`), "name", "is not a string"},
 		{"a string where a number belongs", strictShapeJSON(`count="7"`), "count", "is not a number"},
 		{"a time that is not RFC 3339", strictShapeJSON(`when="yesterday"`), "when", "is not an RFC 3339 time"},
@@ -104,6 +109,16 @@ func TestDecodeStrictNamesTheGapAtItsPath(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A key that reads as a value when absent is still one the shape requires, so the contract test
+// holds it to the producer's required list.
+func TestAKeyReadWhenAbsentStaysRequired(t *testing.T) {
+	t.Parallel()
+	_, required := shapeFields(reflect.TypeFor[strictClosedShape]())
+	if want := []string{"count", "ended", "items", "kind", "name", "tester", "when"}; !slices.Equal(required, want) {
+		t.Fatalf("required %q, want %q", required, want)
 	}
 }
 

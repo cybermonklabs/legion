@@ -37,7 +37,8 @@ type readerShape struct {
 	// dropping an item must give.
 	counted map[string]string
 	// keyed names each list whose items carry an identity, with the field that keys them.
-	keyed map[string]string
+	keyed       map[string]string
+	absentReads map[string]string
 }
 
 // listPagesOfRuns mirrors listPages with the row shape the reader decodes, so the table reaches
@@ -79,6 +80,7 @@ func readerShapes() []readerShape {
 				"stagings[*].main_runs[*].build.jobs":            "run",
 				"stagings[*].main_runs[*].build.jobs[*].objects": "name",
 			},
+			absentReads: map[string]string{"stagings[*].tester": "github"},
 		},
 		{
 			name:    "the journal route",
@@ -177,6 +179,21 @@ func TestReaderTableNamesEveryGap(t *testing.T) {
 	}
 }
 
+// The staging route serves no tester on a row GitHub tested, and the reader reads that row as
+// tested by github.
+func TestAStagingRowWithNoTesterReadsGithub(t *testing.T) {
+	t.Parallel()
+	tree := readStrictFixture(t, "dispatch-stagings.json").(map[string]any)
+	delete(tree["stagings"].([]any)[0].(map[string]any), "tester")
+	stagings, g := readDispatchStagings("the staging route", mustJSON(t, tree))
+	if len(g) > 0 {
+		t.Fatalf("a row with no tester gives %v", g)
+	}
+	if stagings[0].Tester != "github" {
+		t.Fatalf("a row with no tester reads tester %q, want github", stagings[0].Tester)
+	}
+}
+
 func readStrictFixture(t *testing.T, name string) any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "strict", name))
@@ -232,7 +249,7 @@ func generateMutations(root, tree any, typ reflect.Type, path string, shape read
 			}
 			at := strictPath(path, field.name)
 			gapAt := at
-			if field.optional {
+			if field.optional || shape.absentReads[listPattern(at)] != "" {
 				gapAt = ""
 			}
 			out = append(out, readerMutation{kind: "delete", path: at, gapAt: gapAt, tree: withoutKey(root, path, field.name)})
