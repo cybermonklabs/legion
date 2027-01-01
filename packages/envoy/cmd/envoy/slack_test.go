@@ -300,7 +300,9 @@ func sendThroughFakes(t *testing.T, envoy, mode, stdin string, args ...string) s
 // refuses a text of 4001 characters, before the broker and Slack, with the problem "text is 1
 // characters over the 4000-character limit (4001/4000)"; here the flag that held the text is the
 // path. A character is a UTF-16 code unit, the length JavaScript gives the string today's schema
-// reads, so 2000 emoji are 4000 characters.
+// reads, so 2000 emoji are 4000 characters. Each refusal is compared whole, clikit's "- Allowed
+// flags:" and "- Example:" lines included, as literal text, so that a change in clikit's words fails
+// here too.
 func TestSlackMessageSendRefusesATextOverFourThousandCharactersBeforeTheBroker(t *testing.T) {
 	envoy := cmdtest.Build(t, "envoy")
 	dir := t.TempDir()
@@ -312,20 +314,29 @@ func TestSlackMessageSendRefusesATextOverFourThousandCharactersBeforeTheBroker(t
 		return path
 	}
 	over, emojiOver := strings.Repeat("x", 4001), strings.Repeat("\U0001F600", 2000)+"x"
+	const (
+		byMessage = "envoy slack message send was not called: 1 problem\n" +
+			"- --message is 1 characters over the 4000-character limit (4001/4000)\n" +
+			"- Allowed flags: --channel, --fields, --help, --json, --message, --message-file, --thread-ts\n" +
+			"- Example: envoy slack message send --channel C01234567 --message-file -\n"
+		byFile = "envoy slack message send was not called: 1 problem\n" +
+			"- --message-file is 1 characters over the 4000-character limit (4001/4000)\n" +
+			"- Allowed flags: --channel, --fields, --help, --json, --message, --message-file, --thread-ts\n" +
+			"- Example: envoy slack message send --channel C01234567 --message-file -\n"
+	)
 	for _, tc := range []struct {
-		name, stdin, flag string
-		args              []string
+		name, stdin, stderr string
+		args                []string
 	}{
-		{"--message", "", "--message", []string{"--message", over}},
-		{"--message-file PATH", "", "--message-file", []string{"--message-file", file("over.txt", over)}},
-		{"--message-file -", over, "--message-file", []string{"--message-file", "-"}},
-		{"4001 characters in 2001 code points", "", "--message-file", []string{"--message-file", file("emoji-over.txt", emojiOver)}},
+		{"--message", "", byMessage, []string{"--message", over}},
+		{"--message-file PATH", "", byFile, []string{"--message-file", file("over.txt", over)}},
+		{"--message-file -", over, byFile, []string{"--message-file", "-"}},
+		{"4001 characters in 2001 code points", "", byFile, []string{"--message-file", file("emoji-over.txt", emojiOver)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := sendThroughFakes(t, envoy, "granted", tc.stdin, append([]string{"--channel", "C00000000"}, tc.args...)...)
-			want := "envoy slack message send was not called: 1 problem\n- " + tc.flag + " is 1 characters over the 4000-character limit (4001/4000)\n- Allowed flags: "
-			if run.exit != 2 || run.stdout != "" || !strings.HasPrefix(run.stderr, want) {
-				t.Errorf("exit %d, stdout %q, stderr %q; want exit 2, no stdout and stderr starting %q", run.exit, run.stdout, run.stderr, want)
+			if run.exit != 2 || run.stdout != "" || run.stderr != tc.stderr {
+				t.Errorf("exit %d, stdout %q, stderr %q; want exit 2, no stdout and stderr %q", run.exit, run.stdout, run.stderr, tc.stderr)
 			}
 			if calls, reads, posts := run.broker.Calls(t), run.slack.Reads(), run.slack.Calls(); len(calls) != 0 || len(reads) != 0 || len(posts) != 0 {
 				t.Errorf("agent-secrets ran %d times and Slack got %d reads and %d posts; want none", len(calls), len(reads), len(posts))
