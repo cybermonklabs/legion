@@ -752,6 +752,8 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 		wrong = append(wrong, "its attempt ended taken, and nobody has the post")
 	}
 	switch {
+	case !undelivered && len(told) == 1 && strings.HasPrefix(told[0], "Dispatch does not know"):
+		wrong = append(wrong, "a comment says that Dispatch does not know whether it arrived, and its attempts ended "+ends)
 	case !undelivered && len(told) > 0:
 		wrong = append(wrong, fmt.Sprintf("%d comments say that it was not delivered, and its attempts ended %s", len(told), ends))
 	case undelivered && len(told) != 1:

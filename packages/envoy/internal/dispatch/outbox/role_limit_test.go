@@ -807,7 +807,6 @@ func TestAKeepAgainEndsAfterTheLimit(t *testing.T) {
 func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 	t.Parallel()
 	const unconfirmed = "Envoy did not confirm whether a copy arrived"
-	everyKeep := "it waited for this role three times, for an hour each"
 	doubt := []string{mayBeThere, unconfirmed, lookFirst}
 	keptOnce := func(t *testing.T, rig *triedRig, event model.Event, forwardUnconfirmed bool, then func(*testing.T)) {
 		t.Helper()
@@ -825,7 +824,7 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 			keptOnce(t, rig, event, true, rig.keep)
 			rig.expireNewest(t, event, false)
 			rig.expireNewest(t, event, false)
-		}, func(*triedRig) []string { return append(doubt, everyKeep) }},
+		}, func(*triedRig) []string { return append(doubt, keptForEveryTry) }},
 		{"the first notice, then the limit", func(t *testing.T, rig *triedRig, event model.Event) {
 			keptOnce(t, rig, event, true, rig.fail)
 			rig.age(t, 73*time.Hour)
@@ -837,7 +836,7 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 			rig.keepAgain(t)
 			rig.expireNewest(t, event, false)
 			rig.expireNewest(t, event, false)
-		}, func(*triedRig) []string { return append(doubt, everyKeep) }},
+		}, func(*triedRig) []string { return append(doubt, keptForEveryTry) }},
 		{"a first try with a lost answer, then the limit", func(t *testing.T, rig *triedRig, _ model.Event) {
 			rig.lose(t)
 			rig.pass(t)
@@ -852,7 +851,7 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 			keptOnce(t, rig, event, false, rig.keep)
 			rig.expireNewest(t, event, false)
 			rig.expireNewest(t, event, false)
-		}, func(*triedRig) []string { return append(doubt, everyKeep) }},
+		}, func(*triedRig) []string { return append(doubt, keptForEveryTry) }},
 		{"a first try with a lost answer, then a refusal", func(t *testing.T, rig *triedRig, _ model.Event) {
 			rig.lose(t)
 			rig.pass(t)
