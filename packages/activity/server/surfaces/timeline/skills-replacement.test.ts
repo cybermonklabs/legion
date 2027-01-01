@@ -209,8 +209,17 @@ function scenario<const Requests extends readonly Request[]>({
     group,
     name,
     async run(client, phase) {
+      // Every request is sent even after one fails, so the scenario still reads each recorded
+      // answer it needs and a fault in one answer fails only the rows that read it.
       const results: HttpResult[] = [];
-      for (const req of requests) results.push(await client.get(req.route, req.selector));
+      let failed: { error: unknown } | undefined;
+      for (const req of requests)
+        try {
+          results.push(await client.get(req.route, req.selector));
+        } catch (error) {
+          failed ??= { error };
+        }
+      if (failed) throw failed.error;
       assert.equal(results.length, requests.length, `Incomplete HTTP responses for ${name}`);
       check(phase, client.generation, results as Responses<Requests>);
     },
