@@ -503,9 +503,16 @@ func (e *Engine) endRetroOfFailedClaim(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil {
 		return false, err
 	}
+	// A failed claim names its role's own claim "" (intake.NamedClaim), and a retro names its agent in full.
+	worker := fact.Claim
+	if worker == "" {
+		if worker, err = claim.NewToken(project, issue.Key, fact.Role); err != nil {
+			return false, err
+		}
+	}
 	endedAny := false
 	for _, retro := range open {
-		if retro.Agent != fact.Claim && retro.Agent != named {
+		if retro.Agent != worker && retro.Agent != named {
 			continue
 		}
 		ended, ok, err := e.stopRetro(ctx, tx, issue, retro, record.RetroEndAgentGone)
