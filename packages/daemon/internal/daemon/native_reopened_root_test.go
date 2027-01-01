@@ -62,6 +62,25 @@ func reopenIssuePayload(key, status, parent string, labelled bool, seq int64) ma
 		"last_seq": seq, "resolved_repo": liveRepo, "blocked_by": []string{}, "external_links": []any{}}
 }
 
+func seedBusReopenHistory(r *busRig, issue record.Issue) {
+	person := map[string]any{"kind": "user", "id": "a-person"}
+	parent := intake.ParentKey(issue.Parent)
+	id := r.freshID()
+	r.board.storeEvent(issue.Key, id, reopenEvent(id, issue.Key, 1, "issue.created", person,
+		reopenIssuePayload(issue.Key, "backlog", parent, issue.HandedOver, 1)))
+	close := reopenIssuePayload(issue.Key, record.DoneStatus, parent, issue.HandedOver, 2)
+	close["closed_at"] = time.Now().UTC()
+	actor := person
+	if issue.ClosedOnChecksAt != nil {
+		close["closed_at"] = *issue.ClosedOnChecksAt
+		close["close"] = map[string]string{"disposition": "verified", "request_id": "e622ca77-37ea-4bb7-87ce-22337301f970"}
+		actor = map[string]any{"kind": "session", "id": dispatch.DaemonSession(issue.Key)}
+	}
+	id = r.freshID()
+	r.board.storeEvent(issue.Key, id, reopenEvent(id, issue.Key, 2, "issue.closed", actor, close))
+	r.board.feed(issue.Key, 2)
+}
+
 // TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChild: the root's run finished, Dispatch
 // closed the root and its child, and the root's tree lingers. A person moves the child back to todo. In that one write
 // Dispatch's parent-status rule moves the closed root to in_progress (INFRA-3570 R41): the root's history takes the
@@ -124,8 +143,8 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 				return err
 			})
 			r.board.place(child, record.DoneStatus, root, tc.labelledChild)
-			r.board.feed(root, 2)
-			r.board.feed(child, 2)
+			seedBusReopenHistory(r, closedRoot)
+			seedBusReopenHistory(r, closedChild)
 			const completedKey = "55b6028b-e09a-47ae-a1e3-74a30481d5a9"
 			const childTaskKey = "13e05ad2-d09a-4db4-8d37-a5a46f2ae0db"
 			const completedAttempt = "2f657138-6461-49e2-8317-bf08deed178a"
@@ -646,8 +665,8 @@ func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) 
 				})
 				r.board.place(child, record.DoneStatus, root, true)
 				r.board.place(other, "in_progress", "", false)
-				r.board.feed(root, 2)
-				r.board.feed(child, 2)
+				seedBusReopenHistory(r, closedRoot)
+				seedBusReopenHistory(r, closedChild)
 
 				const completedKey = "8c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e41"
 				const childTaskKey = "9d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f52"
@@ -793,6 +812,25 @@ func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) 
 					}
 				}
 				publish(childTodo)
+				if !tc.late && !tc.moved {
+					if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
+						got := read()
+						return r.processed(childTodo.id) && got.Child.StoppedBy == root && got.Child.StopSeq == childStop.seq
+					}) {
+						t.Fatalf("R36: the child's todo must find the committed stop before the root edit is delivered: %+v\n%s", read(), r.logs.String())
+					}
+					checkpoint := read()
+					if checkpoint.Root.Generation != 1 || checkpoint.Child.Generation != 1 || checkpoint.Child.Tree != root ||
+						taskAdmissionSlot(t.Context(), t, r, child) || r.board.wrote(child, "in_progress") {
+						t.Fatalf("R36: a child whose stop is committed must stay closed in its old tree: %+v\n%s", checkpoint, r.logs.String())
+					}
+					r.handled(publish(edit))
+					got := read()
+					if got.Root.Generation != 1 || got.Root.StoppedBy != root || got.Root.StopSeq != edit.seq {
+						t.Fatalf("R36: the root's edit must leave it closed and stopped: %+v\n%s", got, r.logs.String())
+					}
+					return got
+				}
 				if !tc.late {
 					orphanedByEvent := func(logs string) bool {
 						return slices.ContainsFunc(loggedMessages(t, logs, "admission orphan"), func(line map[string]any) bool {
@@ -1359,7 +1397,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		addRuleMove(rootKey, rootParent, middleKey, "in_progress", parentStatusRuleActor, 1013, 3)
 	}
 	var lateRow *dispatch.Issue
-	var lateStop intake.IssueHint
+	var earlyStop, lateStop intake.IssueHint
 	editPayload := func(under string, labelled bool) map[string]any {
 		payload := reopenIssuePayload(rootKey, "in_progress", under, labelled, 6)
 		if labelled {
@@ -1373,6 +1411,14 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	case "R2a":
 		show(rootKey, "in_progress", "", false, 6)
 		board.logs[rootKey] = append(board.logs[rootKey], reopenEvent(1016, rootKey, 6, "issue.updated", person, editPayload("", false)))
+		earlyStop = intake.IssueHint{Issue: childKey, Kind: intake.StopReachedEventType, Event: 1040 + seq, Revision: seq + 1}
+		board.logs[childKey] = append(board.logs[childKey], reopenEvent(earlyStop.Event, childKey, earlyStop.Revision, earlyStop.Kind, person,
+			map[string]any{"by": rootKey, "by_seq": 6, "cause": "label_removed"}))
+		show(childKey, "todo", parentKey, tc.labelled, earlyStop.Revision)
+		stoppedAt := record.Issue{StopSeq: earlyStop.Revision}
+		if earlyStop.Revision <= seq || stoppedAt.TodoClearsHold(seq) {
+			t.Fatalf("SETUP: stop at %d must hold the child against its todo at %d", earlyStop.Revision, seq)
+		}
 	case "R2b":
 		show(rootKey, "in_progress", oldRoot, true, 6)
 		show(oldRoot, "in_progress", "", false, 1)
@@ -1652,7 +1698,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		return outcome
 	}
 	startedOutside := func(issue reopenedAncestorIssue) bool {
-		return joinsTree && issue.Tree == childKey && (issue.Slotted ||
+		return (joinsTree || earlyStop.Event != 0) && issue.Tree == childKey && (issue.Slotted ||
 			issue.Status != record.DoneStatus && (tc.row != "self" || issue.Phase != phase.Done))
 	}
 	faultDeferred := false
@@ -1729,6 +1775,14 @@ deciding:
 	if startedOutside(checkpoint.Child) {
 		window = checkpoint.Child
 	}
+	if earlyStop.Event != 0 {
+		if strings.HasPrefix(tc.order, "CF-") && (checkpoint.Root.LastSeq != 2 || checkpoint.Root.StoppedBy != "") {
+			t.Errorf("WINDOW: the root's own edit overtook the child: %+v", checkpoint.Root)
+		}
+		if checkpoint.Child.Exists && (checkpoint.Child.StoppedBy != rootKey || checkpoint.Child.StopSeq != earlyStop.Revision) {
+			t.Errorf("END: the child had not taken its own stop notice at the decision: %+v\n%s", checkpoint.Child, logs.String())
+		}
+	}
 	outcome := checkpoint
 	var afterCapacityRelease []string
 	if cell != "" {
@@ -1792,7 +1846,7 @@ deciding:
 		}
 		outcome = read()
 	}
-	if tc.order == "CF-E" && (tc.root == "R2a" || tc.root == "R2b") {
+	if earlyStop.Event != 0 || tc.order == "CF-E" && tc.root == "R2b" {
 		if err := list(rootKey); err != nil {
 			t.Fatalf("END: read the root after the child's decision: %v\n%s", err, logs.String())
 		}
@@ -1932,7 +1986,7 @@ deciding:
 		Scan(&rootWrites, &childWrites, &childStarts, &middleWrites); err != nil {
 		t.Fatalf("SETUP: read admission effects: %v", err)
 	}
-	if joinsTree && (childWrites != 0 || childStarts != 0) {
+	if (joinsTree || earlyStop.Event != 0) && (childWrites != 0 || childStarts != 0) {
 		t.Errorf("WINDOW: found %d child status writes and %d independent architect starts before the gate opened", childWrites, childStarts)
 	}
 	if rootWrites != 0 {
@@ -1954,7 +2008,14 @@ deciding:
 			t.Errorf("END: want the child in its current parent's gated tree without a slot, got %+v\n%s", c, logs.String())
 		}
 	}
-	if !joinsTree && (!outcome.Child.Exists || outcome.Child.Tree != childKey) {
+	if earlyStop.Event != 0 {
+		c := outcome.Child
+		if outcome.Root.Slotted || outcome.Root.StoppedBy != rootKey || outcome.Root.StopSeq != 6 || outcome.Root.HandedOver ||
+			c.Exists && (c.Slotted || c.StoppedBy != rootKey || c.StopSeq != earlyStop.Revision ||
+				c.Tree == childKey && (tc.row != "self" || c.Generation != 2 || c.ReopenSeq != 1)) {
+			t.Errorf("END: the committed label removal did not hold the child in its old placement: %+v\n%s", outcome, logs.String())
+		}
+	} else if !joinsTree && (!outcome.Child.Exists || outcome.Child.Tree != childKey) {
 		t.Errorf("END: child of an ineligible root did not enter independent admission, got %+v\n%s", outcome.Child, logs.String())
 	}
 	return outcome

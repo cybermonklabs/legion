@@ -86,8 +86,8 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 			}
 			r.board.place(middle, record.DoneStatus, root, true)
 			r.board.place(leaf, record.DoneStatus, middle, true)
-			for _, key := range []string{root, middle, leaf} {
-				r.board.feed(key, 2)
+			for _, issue := range []record.Issue{closedRoot, closedMiddle, closedLeaf} {
+				seedBusReopenHistory(r, issue)
 			}
 
 			// Each of the root and the middle issue ran a completed implementation and delegates one task to the issue

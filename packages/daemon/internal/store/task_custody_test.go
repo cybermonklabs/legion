@@ -926,6 +926,11 @@ func seedTaskCustodyIssue(t *testing.T, st *Store) {
 // join moves that issue into another tree. The issue's row orders the two: the insert re-reads the tree FOR SHARE in
 // its own READ COMMITTED transaction and refuses a moved issue, and the join's locked read takes the moving issues'
 // rows FOR UPDATE before it reads their claims, so it sees every insert that reached the row first.
+//
+// A join may also make the member row of an issue that has no record (plan J-b). With no row, FOR SHARE locks nothing
+// and the join's claim read does not see an uncommitted insert, so each side that finds no row takes
+// LockNativeTaskIssue and reads the row again: the launch before its insert of the claim, the join before its read of
+// the issue's claims and its insert of the row.
 func TestANativeTaskClaimAndAJoinOrderEachOtherOnTheIssueRow(t *testing.T) {
 	t.Parallel()
 	const (
@@ -934,6 +939,7 @@ func TestANativeTaskClaimAndAJoinOrderEachOtherOnTheIssueRow(t *testing.T) {
 		oldTree    = "LEGION-208"
 		joinedTree = "LEGION-300"
 		claimsOf   = "legion"
+		unrecorded = "LEGION-210"
 	)
 	// native is the claim a native task start admits (daemon/task_launch.go): queued, with no process yet.
 	native := func(t *testing.T, issue, tree string) supervise.Claim {
@@ -944,8 +950,20 @@ func TestANativeTaskClaimAndAJoinOrderEachOtherOnTheIssueRow(t *testing.T) {
 		}
 		return supervise.Claim{Token: token, Project: claimsOf, Issue: issue, Tree: tree, Role: claim.RoleImplementer, State: supervise.StateQueued}
 	}
+	joinReadOf := func(ctx context.Context, tx pgx.Tx, issue string) ([]MovingIssueClaim, error) {
+		return LockMovingIssueClaims(ctx, tx, project, claimsOf, []string{issue})
+	}
 	joinRead := func(ctx context.Context, tx pgx.Tx) ([]MovingIssueClaim, error) {
-		return LockMovingIssueClaims(ctx, tx, project, claimsOf, []string{moving})
+		return joinReadOf(ctx, tx, moving)
+	}
+	// noRow fails a membership join whose read after LockNativeTaskIssue finds the issue's row.
+	noRow := func(ctx context.Context, tx pgx.Tx, issue string) error {
+		var tree string
+		err := tx.QueryRow(ctx, `select tree from issues where project = $1 and key = $2`, project, issue).Scan(&tree)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return errors.Join(err, fmt.Errorf("the membership join found %s recorded in %q", issue, tree))
 	}
 	seen := func(t *testing.T, found []MovingIssueClaim, c supervise.Claim) {
 		t.Helper()
@@ -970,13 +988,17 @@ func TestANativeTaskClaimAndAJoinOrderEachOtherOnTheIssueRow(t *testing.T) {
 			t.Fatalf("the refused claim %s has a row %+v (found %t, %v), want none", c.Token, stored, found, err)
 		}
 	}
-	refused := func(t *testing.T, err error) {
+	refusedAs := func(t *testing.T, err error, issue, claimed, recorded string) {
 		t.Helper()
 		var moved *TaskClaimTreeMovedError
 		if !errors.Is(err, ErrTaskCustodyChanged) || !errors.As(err, &moved) ||
-			moved.Issue != moving || moved.Claimed != oldTree || moved.Recorded != joinedTree {
-			t.Fatalf("the stale insert = %v, want a custody change that names %s, built in %s and recorded in %s", err, moving, oldTree, joinedTree)
+			moved.Issue != issue || moved.Claimed != claimed || moved.Recorded != recorded {
+			t.Fatalf("the stale insert = %v, want a custody change that names %s, built in %s and recorded in %s", err, issue, claimed, recorded)
 		}
+	}
+	refused := func(t *testing.T, err error) {
+		t.Helper()
+		refusedAs(t, err, moving, oldTree, joinedTree)
 	}
 	// waitedOn fails the test when the call ends before some backend is seen waiting on holder.
 	waitedOn := func(t *testing.T, st *Store, what string, holder int32, ended chan error) {
@@ -1018,6 +1040,39 @@ func TestANativeTaskClaimAndAJoinOrderEachOtherOnTheIssueRow(t *testing.T) {
 			return nil
 		})
 		testwait.Receive(t, "the join to hold the issue's row", held)
+		return backend, ended, release
+	}
+	// member holds a membership join's transaction open after it took the issue's lock, read the issue's row again and
+	// its claims, which must be none, and, when insert is set, after it inserted the issue's member row in the joined
+	// tree. The insert stands in for the workflow's membership (plan J-b); the store's part under test is the lock and
+	// the reads.
+	member := func(t *testing.T, st *Store, issue string, insert bool) (backend int32, ended chan error, release func()) {
+		t.Helper()
+		held, free := make(chan struct{}), make(chan struct{})
+		release = sync.OnceFunc(func() { close(free) })
+		t.Cleanup(release)
+		backend, ended = begun(t, st, "the membership join", func(ctx context.Context, tx pgx.Tx) error {
+			if err := LockNativeTaskIssue(ctx, tx, issue); err != nil {
+				return err
+			}
+			if err := noRow(ctx, tx, issue); err != nil {
+				return err
+			}
+			found, err := joinReadOf(ctx, tx, issue)
+			if err != nil || len(found) != 0 {
+				return errors.Join(err, fmt.Errorf("the membership join found claims %+v before any launch", found))
+			}
+			if insert {
+				if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+					values ($1, $2, $3, 'Joined member', 'implementing', 1, 'in_progress', 'A', 1)`, issue, project, joinedTree); err != nil {
+					return err
+				}
+			}
+			close(held)
+			<-free
+			return nil
+		})
+		testwait.Receive(t, "the membership join to hold the issue's lock", held)
 		return backend, ended, release
 	}
 
@@ -1135,14 +1190,88 @@ func TestANativeTaskClaimAndAJoinOrderEachOtherOnTheIssueRow(t *testing.T) {
 		admitted(t, st, c)
 	})
 
-	// Revisit if a join may create the member row of a never-recorded issue (plan J-b): FOR SHARE does not wait for
-	// an uncommitted insert, so this read would see no row while such a join is in flight.
+	// No join is in flight here. The subtests after this one order a native claim of an issue with no record against a
+	// membership join (plan J-b).
 	t.Run("a native claim of an issue with no record is admitted as before", func(t *testing.T) {
 		t.Parallel()
 		st := migratedStore(t)
 		c := native(t, "LEGION-210", oldTree)
 		if err := st.AdmitTaskClaim(t.Context(), c, project); err != nil {
 			t.Fatalf("admit the claim of an unrecorded issue: %v", err)
+		}
+		admitted(t, st, c)
+	})
+
+	t.Run("a launch in flight for an issue with no record holds a membership join until its claim commits", func(t *testing.T) {
+		t.Parallel()
+		st := migratedStore(t)
+		c := native(t, unrecorded, unrecorded)
+		inserted, free := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(free) })
+		t.Cleanup(release)
+		launch, launchEnded := begun(t, st, "the launch's insert", func(ctx context.Context, tx pgx.Tx) error {
+			if err := st.admitTaskClaim(ctx, tx, c, project); err != nil {
+				return err
+			}
+			close(inserted)
+			<-free
+			return nil
+		})
+		testwait.Receive(t, "the launch's claim to be inserted and not yet committed", inserted)
+		var found []MovingIssueClaim
+		joiner, joinEnded := begun(t, st, "the membership join's claim read", func(ctx context.Context, tx pgx.Tx) (err error) {
+			if err := LockNativeTaskIssue(ctx, tx, unrecorded); err != nil {
+				return err
+			}
+			if err := noRow(ctx, tx, unrecorded); err != nil {
+				return err
+			}
+			found, err = joinReadOf(ctx, tx, unrecorded)
+			return err
+		})
+		if overtakes(t, st, "the membership join to wait for the launch's issue lock", joiner, launch, joinEnded) {
+			t.Fatalf("the membership join's claim read ended (%v) while the launch's insert was open", <-joinEnded)
+		}
+		release()
+		if err := testwait.Receive(t, "the launch to commit", launchEnded); err != nil {
+			t.Fatalf("the launch's insert: %v", err)
+		}
+		if err := testwait.Receive(t, "the membership join's claim read to end", joinEnded); err != nil {
+			t.Fatalf("the membership join's claim read: %v", err)
+		}
+		seen(t, found, c)
+	})
+
+	t.Run("a launch for an issue with no record waits for a membership join in flight and is refused", func(t *testing.T) {
+		t.Parallel()
+		st := migratedStore(t)
+		holder, ended, release := member(t, st, unrecorded, true)
+		c := native(t, unrecorded, unrecorded)
+		insertEnded := make(chan error, 1)
+		go func() { insertEnded <- st.AdmitTaskClaim(context.Background(), c, project) }()
+		waitedOn(t, st, "the launch's insert to wait for the membership join's issue lock", holder, insertEnded)
+		release()
+		if err := testwait.Receive(t, "the membership join to commit", ended); err != nil {
+			t.Fatalf("the membership join: %v", err)
+		}
+		refusedAs(t, testwait.Receive(t, "the launch's insert to end", insertEnded), unrecorded, unrecorded, joinedTree)
+		absent(t, st, c)
+	})
+
+	t.Run("a launch for an issue with no record that waited for a join that made no row is admitted as before", func(t *testing.T) {
+		t.Parallel()
+		st := migratedStore(t)
+		holder, ended, release := member(t, st, unrecorded, false)
+		c := native(t, unrecorded, unrecorded)
+		insertEnded := make(chan error, 1)
+		go func() { insertEnded <- st.AdmitTaskClaim(context.Background(), c, project) }()
+		waitedOn(t, st, "the launch's insert to wait for the join's issue lock", holder, insertEnded)
+		release()
+		if err := testwait.Receive(t, "the join to commit", ended); err != nil {
+			t.Fatalf("the join: %v", err)
+		}
+		if err := testwait.Receive(t, "the launch's insert to end", insertEnded); err != nil {
+			t.Fatalf("the insert after a join that made no row: %v", err)
 		}
 		admitted(t, st, c)
 	})
