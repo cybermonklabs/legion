@@ -31,7 +31,7 @@ export interface ReplacedNames {
   readonly sessions: readonly ReplacedSession[];
   /** @internal Names that no list can hold, until the host is told that nothing is known of their mail. */
   readonly unfit: readonly ReplacedAnswer[];
-  /** @internal The sessions whose answer was `try_again`, and when each goes again. */
+  /** @internal The sessions whose answer was `try_again` or that a sign-in left out, and when each goes alone. */
   readonly waits: ReadonlyMap<string, number>;
   /** @internal Until when such a session holds the own mail back, from the first `stored` of this start. */
   readonly holdsUntil?: number;
@@ -56,16 +56,17 @@ export function newNames(given: readonly ReplacedSession[] = []): ReplacedNames 
   };
 }
 
-/** @internal The names for a list with a sign-in, or for a whole one. An empty list of them tells the service that there are none, and it
- * asks no more. So where each has an answer already, nothing is said of them. */
+/** @internal The names for a list with a sign-in, or for a whole one. After a sign-in with names, or with an empty list of them, the
+ * service asks no more, and after the first one of a new session it never does. So one that would not name all says nothing of them, and
+ * `isAll` holds for a whole list and for a new session. */
 export function namesForStart(
   { isAllWanted, sessions, waits }: ReplacedNames,
-  isWhole: boolean
+  isAll: boolean
 ): readonly string[] | undefined {
   const named = sessions.filter(
-    ({ session, answer }) => isAllWanted || isWhole || answer === undefined || waits.has(session)
+    ({ session, answer }) => isAllWanted || isAll || answer === undefined || waits.has(session)
   );
-  if (named.length === 0 && sessions.length > 0) return undefined;
+  if (named.length < sessions.length) return undefined;
   return named.map(({ session }) => session);
 }
 
@@ -111,7 +112,16 @@ export function namesAnswered(
     start && sent !== undefined && state.sessions.every(({ session }) => sent.includes(session));
   const isAllWanted = state.isAllWanted && !isAllSent;
   const news = [...state.unfit];
-  if (answers === undefined) return { names: { ...state, isAllWanted, unfit: [] }, news };
+  if (answers === undefined) {
+    const owed =
+      start && sent === undefined
+        ? state.sessions.filter(({ answer }) => answer === undefined)
+        : [];
+    const names = { ...state, isAllWanted, unfit: [] };
+    if (owed.length === 0) return { names, news };
+    const waits = new Map([...owed.map(({ session }) => [session, now] as const), ...state.waits]);
+    return { names: { holdsUntil: now + HOLD_MS, ...names, waits }, news };
+  }
   const waits = new Map(state.waits);
   const sessions = state.sessions.map((before) => {
     const { session } = before;

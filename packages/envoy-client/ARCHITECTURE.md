@@ -1316,7 +1316,7 @@ Where a page of another mailbox has gone over the same message, nobody holds it 
 So before each read the library looks for such messages in all mailboxes, and where it finds one it reads all mail again from the places (`readLeftOut`).
 One such reading is enough, since each copy of its page goes into the row or is finished or refused.
 A session that ends does not, since it leaves its waiting mail to the next program.
-One that is named again begins at the place that the service has for it.
+A mailbox that is named again begins at the place that the service has for it.
 A page does not say for which mailbox its wait is, so the next read goes at once where a mailbox comes or goes.
 
 One read goes for all mailboxes, with a number for each whose reading stands.
@@ -1330,10 +1330,12 @@ Else more than 16 messages could reach two sessions, where the replaced one runs
 Such a message holds up no read, since after a reconnect only a page can bring the place whose receipt gives its call back.
 
 The names of the replaced sessions come from the host alone, and stand in `replaced-names.ts`.
-Each first list and each later sign-in carries `replaces`, with the names that have no answer yet.
-An empty `replaces` tells the service that this session replaced none, and then it asks for no name any more.
-So it goes out empty only where the host gave no name, and is left out where each name has an answer: if the session records were restored meanwhile, the next heartbeat still asks for the names.
+Each first list and each later sign-in carries `replaces` where it can name every replaced session, since none of them has an answer yet.
+After a sign-in with `replaces`, also with an empty one, the service asks for no name any more.
+So it goes out empty only where the host gave no name, and is left out where a name has an answer: if the session records were restored meanwhile, the next heartbeat still asks for the names.
+The names without an answer then go alone at once, without `start`, as they do after `try_again`.
 A whole list, and the sign-in that `replaces_wanted` asks for, carry all names whatever their answers were, since the service has lost what it knew of them.
+So does the first list of a new session, after which the service does not ask.
 Where that question comes while a sign-in is out that does not name all, another one goes once it is stored.
 An answer goes to the host in a `save`, and only where it differs from the one that the host gave.
 A name that no list can hold goes out in none, or the service would take no list of the session, and the host hears `unknown` for it.
@@ -1415,7 +1417,7 @@ The session is present and claims its roles meanwhile, and its first list waits,
 Those ids are never named as handled in a receipt of this session, and its own end passes on the ones that no answered receipt covers.
 Where the promise fails, the list goes without ids and the log says so: a message can come twice then, and none is lost.
 An `end` waits for ids that are still on their way, within its own time, and the log says so where they do not come.
-With "replaced" it waits for them longer, until 15 seconds after this session was opened: the host of the one before has five seconds to stop, and then its `end` takes ten at most (`END_MS`).
+With "replaced" it waits for them longer, until 16 seconds after this session was opened: the host of the one before has five seconds to stop, its `end` takes ten at most (`END_MS`), and the last second keeps the two from ending in the same moment.
 Else a second `/clear` in that time would show again what the first session has handled.
 A `close` or a plain `end` after it ends that longer wait, since no next session takes the ids then.
 Meanwhile no connection opens, or a heartbeat would go out that nothing ends.
@@ -1566,6 +1568,11 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - The `dispatch` command derives its commands and flags from the Dispatch tool specs in `@legion/contracts`.
   A new field or one-word command is a contracts change; multiword names come from `MULTI_WORD_COMMANDS` in `src/dispatch-command.ts`.
   `src/dispatch-execute.ts` carries the command table, so code bundled by either Oh My Pi plugin imports a Dispatch helper from its defining module to avoid pulling that table into the extension.
+
+- A removed command keeps its name as data in `src/dispatch-retired-commands.ts`: its route, its method, an example body and, where the server takes the call only from some callers, that rule.
+  The parser answers the name with one line that holds the whole `dispatch api` call, so an agent that learned the command from an older text can still do the job.
+  Where the caller's shell names no usable session, or a host that the program does not know, the line first says what to set right.
+  A test looks each such call up in the server's OpenAPI documents, so the change that removes a route also changes the line that names it.
 
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.
   During a roll that stream can capture subjects a newer build added, and a topic left out would drop out of the session's consumer filter.

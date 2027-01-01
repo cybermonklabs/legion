@@ -4,7 +4,7 @@ import io
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -31,6 +31,16 @@ def answer(qid, *keys, requests=None):
                         for rank, key in enumerate(keys, 1)]}
 
 
+def run_main(test, argv, status=0):
+    """Run score_set with argv in this process, check its exit status, and return what it wrote to
+    standard output and standard error."""
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        result = main(argv)
+    test.assertEqual(result, status, err.getvalue() + out.getvalue())
+    return out.getvalue(), err.getvalue()
+
+
 class ScoreCommandTest(unittest.TestCase):
     def test_missing_dispatch_settings_are_named_on_stderr(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -43,11 +53,24 @@ class ScoreCommandTest(unittest.TestCase):
             ({"DISPATCH_URL": "https://example.invalid", "DISPATCH_TOKEN_FILE": str(bearer)}, "DISPATCH_TOKEN_FILE"),
         ):
             with self.subTest(setting=missing), patch.dict(os.environ, env, clear=True):
-                stderr = io.StringIO()
-                with redirect_stderr(stderr):
-                    self.assertEqual(main(["read-set", "--issue", "ACME-10", "--file", str(local),
-                                           "--show-prompt", "A001"]), 1)
-                self.assertRegex(stderr.getvalue(), rf"^{missing}\b[^\n]*\n$")
+                argv = ["read-set", "--issue", "ACME-10", "--file", str(local), "--show-prompt", "A001"]
+                _, err = run_main(self, argv, 1)
+                self.assertRegex(err, rf"^{missing}\b[^\n]*\n$")
+
+    def test_a_bad_dispatch_token_file_is_named_where_the_output_is_protected(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name, contents, reason in (("empty", b" \n", "bearer file is empty"),
+                                       ("space", b"a token\n", "invalid bearer file contents"),
+                                       ("not-utf-8", b"a-\xfftoken\n", "cannot read bearer file"),
+                                       ("missing", None, "cannot read bearer file")):
+            token = directory / name
+            if contents is not None:
+                token.write_bytes(contents)
+            environment = {"DISPATCH_URL": "https://example.invalid", "DISPATCH_TOKEN_FILE": str(token)}
+            with self.subTest(token=name), patch.dict(os.environ, environment, clear=True):
+                out, err = run_main(self, ["read-set", "--issue", "ACME-10"], 1)
+                self.assertEqual(out, "")
+                self.assertIn(f"DISPATCH_TOKEN_FILE: {reason}", err)
 
 
 class BootstrapIntervalTest(unittest.TestCase):
