@@ -922,7 +922,10 @@ The four share one module, which pins their dependency versions, and one image; 
   Where a line is stored like that already, the writer changes the words and leaves the empty text, since a page that types there can move the whole line into it at that moment.
   The writer puts words into an empty text only where the line holds nothing else, and otherwise into a text of their own in front of it.
   A page can delete an empty text that stands beside other parts of a line at its next key there, and the words that it holds with it.
-  The server makes no empty text itself while a server that takes one for a difference can run beside it or be its way back.
+  Whoever makes a new empty line writes such a text into it, a page (`createTypeFromElementNode` in the patch of `y-prosemirror`) as well as the server (the function of the same name in `update.go`).
+  Without one, each who begins to type there makes a text of his own, and a page that joins the two writes the other's words a second time.
+  A line that is stored without a text keeps none until somebody types there: a write that finds it empty adds nothing, since opening a document changes nothing in it.
+  A line that loses its last picture or line break to an edit gets none either, because an Undo of the edit would take that text away with the words that somebody else has written into it.
 
 - The stored history decides what a document room holds, and a message between processes is only a hint to read it.
   Each process stores the updates of its own browsers and offers the stored rows to the other processes on the room bus once the commit has returned.

@@ -305,3 +305,12 @@ func TestEachShortLineIsWrittenAsWantedAndKeepsTheTextsOfItsEmptyPlaces(t *testi
 		}
 	}
 }
+
+func TestALineThatIsStoredWithoutATextStaysAsItIs(t *testing.T) {
+	t.Parallel()
+	doc, fragment := storedLines(t, []string{"Above."}, []string{}, []string{"Below."})
+	writeUpdate(t, doc, fragment, &Node{Type: "doc", Children: []*Node{paragraphOf(plainText("New above.")), paragraphOf(), paragraphOf(plainText("New below."))}})
+	if got, want := linesOf(t, fragment), [][]string{{"New above."}, {}, {"New below."}}; !equalLines(got, want) {
+		t.Errorf("an edit above and below it leaves %q, want %q", got, want)
+	}
+}

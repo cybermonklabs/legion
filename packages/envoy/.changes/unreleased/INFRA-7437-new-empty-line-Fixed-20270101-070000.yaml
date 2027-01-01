@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When two people, or a person and an agent, begin to write at once in a new empty line of a
+  Dispatch document, each word stands there once. Before, the words of both could be stored
+  twice. A line that was already stored empty keeps the old behavior until somebody types there.
+time: 2027-01-01T07:00:00Z
+custom:
+  Issue: INFRA-7437

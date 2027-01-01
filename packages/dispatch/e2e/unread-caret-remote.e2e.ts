@@ -1,5 +1,6 @@
 /** @stack real document editing over `/ws/doc` by a person, another reader and an agent */
 import { createIssue, createProject, editArtifact, getArtifactText } from "./api";
+import { carriesClocks } from "./document-frames";
 import { connectedDot, documentTransport, placeCaret, selectTextIn } from "./editor";
 import { expect, type Page, test } from "./test";
 import {
@@ -279,6 +280,73 @@ for (const { each, words } of [
     }
   });
 }
+
+// SLOW(>=2s): two signed-in readers, and each waits for the other's letter before it goes on.
+test("two who begin at once in a line that Enter has just made write each word once", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "Stays.\n", title: "A new empty line" });
+  const contexts = await Promise.all(["alice", "bob"].map((login) => asUser(browser, login)));
+  try {
+    const people = await Promise.all(
+      contexts.map(async (context, index) => {
+        const page = await context.newPage();
+        const transport = await documentTransport(page);
+        await page.goto(`/issues/${issue.key}/spec`);
+        await expect(connectedDot(page)).toHaveText("connected");
+        return { page, transport, word: ["Alice", "Bobby"][index] ?? "" };
+      })
+    );
+    const [alice, bob] = people.map(({ page }) => page) as [Page, Page];
+    await placeCaret(alice, "after", "Stays.", paragraph(alice, 1));
+    await alice.keyboard.press("Enter");
+    await expect.poll(() => shownParagraphs(bob)).toEqual(["Stays.", ""]);
+    await placeCaret(bob, "after", "Stays.", paragraph(bob, 1));
+    await bob.keyboard.press("ArrowDown");
+
+    const hold = () => {
+      for (const { transport } of people) {
+        transport.holdServerFrames(({ sync }) => sync === "update");
+      }
+    };
+    hold();
+    const sentBefore = people.map(({ transport }) => transport.clientFrames().length);
+    await Promise.all(people.map(({ page, word }) => page.keyboard.type(word.slice(0, 1))));
+    for (const [index, { transport }] of people.entries()) {
+      const typed = () =>
+        transport
+          .clientFrames()
+          .slice(sentBefore[index])
+          .flatMap(({ clocks }) => clocks);
+      const other = people[1 - index]?.transport;
+      await expect
+        .poll(() =>
+          typed().some((range) =>
+            other?.serverFrames().some((frame) => carriesClocks(frame, range))
+          )
+        )
+        .toBe(true);
+    }
+    for (const { transport } of people) void transport.releaseServerFrames();
+    hold();
+    for (const { page } of people) {
+      await expect.poll(async () => (await shownParagraphs(page))[1]?.length).toBe(2);
+    }
+    await Promise.all(people.map(({ page, word }) => page.keyboard.type(word.slice(1))));
+    for (const { transport } of people) await transport.releaseServerFrames();
+
+    const stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+    await expect.poll(stored).toMatch(/^Stays\.\n\n(AliceBobby|BobbyAlice)\n$/);
+    for (const page of [alice, bob]) {
+      await expect
+        .poll(async () => (await shownParagraphs(page)).join("\n\n"))
+        .toBe((await stored()).trimEnd());
+    }
+  } finally {
+    for (const context of contexts) await context.close();
+  }
+});
 
 // SLOW(>=2s): two signed-in readers, and the provider waits before it connects one of them again.
 test("two who write at the end of one line through a break, and go on after it, keep their words whole", async ({

@@ -485,6 +485,9 @@ func createTypeFromElementNode(txn *crdt.Transaction, node *Node, buffers *write
 	if err := insertPChildren(txn, &element.YXmlFragment, 0, appendPNodeContent(childBuffer[:0], node.Children), buffers); err != nil {
 		return nil, err
 	}
+	if len(node.Children) == 0 && isTextblock(node.Type) {
+		element.InsertText(txn, 0, crdt.NewYXmlText())
+	}
 	return element, nil
 }
 

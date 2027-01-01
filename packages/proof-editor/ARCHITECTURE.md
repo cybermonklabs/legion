@@ -160,6 +160,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   What is typed goes in with its marks, and several runs, as in a paste, go in together and are marked after.
   The marks of the whole text are written again only where one is wrong still, because a format item that one page rewrites loses its end when another page deletes its own.
 
+- A page writes an empty text into each new empty line, and leaves it where it is when it puts a line break or a picture there (`createTypeFromElementNode` and `updateYFragment` in the patch of `y-prosemirror`), so that what two people type there at once goes into one text, and the break or the picture takes none of it away.
+
 - A host that builds an editor again takes the cursor's place from the old construction (`cursorPlace`) before that goes, and gives it to the new one with each batch that it draws (`onBatch`), or to its handle (`returnCursor`).
   The answer says that the cursor is back, that its place is gone, or that the text does not take it yet, because its block is still to be drawn or the text is only read.
   While the text is being drawn there is no binding of y-prosemirror's own, so the place is read and found by the mapping that the build keeps of the blocks that it has drawn (`src/progressive-build.ts`).

@@ -4,7 +4,8 @@
   "recapture_commands": [
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='head of INFRA-7440 after 54786d0b' PMDOC_CAPTURE_ROWS='level-zero,level-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='7481eb71e2e7a1bd40abfb4206768ac29d90e9aa' PMDOC_CAPTURE_ROWS='order-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
-    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='linked images over 2a870a3c0e9a' PMDOC_CAPTURE_ROWS='testdata/corpus/leaf-marks-in-one-document.md,testdata/corpus/marks-on-images.md,leaf-marks-in-one-document,marks-on-images' PMDOC_CAPTURE_REASON='dispatch://INFRA-7437/spec#b-r-linked-images' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='linked images over 2a870a3c0e9a' PMDOC_CAPTURE_ROWS='testdata/corpus/leaf-marks-in-one-document.md,testdata/corpus/marks-on-images.md,leaf-marks-in-one-document,marks-on-images' PMDOC_CAPTURE_REASON='dispatch://INFRA-7437/spec#b-r-linked-images' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='b70869904d15addc13d457b64321d8dca6f6d0f5' PMDOC_CAPTURE_ROWS='adjacent-lists,ask-opening-with-a-list,browser-list-spacing,callout,code,code-span-line-ends,empty,empty-containers,empty-footnote-definitions-in-quoted-items,empty-items-before-a-block-outside-their-item,empty-items-holding-the-next-line,empty-items-in-a-quote-after-indented-code,fence-blank-before-the-block-after-its-container,fenced-code-whitespace-lines-short-of-the-fence-indent,footnote-definition-ask-opening-with-a-list,footnote-ending-in-a-block-in-an-item,footnote-opening-on-a-later-line,footnote-placement,footnote-spread-inside-a-quoted-item,generated-indented-code-g21-g10436-round6,generated-indented-code-g21-g11819-round6,generated-indented-code-g21-g1560-round6,generated-indented-code-g21-g217-round6,generated-indented-code-g21-g5616-round6,generated-indented-code-g21-g6243-round6,generated-indented-code-g21-g754-round6,generated-indented-code-g21-g7991-round6,generated-indented-code-g21-g9089-round6,generated-indented-code-g21-g9305-round6,generated-indented-code-g21-g9745-round6,generated-indented-code-g22-g11512-round6,generated-indented-code-g22-g1471-round6,generated-indented-code-g22-g4026-round6,generated-indented-code-g22-g6351-round6,generated-indented-code-g22-g6373-round6,generated-indented-code-g22-g6776-round6,generated-indented-code-g22-g6846-round6,generated-indented-code-g22-g7356-round6,generated-indented-code-g22-g7786-round6,generated-indented-code-g22-g7832-round6,generated-indented-code-g22-g9654-round6,generated-indented-code-g22-g9908-round6,indented-code-after-a-closed-callout,item-callout-holding-two-paragraphs-after-an-empty-item,item-callouts-holding-an-unclosed-fence-before-a-lazy-line,item-definition-callout-opening-with-a-blank-line,item-fence-before-a-callout-after-blank-lines,item-opening-with-an-empty-definition-line,list-items-chained-50-deep,list-spacing-in-containers,lists-after-code-after-a-list,lists-after-code-after-a-quote,lists-opening-in-a-container-after-code,lists-spaced-by-indented-code-whitespace-lines,nested-code,nested-empty-items,ordered-list-prefixes,quoted-definition-fences-over-two-blank-lines,quoted-definition-first-items,quoted-definitions-ending-in-lists,quoted-item-definition-callout-unclosed-fence-then-blank-lines,quoted-item-definition-callout-unclosed-fence-then-blank-lines-and-text,quoted-item-definition-callout-unclosed-tilde-fence-holding-code-then-blank-lines,quoted-items-holding-a-closed-callout,quoted-star-item-definition-callout-unclosed-fence-then-blank-lines,quoted-star-item-definition-unspaced-callout-unclosed-fence-then-blank-lines,quoted-star-item-unspaced-definition-callout-unclosed-fence-then-blank-lines,quoted-typed-block-list-ends,setext-underlines-after-delimiter-like-lines,tab-indented-list-markers,table-header-rows-of-other-cell-counts,table-then-setext-underline,tables-then-empty-items,typed-block-items-before-a-container,typed-block-opening-a-list-item-then-blank-lines,unclosed-fences-before-the-next-block' PMDOC_CAPTURE_REASON='dispatch://INFRA-7437/spec#b-r-words-once' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
   ],
   "inputs": [
     {
@@ -2511,7 +2512,7 @@
     {
       "source": "fixtures.json",
       "name": "adjacent-lists",
-      "input_sha256": "0c438faa9aecf504f22615b79582d1d78a0fc0743bdc855fbc1b0f6aec494e77",
+      "input_sha256": "19de0baa65d0d1657f2fd1400cc54f70e1e72e1e5bf08e68f84ab4cff45880e4",
       "fields": {
         "after_append_paragraph": "sha256:38289e4571c7f30388b023025c5d194ec72e433e724f1b64befeb90b73cd5454",
         "after_append_table": "sha256:c0f54adbdb2e4a2adbae37ad5179a579deb1740290c4345b5bbe64fadc9a936d",
@@ -2522,7 +2523,9 @@
         "no_write": "true",
         "token": "sha256:96d3e7f9c69244133400c46bee2d812e470d78203f28a62ac5f7c00adbc9a1a1",
         "token_block_spans": "sha256:e9a610d58751fe6d051d1c95ba784aca3605ee1fb18c681b109af759aab9489c"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -2559,7 +2562,7 @@
     {
       "source": "fixtures.json",
       "name": "ask-opening-with-a-list",
-      "input_sha256": "95634b499b9730efb35e8a462a84d9516b49bc35ed29b743f8951891f4f086d4",
+      "input_sha256": "ffa8145e970aaec93363ce16e08f3919079360acefab0ed7a2ad933ae68b651a",
       "fields": {
         "after_append_paragraph": "sha256:040d3586915194d3660ffb28dda59e27ca471c644bfe52e84a49e8b1af3936a9",
         "after_append_table": "sha256:87fde75644966b5ffdb9e8ee28676c7aac8a656f8c4de9cc05732aa1f546f79a",
@@ -2570,7 +2573,9 @@
         "no_write": "true",
         "token": "sha256:830ea3ae7a6d0c8ed9336e3226e35fbdda23a9a19e95e21d08f56292b17faedd",
         "token_block_spans": "sha256:3fee06c0d4b8a80e2413190e8303957b312fd8330476a69f716878dfad6e6164"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -2719,7 +2724,7 @@
     {
       "source": "fixtures.json",
       "name": "browser-list-spacing",
-      "input_sha256": "2fe815c0e99a10fa82512c7abf19a093c74d22cf8e577caf0d8bd25726d2eac1",
+      "input_sha256": "42f9c5b051c96091ae23755b4c7b3cd17b34e1c5d7a2402b7fce2a45ccde52d2",
       "fields": {
         "after_append_paragraph": "sha256:8e6ca2eb81556d50409858ef8a840539a1744c3cd09c09fafba6fe9e2b9db91e",
         "after_append_table": "sha256:e4e940f58b4357c8c6b08102b97dbb6900d9ec5604ea186e1ab732b36a764641",
@@ -2730,7 +2735,9 @@
         "no_write": "true",
         "token": "sha256:bc56d7478a312f453c390e278f052bf70db5d00407bbbb48808ff3eb56a17da3",
         "token_block_spans": "sha256:9a18bad65977a931b8fc7b8cbb154159665bd2eeaa83ec8074a6c1e59b1b7680"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -2767,7 +2774,7 @@
     {
       "source": "fixtures.json",
       "name": "callout",
-      "input_sha256": "7b6479b6270daf942340dd2c45822cff06f9ed8c3109b274d36902538a19367a",
+      "input_sha256": "1af87cce94c0688103e69526621aa1452b9f4953023ebc869044c4b57ecee160",
       "fields": {
         "after_append_paragraph": "sha256:886202ec6fd6b39cb01563162458758f8897a3a389e98b6a67f2909a0912eb74",
         "after_append_table": "sha256:f37bfe9a3e437daa6c4446a65e7ace3ea058d5d46be46500619dd9e98805475c",
@@ -2778,7 +2785,9 @@
         "no_write": "true",
         "token": "sha256:d9a3622c36e3dc3fb4d2a1433c45cd232f403665dfde1d790d5dd4c8d08ba9d5",
         "token_block_spans": "sha256:22beade9de5edfe13adccade1e46d0941272100edb26d432b8784da34113e8b6"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -2815,7 +2824,7 @@
     {
       "source": "fixtures.json",
       "name": "code-span-line-ends",
-      "input_sha256": "b89dd1934ac643222f74c64e66df4f066f663524facb34801814e243fcff5821",
+      "input_sha256": "665c60a2ee05b06f3e4f448bed627f897e3287a5118e99572b6a39d70008c6f8",
       "fields": {
         "after_append_paragraph": "sha256:0c067b5f79ac5d4b0d5e4ff44b1bfdf31d4f54f08ef6852336a638fc4e83a5dd",
         "after_append_table": "sha256:dc0877c6889812931072f4ebfde7d5fc817cbfec66852ca903db39337cb7bc62",
@@ -2826,7 +2835,9 @@
         "no_write": "true",
         "token": "sha256:6ed2f43a500ecd3871478e7664fdeabe8d25d780122cc057ec13eb2abc03d940",
         "token_block_spans": "sha256:abf7f8e796fceff6a527f9aed2ce0e842564a5f7a2a6ccb1fdfb0f9f04747de1"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -2847,7 +2858,7 @@
     {
       "source": "fixtures.json",
       "name": "code",
-      "input_sha256": "a05771509062742444317589c2a5f0148ba6d1a59ee753023119ff799796ca64",
+      "input_sha256": "4c8a6243d77045f0c350e31a168102ae43100a7cf08a24b817e5567b878a6d18",
       "fields": {
         "after_append_paragraph": "sha256:c9936f84f00bcb7bc001a8a7a6aaf595f96c65ec0d3920e5201edd19b2cd6e77",
         "after_append_table": "sha256:2166cbac9f27a53c43574d8d27f1f5ca572c41483f27c1145285e8572da4d729",
@@ -2858,7 +2869,9 @@
         "no_write": "true",
         "token": "sha256:5f067881f57ff9322257a3289db546ba91ab93de07dec345adfd63e2ed15e076",
         "token_block_spans": "sha256:3b509288843fc8ca603c49f943279696412723639fce2bca743606687cf9766c"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -3007,7 +3020,7 @@
     {
       "source": "fixtures.json",
       "name": "empty-containers",
-      "input_sha256": "589a0d44dbec394e9637e0e69172001578b8e3eb9873bd7396281b1afda05618",
+      "input_sha256": "545b9e65d595a65b83e5e620b78d43c6388c7a36ddd214cf7586613c311800ae",
       "fields": {
         "after_append_paragraph": "sha256:109dbd051bb334bb6cd529be6bfa1d8d6f74236970015ad98076102a531dd47b",
         "after_append_table": "sha256:60230c6ba1ae43c051c75cd10f5a3fd9a8aa64cf9f76fa0d34612ed7e662cacb",
@@ -3018,12 +3031,14 @@
         "no_write": "true",
         "token": "sha256:a8d0ef703fbd681101f501e31f29dbd4624ed6ae9726564e16f9d5d5ed56806b",
         "token_block_spans": "sha256:cd3b218cd9866db73d118cc0b93c473fb779d76ad748e81cd90d10d4b610c961"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "empty-footnote-definitions-in-quoted-items",
-      "input_sha256": "0d115446663a03581cf139d7180aaf5ad47103f4e244e1dc1c881ae49704070f",
+      "input_sha256": "7f2357f9f8c63af95b01a4178a90ed85307e729e67569910d0609a88bb0b98d0",
       "fields": {
         "after_append_paragraph": "sha256:13df248ff6547cfa3d2c80564e9b70780a87cc1ecdee501434211f6c818f9762",
         "after_append_table": "sha256:61ba4a26dbb37e735ede09a83131458348b39936efd22d021713e0ce060f8549",
@@ -3034,12 +3049,14 @@
         "no_write": "true",
         "token": "sha256:2ebcc3bb9de4ed99664c3da6f430c6ff08c7dc661b2972c8e3be3ec9a488d83a",
         "token_block_spans": "sha256:5ff54c1712b4e630cc5997df7cc7ee3869bff5637c673cb39ad667659cd57c8a"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "empty-items-before-a-block-outside-their-item",
-      "input_sha256": "697b9dd33966bd814d53f013475efa54cb6c157efb4fb4134e031ec4a04434a1",
+      "input_sha256": "2dbe580bf024540c19e976f00fb5ca2530d7cd2acdd1b4044f631d51e5e1fd73",
       "fields": {
         "after_append_paragraph": "sha256:14a0636213157f9abd506d0dbc4b670709df085f531124ecd6ea97ccef8d1cfc",
         "after_append_table": "sha256:779246bdca160d9437edea8f889e22ce8fc7530fb4a5c62b64f2e6f4bb851935",
@@ -3050,12 +3067,14 @@
         "no_write": "true",
         "token": "sha256:195aea014febb6d22762ded957ce7cd3cddc1f9c63fbde4dc77b76a5b8ee2749",
         "token_block_spans": "sha256:17b5f99d26e01d15fed207e4cec415f4531cb6bf9e397388107e6d8225d146db"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "empty-items-holding-the-next-line",
-      "input_sha256": "9c0e92197dc5150f7d4639c2dedf54a05528773c71e75f5a3c1c4b06c3388178",
+      "input_sha256": "3dd73f842483210ff0d6446c6eb370420906652ff2ece83eba0d5dc6de7c7baf",
       "fields": {
         "after_append_paragraph": "sha256:c2a67737ebf126cb114a69309fd00d79e03e3de7c042b9d5e1e38d99d9c45dd0",
         "after_append_table": "sha256:914922c388a0eb9a284fb85de261c1851becd7c88d74da8b3b5f857261ef4d05",
@@ -3066,12 +3085,14 @@
         "no_write": "true",
         "token": "sha256:45719c6cebb971a0ccf6842677ed3edf0660cc49a9e8d0ae5d6f5612d0a18285",
         "token_block_spans": "sha256:306153263cd05dfd8903d755eb59ff572bd7356ab9ce6566141658b58dc2c9b5"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "empty-items-in-a-quote-after-indented-code",
-      "input_sha256": "d77fcbe46e99d2142f411ce39acede43b9c9ef469edef85c84984269e4edd74f",
+      "input_sha256": "47088d2ce182bd2c92d7fec734c5193748270a4115a247626f269c341b0cc3d6",
       "fields": {
         "after_append_paragraph": "sha256:42801288333793daa278402103bdf1a80cc926cc6ad05a96c0ea47d4f82310e3",
         "after_append_table": "sha256:159eae1cd567d68d8b8dd9187d6456d3b53db51fd30ac59c3b2ccc2b9f5b745c",
@@ -3082,12 +3103,14 @@
         "no_write": "true",
         "token": "sha256:f9a574b822e0c8f06e4afae8c09ce283335d5115a1f2e612b2300f1e4772aaf2",
         "token_block_spans": "sha256:5c59a629c3a0b53bd84deb0499769919b37ae31baf0d0e3bb7d9095d39553cdf"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "empty",
-      "input_sha256": "311679b0649c07ee7c6a8547b9e076c78d9a1df62781ce98211287c60a186b85",
+      "input_sha256": "9a8915b289eabfde040ec81b5c4353a688b83b3d1b9930bea70ffd2d7dda16c0",
       "fields": {
         "after_append_paragraph": "sha256:f1c1ca010f36dd05c301620e83f6c41fcf9a18cc3e933d0e0a591b19d18db9b1",
         "after_append_table": "sha256:e492edbaeb3d72aabbf5400d2916282bcad0d74b58a4038d58ef174b7ea87a35",
@@ -3098,7 +3121,9 @@
         "no_write": "true",
         "token": "{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\"}]}",
         "token_block_spans": "[{\"ID\":\"b-000001\",\"Start\":25,\"End\":45}]"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -3167,7 +3192,7 @@
     {
       "source": "fixtures.json",
       "name": "fence-blank-before-the-block-after-its-container",
-      "input_sha256": "29e6b72c7fd09027cf69bdbcff6f29b5a6c6eec12e4a9b2c468f79fa74434356",
+      "input_sha256": "3dc05e151fc7aa73c612603114197db5f154d28ad2856a61129367802534aaeb",
       "fields": {
         "after_append_paragraph": "sha256:e4c5219cfc94f5a3cc88661509b470c08b32df2524e2d5a88f390e971f3bba38",
         "after_append_table": "sha256:287f1df15875e8c1703b8bb7f9c7996440c170907162e94f5acbe6e6df71cb76",
@@ -3178,7 +3203,9 @@
         "no_write": "true",
         "token": "sha256:350b1a048297cbcf912c9f2f4194888a40d17699e6718c4f38219f074eda725f",
         "token_block_spans": "sha256:f1609e369f9db103c3ed73c43ae0c5670c60bc02e5d7b38defbe4713d12af100"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -3231,7 +3258,7 @@
     {
       "source": "fixtures.json",
       "name": "fenced-code-whitespace-lines-short-of-the-fence-indent",
-      "input_sha256": "ead1087b7c3945789cf46dac56ea23567cce82765873bbaaf7fccebc3b898cca",
+      "input_sha256": "7f9ab2bbefc6654c11f8d002e5bbc0a2af6e579ec54c51915f048944ac854f6a",
       "fields": {
         "after_append_paragraph": "sha256:00b21a09b231528543a50d5439691fc47c7bb7e284eb9c43bd7069e72b2402b8",
         "after_append_table": "sha256:e20caec0ce2608b96374cfa69cd93bd98cfba66f4677606f7194030f1323c953",
@@ -3242,7 +3269,9 @@
         "no_write": "true",
         "token": "sha256:eb85fcb73b056f826bd9538ecbebb68f6a643cbdb16daae6881b0a86a613a37d",
         "token_block_spans": "sha256:0a9a59d48da99ee250a095132a492275e150d70041af6dab316478e457370d10"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -3263,7 +3292,7 @@
     {
       "source": "fixtures.json",
       "name": "footnote-definition-ask-opening-with-a-list",
-      "input_sha256": "ff5a6f157ed111a9fc60e3034151fc730a31f9c7d3a366c0d24f8dcfadfcad6a",
+      "input_sha256": "342dcc2fcf89a599419f6f718027e8828ac2620e7364e8d2f82300eed4d078f5",
       "fields": {
         "after_append_paragraph": "sha256:5874eca1a5318ac4eb4be7752d3202a5934bad13de0cfc3d88d439d8d508bb47",
         "after_append_table": "sha256:2b270aa7be83257fa5a1812c2048216963a2d5a15c117ea706455a0c430d10e8",
@@ -3274,12 +3303,14 @@
         "no_write": "true",
         "token": "sha256:6784d98c1a8c4e62a61009f7f9aceeca5e2b1529d3ae7fc509c1a5cb29f80515",
         "token_block_spans": "sha256:8dad63894b026f80d390b8ceb6bf7e5a2552efd504900dfa0089fe1bbbb6a76c"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "footnote-ending-in-a-block-in-an-item",
-      "input_sha256": "2945c4a33e86e42e738c3cc58a4758ab494c65ce2315e251e43eb69b395c010c",
+      "input_sha256": "c22f021d3732e80cfb3509dfb9d4a643524849acb14000059a6c4cd65b45cd26",
       "fields": {
         "after_append_paragraph": "sha256:ba240b440f5a6ec6d550ad3a4631484c12ad2ce2859181f5d522c68d345de39b",
         "after_append_table": "sha256:c2b82348c2bd6c6c3b8c30c123c828ae79deca3ab116837075ca657569ed547c",
@@ -3290,7 +3321,9 @@
         "no_write": "true",
         "token": "sha256:005d82211b6528a2fc5147e2e86a6745db42ad55d7e9b31124ae2fb82fb78601",
         "token_block_spans": "sha256:2681e580619e6ac2c3c9c1c53021b6e2d05cb1d7b79a15fbe2dbb99091be533c"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -3327,7 +3360,7 @@
     {
       "source": "fixtures.json",
       "name": "footnote-opening-on-a-later-line",
-      "input_sha256": "17807dceedbdd22eae591948d89263425d37f2b768d0c3922b03acb180d3d9cd",
+      "input_sha256": "273c3f89d38397d8b97e2ad41d755b96fe433371e23b0ec186413972cec7ab17",
       "fields": {
         "after_append_paragraph": "sha256:e14d9bf1ddb9e2b63d6ac43d808d9264ac9aa164e163f0708658d52a90406c40",
         "after_append_table": "sha256:4108a5254bbafd1739bd218f42145475413989c5e33139e6d37d6fcf2d4bd6e6",
@@ -3338,12 +3371,14 @@
         "no_write": "true",
         "token": "sha256:6dc7ec0ec9711e775a49a624bf2bd9fc0edfcb6c24da7fb051d8a958eaa269a6",
         "token_block_spans": "sha256:8b2c3f0e76337fde9658ab62c4734b3d3e6053bf93670865dc0a15703ca71ea6"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "footnote-placement",
-      "input_sha256": "b53923bae71ffcb3fc5b913c05da11479260cfbd149d829df4f2ec393bfb1a25",
+      "input_sha256": "40f8d4bf836b80b335b28d144d4b87245f1766503a4aa38a0583e00ef7950b25",
       "fields": {
         "after_append_paragraph": "sha256:b8cfbab5c8dd62c076c4a9a00d37259ccc6900ef25167e24f26135f6b93dfc74",
         "after_append_table": "sha256:8800260994cbd59694d0b32a85ff9e0383f6a56d31ba1742f82dc8cc47685b94",
@@ -3354,12 +3389,14 @@
         "no_write": "true",
         "token": "sha256:f1164b2a697d6c089b7f972ec7b664894a1054528e76d30ca7aed9bf586a3522",
         "token_block_spans": "sha256:2e3766fc4fb476489d393408f0d993b148b0a9d819ddab5bb070bce784665b2b"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "footnote-spread-inside-a-quoted-item",
-      "input_sha256": "fdb10fd4acbb977f961970a861a8e99217837db0de9459af48c9be8f1ca0d86d",
+      "input_sha256": "e7cf991ae01aa44f7ceea724f92de5c4918f4d133b69521ed6590c0436d11bf2",
       "fields": {
         "after_append_paragraph": "sha256:5e77fafb43dea043db2cbec8b828aca42e2624c6076f3ce1f0795f25bd19c3e0",
         "after_append_table": "sha256:8999c7a08f374c419b1520989af6471d9ab763eae9f12b9df32f8a9f0317c2f6",
@@ -3370,7 +3407,9 @@
         "no_write": "true",
         "token": "sha256:e45351a6d6d8da8020354fe52a1cbfb67ec1284feefac176cb5c59882d870e9d",
         "token_block_spans": "sha256:11207c42ae07d4881ad4eb69247d46143f93bcd73e94e8f875316cc365a3f9e3"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -3487,7 +3526,7 @@
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g21-g10436-round6",
-      "input_sha256": "6c6e60af3865e9abe3c33e828876c5c253c91b5c6519c51e7877265ecd92849f",
+      "input_sha256": "e99d195b488bf99790f6e36f190398b3c23f538581e87116633a1511b7ed2b36",
       "fields": {
         "after_append_paragraph": "sha256:36a620a9847a111ba3898c3ab7da127070b6a48d7b7eca95f967c6f6402be6f2",
         "after_append_table": "sha256:76d75c60e1e7e821ecc038cb4fbacead8d02d1113c32b7e705719aa304c5b34a",
@@ -3498,12 +3537,14 @@
         "no_write": "true",
         "token": "sha256:cf91debe07c3d3c0c4f270ef8c69f7c4be8d15f68769cab81008c25a8813366a",
         "token_block_spans": "sha256:0ef5a26b68fcc536b8ee9e544d1e58b899dde29be11a0be02bac3ba5f355b8ea"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g21-g11819-round6",
-      "input_sha256": "4927e8196b3b14ec16eb3afc336e8dc7c036980a4e2a8afacc8dd97e23089298",
+      "input_sha256": "aee4ef82dbb95810ed9fc5aee06a5dc801bdb619d321fe4f6d1d0b17c83cc652",
       "fields": {
         "after_append_paragraph": "sha256:ef0f2c247c404708b3f69a9c96bcd60d13817a42762e719b3d5e43a6cbbdc52f",
         "after_append_table": "sha256:1d0b73e5c9248690b3d1a3788f046f3447f88777f414e8788b2ba75702a5da64",
@@ -3514,12 +3555,14 @@
         "no_write": "true",
         "token": "sha256:a0a5716d6694fc58a4e895299f20090c1aa0b2f2f5a080b2921a951092888dfa",
         "token_block_spans": "sha256:43a5cc961a2fcd7e5e0298e8711b88d7f3e377c706f4bc8693c83fb4f44c9e28"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g21-g1560-round6",
-      "input_sha256": "f162338b3fbc3db971b99d3ab44c183430c22fcab1691edd77b22976a2ac6362",
+      "input_sha256": "ef6e8a3f6d58fe96824917878e090b713453c0d0372854d21b2de489178a4c60",
       "fields": {
         "after_append_paragraph": "sha256:3e35518963e3b3db52200ffe4878afda3a4366c360484777b6308fcda5c55314",
         "after_append_table": "sha256:6d70fce4fa68f5af3251c7abefbbf0f61ab37c94ad0572531a19f9db07a0873a",
@@ -3530,12 +3573,14 @@
         "no_write": "true",
         "token": "sha256:6f02b95660a40b99bdc9d90168c7b55664f7ef3d38d5da24eee8662d8af55e8f",
         "token_block_spans": "sha256:aaafb8fb50ab23f4401a30d5304674cb400b9281e6ea0372d1bca8f080b0f86c"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g21-g217-round6",
-      "input_sha256": "ed430f7655f7315757aec685e4b339ba80a05b1db4abc3b65db17134afc11846",
+      "input_sha256": "acdb6a1b5209c40e4be9cd765750e71dfccdf301cddf253336fc4fc50bb69ed5",
       "fields": {
         "after_append_paragraph": "sha256:77c3df9fb3d9dc0107544e82965816f10bcf78cf1040e6dc08933456bbbf6602",
         "after_append_table": "sha256:b3f12ec5e1ce472f2be707d9230323ae85902825dfea8faac5c6ede701b8a448",
@@ -3546,12 +3591,14 @@
         "no_write": "true",
         "token": "sha256:03fc269bfb806eee01f29b8b14a6ed5e836ef437dd534080dc76e675b1707c15",
         "token_block_spans": "sha256:ff5a0324fe882e331a0c9966a36b763fd362911eac5d768694468680ddb22e1c"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g21-g5616-round6",
-      "input_sha256": "30c83ff14d75c39b4ee85e1a6516697c6a4e3b1c0129a21ffb8a6ce7563b38b4",
+      "input_sha256": "91affe57f67d532c889fa0e3e29c90d51bc00779d3be7d5e3d5d25274c9fed23",
       "fields": {
         "after_append_paragraph": "sha256:84a6574b6a4ad3f9940d4e45492d595a9be569934cf0d6a2f8ff485c8d4c336b",
         "after_append_table": "sha256:002a8e652514c3c76a8fdb233c0da8ab1e49ca7b409d56ba09ff39e4cc4a6f2b",
@@ -3562,12 +3609,14 @@
         "no_write": "true",
         "token": "sha256:78ae2cece2420bf63b101a083fc3c6f5b34d08b3670e369d1fa7826847c1ec10",
         "token_block_spans": "sha256:3d2aa81f85c66d9c7ba4f67789bc6adad4203e0c5aef0a58bdb9b2aa52a45dca"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g21-g6243-round6",
-      "input_sha256": "cccf517042966b9da1367df5a4bb976cae9210f5c932781f36acbd2af27c4047",
+      "input_sha256": "99c2db27c2e142d5e129d9a80f98faa6137a3345494266d546595f316a54a22e",
       "fields": {
         "after_append_paragraph": "sha256:78c1a24941f0358dc13dda06cda61cdcfd2158014c58f83a58a3700a70b83f5f",
         "after_append_table": "sha256:689ef1fe67de36e1d4a67505ba1cba16361ba79281d7960876226385d1901da2",
@@ -3578,12 +3627,14 @@
         "no_write": "true",
         "token": "sha256:da35bc61da9b045b3f1b9c6ac0fbbbad426b29b2681774025f192e626a18e903",
         "token_block_spans": "sha256:a98c66537b28ec0f8fc10110bbb7faff45585f32842408b6a0dea99d34728672"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g21-g754-round6",
-      "input_sha256": "9cba607844cc743719d752d3d0f3e35b617dbdb5ffbabfdda830bef5f64cab72",
+      "input_sha256": "1f862ccebb30d853b01f21027b6dc83b6d5fe09aad95a09ed59f4525d89bea88",
       "fields": {
         "after_append_paragraph": "sha256:879d32cf00af191242b18a8defe2b6b50b0e3e0a102d853a57f22b3d83212dc0",
         "after_append_table": "sha256:b9fa0e23cd943183b9af127786899cae4a86155c174bec3b27457fd664315c5a",
@@ -3594,12 +3645,14 @@
         "no_write": "true",
         "token": "sha256:ab301d387d1296d90fd918427387a8a919f7ccc1787394daf61383ab46c0bae6",
         "token_block_spans": "sha256:abdc56aa4c5d41119748e9fdd3fef0d2cc447d2c9261f7d89ba88931130015bd"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g21-g7991-round6",
-      "input_sha256": "bf2d6c0bbb9a7f46d480e1aa2ea0db82c5d4e7e802bae8578f12df35c9898e59",
+      "input_sha256": "679f38e2863c036b1d6beb2e3d9e0697358b23527f083d876349a9568714f5e8",
       "fields": {
         "after_append_paragraph": "sha256:49eaae4badcda48d723a015c4c7d0daad62e5d187b99677c6ff1c8cd67189827",
         "after_append_table": "sha256:692359956e4a2fc8789c06edb8493996defa6a3a2ac7a9bc6676015683ec04c8",
@@ -3610,7 +3663,9 @@
         "no_write": "true",
         "token": "sha256:45d947a6b73a4532901e9ed16a15bcf6158737d3e37a389523c173b6c95a8727",
         "token_block_spans": "sha256:bed45f5565d22ff704fa843e5c4f588b5d4923989a848d950a08e592216157c8"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -3631,7 +3686,7 @@
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g21-g9089-round6",
-      "input_sha256": "8da98ecec0097990949ac8c5584fac66b6a226a2513440dee3f155db45190c92",
+      "input_sha256": "abb603a001a507d258a04b5de9ec1977876217409223914d8ae89dfc20d9eab1",
       "fields": {
         "after_append_paragraph": "sha256:ac7179fbeb03590ec88c8043e876bf0d488851c3f074843de3444744cb288cb3",
         "after_append_table": "sha256:16442534ad4f4c714f66839125066562d75d018bef8c374f661f8a36e489c832",
@@ -3642,12 +3697,14 @@
         "no_write": "true",
         "token": "sha256:165ff5619b8cc25137db1f3e09ca067dd50c6bd4dd15b6f77f23b1f3524ae4ec",
         "token_block_spans": "sha256:29c2eac79d90e2d22118f2f8971b9f165370908260d3c183a393dd3e34587ea7"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g21-g9305-round6",
-      "input_sha256": "74d81e3ad4a04a2487595e79815a05163b36df6d80f8ec42e65f8bd82b40edc7",
+      "input_sha256": "ab5a689f312acb16997d42ed25b4bab5880b1bf11b397132cb7da0dc2c188bbc",
       "fields": {
         "after_append_paragraph": "sha256:14b0853ee5c11d24450082dc5ad9b52afc8c0b9ffe7788c0c4632b528baafbae",
         "after_append_table": "sha256:a33931c6b9e8be4be6132d8ab1009caf51a544c58760a2a03a27fbf6841bf273",
@@ -3658,12 +3715,14 @@
         "no_write": "true",
         "token": "sha256:29b4eea4e551b3e7a8fb0a25ba5625f9d81846067a8eec54c90b96ca22b40251",
         "token_block_spans": "sha256:6c3fb51d744ac723e822bcf7b4e89ab13bb261bcdab55dbf52a9af771dc0e222"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g21-g9745-round6",
-      "input_sha256": "d15c77fd72fd6d3126a302726e931e4f823ede8de23c299e44d4258e2985e051",
+      "input_sha256": "551ac22a87def0d5280b0fbf566b3661cbf3a6a923481daf88102a3189080511",
       "fields": {
         "after_append_paragraph": "sha256:e4a25d7bb70b3604699e5619c63696e1f144cd68b6fa1cae160dbe4fecf57455",
         "after_append_table": "sha256:a934c8e76cc896133df57ecb019894e2e6c3fecd6434732fd3019a0f842479d4",
@@ -3674,12 +3733,14 @@
         "no_write": "true",
         "token": "sha256:be1b8f919a03344220a703e3366411e68e02b7bd295bf99cf6e0a2a945af724a",
         "token_block_spans": "sha256:33b30d9e7feaf031e64179fb01b9bb2527bcaebd0d02a129d982984c292d66e8"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g22-g11512-round6",
-      "input_sha256": "55fb7ad730a0e8d4edb0375e899dc1dcbde1156e51bdd41887630190db6a46fc",
+      "input_sha256": "7f06c2cbdaf38ec8002b7be721c1aaa47d2267cf2a61e3cd0c46f0607ce2d5cb",
       "fields": {
         "after_append_paragraph": "sha256:b31585c067cec68f9109df3b52d712f91042ad5b0eee80e52bbd743a11b56fe5",
         "after_append_table": "sha256:eedd8430f38f36a3c495112269227327ffbf573be82718ef4c0eda433d564337",
@@ -3690,12 +3751,14 @@
         "no_write": "true",
         "token": "sha256:1db633e40d9a4f03c49b356ff2b56fd5fe5329cc815181192d112ffc6804bfb5",
         "token_block_spans": "sha256:6c86910912fa405f538b5d6952a7dd7294156cefe389e398573fcb3aadbd665a"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g22-g1471-round6",
-      "input_sha256": "d3f3222e1aa1b9af803a460b204c2660e993f7bb9bd652d242af9d7712890a9c",
+      "input_sha256": "009051abc34d2f5cc5cfbd151665bd90b3e0833e324867ced785018784f6b508",
       "fields": {
         "after_append_paragraph": "sha256:c0a4af7fc52ada49401b8fdb43572a14b696ede6beff2febb003627e347d8eec",
         "after_append_table": "sha256:07ff30249f2a57161056ba98de50905d8ac5fefcd0746482753262ca605b6fa5",
@@ -3706,12 +3769,14 @@
         "no_write": "true",
         "token": "sha256:739a84bc3d527e586f7746cc01e0119aa767a9c8660514272a0a9877c57f5ca1",
         "token_block_spans": "sha256:3caea3b851ed218d4eb92d33ed631b8d106ff4752dca1532fbf91b8ddca115c4"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g22-g4026-round6",
-      "input_sha256": "215de1ddaa97c1b933ec28584a60dba4f6246ad65908bf12a7d14b1e6011d829",
+      "input_sha256": "70c91f75f8a4b3e4aad23c24c606813feadd8850d06fe3946180b2f1bfde7bbb",
       "fields": {
         "after_append_paragraph": "sha256:fabd55dc269681d8ec27dbd93a41de47da890f8fbc900dfebe6cb63b40dc2fe6",
         "after_append_table": "sha256:300c391e25388171e693c828ebce7c66c4ce9403b37142a0a657c862535e17da",
@@ -3722,12 +3787,14 @@
         "no_write": "true",
         "token": "sha256:345a29c5fa52281852c9721045b5f34c6ac0bfeb840288c1b8162696ce25e3ec",
         "token_block_spans": "sha256:579d9c9bf4feef2de81ab4b9c7e9d32b1c47da1c611a6a6d8e6d2c257428a8a2"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g22-g6351-round6",
-      "input_sha256": "5b7a5556ccb54536ee8a2926e13273c0d8c749ef8fb003a451d4eb833b59a06d",
+      "input_sha256": "60aebcf544effeec0422fd10f9ed7086eee5e38cec478d4a0f202d2605e851c2",
       "fields": {
         "after_append_paragraph": "sha256:beaa25cc519bddadeb0f334d247d876ab16b90dfdd7be8b5b8458c2c6a337e16",
         "after_append_table": "sha256:03b47e1cd1b5f8086ed1ea5e09bb273724cff0122b36fb44bed6cfdadb27976a",
@@ -3738,12 +3805,14 @@
         "no_write": "true",
         "token": "sha256:201fac13fe807b59bf75713c51e7d1c06b70ced3a10bdc66b05d847ec4c65ee2",
         "token_block_spans": "sha256:4e61b2dd108a2ed0b00a43cd27d555ad4b761abf30b552528cd65268cac9a152"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g22-g6373-round6",
-      "input_sha256": "2284cf03d0971bbc39a8872c32be914e7de77cf3dafb2db63fb76da2169dc65c",
+      "input_sha256": "4d6968a3887dbb03749d1c3871d85205990ae1b0bcb17ec26e30aba9d2907712",
       "fields": {
         "after_append_paragraph": "sha256:9b6b61bc9e71345667be503b69fe9c24cb48d66cb6be2033dab206b3869d3192",
         "after_append_table": "sha256:999632f5b99c2912986bdbea053b1f0add67cbe095566aeced8b80b1075edadf",
@@ -3754,12 +3823,14 @@
         "no_write": "true",
         "token": "sha256:b50a740776ccef8ba2693036c952a4ddea05104978954ea4e88bbae2289ad4a1",
         "token_block_spans": "sha256:4744c89e0b12eada68a7c75c6c4272586f46bcbbfb3157bd0f24b24d61f846d6"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g22-g6776-round6",
-      "input_sha256": "8d045df2bc390992a8bc2dda6c3b4890dde43a5ee55e487c34439a0c937eff6e",
+      "input_sha256": "9850d5ea83b68cc34736fe11ad48689a228d459cdeb03a184c830257613c5103",
       "fields": {
         "after_append_paragraph": "sha256:46f5e46c32b41037dbc5657f461d6213b50fdde57864ab79d77c768321a2929d",
         "after_append_table": "sha256:84ebc76ae927d6f3e103b6afb51b367ce98df2e2a2780813d9c4eb017ac777ed",
@@ -3770,12 +3841,14 @@
         "no_write": "true",
         "token": "sha256:faf3996696edafeacf3e11ad1cd14737d94610f66cb7f8c623bce770725ce245",
         "token_block_spans": "sha256:3a0af854415fd0fa2f1a2cefc0e54a7b0f85be02cb2c9185561884ac39fd3258"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g22-g6846-round6",
-      "input_sha256": "03ff93d02f2ca2d82a0db6506309dc32d2ddf8deb4d7385972d96cb68f04ad9d",
+      "input_sha256": "d5b0415c2401a742c6db0bc92a03d7f46e5af5253dbbd9d16265e965633bd87e",
       "fields": {
         "after_append_paragraph": "sha256:24ddd3755fea3ca3178ad09e4e11003ebbbb5360b8620677f6d1d2aa66d66914",
         "after_append_table": "sha256:92fbf2cf5a73977fb1f305c20cd640b9df4ec1b4a88dfad098144febbd10a1d0",
@@ -3786,12 +3859,14 @@
         "no_write": "true",
         "token": "sha256:a938a3cd94b141dc4c33f24a23152bbd20db2e4b400de6defb9d4c19564f4569",
         "token_block_spans": "sha256:af0a6220606cc719ed77c36e5e601530929da78905fa655006cf1a752a51bbd8"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g22-g7356-round6",
-      "input_sha256": "33c87ae2ad62ec07cda3e468f9d4668adc67e7cd4471fbc98a5a073147fb9728",
+      "input_sha256": "0a70d5df9ed637e543a88651161cfbdda998e8eaf95bdff216aa4b847190682e",
       "fields": {
         "after_append_paragraph": "sha256:2f6053e7763dcf24e10d4eab9fd96076a4343757c0fd45625befa2c3bd90ae3f",
         "after_append_table": "sha256:6573931b8fab66bbe124801f1f5d4e219655a5d091b17de829968a9c03957669",
@@ -3802,12 +3877,14 @@
         "no_write": "true",
         "token": "sha256:d35bd1a4ca9c09496fb01977969e97dc2724248e08acd12c7cb2d573906dbf3f",
         "token_block_spans": "sha256:364b5b8a0aa068ded2daa9f0dd885f29af0f8e90121cf258ccd7e84612342bb2"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g22-g7786-round6",
-      "input_sha256": "cd005ca85efbdc7d87193b36156a5559382a567e1205d74157eea34dc04125ed",
+      "input_sha256": "1226703ece1e0ea564253c03cd2fb825f09225a26edcc506b822f7f1de56931b",
       "fields": {
         "after_append_paragraph": "sha256:316da23ae200ab625b4548c80d6f4a2ced67549ba34f0b6599fb5fc62d9599b6",
         "after_append_table": "sha256:f373b0afdb5d8a1a8fe6b18bff17b62416bac82321304daae3f65f0ce56e9587",
@@ -3818,12 +3895,14 @@
         "no_write": "true",
         "token": "sha256:bd4804dccb4279fe12fb7e669d6a05f3722050320ed32d668fe4867d4ef425f1",
         "token_block_spans": "sha256:b1ffb307155401c92d838bfe1da9ca44f6c8b9c2a35e9c6dfccb886dc91c326e"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g22-g7832-round6",
-      "input_sha256": "6d81a1b0257b87423a160cd3bb287546451c42b64f0a00d502abf18472452dcf",
+      "input_sha256": "7c82c7b0f0daccca13e4f60bae630151b2f899c154d4cd4df4200cbde5be936b",
       "fields": {
         "after_append_paragraph": "sha256:179fd94952ed914026735e8a5f44434eb64dc65ab1d862b43657c77fa68d756b",
         "after_append_table": "sha256:bec2f7ea8d4cf202ff8d4de295a3481d162ab580ffbc2be805d604cca82b03d9",
@@ -3834,7 +3913,9 @@
         "no_write": "true",
         "token": "sha256:649a401ade4fa4729bacd6e2b3da1484d9ce5fdbaa348ff0e1e201f771a36345",
         "token_block_spans": "sha256:572b21dd35bd76290b3802255aaca0cb5eaefbf5529fd62ce8e4ddbc5dd588a2"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -3855,7 +3936,7 @@
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g22-g9654-round6",
-      "input_sha256": "3ef90f785e4eb7f1a32151d37ae3747d6e25b932cc080301198e3f3cee2597e6",
+      "input_sha256": "d40c4fe72dcf7c32adff1bfb332f5740144dc008ece67211251743926dc65fb2",
       "fields": {
         "after_append_paragraph": "sha256:4c2562ac4a4997068873e871e51646d3e1a371965d4a02abea419832725553a1",
         "after_append_table": "sha256:188f2f3dbe755d12a6e3c20bc8edd436907aa94d22f9cdd787302265b380d4fa",
@@ -3866,12 +3947,14 @@
         "no_write": "true",
         "token": "sha256:52fd3116938b987690d40ea113456b1b19c146f186566b1834097f679f5417c3",
         "token_block_spans": "sha256:e4475e8db57728e41fb0b8c2d72d179bbd1cdcb29c225d66d0936e722d7cf969"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "generated-indented-code-g22-g9908-round6",
-      "input_sha256": "18d7dee869734a2316710bfa8cf6dcdfb87e102299775cc1f1b83361253533c8",
+      "input_sha256": "eb939a9c158c52ebd6f6bf79f81bd4eb24c69f82c6902c6395b9a41f44156454",
       "fields": {
         "after_append_paragraph": "sha256:e82b3823d07a66af7db0ae1cdc1b1c6499c4572ab2fad755339329328c08ad4f",
         "after_append_table": "sha256:1c515f27d07452b4b3d2849981b28f9ab0bc615d870938547e3dfac0df8a9403",
@@ -3882,7 +3965,9 @@
         "no_write": "true",
         "token": "sha256:8009e7fbceddd97de11ef3d0d3f6e0063e00f915460226a9ebabf1dd723b41bd",
         "token_block_spans": "sha256:5233a158a72bdbd97a03b513e2d0c69e48130d15168050572f0b05c762891d08"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -4015,7 +4100,7 @@
     {
       "source": "fixtures.json",
       "name": "indented-code-after-a-closed-callout",
-      "input_sha256": "9b8458a91253d491508f5008c510db36289cb96cdf370cab877b633cfda47a75",
+      "input_sha256": "d7a1e820f4e6d396b266765461e0b809f38c94414acdd60bde494f83b114f7dd",
       "fields": {
         "after_append_paragraph": "sha256:ed6aecff270c2af7ba47642d3f2fecc8d7bfd6fc505404681a580c01c202dc4f",
         "after_append_table": "sha256:e9f8cdb0a27be0cb65866bfd047555a7369961f4ff4c815c7a968e4dedf64d33",
@@ -4026,7 +4111,9 @@
         "no_write": "true",
         "token": "sha256:07ab18f71e4887729ddf962814fd66e5b31f1ed0b92f83cee0c250cb224ce56b",
         "token_block_spans": "sha256:026d5c043d9e5a3064904f538751853c74c40d65cd28d1d8a391d8090b0b891b"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -4143,7 +4230,7 @@
     {
       "source": "fixtures.json",
       "name": "item-callout-holding-two-paragraphs-after-an-empty-item",
-      "input_sha256": "b6c20eebed17ce2e526085ae1c58ee5e6553adc4099d32543db44eb3ad797a33",
+      "input_sha256": "6731b5aae3341a055cfdaa9e55f622f66058fb190f8e4d6e7fd4026f1801ccf9",
       "fields": {
         "after_append_paragraph": "sha256:da64a63e0438119ec3489ddc74ef6d4d5dd05d627354c8f6c9719a7f398f6747",
         "after_append_table": "sha256:22063373ef9b2d571baa227b45a73b9ec0dc7e9ce5c7599e002e694e71b51cf1",
@@ -4154,7 +4241,9 @@
         "no_write": "true",
         "token": "sha256:b040715f7371abe7dca13ff9ed3d461f7a824d1dc9c34235d1c22c95e94f5054",
         "token_block_spans": "sha256:b272aaf99deed6291e714df38c5cea82f6a203bf8a0f2ca2328c0991e71a06a8"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -4223,7 +4312,7 @@
     {
       "source": "fixtures.json",
       "name": "item-callouts-holding-an-unclosed-fence-before-a-lazy-line",
-      "input_sha256": "dae7b2c28f1a641bdba104fcc1456b952f49f1a327000de795cb9442240f71f5",
+      "input_sha256": "7442279388010d769de154ccace22dd595623a9289817d436abc52d1d61dcd30",
       "fields": {
         "after_append_paragraph": "sha256:5435643a5dd8692c584a03c73562e0a93dc2098f1490d08ebb53f1886d550085",
         "after_append_table": "sha256:8d4fd6a41984f101f1f8575aa5976fa12f2e60fe3f8ebaddda205a4c1464c3b0",
@@ -4234,7 +4323,9 @@
         "no_write": "true",
         "token": "sha256:47d31bb8d89563e8df61ee73e1507128ab9dd1677c04ec19d07cf41656195102",
         "token_block_spans": "sha256:51bd833cf34918cadcf06d1e0325e8228e3032649087d4657fbb7ee4b56cbe22"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -4255,7 +4346,7 @@
     {
       "source": "fixtures.json",
       "name": "item-definition-callout-opening-with-a-blank-line",
-      "input_sha256": "bd526f1bc7c35218f81ea74bafe1b11820ded012c229e680a4de4f5eb0430393",
+      "input_sha256": "ada40e7bd6d1bb49e7724344ce1cf7ac35016260b173d44377c1baaf3b7b089a",
       "fields": {
         "after_append_paragraph": "sha256:ca896be937d950d9a22d31a91737781c51743066dc9b1bf49be06b6a05d6c40b",
         "after_append_table": "sha256:6a399889ca64a444949851bf7f7525600b9be961fd782864edbbfd672c0979c8",
@@ -4266,12 +4357,14 @@
         "no_write": "true",
         "token": "sha256:bb06328f8ef2399f3fef850ba03c5029437bb8d2f580fade251f541a7f05750c",
         "token_block_spans": "sha256:62be427bc38c213422e092b845391fd65b160da89e9e6e8060e7735c4f62e925"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "item-fence-before-a-callout-after-blank-lines",
-      "input_sha256": "6de206b59598024bd774814bc40f6a6819775f0df5509b419bd520b0793d8af3",
+      "input_sha256": "0fb1b42f3ad1a23e9f7a32aff4f37f1ac2380e7962388989efc5aff713a627ff",
       "fields": {
         "after_append_paragraph": "sha256:f82cb8805f85d64177f0b46ef2bc7214a6aaaaae7de40af368cc7d330e0cd7c3",
         "after_append_table": "sha256:a363287b78a2d043c7cdbe33369da8ee2a96f1533b0956bc1dca2beceec50702",
@@ -4282,7 +4375,9 @@
         "no_write": "true",
         "token": "sha256:ab1772dc9c73f7312afcf86979d9ee19bb2b5583efdd4efdce6320ec11fe2a90",
         "token_block_spans": "sha256:3bbaa1948fe311d135bdf0b230fced8566365908fec9215f041d1e6aae1fb803"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -4303,7 +4398,7 @@
     {
       "source": "fixtures.json",
       "name": "item-opening-with-an-empty-definition-line",
-      "input_sha256": "751b61d44aeff4c43fff2adc89b05d87ad2def80c6c4e0c62ffbf5decae90399",
+      "input_sha256": "7e93d97e90d5e12a52b2a30ea733b52cff224280f4d2daf0b3124ead5e30120a",
       "fields": {
         "after_append_paragraph": "sha256:5fcb6cd97fac7df8374bcea0544c8de4b1dfebc98668c5db3b0a9f807fb069c2",
         "after_append_table": "sha256:43ea0c69132e67b643dc3b97d6ecdd57d2fdb93ebccfc39df11903899a974c7b",
@@ -4314,7 +4409,9 @@
         "no_write": "true",
         "token": "sha256:23ee235b9fc98379c099804476c276a9fbf94b79d0c04d9c911e07d14ae55f29",
         "token_block_spans": "sha256:615118fbd8b6798a6bdb73415f02e13d382952054ba9a0312be01256d4b91b22"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -4529,7 +4626,7 @@
     {
       "source": "fixtures.json",
       "name": "list-items-chained-50-deep",
-      "input_sha256": "44a67f221ae9fc100600f268fcbc3744d4cac951cdfaa9848debd12a5277aaba",
+      "input_sha256": "edce83dad6118975add812e9d0d92f6ad6b488ecf44f30fb3cee2417bdc4e852",
       "fields": {
         "after_append_paragraph": "sha256:98bb0d74471c04fe4e7f02853c9877ce1adfe80f4e4f4caf398ebc3991430b91",
         "after_append_table": "sha256:30c1e9256b825ddb4143fbf9b74980d6b9eecacba03a64acab37d87add311858",
@@ -4540,7 +4637,9 @@
         "no_write": "true",
         "token": "sha256:948f036147ba3c37258176f278f91abe8cca9fd61f272fc7c1f53ae909bd7524",
         "token_block_spans": "sha256:69f1329937d8969d25b37033b02403a2018a079028030900786f56b5b32707b3"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -4577,7 +4676,7 @@
     {
       "source": "fixtures.json",
       "name": "list-spacing-in-containers",
-      "input_sha256": "5bb9aac229d31ed3abb3113ad9750e4bb141a8258af4f725aba8c1025546fff1",
+      "input_sha256": "2a1d065a6d43ebf96cd1c204c07ae9379267dd6b3d450fa99814a32cfab8e3b8",
       "fields": {
         "after_append_paragraph": "sha256:bcab9b48ccaa4680749a5212057f9f80463c98731a2fd5a83370da27974081f6",
         "after_append_table": "sha256:f74d5171145bc79a331025bc98df10cda5d784b51578f9ad9623043142087e9b",
@@ -4588,12 +4687,14 @@
         "no_write": "true",
         "token": "sha256:da28ecaa3572431bf6185f93200e4768647f300a710537e0483fd32ec603353a",
         "token_block_spans": "sha256:c14d9c8eda5b9cdc2dc41118c48d4e9fee30fc85bfd457ad808903da2ec80142"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "lists-after-code-after-a-list",
-      "input_sha256": "d373849067542baead94a12312c03d17e93b4635e92598d09e1c075fdc3c515b",
+      "input_sha256": "37c14bf835cf34e47f920bd8414f8cb1ecc4b3ceb3572c9cb2a6373e2de645b9",
       "fields": {
         "after_append_paragraph": "sha256:49df4496d78c5d073ba9634b696de4d1ce4ffe37446d9467daf8c0dc450178f0",
         "after_append_table": "sha256:bdd3b3355bff07ba688ffcb4974aa99d11b61e232e193a4d60b98c5b1f2f1f77",
@@ -4604,12 +4705,14 @@
         "no_write": "true",
         "token": "sha256:77650c30016d44d09b37939d5668ac53b613bf513499950dfc26a4be88d2b656",
         "token_block_spans": "sha256:cb6c9b673f47181d2893d2be2de827ca30a0fde8f75b0b9810ab2847adff23f1"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "lists-after-code-after-a-quote",
-      "input_sha256": "b5a84701c98fffbd1244ceff3c56c2287b91902a90a831fd46b276071aa86514",
+      "input_sha256": "71e39c2c3d8cfe691123f305860bc2110b6fec0941e92a16d92e52002caff2d3",
       "fields": {
         "after_append_paragraph": "sha256:3b0791c5a76c3f89a52c430deefd04318149c1aac5926e8eaa4841d757300535",
         "after_append_table": "sha256:1819e2a4c8c74b109d17b3333bd63fec2511ef8fb8c4beb4cbe21481cad594c2",
@@ -4620,12 +4723,14 @@
         "no_write": "true",
         "token": "sha256:57002cc648f123ab1989930663c994cc0d51b01567ea73ecfdb4878fe7624387",
         "token_block_spans": "sha256:e30a6c464be8f2065be7e8c87788d2a81d6e450a493992f34270a38d090cbbd5"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "lists-opening-in-a-container-after-code",
-      "input_sha256": "896e70bfa35e985f84f7d649610052504380fe75897a579771a0d6b840eca816",
+      "input_sha256": "3892046ddd586fdcbb4b8804c29bcc96e79074fe57324ccb23f80982e5f4203a",
       "fields": {
         "after_append_paragraph": "sha256:dd96b81cc2ba7b4948bd3a83b6c783ca495b13842057f7624288dcc4da8d3d28",
         "after_append_table": "sha256:8efe6a64c94a048e28f65cd065dd0abdc34d6c72a9238cbf5d73889183539a9f",
@@ -4636,12 +4741,14 @@
         "no_write": "true",
         "token": "sha256:c9b59671953af5d57d307010596de7780eaa50cc7a20732abfbe52238f1bdb6b",
         "token_block_spans": "sha256:faefa5725a10644c38cf380393d15ff1d4eb63b84d1a6aafe0a4f273dd923a05"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "lists-spaced-by-indented-code-whitespace-lines",
-      "input_sha256": "847ce981f0822aea68087ae033ecd0efcf94f98b6bf0a50d4f1a752215f3cf4b",
+      "input_sha256": "0190981a33de846ef400bdbe8c8b024bb4f073aef6af6f28484cf1ebcadec66a",
       "fields": {
         "after_append_paragraph": "sha256:51c0ade3f6265a53e610b61c7b28baf80bb22872a620b9cd1b2d5fc24351484b",
         "after_append_table": "sha256:281880683f2ccdbe75c740cc0f17b428131c4edb8a1119eebbe91b0863950edf",
@@ -4652,7 +4759,9 @@
         "no_write": "true",
         "token": "sha256:865494c3baac517ccf31822cd094c0780dc68a137f5172ff2b6ca8e7a13c1464",
         "token_block_spans": "sha256:c81bbc23ccfcf688cd5799362f73649c036a2adc7cd005e9a301a80f3db5a262"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -4819,7 +4928,7 @@
     {
       "source": "fixtures.json",
       "name": "nested-code",
-      "input_sha256": "c8afb935b3bc18aab1394dbeb445d55bb20a33d6798cf8b504da70b75c7381b0",
+      "input_sha256": "ef244b323db6125bd20e7daf6fa090228de9e2e2e89eee25fc6f60d72a9f9162",
       "fields": {
         "after_append_paragraph": "sha256:2cec92cd13dc2d2a938ca072bbd2b915b846788d0078472037d26af37f3c976a",
         "after_append_table": "sha256:ef9efa428ecf85aa49e0053a40d4385983581665be2bcf36c1f4fe1e5cb9f9e2",
@@ -4830,12 +4939,14 @@
         "no_write": "true",
         "token": "sha256:62f9e59f7d99ed4dbc947d026eb67168e35f8b4969ada490cefeb99af69e116b",
         "token_block_spans": "sha256:493ebb1132ee46bc3063c39446b3a8fe7206a77fd12dcf285c890b2d684da34c"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "nested-empty-items",
-      "input_sha256": "8e924227e8cbd8c2733ec6401f3ae9da26822bf0def02b81c7489eec70d4427d",
+      "input_sha256": "9d1fb5641433e77d1b22c1ef7919194edd50caf5c73f4e484da37c35b69d6394",
       "fields": {
         "after_append_paragraph": "sha256:7d39a00420363899da818e0e33cfcc6b7cf9c8b36904a1dc86b11ef72466bc2b",
         "after_append_table": "sha256:2f0d24816e5e9672f7acc02487649ccb054137d90486d0ac8cc3e3aee52fa8f8",
@@ -4846,7 +4957,9 @@
         "no_write": "true",
         "token": "sha256:eea59ee110c72a9ba5f300feff6ee10208b01e54cd4e1c221cdd9297a709509a",
         "token_block_spans": "sha256:174d9a691d10d87f2da6b5202c16c0f632d5dc57817f70af0c1a4066f8e74667"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -4947,7 +5060,7 @@
     {
       "source": "fixtures.json",
       "name": "ordered-list-prefixes",
-      "input_sha256": "a62d8dfc5b4f28e389b1540bf189d9cdab33918f1d36a42318d44de698c8263b",
+      "input_sha256": "5f772476e06577cd2004eb85964bd88cf01e7db274c55e5cdbedc3ba17a80ac2",
       "fields": {
         "after_append_paragraph": "sha256:3bad7c56e683a571a5592315accf52eb424b252061852b9e993b57c90054b7a1",
         "after_append_table": "sha256:2050b530a2e404400d9d04ddb4c7e38bfe577dd8f00dd56b4ba24b3eb3e013f6",
@@ -4958,7 +5071,9 @@
         "no_write": "true",
         "token": "sha256:e30411f37250262931c0b32ae2b41184f55f659a02c2fc93d3bbbeaed2e0d3ed",
         "token_block_spans": "sha256:d6c496807957ef59599ce3d1cc14e9578c32d5a87c83a5150b6787731f8e2094"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -5043,7 +5158,7 @@
     {
       "source": "fixtures.json",
       "name": "quoted-definition-fences-over-two-blank-lines",
-      "input_sha256": "ba42df255385248a7818629fb54cde7763b60500de5ec71a739f046fac6ffb8b",
+      "input_sha256": "29222e721792ebf187a5e533af9670cd892e5fc7b4578602a3a9350cccd0ce98",
       "fields": {
         "after_append_paragraph": "sha256:c0a893b0ed7dab35dd0a2ebcbed835e3b6bbab45848e54f726f49b71c0753cc0",
         "after_append_table": "sha256:da182517aada437ee7d11b2e9d5092ceca231cb28124631935858fca31d0c46c",
@@ -5054,12 +5169,14 @@
         "no_write": "true",
         "token": "sha256:59825c04101e1e9edaf89fa5bd8bc6f1e522cd87b0aa479e5fcbf5ba641639db",
         "token_block_spans": "sha256:6b97c57fae035cb25716c64a67db5605413beaf8e9e9a7c8b51111cb54b87563"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "quoted-definition-first-items",
-      "input_sha256": "3ad50ecc8e53ffd495e990006f04ba71fdeb916385eacad9b9b3df8dc5b76522",
+      "input_sha256": "f219c75d9dd7f3acbbb214cd1547aa7c8232c518cb62516f8801f16cb1cd75ca",
       "fields": {
         "after_append_paragraph": "sha256:78f9afa5caa185bfe64021fb310ae49e0c16f3fd2ea68072da3122bd4f06ff3f",
         "after_append_table": "sha256:446f594825039bceb5e083ce835751b8789662b6b06e4dbb12383ac043386b5d",
@@ -5070,7 +5187,9 @@
         "no_write": "true",
         "token": "sha256:1d46297710abe90e2aebab91cc8dda14a040cd34f9c3cb199eac52588a68d0ab",
         "token_block_spans": "sha256:ab0553efde15d0bcacabeab081325e02e922fc37b67031522df5ff5e4dcdc001"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -5091,7 +5210,7 @@
     {
       "source": "fixtures.json",
       "name": "quoted-definitions-ending-in-lists",
-      "input_sha256": "6c64188011d6244cb68eb296a60d7dd1dc2168ec9e7c863c1a7e8a2107bd8544",
+      "input_sha256": "626a21416f7ead32b56d8a8f1fb486f7f25d21873b5a060b4f1e7e6756fb7ef8",
       "fields": {
         "after_append_paragraph": "sha256:65f83370d604bc69f8b08edf871b0972b2c8b6c476582516b4e90372c4ff689b",
         "after_append_table": "sha256:c7477f6330ff7e344f44a12635b5a955b601c8631e6be7ed427165551f18b2fd",
@@ -5102,7 +5221,9 @@
         "no_write": "true",
         "token": "sha256:7d4a78ccf6f865de6ca6b784120f2c9130ee054908aae043cd19f304953f720b",
         "token_block_spans": "sha256:9a2d0ca123f677a683c327bf4ed88b0bddf9b38ac0611b0145fe1067e14f030d"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -5139,7 +5260,7 @@
     {
       "source": "fixtures.json",
       "name": "quoted-item-definition-callout-unclosed-fence-then-blank-lines-and-text",
-      "input_sha256": "d2b3a98cbe41663f95f31756f22e7b4a1ba45a35f5b3076c5afe258bb584e82f",
+      "input_sha256": "217cc51524966cd86d578870d478c3410dcb942c759d9f7cb91138a2aff0737b",
       "fields": {
         "after_append_paragraph": "sha256:a283a212be0f53dcb5a7e6ddd7728e326aac61e6928e228fe4c7af5f867b0bcf",
         "after_append_table": "sha256:56946aec96ba279c0676dcbb0afa21ae07faf675b87cce8619212e0860c63ba7",
@@ -5150,12 +5271,14 @@
         "no_write": "true",
         "token": "sha256:7b877e2c807c570404a06cd233a4e9e48fcdb055abac5fbf9767256843f4288d",
         "token_block_spans": "sha256:8658009b5224c6a4da062c9ddb700f072065d2387b03adc9b22ce4d804aa4007"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "quoted-item-definition-callout-unclosed-fence-then-blank-lines",
-      "input_sha256": "098110c957f3cf83fef848057aeefed2027f0b782b8f841fd9ac2f597b033b76",
+      "input_sha256": "15c509d49033eaaf7a44fae933df4cfefbae48800f2046f853dd0b870677717d",
       "fields": {
         "after_append_paragraph": "sha256:9a0dfbc24532f86753d3dc998df113373843b41b3a33c8ce918c4bd1b05d6c81",
         "after_append_table": "sha256:bdf01d9005773f219ac22701045561677f7cfc3de896abab53c6a0a425fda295",
@@ -5166,12 +5289,14 @@
         "no_write": "true",
         "token": "sha256:f53b7eaab8e745109d53a8a2513fe653c201c07c314ad661d14a3f9fc3485ee1",
         "token_block_spans": "sha256:6c0d20a636f41300aedaacaf11580e3383ab6fdb626323186ea7d47a6486625a"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "quoted-item-definition-callout-unclosed-tilde-fence-holding-code-then-blank-lines",
-      "input_sha256": "6e77aaf0d5ca6ab86349279cf97289e3f0a77b2898bcbf8dab6a78f7f4e902fc",
+      "input_sha256": "e1ea9ec8e7f47749b269af9d0cdae654c4918c906a915b91719d783095a065ad",
       "fields": {
         "after_append_paragraph": "sha256:6464ee4be4a698433563a850459c84ead420866bf31119492e3a8f1e5d893759",
         "after_append_table": "sha256:46fdf05e10226616e6b1cada07b5de44534dd8e1ef4ab66ac66efd08d923205c",
@@ -5182,7 +5307,9 @@
         "no_write": "true",
         "token": "sha256:3d29d331fca066c33f53bb6d75bdf79b1df1332e8c50a30d4b5671173fc28537",
         "token_block_spans": "sha256:a362d9d5e191bf170ddf16824f2fc95a9ca5d463b583a47179f27d76d659e84f"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -5251,7 +5378,7 @@
     {
       "source": "fixtures.json",
       "name": "quoted-items-holding-a-closed-callout",
-      "input_sha256": "5c685615980e0c2320ed8db3cae9883ee4843b7882cf46e9af54f72308bbedb7",
+      "input_sha256": "df57eb9e9f23ab18bf5546b5d88f42829af0b3ed3d2c760599166609bc974706",
       "fields": {
         "after_append_paragraph": "sha256:0e87e62a433f4b88e7c46e71faf69d33f45311043e6a95e5fecf89eacb0df964",
         "after_append_table": "sha256:5c47f4aaa500e9cf1b3950c59a4149a7cabedfd58ce77972969c9ff3419de956",
@@ -5262,7 +5389,9 @@
         "no_write": "true",
         "token": "sha256:ddbd36967f7d0dc0fa0ad6ef45b60b82857faad3025ca020d86c8f60c70bbe48",
         "token_block_spans": "sha256:b77780852db3a8f71a6a2bdaf2ce32f5629d0c20384b71867987dcf826551f0d"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -5315,7 +5444,7 @@
     {
       "source": "fixtures.json",
       "name": "quoted-star-item-definition-callout-unclosed-fence-then-blank-lines",
-      "input_sha256": "098110c957f3cf83fef848057aeefed2027f0b782b8f841fd9ac2f597b033b76",
+      "input_sha256": "15c509d49033eaaf7a44fae933df4cfefbae48800f2046f853dd0b870677717d",
       "fields": {
         "after_append_paragraph": "sha256:9a0dfbc24532f86753d3dc998df113373843b41b3a33c8ce918c4bd1b05d6c81",
         "after_append_table": "sha256:bdf01d9005773f219ac22701045561677f7cfc3de896abab53c6a0a425fda295",
@@ -5326,12 +5455,14 @@
         "no_write": "true",
         "token": "sha256:f53b7eaab8e745109d53a8a2513fe653c201c07c314ad661d14a3f9fc3485ee1",
         "token_block_spans": "sha256:6c0d20a636f41300aedaacaf11580e3383ab6fdb626323186ea7d47a6486625a"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "quoted-star-item-definition-unspaced-callout-unclosed-fence-then-blank-lines",
-      "input_sha256": "098110c957f3cf83fef848057aeefed2027f0b782b8f841fd9ac2f597b033b76",
+      "input_sha256": "15c509d49033eaaf7a44fae933df4cfefbae48800f2046f853dd0b870677717d",
       "fields": {
         "after_append_paragraph": "sha256:9a0dfbc24532f86753d3dc998df113373843b41b3a33c8ce918c4bd1b05d6c81",
         "after_append_table": "sha256:bdf01d9005773f219ac22701045561677f7cfc3de896abab53c6a0a425fda295",
@@ -5342,12 +5473,14 @@
         "no_write": "true",
         "token": "sha256:f53b7eaab8e745109d53a8a2513fe653c201c07c314ad661d14a3f9fc3485ee1",
         "token_block_spans": "sha256:6c0d20a636f41300aedaacaf11580e3383ab6fdb626323186ea7d47a6486625a"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "quoted-star-item-unspaced-definition-callout-unclosed-fence-then-blank-lines",
-      "input_sha256": "098110c957f3cf83fef848057aeefed2027f0b782b8f841fd9ac2f597b033b76",
+      "input_sha256": "15c509d49033eaaf7a44fae933df4cfefbae48800f2046f853dd0b870677717d",
       "fields": {
         "after_append_paragraph": "sha256:9a0dfbc24532f86753d3dc998df113373843b41b3a33c8ce918c4bd1b05d6c81",
         "after_append_table": "sha256:bdf01d9005773f219ac22701045561677f7cfc3de896abab53c6a0a425fda295",
@@ -5358,7 +5491,9 @@
         "no_write": "true",
         "token": "sha256:f53b7eaab8e745109d53a8a2513fe653c201c07c314ad661d14a3f9fc3485ee1",
         "token_block_spans": "sha256:6c0d20a636f41300aedaacaf11580e3383ab6fdb626323186ea7d47a6486625a"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -5395,7 +5530,7 @@
     {
       "source": "fixtures.json",
       "name": "quoted-typed-block-list-ends",
-      "input_sha256": "ea99bfbf60ce0770c71a0669ad21712a33ca52ce101272659d1f2a9e2273fe46",
+      "input_sha256": "b1167e6e86baafe669d2dee3df031faac57af999824df886a18197cc6aa378da",
       "fields": {
         "after_append_paragraph": "sha256:fd4177304b89b9b74aa023f49f2059147ea5d7e834fa28b5ac870014fdad7667",
         "after_append_table": "sha256:e2b2d26d379467f2ee42472968c4485c29187d6526e96d80087d724f74aa7370",
@@ -5406,7 +5541,9 @@
         "no_write": "true",
         "token": "sha256:0f9222fc4fca96d6196dccbbfe3c0c42aa76152b3de74ae06e5904c195ef7eff",
         "token_block_spans": "sha256:1dba2b85842a9198e50fe84130fa5f7113538571c3af7e93639c7b1470a4d02f"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -5475,7 +5612,7 @@
     {
       "source": "fixtures.json",
       "name": "setext-underlines-after-delimiter-like-lines",
-      "input_sha256": "283933b9dd1e15d053c049d4e566f283c75f6b09d9b9dc0798c5fc054c6ffc3a",
+      "input_sha256": "3f7c6c7c471d91cd4b564ab1b1b3422d32558e946603e573c204623e789e9dcf",
       "fields": {
         "after_append_paragraph": "sha256:034169d4b98ffa4e368dc24cd3d122c70cec7d8e4c5da6b570c0f001e44e55e2",
         "after_append_table": "sha256:fa184474cd9a5af24795ae25b36842355b28c9dc538bcb63647a95f1caead06f",
@@ -5486,7 +5623,9 @@
         "no_write": "true",
         "token": "sha256:fa8e1a9a40b1719cb563c68be9e67d32a2347e0510d1b692a321b155af0e9bf7",
         "token_block_spans": "sha256:a4a9f3a094bcff099fbf50d8ad98b2965803c1622c3f0227a1654ac1fbb23aa0"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -5523,7 +5662,7 @@
     {
       "source": "fixtures.json",
       "name": "tab-indented-list-markers",
-      "input_sha256": "42601139300e455c60fa943d3b45eee456651e2d6ad082ad08e7253c55736fea",
+      "input_sha256": "0627481f9c144b846ae919355cec19a0a94fb62b1f1054595a3d601d25c01fc8",
       "fields": {
         "after_append_paragraph": "sha256:fc790969d7639cfbd043ec35954401c2ec6e53aff50bbe9fb30d6a23377db1c8",
         "after_append_table": "sha256:deef93e53e48150145d88f1e243b7c6a36b44938f8bcf45a81b43588e189b1d8",
@@ -5534,7 +5673,9 @@
         "no_write": "true",
         "token": "sha256:9c72ad093b612c22249e44d440b13f02c9bb733b2511ffc838272b750749c254",
         "token_block_spans": "sha256:f91cf684c233a5e8d15c5cbaff788e3a338edeec9f1b5950a7456a4c1ad6e768"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -5555,7 +5696,7 @@
     {
       "source": "fixtures.json",
       "name": "table-header-rows-of-other-cell-counts",
-      "input_sha256": "2f8436efd1df408f8848e1aa97afe0e2e3f1391f7d7a77d761519d9963f788dc",
+      "input_sha256": "10ed946c3e2dc88a3eaaf70199c7443d84d7c29432aea7c7100836bf202fca38",
       "fields": {
         "after_append_paragraph": "sha256:4605724d07c017a949120a47d4eff7b7ef61787714aaf4b306dfa8bc1fe98d08",
         "after_append_table": "sha256:0f7f24ff7c0ba2fa2ace16cf1a89aecabf7889c36bb393b02925745a31b06fce",
@@ -5566,12 +5707,14 @@
         "no_write": "true",
         "token": "sha256:10776c06e25d4944ca750c5cc2383eb3ebf8f466fc16d6f733b29d55f4f369d0",
         "token_block_spans": "sha256:359b805e0aeeefe45a128384d6e1b5784396501d8b39923593eaf44e04429e65"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
       "name": "table-then-setext-underline",
-      "input_sha256": "c60e8d217a57e116baa85662983dd3636a77c1d134f56db81aad83810ab6cc26",
+      "input_sha256": "76b3e74a39bcac7a9f0536025f9a18402dc827457fe1ecaeb8fbee7094cb06c6",
       "fields": {
         "after_append_paragraph": "sha256:a09ddc4a20ad4a06c464f35b0583b9e82ef79c4e7c49ec41a97c98daa4bb2e7e",
         "after_append_table": "sha256:52559c8a0341f00122e1ad559ec3dbe889bec8d7b4864c2f1afc2b24c021a9e2",
@@ -5582,7 +5725,9 @@
         "no_write": "true",
         "token": "sha256:0c2ed71e30c8358fcfbc0ddbaba84f0343d5becd483e0bd4d79a2be679e709d4",
         "token_block_spans": "sha256:0217ed98b10c9fdf67ce83321b5f70a5e59eef82b69a3e1a298be5e9e0bfb3ce"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -5603,7 +5748,7 @@
     {
       "source": "fixtures.json",
       "name": "tables-then-empty-items",
-      "input_sha256": "9b3877838620dc09a360da730170a2f08b26e6fd6740ca305c3b0459cd0119dd",
+      "input_sha256": "655a7bf099d5277cf6691c267c44f9f3fecc02b28e4f59ad54590a04cc641402",
       "fields": {
         "after_append_paragraph": "sha256:b3c1ff33ccf0cecd620f23748e1d694dbccec2a0777c1c05dc592cbf5d508cbf",
         "after_append_table": "sha256:45ba8c282446406f41679e48f9ddd3476d73d56243b06756815c1ec810b6d677",
@@ -5614,7 +5759,9 @@
         "no_write": "true",
         "token": "sha256:d5371a41e3595b8ca640fa5551663b946ac5be0b69d03b779aff923da9d90984",
         "token_block_spans": "sha256:213718ad46a0df190f163b68278b63c791958a600a8a4efcbd750ccc27cfe93d"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -5715,7 +5862,7 @@
     {
       "source": "fixtures.json",
       "name": "typed-block-items-before-a-container",
-      "input_sha256": "319b36070b2ebaaeb4341acff166e6696c11ae67b3b530fccfa4405b31dbd100",
+      "input_sha256": "4e4dc60ac4599c7cdce778022acfb67ab0080e0253963def9e695fe460b19147",
       "fields": {
         "after_append_paragraph": "sha256:d619d53599287e460226b8cfe2f417bf31856c0cb420f17edfd0f813f1ca5ede",
         "after_append_table": "sha256:5faebcaaaa785794c120fc998dc6bbd2d8f29365eb48658c8ef29e4ae157770f",
@@ -5726,7 +5873,9 @@
         "no_write": "true",
         "token": "sha256:1a66b143cd362012e6daab0d2d71c6522ff6b4dee7cb2a96609ddec79df0ced6",
         "token_block_spans": "sha256:53dc95500e58c99ef5052f3fd3ce969b2da5f29340ac3541760664aa18cdf685"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -5747,7 +5896,7 @@
     {
       "source": "fixtures.json",
       "name": "typed-block-opening-a-list-item-then-blank-lines",
-      "input_sha256": "c5100bffcb728e9d0c76e687d5b33a9a12c093ef585bd125c73bce3ad57d72b3",
+      "input_sha256": "469bb1cd9a45758a1bb208b2c7d461cd6729b280b44e0742802185871c555957",
       "fields": {
         "after_append_paragraph": "sha256:a170075c5fa5ca0c01ab12f2472873b2a456597a130345947922dddd3f5705e0",
         "after_append_table": "sha256:cb7c022359655d737b7d89fc2838f6e9d45edcc016fdea7fa3c86eae99d67864",
@@ -5758,7 +5907,9 @@
         "no_write": "true",
         "token": "sha256:edede6557f36fa2be4c7c1e406dc61d1bf9b49977bfa0ca7c1242ef451608e8a",
         "token_block_spans": "sha256:230de97588b6abe6932319110c33946912b7fc585e9ba4ecdc05ce91cd48138e"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",
@@ -5811,7 +5962,7 @@
     {
       "source": "fixtures.json",
       "name": "unclosed-fences-before-the-next-block",
-      "input_sha256": "f64be75fc623b9bb6bcc8b86edd543f7149237907d8f265ac7eb314245621536",
+      "input_sha256": "1dcaa6f65245ec445d1547194cca226d42028e77673e5b252dd4143084a61c30",
       "fields": {
         "after_append_paragraph": "sha256:8e01eca140e86944749c538f389a93cf4dcc225b5580f84e2bdc17e4b007a368",
         "after_append_table": "sha256:2b42c62f379a467deeb394afa7dce9d5eeb1a73fcd21a0966de1cec8ad406a2b",
@@ -5822,7 +5973,9 @@
         "no_write": "true",
         "token": "sha256:8b440f620a6db46f486f5a0352a3cff02666abe4b9e672cf0bd7e22bf097f109",
         "token_block_spans": "sha256:bfe8aaad957d64270ec770d1c126eb53a1347c3f048f63420fe2bbdb14def610"
-      }
+      },
+      "captured_at": "b70869904d15addc13d457b64321d8dca6f6d0f5",
+      "reason": "dispatch://INFRA-7437/spec#b-r-words-once"
     },
     {
       "source": "fixtures.json",

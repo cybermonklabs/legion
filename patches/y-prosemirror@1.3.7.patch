@@ -90,7 +90,7 @@ index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..40cb8b52960156dda0050883de5cb449
      mapping: ProsemirrorMapping;
      /**
 diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
-index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1aa2cf498e 100644
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..1e3a726f49e5193b012555071683e0cb96ada648 100644
 --- a/dist/y-prosemirror.cjs
 +++ b/dist/y-prosemirror.cjs
 @@ -297,10 +297,14 @@ const ySyncPlugin = (yXmlFragment, {
@@ -452,7 +452,24 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1a
      this.doc.off('afterAllTransactions', this.afterAllTransactions);
    }
  }
-@@ -1026,21 +1211,47 @@ const normalizePNodeContent = (pnode) => {
+@@ -953,11 +1138,13 @@ const createTypeFromElementNode = (node, meta) => {
+       type.setAttribute(key, val);
+     }
+   }
++  const content = normalizePNodeContent(node);
++  // Added by legion (patches/y-prosemirror@1.3.7.patch): a new empty line holds an empty text, so
++  // that all who begin to type there write into one text.
++  if (content.length === 0 && node.isTextblock) content.push([]);
+   type.insert(
+     0,
+-    normalizePNodeContent(node).map((n) =>
+-      createTypeFromTextOrElementNode(n, meta)
+-    )
++    content.map((n) => createTypeFromTextOrElementNode(n, meta))
+   );
+   meta.mapping.set(type, node);
+   return type
+@@ -1026,21 +1213,47 @@ const normalizePNodeContent = (pnode) => {
  };
  
  /**
@@ -511,7 +528,21 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1a
  };
  
  /**
-@@ -1139,29 +1350,70 @@ const ytextTrans = (ytext) => {
+@@ -1053,9 +1266,11 @@ const equalYTypePNode = (ytype, pnode) => {
+     matchNodeName(ytype, pnode)
+   ) {
+     const normalizedContent = normalizePNodeContent(pnode);
+-    return ytype._length === normalizedContent.length &&
++    // Patched by legion (patches/y-prosemirror@1.3.7.patch): `pnode` has no node for an empty text.
++    const held = ytype.toArray().filter((ychild) => !(ychild instanceof Y__namespace.XmlText && ychild._length === 0));
++    return held.length === normalizedContent.length &&
+       equalAttrs(ytype.getAttributes(), pnode.attrs) &&
+-      ytype.toArray().every((ychild, i) =>
++      held.every((ychild, i) =>
+         equalYTypePNode(ychild, normalizedContent[i])
+       )
+   }
+@@ -1139,29 +1354,70 @@ const ytextTrans = (ytext) => {
    }
  };
  
@@ -589,7 +620,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1a
  };
  
  const hashedMarkNameRegex = /(.*)(--[a-zA-Z0-9+/=]{8})$/;
-@@ -1215,8 +1467,9 @@ const marksToAttributes = (marks, meta) => {
+@@ -1215,8 +1471,9 @@ const marksToAttributes = (marks, meta) => {
   * @param {Y.XmlFragment} yDomFragment
   * @param {any} pNode
   * @param {BindingMetadata} meta
@@ -600,15 +631,25 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1a
    if (
      yDomFragment instanceof Y__namespace.XmlElement &&
      yDomFragment.nodeName !== pNode.type.name
-@@ -1246,6 +1499,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1246,8 +1503,16 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
    }
    // update children
    const pChildren = normalizePNodeContent(pNode);
 +  const caret = caretIn($caret, pNode, pChildren);
    const pChildCnt = pChildren.length;
-   const yChildren = yDomFragment.toArray();
+-  const yChildren = yDomFragment.toArray();
++  const all = yDomFragment.toArray();
++  // Added by legion (patches/y-prosemirror@1.3.7.patch): the empty texts in front stay where no words
++  // go in front, since what somebody else is typing into one is on its way.
++  let kept = 0;
++  if (!(pChildren[0] instanceof Array)) {
++    while (kept < all.length && all[kept] instanceof Y__namespace.XmlText && all[kept]._length === 0) kept++;
++  }
++  const yChildren = all.slice(kept);
    const yChildCnt = yChildren.length;
-@@ -1287,7 +1541,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   const minCnt = math__namespace.min(pChildCnt, yChildCnt);
+   let left = 0;
+@@ -1287,7 +1552,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
        const rightP = pChildren[pChildCnt - right - 1];
        if (leftY instanceof Y__namespace.XmlText && leftP instanceof Array) {
          if (!equalYTextPText(leftY, leftP)) {
@@ -617,7 +658,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1a
          }
          left += 1;
        } else {
-@@ -1328,7 +1582,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1328,7 +1593,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
              y,
              /** @type {Y.XmlFragment} */ (leftY),
              /** @type {PModel.Node} */ (leftP),
@@ -627,7 +668,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1a
            );
            left += 1;
          } else if (updateRight) {
-@@ -1336,7 +1591,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1336,13 +1602,14 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
              y,
              /** @type {Y.XmlFragment} */ (rightY),
              /** @type {PModel.Node} */ (rightP),
@@ -637,7 +678,35 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1a
            );
            right += 1;
          } else {
-@@ -1418,12 +1674,24 @@ const setMeta = (view, key, value) => {
+-          meta.mapping.delete(yDomFragment.get(left));
+-          yDomFragment.delete(left, 1);
+-          yDomFragment.insert(left, [
++          meta.mapping.delete(yDomFragment.get(kept + left));
++          yDomFragment.delete(kept + left, 1);
++          yDomFragment.insert(kept + left, [
+             createTypeFromTextOrElementNode(leftP, meta)
+           ]);
+           left += 1;
+@@ -1358,15 +1625,15 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       // Only delete the content of the Y.Text to retain remote changes on the same Y.Text object
+       yChildren[0].delete(0, yChildren[0].length);
+     } else if (yDelLen > 0) {
+-      yDomFragment.slice(left, left + yDelLen).forEach(type => meta.mapping.delete(type));
+-      yDomFragment.delete(left, yDelLen);
++      yDomFragment.slice(kept + left, kept + left + yDelLen).forEach(type => meta.mapping.delete(type));
++      yDomFragment.delete(kept + left, yDelLen);
+     }
+     if (left + right < pChildCnt) {
+       const ins = [];
+       for (let i = left; i < pChildCnt - right; i++) {
+         ins.push(createTypeFromTextOrElementNode(pChildren[i], meta));
+       }
+-      yDomFragment.insert(left, ins);
++      yDomFragment.insert(kept + left, ins);
+     }
+   }, ySyncPluginKey);
+ };
+@@ -1418,12 +1685,24 @@ const setMeta = (view, key, value) => {
  /**
   * Transforms a Prosemirror based absolute position to a Yjs Cursor (relative position in the Yjs model).
   *
@@ -663,7 +732,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1a
    if (pos === 0) {
      // if the type is later populated, we want to retain the 0 position (hence assoc=-1)
      return Y__namespace.createRelativePositionFromTypeIndex(type, 0, type.length === 0 ? -1 : 0)
-@@ -1432,6 +1700,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
+@@ -1432,6 +1711,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
     * @type {any}
     */
    let n = type._first === null ? null : /** @type {Y.ContentType} */ (type._first.content).type;
@@ -690,7 +759,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1a
    while (n !== null && type !== n) {
      if (n instanceof Y__namespace.XmlText) {
        if (n._length >= pos) {
-@@ -2006,13 +2294,20 @@ const yCursorPlugin = (
+@@ -2006,13 +2305,20 @@ const yCursorPlugin = (
          const current = awareness.getLocalState() || {};
          if (view.hasFocus()) {
            const selection = getSelection(view.state);
@@ -712,7 +781,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1a
            );
            /**
             * @type {Y.RelativePosition}
-@@ -2020,7 +2315,8 @@ const yCursorPlugin = (
+@@ -2020,7 +2326,8 @@ const yCursorPlugin = (
            const head = absolutePositionToRelativePosition(
              selection.head,
              ystate.type,
@@ -722,7 +791,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1a
            );
            if (
              current.cursor == null ||
-@@ -2145,9 +2441,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+@@ -2145,9 +2452,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
        const hasUndoOps = undoManager.undoStack.length > 0;
        const hasRedoOps = undoManager.redoStack.length > 0;
        if (binding) {
@@ -835,7 +904,7 @@ index fde71ca21d91fa5abb6c345db1991df1fc32865f..998408829ea8221c987c00ad71e6eb6f
            if (
              current.cursor == null ||
 diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
-index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..36775082c18c58dfb812c2411ab76c02c98cc592 100644
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..2d9169e0e1da2e3c4319093e5ff367a682739ac1 100644
 --- a/src/plugins/sync-plugin.js
 +++ b/src/plugins/sync-plugin.js
 @@ -223,10 +223,14 @@ export const ySyncPlugin = (yXmlFragment, {
@@ -1197,7 +1266,24 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..36775082c18c58dfb812c2411ab76c02
      this.doc.off('afterAllTransactions', this.afterAllTransactions)
    }
  }
-@@ -952,21 +1137,47 @@ const normalizePNodeContent = (pnode) => {
+@@ -879,11 +1064,13 @@ const createTypeFromElementNode = (node, meta) => {
+       type.setAttribute(key, val)
+     }
+   }
++  const content = normalizePNodeContent(node)
++  // Added by legion (patches/y-prosemirror@1.3.7.patch): a new empty line holds an empty text, so
++  // that all who begin to type there write into one text.
++  if (content.length === 0 && node.isTextblock) content.push([])
+   type.insert(
+     0,
+-    normalizePNodeContent(node).map((n) =>
+-      createTypeFromTextOrElementNode(n, meta)
+-    )
++    content.map((n) => createTypeFromTextOrElementNode(n, meta))
+   )
+   meta.mapping.set(type, node)
+   return type
+@@ -952,21 +1139,47 @@ const normalizePNodeContent = (pnode) => {
  }
  
  /**
@@ -1256,7 +1342,21 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..36775082c18c58dfb812c2411ab76c02
  }
  
  /**
-@@ -1065,29 +1276,70 @@ const ytextTrans = (ytext) => {
+@@ -979,9 +1192,11 @@ const equalYTypePNode = (ytype, pnode) => {
+     matchNodeName(ytype, pnode)
+   ) {
+     const normalizedContent = normalizePNodeContent(pnode)
+-    return ytype._length === normalizedContent.length &&
++    // Patched by legion (patches/y-prosemirror@1.3.7.patch): `pnode` has no node for an empty text.
++    const held = ytype.toArray().filter((ychild) => !(ychild instanceof Y.XmlText && ychild._length === 0))
++    return held.length === normalizedContent.length &&
+       equalAttrs(ytype.getAttributes(), pnode.attrs) &&
+-      ytype.toArray().every((ychild, i) =>
++      held.every((ychild, i) =>
+         equalYTypePNode(ychild, normalizedContent[i])
+       )
+   }
+@@ -1065,29 +1280,70 @@ const ytextTrans = (ytext) => {
    }
  }
  
@@ -1334,7 +1434,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..36775082c18c58dfb812c2411ab76c02
  }
  
  const hashedMarkNameRegex = /(.*)(--[a-zA-Z0-9+/=]{8})$/
-@@ -1141,8 +1393,9 @@ const marksToAttributes = (marks, meta) => {
+@@ -1141,8 +1397,9 @@ const marksToAttributes = (marks, meta) => {
   * @param {Y.XmlFragment} yDomFragment
   * @param {any} pNode
   * @param {BindingMetadata} meta
@@ -1345,15 +1445,25 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..36775082c18c58dfb812c2411ab76c02
    if (
      yDomFragment instanceof Y.XmlElement &&
      yDomFragment.nodeName !== pNode.type.name
-@@ -1172,6 +1425,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1172,8 +1429,16 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
    }
    // update children
    const pChildren = normalizePNodeContent(pNode)
 +  const caret = caretIn($caret, pNode, pChildren)
    const pChildCnt = pChildren.length
-   const yChildren = yDomFragment.toArray()
+-  const yChildren = yDomFragment.toArray()
++  const all = yDomFragment.toArray()
++  // Added by legion (patches/y-prosemirror@1.3.7.patch): the empty texts in front stay where no words
++  // go in front, since what somebody else is typing into one is on its way.
++  let kept = 0
++  if (!(pChildren[0] instanceof Array)) {
++    while (kept < all.length && all[kept] instanceof Y.XmlText && all[kept]._length === 0) kept++
++  }
++  const yChildren = all.slice(kept)
    const yChildCnt = yChildren.length
-@@ -1213,7 +1467,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   const minCnt = math.min(pChildCnt, yChildCnt)
+   let left = 0
+@@ -1213,7 +1478,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
        const rightP = pChildren[pChildCnt - right - 1]
        if (leftY instanceof Y.XmlText && leftP instanceof Array) {
          if (!equalYTextPText(leftY, leftP)) {
@@ -1362,7 +1472,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..36775082c18c58dfb812c2411ab76c02
          }
          left += 1
        } else {
-@@ -1254,7 +1508,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1254,7 +1519,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
              y,
              /** @type {Y.XmlFragment} */ (leftY),
              /** @type {PModel.Node} */ (leftP),
@@ -1372,7 +1482,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..36775082c18c58dfb812c2411ab76c02
            )
            left += 1
          } else if (updateRight) {
-@@ -1262,7 +1517,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1262,13 +1528,14 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
              y,
              /** @type {Y.XmlFragment} */ (rightY),
              /** @type {PModel.Node} */ (rightP),
@@ -1382,8 +1492,36 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..36775082c18c58dfb812c2411ab76c02
            )
            right += 1
          } else {
+-          meta.mapping.delete(yDomFragment.get(left))
+-          yDomFragment.delete(left, 1)
+-          yDomFragment.insert(left, [
++          meta.mapping.delete(yDomFragment.get(kept + left))
++          yDomFragment.delete(kept + left, 1)
++          yDomFragment.insert(kept + left, [
+             createTypeFromTextOrElementNode(leftP, meta)
+           ])
+           left += 1
+@@ -1284,15 +1551,15 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       // Only delete the content of the Y.Text to retain remote changes on the same Y.Text object
+       yChildren[0].delete(0, yChildren[0].length)
+     } else if (yDelLen > 0) {
+-      yDomFragment.slice(left, left + yDelLen).forEach(type => meta.mapping.delete(type))
+-      yDomFragment.delete(left, yDelLen)
++      yDomFragment.slice(kept + left, kept + left + yDelLen).forEach(type => meta.mapping.delete(type))
++      yDomFragment.delete(kept + left, yDelLen)
+     }
+     if (left + right < pChildCnt) {
+       const ins = []
+       for (let i = left; i < pChildCnt - right; i++) {
+         ins.push(createTypeFromTextOrElementNode(pChildren[i], meta))
+       }
+-      yDomFragment.insert(left, ins)
++      yDomFragment.insert(kept + left, ins)
+     }
+   }, ySyncPluginKey)
+ }
 diff --git a/src/plugins/undo-plugin.js b/src/plugins/undo-plugin.js
-index 7c9448ba4215a9904390468d8d22d5d7b6656435..4f75aacee0d610779da61fa4c67560ff2787431a 100644
+index 7c9448ba4215a9904390468d8d22d5d7b6656435..d9ab1bae0cb0efe7e9427899baf4bb95c2c52e21 100644
 --- a/src/plugins/undo-plugin.js
 +++ b/src/plugins/undo-plugin.js
 @@ -83,9 +83,17 @@ export const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOri
