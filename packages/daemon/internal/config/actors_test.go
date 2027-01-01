@@ -1,9 +1,7 @@
 package config
 
 import (
-	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,15 +38,22 @@ const actorsIssuers = `    actor_token_issuers:
       - url: https://issuer.prod.example
 `
 
+// actorsTLS serves the daemon's API on TLS, which runtime actors needs: each actor's launcher dials
+// the worker stream over WSS.
+const actorsTLS = `daemon_url: https://legion.demo.internal
+tls_cert_file: /etc/legion/tls/tls.crt
+tls_key_file: /etc/legion/tls/tls.key
+`
+
 func actorsFile(t *testing.T, old, new string) string {
 	t.Helper()
 	if old == "" {
-		return minimalFile + actorsBlock
+		return actorsTLS + minimalFile + actorsBlock
 	}
 	if !strings.Contains(actorsBlock, old) {
 		t.Fatalf("the actors block holds no %q to replace", old)
 	}
-	return minimalFile + strings.Replace(actorsBlock, old, new, 1)
+	return actorsTLS + minimalFile + strings.Replace(actorsBlock, old, new, 1)
 }
 
 func TestTheActorsBlockReadsEveryKey(t *testing.T) {
@@ -95,8 +100,8 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 	if got := cfg.Runtime.Actors.CipherAudience(); got != "https://cipher.internal:8443" {
 		t.Errorf("CipherAudience = %q, want the HTTPS origin of egress.cipher_api", got)
 	}
-	if !slices.Contains(cfg.Warnings, actorsNotRunWarning) {
-		t.Errorf("Warnings = %q, want the warning that the daemon refuses to start with the block", cfg.Warnings)
+	if len(cfg.Warnings) != 0 {
+		t.Errorf("Warnings = %q, want none: the daemon runs the block", cfg.Warnings)
 	}
 
 	withAudience, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "    issue_template:", "    api_audience: substrate-api\n    issue_template:")), noEnv)
@@ -122,24 +127,34 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 	}
 }
 
-// The daemon does not start under runtime actors in this release, and says why; the controls are
-// the same file's validation, which takes the block, and a tmux file's start, which loads.
-func TestTheDaemonRefusesToStartUnderTheActorsRuntime(t *testing.T) {
+// The daemon starts under runtime actors with its API on TLS, and refuses the block without it:
+// each actor's launcher dials the worker stream over WSS, which only the TLS API listener serves.
+// The control is the same file's validation, which has no TLS either.
+func TestTheDaemonRunsTheActorsRuntimeOnlyWithItsAPIOnTLS(t *testing.T) {
 	t.Parallel()
-	path := writeConfigFile(t, actorsFile(t, "", ""))
-	if _, err := LoadForValidation(path, noEnv); err != nil {
-		t.Fatalf("control: LoadForValidation of the actors file = %v, want the block taken", err)
+	plain := writeConfigFile(t, minimalFile+actorsBlock)
+	if _, err := LoadForValidation(plain, noEnv); err == nil || !strings.Contains(err.Error(), "runtime actors needs tls_cert_file and tls_key_file") {
+		t.Fatalf("LoadForValidation of the actors file with no TLS = %v, want the refusal naming tls_cert_file and tls_key_file", err)
 	}
-	if _, err := Load(writeConfigFile(t, minimalFile+"runtime: tmux\n"), noEnv); err != nil {
-		t.Fatalf("control: Load of a tmux file = %v, want it loaded", err)
+	if _, err := Load(plain, noEnv); err == nil || !strings.Contains(err.Error(), "WSS") {
+		t.Fatalf("Load of the actors file with no TLS = %v, want the refusal that names the stream's WSS", err)
 	}
-	_, err := Load(path, noEnv)
-	if !errors.Is(err, errActorsNotRun) {
-		t.Fatalf("Load of the actors file = %v, want the refusal to start under runtime actors", err)
+	cfg, err := Load(writeConfigFile(t, actorsFile(t, "", "")), noEnv)
+	if err != nil {
+		t.Fatalf("Load of the actors file with TLS = %v, want it loaded", err)
 	}
-	for _, words := range []string{"runtime actors", "does not start", "kubernetes or tmux"} {
-		if !strings.Contains(err.Error(), words) {
-			t.Errorf("the refusal %q does not say %q", err, words)
+	if cfg.Runtime.Name != RuntimeActors || !cfg.Runtime.RunsLaunchers() {
+		t.Fatalf("Runtime = %+v, RunsLaunchers %t; want actors, whose roles run under launchers", cfg.Runtime, cfg.Runtime.RunsLaunchers())
+	}
+}
+
+// RunsLaunchers is true for the runtimes whose roles run under a launcher on the worker stream,
+// kubernetes and actors, and false for tmux.
+func TestRunsLaunchersNamesTheRuntimesWithALauncher(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]bool{"tmux": false, "kubernetes": true, RuntimeActors: true} {
+		if got := (Runtime{Name: name}).RunsLaunchers(); got != want {
+			t.Errorf("Runtime{Name: %q}.RunsLaunchers() = %t, want %t", name, got, want)
 		}
 	}
 }

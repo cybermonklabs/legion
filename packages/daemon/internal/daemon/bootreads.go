@@ -35,6 +35,7 @@ type bootReads struct {
 	hookPrompts            map[string]string
 	tmux                   tmuxReads
 	sandbox                sandboxReads
+	actors                 actorReads
 	warnings               []string
 	callerRecords          kubernetes.Interface
 }
@@ -154,8 +155,10 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			r.sandbox.opts.GitCA = []byte(ca)
 		}
 		r.sandbox.opts.GitBaseURL = cfg.GitOrigin.Base
+	case config.RuntimeActors:
+		r.actors, err = readActors(cfg)
 	default:
-		err = fmt.Errorf("runtime %q is neither tmux nor kubernetes", cfg.Runtime.Name)
+		err = fmt.Errorf("runtime %q is none of tmux, kubernetes and actors", cfg.Runtime.Name)
 	}
 	if err != nil {
 		return bootReads{}, err

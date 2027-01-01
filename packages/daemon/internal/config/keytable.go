@@ -314,7 +314,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "runtime", Default: "`tmux`, with no block", RequiredBy: "no",
-			Description: "Where the agents run: the scalar `tmux`, the daemon and every pane on one host, or a one-key mapping, `{kubernetes: {…}}`, `{tmux: {…}}` or `{actors: {…}}`, whose block the loader reads; a bare `kubernetes` or `actors` scalar is refused, since the block is the only source of what a pod or an actor needs. This release reads and checks `actors`, and its daemon refuses to start with it.",
+			Description: "Where the agents run: the scalar `tmux`, the daemon and every pane on one host, or a one-key mapping, `{kubernetes: {…}}`, `{tmux: {…}}` or `{actors: {…}}`, whose block the loader reads; a bare `kubernetes` or `actors` scalar is refused, since the block is the only source of what a pod or an actor needs. Under `actors` the daemon runs each issue's roles, and the project's controller, in Agent Substrate actors, and needs `tls_cert_file` and `tls_key_file`: each actor's launcher dials the worker stream over WSS, which the daemon serves only on its TLS API listener.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
 				kubernetes, tmux, actors, warnings, err := readRuntime(value)
 				if err != nil {

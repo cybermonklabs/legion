@@ -33,10 +33,6 @@ const (
 	actorTLSPort            = 443
 )
 
-var errActorsNotRun = errors.New("runtime actors: this release reads and checks runtime.actors, and its daemon runs no actor yet, so it does not start; run runtime kubernetes or tmux until a release that runs actors")
-
-const actorsNotRunWarning = "runtime.actors is read and checked, and this release's daemon refuses to start with it: no daemon code runs actors yet"
-
 // Actors is the `runtime: actors:` block. APIAddress is the HTTPS origin `https://<host>[:port]`
 // of Agent Substrate's control API, which the daemon dials over gRPC with TLS, at port 443 where
 // the origin names no port; APIAudience, the audience of the Google ID token the daemon presents to

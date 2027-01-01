@@ -1,0 +1,242 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/wait"
+)
+
+func testActorsBlock() *config.Actors {
+	return &config.Actors{
+		APIAddress: "https://substrate.legion.example", APIAudience: "https://substrate.legion.example",
+		IssueTemplate: "legion-issue", ControllerTemplate: "legion-controller", WorkerStreamHost: "stream.legion.example",
+		ActorTokenIssuers: []config.ActorTokenIssuer{{URL: "https://issuer.legion.example"}},
+		TokenRoutes: config.ActorTokenRoutes{
+			Launcher: "https://launcher-token.legion.example", ModelGateway: "https://model-token.legion.example",
+			Cipher: "https://cipher-token.legion.example",
+		},
+	}
+}
+
+// The daemon reads the actors block into the runtime's build: the verifier of each launcher's
+// actor token, and a start that dials the worker stream over WSS at the stream's DNS name. The
+// plan builds the runtime when the supervision opens, or takes an override.
+func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{
+		Project: "LEGION", Bind: "127.0.0.1", WorkerStreamPort: 13371, DaemonURL: "https://legion.legion.example",
+		EnvoyURL: "https://envoy.legion.example", NatsURLs: []string{"wss://nats.legion.example:443"}, DispatchURL: "https://dispatch.legion.example",
+		WorkerBootTimeout: 2 * time.Minute, WorkerBootRegistrationDeadlineIntervals: 3, WorkerStopTimeout: 45 * time.Second,
+		Runtime: config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
+	}
+	if _, err := readActors(config.Config{Runtime: config.Runtime{Name: config.RuntimeActors}}); err == nil {
+		t.Fatal("control: readActors of a config with no actors block took it, want a refusal")
+	}
+	reads, err := readActors(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads.verifier == nil || reads.block != cfg.Runtime.Actors {
+		t.Fatalf("reads = %+v, want the block and a verifier of its issuers", reads)
+	}
+	start := reads.start
+	switch {
+	case start.Connect != "wss://stream.legion.example:443/stream":
+		t.Errorf("Connect = %q, want WSS to the stream's DNS name at 443 and the stream's path", start.Connect)
+	case start.Legion != "/opt/legion/bin/legion" || start.GH != "/usr/local/bin/gh":
+		t.Errorf("Legion, GH = %q, %q, want the worker image's", start.Legion, start.GH)
+	case start.DaemonURL != cfg.DaemonURL || start.EnvoyURL != cfg.EnvoyURL || start.DispatchURL != cfg.DispatchURL || len(start.NATSURLs) != 1:
+		t.Errorf("start addresses = %+v, want the config's", start)
+	case start.BootTimeout != cfg.WorkerBootTimeout || start.RegistrationIntervals != 3:
+		t.Errorf("BootTimeout, RegistrationIntervals = %s, %d, want the config's", start.BootTimeout, start.RegistrationIntervals)
+	case start.ModelToken.Route != "https://model-token.legion.example":
+		t.Errorf("ModelToken = %+v, want the model gateway's token route", start.ModelToken)
+	}
+	p := &plan{project: "legion"}
+	prepareActors(cfg, overrides{}, reads, quietLogger(), p)
+	if p.newRuntime == nil || p.setAgentRuns == nil || p.stream != "tcp://127.0.0.1:13371" || p.probe != nil {
+		t.Fatalf("plan stream %q, runtime set %t, agent runs set %t, probe set %t; want the stream, the actor factory and no image probe",
+			p.stream, p.newRuntime != nil, p.setAgentRuns != nil, p.probe != nil)
+	}
+	called := false
+	override := func(context.Context, *stream.Listener, string, appauth.Source, appauth.RoleApps,
+		func(context.Context, string) (ghrepo.Repository, string, error), *store.Store, func() []ghrepo.Repository, func() bool) (runtime.Runtime, error) {
+		called = true
+		return nil, nil
+	}
+	overridden := &plan{project: "legion"}
+	prepareActors(cfg, overrides{runtime: override}, reads, quietLogger(), overridden)
+	if _, _ = overridden.newRuntime(context.Background(), nil, "", nil, appauth.RoleApps{}, nil, nil, nil, nil); !called {
+		t.Fatal("the plan did not take the runtime override")
+	}
+}
+
+// The actor runtime's owner store over the daemon's store keeps the store's records of the
+// project and answers each refusal with the runtime's own error, which the runtime reads.
+func TestTheActorOwnerStoreRefusesAsTheActorRuntimeReads(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	records := record.NewStore()
+	for _, issue := range []struct{ key, tree string }{{"TEST-1", "TEST-1"}, {"TEST-2", "TEST-1"}, {"TEST-3", "TEST-3"}} {
+		putOutboxIssue(t, pool, records, record.Issue{Key: issue.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: testpg.Project, Tree: issue.tree, Title: issue.key, Phase: phase.Planning, Generation: 1, Status: "in_progress"})
+	}
+	owners := actorOwners{st: st, project: testpg.Project}
+	const atespace = "legion-test"
+	reserve := func(kind actors.OwnerKind, key, name string) (actors.Owner, bool, error) {
+		return owners.Reserve(ctx, actors.Owner{Atespace: atespace, Name: name, Kind: kind, Key: key, Template: "legion-issue"})
+	}
+	if _, _, err := reserve(actors.OwnerIssue, "TEST-9", "test-9-aaaaaaaa"); !errors.Is(err, actors.ErrIssueNotInProject) {
+		t.Fatalf("Reserve of an issue the project has not = %v, want ErrIssueNotInProject", err)
+	}
+	first, inserted, err := reserve(actors.OwnerIssue, "TEST-1", "test-1-aaaaaaaa")
+	if err != nil || !inserted || first.UID != "" || first.Deleting() || first.Revision == 0 || first.CreatedAt.IsZero() {
+		t.Fatalf("Reserve = %+v, %t, %v; want a new unbound record", first, inserted, err)
+	}
+	if again, inserted, err := reserve(actors.OwnerIssue, "TEST-1", "test-1-bbbbbbbb"); err != nil || inserted || again.Name != first.Name {
+		t.Fatalf("a second Reserve of TEST-1 = %+v, %t, %v; want its live record", again, inserted, err)
+	}
+	if _, _, err := reserve(actors.OwnerIssue, "TEST-2", "test-1-aaaaaaaa"); !errors.Is(err, actors.ErrNameTaken) {
+		t.Fatalf("Reserve of a name another record holds = %v, want ErrNameTaken", err)
+	}
+	if controller, _, err := reserve(actors.OwnerController, testpg.Project, "controller-aaaaaaaa"); err != nil || controller.Key != testpg.Project {
+		t.Fatalf("Reserve of the controller = %+v, %v; want its record keyed by the project", controller, err)
+	}
+	if live, ok, err := owners.Live(ctx, actors.OwnerController, testpg.Project); err != nil || !ok || live.Name != "controller-aaaaaaaa" {
+		t.Fatalf("Live of the controller = %+v, %t, %v", live, ok, err)
+	}
+
+	bound, err := owners.Bind(ctx, atespace, first.Name, "uid-1")
+	if err != nil || bound.UID != "uid-1" {
+		t.Fatalf("Bind = %+v, %v", bound, err)
+	}
+	if _, err := owners.Bind(ctx, atespace, first.Name, "uid-other"); !errors.Is(err, actors.ErrUIDBound) {
+		t.Fatalf("Bind of another UID = %v, want ErrUIDBound", err)
+	}
+	if byUID, ok, err := owners.ByUID(ctx, "uid-1"); err != nil || !ok || byUID.Key != "TEST-1" {
+		t.Fatalf("ByUID = %+v, %t, %v", byUID, ok, err)
+	}
+	if tree, err := owners.Tree(ctx, "TEST-1"); err != nil || len(tree) != 1 || tree[0].UID != "uid-1" {
+		t.Fatalf("Tree TEST-1 = %+v, %v; want the one bound record", tree, err)
+	}
+	if _, err := owners.MarkDeleted(ctx, "uid-1", actors.DeleteCleanup); !errors.Is(err, actors.ErrNotDeleting) {
+		t.Fatalf("MarkDeleted of a record not intended deleted = %v, want ErrNotDeleting", err)
+	}
+	if _, err := owners.MarkDeleting(ctx, "uid-1", bound.Revision-1, actors.DeleteCleanup); !errors.Is(err, actors.ErrOwnerChanged) {
+		t.Fatalf("MarkDeleting at a stale revision = %v, want ErrOwnerChanged", err)
+	}
+	deleting, err := owners.MarkDeleting(ctx, "uid-1", bound.Revision, actors.DeleteCleanup)
+	if err != nil || deleting.DeleteReason != actors.DeleteCleanup {
+		t.Fatalf("MarkDeleting = %+v, %v; want intended deleted for cleanup", deleting, err)
+	}
+	if _, err := owners.MarkDeleting(ctx, "uid-1", deleting.Revision, actors.DeleteRescued); !errors.Is(err, actors.ErrDeleteReason) {
+		t.Fatalf("MarkDeleting for another reason = %v, want ErrDeleteReason", err)
+	}
+	if _, _, err := reserve(actors.OwnerIssue, "TEST-1", "test-1-cccccccc"); !errors.Is(err, actors.ErrOwnerDeleting) {
+		t.Fatalf("Reserve while the live record is intended deleted = %v, want ErrOwnerDeleting", err)
+	}
+	if _, err := owners.MarkDeleted(ctx, "uid-1", actors.DeleteRescued); !errors.Is(err, actors.ErrDeleteReason) {
+		t.Fatalf("MarkDeleted for another reason = %v, want ErrDeleteReason", err)
+	}
+	if still, ok, err := owners.ByUID(ctx, "uid-1"); err != nil || !ok || !still.Deleting() {
+		t.Fatalf("after MarkDeleted for another reason, ByUID = %+v, %t, %v; want the record live and intended deleted", still, ok, err)
+	}
+	if _, err := owners.MarkDeleted(ctx, "uid-1", actors.DeleteCleanup); err != nil {
+		t.Fatalf("MarkDeleted = %v", err)
+	}
+	if _, ok, err := owners.ByUID(ctx, "uid-1"); err != nil || ok {
+		t.Fatalf("ByUID of a closed record = %t, %v; want none", ok, err)
+	}
+	if _, err := owners.Bind(ctx, atespace, first.Name, "uid-1"); !errors.Is(err, actors.ErrOwnerClosed) {
+		t.Fatalf("Bind of a closed record = %v, want ErrOwnerClosed", err)
+	}
+
+	next, inserted, err := reserve(actors.OwnerIssue, "TEST-1", "test-1-dddddddd")
+	if err != nil || !inserted {
+		t.Fatalf("Reserve after the close = %+v, %t, %v; want a new record", next, inserted, err)
+	}
+	if _, err := owners.Bind(ctx, atespace, next.Name, "uid-1"); !errors.Is(err, actors.ErrUIDTaken) {
+		t.Fatalf("Bind of a UID a closed record holds = %v, want ErrUIDTaken", err)
+	}
+	if closed, err := owners.CloseUnbound(ctx, atespace, next.Name); err != nil || closed.UID != "" {
+		t.Fatalf("CloseUnbound = %+v, %v", closed, err)
+	}
+	if list, err := owners.List(ctx); err != nil || len(list) != 1 || list[0].Kind != actors.OwnerController {
+		t.Fatalf("List = %+v, %v; want the controller's record alone", list, err)
+	}
+	if _, err := owners.CloseUnbound(ctx, atespace, "nobody-aaaaaaaa"); !errors.Is(err, actors.ErrNoOwner) {
+		t.Fatalf("CloseUnbound of a name no record holds = %v, want ErrNoOwner", err)
+	}
+}
+
+// scopeEnds answers NativeTaskScopeEnd with end and err, and records the generation it was asked.
+type scopeEnds struct {
+	end   bool
+	err   error
+	asked []uint64
+}
+
+func (s *scopeEnds) NativeIssuePod(context.Context, string) (string, error) { return "", nil }
+
+func (s *scopeEnds) NativeTaskScopeEnd(_ context.Context, _ runtime.Locator, generation uint64, _ *time.Time) (bool, error) {
+	s.asked = append(s.asked, generation)
+	return s.end, s.err
+}
+
+// A task waits for what an actor's former agent left until its launcher says it has ended, as for a
+// pod: the check asks for the actor role's generation and names the actor while it waits. A pane
+// names no launcher's run, so no check asks for it.
+func TestATaskWaitsForWhatAnActorsFormerAgentLeft(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	w := &workflowRuntime{bootStore: st}
+	token := claim.Token("legion-legion-legion-208-implementer")
+	actor := runtime.Locator{Runtime: runtime.RuntimeActors, Claim: token, Incarnation: runtime.ActorIncarnation("uid-a", 3),
+		Actor: &runtime.ActorLocator{Atespace: "legion-legion", Name: "legion-208-abcdefgh", UID: "uid-a", Role: claim.RoleImplementer, RoleGeneration: 3}}
+	pane := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Tmux: &runtime.TmuxLocator{Window: "w", Pane: "%1"}}
+	if !launcherRun(actor) || launcherRun(pane) {
+		t.Fatalf("launcherRun(actor), launcherRun(pane) = %t, %t; want true, false", launcherRun(actor), launcherRun(pane))
+	}
+
+	running := &scopeEnds{}
+	err = w.formerPodScopeEnded(ctx, running, actor)
+	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "the actor legion-legion/legion-208-abcdefgh does not say") {
+		t.Fatalf("formerPodScopeEnded while the actor's launcher has not said = %v, want a wait that names the actor", err)
+	}
+	if len(running.asked) != 1 || running.asked[0] != 3 {
+		t.Fatalf("the check asked for generations %v, want the actor role's generation 3", running.asked)
+	}
+	if err := w.formerPodScopeEnded(ctx, &scopeEnds{end: true}, actor); err != nil {
+		t.Fatalf("formerPodScopeEnded once the launcher says it ended = %v, want nil", err)
+	}
+	if err := w.formerPodScopeEnded(ctx, &scopeEnds{err: runtime.ErrPodGone}, actor); err != nil {
+		t.Fatalf("formerPodScopeEnded of a gone actor = %v, want nil", err)
+	}
+}

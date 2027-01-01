@@ -25,7 +25,7 @@ func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
 		return tmux.WorkspaceDir(cfg.StateDir, repo, issue)
 	}
-	if cfg.Runtime.Name == "kubernetes" {
+	if cfg.Runtime.RunsLaunchers() {
 		place = rolestart.WorkspaceDir
 		if k := cfg.Runtime.Kubernetes; k != nil && k.Sandbox.Virtual != nil {
 			place = func(repo ghrepo.Repository, name string) (string, error) {

@@ -186,6 +186,18 @@ func (l Locator) Label() string {
 	return "claim " + string(l.Claim)
 }
 
+// LauncherGeneration is the run generation a launcher's locator names, the pod's or the actor
+// role's, and false for a locator that names no launcher's run: a pane, or none.
+func (l Locator) LauncherGeneration() (uint64, bool) {
+	switch {
+	case l.Sandbox != nil:
+		return l.Sandbox.Generation, true
+	case l.Actor != nil:
+		return l.Actor.RoleGeneration, true
+	}
+	return 0, false
+}
+
 func SandboxIncarnation(podUID string, generation uint64) string {
 	return podUID + "/" + strconv.FormatUint(generation, 10)
 }

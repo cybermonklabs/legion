@@ -1,0 +1,286 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"strconv"
+
+	"github.com/sjawhar/legion/daemon/internal/actortoken"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
+)
+
+// actorReads are what the actor runtime reads at boot, before the store opens: the verifier of
+// each launcher's actor token and what every role's start is told.
+type actorReads struct {
+	block    *config.Actors
+	verifier *actortoken.Verifier
+	start    actorstart.Input
+}
+
+// readActors reads the `runtime: actors:` block into what the runtime needs at its build.
+func readActors(cfg config.Config) (actorReads, error) {
+	block := cfg.Runtime.Actors
+	if block == nil {
+		return actorReads{}, errors.New("runtime actors names no runtime.actors block")
+	}
+	issuers := make([]actortoken.Issuer, len(block.ActorTokenIssuers))
+	for i, issuer := range block.ActorTokenIssuers {
+		issuers[i] = actortoken.Issuer{URL: issuer.URL, CAFile: issuer.CAFile}
+	}
+	verifier, err := actortoken.New(issuers)
+	if err != nil {
+		return actorReads{}, fmt.Errorf("runtime.actors.actor_token_issuers: %w", err)
+	}
+	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block)}, nil
+}
+
+// actorStartInput is what every role's start in an actor is told, from the daemon's config; the
+// runtime fills each start's spec, actor, workspace and session.
+func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
+	return actorstart.Input{
+		Connect:               actorWorkerStream(block),
+		Legion:                workerImageTools.Legion,
+		GH:                    workerImageTools.GH,
+		BootTimeout:           cfg.WorkerBootTimeout,
+		RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
+		DaemonURL:             cfg.DaemonURL,
+		EnvoyURL:              cfg.EnvoyURL,
+		NATSURLs:              cfg.NatsURLs,
+		DispatchURL:           cfg.DispatchURL,
+		LeakCheck:             cfg.LeakCheck,
+		OMPRules:              true,
+		ModelToken:            actorstart.ModelToken{Route: block.TokenRoutes.ModelGateway},
+	}
+}
+
+// actorWorkerStream is the worker stream's address as an actor dials it: WSS to the stream's DNS
+// name, at the TLS port the egress gateway passes through.
+func actorWorkerStream(block *config.Actors) string {
+	return "wss://" + net.JoinHostPort(block.WorkerStreamHost, strconv.Itoa(443)) + transport.Path
+}
+
+// prepareActors makes the plan run the actor runtime: the factory dials Agent Substrate when the
+// supervision opens, and the runtime verifies each launcher's hello on the worker stream.
+func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.Logger, p *plan) {
+	p.stream = "tcp://" + net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.WorkerStreamPort))
+	p.launchMarks = &launchMarks{}
+	if o.runtime != nil {
+		p.newRuntime, p.probe = o.runtime, o.probe
+		return
+	}
+	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log}
+	p.setAgentRuns = func(runs *taskwayRuns) {
+		factory.agentRuns = nil
+		if runs != nil {
+			factory.agentRuns = runs
+		}
+	}
+	p.newRuntime = factory.build
+}
+
+// actorFactory builds the actor runtime when the supervision opens.
+type actorFactory struct {
+	cfg       config.Config
+	reads     actorReads
+	project   string // the daemon's project token, which MergedHeads reads the project by
+	log       *slog.Logger
+	agentRuns *taskwayRuns
+}
+
+func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, _ appauth.Source, _ appauth.RoleApps,
+	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+	_ func() bool) (runtime.Runtime, error) {
+	client, conn, err := substrate.DialControl(ctx, f.reads.block.APIAddress, f.reads.block.APIAudience)
+	if err != nil {
+		return nil, fmt.Errorf("dial Agent Substrate at runtime.actors.api_address %s: %w", f.reads.block.APIAddress, err)
+	}
+	go func() {
+		<-ctx.Done()
+		_ = conn.Close()
+	}()
+	alerts, err := alertRouteFromEnvironment(ctx, f.log, f.cfg.Project)
+	if err != nil {
+		return nil, err
+	}
+	opts := actors.Options{
+		Project:   f.cfg.Project,
+		Substrate: client,
+		Owners:    actorOwners{st: st, project: f.cfg.Project},
+		Verifier:  f.reads.verifier,
+		Actors:    f.reads.block,
+		Start:     f.reads.start,
+		StopGrace: f.cfg.WorkerStopTimeout,
+		MergedHeads: func(ctx context.Context, issue string) ([]string, error) {
+			return st.MergedHeads(ctx, f.project, issue)
+		},
+		Alerts:        alerts,
+		ProbeInterval: f.cfg.ProbeInterval,
+		Log:           f.log,
+	}
+	if f.agentRuns != nil {
+		opts.AgentRuns = f.agentRuns
+	}
+	rt, err := actors.New(opts)
+	if err != nil {
+		return nil, err
+	}
+	listener.SetLauncherResolver(rt.LauncherResolver())
+	return rt, nil
+}
+
+// actorOwners is the actor runtime's owner store over the daemon's store: the records of the
+// daemon's project, keyed by the project in capitals as issues.project holds it, which is also the
+// key of the project's controller.
+type actorOwners struct {
+	st      *store.Store
+	project string
+}
+
+var _ actors.Owners = actorOwners{}
+
+func (a actorOwners) Reserve(ctx context.Context, owner actors.Owner) (actors.Owner, bool, error) {
+	reserved, inserted, err := a.st.ReserveActorOwner(ctx, store.ActorOwner{
+		Atespace: owner.Atespace, Name: owner.Name, Project: a.project, Kind: store.ActorOwnerKind(owner.Kind), Key: owner.Key,
+		ActorOwnerState: store.ActorOwnerState{Template: owner.Template, IntendedState: store.ActorRunning},
+	})
+	if err != nil {
+		return actors.Owner{}, false, ownerError(err)
+	}
+	return ownerOf(reserved), inserted, nil
+}
+
+func (a actorOwners) Bind(ctx context.Context, atespace, name, uid string) (actors.Owner, error) {
+	bound, err := a.st.BindActorUID(ctx, a.project, atespace, name, uid)
+	if err != nil {
+		return actors.Owner{}, ownerError(err)
+	}
+	return ownerOf(bound), nil
+}
+
+func (a actorOwners) ByUID(ctx context.Context, uid string) (actors.Owner, bool, error) {
+	found, ok, err := a.st.ActorOwnerByUID(ctx, a.project, uid)
+	if err != nil || !ok || found.DeletedAt != nil {
+		return actors.Owner{}, false, ownerError(err)
+	}
+	return ownerOf(found), true, nil
+}
+
+func (a actorOwners) Live(ctx context.Context, kind actors.OwnerKind, key string) (actors.Owner, bool, error) {
+	found, ok, err := a.st.LiveActorOwner(ctx, a.project, store.ActorOwnerKind(kind), key)
+	if err != nil || !ok {
+		return actors.Owner{}, false, ownerError(err)
+	}
+	return ownerOf(found), true, nil
+}
+
+func (a actorOwners) List(ctx context.Context) ([]actors.Owner, error) {
+	found, err := a.st.ActorOwners(ctx, a.project)
+	return ownersOf(found), ownerError(err)
+}
+
+func (a actorOwners) Tree(ctx context.Context, tree string) ([]actors.Owner, error) {
+	found, err := a.st.TreeActorOwners(ctx, a.project, tree)
+	return ownersOf(found), ownerError(err)
+}
+
+func (a actorOwners) MarkDeleting(ctx context.Context, uid string, revision int64, reason actors.DeleteReason) (actors.Owner, error) {
+	changed, err := a.st.ChangeActorOwner(ctx, a.project, uid, revision, func(state store.ActorOwnerState) (store.ActorOwnerState, error) {
+		state.IntendedState, state.DeleteReason = store.ActorDeleted, store.ActorDeleteReason(reason)
+		return state, nil
+	})
+	if err != nil {
+		return actors.Owner{}, ownerError(err)
+	}
+	return ownerOf(changed), nil
+}
+
+// MarkDeleted closes the record for reason. The store closes a record for the reason it holds, which
+// no write changes once it is intended deleted, so the reason is read first and a record that holds
+// another one is left as it is.
+func (a actorOwners) MarkDeleted(ctx context.Context, uid string, reason actors.DeleteReason) (actors.Owner, error) {
+	found, ok, err := a.st.ActorOwnerByUID(ctx, a.project, uid)
+	switch {
+	case err != nil:
+		return actors.Owner{}, ownerError(err)
+	case !ok:
+		return actors.Owner{}, fmt.Errorf("close the record of actor %s: %w", uid, actors.ErrNoOwner)
+	case found.IntendedState != store.ActorDeleted:
+		return actors.Owner{}, fmt.Errorf("close the record of actor %s: %w", uid, actors.ErrNotDeleting)
+	case found.DeleteReason != store.ActorDeleteReason(reason):
+		return actors.Owner{}, fmt.Errorf("close the record of actor %s for %q: %w: it holds %q", uid, reason, actors.ErrDeleteReason, found.DeleteReason)
+	}
+	closed, err := a.st.MarkActorDeleted(ctx, a.project, uid)
+	if err != nil {
+		return actors.Owner{}, ownerError(err)
+	}
+	return ownerOf(closed), nil
+}
+
+func (a actorOwners) CloseUnbound(ctx context.Context, atespace, name string) (actors.Owner, error) {
+	closed, err := a.st.CloseUnboundActorOwner(ctx, a.project, atespace, name)
+	if err != nil {
+		return actors.Owner{}, ownerError(err)
+	}
+	return ownerOf(closed), nil
+}
+
+func ownerOf(o store.ActorOwner) actors.Owner {
+	reason := actors.DeleteReason("")
+	if o.IntendedState == store.ActorDeleted {
+		reason = actors.DeleteReason(o.DeleteReason)
+	}
+	return actors.Owner{
+		Atespace: o.Atespace, Name: o.Name, UID: o.UID, Kind: actors.OwnerKind(o.Kind), Key: o.Key, Template: o.Template,
+		DeleteReason: reason, Revision: o.Revision, CreatedAt: o.CreatedAt,
+	}
+}
+
+func ownersOf(found []store.ActorOwner) []actors.Owner {
+	if found == nil {
+		return nil
+	}
+	out := make([]actors.Owner, len(found))
+	for i, o := range found {
+		out[i] = ownerOf(o)
+	}
+	return out
+}
+
+// ownerStoreErrors maps each refusal of the store onto the actor runtime's, which the runtime
+// reads with errors.Is; the store's error stays in the chain.
+var ownerStoreErrors = []struct{ store, actors error }{
+	{store.ErrNoActorOwner, actors.ErrNoOwner},
+	{store.ErrActorNameTaken, actors.ErrNameTaken},
+	{store.ErrActorOwnerDeleting, actors.ErrOwnerDeleting},
+	{store.ErrActorIssueNotInProject, actors.ErrIssueNotInProject},
+	{store.ErrActorUIDBound, actors.ErrUIDBound},
+	{store.ErrActorUIDTaken, actors.ErrUIDTaken},
+	{store.ErrActorOwnerChanged, actors.ErrOwnerChanged},
+	{store.ErrActorDeleted, actors.ErrOwnerClosed},
+	{store.ErrActorDeleteReason, actors.ErrDeleteReason},
+	{store.ErrActorNotIntendedDeleted, actors.ErrNotDeleting},
+}
+
+func ownerError(err error) error {
+	if err == nil {
+		return nil
+	}
+	for _, m := range ownerStoreErrors {
+		if errors.Is(err, m.store) {
+			return fmt.Errorf("%w: %w", m.actors, err)
+		}
+	}
+	return err
+}
