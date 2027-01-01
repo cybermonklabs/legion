@@ -687,15 +687,9 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 		(w.byAttempt[held.ID].decision == report.TaskPass || held.Delivered || w.reviewAwaitsChecks(held)) {
 		kept = held.ID
 	}
-	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid
-		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, kept); err != nil {
+	if err := w.releaseSlot(ctx, tx, slot, kept); err != nil {
 		return result, false, err
 	}
-	if err := w.releaseRoundMember(ctx, tx, slot.Attempt); err != nil {
-		return result, false, err
-	}
-	slot.Attempt, slot.ClosedAt = "", nil
-	w.setSlotResultAttempt(slot, kept)
 	if err := w.FinishFailureRounds(ctx, tx); err != nil {
 		return result, false, err
 	}
@@ -703,16 +697,25 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	return result, true, w.custodyChanged(ctx, tx, slot)
 }
 
-func (w *TaskWorkflow) releaseRoundMember(ctx context.Context, tx pgx.Tx, attempt string) error {
+func (w *TaskWorkflow) releaseSlot(ctx context.Context, tx pgx.Tx, slot *TaskSlot, kept string) error {
+	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid
+		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, kept); err != nil {
+		return err
+	}
 	for i := range w.FailureRounds {
 		r := &w.FailureRounds[i]
-		if slices.Contains(r.Members, attempt) && !slices.Contains(r.Released, attempt) {
-			r.Released = append(r.Released, attempt)
+		if slices.Contains(r.Members, slot.Attempt) && !slices.Contains(r.Released, slot.Attempt) {
+			r.Released = append(r.Released, slot.Attempt)
 			if err := w.saveFailureRound(ctx, tx, *r); err != nil {
 				return err
 			}
 		}
 	}
+	if held := w.Attempt(slot.Attempt); held != nil {
+		held.Current = false
+	}
+	slot.Attempt, slot.ClosedAt = "", nil
+	w.setSlotResultAttempt(slot, kept)
 	return nil
 }
 

@@ -232,7 +232,7 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 	sourceID, mergerID := source.ID, merger.ID
 	for _, check := range checks {
 		// recordCIFailure may grow w.Attempts, so each pass reads the source again.
-		if err := w.recordCIFailure(ctx, tx, slot, w.Attempt(sourceID), pull, check, facts.ci[check.ID], set.Serial, false); err != nil {
+		if err := w.recordCIFailure(ctx, tx, slot, w.Attempt(sourceID), pull, check, facts.ci[check.ID], set.Serial); err != nil {
 			return err
 		}
 	}
