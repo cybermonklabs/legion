@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const mainAt4975SearchQuery = `
@@ -393,8 +395,35 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	}
 	finishCount()
 	finishAnalyze := timeSearchOraclePhase(t, "seed-drain-and-analyze")
-	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
+	finishDrain := timeSearchOraclePhase(t, "fixture-batched-drain")
+	drainSearchResultsCorpus(t, ctx, database)
+	finishDrain()
+	finishSQLAnalyze := timeSearchOraclePhase(t, "fixture-analyze")
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
+		t.Fatalf("analyze the fixture: %v", err)
+	}
+	finishSQLAnalyze()
 	finishAnalyze()
+}
+
+func drainSearchResultsCorpus(t testing.TB, ctx context.Context, database *store.Store) {
+	t.Helper()
+	// Every item is ready in this private fixture, with no writer sharing its queue.
+	// Start with the same batch ceiling as the search worker.
+	for {
+		var batch store.SearchItemsBatch
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			var err error
+			batch, err = store.DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, database.FileSearch != store.FileSearchOff,
+				store.SearchItemsAsk{Rows: store.SearchItemsQueueBatch, Files: 1})
+			return err
+		}); err != nil {
+			t.Fatalf("drain the search items queue: %v", err)
+		}
+		if !batch.More {
+			return
+		}
+	}
 }
 
 type searchFilterTotal int
