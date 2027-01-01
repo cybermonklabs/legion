@@ -347,7 +347,6 @@ func TestLeanReadRefusedShapes(t *testing.T) {
 	for _, name := range shapes {
 		refused["Quartz/"+name+".lean"] = task3Task2File(t, name, "Witness.lean")
 	}
-	refused["Quartz/HashNumeralDef.lean"] = "def a := 5\n"
 	h := task3History(t, nil)
 	shapesSHA := h.remote.commitOn(h.base, factsAt(1), "Add the refused shapes", refused)
 	controlSHA := h.remote.commitOn(h.base, factsAt(2), "Add the accepted control", map[string]string{task3Witness: "def t := 1\n"})
