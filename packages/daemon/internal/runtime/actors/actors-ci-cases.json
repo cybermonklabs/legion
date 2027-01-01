@@ -11,7 +11,12 @@
     "TestTheNextRescuedDeleteFinishesOneThatStoppedHalfway",
     "TestARescuedDeleteClosesTheRecordWhenDeleteActorFindsTheActorGone",
     "TestAnIssueActorIsHeldFromASuspendWhileAnAgentWaitsForItsOwnJob",
-    "TestTheOperatorsVariablesReachEachRolesStartInItsActor"
+    "TestTheOperatorsVariablesReachEachRolesStartInItsActor",
+    "TestAQuietActorSuspendsAndResumesWithTheSameProcesses",
+    "TestAWakeDuringTheReleaseKeepsTheActorRunning",
+    "TestASuspendWithNoResponseGoesAgainUntilOneComes",
+    "TestTheActorRuntimeRefusesToSuspendWhileAnAgentWaitsForItsOwnJob",
+    "TestTheActorRuntimeReadsWhatItRecordedOfASuspend"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",
