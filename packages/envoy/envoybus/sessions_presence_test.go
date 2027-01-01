@@ -77,7 +77,7 @@ func TestPresentReadsInGroupsAndNamesWhatIsAbsent(t *testing.T) {
 			Last string `json:"last_by_subj"`
 		}
 		_ = json.Unmarshal(request.Data, &body)
-		answer, _ := json.Marshal(map[string]any{"message": map[string]any{"subject": body.Last, "seq": 1, "data": []byte(`{}`), "time": time.Now().UTC()}})
+		answer, _ := json.Marshal(map[string]any{"type": "io.nats.jetstream.api.v1.stream_msg_get_response", "message": map[string]any{"subject": body.Last, "seq": 1, "data": []byte(`{}`), "time": time.Now().UTC()}})
 		_ = request.Respond(answer)
 	})
 	require.NoError(t, err)
