@@ -379,7 +379,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A hand-over leaves the payload as the replaced session's, so without the second case the successor would lose the message wherever the private-project rule or the edge rule applies.
   A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`visible.Copy.DirectTo` too).
   It withholds a copy on another session's form, or under a form's prefix naming no session, before any frame or notice: it is acknowledged undelivered, logged at INFO and counted under `reason="another_session_form"`.
-  It withholds each session's list (`native.SessionListPrefix`), the session's own too, in the same way under `reason="session_list"`: no filter written today takes a list in, but a consumer can hold one that an older filter took in, and a restart has the server send an unconfirmed message again whatever the filter is by then.
+  It withholds each session's list (`native.SessionListPrefix`) and each record of a refused message (`native.DeadLetterPrefix`), the session's own too, in the same way under `reason="session_list"`: no filter written today takes one in, but a consumer can hold one that an older filter took in, and a restart has the server send an unconfirmed message again whatever the filter is by then.
   The relay names the subject the copy's projects are read from in `Envoy-Scope-Subject` where it is not `Envoy-Subject`: the per-session form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project; it names none for any other frame (`sessionRelays.sendFrame`).
   It writes both headers itself and passes no header a stored message carries, in any case of its name.
   An edge listener's relay socket trusts that header as it trusts `Envoy-Subject`, with no read of the stream: it reads it first on every frame, an ordinary frame and a claimed notice alike, and derives the copy's scope from the two headers with the relay's function (`relaySocket.frameVerdict`).
@@ -643,7 +643,7 @@ A session id that Dispatch's form cannot name (`native.ValidNativeSessionID`) ke
 When the send stores a copy for its target session on Dispatch's lane, a listener whose NATS user may not publish that lane answers the `publish_denied` row of “Send and publish answers” and stores no copy on an agent subject instead.
 A role send whose target no longer holds the role is still kept on the role's kept lane or handed off to its daemon, also by such a listener.
 
-On `/v1/interests/subscribe`, a session's list under `notifications.envoy.list.` is private from that session too, since only services read the lists.
+On `/v1/interests/subscribe`, a session's list under `notifications.envoy.list.` and the record of a refused message under `notifications.envoy.deadletter.` are private from that session too, since only services read them.
 
 `ENVOY_LEGION_KEY_POLICY` decides a publish whose `dedupe_key` begins `legion-`, the Legion daemon's key family (`contracts.IsLegionDaemonKey`), and, with `enforce`, each PUT on `/v1/legion/`.
 Its decision allows such a request only when the request's broker token proves the daemon (`daemonCaller`: broker Legion status, one named project and that project's daemon session); every other credential, the shared bearer and no identity included, is refused.
