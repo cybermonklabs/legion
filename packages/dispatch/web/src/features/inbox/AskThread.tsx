@@ -523,7 +523,8 @@ export function AskReplyComposer({
   );
 }
 
-export const AFTER_RULED_THREAD = `[:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:border-t [:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:pt-4 ${borderDefault}`;
+export const AFTER_RULED_THREAD =
+  "before:hidden before:border-t before:border-line before:pb-4 [:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:before:block";
 
 export interface AskThreadProps {
   ask: Ask;
