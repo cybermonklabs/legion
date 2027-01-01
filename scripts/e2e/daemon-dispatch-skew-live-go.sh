@@ -12,7 +12,7 @@ relay_script_output() {
   trap '' INT TERM HUP
   while IFS= read -r line || [[ -n $line ]]; do
     printf '%s\n' "$line" || status=1
-    [[ $line =~ $form ]] || { [[ ! $line =~ ^(skew-diag:|SKEW\ |SUMMARY\ |test\ binary\ exited) ]] || printf '%s\n' "$line" >&3 || status=1; continue; }
+    [[ $line =~ $form ]] || continue
     printf '%s\n' "$line" >&3 || status=1
     printf '%s\n' "$line" 2>/dev/null >>"$timing" ||
       { echo "daemon-dispatch-skew live: cannot write the step ${BASH_REMATCH[1]} to timing.txt" >&2; status=1; }
