@@ -70,8 +70,8 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 
 // The records of moves are read at their stream's leader by the six listener sets, Dispatch's
 // and the read service's: each names the bucket in the two leader reads and in nothing else. The move
-// tool's set writes the records. The two sets that make the table's stores, the topology Job's and the
-// held operator's, name the stream's info, create and update, as for every row, and nothing else of it.
+// tool's set writes the records. The topology Job's set, which makes the table's stores, names the
+// stream's info, create and update, as for every row, and nothing else of it.
 // No other set that natsgrant builds names the bucket, Host's among them, although it is built on the
 // grant the listeners' sets are built on. No entry of any set's publish, less its denies, reaches a
 // write of a record, a direct get or another call on the stream, with a wildcard either, but for two:
@@ -100,7 +100,7 @@ func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *
 	require.Contains(t, grants, "Host(m)")
 	const update = "$JS.API.STREAM.UPDATE.KV_envoy_transfers"
 	makes := []string{reads[0], "$JS.API.STREAM.CREATE.KV_envoy_transfers", update}
-	makesTheStore := []string{"Topology()", "Operator(held)"}
+	makesTheStore := []string{"Topology()"}
 	listsEveryStream := []string{"JSRead()", "Measure()"}
 	deletesStreams := []string{"Operator(held)", "OperatorHeldIn(" + bus.Stream + ")"}
 	for _, name := range slices.Concat(slices.Collect(maps.Keys(want)), makesTheStore, listsEveryStream, deletesStreams) {
@@ -1201,7 +1201,9 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 	)
 	want := map[string]string{"Operator(held)": kept}
 	for _, name := range listenerStreamOwners() {
-		want[name] = cut
+		if !strings.HasPrefix(name, "DispatchListener(") {
+			want[name] = cut
+		}
 	}
 	grants := grantTable(t)
 	_, walked := grants["Topology()"]
@@ -1306,61 +1308,6 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.UPDATE.KV_legion_agents",
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
-		"$JS.API.STREAM.INFO.ENVOY_MAILBOXES",
-		"$JS.API.STREAM.CREATE.ENVOY_MAILBOXES",
-		"$JS.API.STREAM.UPDATE.ENVOY_MAILBOXES",
-		"$JS.API.STREAM.INFO.KV_legion_tasks",
-		"$JS.API.STREAM.CREATE.KV_legion_tasks",
-		"$JS.API.STREAM.UPDATE.KV_legion_tasks",
-		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
-		"$JS.API.STREAM.UPDATE.ENVOY_MEASURE",
-		"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
-		"$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
-		"$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS",
-		"$JS.API.STREAM.CREATE.ENVOY_CI_COPIES",
-		"$JS.API.STREAM.UPDATE.ENVOY_CI_COPIES",
-		"$JS.API.STREAM.INFO.ENVOY_CI_RECEIPTS",
-		"$JS.API.STREAM.CREATE.ENVOY_CI_RECEIPTS",
-		"$JS.API.STREAM.UPDATE.ENVOY_CI_RECEIPTS",
-		"$JS.API.STREAM.INFO.KV_envoy_presence",
-		"$JS.API.STREAM.CREATE.KV_envoy_presence",
-		"$JS.API.STREAM.UPDATE.KV_envoy_presence",
-		"$JS.API.STREAM.INFO.KV_envoy_transfers",
-		"$JS.API.STREAM.CREATE.KV_envoy_transfers",
-		"$JS.API.STREAM.UPDATE.KV_envoy_transfers",
-		"$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
-		"$JS.API.STREAM.CREATE.ENVOY_INTAKE_DELIVERIES",
-		"$JS.API.STREAM.UPDATE.ENVOY_INTAKE_DELIVERIES",
-		"$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
-		"$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies",
-		"$JS.API.STREAM.UPDATE.OBJ_envoy_intake_bodies",
-		"$JS.API.STREAM.INFO.KV_envoy_listener",
-		"$JS.API.STREAM.CREATE.KV_envoy_listener",
-		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
-		"$JS.API.STREAM.INFO.KV_envoy_last_seen",
-		"$JS.API.STREAM.CREATE.KV_envoy_last_seen",
-		"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
-		"$JS.API.STREAM.INFO.KV_envoy_private_projects",
-		"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
-		"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
-		"$JS.API.STREAM.INFO.KV_envoy_privacy_answer",
-		"$JS.API.STREAM.CREATE.KV_envoy_privacy_answer",
-		"$JS.API.STREAM.UPDATE.KV_envoy_privacy_answer",
-		"$JS.API.STREAM.INFO.KV_envoy_webhook_handled",
-		"$JS.API.STREAM.CREATE.KV_envoy_webhook_handled",
-		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_handled",
-		"$JS.API.STREAM.INFO.KV_envoy_ci_evidence",
-		"$JS.API.STREAM.CREATE.KV_envoy_ci_evidence",
-		"$JS.API.STREAM.UPDATE.KV_envoy_ci_evidence",
-		"$JS.API.STREAM.INFO.KV_envoy_session_records",
-		"$JS.API.STREAM.CREATE.KV_envoy_session_records",
-		"$JS.API.STREAM.UPDATE.KV_envoy_session_records",
-		"$JS.API.STREAM.INFO.KV_envoy_fanout",
-		"$JS.API.STREAM.CREATE.KV_envoy_fanout",
-		"$JS.API.STREAM.UPDATE.KV_envoy_fanout",
-		"$JS.API.STREAM.INFO.KV_envoy_fanout_liveness",
-		"$JS.API.STREAM.CREATE.KV_envoy_fanout_liveness",
-		"$JS.API.STREAM.UPDATE.KV_envoy_fanout_liveness",
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
 		"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",

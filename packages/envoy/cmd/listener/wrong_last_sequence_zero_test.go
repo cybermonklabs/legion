@@ -28,8 +28,7 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 		subject := bus.KeptRoleCursorSubject(role)
 		url, expected := testnats.StartRefusingAtZero(t, subject)
 		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{Replicas: 1})
-		index := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
-		client := bustest.HeldClient(t, index.URL())
+		client := bustest.HeldClient(t, url)
 		lane := &roleKeepLaneCursor{
 			cfg:     listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", &cmdtest.LockedBuffer{})},
 			role:    role,
@@ -51,16 +50,6 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 		requireDrainFailed("the walk's first claim", lane.write(testwait.Context(t), bus.KeptRoleCursor{Claiming: 1}))
 
 		storeOlderCursor(t, client.JS(), subject, bus.KeptRoleCursor{Kept: 1, EndID: "an-earlier-walks-end"})
-		server := testnats.Connect(t, url)
-		if _, err := server.Subscribe("cursor.not.listed", func(msg *natsgo.Msg) {
-			_ = msg.Respond([]byte(`{"config":{"num_replicas":1},"state":{"messages":0},"cluster":{"leader":"n1"}}`))
-		}); err != nil {
-			t.Fatalf("answer the guard's first read of %s: %v", subject, err)
-		}
-		if err := server.Flush(); err != nil {
-			t.Fatalf("answer the guard's first read of %s: %v", subject, err)
-		}
-		index.Misdirect(0, 1, "cursor.not.listed")
 		requireDrainFailed("the walk's end over an older cursor", lane.end(testwait.Context(t), 2))
 	})
 	t.Run("A12", func(t *testing.T) {

@@ -376,10 +376,16 @@ func (p *PrivateProjects) write(ctx context.Context, project string, at, deleted
 		}
 		return err
 	}
+	var refused error
 	series, subject := PrivateProjectsUnreadableSeries(), "$KV."+PrivateProjectsBucket+"."+project
 	_, err := CreateIfAbsentKeepingRead(ctx, p.client.subjectGuard, series.Stream, subject, series.Writer, func(ctx context.Context) (uint64, error) {
-		return p.kv.UpdateWithin(ctx, project, value, 0)
+		revision, err := p.kv.UpdateWithin(ctx, project, value, 0)
+		refused = err
+		return revision, err
 	})
+	if WrongLastSequenceAtZero(refused) {
+		return refused
+	}
 	if errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrChangedSinceRead) || errors.Is(err, ErrWriteUnknown) {
 		return fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
 	}

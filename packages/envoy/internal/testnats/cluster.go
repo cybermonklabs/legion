@@ -89,33 +89,21 @@ const noFileStoreLimit FileStoreLimit = 0
 
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
-	return l.startReady(t, memoryDirectoryOrDisk(t), n, "")
+	return l.startReady(t, memoryDirectoryOrDisk(t), n)
 }
 
 // StartClusterOnDisk is StartCluster for a test whose stores hold more than memoryStoreRoom.
 func (l FileStoreLimit) StartClusterOnDisk(t testing.TB, n int) *Cluster {
 	t.Helper()
-	return l.startReady(t, "", n, "")
+	return l.startReady(t, "", n)
 }
 
-// StartClusterConfig is StartClusterConfig with each member taking l as its file store limit.
-func (l FileStoreLimit) StartClusterConfig(t testing.TB, n int, config string) *Cluster {
-	t.Helper()
-	return l.startReady(t, memoryDirectoryOrDisk(t), n, config)
-}
-
-func (l FileStoreLimit) startReady(t testing.TB, parent string, n int, config string) *Cluster {
+func (l FileStoreLimit) startReady(t testing.TB, parent string, n int) *Cluster {
 	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, parent, n, config)
+	cluster := l.startCluster(t, parent, n, "")
 	cluster.awaitInitial(t)
 	return cluster
-}
-
-func (l FileStoreLimit) StartConfig(t testing.TB, config string, serverArgs []string, anonymous bool, options ...StartOption) (*Server, string) {
-	t.Helper()
-	l.require(t)
-	return StartConfig(t, l.jetStreamConfig()+"\n"+config, serverArgs, anonymous, options...)
 }
 
 // StartNamedCluster boots a hub whose cluster has a name of the test's own, by which a program tells one

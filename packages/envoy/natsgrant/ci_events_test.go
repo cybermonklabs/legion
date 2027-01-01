@@ -67,7 +67,6 @@ func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T)
 	lists := []string{streamNames, "$JS.API.STREAM.LIST", "$JS.API.CONSUMER.LIST." + stream}
 	census := append(slices.Clone(lists), "$JS.API.CONSUMER.NAMES."+stream, "$JS.API.CONSUMER.INFO."+stream+".*")
 	shared := append(slices.Clone(lists), "$JS.API.STREAM.DELETE."+stream, "$JS.API.CONSUMER.DELETE."+stream+".*")
-	held := append(slices.Clone(shared), info, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
 	createOnly := []string{info, "$JS.API.STREAM.CREATE." + stream,
 		"$JS.API.CONSUMER.INFO." + durable, "$JS.API.CONSUMER.CREATE." + durable, "$JS.API.CONSUMER.CREATE." + durable + ".>"}
 	rows := map[string][]string{
@@ -76,12 +75,12 @@ func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T)
 		"Topology()":                          append(slices.Clone(createOnly), "$JS.API.STREAM.UPDATE."+stream),
 		"ClickHouse()":                        {"$JS.API.CONSUMER.INFO." + durable, "$JS.API.CONSUMER.MSG.NEXT." + durable, "$JS.ACK." + durable + ".>"},
 		"ConsumerAge()":                       {"$JS.API.CONSUMER.INFO." + durable, "$JS.API.STREAM.MSG.GET." + stream},
-		"Operator(held)":                      held,
+		"Operator(held)":                      shared,
 		"OperatorHeldIn(ENVOY_NOTIFICATIONS)": shared,
 	}
 	webhook := append(slices.Clone(createOnly), streamNames, topology.CIEventsSubjects)
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
-		for _, name := range []string{"Listener(" + id + ")", "ListenerHost(" + id + ")", "Host(" + id + ")", "Edge(" + id + ", PRIV)"} {
+		for _, name := range []string{"Listener(" + id + ")", "ListenerHost(" + id + ")", "Host(" + id + ")", "Edge(" + id + ", PRIV)", "DispatchListener(" + id + ")"} {
 			rows[name] = []string{streamNames}
 		}
 		rows["Dispatch("+id+")"] = []string{streamNames, topology.CIEventsSubjects}

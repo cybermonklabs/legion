@@ -142,7 +142,6 @@ func TestDispatchExportsEachUnreadableSeriesOfItsWritersFromItsStart(t *testing.
 		`stream="ENVOY_NOTIFICATIONS",writer="dispatch"`,
 		`stream="ENVOY_NOTIFICATIONS",writer="handover_record"`,
 		`stream="ENVOY_NOTIFICATIONS",writer="takeover_record"`,
-		`stream="ENVOY_NOTIFICATIONS",writer="kept_role_cursor"`,
 		`stream="ENVOY_NOTIFICATIONS",writer="direct_send_receipt"`,
 		`stream="KV_envoy_session_consumers",writer="consumer_name"`,
 	}

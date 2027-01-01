@@ -18,17 +18,16 @@ func TestTheMailboxLimitCoversTheFirstTenthOfTheSessions(t *testing.T) {
 	if limit := row.Config().MaxBytes; limit != 20_000_000_000 {
 		t.Fatalf("ENVOY_MAILBOXES starts at %d B, want 20,000,000,000", limit)
 	}
-	barriers := big.NewRat(294*92, 1)
 	stock, missing := sizingBytes(row.Sizing)
-	if want := new(big.Rat).Add(big.NewRat(9_000_000_000, 1), barriers); len(missing) != 0 || stock.Cmp(want) != 0 {
-		t.Fatalf("the input holds %v B (missing %v), want the 9,000,000,000 B of a tenth of the sessions and the barriers, %s", stock, missing, want.FloatString(0))
+	if len(missing) != 0 || stock.Cmp(big.NewRat(9_000_000_000, 1)) != 0 {
+		t.Fatalf("the input holds %v B (missing %v), want the 9,000,000,000 B of a tenth of the sessions", stock, missing)
 	}
 	if faults := limitFaults([]topology.Store{row}, nil, nil); len(faults) != 0 {
 		t.Fatalf("the starting limit breaks the table's rule: %v", faults)
 	}
-	setMaxBytes(&row, 18_000_000_000)
+	setMaxBytes(&row, 17_999_999_999)
 	if faults := limitFaults([]topology.Store{row}, nil, nil); len(faults) != 1 {
-		t.Fatalf("control: a limit without room for the barriers is named %v, want one fault", faults)
+		t.Fatalf("control: a limit below twice those copies is named %v, want one fault", faults)
 	}
 }
 

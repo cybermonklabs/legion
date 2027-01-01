@@ -228,6 +228,7 @@ func (l *leaseAnswerLink) RequestWithContext(ctx context.Context, subject string
 			listed[key] = 1
 		}
 		answer = map[string]any{
+			"type":    "io.nats.jetstream.api.v1.stream_info_response",
 			"total":   len(listed),
 			"config":  map[string]any{"name": leaseStream, "num_replicas": 1},
 			"state":   map[string]any{"last_seq": l.store.sequence, "subjects": listed},

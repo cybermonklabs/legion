@@ -443,9 +443,9 @@ func TestClusteredNatsHubChart(t *testing.T) {
 	require.Equal(t, s.NatsImage, r.container(t, "nats")["image"])
 	require.Equal(t, s.ReloaderImage, r.container(t, "reloader")["image"])
 	require.Equal(t, s.ExporterImage, r.container(t, "prom-exporter")["image"])
-	require.Equal(t, "45Gi", s.NatsMemory)
-	require.Equal(t, "45Gi", dig(t, r.container(t, "nats"), "resources", "limits", "memory"))
-	require.Contains(t, r.container(t, "nats")["env"], map[string]any{"name": "GOMEMLIMIT", "value": "29985MiB"})
+	require.Equal(t, "43Gi", s.NatsMemory)
+	require.Equal(t, "43Gi", dig(t, r.container(t, "nats"), "resources", "limits", "memory"))
+	require.Contains(t, r.container(t, "nats")["env"], map[string]any{"name": "GOMEMLIMIT", "value": "28551MiB"})
 	require.Equal(t, []string{
 		"-pid", "/var/run/nats/nats.pid", "-config", "/etc/nats-config/nats.conf", "-config", "/etc/nats-config/auth.conf",
 	}, stringList(t, r.container(t, "reloader")["args"]), "the reloader watches auth.conf beside nats.conf")

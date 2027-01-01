@@ -3,6 +3,7 @@ package gcp
 import (
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"sync"
 
@@ -11,7 +12,7 @@ import (
 
 // clusteredHubTable is what the sizing reads from the topology table once: every declared byte
 // limit, ENVOY_NOTIFICATIONS' by itself since streamMaxBytes can raise it, and the last limit of each
-// retired stream, the owed terms of each, and what the declared stores take of a server's memory.
+// retired stream, the owed terms of each, and what clusteredHubMemoryStores take of a server's memory.
 type clusteredHubTable struct {
 	others            *big.Rat
 	notifications     int64
@@ -20,7 +21,7 @@ type clusteredHubTable struct {
 	memory            clusteredHubTableMemory
 }
 
-// clusteredHubTableMemory is what every declared store holds in each server's heap at ten times: the
+// clusteredHubTableMemory is what the stores it is read for hold in each server's heap at ten times: the
 // subjects of the subject index, and the bytes of the message ids in the duplicate windows of the
 // streams whose rows state them, which windows names. ENVOY_NOTIFICATIONS' ids are not among them,
 // since their count follows notificationsLimit. subjectsOwed names each subject count still owed, so
@@ -66,11 +67,20 @@ var readClusteredHubTable = sync.OnceValues(func() (clusteredHubTable, error) {
 		table.others.Add(table.others, big.NewRat(stream.MaxBytes, 1))
 	}
 	var err error
-	if table.memory, err = readClusteredHubTableMemory(topology.Declared()); err != nil {
+	if table.memory, err = readClusteredHubTableMemory(clusteredHubMemoryStores()); err != nil {
 		return clusteredHubTable{}, err
 	}
 	return table, nil
 })
+
+// clusteredHubMemoryStores is every declared store that `topology apply` makes without
+// --webhook-intake. envoy_webhook_handled is the one it leaves out: a hub that does not take webhooks
+// has no such store, and its subjects at its byte limit would take 27.23 GiB of natsMemory.
+func clusteredHubMemoryStores() []topology.Store {
+	return slices.DeleteFunc(topology.Declared(), func(store topology.Store) bool {
+		return store.Name() == "KV_"+topology.WebhookHandledBucket
+	})
+}
 
 func readClusteredHubTableMemory(stores []topology.Store) (clusteredHubTableMemory, error) {
 	memory := clusteredHubTableMemory{subjects: new(big.Rat), messageIDs: new(big.Rat)}

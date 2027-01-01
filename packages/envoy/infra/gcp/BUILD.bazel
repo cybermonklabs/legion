@@ -287,6 +287,7 @@ go_test(
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
         "//packages/envoy/infra/routes",
+        "//packages/envoy/infra/topology",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/natscallout",

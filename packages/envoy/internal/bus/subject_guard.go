@@ -161,9 +161,10 @@ func (s unreadableSeries) count(listenerWriter string) string {
 // WithUnreadableSubjects gives writer: its stored-message reads', which are listener_session and
 // listener_role for writer "listener" and writer itself for any other, and its guarded writes',
 // each under its own writer: the handover record's (WriteHandoverRecord), a takeover record's
-// resend (WriteTakeoverRecord), a kept-role cursor's write at expected 0 (PublishCursorAt), a
-// direct Send's origin and handling records (RecordDirectSendOrigin, RecordDirectSendHandling) and
-// a consumer-name record's first write (consumernames.RecordWriter).
+// resend (WriteTakeoverRecord), a direct Send's origin and handling records (RecordDirectSendOrigin,
+// RecordDirectSendHandling) and a consumer-name record's first write (consumernames.RecordWriter). A
+// kept-role cursor's write (PublishCursorAt) has none: a cursor in a part of the stream that the server
+// cannot read is replaced by one behind it.
 func ClientUnreadableSeries(writer string) []UnreadableSeries {
 	reads := []UnreadableSeries{{Stream: Stream, Writer: writer}}
 	if writer == "listener" {
@@ -172,7 +173,6 @@ func ClientUnreadableSeries(writer string) []UnreadableSeries {
 	return append(reads,
 		UnreadableSeries{Stream: Stream, Writer: handoverRecordWriter},
 		UnreadableSeries{Stream: Stream, Writer: takeoverRecordWriter},
-		UnreadableSeries{Stream: Stream, Writer: keptRoleCursorWriter},
 		UnreadableSeries{Stream: Stream, Writer: directSendReceiptWriter},
 		UnreadableSeries{Stream: "KV_" + consumernames.SessionBucket, Writer: consumernames.RecordWriter})
 }

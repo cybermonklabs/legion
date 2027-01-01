@@ -93,8 +93,8 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 			t.Fatalf("the sending listener's cache holds %s, so its send reads no store", sessionID)
 		}
 		rig.requireUnavailable(t, bus.SessionBucket, "session_read", sessionID)
-		if answer := rig.sender.send(t, sessionID, nil); answer.status != http.StatusOK || answer.RecipientState != string(session.Live) {
-			t.Fatalf("a send to %s once the leader reads its entry again: status %d, %s; want 200 for a live session", sessionID, answer.status, answer.raw)
+		if answer := rig.sender.send(t, sessionID, nil); answer.status != http.StatusOK || answer.RecipientState != string(session.Unresponsive) {
+			t.Fatalf("a send to %s once the leader reads its entry again: status %d, %s; want 200 for a session that has an entry and no connection to a listener", sessionID, answer.status, answer.raw)
 		}
 	})
 	t.Run("A5_reader_dispatch", func(t *testing.T) {

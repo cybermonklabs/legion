@@ -292,7 +292,7 @@ func TestTheLayoutGateEnablesACaptureOnlyByItsRecord(t *testing.T) {
 func TestTheRecordWritesOnlyTheAgreedOwedReasons(t *testing.T) {
 	t.Parallel()
 	agreed := []string{"first age", "first limit", "lane key", "newer release", "smaller value", "topology job", "unresolved",
-		"waiting for the accounts", "waiting for the auth service"}
+		"waiting for the auth service"}
 	var written []string
 	for kind := reconcile.Owing(0); kind < 64; kind++ {
 		reason := owedReason(kind)

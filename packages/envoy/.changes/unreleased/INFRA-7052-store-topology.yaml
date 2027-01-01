@@ -31,6 +31,8 @@ body: |-
   6 hours is stored once in each. `envoy_private_projects` refuses roll-ups, by which one write could
   delete every other key.
 
+  **On AWS,** the topology job passes `--set`, so it needs an image of this release or a later one.
+
   **`envoy-infra topology apply`** makes what the hub lacks and raises limits. The one limit it
   lowers is the byte limit of `ENVOY_CI_COPIES` while that stream is empty:
   - `ENVOY_TOPOLOGY_HOLD`, `reserved` where it is unset, leaves `ENVOY_NOTIFICATIONS` and
@@ -44,6 +46,7 @@ body: |-
     and what a newer release set are named as owed and left alone.
   - A subject that only named writers may publish is left out of its stream, and named, until a release
     can read that the auth service denies it to every other client.
+  - `--max-store-bytes` caps only a store that declares a byte limit. A store without one gets none.
   - `ENVOY_TOPOLOGY_REPORT` names a ConfigMap in which a run records its result, what it refused and
     what it left owed. `ENVOY_TOPOLOGY_STAND_UP` takes `1` and changes nothing yet.
 
@@ -55,11 +58,11 @@ body: |-
   The listener reads `ENVOY_COPIED_BUCKET_REPAIR` too and names that repair in its log and on `/healthz`.
   Any value but `create` and `restore` stops its start.
 
-  **`gcp:ClusteredNatsHub`** sizes its file store from the table: 3,397.61 GiB on each server with
+  **`gcp:ClusteredNatsHub`** sizes its file store from the table: 3,331.63 GiB on each server with
   `streamMaxBytes`. An explicit `maxFileStoreGb` below the need is refused. With `streamMaxBytes` or
   `maxFileStoreGb`, `natsMemory` must hold the message ids and the subject index, with
   `ENVOY_NOTIFICATIONS` at the larger of `streamMaxBytes` and its own limit, which makes its default
-  `45Gi`: a smaller value is refused. `GOMEMLIMIT` is then 70% of it less 2,271 MiB. `syncAlways`, off
+  `43Gi`: a smaller value is refused. `GOMEMLIMIT` is then 70% of it less 2,271 MiB. `syncAlways`, off
   by default, writes each message to disk on two of the three servers before it is acknowledged.
 
   **A full store** answers 503 with `Retry-After: 1` on every route, for a bucket as for a stream, and

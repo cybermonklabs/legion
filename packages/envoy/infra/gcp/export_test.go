@@ -158,6 +158,8 @@ func ClusteredHubMemoryFloor(streamMaxBytes *int) (floor *big.Rat, owed []string
 	return clusteredHubMemoryFloor(table.notificationsLimit(streamMaxBytes), table.memory), table.memory.subjectsOwed, nil
 }
 
+var ClusteredHubMemoryStores = clusteredHubMemoryStores
+
 // ClusteredHubMemoryFloorOf is the memory floor where the table declares stores alone.
 func ClusteredHubMemoryFloorOf(stores []topology.Store) (*big.Rat, error) {
 	table, err := readClusteredHubTable()

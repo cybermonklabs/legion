@@ -129,11 +129,8 @@ func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 var heldStreams = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_ROLE_MAILBOXES", "ENVOY_HOLD_BARRIER", "ENVOY_MEASURE",
 	"KV_envoy_session_consumers", "KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
-	"KV_envoy_known_sessions", "KV_envoy_ci_state", "KV_legion_agents", "KV_envoy_merge_state",
-	"KV_envoy_dpop_proofs", "KV_envoy_webhook_redelivery", "KV_envoy_role_leases", "KV_envoy_listener",
-	"KV_legion_tasks", "KV_envoy_private_projects", "KV_envoy_privacy_answer", "ENVOY_CI_EVENTS", "ENVOY_INTAKE_DELIVERIES",
-	"OBJ_envoy_intake_bodies", "KV_envoy_webhook_handled", "KV_envoy_presence", "KV_envoy_session_records", "ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS",
-	"KV_envoy_transfers", "KV_envoy_ci_evidence", "KV_envoy_last_seen", "KV_envoy_fanout", "KV_envoy_fanout_liveness",
+	"KV_envoy_known_sessions", "KV_envoy_ci_state", "KV_legion_agents", "KV_envoy_dpop_proofs",
+	"KV_envoy_webhook_redelivery", "KV_envoy_role_leases", "ENVOY_CI_COPIES",
 }
 
 var operatorHeldShared = []string{

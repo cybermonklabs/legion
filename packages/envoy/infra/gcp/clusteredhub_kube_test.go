@@ -652,9 +652,9 @@ func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 		name, natsMemory, memory, goMemLimit, claimSize string
 		diskSizeGb                                      *int
 	}{
-		{"default natsMemory", "", "45Gi", "29985MiB", gibibytes(tableDiskGiB), nil},
+		{"default natsMemory", "", "43Gi", "28551MiB", gibibytes(tableDiskGiB), nil},
 		{"natsMemory 45100Mi", "45100Mi", "45100Mi", "29299MiB", gibibytes(tableDiskGiB), nil},
-		{"preallocated disk", "", "45Gi", "29985MiB", "4000Gi", pulumi.IntRef(4000)},
+		{"preallocated disk", "", "43Gi", "28551MiB", "4000Gi", pulumi.IntRef(4000)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
@@ -678,24 +678,23 @@ func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 func TestClusteredNatsHubChartValuesKeepTheClaimWhenStoreGrows(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name      string
-		storeGb   int
-		wantStore string
+		name    string
+		storeGb int
 	}{
-		{"existing quota", 47, "47Gi"},
-		{"increased quota", 74, "74Gi"},
+		{"existing quota", tableStoreGiB},
+		{"increased quota", tableStoreGiB + 27},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
-			args.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
-			args.DiskSizeGb = pulumi.IntRef(90)
+			args.StreamMaxBytes, args.NatsCpu = pulumi.IntRef(infra546StreamMaxBytes), pulumi.StringRef(sizedCPU)
+			args.DiskSizeGb = pulumi.IntRef(tableDiskGiB)
 			args.MaxFileStoreGb = pulumi.IntRef(row.storeGb)
 
 			values := chartValues(t, runClusteredHub(t, args))
 			fileStore := dig(t, values, "config", "jetstream", "fileStore")
-			require.Equal(t, "90Gi", dig(t, fileStore, "pvc", "size"))
-			require.Equal(t, row.wantStore, dig(t, fileStore, "maxSize"))
-			require.Equal(t, row.wantStore, podAnnotations(values)["envoy-infra.sjawhar.dev/max-file-store"])
+			require.Equal(t, gibibytes(tableDiskGiB), dig(t, fileStore, "pvc", "size"))
+			require.Equal(t, gibibytes(row.storeGb), dig(t, fileStore, "maxSize"))
+			require.Equal(t, gibibytes(row.storeGb), podAnnotations(values)["envoy-infra.sjawhar.dev/max-file-store"])
 		})
 	}
 }

@@ -190,16 +190,15 @@ type sendDecision struct {
 
 func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty sendDuty) (sendDecision, error) {
 	if !target.hasEntry {
+		var agentErr error
 		if duty.readAgent != nil {
-			if err := duty.readAgent(ctx); err != nil {
-				return sendDecision{}, err
-			}
+			agentErr = duty.readAgent(ctx)
 		}
-		if target.unread != nil {
+		if agentErr == nil && target.unread != nil {
 			return sendDecision{}, target.unread
 		}
 		judged, needsList, err := d.withAgentConfirmed(ctx, duty.hold, target.sessionID, target.soughtSession, *duty.read)
-		if err != nil {
+		if err := cmp.Or(agentErr, err); err != nil {
 			return sendDecision{}, err
 		}
 		target.soughtSession = judged

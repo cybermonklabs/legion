@@ -2708,27 +2708,13 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 
 var ErrCursorMoved = errors.New("the cursor moved under this write")
 
-const keptRoleCursorWriter = "kept_role_cursor"
-
 func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byte, expected uint64) (uint64, error) {
-	if expected > 0 {
-		ack, err := c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
-		if err != nil {
-			return 0, cursorMoved(err)
-		}
-		return ack.Sequence, nil
-	}
-	if err := c.refuseStoredRaw(subject, data, expectLastSubjectSequence(0)); err != nil {
-		return 0, err
-	}
-	ack, err := CreateIfAbsent(ctx, c.subjectGuard, Stream, subject, keptRoleCursorWriter, func(ctx context.Context, expected uint64) (StoredAck, error) {
-		return c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
-	})
-	if errors.Is(err, ErrSubjectExists) {
-		return 0, fmt.Errorf("%w: %w", ErrCursorMoved, err)
-	}
+	ack, err := c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
 	if err != nil {
-		return 0, err
+		if expected == 0 {
+			err = ExpectedEmptyRefusal(Stream, subject, err)
+		}
+		return 0, cursorMoved(err)
 	}
 	return ack.Sequence, nil
 }
@@ -2752,19 +2738,15 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID(messageStorageKind, msgID)))
 }
 
-func (c *Client) refuseStoredRaw(subject string, data []byte, header nats.Header) error {
+func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
-		return err
+		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
 	if err := c.lineFits(msg, muxReply); err != nil {
-		return err
+		return StoredAck{}, err
 	}
-	return c.checkSend(msg)
-}
-
-func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
-	if err := c.refuseStoredRaw(subject, data, header); err != nil {
+	if err := c.checkSend(msg); err != nil {
 		return StoredAck{}, err
 	}
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, PublishBound)
@@ -2772,7 +2754,8 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	if err := c.connForRequest(ctx); err != nil {
 		return StoredAck{}, err
 	}
-	return c.sendStored(ctx, &nats.Msg{Subject: subject, Data: bytes.Clone(data), Header: header}, 0)
+	msg.Data = bytes.Clone(data)
+	return c.sendStored(ctx, msg, 0)
 }
 
 func (c *Client) sendStoredWithin(ctx context.Context, msg *nats.Msg, room int64) (StoredAck, error) {

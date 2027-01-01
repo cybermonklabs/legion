@@ -113,7 +113,7 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 // that an apply names as missing where no variable says that it may make it.
 func (h *commandHub) makeHeld(t *testing.T) {
 	t.Helper()
-	stores := topology.Declared()
+	stores := defaultRows()
 	made := make(chan error, len(stores))
 	making := 0
 	for _, store := range stores {
@@ -649,9 +649,9 @@ func takesTheSessionAgeFromTheEnvironment(t *testing.T, h *commandHub) {
 	require.Equal(t, 0, command.CommandWithRecord(testwait.Context(t), h.args("apply"), &stdout, &stderr, record), stderr.String())
 	require.Equal(t, digest, record.Data["digest"], "the record's digest follows the session age")
 	h.settle(t)
-	inputs := topology.Inputs{SessionMaxAge: 4 * time.Hour}
+	inputs, made := topology.Inputs{SessionMaxAge: 4 * time.Hour}, namesOf(defaultRows())
 	for _, store := range topology.DeclaredFor(inputs) {
-		if store.Unresolved() {
+		if !slices.Contains(made, store.Name()) || store.Unresolved() {
 			continue
 		}
 		info, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t)))

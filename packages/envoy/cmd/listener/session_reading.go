@@ -434,8 +434,9 @@ func (d *listenerDeps) soughtConfirmed(ctx context.Context, hold *privateHold, s
 }
 
 // withAgentConfirmed is withAgent for what soughtConfirmed answered. A session that only the read of its
-// Legion agent registry entry hides can have a record in this listener's copy, so the leader is asked for
-// that record here, as for the other sessions the private rule hides.
+// Legion agent registry entry hides, or whose entry could not be read, can have a record in this
+// listener's copy, so the leader is asked for that record here, as for the other sessions the private
+// rule hides.
 func (d *listenerDeps) withAgentConfirmed(ctx context.Context, hold *privateHold, sessionID string, sought soughtSession, read legionEntryRead) (soughtSession, bool, error) {
 	judged, needsList := sought.withAgent(read, hold)
 	if judged.unseen != nil && sought.copied {

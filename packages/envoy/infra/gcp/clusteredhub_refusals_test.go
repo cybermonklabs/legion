@@ -152,19 +152,19 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"diskSizeGb at the store streamMaxBytes needs", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(tableStoreGiB) }, "diskSizeGb",
 			[]string{fmt.Sprintf("diskSizeGb %[1]d must be above maxFileStoreGb %[1]d, its default for streamMaxBytes 44023414784", tableStoreGiB)}},
 		{"natsMemory 32Gi below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("32Gi") }, "natsMemory",
-			[]string{`natsMemory "32Gi" is below the 44.01 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B and the rest of the topology table need`, "52872518 messages", "261.57 B each", "320.11 B for each of the 25628449 subjects",
-				"runs with GOMEMLIMIT at 70% of natsMemory less 2271 MiB", "leave it unset for 45Gi"}},
+			[]string{`natsMemory "32Gi" is below the 42.42 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B and the rest of the topology table need`, "52872518 messages", "261.57 B each", "320.11 B for each of the 21906493 subjects",
+				"runs with GOMEMLIMIT at 70% of natsMemory less 2271 MiB", "leave it unset for 43Gi"}},
 		{"streamMaxBytes above ENVOY_NOTIFICATIONS' declared limit, whose floor no Autopilot pod holds", func(a *A) {
-			a.StreamMaxBytes, a.NatsCpu = pulumi.IntRef(500_000_000_000), str("18")
+			a.StreamMaxBytes, a.NatsCpu = pulumi.IntRef(520_000_000_000), str("18")
 		}, "natsMemory",
-			[]string{`natsMemory "110Gi" must be at most 112448Mi`}},
-		{"natsMemory a MiB below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("45058Mi") }, "natsMemory",
-			[]string{`natsMemory "45058Mi" is below the 44.01 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B`}},
+			[]string{`natsMemory "112Gi" must be at most 112448Mi`}},
+		{"natsMemory a MiB below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("43435Mi") }, "natsMemory",
+			[]string{`natsMemory "43435Mi" is below the 42.42 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B`}},
 		{"natsMemory a MiB below F without streamMaxBytes", func(a *A) {
 			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB+1), pulumi.IntRef(tableStoreGiB)
-			a.NatsCpu, a.NatsMemory = str(sizedCPU), str("45058Mi")
+			a.NatsCpu, a.NatsMemory = str(sizedCPU), str("43435Mi")
 		}, "natsMemory",
-			[]string{`natsMemory "45058Mi" is below the 44.01 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B`}},
+			[]string{`natsMemory "43435Mi" is below the 42.42 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B`}},
 
 		{"an empty storage class", func(a *A) { a.StorageClassName = str("") }, "storageClassName", []string{"storageClassName"}},
 		{"a storage class with an underscore", func(a *A) { a.StorageClassName = str("premium_rwo") }, "storageClassName", []string{`storageClassName "premium_rwo"`}},

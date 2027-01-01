@@ -246,34 +246,6 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 			t.Fatalf("the series of the handover record's writer reads %d, want 1", count)
 		}
 	})
-	t.Run("A3", func(t *testing.T) {
-		t.Parallel()
-		subject := KeptRoleCursorSubject("guarded-kept-role")
-		fixture := &writerGuardFixture{stream: Stream, subject: subject, answers: map[string][]string{
-			writerStreamInfo: {writerLeaderInfo(t, Stream, subject, true)},
-			writerMessageGet: {writerNoMessage},
-		}}
-		registry := metrics.New()
-		client := writerClient(t, registry, fixture)
-		if count, exported := writerSeries(t, registry, Stream, "kept_role_cursor"); !exported || count != 0 {
-			t.Fatalf("before any write the series of the kept-role cursor's writer reads %d, exported %t; want it exported at 0", count, exported)
-		}
-		claim, err := json.Marshal(KeptRoleCursor{Claiming: 1})
-		if err != nil {
-			t.Fatalf("encode the cursor's claim: %v", err)
-		}
-
-		_, err = client.PublishCursorAt(testwait.Context(t), subject, claim, 0)
-		if !errors.Is(err, ErrUnreadableSubject) || errors.Is(err, ErrCursorMoved) {
-			t.Fatalf("the cursor's write at 0 over a subject the leader lists and cannot read answered %v, want ErrUnreadableSubject and not the cursor lost to another listener", err)
-		}
-		if stored := writerStoredOn(t, client, subject); stored != 0 {
-			t.Fatalf("the stream holds %d messages on %s, want none: the write was sent over an unreadable subject", stored, subject)
-		}
-		if count, _ := writerSeries(t, registry, Stream, "kept_role_cursor"); count != 1 {
-			t.Fatalf("the series of the kept-role cursor's writer reads %d, want 1", count)
-		}
-	})
 	t.Run("private_projects", func(t *testing.T) {
 		t.Parallel()
 		const stream, unreadable, readable = "KV_" + PrivateProjectsBucket, "XX", "YY"

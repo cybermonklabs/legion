@@ -74,7 +74,7 @@ var (
 	runIDForm   = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	digestForm  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	owedReasons = []string{"topology job", "lane key", "unresolved", "smaller value", "waiting for the auth service",
-		"waiting for the accounts", "first limit", "first age", "newer release", "topology hold"}
+		"first limit", "first age", "newer release", "topology hold"}
 )
 
 type readRecord struct {

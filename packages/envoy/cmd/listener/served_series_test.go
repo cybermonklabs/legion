@@ -81,7 +81,6 @@ func TestTheListenerExportsEachUnreadableSeriesOfItsWritersFromItsStart(t *testi
 		`stream="ENVOY_NOTIFICATIONS",writer="listener_role"`,
 		`stream="ENVOY_NOTIFICATIONS",writer="handover_record"`,
 		`stream="ENVOY_NOTIFICATIONS",writer="takeover_record"`,
-		`stream="ENVOY_NOTIFICATIONS",writer="kept_role_cursor"`,
 		`stream="ENVOY_NOTIFICATIONS",writer="direct_send_receipt"`,
 		`stream="KV_envoy_session_consumers",writer="consumer_name"`,
 		`stream="KV_envoy_roles",writer="role_claim"`,

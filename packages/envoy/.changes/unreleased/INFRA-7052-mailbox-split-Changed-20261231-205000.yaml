@@ -1,14 +1,19 @@
 kind: Changed
 body: |-
   **Before you deploy,** check each `gcp:ClusteredNatsHub` that sets `streamMaxBytes` or `maxFileStoreGb`.
-  The topology table now needs 44.01 GiB of memory and 3,397.61 GiB of file store on each server. So the
-  hub refuses a `natsMemory` of `44Gi` or less and a `maxFileStoreGb` below 3398. The defaults are `45Gi`
-  and, with `streamMaxBytes`, 3398 with a `diskSizeGb` of 3776. GKE Autopilot runs `45Gi` with a `natsCpu`
-  of at least `6852m`.
+  The topology table now needs 42.42 GiB of memory and 3,331.63 GiB of file store on each server. So the
+  hub refuses a `natsMemory` of `42Gi` or less and a `maxFileStoreGb` below 3332. The defaults are `43Gi`
+  and, with `streamMaxBytes`, 3332 with a `diskSizeGb` of 3703. GKE Autopilot runs `43Gi` with a `natsCpu`
+  of at least `6545m`.
 
-  **`ENVOY_MAILBOXES` holds session mail alone.** Its row takes `notifications.envoy.mailbox.session.>`
-  alone, keeps a message for 72 hours and holds 20 GB, enough at ten times
-  today's load while at most one session in ten has moved. It turns on neither a life for one message nor
+  **If the hub is to take webhooks,** first raise its `natsMemory` by 27.23 GiB and deploy it. Only then run
+  `envoy-infra topology apply` with `--webhook-intake`, which makes `envoy_webhook_handled`. The hub does not
+  check this. The number is for 63.9 million subjects, the load that the bucket's limit of 25 GiB is for, and
+  not for ten times today's.
+
+  **`ENVOY_MAILBOXES` holds session mail alone.** Its row takes only `notifications.envoy.mailbox.session.>`,
+  keeps a message for 72 hours and holds 20 GB, enough at ten times today's load while at most one
+  session in ten has moved. It turns on neither a life for one message nor
   the refusal of purges, since NATS takes neither setting back.
 
   No run of this release makes that stream. A later release makes it, once it can read that the auth
@@ -19,7 +24,7 @@ body: |-
 
   The table now declares the bucket `envoy_transfers`, which holds the records of session moves, at
   1 GiB. It no longer declares `ENVOY_CONTROL`, which no program of this release uses, and
-  `ENVOY_NOTIFICATIONS` no longer declares seven subjects of fan-out and catch-up. The table's version is 5.
+  `ENVOY_NOTIFICATIONS` no longer declares seven subjects of fan-out and catch-up. The table's version is 6.
 
   `topology apply` gives `envoy_transfers` an `envoy_stream_id` where it stands without one, since the
   read service refuses a store without one. An `ENVOY_MAILBOXES` that stands without one gets it only

@@ -50,8 +50,8 @@ func TestTheStoreFullCounterServesEachDeclaredStoreAtZero(t *testing.T) {
 		storeFullLabels(Stream, storeWritePublish),
 		storeFullLabels(Stream, storeWriteWindowRequest),
 		storeFullLabels("KV_"+SessionBucket, storeWriteDelete),
-		storeFullLabels("KV_"+consumernames.SessionBucket, storeWriteCreate),
-		storeFullLabels("KV_"+consumernames.SessionBucket, storeWriteUpdate),
+		storeFullLabels("KV_"+SessionBucket, storeWriteCreate),
+		storeFullLabels("KV_"+SessionBucket, storeWriteUpdate),
 	} {
 		if count, served := series[want]; !served || count != 0 {
 			t.Fatalf("%s{%s} = %d, served %t; want it served at 0", StoreFullRefusalsMetric, want, count, served)

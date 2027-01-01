@@ -1,6 +1,8 @@
 package gcp_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"slices"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	topologycommand "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -259,14 +262,14 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 		disk, store    int
 		memory         string
 	}{
-		{"S = 20.3 GiB", 18839288366, nil, tableDiskGiB, tableStoreGiB, "45Gi"},
-		{"INFRA-546's limit", infra546StreamMaxBytes, nil, tableDiskGiB, tableStoreGiB, "45Gi"},
-		{"an explicit store at the need", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB) }, tableDiskGiB, tableStoreGiB, "45Gi"},
-		{"an explicit store above the need sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(3460) }, 3845, 3460, "45Gi"},
-		{"an explicit volume just above the default store", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(tableStoreGiB + 1) }, tableStoreGiB + 1, tableStoreGiB, "45Gi"},
-		{"a preallocated volume stays at its configured size", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(4000) }, 4000, tableStoreGiB, "45Gi"},
+		{"S = 20.3 GiB", 18839288366, nil, tableDiskGiB, tableStoreGiB, "43Gi"},
+		{"INFRA-546's limit", infra546StreamMaxBytes, nil, tableDiskGiB, tableStoreGiB, "43Gi"},
+		{"an explicit store at the need", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB) }, tableDiskGiB, tableStoreGiB, "43Gi"},
+		{"an explicit store above the need sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(3460) }, 3845, 3460, "43Gi"},
+		{"an explicit volume just above the default store", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(tableStoreGiB + 1) }, tableStoreGiB + 1, tableStoreGiB, "43Gi"},
+		{"a preallocated volume stays at its configured size", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(4000) }, 4000, tableStoreGiB, "43Gi"},
 		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("45100Mi") }, tableDiskGiB, tableStoreGiB, "45100Mi"},
-		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("45059Mi") }, tableDiskGiB, tableStoreGiB, "45059Mi"},
+		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("43436Mi") }, tableDiskGiB, tableStoreGiB, "43436Mi"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
@@ -377,8 +380,8 @@ func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 // that nats-server 2.15.4 showed, 539,932,264 B over 2,064,165 ids; the ids of each stream whose row
 // states them, those its busiest duplicate window holds at ten times, at that cost or, where they
 // have at most 36 bytes, at such an id's, 343,525,786 B over as many; and the subject index of every
-// declared store at its R2 count (topology.Store.SubjectCount) × the largest cost of an entry,
-// 512,179,135 B over 1,600,000 entries, beside the idle memory and the 2,271 MiB outside the heap,
+// declared store but envoy_webhook_handled, which a hub holds only with the webhook intake, at its R2
+// count (topology.Store.SubjectCount) × the largest cost of an entry, 512,179,135 B over 1,600,000 entries, beside the idle memory and the 2,271 MiB outside the heap,
 // over the 0.7 of natsMemory that resident memory may take.
 // A refusal names which of the two limits counted, the 48 GiB servers where the floor is above them,
 // and the largest owed count where it takes a GiB of the floor. The breaks it catches: a hub without
@@ -398,12 +401,14 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 		count, err := strconv.ParseInt(store.SubjectCount().Value, 10, 64)
 		require.NoError(t, err)
 		counts[store.Name()] = count
-		subjects += count
+		if store.Name() != "KV_"+topology.WebhookHandledBucket {
+			subjects += count
+		}
 	}
-	require.EqualValues(t, 25_628_449, subjects, "the subject counts of every declared store")
+	require.EqualValues(t, 21_906_493, subjects, "the subject counts of every declared store but envoy_webhook_handled")
 	require.EqualValues(t, 15_099_203, counts["KV_"+topology.CIEvidenceBucket], "envoy_ci_evidence: its byte limit ÷ its mean message size")
 	require.EqualValues(t, 12_120, counts[topology.CIEventsStream], "ENVOY_CI_EVENTS: the census model's count its row states")
-	require.EqualValues(t, 255_687, counts["KV_"+topology.FanoutStateBucket], "envoy_fanout: one for each key its terms count")
+	require.EqualValues(t, 255_686, counts["KV_"+topology.FanoutStateBucket], "envoy_fanout: one for each key its terms count")
 
 	floorAt := func(notifications int64) *big.Rat {
 		want := new(big.Rat).Quo(big.NewRat(notifications, 1), big.NewRat(1682300, 809))
@@ -422,9 +427,9 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 		floor, refusal string
 		above48        bool
 	}{
-		{"streamMaxBytes unset", nil, declared, "47247692449.2", "44.01 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
-		{"streamMaxBytes below ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(infra546StreamMaxBytes), declared, "47247692449.2", "44.01 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
-		{"streamMaxBytes above ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(140_000_000_000), 140_000_000_000, "52648070112.9", "49.04 GiB that ENVOY_NOTIFICATIONS at streamMaxBytes 140000000000", true},
+		{"streamMaxBytes unset", nil, declared, "45545631552.2", "42.42 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
+		{"streamMaxBytes below ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(infra546StreamMaxBytes), declared, "45545631552.2", "42.42 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
+		{"streamMaxBytes above ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(150_000_000_000), 150_000_000_000, "52742983684.1", "49.13 GiB that ENVOY_NOTIFICATIONS at streamMaxBytes 150000000000", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			floor, owed, err := gcp.ClusteredHubMemoryFloor(row.streamMaxBytes)
@@ -460,7 +465,34 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 
 	refusal := gcp.ClusteredHubMemoryRefusal("5Gi", infra546StreamMaxBytes, "KV_owed", 151_001_859)
 	require.ErrorContains(t, refusal, "64.31 GiB of the floor is for KV_owed alone: its 151001859 subjects are a placeholder")
-	require.NotContains(t, refusal.Error(), "above the 48 GiB", "a floor of 32.86 GiB")
+	require.NotContains(t, refusal.Error(), "above the 48 GiB", "a floor of 31.39 GiB")
+}
+
+// The memory floor counts each store that the topology command makes without --webhook-intake, and leaves
+// out exactly the one that the flag adds, envoy_webhook_handled.
+func TestClusteredNatsHubMemoryLeavesOutOnlyTheStoreOfTheWebhookIntake(t *testing.T) {
+	t.Parallel()
+	listed := func(flags ...string) []string {
+		var stdout, stderr bytes.Buffer
+		require.Zero(t, topologycommand.Command(t.Context(), append([]string{"list", "--set", "one", "--json"}, flags...), &stdout, &stderr), stderr.String())
+		var listing struct {
+			Stores []struct {
+				Name string `json:"name"`
+			} `json:"stores"`
+		}
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &listing))
+		names := make([]string, 0, len(listing.Stores))
+		for _, store := range listing.Stores {
+			names = append(names, store.Name)
+		}
+		return names
+	}
+	var counted []string
+	for _, store := range gcp.ClusteredHubMemoryStores() {
+		counted = append(counted, store.Name())
+	}
+	require.ElementsMatch(t, listed(), counted)
+	require.ElementsMatch(t, listed("--webhook-intake"), append(counted, "KV_"+topology.WebhookHandledBucket))
 }
 
 // If this test fails because it is brittle, delete it.

@@ -593,7 +593,12 @@ func TestASyncsMarkerNamesTheRevisionItReplaces(t *testing.T) {
 	hub.requireMarkerOver(t, live)
 
 	kv := hub.bucket(t)
-	for _, remove := range []func(string, ...nats.DeleteOpt) error{kv.Delete, kv.Purge} {
+	// The bucket refuses roll-ups, so this is the purge marker of a bucket that once took them.
+	purge := func(key string, _ ...nats.DeleteOpt) error {
+		_, err := hub.admin.PublishMsg(&nats.Msg{Subject: "$KV.envoy_private_projects." + key, Header: nats.Header{"KV-Operation": []string{"PURGE"}}})
+		return err
+	}
+	for _, remove := range []func(string, ...nats.DeleteOpt) error{kv.Delete, purge} {
 		require.NoError(t, remove(bus.PrivateProjectsSyncedKey))
 		require.Zero(t, hub.marked(t), "control: the marker is gone")
 		removed, err := hub.admin.GetLastMsg("KV_envoy_private_projects", "$KV.envoy_private_projects."+bus.PrivateProjectsSyncedKey)
