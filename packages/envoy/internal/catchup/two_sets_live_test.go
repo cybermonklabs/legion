@@ -90,6 +90,11 @@ func TestEachCallAndEachDutyReachesTheServersOfItsStreams(t *testing.T) {
 	}
 	h.comes("the list to be renewed", keeper, func() bool { return h.lastEntry(session).seq > stored.seq })
 	require.Equal(t, stored.List.Topics, h.lastEntry(session).List.Topics)
+
+	event := h.publishes(storedTopic, storedEvent)
+	page := s.page(native.SessionReadRequest{Topic: ownTopic, Limit: 50})
+	require.Len(t, page.Messages, 1)
+	require.Equal(t, event, page.Messages[0].LogSeq)
 }
 
 func TestTheListOfPrivateProjectsIsReadWhereTheLogStands(t *testing.T) {
