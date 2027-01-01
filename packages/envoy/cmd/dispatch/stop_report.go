@@ -9,17 +9,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const stopReportAfter = time.Second
 
-const (
-	requestsInFlight = "requests in flight"
-	editsNotStored   = "document edits not stored yet"
-)
+const requestsInFlight = "requests in flight"
 
 type stopProgress struct {
 	clock        clock.Clock
@@ -75,21 +71,18 @@ func (p *stopProgress) report(exitDeadline time.Time, pool *store.Pool) {
 		"connections_in_use", strings.Join(inUse, " "), "deadline", exitDeadline)
 }
 
-func (j *shutdownJoins) waitsFor(documents *docs.Service, pool *store.Pool) (name string, began time.Time) {
-	open := stillOpen(j.drained, documents, pool)
+func (j *shutdownJoins) waitsFor(pool *store.Pool) (name string, began time.Time) {
+	open := stillOpen(j.drained, pool)
 	if step := j.step.Load(); step != nil && !j.passed.Load() {
 		return strings.Join(append([]string{step.name}, open...), ", "), step.began
 	}
-	return cmp.Or(strings.Join(open, ", "), "the next look at requests, document edits and connections"), j.began
+	return cmp.Or(strings.Join(open, ", "), "the next look at requests and connections"), j.began
 }
 
-func stillOpen(drained <-chan struct{}, documents *docs.Service, pool *store.Pool) []string {
+func stillOpen(drained <-chan struct{}, pool *store.Pool) []string {
 	var open []string
 	if !isClosed(drained) {
 		open = append(open, requestsInFlight)
-	}
-	if documents.StoringEdits() {
-		open = append(open, editsNotStored)
 	}
 	if pool.Use().InUse > 0 {
 		open = append(open, "connections in use")

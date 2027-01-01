@@ -273,7 +273,7 @@ func shutdown(plan shutdownPlan, exitDeadline time.Time) {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
 	joins := startJoins(c, drained, steps)
-	progress.follow(func() (string, time.Time) { return joins.waitsFor(plan.documents, plan.pool) })
+	progress.follow(func() (string, time.Time) { return joins.waitsFor(plan.pool) })
 	switch waitUntilIdle(c, joins, plan, exitDeadline.Add(drainPollInterval)) {
 	case poolIdle:
 		progress.begin("events outbox")
@@ -372,7 +372,7 @@ const (
 
 func waitUntilIdle(c clock.Clock, joins *shutdownJoins, plan shutdownPlan, passAt time.Time) joinEnd {
 	idle := func() bool {
-		return isClosed(joins.drained) && isClosed(joins.joined) && !plan.documents.StoringEdits() && plan.pool.Use().InUse == 0
+		return isClosed(joins.drained) && isClosed(joins.joined) && plan.pool.Use().InUse == 0
 	}
 	silent := silence{bounds: plan.probes}
 	for {
@@ -385,9 +385,6 @@ func waitUntilIdle(c clock.Clock, joins *shutdownJoins, plan shutdownPlan, passA
 			held, running := joins.held(), plan.running()
 			if !joins.passed.Load() && (drained || len(held) != 0 || len(running) != 0) {
 				joins.passed.Store(true)
-				if plan.documents.StoringEdits() {
-					held = append(held, editsNotStored)
-				}
 				slog.Warn(joinsPastDeadlineWarning, append(stillJoining(held, running), "connections_in_use", before.InUse)...)
 			}
 			if drained {

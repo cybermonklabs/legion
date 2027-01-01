@@ -220,7 +220,7 @@ func (f forgery) requireListenersReplayChangesNothing(t *testing.T) {
 		config.Subjects = append(slices.Clone(config.Subjects), envoybus.RoomSubjectPrefix+">")
 	}, func() {
 		plain, relay = trial.relayOf(t, captured)
-		wire = f.lastStoredForListener(t, trial.subject)
+		wire = f.lastStoredForListener(t, trial.subject, func([]byte) bool { return true })
 	})
 	if carriesText(wire, captured) {
 		t.Errorf("the relay that the listener's user captured carries the text of bob's edit %q", captured)
@@ -261,9 +261,9 @@ func (f forgery) withStreamChangedByListener(t *testing.T, change func(*natsgo.S
 	}
 }
 
-func (f forgery) lastStoredForListener(t *testing.T, subject string) []byte {
+func (f forgery) lastStoredForListener(t *testing.T, subject string, wanted func(data []byte) bool) []byte {
 	t.Helper()
-	return testwait.Until(t, "the listener's read of the last message stored on "+subject, func() ([]byte, bool) {
+	return testwait.Until(t, "the listener's read of the message this test waits for, stored last on "+subject, func() ([]byte, bool) {
 		var read struct {
 			Message struct {
 				Subject string `json:"subject"`
@@ -275,7 +275,7 @@ func (f forgery) lastStoredForListener(t *testing.T, subject string) []byte {
 		if err != nil || json.Unmarshal(answer.Data, &read) != nil {
 			return nil, false
 		}
-		return read.Message.Data, read.Message.Subject == subject
+		return read.Message.Data, read.Message.Subject == subject && wanted(read.Message.Data)
 	})
 }
 
@@ -364,9 +364,7 @@ func (f forgery) storeInStream(t *testing.T, from, stored string, body []byte) {
 		t.Fatalf("publish the forged bytes as the listener's user: %v", err)
 	}
 	f.flushRefused(t)
-	testwait.Eventually(t, "the stream to hold the forged bytes as its last message under "+stored, func() bool {
-		return bytes.Equal(f.lastStoredForListener(t, stored), body)
-	})
+	f.lastStoredForListener(t, stored, func(data []byte) bool { return bytes.Equal(data, body) })
 }
 
 func (f forgery) pushStored(t *testing.T, stored, subject string, body []byte) {

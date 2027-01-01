@@ -326,22 +326,6 @@ func (s *Service) hasDurableAppend(room string) bool {
 	return state.appendingLocked()
 }
 
-// StoringEdits reports whether an edit that a room took from a browser is not stored yet, in a
-// database transaction or in the queue behind one, where it holds no connection.
-func (s *Service) StoringEdits() bool {
-	storing := false
-	s.rooms.Range(func(room, _ any) bool {
-		state := s.lockExistingState(room.(string))
-		if state == nil {
-			return true
-		}
-		storing = state.appendingLocked() || len(state.parked) > 0 || state.appendingParked
-		s.unlockState(room.(string), state)
-		return !storing
-	})
-	return storing
-}
-
 func (state *roomState) appendingLocked() bool {
 	return state.durableAppends.Load() > 0
 }

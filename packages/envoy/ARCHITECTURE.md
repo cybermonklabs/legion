@@ -835,7 +835,6 @@ The four share one module, which pins their dependency versions, and one image; 
   A write that copies the room the request read keeps what the request read, so a later refresh of the anchor records each move of the mark since.
   Where the room is behind the stored head, that copy comes from the store alone, so a comment or an ask on a mark that the room has not saved yet answers `503` with no failed save, and its repeat succeeds once the mark is saved.
   A room's batch sends its writes before it takes its room's state, since a write can wait for a lock for much longer than the commit's bound, up to the role's statement timeout, and a stopping process needs the state to close the room's sockets; the batch holds the state for its commit alone, under a bound of its own, so a dead connection cannot keep it.
-  A stopping process that is not past its exit deadline exits once no room has an edit queued or being stored and no connection is in use, or once the database stops answering: between two batches of one room no connection is in use, so the connections alone do not show that every edit is stored.
 
 - Compaction reads the document in a Snapshot and holds no room lock while it folds.
 
@@ -1099,7 +1098,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The exit deadline cancels each shared snippet fetch from its start, also one a request still waits on while HTTP drains, and the join waits for it as for the others; a cancelled fetch releases its cross-process claim on a short bound of its own, and no later read takes its error as an answer.
   Shutdown runs its joins beside its database-silence probe: if the database stops answering first, one WARN names each join that started and has not returned, a held boot repair, fill or intake by its own name, and each kind of the API's work still running with its count.
   The process then exits without closing the pool, and without waiting again for the intakes that shutdown took over.
-  One poll after the exit deadline, so that the API's join can pass its agent work first, shutdown passes every join that has not returned: one WARN names the step it waits at, edits not stored yet, each kind of the API's work still running with its count, and the connections in use.
+  One poll after the exit deadline, so that the API's join can pass its agent work first, shutdown passes every join that has not returned: one WARN names the step it waits at, each kind of the API's work still running with its count, and the connections in use.
   A request still in flight then keeps the rest of the stop grace, so a write that waits on a lock commits and answers, and the process exits once the last such request has ended.
   The process then deregisters, unless the database's last probe got no answer, and exits without closing the pool, since that work can still hold a connection.
   Shutdown joins the merge bot before closing the pools.

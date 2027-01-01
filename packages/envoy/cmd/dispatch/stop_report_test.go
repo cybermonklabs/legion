@@ -45,19 +45,13 @@ type heldStop struct {
 
 func newHeldStop(t *testing.T) *heldStop {
 	t.Helper()
-	database := storetest.Open(t)
-	return newHeldStopOf(t, database, docs.New(docs.Deps{Store: database, Events: events.NewBroker()}))
-}
-
-func newHeldStopOf(t *testing.T, database *store.Store, documents *docs.Service) *heldStop {
-	t.Helper()
 	stop := &heldStop{
-		clock: clocktest.New(stopBegan), database: database, after: func() {},
+		clock: clocktest.New(stopBegan), database: storetest.Open(t), after: func() {},
 		heldSince: stopBegan.Add(httpDrainBeforeDocuments + 3*time.Second), done: make(chan struct{}),
 	}
 	stop.plan = shutdownPlan{
-		progress: stopProgressOn(t, stop.clock), server: &http.Server{}, pool: database.Pool,
-		documents:     documents,
+		progress: stopProgressOn(t, stop.clock), server: &http.Server{}, pool: stop.database.Pool,
+		documents:     docs.New(docs.Deps{Store: stop.database, Events: events.NewBroker()}),
 		background:    []stopStep{{"the job that ends", func() { stop.clock.Set(stop.heldSince) }}},
 		stopAdmission: func() {}, running: noneRunning, deregister: func() {},
 		httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
@@ -116,12 +110,7 @@ func (s *heldStop) requireReport(t *testing.T, waitsFor, inUse string) {
 func (s *heldStop) passHeldStep(t *testing.T, name string) {
 	t.Helper()
 	s.clock.Set(s.exitDeadline().Add(drainPollInterval))
-	s.requireGivenUp(t, name)
-}
-
-func (s *heldStop) requireGivenUp(t *testing.T, name string) {
-	t.Helper()
-	logtest.AwaitLogged(t, &s.logged, "the stop to give up what holds it", joinsPastDeadlineWarning)
+	logtest.AwaitLogged(t, &s.logged, "the stop to give the held step up", joinsPastDeadlineWarning)
 	var said struct {
 		WaitingFor []string `json:"waiting_for"`
 	}
@@ -287,7 +276,7 @@ func TestAStopPastItsExitDeadlineSaysWhatIsStillOpen(t *testing.T) {
 		{waitsFor: "requests in flight", request: true},
 		{waitsFor: "requests in flight, connections in use", inUse: "requests=1", request: true, connection: true},
 		{waitsFor: "the held job, requests in flight", request: true, job: true},
-		{waitsFor: "the next look at requests, document edits and connections", connection: true, givenBack: true},
+		{waitsFor: "the next look at requests and connections", connection: true, givenBack: true},
 	} {
 		t.Run(row.waitsFor, func(t *testing.T) {
 			stop := newHeldStop(t)
