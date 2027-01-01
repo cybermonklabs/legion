@@ -156,7 +156,7 @@ func TestALimitedMemberWhileNoProjectIsPrivate(t *testing.T) {
 	github.Carry("main", apitest.FormerA)
 	record := func(issue, check, run string) string {
 		return apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, full, apitest.ResultBody(
-			"dispatch://"+work+"/artifact/verification-md#b-"+check, "pass", apitest.FormerA, map[string]any{"role": "", "run": run, "run_branch": "main", "surface": "cli"})).ID
+			"dispatch://"+work+"/artifact/verification-md#b-"+check, "pass", apitest.FormerA, map[string]any{"run": run, "run_branch": "main", "surface": "cli"})).ID
 	}
 	earlier := record(child, "both", limitedUnseenRun)
 	record(child, "unseen", limitedUnseenRun)
