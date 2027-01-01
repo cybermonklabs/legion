@@ -18,10 +18,12 @@ import (
 )
 
 const receiverEntrypoint = "/usr/local/bin/envoy-intake-receiver"
+const trialReaderEntrypoint = "/usr/local/bin/envoy-intake-trial-reader"
 
 var (
-	intakeImageArchive = flag.String("intake-image-archive", "", "receiver image archive built by the release job")
-	intakeImageArch    = flag.String("intake-image-arch", runtime.GOARCH, "architecture the receiver image and its executable must have")
+	intakeImageArchive      = flag.String("intake-image-archive", "", "receiver image archive built by the release job")
+	intakeTrialReaderArchive = flag.String("intake-trial-reader-image-archive", "", "trial-reader image archive")
+	intakeImageArch         = flag.String("intake-image-arch", runtime.GOARCH, "architecture the image and its executable must have")
 )
 
 func TestIntakeImageInventoryExcludesTheListener(t *testing.T) {
@@ -46,15 +48,18 @@ func TestIntakeImageInventory(t *testing.T) {
 	if programs := envoyProgramPaths(t, image); !receiverOnly(programs) {
 		t.Fatalf("unexpected Envoy binaries: %v; want only %s", programs, receiverEntrypoint)
 	}
-	binary := image.Path(t, receiverEntrypoint)
-	entry, err := os.Lstat(binary)
-	if err != nil {
-		t.Fatal(err)
+	image.AssertExecutableEntrypoint(t)
+	testimage.AssertStatic(t, image.Path(t, receiverEntrypoint), *intakeImageArch)
+}
+
+func TestIntakeTrialReaderImageEntrypoint(t *testing.T) {
+	if *intakeTrialReaderArchive == "" {
+		t.Skip("provide -intake-trial-reader-image-archive to check a trial-reader archive")
 	}
-	if !entry.Mode().IsRegular() || entry.Mode().Perm()&0o111 == 0 {
-		t.Fatalf("image entrypoint must be an executable file: %s, mode %s", receiverEntrypoint, entry.Mode())
-	}
-	testimage.AssertStatic(t, binary, *intakeImageArch)
+	image := testimage.Open(t, *intakeTrialReaderArchive)
+	assertIntakeImageConfig(t, image, trialReaderEntrypoint)
+	image.AssertExecutableEntrypoint(t)
+	testimage.AssertStatic(t, image.Path(t, trialReaderEntrypoint), *intakeImageArch)
 }
 
 func intakeImage(t *testing.T) *testimage.Image {
@@ -64,11 +69,16 @@ func intakeImage(t *testing.T) *testimage.Image {
 		archive = testimage.Runfile(t, "INTAKE_IMAGE_ARCHIVE")
 	}
 	image := testimage.Open(t, archive)
+	assertIntakeImageConfig(t, image, receiverEntrypoint)
+	return image
+}
+
+func assertIntakeImageConfig(t *testing.T, image *testimage.Image, entrypoint string) {
+	t.Helper()
 	cfg := image.Config
-	if !slices.Equal(cfg.Entrypoint, []string{receiverEntrypoint}) || cfg.User != "10001:10001" || cfg.Architecture != *intakeImageArch {
+	if !slices.Equal(cfg.Entrypoint, []string{entrypoint}) || cfg.User != "10001:10001" || cfg.Architecture != *intakeImageArch {
 		t.Fatalf("unexpected image entrypoint, user or architecture: %v %q %q", cfg.Entrypoint, cfg.User, cfg.Architecture)
 	}
-	return image
 }
 
 func receiverOnly(programs []string) bool {

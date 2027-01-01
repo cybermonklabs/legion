@@ -27,7 +27,8 @@ body: |-
   The receiver allows 6.5 seconds for GitHub and 1 second for Slack to read,
   verify, and store a request. The end-to-end answer goals are under 8 seconds
   for GitHub and under 2.5 seconds for Slack, including transport. The receiver
-  retries a slow definite refusal when there is time for another attempt and reply.
+  starts a retry after only definite refusals if at least 200 ms remains in the
+  work budget.
   The public receiver keeps idle HTTP connections open for 90 seconds,
   beyond the Amazon Application Load Balancer's default of 60 seconds.
   To use these receiver changes, update `image` on Amazon, `receiverImage`
@@ -37,8 +38,9 @@ body: |-
   error cannot delay the HTTP reply. The listener queues its Pub/Sub
   diagnostics through the same event log. The receiver counts each refusal.
 
-  The receiver logs `intake Pub/Sub publish unconfirmed` with the delivery ID
-  when a Pub/Sub publish attempt has an unknown outcome.
+  The receiver queues `intake Pub/Sub publish unconfirmed` diagnostics with the
+  delivery ID after answering. It counts entries dropped from a full stdout
+  queue in `envoy_intake_publish_diagnostics_dropped_total`.
 
   Pulumi protects these resources from deletion.
 

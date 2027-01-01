@@ -128,7 +128,9 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	boot := make(chan error, 1)
-	publishLogger := slog.New(slog.NewJSONHandler(stdout, nil))
+	publishCtx, stopPublishLog := context.WithCancel(context.Background())
+	defer stopPublishLog()
+	publishLogger := publishDiagnosticLogger(publishCtx, stdout, registry)
 	go func() { boot <- open(ctx, values, server, registry, logger, publishLogger) }()
 	failed := false
 	listenerFailed := func(err error) {
@@ -167,6 +169,38 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 		return 1
 	}
 	return 0
+}
+
+type publishDiagnosticQueue struct {
+	lines   chan []byte
+	dropped *metrics.Counter
+}
+
+func (q publishDiagnosticQueue) Write(line []byte) (int, error) {
+	select {
+	case q.lines <- bytes.Clone(line):
+	default:
+		q.dropped.Inc()
+	}
+	return len(line), nil
+}
+
+func publishDiagnosticLogger(ctx context.Context, stdout io.Writer, registry *metrics.Registry) *slog.Logger {
+	dropped := registry.NewCounter("envoy_intake_publish_diagnostics_dropped_total",
+		"Pub/Sub publish diagnostic lines dropped when the stdout queue is full.")
+	dropped.Declare()
+	lines := make(chan []byte, 64)
+	go func() {
+		for {
+			select {
+			case line := <-lines:
+				_, _ = stdout.Write(line)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return slog.New(slog.NewJSONHandler(publishDiagnosticQueue{lines: lines, dropped: dropped}, nil))
 }
 
 func open(ctx context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger, publishLogger *slog.Logger) error {

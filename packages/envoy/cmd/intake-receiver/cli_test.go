@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -273,4 +274,25 @@ func TestReceiverPublishDiagnosticDoesNotBlockAnotherDeadline(t *testing.T) {
 	require.NoError(t, second.err, "the second refusal must finish while the first diagnostic is blocked")
 	require.Equal(t, http.StatusServiceUnavailable, second.status)
 	require.Equal(t, "stdout", stream)
+}
+
+func TestPublishDiagnosticQueueBoundsPendingLines(t *testing.T) {
+	t.Parallel()
+	entered, release := make(chan string, 1), make(chan struct{})
+	defer close(release)
+	stdout := &heldPublishDiagnostic{stream: "stdout", entered: entered, release: release}
+	registry := metrics.New()
+	logger := publishDiagnosticLogger(t.Context(), stdout, registry)
+	const message = "intake Pub/Sub publish unconfirmed"
+	testwait.Returns(t, "first diagnostic to queue", func() {
+		logger.Warn(message)
+	})
+	require.Equal(t, "stdout", testwait.Receive(t, "first diagnostic to reach the blocked writer", entered))
+	testwait.Returns(t, "remaining diagnostic offers to finish", func() {
+		for range 67 {
+			logger.Warn(message)
+		}
+	})
+	const metric = "envoy_intake_publish_diagnostics_dropped_total"
+	require.Contains(t, string(registry.Text(metric)), "\n"+metric+" 3\n")
 }

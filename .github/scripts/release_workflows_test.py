@@ -483,7 +483,12 @@ case $program in
   release-publish-index.sh)
     image=$1; shift
     archives=()
-    for archive in "$@"; do archives+=("${archive##*/}"); done
+    for archive in "$@"; do
+      if [[ $FIXTURE_REQUIRE_RECEIVER_ARCHIVES == true && $image == *-intake-receiver ]]; then
+        tar -xOf "$archive" index.json > /dev/null
+      fi
+      archives+=("${archive##*/}")
+    done
     event index-archives "$image" "${archives[@]}"
     event index "$image"
     printf 'digest=%s\nsigned=false\n' "$FIXTURE_DIGEST" ;;
@@ -892,6 +897,8 @@ def expected_effects(sha):
 
 
 class WorkflowRun:
+    require_receiver_archives = False
+
     def __init__(self, name, world, workflow_name="release.yaml", *, sha="", skipped=(), deferred=(), superseded=(),
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
@@ -932,6 +939,7 @@ class WorkflowRun:
             "FIXTURE_PROVIDER_NAME": f"aws-v{PROVIDER_VERSION}", "REAL_PLAN": string(real_plan), "REAL_SCRIPTS": str(SCRIPTS),
             "FIXTURE_ROLLBACK_REFUSED": string(rollback_refused),
             "FIXTURE_JUDGE_FAILURE": judge_failure, "FIXTURE_PACK_DECISION": pack_decision,
+            "FIXTURE_REQUIRE_RECEIVER_ARCHIVES": string(self.require_receiver_archives),
             "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
             "GITHUB_REPOSITORY": "example/project", "GITHUB_SERVER_URL": "https://github.example.invalid",
             "GITHUB_WORKFLOW_REF": workflow_ref or f"example/project/.github/workflows/{workflow_name}@{ref}",
@@ -1033,6 +1041,9 @@ class WorkflowRun:
                     matrix = (job.get("strategy") or {}).get("matrix")
                     if isinstance(matrix, dict) and "target" in matrix:
                         matrices = [{"target": target} for target in rendered(matrix["target"], ctx)]
+                    elif (self.require_receiver_archives and job_id == "intake_receiver_docker"
+                          and isinstance(matrix, dict) and "include" in matrix):
+                        matrices = matrix["include"]
                     else:
                         matrices = [None]
                     outcomes = []
@@ -1077,7 +1088,8 @@ class WorkflowRun:
         readers = {"FIXTURE_PLANS": ("release-plan", "release-rollback-target"), "FIXTURE_ANSWERS": ("--reserve",),
                    "FIXTURE_ACTION": ("aws-provider-decision",), "FIXTURE_SCHEMA": ("build.sh verify",),
                    "FIXTURE_RECORDED": ("build.sh record",), "FIXTURE_PACK_DECISION": ("release-pack-decision",),
-                   "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image")}
+                   "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image"),
+                   "FIXTURE_REQUIRE_RECEIVER_ARCHIVES": ("release-publish-index.sh",)}
         fixture_values = {key: value for key, value in self.base.items() if key.startswith("FIXTURE_")
                           and (key not in readers or any(reader in job_text for reader in readers[key]))}
         visible = {key: value for key, value in ctx.items() if key not in ("needs", "inputs")}
