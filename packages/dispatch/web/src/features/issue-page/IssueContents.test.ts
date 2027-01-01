@@ -711,6 +711,13 @@ const KEY_MOVES: readonly (readonly [
   ["Home moves to the first entry", "message-mine", "Home", "ask-1"],
   ["End moves to the last entry", "ask-1", "End", "message-mine"],
   ["ArrowLeft on a nested entry moves to its parent", "ask-2", "ArrowLeft", "ask-1"],
+  // comment-mine's row comes after ask-2's, so a key that went to the row above would land on ask-2.
+  [
+    "ArrowLeft on a nested entry below a sibling moves to its parent, not to the row above",
+    "comment-mine",
+    "ArrowLeft",
+    "ask-1",
+  ],
   ["ArrowLeft on a folded top-level entry stays", "ask-1", "ArrowLeft", "ask-1", "folded"],
   ["ArrowRight on an open entry moves to its first child", "ask-1", "ArrowRight", "ask-2"],
   ["ArrowRight on an entry with no children stays", "ask-2", "ArrowRight", "ask-2"],

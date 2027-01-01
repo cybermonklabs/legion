@@ -14,12 +14,13 @@
  */
 
 import { expect, test } from "bun:test";
-import { cpSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import reactHooks from "eslint-plugin-react-hooks";
+import { LINT_ROOT, lintedFiles, type Shard, shareOf } from "../web/scripts/lint-eslint.ts";
 
 const dispatchPackage = fileURLToPath(new URL("../", import.meta.url));
 const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -153,13 +154,15 @@ function lintTree(
   return tree;
 }
 
-/** What one run of the runner over `tree` did: its exit status, everything it printed, and each
- *  problem it printed on a line that names one of `paths`, as `<path>:<line> <rule>`. */
+/** What one run of the runner over `tree`, with `args` after `--root`, did: its exit status,
+ *  everything it printed, and each problem it printed on a line that names one of `paths`, as
+ *  `<path>:<line> <rule>`. */
 function lint(
   tree: string,
-  paths: readonly string[]
+  paths: readonly string[],
+  args: readonly string[] = []
 ): { code: number | null; output: string; problems: string[] } {
-  const run = spawnWithin(RUN, [process.execPath, runner, "--root", tree], {
+  const run = spawnWithin(RUN, [process.execPath, runner, "--root", tree, ...args], {
     cwd: dispatchPackage,
   });
   const output = `${run.stdout.toString()}${run.stderr.toString()}`;
@@ -233,10 +236,11 @@ test("the runner prints the count of files ESLint linted and exits 0 on a clean 
     "packages/dispatch/web/src/clean.ts": "export const clean = 1;\n",
     "packages/dispatch/web/src/features/margin/Clean.tsx":
       "export function Clean() {\n  return <p>clean</p>;\n}\n",
-    // None of these is a file the runner lints: two are outside its root, one is no source.
+    // None of these is a file the runner lints: two are outside its root, two are no TypeScript.
     "packages/dispatch/e2e/clean-step.ts": "export const step = 1;\n",
     "packages/dispatch/web/scripts/clean-tool.ts": "export const tool = 1;\n",
     "packages/dispatch/web/src/clean.css": "p {\n  margin: 0;\n}\n",
+    "packages/dispatch/web/src/clean-asset.js": "export const asset = 1;\n",
   });
   const { code, output } = lint(tree, []);
   expect({ code, counted: output.includes("ESLint checked 2 files.") }, output).toEqual({
@@ -245,8 +249,11 @@ test("the runner prints the count of files ESLint linted and exits 0 on a clean 
   });
 });
 
-test("the runner prints UNKNOWN and fails where ESLint linted no file", () => {
-  const tree = lintTree({ "packages/dispatch/web/src/clean.css": "p {\n  margin: 0;\n}\n" });
+test("the runner prints UNKNOWN and fails where web/src holds no TypeScript file to lint", () => {
+  const tree = lintTree({
+    "packages/dispatch/web/src/clean.css": "p {\n  margin: 0;\n}\n",
+    "packages/dispatch/web/src/clean-asset.js": "export const asset = 1;\n",
+  });
   const { code, output } = lint(tree, []);
   expect(
     {
@@ -330,7 +337,7 @@ test("the runner fails an entry for a path that it does not lint, and names the 
     }
   );
   const { code, output } = lint(tree, [linted]);
-  const stale = output.split("\n").filter((line) => line.includes("names no file ESLint linted"));
+  const stale = output.split("\n").filter((line) => line.includes("names no file under"));
   expect(
     {
       failed: code !== 0,
@@ -340,4 +347,136 @@ test("the runner fails an entry for a path that it does not lint, and names the 
     },
     output
   ).toEqual({ failed: true, deleted: true, outsideRoot: true, linted: false });
+});
+
+/** What is wrong with `share` as a split of `files` into `total` shares: each file no share holds,
+ *  and each file two shares hold. */
+function splitFaults(
+  files: readonly string[],
+  total: number,
+  share: (files: readonly string[], shard: Shard) => string[]
+): { missing: string[]; twice: string[] } {
+  const held = Array.from({ length: total }, (_, index) => share(files, { index, total })).flat();
+  return {
+    missing: files.filter((file) => !held.includes(file)),
+    twice: files.filter((file) => held.indexOf(file) !== held.lastIndexOf(file)),
+  };
+}
+
+test("the shares of the listed files hold each file once, for each count of shards up to 8", () => {
+  const sources = [
+    "packages/dispatch/web/src/app.tsx",
+    "packages/dispatch/web/src/features/margin/edge.ts",
+    "packages/dispatch/web/src/features/margin/Margin.tsx",
+    "packages/dispatch/web/src/features/margin/deep/er/useLatest.ts",
+    "packages/dispatch/web/src/types.d.ts",
+    "packages/dispatch/web/src/z-last.ts",
+    "packages/dispatch/web/src/vite-env.d.ts",
+  ];
+  const tree = realpathSync(scratch());
+  const others = [
+    "packages/dispatch/web/src/clean.css",
+    "packages/dispatch/web/src/clean-asset.js",
+    "packages/dispatch/web/src/node_modules/dependency/index.ts",
+    "packages/dispatch/web/scripts/tool.ts",
+  ];
+  for (const path of [...sources, ...others]) {
+    mkdirSync(dirname(join(tree, path)), { recursive: true });
+    writeFileSync(join(tree, path), "export {};\n");
+  }
+  const files = lintedFiles(tree);
+  expect(files).toEqual([...sources].sort());
+  for (let total = 1; total <= 8; total += 1) {
+    expect(splitFaults(files, total, shareOf), `${total} shards`).toEqual({
+      missing: [],
+      twice: [],
+    });
+  }
+  // Controls: a split that drops the last file and one that also gives share 0 the first file of
+  // each other share, so that the check above can fail both ways.
+  const dropsLast = (list: readonly string[], shard: Shard) => shareOf(list.slice(0, -1), shard);
+  const doubles = (list: readonly string[], shard: Shard) =>
+    shard.index === 0 ? list.slice(0, shard.total) : shareOf(list, shard);
+  expect(splitFaults(files, 3, dropsLast).missing).toEqual([files.at(-1)]);
+  expect(splitFaults(files, 3, doubles).twice).toEqual([files[1], files[2]]);
+  expect(LINT_ROOT).toBe("packages/dispatch/web/src");
+});
+
+test("each shard lints its share alone, and share 0 alone fails a key for a file that is not listed", () => {
+  const paths = [
+    "packages/dispatch/web/src/features/margin/a-edge.ts",
+    "packages/dispatch/web/src/features/margin/b-edge.ts",
+  ];
+  const deleted = "packages/dispatch/web/src/features/margin/Deleted.tsx";
+  const tree = lintTree(
+    { [paths[0]]: unmatchedSide, [paths[1]]: unmatchedSide },
+    { suppressions: { [deleted]: { [refsRule]: { count: 1 } } } }
+  );
+  const shares = [0, 1].map((index) => lint(tree, paths, ["--shard", `${index}/2`]));
+  expect(
+    shares.map(({ code, output, problems }) => ({
+      code,
+      problems,
+      counted: output.match(/ESLint checked \d+ files \(share \d of 2\)\./)?.[0],
+      stale: output.includes(`holds ${deleted}`),
+    })),
+    shares.map(({ output }) => output).join("\n")
+  ).toEqual([
+    {
+      code: 1,
+      problems: [`${paths[0]}:4 ${switchRule}`],
+      counted: "ESLint checked 1 files (share 0 of 2).",
+      stale: true,
+    },
+    {
+      code: 1,
+      problems: [`${paths[1]}:4 ${switchRule}`],
+      counted: "ESLint checked 1 files (share 1 of 2).",
+      stale: false,
+    },
+  ]);
+});
+
+test("--prune-suppressions drops the entries of a deleted file and of a file outside web/src", () => {
+  const linted = "packages/dispatch/web/src/features/margin/useLatest.ts";
+  const deleted = "packages/dispatch/web/src/features/margin/Deleted.tsx";
+  const outsideRoot = "packages/dispatch/web/scripts/useLatest.ts";
+  const tree = lintTree(
+    { [linted]: renderTimeRefWrite, [outsideRoot]: renderTimeRefWrite },
+    {
+      suppressions: {
+        [linted]: { [refsRule]: { count: 1 } },
+        [deleted]: { [refsRule]: { count: 1 } },
+        [outsideRoot]: { [refsRule]: { count: 1 } },
+      },
+    }
+  );
+  const { code, output } = lint(tree, [linted], ["--prune-suppressions"]);
+  const written = readFileSync(join(tree, "packages/dispatch/eslint-suppressions.json"), "utf8");
+  expect({ code, written }, output).toEqual({
+    code: 0,
+    written: `${JSON.stringify({ [linted]: { [refsRule]: { count: 1 } } }, null, 2)}\n`,
+  });
+});
+
+test("the runner refuses a shard with a write of the suppressions file, and a shard it cannot read", () => {
+  const tree = lintTree({ "packages/dispatch/web/src/clean.ts": "export const clean = 1;\n" });
+  const refused = [
+    ["--shard", "0/2", "--prune-suppressions"],
+    ["--shard", "2/2"],
+    ["--shard", "0/0"],
+    ["--shard", "1"],
+  ].map((args) => lint(tree, [], args).code);
+  expect(refused).toEqual([2, 2, 2, 2]);
+});
+
+test("lint:code runs lint:biome's Biome command, then the runner, so Bazel's lint_biome checks what bun run lint checks", () => {
+  const manifest: { scripts: Record<string, string> } = JSON.parse(
+    readFileSync(join(dispatchPackage, "package.json"), "utf8")
+  );
+  const { "lint:biome": biome, "lint:code": code } = manifest.scripts;
+  expect({ biome: biome?.startsWith("bunx biome check "), code }).toEqual({
+    biome: true,
+    code: `${biome} && bun web/scripts/lint-eslint.ts`,
+  });
 });

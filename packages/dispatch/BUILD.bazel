@@ -808,40 +808,69 @@ bun_script_test(
     tools = ["node"],
 )
 
-# The lint of the dashboard and the proof editor (`bun run lint:code`): Biome with
-# --error-on-warnings over web/src, e2e, scripts and the proof editor, under the root's
-# configuration (//:biome_config), then ESLint's React hook rules and switch rule over web/src
-# (web/scripts/lint-eslint.ts, eslint.config.js), held to eslint-suppressions.json. ESLint's
-# type-aware rules read the programs the typecheck targets compile, so the data holds every input
-# of those targets, with @legion/contracts' generated API modules (API_GENERATED). A typed lint of
-# web/src takes minutes, past Bazel's 300 s for a short test, so its timeout is long. ESLint's
-# peak RSS over web/src was 5,012 MiB at a61f4f7f, in a 10 GiB container.
-bun_script_test(
+# The lint of the dashboard and the proof editor, as `bun run lint:code` runs it: `lint_biome` and
+# the ESLint shares `lint_eslint_<i>`, each a small test of its own, so CI places each in a leg as
+# it places any test. `bazel test //packages/dispatch:lint` runs them all.
+_LINT_ESLINT_SHARES = 8
+
+test_suite(
     name = "lint",
-    timeout = "long",
+    tests = [":lint_biome"] + [":lint_eslint_%d" % index for index in range(_LINT_ESLINT_SHARES)],
+)
+
+# Biome with --error-on-warnings over web/src, e2e, scripts and the proof editor, under the root's
+# configuration (//:biome_config): the package's `lint:biome`, the first half of `lint:code`.
+# Biome's noDeprecatedImports reads the modules web/src imports, @legion/contracts' generated API
+# modules (API_GENERATED) among them.
+bun_script_test(
+    name = "lint_biome",
+    size = "small",
     data = _TYPECHECK_DATA + [
         "//:biome_config",
         "//packages/proof-editor:all_files",
     ],
     overlay = API_GENERATED,
-    script = "lint:code",
-    tags = [
-        "cpu:4",
-        "resources:memory:5600",
-    ],
+    script = "lint:biome",
+    tags = ["cpu:4"],
     tools = ["node"],
 )
 
+# ESLint's React hook rules and switch rule over one share of web/src's .ts and .tsx files
+# (web/scripts/lint-eslint.ts --shard <i>/<n>, eslint.config.js), held to eslint-suppressions.json.
+# Share <i> holds each file whose place in the sorted list leaves <i> over the count of shares; share
+# 0 also fails a key of the suppressions file that names no listed file. The switch rule reads the
+# programs the typecheck targets compile, so the data holds every input of those targets, with
+# @legion/contracts' generated API modules. Each share builds the TypeScript program of its files
+# again, about 12 s of its time.
+[
+    bun_script_test(
+        name = "lint_eslint_%d" % index,
+        size = "small",
+        command = [
+            "bun",
+            "web/scripts/lint-eslint.ts",
+            "--shard",
+            "%d/%d" % (index, _LINT_ESLINT_SHARES),
+        ],
+        data = _TYPECHECK_DATA + ["//packages/proof-editor:all_files"],
+        overlay = API_GENERATED,
+        tags = ["resources:memory:5600"],
+        tools = ["node"],
+    )
+    for index in range(_LINT_ESLINT_SHARES)
+]
+
 # The rules eslint.config.js gives each file, and what the runner web/scripts/lint-eslint.ts does
-# with ESLint's report and the suppressions file, over trees each row plants in its $TMPDIR. Each
-# row that lints runs ESLint with type information, a few seconds each, so the target is medium.
+# with ESLint's report, its shares and the suppressions file, over trees each row plants in its
+# $TMPDIR.
 bun_test(
     name = "lint_eslint_test",
-    size = "medium",
+    size = "small",
     srcs = ["scripts/lint-eslint.test.ts"],
     bun_args = ["scripts/lint-eslint.test.ts"],
     data = [
         "eslint.config.js",
+        "package.json",
         "web/scripts/lint-eslint.ts",
         "//packages/test-fixtures:srcs",
     ],
