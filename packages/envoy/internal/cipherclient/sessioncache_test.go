@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -569,55 +570,103 @@ func TestSessionCacheAuditRuntimeTokenFileReplaysOnce(t *testing.T) {
 }
 
 // Not parallel: sets the process-wide trade attempt budget.
-func TestSessionCredentialEndsTheCacheLockWaitAtTheAttemptBudget(t *testing.T) {
+func TestSessionCredentialEndsEveryLockWaitWithinOneAttemptBudget(t *testing.T) {
 	requireSessionCacheOS(t)
-	const budget = 100 * time.Millisecond
+	const budget = time.Second
+	const slack = 400 * time.Millisecond
 	setAttemptBudget(t, budget)
-	broker, trades := cacheAuditBroker(t, nil)
-	cfg := cacheAuditConfig(t, sessionPodEnv(t, broker))
-	first, err := NewSessionCredential(cfg)
-	if err != nil {
-		t.Fatal("construct session credential")
+	type held struct {
+		cache, first *SessionCredential
+		cfg          SessionCredentialConfig
+		login        string
 	}
-	accept := acceptingService()
-	if status, err := credentialCall(watchdogContext(t, 10*time.Second, "the setup request"), first.Transport(accept), cfg.Origin+"/service"); err != nil || status != http.StatusOK || len(trades) != 1 {
-		t.Fatalf("setup request returned status %d with error %t after %d trades, want 200 from one trade", status, err != nil, len(trades))
+	holdMutex := func(_ *testing.T, h held) func() {
+		h.cache.mu.Lock()
+		return h.cache.mu.Unlock
 	}
-	entry := onlySessionEntry(t, cfg.Getenv("XDG_RUNTIME_DIR"))
-	if err := os.Remove(entry); err != nil {
-		t.Fatal("remove the cache entry so the next request must trade")
+	holdCache := func(t *testing.T, h held) func() {
+		other, err := lockSessionCache(t.Context(), sessionCacheLookup{dir: h.cfg.Getenv("XDG_RUNTIME_DIR"), key: h.first.clientKey}, false)
+		if err != nil || other == nil {
+			t.Fatal("hold the cache lock as a stopped process would")
+		}
+		return other.close
 	}
-	other, err := lockSessionCache(t.Context(), sessionCacheLookup{dir: cfg.Getenv("XDG_RUNTIME_DIR"), key: first.clientKey}, false)
-	if err != nil || other == nil {
-		t.Fatal("hold the cache lock as a stopped process would")
-	}
-	released := false
-	release := func() {
-		if !released {
-			released = true
-			other.close()
+	holdDevice := func(t *testing.T, h held) func() {
+		lock := h.login + ".lock"
+		writeTradeFixture(t, lock, []byte("1 01234567-89ab-4cde-8fab-0123456789ab\n"))
+		fresh := time.Now().Add(time.Minute)
+		if err := os.Chtimes(lock, fresh, fresh); err != nil {
+			t.Fatal("keep the other holder's device-login lock fresh")
+		}
+		return func() {
+			if err := os.Remove(lock); err != nil {
+				t.Error("release the other holder's device-login lock")
+			}
 		}
 	}
-	t.Cleanup(release)
+	for _, row := range []struct {
+		name  string
+		first func(*testing.T, held) func()
+		then  func(*testing.T, held) func()
+	}{
+		{"this process's other request", holdMutex, nil},
+		{"the session cache lock", holdCache, nil},
+		{"the device-login lock", holdDevice, nil},
+		{"the session cache lock and then the device-login lock", holdCache, holdDevice},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			broker, trades := cacheAuditBroker(t, nil)
+			login := filepath.Join(t.TempDir(), "device-login.json")
+			now := time.Now()
+			writeDeviceLoginSpendFile(t, login, testKey(t), deviceLoginCorpusFields{
+				CredentialID: "fixture-login", RefreshToken: "fixture-refresh", Broker: broker,
+				ExpiresAt: now.Add(time.Hour), AccessToken: "fixture-access", AccessExpiresAt: now.Add(time.Hour),
+			})
+			cfg := cacheAuditConfig(t, map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: login})
+			first := mustSessionCredential(t, cfg)
+			accept := acceptingService()
+			if status, err := credentialCall(watchdogContext(t, 10*time.Second, "the setup request"), first.Transport(accept), cfg.Origin+"/service"); err != nil || status != http.StatusOK || len(trades) != 1 {
+				t.Fatalf("setup request returned status %d with error %t after %d trades, want 200 from one trade", status, err != nil, len(trades))
+			}
+			entry := onlySessionEntry(t, cfg.Getenv("XDG_RUNTIME_DIR"))
+			if err := os.Remove(entry); err != nil {
+				t.Fatal("remove the cache entry so the next request must trade")
+			}
+			waiting := mustSessionCredential(t, cfg)
+			h := held{cache: waiting, first: first, cfg: cfg, login: login}
+			releaseFirst := row.first(t, h)
+			var once sync.Once
+			release := func() { once.Do(releaseFirst) }
+			t.Cleanup(release)
+			var releaseThen func()
+			if row.then != nil {
+				releaseThen = row.then(t, h)
+				timer := time.AfterFunc(3*budget/4, release)
+				t.Cleanup(func() { timer.Stop() })
+			}
 
-	waiting := mustSessionCredential(t, cfg)
-	started := time.Now()
-	status, err := credentialCall(watchdogContext(t, 20*budget, "the request behind a held cache lock"), waiting.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
-		t.Error("the service saw a request while another holder had the cache lock")
-		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
-	})), cfg.Origin+"/service")
-	elapsed := time.Since(started)
-	if status != 0 || !errors.Is(err, context.DeadlineExceeded) || elapsed < budget || elapsed > 8*budget || len(trades) != 1 {
-		t.Fatalf("with another holder on the cache lock, the request returned status %d after %s on a %s attempt budget, deadline exceeded %t, %d trades; want the deadline once the budget ran out and no trade",
-			status, elapsed, budget, errors.Is(err, context.DeadlineExceeded), len(trades))
-	}
+			started := time.Now()
+			status, err := credentialCall(watchdogContext(t, 3*budget, "the request behind "+row.name), waiting.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				t.Error("the service saw a request while another holder had the lock")
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			})), cfg.Origin+"/service")
+			elapsed := time.Since(started)
+			if status != 0 || !errors.Is(err, context.DeadlineExceeded) || elapsed < budget || elapsed > budget+slack || len(trades) != 1 {
+				t.Fatalf("behind %s, the request returned status %d after %s on a %s attempt budget, deadline exceeded %t, %d trades; want the deadline within %s of the budget and no trade",
+					row.name, status, elapsed, budget, errors.Is(err, context.DeadlineExceeded), len(trades), slack)
+			}
 
-	release()
-	if status, err := credentialCall(watchdogContext(t, 10*time.Second, "the request after the release"), waiting.Transport(accept), cfg.Origin+"/service"); err != nil || status != http.StatusOK || len(trades) != 2 {
-		t.Fatalf("after the other holder released the lock, the same credential returned status %d with error %t after %d trades, want 200 from a second trade", status, err != nil, len(trades))
-	}
-	if _, err := os.Lstat(entry); err != nil {
-		t.Error("the refill under the cache lock did not store its entry")
+			release()
+			if releaseThen != nil {
+				releaseThen()
+			}
+			if status, err := credentialCall(watchdogContext(t, 10*time.Second, "the request after the release"), waiting.Transport(accept), cfg.Origin+"/service"); err != nil || status != http.StatusOK || len(trades) != 2 {
+				t.Fatalf("after the other holder released %s, the same credential returned status %d with error %t after %d trades, want 200 from a second trade", row.name, status, err != nil, len(trades))
+			}
+			if _, err := os.Lstat(entry); err != nil {
+				t.Error("the refill under the cache lock did not store its entry")
+			}
+		})
 	}
 }
 
