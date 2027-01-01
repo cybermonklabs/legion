@@ -182,6 +182,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
       </section>
       {documents.isRefetchError ? (
         <QueryError
+          error={documents.error}
           message={DOCUMENTS_NOT_LOADED}
           onRetry={() => documents.refetch()}
           retrying={documents.isFetching}

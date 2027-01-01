@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `accountLayout: native` renders the account layout of new NATS servers that hold the mail of
+  sessions and roles, the role stores, fan-out's state and the session records. Every session
+  stands in an account of its own kind, apart from the programs and from the stores, and the auth
+  service's user is the one user of the file. The servers carry the tag `envoy-layout-native`.
+  An auth service that knows a layout step and does not carry it refuses each sign-in at a server
+  with its tag as `layout_unknown`. The login that moves leaders may also move those of the
+  mailboxes, the role stores, the session records and the role outcomes, and the audit reader
+  may also hear `envoy.audit.*`. The files of `first-hold`, `containment` and a hub without
+  `accountLayout` are unchanged.
+time: 2027-01-01T01:30:00Z
+custom:
+    Issue: INFRA-9351

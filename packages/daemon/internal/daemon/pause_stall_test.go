@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -208,23 +209,106 @@ func TestAPauseThatLandsAfterTheLastWordReadItKeepsThePod(t *testing.T) {
 			}
 			rig.wantRefusedUnderTurn(backgroundNotDueLine, "a project's pause holds the pod")
 			if tc.at == atScope {
-				if stopped != 1 {
-					t.Fatalf("the sweep held in the end of the outside scope ended %d scopes, want the 1 it had begun before the pause", stopped)
+				if stopped != 1 || !scopeEnded() {
+					t.Fatalf("the sweep held in the end of the outside scope ended %d scopes (recorded: %v), want the 1 it had begun before the pause, recorded",
+						stopped, scopeEnded())
 				}
-				return
-			}
-			if stopped != 0 || scopeEnded() {
+			} else if stopped != 0 || scopeEnded() {
 				t.Fatalf("a pause that landed while the sweep wrote a hold let it end %d outside scopes (recorded: %v), want none: the task runs on in the kept pod",
 					stopped, scopeEnded())
 			}
 			rig.settleAll()
-			if c := rig.claimOf(claim.RoleImplementer); c.PodReplacement != (supervise.PodReplacementHold{}) || c.UpdateRound != podUpdateRound {
-				t.Fatalf("the refused replacement left the implementer holding %+v in round %q, want no hold and the round open",
-					c.PodReplacement, c.UpdateRound)
+			c := rig.claimOf(claim.RoleImplementer)
+			if c.PodReplacement != (supervise.PodReplacementHold{}) {
+				t.Fatalf("the refused replacement left the implementer holding %+v, want no hold", c.PodReplacement)
+			}
+			// The scope end displaces the worker's process, so the test asks for the open round only in the hold case.
+			if tc.at == atHold && c.UpdateRound != podUpdateRound {
+				t.Fatalf("the refused replacement left the implementer in round %q, want the round open", c.UpdateRound)
 			}
 			stored, found, err := rig.st.ReadClaim(rig.ctx, rig.tokens[claim.RoleImplementer])
 			if err != nil || !found || stored.PodReplacement != (supervise.PodReplacementHold{}) {
 				t.Fatalf("the refused replacement left the stored hold %+v (found=%v, %v), want none", stored.PodReplacement, found, err)
+			}
+		})
+	}
+}
+
+// scopeStoppingRuntime is the rig's fake runtime that can also end an outside task's scope. It
+// embeds the fake itself, not the runtime interface, so the sweep still finds each optional
+// interface of the fake and still replaces by issue.
+type scopeStoppingRuntime struct {
+	*fake.Runtime
+	stop func(context.Context, runtime.Locator, uint64) error
+}
+
+func (r *scopeStoppingRuntime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	return r.stop(ctx, loc, generation)
+}
+
+// TestAPauseThatLandsWhileAReplacementByIssueEndsAnOutsideScopeKeepsThePod holds a replacement by
+// issue in the end of an outside task's scope in the pod, which comes after its last word's first
+// pause read. A pause that lands while it is held there keeps the pod.
+func TestAPauseThatLandsWhileAReplacementByIssueEndsAnOutsideScopeKeepsThePod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		pause bool
+	}{
+		{name: "paused while the replacement by issue ends an outside task's scope", pause: true},
+		{name: "control: no pause while the replacement by issue ends an outside task's scope", pause: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			flag := &orderPause{}
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused},
+				releasedUnasked(claim.RoleImplementer), answeredThenSuspended(claim.RoleTester))
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			// The implementer has no process now, but an outside task it launched in the pod still runs.
+			worker := rig.claimOf(claim.RoleImplementer)
+			worker.Locator = podUpdateLocator(worker.Token, podUpdateIssue, podUpdatePod)
+			scopeEnded := rig.bindOutsideTask(worker)
+			gate := newLastWordGate()
+			var mu sync.Mutex
+			stops := 0
+			rig.s.runtime = &scopeStoppingRuntime{Runtime: rig.rt, stop: func(ctx context.Context, _ runtime.Locator, _ uint64) error {
+				if err := gate.pass(ctx); err != nil {
+					return err
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				stops++
+				return nil
+			}}
+
+			swept := rig.sweepHeldAt(gate.entered)
+			rig.awaitPosted(claim.RoleImplementer)
+			rig.awaitPosted(claim.RoleTester)
+			if tc.pause {
+				flag.id.Store(1)
+			}
+			close(gate.release)
+			testwait.Receive(t, "the held replacement by issue to end", swept)
+
+			refused, made := len(rig.rt.CallsOf("ReplaceIssuePodNotDue")), len(rig.issueReplacements())
+			mu.Lock()
+			stopped := stops
+			mu.Unlock()
+			if !tc.pause {
+				if made != 1 || refused != 0 || stopped != 1 || !scopeEnded() {
+					t.Fatalf("the held replacement by issue with no pause made %d replacements and %d refusals and ended %d outside scopes (recorded: %v), want 1, 0 and 1 (true)",
+						made, refused, stopped, scopeEnded())
+				}
+				return
+			}
+			if made != 0 || refused != 1 {
+				t.Fatalf("the replacement by issue held in an outside scope's end while the project paused made %d replacements and %d refusals, want 0 and 1", made, refused)
+			}
+			rig.wantRefusedUnderTurn("supervise: this update round's replacement by issue was no longer due when its pod's launch turn came; nothing was replaced and the round stays open",
+				"a project's pause holds the pod")
+			if stopped != 1 || !scopeEnded() {
+				t.Fatalf("the replacement by issue held in an outside scope's end ended %d scopes (recorded: %v), want the 1 it had begun before the pause, recorded",
+					stopped, scopeEnded())
 			}
 		})
 	}
