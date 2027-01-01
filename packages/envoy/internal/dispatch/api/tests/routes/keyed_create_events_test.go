@@ -336,6 +336,15 @@ func createProofEventContract(fixture *createProofFixture) {
 				})}
 			}
 		}
+	case "POST /issues/{key}/role-failures":
+		fixture.ExpectEvents = func(t *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) createProofEventBuilder {
+			fields := createProofObject(t, request.Body)
+			delete(fields, "actor")
+			fields["key"] = request.Path["key"]
+			return func(*testing.T, *httptest.ResponseRecorder, []createProofRow) []createProofExpectedEvent {
+				return []createProofExpectedEvent{createProofEventFields("issue.role_failed", "issue:"+request.Path["key"], fields)}
+			}
+		}
 	case "DELETE /issues/{key}/subscribers/{session_id}", "DELETE /artifacts/{id}/subscribers/{session_id}":
 		fixture.ExpectEvents = func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) createProofEventBuilder {
 			tour.Listener.Mu.Lock()

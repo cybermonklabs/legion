@@ -71,6 +71,7 @@ var createProofTourTables = map[string]map[string]int{
 	"POST /projects/{key}/legion-outages":                                   {"issues": 1, "artifacts": 1, "artifact_versions": 1, "doc_updates": 1, "comments": 1, "core_outage_items": 1, "core_outage_effects": 1},
 	"POST /issues/{key}/node-operations":                                    {"graph_nodes/requirement": 1},
 	"POST /issues/{key}/lenses":                                             {"graph_nodes/lens": 1, "graph_tuples/has_kind": 1},
+	"POST /issues/{key}/role-failures":                                      {"events": 1},
 	"POST /issues/{key}/results":                                            {"check_results": 1},
 	"POST /issues/{key}/result-carries":                                     {"check_results": 1},
 	"POST /me/agent-tokens":                                                 {"agent_tokens": 1},
@@ -109,7 +110,8 @@ var createProofStepStores = map[string]map[string]int{
 }
 
 var createProofNonCreatingSteps = map[string]string{
-	"POST /artifacts/{id}/approval-requests: a hand-back": "requestApproval edits the open approval ask in place, so the step stores no second ask",
+	"POST /artifacts/{id}/approval-requests: a hand-back":         "requestApproval edits the open approval ask in place, so the step stores no second ask",
+	"POST /issues/{key}/role-failures: a failure the issue holds": "recordRoleFailure answers the event that the issue already holds, so the step stores no second one",
 }
 
 func createProofTourName(route core.ApiRouteForTest) string {

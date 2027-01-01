@@ -112,6 +112,7 @@ var createProofBindings = map[string][]map[string]string{
 	"events": {
 		{"id": "answer:write_recipients.event_ids.*", "issue_key": "path:key"},
 		{"id": "answer:write_recipients.event_ids.*", "artifact_id": "path:id"},
+		{"id": "answer:event_id", "issue_key": "path:key"},
 	},
 	"going_requests":  {{"id": "answer:id"}},
 	"going_run_steps": {{"run_id": "path:id", "kind": "=person"}},
