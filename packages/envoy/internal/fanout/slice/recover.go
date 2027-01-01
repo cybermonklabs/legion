@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// History gives the list entries that counted at an old number of the log, as the old-log pass asks for them.
+// History gives the list entries that counted at an old number of the log, as the old-log pass asks for them. Ahead
+// leaves out the names that the session replaced.
 type History interface {
 	At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error)
+	Ahead(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error)
 }
 
 func (s *Start) resumePlace(ctx context.Context, cfg Config, d Takeover) error {

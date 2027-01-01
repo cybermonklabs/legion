@@ -289,3 +289,58 @@ func TestAStopTakesBackTheCopiesInTheWritersQueue(t *testing.T) {
 		})
 	}
 }
+
+// gatedMailbox lets the copies for every other session through.
+type gatedMailbox struct {
+	gatedCopies
+	session string
+}
+
+func (g gatedMailbox) PublishMsg(ctx context.Context, msg *nats.Msg, options ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	if name, _ := mailboxSession(msg.Subject); name != g.session {
+		return g.JetStream.PublishMsg(ctx, msg, options...)
+	}
+	return g.gatedCopies.PublishMsg(ctx, msg, options...)
+}
+
+type askedWriter struct {
+	Writer
+	busy chan struct{}
+}
+
+func (w askedWriter) Known(session string, seq uint64, at int64) bool {
+	taken := w.Writer.Known(session, seq, at)
+	if !taken {
+		select {
+		case w.busy <- struct{}{}:
+		default:
+		}
+	}
+	return taken
+}
+
+func TestASliceTakenAgainWaitsForTheCopyThatItsEarlierRunGaveTheWriter(t *testing.T) {
+	rig := newRig(t)
+	rig.begun()
+	held, other := rig.name(0), rig.name(1)
+	rig.list(held)
+	rig.list(other)
+	gate := gatedMailbox{gatedCopies{JetStream: rig.js, reached: make(chan struct{}, 1), open: make(chan struct{})}, held}
+	writer := askedWriter{closedAtTheEnd(t, copywrite.New(gate, copywrite.Config{MailboxID: rig.mailboxID, QuietOpen: 2})), make(chan struct{}, 1)}
+	ofTheProcess := func(_ *Config, d *Dependencies) { d.Writer = writer }
+	first := rig.runner(rig.take("first"), ofTheProcess)
+	first.begin()
+	one := rig.mail(held, "one")
+	testwait.Receive(t, "the write that the gate holds", gate.reached)
+	first.stop()
+	rig.runner(rig.take("first"), ofTheProcess).begin()
+	testwait.Receive(t, "the writer to refuse the number of the session with a copy under way", writer.busy)
+	beside := rig.mail(other, "beside it")
+	testwait.Until(t, "the copy for another session meanwhile", func() (int, bool) { made := rig.madeOf(other, beside); return made, made == 1 })
+	close(gate.open)
+	two := rig.mail(held, "two")
+	rig.passed(two)
+	if got, want := sourcesOf(rig.copies(held)), []uint64{one, two}; !slices.Equal(got, want) {
+		t.Errorf("the mailbox of the session with the copy under way holds copies of %v, want %v", got, want)
+	}
+}
