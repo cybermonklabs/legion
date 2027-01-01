@@ -1,0 +1,135 @@
+package contracts
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+)
+
+const relayDisplayTitle = "Test exact targets · 0123456789abcdef"
+
+const displayTitleMaxBytes = len(`,"display_title":""`) + len(`\u003c`)*maxEnvelopeDisplayTitleRunes + len("…")
+
+func TestAWorkflowEnvelopeCarriesItsRunsDisplayTitle(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, fixture string
+		pullRequests  []any
+		topics        int
+	}{
+		{name: "a dispatched run on a branch", fixture: "workflow-run-other-branch-dispatch", topics: 1},
+		{name: "a run on the default branch, with its copy", fixture: "workflow-run-default-branch-schedule", topics: 2},
+		{
+			name: "a run on the default branch that GitHub associates with a pull request", fixture: "workflow-run-default-branch-schedule",
+			pullRequests: []any{map[string]any{"number": float64(7)}}, topics: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := githubFixture(t, tc.fixture)
+			run := mapValue(body["workflow_run"])
+			run["display_title"] = relayDisplayTitle
+			if tc.pullRequests != nil {
+				run["pull_requests"] = tc.pullRequests
+			}
+			items := workflowRunEnvelopes(body)
+			if len(items) != tc.topics {
+				t.Fatalf("published %d envelopes on %q, want %d", len(items), envelopeTopics(items), tc.topics)
+			}
+			for _, item := range items {
+				if got := decodePayload(t, item.Payload)["display_title"]; got != relayDisplayTitle {
+					t.Errorf("the envelope on %s has display_title %q, want the run's %q", item.Topic, got, relayDisplayTitle)
+				}
+			}
+		})
+	}
+}
+
+func TestAWorkflowDisplayTitleIsCutAtItsOwnCap(t *testing.T) {
+	t.Parallel()
+	whole := strings.Repeat("界", maxEnvelopeDisplayTitleRunes)
+	for _, tc := range []struct {
+		name    string
+		title   any
+		want    string
+		present bool
+	}{
+		{name: "a title at the cap is kept whole", title: whole, want: whole, present: true},
+		{name: "a title past the cap keeps its first runes and an ellipsis", title: whole + "x", want: whole + "…", present: true},
+		{name: "an empty title is left out", title: ""},
+		{name: "a title that is not a string is left out", title: float64(7)},
+		{name: "a run without a title has none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := githubFixture(t, "workflow-run-other-branch-dispatch")
+			run := mapValue(body["workflow_run"])
+			delete(run, "display_title")
+			if tc.title != nil {
+				run["display_title"] = tc.title
+			}
+			items := workflowRunEnvelopes(body)
+			if len(items) != 1 {
+				t.Fatalf("published %d envelopes, want 1", len(items))
+			}
+			got, present := decodePayload(t, items[0].Payload)["display_title"]
+			if present != tc.present || got != tc.want {
+				t.Fatalf("display_title = %.40q… of %d bytes (present %t), want %.40q… of %d bytes (present %t)",
+					got, len(got), present, tc.want, len(tc.want), tc.present)
+			}
+		})
+	}
+}
+
+func TestADisplayTitleAddsAtMostItsBoundToAWorkflowEnvelope(t *testing.T) {
+	t.Parallel()
+	payloadBytes := func(t *testing.T, title string) int {
+		t.Helper()
+		body := githubFixture(t, "workflow-run-other-branch-dispatch")
+		run := mapValue(body["workflow_run"])
+		delete(run, "display_title")
+		if title != "" {
+			run["display_title"] = title
+		}
+		items := workflowRunEnvelopes(body)
+		if len(items) != 1 {
+			t.Fatalf("published %d envelopes, want 1", len(items))
+		}
+		return len(items[0].Payload)
+	}
+	without := payloadBytes(t, "")
+	long := maxEnvelopeDisplayTitleRunes + 1
+	for _, tc := range []struct {
+		name  string
+		title string
+		exact bool
+	}{
+		{name: "a title of runes JSON writes in six bytes each reaches the bound", title: strings.Repeat("<", long), exact: true},
+		{name: "control characters", title: strings.Repeat("\x01", long)},
+		{name: "line separators", title: strings.Repeat("\u2028", long)},
+		{name: "four-byte runes", title: strings.Repeat("😀", long)},
+		{name: "quotes", title: strings.Repeat(`"`, long)},
+		{name: "the relay's title", title: relayDisplayTitle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			added := payloadBytes(t, tc.title) - without
+			if added > displayTitleMaxBytes || tc.exact && added != displayTitleMaxBytes {
+				t.Fatalf("the title adds %d bytes to the payload, want at most %d (exactly, for this title: %t)", added, displayTitleMaxBytes, tc.exact)
+			}
+		})
+	}
+}
+
+func TestTheEnvelopeContractTableNamesTheDisplayTitlesCap(t *testing.T) {
+	t.Parallel()
+	table, err := os.ReadFile("envelope-contracts.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := fmt.Sprintf("| `display_title` | `workflow_run.display_title` | %d runes, then `…` | %d |", maxEnvelopeDisplayTitleRunes, displayTitleMaxBytes)
+	if !strings.Contains(string(table), row) {
+		t.Fatalf("envelope-contracts.md holds no row starting %q", row)
+	}
+}

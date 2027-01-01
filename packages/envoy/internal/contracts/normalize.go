@@ -2098,6 +2098,8 @@ const maxEnvelopeBodyRunes = 48 << 10
 
 const maxEnvelopeInputsRunes = maxEnvelopeBodyRunes
 
+const maxEnvelopeDisplayTitleRunes = 256
+
 func capBody(s string, maxRunes int) (string, bool) {
 	runes := []rune(s)
 	if len(runes) <= maxRunes {

@@ -96,8 +96,10 @@ go_test(
         "step_answers_test.go",
         "subject_project_test.go",
         "verdict_app_test.go",
+        "workflow_display_title_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "envelope-contracts.md",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
         "//packages/contracts:fixtures/daemon-api/plan-rating-cases.json",  # keep
