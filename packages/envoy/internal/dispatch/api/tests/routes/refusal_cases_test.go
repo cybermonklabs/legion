@@ -167,7 +167,8 @@ func refusalFaults(cases, layers []apicode.Refusal, beside []string, listed map[
 	return faults
 }
 
-// TestEachRefusalOfAV2RouteFollowsTheCases holds every /api/v2 route to one condition and one code
+// TestEachRefusalOfAV2RouteFollowsTheCases holds every /api/v2 route, and each case of an address
+// that takes several, to one condition and one code
 // for each case that many routes meet (apicode.SharedRefusals), and every other condition to one
 // code. sharedLayerRefusals holds what the shared layers answer and no case has: each pair of
 // condition and code is accepted wherever a route declares it. A pair that takes the condition or the
@@ -183,7 +184,7 @@ func refusalFaults(cases, layers []apicode.Refusal, beside []string, listed map[
 // passes where the file of the case's own route names it, also where the row repeats it.
 func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 	t.Parallel()
-	for _, fault := range refusalFaults(apicode.SharedRefusals(), sharedLayerRefusals, refusalLines(t, v2CodesBesideFile), listedRefusalFaults(t), apptest.Table(false)) {
+	for _, fault := range refusalFaults(apicode.SharedRefusals(), sharedLayerRefusals, refusalLines(t, v2CodesBesideFile), listedRefusalFaults(t), core.RoutesAndEntries(apptest.Table(false))) {
 		t.Error(fault)
 	}
 

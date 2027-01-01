@@ -32,17 +32,21 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
 	"GET /api/v1/issues/_test/task-progress-worker": {Target: "/api/v1/issues/_test/task-progress-worker",
 		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
-	"GET /api/v2/agents/{session_id}/artifacts": {Target: "/api/v2/agents/$session/artifacts", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
-	"GET /api/v2/artifacts/{id}/versions":       {Target: "/api/v2/artifacts/$notes/versions", Statement: apitest.StatementOf(`\bfrom\s+artifact_versions\s+v\s+where\b`)},
-	"GET /api/v2/issues/{key}/artifacts":        {Target: "/api/v2/issues/$issue/artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
-	"GET /api/v2/projects/{key}/artifacts":      {Target: "/api/v2/projects/$project/artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
-	"GET /api/v2/definitions/{id}":              {Target: "/api/v2/definitions/$definition", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+id\b`)},
-	"GET /api/v2/definitions/{id}/stream":       {Target: "/api/v2/definitions/$definition/stream", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+id\b`)},
-	"GET /api/v2/me/definitions":                {Target: "/api/v2/me/definitions", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+person\b`)},
-	"GET /api/v2/words":                         {Target: "/api/v2/words?reader=$person", Statement: apitest.StatementOf(`\bfrom\s+word_questions\s+q\b`)},
-	"GET /api/v2/me/reviews":                    {Target: "/api/v2/me/reviews", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
-	"GET /api/v2/block-schema":                  {Target: "/api/v2/block-schema", FromMemory: "the block schema is a constant of the document package"},
-	"GET /api/v2/schema":                        {Target: "/api/v2/schema", Statement: apitest.StatementOf(`\bfrom\s+graph_nodes\s+catalogued\b`)},
+	"GET /api/v2/agents/{session_id}/artifacts":        {Target: "/api/v2/agents/$session/artifacts", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
+	"GET /api/v2/artifacts/{id}/versions":              {Target: "/api/v2/artifacts/$notes/versions", Statement: apitest.StatementOf(`\bfrom\s+artifact_versions\s+v\s+where\b`)},
+	"GET /api/v2/issues/{key}/artifacts":               {Target: "/api/v2/issues/$issue/artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
+	"GET /api/v2/projects/{key}/artifacts":             {Target: "/api/v2/projects/$project/artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
+	"GET /api/v2/agents/{session_id}/listed-artifacts": {Target: "/api/v2/agents/$session/listed-artifacts", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
+	"GET /api/v2/issues/{key}/listed-artifacts":        {Target: "/api/v2/issues/$issue/listed-artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
+	"GET /api/v2/listed-artifacts":                     {Target: "/api/v2/listed-artifacts?ids=$spec,$notes,$guide&include=text,blocks", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
+	"GET /api/v2/projects/{key}/listed-artifacts":      {Target: "/api/v2/projects/$project/listed-artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
+	"GET /api/v2/definitions/{id}":                     {Target: "/api/v2/definitions/$definition", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+id\b`)},
+	"GET /api/v2/definitions/{id}/stream":              {Target: "/api/v2/definitions/$definition/stream", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+id\b`)},
+	"GET /api/v2/me/definitions":                       {Target: "/api/v2/me/definitions", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+person\b`)},
+	"GET /api/v2/words":                                {Target: "/api/v2/words?reader=$person", Statement: apitest.StatementOf(`\bfrom\s+word_questions\s+q\b`)},
+	"GET /api/v2/me/reviews":                           {Target: "/api/v2/me/reviews", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
+	"GET /api/v2/block-schema":                         {Target: "/api/v2/block-schema", FromMemory: "the block schema is a constant of the document package"},
+	"GET /api/v2/schema":                               {Target: "/api/v2/schema", Statement: apitest.StatementOf(`\bfrom\s+graph_nodes\s+catalogued\b`)},
 })
 
 var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []AsOfRow{
@@ -54,6 +58,20 @@ var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []A
 			{Target: "/api/v2/artifacts/" + w.Removed, Removed: true},
 		}
 	}},
+	{Route: "GET /api/v2/issues/{key}/listed-artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/issues/" + w.Parent + "/listed-artifacts"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}}
+	}, Window: apitest.WholeListWindow},
+	{Route: "GET /api/v2/projects/{key}/listed-artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		const list = "/api/v2/projects/" + apitest.AsOfProject + "/listed-artifacts"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?issue_specs=false&include_deleted=true"}, {Target: list + "?issue=none&slug=" + w.handbookSlug}}
+	}, Window: apitest.WholeListWindow},
+	{Route: "GET /api/v2/agents/{session_id}/listed-artifacts", Reads: asOfOne(func(w *AsOfWorld) string {
+		return "/api/v2/agents/" + apitest.AsOfAgentSession + "/listed-artifacts?slug=" + w.uploadSlug
+	})},
+	{Route: "GET /api/v2/listed-artifacts", Reads: asOfOne(func(w *AsOfWorld) string {
+		return "/api/v2/listed-artifacts?ids=" + w.notes + "," + w.handbook + "," + w.Removed
+	}), Window: apitest.WholeListWindow},
 	{Route: "GET /api/v2/issues/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/issues/" + w.Parent + "/artifacts"
 		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}, {Target: list + "?include_deleted=true&slug=" + w.notesSlug}, {Target: list + "?limit=2&offset=1"}}
