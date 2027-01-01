@@ -116,6 +116,65 @@ export async function liveUpdateTakesTheParentLink(
     .toBe(true);
 }
 
+export async function expectOneLineBetweenBlocks(page: Page, where: string): Promise<void> {
+  const list = page.locator("aside[data-details] [data-testid='issue-property-groups']");
+  const read = await list.evaluate((details) => {
+    const across = details.getBoundingClientRect().width;
+    const lines = new Map<number, string>();
+    const nameOf = (element: HTMLElement) =>
+      `${element.tagName.toLowerCase()}${element.dataset.testid === undefined ? "" : `[${element.dataset.testid}]`}`;
+    const fields = "input, textarea, select, button, a, [role='combobox']";
+    for (const element of details.querySelectorAll<HTMLElement>("*")) {
+      if (!element.checkVisibility({ visibilityProperty: true })) continue;
+      if (element.matches(fields)) continue;
+      const box = element.getBoundingClientRect();
+      if (box.width < across / 2) continue;
+      const style = getComputedStyle(element);
+      if (style.borderTopStyle !== "none" && Number.parseFloat(style.borderTopWidth) > 0) {
+        lines.set(Math.round(box.top), `top of ${nameOf(element)}`);
+      }
+      if (style.borderBottomStyle !== "none" && Number.parseFloat(style.borderBottomWidth) > 0) {
+        lines.set(Math.round(box.bottom), `bottom of ${nameOf(element)}`);
+      }
+    }
+    const words: DOMRect[] = [];
+    const range = document.createRange();
+    const texts = document.createTreeWalker(details, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+      const parent = text.parentElement;
+      if ((text.textContent ?? "").trim() === "" || parent === null) continue;
+      if (!parent.checkVisibility({ visibilityProperty: true })) continue;
+      range.selectNodeContents(text);
+      words.push(...[...range.getClientRects()].filter((line) => line.height > 0));
+    }
+    for (const field of details.querySelectorAll<HTMLElement>("input, textarea, select")) {
+      if (field.checkVisibility({ visibilityProperty: true })) {
+        words.push(field.getBoundingClientRect());
+      }
+    }
+    const sorted = [...lines.keys()].sort((a, b) => a - b);
+    const empty: string[] = [];
+    for (let at = 1; at < sorted.length; at += 1) {
+      const top = sorted[at - 1] ?? 0;
+      const bottom = sorted[at] ?? 0;
+      const between = words.some((line) => {
+        const middle = (line.top + line.bottom) / 2;
+        return middle > top && middle < bottom;
+      });
+      if (!between) {
+        empty.push(
+          `${bottom - top} px with no words between the ${lines.get(top)} at ${top} and the ${lines.get(bottom)} at ${bottom}`
+        );
+      }
+    }
+    return { empty, lines: sorted.length };
+  });
+  expect(read.lines, `Details' list draws fewer than two lines across it ${where}`).toBeGreaterThan(
+    1
+  );
+  expect(read.empty, `Details draws two lines with nothing between them ${where}`).toEqual([]);
+}
+
 export function pinsList(page: Page): Locator {
   return page.getByTestId("issue-pins");
 }

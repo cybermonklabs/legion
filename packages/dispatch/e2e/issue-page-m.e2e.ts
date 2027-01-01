@@ -137,6 +137,7 @@ import {
   countControl,
   detailsReferences,
   detailsRow,
+  expectOneLineBetweenBlocks,
   filesList,
   liveUpdateTakesTheParentLink,
   openAgentsFollowing,
@@ -5252,6 +5253,7 @@ test("at 1440 px Tab from a row passes through the box at the foot into its fact
         facts.locator("[data-node-references] li"),
         "the list does not hold the comment that cites the statement"
       ).toHaveCount(1);
+      await expectOneLineBetweenBlocks(page, "with the references of the focused row open");
     }
   );
 });
