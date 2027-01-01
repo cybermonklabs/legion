@@ -65,7 +65,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Publication of a settlement also needs the membership of a first attempt: GitHub's own run count of its completed suite, where an absent count is not known and holds the head, and a supplied zero is complete, at any attempt, where the record holds no job of that attempt; beside a job, it needs the attempt's end, and a zero later than that end leaves the suite's jobs unresolved.
   A workflow run with no job holds it until the run or its suite ends, while nothing failed.
-  A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff; nothing answers it once `ci-lane serve` stops the polling.
+  A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff; Dispatch's CI verify loop answers it, also after `ci-lane serve` stops the CI reconcile.
   Dispatch's record watch marks each write that this rule does not settle (`SettlementReady`).
   Label-only facts, unchanged redelivery, and later news of a superseded run that the record already holds, in retained history alone, do not rearm settlement.
   A change of which recorded runs are replaced settles the head once more, a replaced run that is current again included, since no consumer may keep a result that the record has reversed.
@@ -1698,6 +1698,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The setting stands in the lists that open the transaction (`searchKeywordScan` and `searchMeaningScan`) and not in the settings of the candidate read, whose reset gives the transaction the server's value back after that read.
   A search at a past time leaves the setting out (`BeginSearchScan`), because it reads no `bm25` index.
   A release of `pg_textsearch` that drops the setting and keeps its prefix reserved makes PostgreSQL refuse every search of the present, so an update of the extension checks that the setting is still there.
+  The same check covers `pg_textsearch.default_limit`, which the one keyword list sets before some of its reads (`keywordListFirstBatch`): without that setting, each search that sends it fails.
 
 - The tables of personal tokens (`agent_tokens`, `agent_read_tokens`) hold every person's tokens, so the routes that list, make, change and revoke tokens touch only the rows of the acting person, each under an owner rule of its declaration.
   One route is the exception: `DELETE /api/v2/tokens/{id}` ends a token of the acting person, and for an administrator the token that it names, whoever's it is, under the rule `store.OwnerRevokesAnyPersonalToken`.
@@ -4008,6 +4009,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where that look finds nobody, the claim goes softly first, since one that names no epoch and is held up on its way would take the role from a session that has got it meanwhile.
   Only the refusal of that soft claim without a name shows that a session which the caller may not see has the role, and then one claim by force goes without an epoch, in that moment or not at all.
   It does not go again by itself: the role is looked at first, and a soft claim follows.
+  Once a refusal of the soft claim has named another holder, the wish goes on as a soft one, and no claim by force follows.
   A claim serves only the wish of the host that it was made for: once the host gave the role up or asked for it in another way, it does not go again, and a late `held` counts only if the host still wants the role.
   After an epoch has ended no answer that names it makes a hold, and what the host has handled goes out under the next epoch.
   Nothing is owed any more once the role has gone to somebody else, or once a release of it was answered `done` and the host does not want it again; rights that do not reach the role's project for a time end nothing of it.
