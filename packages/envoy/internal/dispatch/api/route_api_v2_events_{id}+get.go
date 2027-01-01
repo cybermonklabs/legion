@@ -37,11 +37,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 type askProjectScope = apiaccess.AskProjectScope
 
 var (
-	projectScopeValues                = apiaccess.AskProjectKeys
-	inboxAskKind                      = apiaccess.AskFilterKind
-	workflowRecordVisibilitySQL       = apiaccess.WorkflowRecordVisibilitySQL
-	workflowRecordVisibleSQL          = apiaccess.WorkflowRecordVisibleSQL()
-	directConversationEventVisibleSQL = apiaccess.DirectConversationEventVisibleSQL
+	projectScopeValues          = apiaccess.AskProjectKeys
+	inboxAskKind                = apiaccess.AskFilterKind
+	workflowRecordVisibilitySQL = apiaccess.WorkflowRecordVisibilitySQL
 )
 
 const (
