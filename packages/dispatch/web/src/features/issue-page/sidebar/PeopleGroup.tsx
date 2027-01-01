@@ -71,7 +71,7 @@ export function PeopleGroup({
         <IssueClaimControl issue={issue} writes={writes} />
       </Property>
       <Property label={PROPERTY_LABELS.route} marks={rowMarks(PROPERTY_LABELS.route, "route")}>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1" ref={routeValue}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" ref={routeValue}>
           <IssueRouteControl
             controlRef={routeControl}
             editing={editingRoute}

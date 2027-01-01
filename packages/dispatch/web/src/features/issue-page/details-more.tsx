@@ -16,6 +16,7 @@ import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
 import { type FocusedNode, useFocusedNode } from "./focused-node";
 import { useHandoffFold } from "./HistoryHandoff";
+import { HistoryNewest } from "./HistoryNewest";
 import {
   type AddressedHistory,
   type AddressedTurn,
@@ -168,6 +169,15 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     visitMark.current = { issue: issue.key, seq: lastReadSeq };
   }
   const fold = useHandoffFold(issue.key, handoff);
+  const [shownWhole, setShownWhole] = useState<string | undefined>(undefined);
+  if (opensHistory && shownWhole !== issue.key) setShownWhole(issue.key);
+  const showAll = opensHistory || shownWhole === issue.key;
+  const showWholeHistory = () => {
+    setShownWhole(issue.key);
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(`${HISTORY_IN_DETAILS} h2`)?.focus()
+    );
+  };
   useKeymap(
     "issue",
     tabsHoldHistory
@@ -222,7 +232,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
           search={search}
         />
       ) : null}
-      {drawsHistory ? (
+      {drawsHistory && !showAll ? (
+        <HistoryNewest fold={fold} issue={issue} onShowAll={showWholeHistory} state={state} />
+      ) : drawsHistory ? (
         <>
           {open ? (
             <>

@@ -4418,6 +4418,9 @@ describe("an address lands as its table says", () => {
     const page = drawAtAddress(`/issues/${KEY}`);
     try {
       act(() => page.hold.open?.(true));
+      await userEvent.click(
+        await screen.findByRole("button", { name: CONTROL_LABELS.show_history })
+      );
       await waitFor(() => expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "true"));
       await userEvent.click(handoffFold(ADDRESSED));
       expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "false");

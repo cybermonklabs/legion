@@ -41,13 +41,7 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
         >
           <MenuTrigger
             ref={control}
-            render={
-              <IconButton
-                icon="dots"
-                label={CONTROL_LABELS.issue_actions}
-                variant="ghost"
-              />
-            }
+            render={<IconButton icon="dots" label={CONTROL_LABELS.issue_actions} variant="ghost" />}
           />
           <MenuPopup
             align="start"

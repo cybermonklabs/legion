@@ -1,4 +1,4 @@
-import { Button, IconButton, PaletteScope } from "@legion/design/ui";
+import { IconButton, PaletteScope, TextButton } from "@legion/design/ui";
 import {
   type ReactNode,
   type RefObject,
@@ -232,6 +232,10 @@ export function Margin({
 
 export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
 
+// biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the Details panel lies over the page and under menus and notices
+const OVER_THE_PAGE =
+  "fixed inset-y-0 right-0 z-40 shadow-[-12px_0_30px_var(--color-margin-shadow)]";
+
 function DetailsDrawer({
   drawer,
   model,
@@ -382,11 +386,8 @@ function DetailsDrawer({
         <aside
           aria-label={page?.words.details}
           aria-modal={open && isPhoneViewport ? true : undefined}
-          // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the Details panel lies over the page and under menus and notices
           className={`flex max-w-full flex-col border-l ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
-            docked
-              ? "sticky top-[var(--issue-identity-height,0px)] shrink-0"
-              : "fixed inset-y-0 right-0 z-40 shadow-[-12px_0_30px_var(--color-margin-shadow)]"
+            docked ? "sticky top-[var(--issue-identity-height,0px)] shrink-0" : OVER_THE_PAGE
           } ${isPhoneViewport ? "w-full" : ""}`}
           data-docked={docked ? "" : undefined}
           data-testid="desktop-margin-shell"
@@ -417,14 +418,16 @@ function DetailsDrawer({
                 {page.words.details}
               </h2>
               <PaletteScope name="page">
-                <Button
-                  data-testid="details-close"
-                  onClick={() => setOpen(false, "reader")}
-                  ref={closeButton}
-                  {...page.chrome}
-                >
-                  {page.words.close}
-                </Button>
+                <div className="flex shrink-0">
+                  <TextButton
+                    data-testid="details-close"
+                    onClick={() => setOpen(false, "reader")}
+                    ref={closeButton}
+                    {...page.chrome}
+                  >
+                    {page.words.close}
+                  </TextButton>
+                </div>
               </PaletteScope>
             </div>
           )}

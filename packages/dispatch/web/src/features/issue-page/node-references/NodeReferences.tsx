@@ -1,3 +1,4 @@
+import { PaletteScope, TextButton } from "@legion/design/ui";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -17,7 +18,6 @@ import type { FocusedNode } from "../focused-node";
 import { useMarginDrawer } from "../margin-slot";
 import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
-import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
@@ -114,14 +114,17 @@ export function NodeReferences({
       className={`mt-2 ${pressClearanceAbove}`}
       data-node-references={node.id}
     >
-      <PageButton
-        aria-controls={panelId}
-        aria-expanded={open}
-        onClick={() => setOpenedOn(open ? undefined : node.id)}
-        ref={toggle}
-      >
-        {NODE_REFERENCES_WORDS.what_references}
-      </PageButton>
+      <PaletteScope name="page">
+        <TextButton
+          aria-controls={panelId}
+          aria-expanded={open}
+          onClick={() => setOpenedOn(open ? undefined : node.id)}
+          ref={toggle}
+          {...pageChrome}
+        >
+          {NODE_REFERENCES_WORDS.what_references}
+        </TextButton>
+      </PaletteScope>
       {open ? (
         <div className={pressClearanceAbove} id={panelId}>
           {reading && query.isPending && !failed ? (

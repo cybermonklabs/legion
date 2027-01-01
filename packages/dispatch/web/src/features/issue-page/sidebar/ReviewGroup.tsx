@@ -52,6 +52,7 @@ export function ReviewGroup({
               artifact={documentArtifact}
               keepActionsTogether
               layout="contents"
+              quietActions
               showActions={requested.includes(documentArtifact.id)}
               size="compact"
               variant="header"
@@ -63,6 +64,7 @@ export function ReviewGroup({
               entries={entries}
               layout="contents"
               primaryArtifactId={issue.primary_artifact_id}
+              quietActions
               reasons
               size="compact"
               testId="issue-details-approval-steps"

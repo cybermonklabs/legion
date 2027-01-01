@@ -27,7 +27,6 @@ export const GROUP_OF_ROW: Readonly<Record<DetailsRow, PropertyGroupName>> = {
   parent: "where",
   repository: "code",
   route: "people",
-  subscribers: "people",
 };
 
 export interface PropertyFolds {

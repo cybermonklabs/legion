@@ -109,7 +109,11 @@ export function WhereItSitsGroup({
           {issue.parent === null ? (
             <NoneValue />
           ) : (
-            <IssueLine issueKey={issue.parent} title={titles.titleOf(issue.parent)} />
+            <IssueLine
+              issueKey={issue.parent}
+              status={titles.statusOf(issue.parent)}
+              title={titles.titleOf(issue.parent)}
+            />
           )}
           {isClosed || editingParent ? null : (
             <PaletteScope name="page">
@@ -152,7 +156,7 @@ export function WhereItSitsGroup({
         label={PROPERTY_LABELS.due_date}
         marks={rowMarks(PROPERTY_LABELS.due_date, "due-date")}
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1" ref={dueDateValue}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" ref={dueDateValue}>
           <DueDateControl disabled={isClosed} dueDate={issue.due_date} inRow issueKey={issue.key}>
             {sayDueDateFailure}
           </DueDateControl>
@@ -182,6 +186,7 @@ export function WhereItSitsGroup({
             issue={issue}
             onDraft={setBlockedByDraft}
             onEditing={setBlockedByEditing}
+            statusOf={titles.statusOf}
             titleOf={titles.titleOf}
             write={blockedByWrite}
           />
@@ -198,7 +203,12 @@ export function WhereItSitsGroup({
             name="blocks"
           >
             {blocks.map((key) => (
-              <IssueLine issueKey={key} key={key} title={titles.titleOf(key)} />
+              <IssueLine
+                issueKey={key}
+                key={key}
+                status={titles.statusOf(key)}
+                title={titles.titleOf(key)}
+              />
             ))}
           </CappedGroup>
         )}

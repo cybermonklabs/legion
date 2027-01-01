@@ -17,6 +17,7 @@ import {
 import { shownCardRecipients } from "./ask-card";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
+import { countControl } from "./issue-page-h";
 import { historyEntries } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { answerTo, pendingWrites, replayed } from "./keyed-writes";
@@ -143,9 +144,12 @@ async function openDetailsForm(page: Page, { at }: Subscription): Promise<View> 
   await page.setViewportSize({ height: 900, width: 1440 });
   await gotoIssue(page, at);
   await openDetails(page);
-  const details = marginShell(page);
-  await details.getByRole("button", { name: /^Subscribers: [1-9]/u }).click();
-  return { list: subscribedAgents(details), records: historyEntries(page) };
+  const subscribers = countControl(page, "subscribers");
+  await expect(subscribers, "Details counts no subscribed agent").toHaveAccessibleName(
+    /^Subscribers [1-9]/u
+  );
+  await subscribers.click();
+  return { list: subscribedAgents(marginShell(page)), records: historyEntries(page) };
 }
 
 async function openDocument(page: Page, { at }: Subscription): Promise<View> {
