@@ -1867,7 +1867,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   lists the daemon's own settings file first, then `pi_config_files`, then the role's own files,
   then any experiment overlays. The daemon's file sets `tools.intentTracing` to `true`, and
   `task.crossInstance` and `tools.textToolCalls` to `false`; a configured file that names one of
-  these keys wins. Each configured
+  these keys wins.
+  Each configured
   path must be absolute; boot and `legion config check` refuse one the host does not hold
   as a file a pane can read, naming the role and the path, and a pane of a role the key
   leaves out is told what it was told without it.

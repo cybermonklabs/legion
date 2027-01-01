@@ -592,7 +592,8 @@ Dispatch read them, delete the files, then install every App from
   Autopilot, raise its request rather than its limit alone. GKE Autopilot also caps ephemeral
   storage at 10Gi for a pod's main containers and 10Gi for each init container, and clamps a
   container's limit to its request, so a GKE deployment sets
-  `issue: {ephemeral_storage: 10Gi, ephemeral_storage_request: 10Gi}`. The image probe pod, which every
+  `issue: {ephemeral_storage: 10Gi, ephemeral_storage_request: 10Gi}`.
+  The image probe pod, which every
   boot runs before anything is served, carries a fixed reservation of its own:
   500m and 1Gi over 5Gi of disk and a 1Gi request, since `legion probe-image` starts one Oh My Pi
   at a time and runs no lane, and a larger probe could keep the daemon from booting on a full
@@ -1219,7 +1220,8 @@ What each part is for:
   which needs `impersonate_service_account`, is a workload identity provider's full resource
   name. With it, each pod's proxy impersonates the account with a token that only the pod's
   launcher reads, in place of the pod's own credentials, and the proxy's socket admits only the
-  launcher and the role's Oh My Pi process. Before you set `impersonate_service_account` or
+  launcher and the role's Oh My Pi process.
+  Before you set `impersonate_service_account` or
   `writer_audience`, stop and ask the Legion owner which grants, APIs and pod checks this
   deployment needs.
   Each kind refuses the other's key. An omitted `session_store` and `pvc`, the file store of
@@ -1235,7 +1237,9 @@ What each part is for:
   string of its own, never the operator's, and give Dispatch the same value for this project
   (`DISPATCH_LEGION_STATE_TOKEN_DIR`), bound to this daemon's URL
   (`DISPATCH_LEGION_STATE_TOKEN_URLS`), the only URL Dispatch presents it to. Without it no service
-  reads the state. A file that cannot be read refuses the start. A daemon from before the
+  reads the state.
+  A file that cannot be read refuses the start.
+  A daemon from before the
   `state-read-credential` contract refuses this key: where Dispatch does not yet present this bearer, another state reader presents
   no credential the state API accepts, or you cannot mount the file first and add the key in the
   same change as the daemon release, stop and ask the Legion owner.
@@ -1412,7 +1416,8 @@ What each part is for:
   with its queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
   `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`), the
   turns it waited (`turnsWaited`) and its let-out moment (`letOutAt`). A paced supervisor release
-  also names its original join time (`joinedAt`). A restored launch also names `keptPlace`.
+  also names its original join time (`joinedAt`).
+  A restored launch also names `keptPlace`.
   A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when
   one stands; a restored first-queue position whose old reason cleared names none.
 
@@ -1662,7 +1667,8 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
   may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of
   its own, each role trades its pod's identity for one of its own session, and no launch carries an
-  Envoy token. Before you leave `envoy_token_file` out of a running deployment, stop and ask the
+  Envoy token.
+  Before you leave `envoy_token_file` out of a running deployment, stop and ask the
   Legion owner.
 - **The providers Secret**, `legion-<project>-providers` in the namespace (`<project>` lowercased
   with everything but letters and digits removed, `legion-widgets-providers` here), holds, under
