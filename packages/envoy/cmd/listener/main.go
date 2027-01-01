@@ -46,6 +46,10 @@ import (
 )
 
 type listenerDeps struct {
+	sides             *roleSides
+	lists             *roleLists
+	roleSendsTooLarge *metrics.Counter
+
 	client                       *bus.Client
 	registry                     *store.Registry
 	sessions                     *session.SessionRegistry
@@ -1102,6 +1106,25 @@ func main() {
 		mergeStateReady = newMergeStateReadiness(intakeCfg.enabled())
 		mergeStateObserver = mergeStateReady
 	}
+	var sides *roleSides
+	if readsRoleKeys(os.LookupEnv) {
+		refused := func(err error) {
+			logger.Error("listener may not read who serves a role: its auth service does not grant it, so the listener ends", slog.String("error", err.Error()))
+			exitListener(1)
+		}
+		var err error
+		if sides, err = newRoleSides(client, cfg.MachineID, cfg.EdgeProjects, met, logger, refused); err != nil {
+			fatalListener(fmt.Sprintf("build the caller of the role service: %v", err))
+		}
+		if err := sides.start(starting); err != nil {
+			refused(err)
+		}
+		if err := sides.service.granted(starting, client); err != nil {
+			fatalListener(err)
+		}
+	} else {
+		sides.registerSeries(met)
+	}
 	var webhookRepeats *webhook.RepeatGuard
 	if intakeCfg.enabled() {
 		webhookRepeats = openIntakeRepeatGuard(starting, client, cfg.NATSReplicas, logger.Slog())
@@ -1132,6 +1155,11 @@ func main() {
 			return store.Open(starting, conn, registryOptions...)
 		})
 	})
+	var lists *roleLists
+	if sides != nil {
+		registry.GuardRoles(sides.serves, sides.namesHolder)
+		lists = &roleLists{registry: registry, sides: sides, dispatch: dispatchPrincipal}
+	}
 	mergeStateSubs.set(registry)
 
 	cacheReadyCtx, cacheReadyCancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1181,6 +1209,9 @@ func main() {
 			return session.OpenSessionRegistry(starting, conn, sessionOptions...)
 		})
 	})
+	if sides != nil {
+		sides.sessions = sessions
+	}
 
 	logger.Info("session record lifetime resolved; a session record is dropped this long after its last write",
 		slog.String("ttl", sessions.TTL().String()),
@@ -1278,7 +1309,7 @@ func main() {
 		private:               private,
 		besideDispatch:        cfg.NoSessionConsumerGrant,
 		repositoryRenames:     renames,
-		forwardRole:           startRoleForward(client, clock.Real()),
+		forwardRole:           startRoleForward(client, clock.Real(), sides.serves),
 		registry:              registry,
 		sessions:              sessions,
 		known:                 known,
@@ -1303,10 +1334,13 @@ func main() {
 		publishDeadLetter:     client.PublishOwnNotice,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAckKeptFor,
-		laneRefused:           laneRefused,
-		sourceRefused:         sourceRefused,
-		originCopiesTooLarge:  originCopiesTooLarge,
-		originsDropped:        originsDropped,
+		sides:                 sides,
+		roleLaneElsewhere: met.NewCounter("envoy_listener_role_lane_messages_elsewhere_total",
+			"Messages that a program wrote straight into the stream for a role that this listener does not serve, by side: each is kept for its hour and handed to nobody"),
+		laneRefused:          laneRefused,
+		sourceRefused:        sourceRefused,
+		originCopiesTooLarge: originCopiesTooLarge,
+		originsDropped:       originsDropped,
 
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
 
@@ -1465,6 +1499,10 @@ func main() {
 	brokerTokenAuth.follow(movesCtx, client, logger)
 
 	ready := &listenerDeps{
+		sides:             sides,
+		lists:             lists,
+		roleSendsTooLarge: newRoleSendsTooLarge(met),
+
 		client:        client,
 		roleLane:      lane.client,
 		consumers:     delivery,
@@ -1520,6 +1558,9 @@ func main() {
 	walksDelivery.clock = keptWalksClock()
 	kvLoopsDone := []<-chan struct{}{startKeptRoleWalks(passesCtx, walksDelivery, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval))}
+	if sides != nil {
+		kvLoopsDone = append(kvLoopsDone, sides.follow(passesCtx))
+	}
 	if ciStore != nil {
 		kvLoopsDone = append(kvLoopsDone, startCIRepairs(passesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
 	}
@@ -1572,6 +1613,7 @@ func main() {
 	startLegacySubjectsLog(passesCtx, logger, met, legacySubjectsLogInterval)
 
 	kvLoopsDone = append(kvLoopsDone, startPresenceObserver(passesCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger))
+	kvLoopsDone = append(kvLoopsDone, startListenersRecord(passesCtx, cfg, client, clock.Real(), logger))
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
 	var durableErr error
