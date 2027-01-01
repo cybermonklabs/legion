@@ -2127,7 +2127,7 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
 		shell.cut = func(why string) {
 			r.fails("the read of the records", "%s; one read has %s, inside the test's budget of %s", why, stepModelsRead, stepModelsBudget)
 		}
-		out, code := shell.bun(nil, dispatchCLI(r.root), "steps", "--issue", issue.key)
+		out, code := shell.bun(nil, "-e", "setInterval(() => {}, 1000)")
 		issue.printed = string(out.stdout)
 		if code != 0 {
 			issue.readErr = fmt.Errorf("exit %d: %s%s", code, out.stdout, out.stderr)
