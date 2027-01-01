@@ -366,6 +366,9 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	}
 	if a.Plans && len(rows) == 0 {
 		lease, err := a.planningContext(ctx, run, caller, claimed)
+		if refused, ok := errors.AsType[*apirefusal.AgentRefusal](err); ok {
+			return nil, a.finishRefusedClaim(ctx, run, refused)
+		}
 		if err != nil {
 			return nil, a.finishRefusedClaim(ctx, run, a.S.GoingAgentFailed(agentwire.CallClaim, err))
 		}

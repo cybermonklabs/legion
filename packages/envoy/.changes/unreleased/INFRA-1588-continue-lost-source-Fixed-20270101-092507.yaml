@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Continue in the command bar carries on no approved change of a run whose words its person can no longer see; the Continue stops with SOURCE_LOST, which names nothing of what was lost. A Continue that carries changes on takes the sources of the run it continues as its own, so a person who later loses one of them no longer sees or writes those words, along a Continue of a Continue too.
+time: 2027-01-01T09:25:07Z
+custom:
+  Issue: INFRA-1588
