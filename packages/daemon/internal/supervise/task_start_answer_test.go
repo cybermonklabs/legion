@@ -601,6 +601,54 @@ func TestAnEndBeforeTheRostersAnswerEndsTheStartTheMachineAskedFor(t *testing.T)
 	}
 }
 
+// A daemon's stop of an exact task claim whose session the project release already ended ends the start that the
+// machine asked the task roster for, as every other stop does (round-6 review G). The project releaser stops each claim
+// it holds with the daemon's stop (projectReleaser.stopHeld), which writes no stop mark, and a start can be asked
+// between the release's end of the session and that stop. The stop of such a claim reaches no runtime: it ends the
+// claim as stopped at once (stop, Claim.ProjectReleased), so it went past the end that drops the ask (Machine.end), and
+// the roster's later answer started the stopped claim. The control is the same stop of a claim that the release did
+// not end, which goes through Machine.end. The test fails while the stop of a released claim keeps the ask.
+func TestADaemonStopOfAClaimTheProjectReleaseEndedEndsTheStartTheMachineAskedFor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		released bool
+	}{
+		{name: "the project release ended the claim's session", released: true},
+		{name: "control: the claim's session ended otherwise"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, asks := askingHarness(t)
+			h.m.mu.Lock()
+			h.m.claim.ProjectReleaseStopped = tc.released
+			err := h.m.launchGated(h.ctx, false, false, true, nil, "a start row's retry", false)
+			asked, released := h.m.taskStartAsked, h.m.claim.ProjectReleased()
+			h.m.mu.Unlock()
+			if err != nil || asks.Load() != 1 || asked == nil || h.m.TaskStartWait() == nil || launchesOf(h) != 0 || released != tc.released {
+				t.Fatalf("the premise: the requested start returned %v, asked the roster %d times, keeps %+v, waits %v and made %d launches, and the "+
+					"claim is released by the project release: %t; want one ask kept and standing, no launch, and the claim released: %t",
+					err, asks.Load(), asked, h.m.TaskStartWait(), launchesOf(h), released, tc.released)
+			}
+
+			h.must(RequestStop{Claim: h.token, By: AskedByDaemon})
+			c, left := h.claim(), h.m.TaskStartWait()
+			if c.State != StateQueued || c.Locator != nil || c.StopHolds() || c.ProjectReleased() {
+				t.Fatalf("the premise: after the daemon's stop the claim is %s over %+v, its stop holding %t, released %t; want it queued with no "+
+					"process, no stop mark and no release mark", c.State, c.Locator, c.StopHolds(), c.ProjectReleased())
+			}
+			still, err := h.m.AnswerTaskStart(h.ctx, false)
+			c = h.claim()
+			t.Logf("after the daemon's stop: TaskStartWait %v; the roster's answer = (%t, %v); %d launch attempts; the claim %s over %+v",
+				left, still, err, launchesOf(h), c.State, c.Locator)
+			if left != nil || still || launchesOf(h) != 0 || c.Locator != nil {
+				t.Fatalf("after the daemon stopped the claim, TaskStartWait = %v, and the roster's answer = (%t, %v) made %d launch attempts (the claim "+
+					"is %s over %+v); want no standing start and no launch: the stop ended the start", left, still, err, launchesOf(h), c.State, c.Locator)
+			}
+		})
+	}
+}
+
 // podRoundRetryWait is the wait of a launch for its pod's update round: the machine tries the launch again after
 // podRoundRetry (startWaitsForPodRound).
 func podRoundRetryWait(*harness) (time.Duration, bool) { return podRoundRetry, true }
