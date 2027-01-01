@@ -670,10 +670,8 @@ func namelessFields(view *crdt.ApplyView) []pageItemRefusal {
 
 func bringsNamelessField(item crdt.InsertedItem) bool {
 	switch content := item.Content.(type) {
-	case *crdt.ContentAny:
-		return slices.ContainsFunc(content.Vals, pmdoc.HasNamelessField)
-	case *crdt.ContentJSON:
-		return slices.ContainsFunc(content.Vals, pmdoc.HasNamelessField)
+	case *crdt.ContentAny, *crdt.ContentJSON:
+		return false
 	case *crdt.ContentEmbed:
 		return pmdoc.HasNamelessField(content.Val)
 	case *crdt.ContentFormat:
