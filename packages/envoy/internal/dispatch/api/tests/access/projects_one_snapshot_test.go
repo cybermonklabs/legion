@@ -20,18 +20,19 @@ func TestTheListOfProjectsHoldsOneSnapshotForTheAccessAndTheRows(t *testing.T) {
 		private     bool
 		want        []string
 	}{
-		{"a project turns private after the read of the access", access.Marker + "VisibleProjectsSQL", true, []string{"STAYS"}},
-		{"a project goes after the count", "select count(*) from projects p", false, []string{"GOES", "STAYS"}},
+		{"a project turns private after the read of the access", access.Marker + "VisibleProjectsSQL", true, []string{"GOES", "STAYS"}},
+		{"a project goes after the count", "select count(*) from projects p", false, []string{"GOES", "STAYS", "TURNS"}},
 	} {
 		t.Run(moment.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			commits := storetest.NewCommitBetweenReads(moment.after)
 			reader, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commits)})
-			_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
-			apitest.SeedExec(t, database, "create two projects", `insert into projects (key, name) values ('GOES', 'Goes'), ('STAYS', 'Stays')`)
+			writer, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+			apitest.CreateTestProject(t, writer, "STAYS", "TURNS")
+			apitest.SeedExec(t, database, "create a project that nothing refers to", `insert into projects (key, name, default_assignee) values ('GOES', 'Goes', 'alice')`)
 			commits.Arm(func() {
 				if moment.private {
-					testserver.MakeProjectPrivate(t, database, deps, "GOES")
+					testserver.MakeProjectPrivate(t, database, deps, "TURNS")
 					return
 				}
 				apitest.SeedExec(t, database, "remove a project", `delete from projects where key = 'GOES'`)

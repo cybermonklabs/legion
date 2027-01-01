@@ -139,8 +139,8 @@ func TestTheSettingsHoldOneSnapshotForTheAccessAndTheRows(t *testing.T) {
 	database := storetest.Open(t)
 	commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
 	reader, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commits), NewIssueSession: "ses-turning"})
-	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
-	apitest.SeedExec(t, database, "create a project", `insert into projects (key, name) values ('TURNS', 'Turns')`)
+	writer, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+	apitest.CreateTestProject(t, writer, "TURNS")
 	apitest.SeedExec(t, database, "place the session in it", `insert into session_projects (session_id, project_key) values ('ses-turning', 'TURNS')`)
 	apitest.SeedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	newIssue := func(what string) string {
