@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	v2routes "github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 )
 
 type followedNote struct {
@@ -65,13 +67,27 @@ func followedRows(pattern string) []core.RouteRowForTest {
 	}}
 }
 
+func addressRefusedInOldCodes(t *testing.T) string {
+	t.Helper()
+	listed := v2routes.RefusalFaults()
+	for _, route := range slices.Sorted(maps.Keys(listed)) {
+		pattern, read := strings.CutPrefix(route, http.MethodGet+" /api/v2")
+		if _, written := listed[http.MethodPost+" /api/v2"+pattern]; read && written && !strings.Contains(pattern, "{") {
+			return pattern
+		}
+	}
+	t.Fatal("no address without a parameter is refused in the older codes at both GET and POST: delete the half of this test that asks one")
+	return ""
+}
+
 // A case is refused in the codes of the address that the request called, by the route with cases and
 // by the layers of the case, whatever the case's own address answers. Both cases here have the
 // address of an old route.
 func TestACaseIsRefusedInTheCodesOfTheAddressCalled(t *testing.T) {
 	t.Parallel()
 	rig := newSwitchRig(t)
-	const follows, old = "/handoffs", "/broadcasts"
+	const follows = "/handoffs"
+	old := addressRefusedInOldCodes(t)
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, slices.Concat(followedRows(follows), followedRows(old))...)
 	ofIssue := `,"issue":"` + rig.issue + `"`
 	for _, refusal := range []struct {
