@@ -314,12 +314,20 @@ function intersects(tokens: readonly string[], { slots, repeat }: Shape): boolea
 
 export type EnvoyFilter = number | "absent" | "corrupt" | "dispatch" | "agent" | undefined;
 
-export function envoyFilter(
-  raw: string,
-  repository: string,
-  at: number | undefined,
-  packed = false
-): EnvoyFilter {
+// What a topic's tokens say against the publisher facts: whether the topic is corrupt, the start
+// of each credit that each publisher's topics share with it, and whether a publisher's grammar or
+// anchor takes it. It depends on the topic alone; a call's time, repository and packing only
+// choose from it.
+type TopicReading =
+  | "corrupt"
+  | {
+      tokens: readonly string[];
+      credited: readonly { row: Publisher; since: readonly (number | undefined)[] }[];
+      grammar: boolean;
+      anchor: boolean;
+    };
+
+function readTopic(raw: string): TopicReading {
   const wire = wireFilter(raw);
   const tokens = wire.split(".");
   if (
@@ -336,24 +344,60 @@ export function envoyFilter(
   if (claim !== undefined && !claim.grammar.some((shape) => intersects(tokens, shape)))
     return "corrupt";
 
-  const matched = publishers.filter((row) =>
-    row.credit.some(
-      ({ shape, since }) =>
-        (since === undefined || (at !== undefined && since <= at)) && intersects(tokens, shape)
+  return {
+    tokens,
+    credited: publishers.flatMap((row) => {
+      const since = row.credit
+        .filter(({ shape }) => intersects(tokens, shape))
+        .map((credit) => credit.since);
+      return since.length === 0 ? [] : [{ row, since }];
+    }),
+    grammar: publishers.some((row) => row.grammar.some((shape) => intersects(tokens, shape))),
+    anchor: publishers.some((row) => row.anchors.some((shape) => intersects(tokens, shape))),
+  };
+}
+
+// A time split asks for each subscription's topics again at each of its slices, so each topic's
+// reading is kept, in a table that is emptied when it holds maxTopicReadings topics.
+const maxTopicReadings = 4096;
+const topicReadings = new Map<string, TopicReading>();
+
+function topicReading(raw: string): TopicReading {
+  const kept = topicReadings.get(raw);
+  if (kept !== undefined) return kept;
+  const reading = readTopic(raw);
+  if (topicReadings.size >= maxTopicReadings) topicReadings.clear();
+  topicReadings.set(raw, reading);
+  return reading;
+}
+
+/** The number of topic readings kept now, at most maxTopicReadings. */
+export function keptTopicReadings(): number {
+  return topicReadings.size;
+}
+
+export function envoyFilter(
+  raw: string,
+  repository: string,
+  at: number | undefined,
+  packed = false
+): EnvoyFilter {
+  const reading = topicReading(raw);
+  if (reading === "corrupt") return "corrupt";
+
+  const matched = reading.credited
+    .filter(({ since }) =>
+      since.some((start) => start === undefined || (at !== undefined && start <= at))
     )
-  );
+    .map(({ row }) => row);
   if (matched.length === 0) {
-    if (publishers.some((row) => row.grammar.some((shape) => intersects(tokens, shape))))
-      return undefined;
-    return packed ||
-      publishers.some((row) => row.anchors.some((shape) => intersects(tokens, shape)))
-      ? "corrupt"
-      : undefined;
+    if (reading.grammar) return undefined;
+    return packed || reading.anchor ? "corrupt" : undefined;
   }
   if (matched.every((row) => row.dispatchIssue)) return "dispatch";
   if (matched.some((row) => row.pr === undefined)) return "agent";
 
-  const [, , owner, name, , number] = tokens;
+  const [, , owner, name, , number] = reading.tokens;
   const exact = Number(number);
   const [assignedOwner, assignedName, extra] = repository.split("/");
   return owner !== undefined &&
