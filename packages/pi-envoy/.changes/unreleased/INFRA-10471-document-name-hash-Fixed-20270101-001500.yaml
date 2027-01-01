@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `dispatch comment --reply-to` takes a block of a comment on a project document whose name holds `#`,
+  such as `dispatch://PROJECT/artifact/C# notes.md/comment/<id>#b-<block id>`. It looked at the first
+  `#` only, so it read the rest of the address as the comment's id and refused the reply.
+  `--reply-to-ask` takes a part of an ask on such a document in the same way.
+time: 2027-01-01T00:15:00Z
+custom:
+  Issue: INFRA-10471

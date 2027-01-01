@@ -1016,7 +1016,7 @@ func parseBlock(document, fragment string) (Ref, bool) {
 		}
 		encoded, pin = unpinned, parsed
 	}
-	id, ok := blockID(encoded)
+	id, ok := DecodeBlockID(encoded)
 	if !ok {
 		return Ref{}, false
 	}
@@ -1034,7 +1034,8 @@ func parseBlock(document, fragment string) (Ref, bool) {
 	return ref, true
 }
 
-func blockID(encoded string) (string, bool) {
+// DecodeBlockID reads a block id as a reference's `#b-` fragment carries it, with no pin.
+func DecodeBlockID(encoded string) (string, bool) {
 	if encoded == "" || strings.Contains(encoded, "@") {
 		return "", false
 	}
@@ -1157,14 +1158,14 @@ func documentPage(document Ref, query url.Values, versionParam string, page *url
 }
 
 // pageBlock is what a dashboard page showing ref - a document, or an ask, a comment or a message
-// - names: the block its `#b-<block id>` fragment names (blockID; a raw `@` is no pin here, since
+// - names: the block its `#b-<block id>` fragment names (DecodeBlockID; a raw `@` is no pin here, since
 // pins are written only as `dispatch://` references), else ref itself.
 func pageBlock(ref Ref, page *url.URL) Ref {
 	encoded, found := strings.CutPrefix(page.EscapedFragment(), "b-")
 	if !found {
 		return ref
 	}
-	id, ok := blockID(encoded)
+	id, ok := DecodeBlockID(encoded)
 	if !ok {
 		return ref
 	}

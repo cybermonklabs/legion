@@ -3,7 +3,11 @@ import { join } from "node:path";
 import type { CommentRead } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
-import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
+import {
+  dispatchCliLive,
+  type UploadedDocument,
+  useDispatchCliDirectories,
+} from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
   dispatchStackEnabled,
@@ -105,6 +109,46 @@ describe.skipIf(!dispatchStackEnabled)(
         },
       ]);
     });
+
+    test("--reply-to takes a block of a comment on a document whose name holds #", async () => {
+      const { artifact } = await asPerson<UploadedDocument>(
+        "POST",
+        `/api/v1/projects/${PROJECT}/artifacts`,
+        { name: "C# notes.md", content: "# Notes\n\nKeep the cache small.\n" }
+      );
+      const { id: root } = await asPerson<{ id: string }>(
+        "POST",
+        `/api/v1/artifacts/${artifact.id}/comments`,
+        { body: "How small?\n\nAnd for how long?" }
+      );
+      const reply = async (replyTo: string) => {
+        const run = await runAs(SESSION, "comment", ["--reply-to", replyTo, "--body", "An hour."]);
+        console.log(`--reply-to '${replyTo}' exits ${run.code}: ${run.stdout}${run.stderr}`);
+        return run;
+      };
+      const thread = `dispatch://${PROJECT}/artifact/C# notes.md/comment/${root}`;
+
+      const taken = await reply(`${thread}#b-b2`);
+      const refused = await Promise.all(
+        [
+          `dispatch://${PROJECT}/artifact/F# notes.md/comment/${root}#b-b2`,
+          `${thread}#b-b9`,
+          `dispatch://${PROJECT}-999/comment/${root}#b-b2`,
+        ].map(reply)
+      );
+
+      expect(taken.code, taken.stdout + taken.stderr).toBe(0);
+      expect(refused.map(({ code }) => code)).toEqual([1, 1, 1]);
+      const { replies } = await asPerson<CommentRead>("GET", `/api/v1/comments/${root}`);
+      expect(replies).toMatchObject([
+        {
+          artifact_id: artifact.id,
+          reply_to: root,
+          reply_block: { block_id: "b2" },
+          body: "An hour.",
+        },
+      ]);
+    }, 120_000);
 
     test("dispatch read --comment prints an issue comment's thread", async () => {
       const issue = await createIssue(PROJECT, "Say when the deploy is done");
