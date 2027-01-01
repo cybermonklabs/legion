@@ -3495,3 +3495,8 @@ func TestAProgramsMessageThatNamesARoleIsTheFollowersOutcome(t *testing.T) {
 		})
 	}
 }
+
+func stopRelays(t *testing.T, rig *relayRig) {
+	t.Helper()
+	testwait.Returns(t, "the relays' stop to return", func() { rig.relays.stop(context.Background()) })
+}
