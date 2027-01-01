@@ -149,10 +149,11 @@ func (e *Executor) credential() (sessionlog.ExecutorCredential, error) {
 // a reaper-kind launch naming the next consecutive generation, with the cgroup instance this
 // generation's processes will be placed in.
 //
-// The cgroup instance is pinned and named to the log inside the same admission, before any fork
-// can happen, so no process of this generation can exist that no record covers. A log that
-// refuses the generation refuses it here, before a tool is started and before the reaper is told
-// anything: on that refusal no process of the generation exists and none ever did.
+// The cgroup instance is identified, and pinned when it is the session's own, and named to the
+// log inside the same admission, before any fork can happen, so no process of this generation
+// can exist that no record covers. A log that refuses the generation refuses it here, before a
+// tool is started and before the reaper is told anything: on that refusal no process of the
+// generation exists and none ever did.
 func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session uuid.UUID, epoch int64) (*generation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
