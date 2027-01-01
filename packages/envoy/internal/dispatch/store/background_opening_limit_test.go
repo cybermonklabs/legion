@@ -65,14 +65,14 @@ func TestEachTryOfAnOpeningHasTheWholeTimeOfTheLimit(t *testing.T) {
 		return err
 	})
 	defer release()
-	step, runs := s.step("tries again", time.Second, noWork), 0
+	step, runs := s.step("tries again", 3*time.Second, noWork), 0
 	locks := step.Opening
 	step.Opening = func(ctx context.Context, tx pgx.Tx, most int) error {
 		runs++
 		if err := locks(ctx, tx, most); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `select pg_sleep(0.4)`); err != nil {
+		if _, err := tx.Exec(ctx, `select pg_sleep(1)`); err != nil {
 			return err
 		}
 		if runs == 3 {
