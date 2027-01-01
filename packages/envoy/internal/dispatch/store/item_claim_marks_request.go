@@ -67,7 +67,7 @@ func settleCommittedItemClaimMarks(ctx context.Context, system *Pool, writer str
 	if writer == "" {
 		return
 	}
-	free := poolguard.ForConcurrentWorker(WithoutBeforeCommit(context.WithoutCancel(ctx)))
+	free := poolguard.ForConcurrentWorker(WithoutAttempt(context.WithoutCancel(ctx)))
 	settle, cancel := context.WithTimeout(free, itemClaimRequestSettleBound)
 	defer cancel()
 	var hides bool
