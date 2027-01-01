@@ -79,11 +79,12 @@ func textsForViewer[T any](ctx context.Context, everyRow, limited T) (texts T, v
 }
 
 func listingTextsOf(projectFilter, order string, pageFilters func(filters string) string, limited bool) listingTexts {
-	parameters := issueListFiltersParameters
+	parameters, childSeen := issueListFiltersParameters, ""
 	in := func(filters string) string { return strings.Replace(filters, issueListProjectFilter, projectFilter, 1) }
 	if limited {
 		parameters++
 		viewer, every := "$"+strconv.Itoa(parameters), in
+		childSeen = issuekit.IssueChildSeen(viewer)
 		in = func(filters string) string {
 			return replaceTerm(every(filters), issueListParentFilter, issueListParentFilterLimited(viewer)) +
 				"\n\t\t  and " + access.ProjectClause("i.project_key", viewer)
@@ -106,8 +107,8 @@ func listingTextsOf(projectFilter, order string, pageFilters func(filters string
 			every:  routed("", parameters+1),
 			pinned: routed(pinnedJoin, parameters+2),
 		},
-		atCut:      listingQueryAtCut(filtersAtCut, projectFilter, order, parameters, false),
-		pagedAtCut: listingQueryAtCut(filtersAtCut, projectFilter, order, parameters, true),
+		atCut:      listingQueryAtCut(filtersAtCut, projectFilter, childSeen, order, parameters, false),
+		pagedAtCut: listingQueryAtCut(filtersAtCut, projectFilter, childSeen, order, parameters, true),
 	}
 }
 
@@ -138,7 +139,7 @@ func listingTextOf(filters, pageFilters, pinnedJoin, order string, parameters in
 	}
 }
 
-func listingQueryAtCut(filters, projectFilter, order string, parameters int, paged bool) string {
+func listingQueryAtCut(filters, projectFilter, childSeen, order string, parameters int, paged bool) string {
 	param := NextParameters(parameters)
 	cut := param() + `::timestamptz`
 	rows := asof.IssueRowsAtCut(cut, listingChangedAtCut)
@@ -169,7 +170,7 @@ func listingQueryAtCut(filters, projectFilter, order string, parameters int, pag
 	), ` + reads.walk + reads.advancesTerms + `, ` + reads.valueTerms + `
 	select ` + total + IssueSummaryColumns(issuekit.IssueAdvancesColumns, reads.values) + `
 	from built i
-	` + issueSummaryJoins(reads.values, issuekit.IssueProgressLateralAtCut, IssueMovedJoin) + `
+	` + issueSummaryJoins(reads.values, issuekit.IssueProgressLateralOf(true, childSeen), IssueMovedJoin) + `
 	order by ` + order + `
 `
 }
