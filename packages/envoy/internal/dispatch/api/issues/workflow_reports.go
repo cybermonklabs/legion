@@ -692,10 +692,7 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 }
 
 func missingReport(ctx context.Context, writer core.IssueWriter, project string, missing error) error {
-	if core.ProjectSeen(ctx)(project) || writer.ProvesProjectDaemon(project) {
-		return missing
-	}
-	return core.ErrReportSession
+	return missing
 }
 
 func readRunReportAccess(ctx context.Context, q core.Queryer, writer core.IssueWriter, target core.RunReportTarget) (string, error) {
