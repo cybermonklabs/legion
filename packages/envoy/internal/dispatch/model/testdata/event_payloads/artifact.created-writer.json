@@ -27,9 +27,7 @@
         "act": {
           "session": "session-example",
           "session_proven": true,
-          "scopes": [
-            "person"
-          ]
+          "scopes": ["person"]
         },
         "proven": true
       },
@@ -55,9 +53,7 @@
               "act": {
                 "session": "session-example",
                 "session_proven": true,
-                "scopes": [
-                  "person"
-                ]
+                "scopes": ["person"]
               },
               "proven": true
             }
@@ -93,8 +89,6 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ]
+    "references_changed_truncated_kinds": ["block"]
   }
 }
