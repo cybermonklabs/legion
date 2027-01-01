@@ -61,7 +61,7 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 // its open policy by then. The release before stands on no file from openRoleMigration
 // to lastOfOpenRole, and on no later one that names the role, or a function or a policy that one of them makes, or that drops a
 // table, because one of them can name it, or that changes what they made, as those of the direct posts do, or that names a
-// table that a file it leaves out makes.
+// table that a file it leaves out makes. A baseline makes no table of its own: the files it covers made them.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
 	emptyDatabase := func(t *testing.T, calls *roleCalls) *Store {
@@ -84,7 +84,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 			switch {
 			case migration.Version > lastOfOpenRole && !rests && !strings.Contains(migration.Name, "_direct_post_") && !strings.Contains(migration.Name, "_direct_posts_fill"):
 				others = append(others, migration.Version)
-			case migration.Version >= openRoleMigration:
+			case migration.Version >= openRoleMigration && migration.Baseline == nil:
 				for _, made := range createdTable.FindAllStringSubmatch(migration.SQL, -1) {
 					leftOut = append(leftOut, made[1])
 				}

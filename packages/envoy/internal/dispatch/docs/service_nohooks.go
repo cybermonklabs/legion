@@ -19,6 +19,8 @@ type faultDeps struct{}
 
 func (faultDeps) roomFaults(TestHooks) *roombus.Faults { return nil }
 
+func (faultDeps) shutCompactions(*compactionQueue) {}
+
 func (*Service) parkCompactions(*PgVersioned) {}
 
 type quiesceState struct{}
