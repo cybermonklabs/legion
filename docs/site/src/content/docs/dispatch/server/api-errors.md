@@ -27,6 +27,7 @@ The answer for a missing route carries it too.
 
 For `BLOCK_INDEX_OWED`, wait for `Retry-After` and start a new request under a new key: the old key replays its refusal.
 The wait is the reconciliation period, not a promise that the index finishes by then.
+For `REQUEST_BODIES_BUSY`, wait for `Retry-After` and send the same request again, a keyed write under the same key: the refused write did not run.
 For `ID_AMBIGUOUS`, supply more of the ID before retrying.
 After a comment-body `PRECONDITION_FAILED`, read `GET /api/v2/comments/{id}/body` again and edit that body so a stale editor does not overwrite another save.
 

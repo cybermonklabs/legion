@@ -775,6 +775,33 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
   This trusts the cache no further than the pod already does, since the pod takes the cache's indexes to name every object it reads.
 
+- The repository cache fetches when something says GitHub moved, not on a fixed timer (`fetchSchedule`, `internal/repocache/schedule.go`):
+
+  - A push notice.
+    The daemon passes each `notifications.github.repository_cache` notice to the ready cache of its repository as `POST /fetch?branch=<branch>`, or with no branch for an edit, rename or transfer of the repository (`NoteRepositoryChange`, `internal/runtime/sandbox/repocache.go`).
+    The cache answers a push to a branch other than its default branch, as of its last fetch, with `204` and owes nothing for it; the daemon does not filter on a health read, which a rename could leave old.
+
+  - A reader's tip.
+    An issue pod names the default branch's tip it listed from GitHub in `GET /healthz?tip=<commit>`.
+
+  - The backstop.
+    With neither, the cache fetches one hour (`--backstop`) after the last fetch began, for a notice that was lost; a backstop below `refresh_minutes` is `refresh_minutes`.
+
+  An owed fetch starts once `refresh_minutes` has passed since the last fetch began, so the cache never fetches more often than a fetch every `refresh_minutes` would.
+  A fetch that fails stays owed, and is tried again `refresh_minutes` after it began.
+  Between fetches, upkeep comes every `refresh_minutes`, as the fixed timer's turns did, and asks nothing of GitHub: it publishes the ready clone's packs to the bucket and checks the history `/tar` streams, so a failure of either is tried again within `refresh_minutes`.
+  An owed or failed fetch always takes the next turn before upkeep; an upkeep already running ends first, as the timer's turn did.
+  The daily repack runs after a fetch, so when nothing moves it runs up to one backstop after its turn.
+
+- The cache's `GET /healthz` answer also carries the default branch's name (`branch`).
+  With `?tip=<commit>`, a commit that `/tar` does not stream (the checked snapshot's tips, or the clone's `HEAD` where the cache keeps no snapshot, do not reach it) owes a fetch.
+  Where the last fetch that ended began more than `refresh_minutes` ago, the answer waits up to 20 seconds for that fetch and the history check after it to end (`tipWait`), and while it runs answers `503 {"ready":true,…,"fetching":"<commit>"}`;
+  the issue pod asks again after 10 seconds, for up to five minutes (`workspace.CacheFetchWait`), then takes the clone as it is and fetches the rest from GitHub.
+  Where it began within `refresh_minutes`, the clone is as fresh as a fetch every `refresh_minutes` would keep it, and the answer comes at once.
+  `POST /fetch[?branch=<branch>]` owes a fetch and answers 202, or answers 204 and owes nothing when the branch is not the default branch the cache holds.
+  `/healthz` and `/fetch` need no token: the daemon reaches the cache at its pod's IP, where it sends no credential, and neither request can make the cache fetch more often than `refresh_minutes`; `?tip=` tells the asker only whether `/tar` streams a commit it names, and runs at most four `git merge-base` checks at once (`maxTipChecks`).
+  `/healthz`, `/fetch`, `/tar` and `/packs` name their repository in a `Legion-Repository` header on every answer.
+
 - A controller pushes copies of a pod's unpushed commits as `legion/<KEY>-kept-*` branches.
   When a provision starts with no `refs/remotes/origin/legion/<KEY>-kept-*` ref in the clone, and neither GitHub's default branch nor a recorded default branch that GitHub still has is named `legion/<KEY>-kept-*`, its fetch and the clone's `remote.origin.fetch` include one more negative refspec, excluding `legion/<KEY>-kept-*`, after the ten that exclude `legion/<KEY>0*` through `legion/<KEY>9*`.
   A clone that holds a `refs/remotes/origin/legion/<KEY>-kept-*` ref when a provision starts uses the list without the kept exclusion, as before it was added, in the provision's fetch and in its `remote.origin.fetch`: its kept refs follow GitHub, and `--prune` deletes one that GitHub deleted.

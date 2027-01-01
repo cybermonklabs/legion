@@ -6,7 +6,7 @@ import { gapName, type Host } from "./host";
 import { mayWait } from "./overtaken";
 import { readingOf } from "./reading";
 import { duePlace, pauseOf } from "./receipts";
-import { startOwed } from "./restoration";
+import { needsStart, startOwed } from "./restoration";
 import { callKey } from "./types";
 import { longestUntil, surelyWaits, waitsFor, waitsOfCall, waitUntil } from "./waits";
 
@@ -130,7 +130,7 @@ function confirms(facts: Facts, { request, shown }: Asked): boolean {
  * has passed. What a pause can hold beyond the bound may be left, also the list and the page that another connection needs first, and what went out before the
  * mailbox was the present one again. */
 export function hasReceiptLeft(facts: Facts, host: Host, until: number): boolean {
-  const { completed, confirmedPlace, pageThrough, store, taken } = facts;
+  const { confirmedPlace, pageThrough, store } = facts;
   const { low, lower, lowerAt, sent } = facts.receipts;
   const isHeld = (key: "list" | "mail") =>
     facts.bad.has(key) || waitsFor(facts, key).some((one) => longestUntil(one) >= until);
@@ -166,11 +166,22 @@ export function hasReceiptLeft(facts: Facts, host: Host, until: number): boolean
   const isTooLate = pause.at + pauseOf(pause) * LONGEST_PART >= until;
   if (pageThrough !== undefined)
     return duePlace(facts) > (isTooLate && sent > confirmedPlace ? sent : confirmedPlace);
-  return (
-    !startOwed(facts) &&
-    [...taken].some(([id, { confirmed }]) => confirmed === undefined && completed.has(id))
-  );
+  return !startOwed(facts) && hasUnconfirmed(facts);
 }
+
+/** @internal A list for the present rights is out, and nothing but its `stored` is missing for the first page of the connection. */
+export const isListForRightsOut = (facts: Facts, heard = 0): boolean =>
+  facts.pageThrough === undefined &&
+  facts.storedList?.rights !== facts.rights &&
+  !needsStart(facts) &&
+  [...facts.open].some(
+    ([call, { id, request, rights }]) =>
+      call > heard && id !== UNREAD && request.verb === "list" && rights === facts.rights
+  );
+
+/** @internal The host has handled a message that no receipt has confirmed. */
+export const hasUnconfirmed = ({ completed, taken }: Facts): boolean =>
+  [...taken].some(([id, { confirmed }]) => confirmed === undefined && completed.has(id));
 
 function isNamed({ completed, namedDone, taken }: Facts): boolean {
   const last = new Map<string, readonly [string, bigint]>();
@@ -197,12 +208,18 @@ const isEmptyPageUnsaid = ({ pagedAt, reached, receipts }: Facts): boolean =>
   pagedAt > 0 && reached === 0n && !receipts.isAnswered;
 
 /** @internal Whether a receipt or a refusal is owed that can go: only the first page of the connection holds them, and while a
- * sign-in is owed none comes, unless the program only stops: then its lists still go. One that waits can go only if its pause ends
+ * sign-in is owed none comes, unless the program only stops: then its lists still go. The list for new rights may be out already. One that waits can go only if its pause ends
  * within the bound. What a receipt said that has heard of another mailbox, or had an answer of no use, is still to be said. */
 export function owesReceipt(facts: Facts, host: Host, until: number): boolean {
   const { confirmedPlace, copies, gaps, pageThrough, store, taken } = facts;
   const { low, sent } = facts.receipts;
-  if (pageThrough === undefined && startOwed(facts) && !facts.ending?.isStop) return false;
+  if (
+    pageThrough === undefined &&
+    startOwed(facts) &&
+    !facts.ending?.isStop &&
+    !isListForRightsOut(facts)
+  )
+    return false;
   const isReadOut = [...facts.open.values()].some(
     ({ id, request }) => id !== UNREAD && request.verb === "mail"
   );
