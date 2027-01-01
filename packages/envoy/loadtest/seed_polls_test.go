@@ -161,9 +161,8 @@ func TestPollsSeedReadsBackWhatALandedWriteMade(t *testing.T) {
 	lists := map[string]string{
 		"/api/v1/issues/LGA-1/comments": `[{"id":"other","body":"Another comment."},` +
 			`{"id":"root","body":"Polls reply chain 001 root (depth 1) on LGA-1."},` +
-			`{"id":"reply","body":"Polls reply chain 001 step 1/1 on LGA-1."}]`,
-		"/api/v1/issues/LGA-1/asks":     fmt.Sprintf(`[{"id":"other","question":"Another question?"},{"id":"ask","question":%q}]`, question),
-		"/api/v1/issues/LGA-1/messages": fmt.Sprintf(`[{"message":{"id":"other","body":"Another message."}},{"message":{"id":"msg","body":%q}}]`, message),
+			fmt.Sprintf(`{"id":"reply","body":"Polls reply chain 001 step 1/1 on LGA-1."},{"id":"msg","body":%q}]`, message),
+		"/api/v1/issues/LGA-1/asks": fmt.Sprintf(`[{"id":"other","question":"Another question?"},{"id":"ask","question":%q}]`, question),
 	}
 	notKept := map[string]bool{"polls-chain-000-1": true, "polls-msg-000": true}
 	var mu sync.Mutex

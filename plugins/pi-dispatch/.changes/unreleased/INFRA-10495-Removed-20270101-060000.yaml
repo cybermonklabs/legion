@@ -1,0 +1,17 @@
+kind: Removed
+body: |-
+  The commands `dispatch message`, `dispatch edit-message`, `dispatch delete-message` and
+  `dispatch send-to-agent`, and the flag `--message` of `dispatch read`, are removed. Dispatch
+  stores each message as a comment with the same id, so these do their work:
+  - `dispatch comment --issue <KEY> --body '…'` posts on an issue.
+  - `dispatch comment --reply-to <id> --body '…'` answers a post, also a person's direct post.
+  - `dispatch comment --session <id> --body '…'` writes to one agent session. It needs a credential
+    that holds the person scope, as `dispatch send-to-agent` did.
+  - `dispatch edit-comment --comment <id> --body '…'` and `dispatch delete-comment --comment <id>`
+    edit and withdraw a post.
+  - `dispatch read --comment <id>` reads a post and its thread.
+
+  `dispatch read --ref dispatch://KEY/message/<id>` still works, and prints the comment.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10495

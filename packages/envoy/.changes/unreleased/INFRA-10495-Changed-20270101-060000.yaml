@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Three texts of Dispatch that named a message command name `dispatch comment`, since the message
+  commands are removed: the refusal of an answer to a direct post that an agent writes on an issue or
+  a document, which says to run `dispatch comment --reply-to <id>`, the description of
+  `POST /api/v2/definitions`, and the check of a `dispatch comment --under` of a message.
+
+  `GET /api/v2/going-actions` lists no `dispatch message`, `dispatch edit-message`,
+  `dispatch delete-message` or `dispatch send-to-agent`, and `POST /api/v2/me/capability-checks`
+  answers for each of them that no command has this name.
+
+  The Envoy listener passes on a message that comes late as an event, and the plugins show it as a
+  plain card.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10495

@@ -247,20 +247,18 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 	for i, m := range plan.messages {
 		wantID := ps.QmapMessage[i]
 		g.Go(func() error {
-			res := a.callRetry(gctx, http.MethodGet, "/api/v1/issues/"+m.issue.Key+"/messages", who{}, nil)
+			res := a.callRetry(gctx, http.MethodGet, "/api/v1/issues/"+m.issue.Key+"/comments", who{}, nil)
 			if !res.ok() {
 				return fmt.Errorf("read back messages on %s: %d %s %v", m.issue.Key, res.status, trunc(res.body), res.err)
 			}
 			var msgs []struct {
-				Message struct {
-					ID string `json:"id"`
-				} `json:"message"`
+				ID string `json:"id"`
 			}
 			if err := json.Unmarshal(res.body, &msgs); err != nil {
 				return fmt.Errorf("decode messages on %s: %w", m.issue.Key, err)
 			}
 			for _, row := range msgs {
-				if row.Message.ID == wantID {
+				if row.ID == wantID {
 					return nil
 				}
 			}

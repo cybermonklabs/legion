@@ -134,7 +134,7 @@ func writePollsCopyDocs(ctx context.Context, a *api, copies []pollsCopyPlan, blo
 	return out, nil
 }
 
-func pollsWrittenID(ctx context.Context, a *api, res callResult, list, within, field, text string) (string, error) {
+func pollsWrittenID(ctx context.Context, a *api, res callResult, list, field, text string) (string, error) {
 	if !res.landed() {
 		if !res.ok() {
 			return "", fmt.Errorf("%d %s %v", res.status, trunc(res.body), res.err)
@@ -153,13 +153,6 @@ func pollsWrittenID(ctx context.Context, a *api, res callResult, list, within, f
 		return "", fmt.Errorf("landed, and the read back of %s: %w", list, err)
 	}
 	for _, row := range rows {
-		if within != "" {
-			var inner map[string]json.RawMessage
-			if json.Unmarshal(row[within], &inner) != nil {
-				continue
-			}
-			row = inner
-		}
 		var got, id string
 		if json.Unmarshal(row[field], &got) == nil && got == text && json.Unmarshal(row["id"], &id) == nil && id != "" {
 			return id, nil
@@ -182,7 +175,7 @@ func writePollsReplyChains(ctx context.Context, a *api, chains []pollsChainPlan)
 				"actor": sessionActor("ses-polls"),
 			}
 			rootRes := a.callRetryKeyed(gctx, http.MethodPost, comments, who{}, rootBody, fmt.Sprintf("polls-chain-%03d-0", i))
-			rootID, err := pollsWrittenID(gctx, a, rootRes, comments, "", "body", rootText)
+			rootID, err := pollsWrittenID(gctx, a, rootRes, comments, "body", rootText)
 			if err != nil {
 				return fmt.Errorf("create chain %d root on %s: %w", i, ch.issue.Key, err)
 			}
@@ -195,7 +188,7 @@ func writePollsReplyChains(ctx context.Context, a *api, chains []pollsChainPlan)
 					"actor":    sessionActor("ses-polls"),
 				}
 				res := a.callRetryKeyed(gctx, http.MethodPost, comments, who{}, replyBody, fmt.Sprintf("polls-chain-%03d-%d", i, step))
-				cid, err := pollsWrittenID(gctx, a, res, comments, "", "body", replyText)
+				cid, err := pollsWrittenID(gctx, a, res, comments, "body", replyText)
 				if err != nil {
 					return fmt.Errorf("create chain %d reply %d on %s: %w", i, step, ch.issue.Key, err)
 				}
@@ -231,7 +224,7 @@ func writePollsAsks(ctx context.Context, a *api, asks []pollsAskPlan) (unanchore
 			}
 			asks := "/api/v1/issues/" + ak.issue.Key + "/asks"
 			res := a.callRetryKeyed(gctx, http.MethodPost, asks, who{}, body, fmt.Sprintf("polls-ask-%03d", i))
-			id, err := pollsWrittenID(gctx, a, res, asks+"?state=all", "", "question", ak.question)
+			id, err := pollsWrittenID(gctx, a, res, asks+"?state=all", "question", ak.question)
 			if err != nil {
 				return fmt.Errorf("create ask %d on %s: %w", i, ak.issue.Key, err)
 			}
@@ -262,9 +255,9 @@ func writePollsMessages(ctx context.Context, a *api, msgs []pollsMessagePlan) ([
 				"body":  m.body,
 				"actor": sessionActor("ses-polls"),
 			}
-			messages := "/api/v1/issues/" + m.issue.Key + "/messages"
-			res := a.callRetryKeyed(gctx, http.MethodPost, messages, who{}, body, fmt.Sprintf("polls-msg-%03d", i))
-			id, err := pollsWrittenID(gctx, a, res, messages, "message", "body", m.body)
+			comments := "/api/v1/issues/" + m.issue.Key + "/comments"
+			res := a.callRetryKeyed(gctx, http.MethodPost, comments, who{}, body, fmt.Sprintf("polls-msg-%03d", i))
+			id, err := pollsWrittenID(gctx, a, res, comments, "body", m.body)
 			if err != nil {
 				return fmt.Errorf("create message %d on %s: %w", i, m.issue.Key, err)
 			}
