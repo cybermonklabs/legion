@@ -14,7 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -37,16 +38,16 @@ func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 		pool := storetest.Traced(t, process.Pool, &recorders[i], nil)
 		leases := apitest.SweepLeases(t, process)
 		apitest.RunSweep(t, func(ctx context.Context) {
-			api.RunMaintenanceSweepOnForTest(ctx, timing, pool, api.MaintenanceSweepInterval, leases)
+			usecases.RunMaintenanceSweepOnForTest(ctx, timing, pool, usecases.MaintenanceSweepInterval, leases)
 		})
 	}
 
 	const periods = 6
 	for period := 1; period <= periods; period++ {
-		due := start.Add(time.Duration(period) * api.MaintenanceSweepInterval)
+		due := start.Add(time.Duration(period) * usecases.MaintenanceSweepInterval)
 		ticks.AwaitArmedCountAt(t, fmt.Sprintf("both runners' ticks of period %d", period), due, 2)
 		ticks.Set(due)
-		ticks.AwaitArmedCountAt(t, fmt.Sprintf("both runners' ticks after period %d", period), due.Add(api.MaintenanceSweepInterval), 2)
+		ticks.AwaitArmedCountAt(t, fmt.Sprintf("both runners' ticks after period %d", period), due.Add(usecases.MaintenanceSweepInterval), 2)
 		sweeps := countStatements(recorders[0].Statements(), keySweep) + countStatements(recorders[1].Statements(), keySweep)
 		if sweeps != period {
 			t.Fatalf("%d sweeps across the two runners after %d periods; want %d", sweeps, period, period)
@@ -92,7 +93,7 @@ func TestAMaintenancePassStartsNoSweepStatementAfterItsCutoff(t *testing.T) {
 				},
 				End: func(sql string, data pgx.TraceQueryEndData) {
 					if strings.Contains(sql, after) && data.Err == nil && crossed.CompareAndSwap(false, true) {
-						ticks.Advance(api.MaintenanceSweepInterval)
+						ticks.Advance(usecases.MaintenanceSweepInterval)
 					}
 				},
 			}
@@ -128,12 +129,12 @@ func TestAFullRepeatQueueLeavesEveryOtherSweepItsTime(t *testing.T) {
 		},
 		End: func(string, pgx.TraceQueryEndData) {
 			marked++
-			ticks.Advance(api.MaintenanceSweepInterval / perPass)
+			ticks.Advance(usecases.MaintenanceSweepInterval / perPass)
 		},
 	}
-	pass, stop := core.WithSweepCutoffForTest(t.Context(), ticks, api.MaintenanceSweepInterval)
+	pass, stop := core.WithSweepCutoffForTest(t.Context(), ticks, usecases.MaintenanceSweepInterval)
 	defer stop()
-	api.MaintenancePassForTest(pass, storetest.Traced(t, database.Pool, trace, nil))
+	usecases.MaintenancePassForTest(pass, storetest.Traced(t, database.Pool, trace, nil))
 	if left := rig.Count(`select count(*) from meaning_vectors_repeat_queue where owner_id <> 'gone'`); marked != perPass || pass.Err() == nil || left < queued-perPass {
 		t.Fatalf("control: the pass marked %d owners, ended with %v and left %d queued; want %d, its cutoff, and a queue still full",
 			marked, pass.Err(), left, perPass)
@@ -170,7 +171,7 @@ func TestEachSweepThatTheEndOfItsPassCutsOffIsNamedInTheLogOnce(t *testing.T) {
 			ticks := clocktest.New(time.Now())
 			process, shutDown := context.WithCancel(t.Context())
 			defer shutDown()
-			pass, stop := core.WithSweepCutoffForTest(process, ticks, api.MaintenanceSweepInterval)
+			pass, stop := core.WithSweepCutoffForTest(process, ticks, usecases.MaintenanceSweepInterval)
 			defer stop()
 			trace := &apitest.SweepQueryTrace{
 				Match: func(_ context.Context, sql string) bool { return strings.HasPrefix(sql, "delete from request_keys ") },
@@ -178,12 +179,12 @@ func TestEachSweepThatTheEndOfItsPassCutsOffIsNamedInTheLogOnce(t *testing.T) {
 					if test.shutdown {
 						shutDown()
 					} else {
-						ticks.Advance(api.MaintenanceSweepInterval)
+						ticks.Advance(usecases.MaintenanceSweepInterval)
 					}
 				},
 			}
 			logged := apitest.CaptureLog(t)
-			api.MaintenancePassForTest(pass, storetest.Traced(t, database.Pool, trace, nil))
+			usecases.MaintenancePassForTest(pass, storetest.Traced(t, database.Pool, trace, nil))
 			if left := rig.Count(`select count(*) from request_keys`); left != 1 {
 				t.Fatalf("control: the pass left %d expired keys, want the 1 behind the batch it ended in", left)
 			}
@@ -203,7 +204,7 @@ func TestAnOwnerRepairWithTooLittleOfItsPassLeftIsNamedInTheLog(t *testing.T) {
 	pass, stop := context.WithTimeout(t.Context(), 4*time.Second)
 	defer stop()
 	logged := apitest.CaptureLog(t)
-	api.MaintenancePassForTest(pass, database.Pool)
+	usecases.MaintenancePassForTest(pass, database.Pool)
 	if named := apitest.SweepsCutOff(t, logged); !slices.Contains(named, "meaning vector owner repair") {
 		t.Errorf("a pass that began 4 s before its end names the cut-off sweeps %q, want the owner repair among them:\n%s", named, logged)
 	}
@@ -231,7 +232,7 @@ func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
 				End: func(_ string, data pgx.TraceQueryEndData) {
 					batches = append(batches, data.CommandTag.RowsAffected())
 					if len(batches) == 1 {
-						ticks.Advance(api.MaintenanceSweepInterval)
+						ticks.Advance(usecases.MaintenanceSweepInterval)
 					}
 				},
 			}
@@ -243,7 +244,7 @@ func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
 			if left := rig.Count("select count(*) from " + test.table); left != 1500 {
 				t.Errorf("rows left in the database after the cutoff: %d, want 1500", left)
 			}
-			api.MaintenancePassForTest(context.Background(), pool)
+			usecases.MaintenancePassForTest(context.Background(), pool)
 			if len(batches) != 3 || batches[1] != 1000 || batches[2] != 500 {
 				t.Errorf("rows deleted per statement across both passes: %v, want [1000 1000 500]", batches)
 			}
@@ -275,7 +276,7 @@ func TestTheGoingSweepRemovesOneRunAStatementAndAtMostABatchAPass(t *testing.T) 
 			batches = append(batches, data.CommandTag.RowsAffected())
 		},
 	}
-	api.MaintenancePassForTest(context.Background(), storetest.Traced(t, database.Pool, trace, nil))
+	usecases.MaintenancePassForTest(context.Background(), storetest.Traced(t, database.Pool, trace, nil))
 	if len(batches) != going.GoingGoneBatchForTest {
 		t.Errorf("the pass ran %d deletes of going_requests, want %d, one a run of its batch", len(batches), going.GoingGoneBatchForTest)
 	}

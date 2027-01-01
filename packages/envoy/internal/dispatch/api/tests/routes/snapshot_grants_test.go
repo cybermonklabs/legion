@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -53,7 +54,7 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 		}{
 			{"across", "/delivery-rank", func(blocked string) any { return issues.DeliveryRankOrderRequestForTest{Issues: []string{blocked}} }},
 			{"project", "/projects/" + apitest.BrokerTestProject + "/delivery-rank", func(blocked string) any {
-				return issues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{blocked}}
+				return issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{blocked}}
 			}},
 		} {
 			t.Run(version+"/"+route.name, func(t *testing.T) {
@@ -98,6 +99,36 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	}
 }
 
+// The delivery rank of a private project by an agent's token that names it holds that project to the
+// grants of the rank's snapshot too: the token's list alone does not keep the project readable once its
+// person lost it. The same request answers before the loss.
+func TestAnAgentsDeliveryRankHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.AfterTheViewerRead{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	hook.Act = func() {
+		apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
+	}
+	const token = "the-readers-agent"
+	answer := apitest.LiveNamedToken(rig.Caller.Jkt)
+	answer.Person, answer.Projects = apitest.SnapshotReader, []string{apitest.PrivateTestProject}
+	rig.Broker.Says(token, answer)
+	send := func() *httptest.ResponseRecorder {
+		return rig.Send(t, token, http.MethodPost, "/api/v2/projects/"+apitest.PrivateTestProject+"/delivery-rank",
+			map[string]any{"returned": []string{}, "starting": []string{}})
+	}
+	if before := send(); before.Code != http.StatusOK {
+		t.Fatalf("the rank while the token's person reads %s: %d %s, want 200", apitest.PrivateTestProject, before.Code, before.Body)
+	}
+	hook.Armed.Store(true)
+	lost := send()
+	if !hook.Ran.Load() {
+		t.Fatalf("the rank read nothing of what its caller sees, so nothing was taken from it: %d %s", lost.Code, lost.Body)
+	}
+	apitest.AssertRankRouteRefusal(t, lost, http.StatusNotFound, "PROJECT_NOT_FOUND")
+}
+
 // A read of a project's controller holds the project to the grants of the snapshot it reads the
 // binding in: the reader loses the project between the sight gate's read of what it sees and that
 // snapshot, and the binding written after is not answered; the project answers as one that does
@@ -105,42 +136,37 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	const before, after = "controller-before-the-revoke", "controller-after-the-revoke"
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			t.Parallel()
-			hook := &apitest.AfterTheViewerRead{}
-			rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{Tracer: hook})
-			apitest.SeedSnapshotReader(t, rig.Database)
-			rig.PublishRevision(t, apitest.BrokerTestProject, nil, 0)
-			rig.PublishRevision(t, apitest.BrokerTestProject, new(before), 1)
-			hook.Act = func() {
-				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
-				apitest.SeedExec(t, rig.Database, "a binding written after the revoke",
-					`update project_controllers set session = $2, status_session = $2 where project_key = $1`, apitest.BrokerTestProject, after)
-			}
-			path := "/api/" + version + "/projects/" + apitest.BrokerTestProject + "/controller"
-			hook.Armed.Store(true)
-			response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
-			if !hook.Ran.Load() {
-				t.Fatalf("%s as %s read nothing of what its caller sees, so nothing was taken from it: %d %s",
-					path, apitest.SnapshotReader, response.Code, response.Body.String())
-			}
-			if strings.Contains(response.Body.String(), after) {
-				t.Errorf("%s as %s, who lost %s before the binding's snapshot, answers the binding written after: %d %s",
-					path, apitest.SnapshotReader, apitest.BrokerTestProject, response.Code, response.Body.String())
-			}
-			if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "PROJECT_NOT_FOUND") {
-				t.Errorf("%s as %s: %d %s, want 404 PROJECT_NOT_FOUND, as for a project that does not exist",
-					path, apitest.SnapshotReader, response.Code, response.Body.String())
-			}
-			if owner := rig.ReadController(t, apitest.BrokerTestProject); owner.Session == nil || *owner.Session != after {
-				t.Fatalf("control: %s's read of the controller answers %+v, want the binding %s", apitest.BrokerTestPerson, owner, after)
-			}
-			requireTwoViewerReads(t, rig.Served, hook, path+" as "+apitest.BrokerTestPerson, func() int {
-				return rig.AsPerson(t, http.MethodGet, path, nil).Code
-			})
-		})
+	hook := &apitest.AfterTheViewerRead{}
+	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{Tracer: hook})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	rig.PublishRevision(t, apitest.BrokerTestProject, nil, 0)
+	rig.PublishRevision(t, apitest.BrokerTestProject, new(before), 1)
+	hook.Act = func() {
+		apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
+		apitest.SeedExec(t, rig.Database, "a binding written after the revoke",
+			`update project_controllers set session = $2, status_session = $2 where project_key = $1`, apitest.BrokerTestProject, after)
 	}
+	path := apitest.ControllerReadPath(apitest.BrokerTestProject)
+	hook.Armed.Store(true)
+	response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+	if !hook.Ran.Load() {
+		t.Fatalf("%s as %s read nothing of what its caller sees, so nothing was taken from it: %d %s",
+			path, apitest.SnapshotReader, response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), after) {
+		t.Errorf("%s as %s, who lost %s before the binding's snapshot, answers the binding written after: %d %s",
+			path, apitest.SnapshotReader, apitest.BrokerTestProject, response.Code, response.Body.String())
+	}
+	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "PROJECT_NOT_FOUND") {
+		t.Errorf("%s as %s: %d %s, want 404 PROJECT_NOT_FOUND, as for a project that does not exist",
+			path, apitest.SnapshotReader, response.Code, response.Body.String())
+	}
+	if owner := rig.ReadController(t, apitest.BrokerTestProject); owner.Session == nil || *owner.Session != after {
+		t.Fatalf("control: %s's read of the controller answers %+v, want the binding %s", apitest.BrokerTestPerson, owner, after)
+	}
+	requireTwoViewerReads(t, rig.Served, hook, path+" as "+apitest.BrokerTestPerson, func() int {
+		return rig.AsPerson(t, http.MethodGet, path, nil).Code
+	})
 }
 
 // The summary of an issue's links and the pages of its mentions hold the issue and their rows to

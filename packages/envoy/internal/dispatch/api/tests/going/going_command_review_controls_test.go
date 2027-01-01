@@ -356,7 +356,7 @@ func TestAKeyedCommandProblemReplaysWithoutReadingItAsAReceipt(t *testing.T) {
 			apirefusal.WriteAt(marked, req, apirefusal.V2Problem, apicode.AnswerNotKept,
 				http.StatusOK, "the original command answer is not kept")
 			api.ServerSettleRequestKeyForTest(w.Server, t.Context(), req,
-				testserver.ReadSeededRequestKeyClaim(t, w.Db, apitest.CommandWitnessAlice, key, 1), marked, api.KeySettlementForTest{KeepsAnswer: true})
+				testserver.ReadSeededRequestKeyClaim(t, w.Db, apitest.CommandWitnessAlice, key, 1), marked, core.KeySettlementForTest{KeepsAnswer: true})
 			beforeProblemReplay := len(apitest.AccessLines(t, logged))
 			repeat := send()
 			if repeat.Code != http.StatusOK || !apitest.Replayed(repeat) ||

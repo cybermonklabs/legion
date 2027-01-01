@@ -4,9 +4,8 @@
 //
 // route returns each part of an event that failed, and settle hands the event back to NATS, keeps
 // what the work needs in the database, or gives the part up (fateOf). A failure is only logged where
-// other work makes the same thing again: the read of a CI-results run (its repair), issue.deployed and
-// the production deploys (recordDeployed; the next pass of the reconcile), and the time of the last
-// event (RecordEventAt; the next event).
+// other work makes the same thing again: issue.deployed and the production deploys (recordDeployed;
+// the next pass of the reconcile), and the time of the last event (RecordEventAt; the next event).
 package delivery
 
 import (
@@ -34,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -55,7 +53,6 @@ type Intake struct {
 	pushes            PushImports
 	settings          *SettingsCache
 	attributor        *Attributor
-	ciResults         *CIResults
 	records           heldRecordWatch
 	openHeads         openHeadMarks
 	mergedHeadRecords CIRecords
@@ -71,8 +68,7 @@ func (in *Intake) readTime() time.Time {
 	return in.clock.Now()
 }
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
-	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github)}
-	in.ciResults.clock = tuning.clock
+	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor}
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 		if tuning.repository != "" {
 			tokens := strings.SplitN(msg.Subject, ".", 5)
@@ -89,6 +85,17 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.openHeads = openHeadMarks{pool: pool, log: tuning.log.With("name", bus.DispatchDeliveryDurable), intake: "dispatch delivery"}
 	in.heldDurable.createdPast = in.recordCreatedPast
 	in.heldDurable.missed = in.recordMissedGap
+	return in
+}
+
+func newPullIntake(tuning *intakeTuning, client *bus.Client, deps IntakeDeps) *Intake {
+	in := &Intake{pool: deps.Pool, events: deps.Broker, attributor: deps.Attributor,
+		projections: deps.Projections, outcomes: deps.Outcomes}
+	in.heldDurable = newHeldDurable(tuning, client, deps.Leases.events, pullConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+		return intakeKey(msg, nil, nil)
+	}, in.deliver)
+	in.fencedHold = true
+	in.startAtFirstRetained = true
 	return in
 }
 
@@ -177,10 +184,7 @@ type PushImports interface {
 // same-repo PR's run but reports empty for a cross-fork one. For the common same-repo case those
 // runs never arrive here at all; the five-minute reconcile is the only path that ever records
 // them. Routed rather than ignored because it is the only live-update path for the fork case,
-// which does reach it. The normalizer relays a run of either CI-results workflow
-// (contracts.CIResultsPath, contracts.CIResultsPushPath) whatever pull requests it names, so each
-// such run arrives here, and route hands a completed one to the reader of CI-results runs
-// (readCIResultsRun).
+// which does reach it.
 //
 // While it holds the durable's hold it also runs the CI record watch (heldRecordWatch), which each
 // take-over starts and which stops with the hold or with ctx, and the marking each take-over starts
@@ -228,24 +232,18 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 			return false, failures
 		}
 	}
+	if in.name == bus.DispatchPullRequestDurable && kind != "pr" {
+		failed(partEnvelope, fmt.Errorf("%w: pull request subject carries kind %q", errMalformedPayload, kind))
+		return false, failures
+	}
 	ctx = withWebhookEvent(ctx, kind)
 	payload := flatPayload(fields)
 	wrote := false
 	if work, kept := keptKinds[kind]; kept {
 		handled = settings != nil && work.settings != settingsUnused
-		taken := false
-		if kind == "workflow" {
-			var err error
-			if taken, err = in.readCIResultsRun(ctx, payload); err != nil {
-				in.tuning.log.Warn("dispatch delivery: process event", "subject", envelope.Topic, "error", err)
-				handled = false
-			}
-		}
-		if !taken {
-			var errs []error
-			wrote, errs = work.apply(in.eventApply(), ctx, settings, payload)
-			failed(work.part, errs...)
-		}
+		var errs []error
+		wrote, errs = work.apply(in.eventApply(), ctx, settings, payload)
+		failed(work.part, errs...)
 	} else {
 		switch kind {
 		case "review", "merge_group":
@@ -295,39 +293,6 @@ func deployRepositoryError(err error, repoFull string, settings DeliverySettings
 	return err
 }
 
-func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
-	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
-		return false, nil
-	}
-	repository := payload["repo"]
-	projects, err := specresults.DefaultRepositoryProjects(ctx, in.pool, repository)
-	if err != nil {
-		return true, fmt.Errorf("CI-results run %s of %s: %w", payload["run_id"], repository, err)
-	}
-	if len(projects) == 0 {
-		return false, nil
-	}
-	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
-	if err != nil {
-		return true, fmt.Errorf("CI-results workflow envelope of %s: malformed run_id %q: %w", repository, payload["run_id"], err)
-	}
-	attempt, err := strconv.ParseInt(payload["run_attempt"], 10, 32)
-	if err != nil {
-		return true, fmt.Errorf("CI-results workflow envelope of %s run %d: malformed run_attempt %q: %w", repository, runID, payload["run_attempt"], err)
-	}
-	read, err := in.ciResults.Read(ctx, projects[0], specresults.RunKey{Repository: repository, RunID: runID, Attempt: attempt})
-	switch {
-	case err != nil:
-		return true, err
-	case read.Outcome == CIRunPending:
-		return true, fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending; the CI reconcile pass reads it once it is", runID, attempt, repository)
-	case read.Outcome == specresults.ReadRecorded, read.Outcome == specresults.ReadRefused:
-		in.tuning.log.Info("dispatch delivery: read a CI-results run", "repo", repository, "run_id", runID, "attempt", attempt,
-			"project", projects[0], "outcome", read.Outcome, "results", read.Results, "code", read.Code)
-	}
-	return true, nil
-}
-
 var errMalformedPayload = errors.New("malformed envelope payload")
 
 func flatPayload(fields map[string]json.RawMessage) map[string]string {
@@ -366,6 +331,14 @@ func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 		MaxAckPending:  tuning.maxAckPending,
 		Metadata:       consumerGenerationMetadata(),
 	}
+}
+
+func pullConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
+	config := deliveryConsumerConfig(tuning)
+	config.Durable = bus.DispatchPullRequestDurable
+	config.FilterSubjects = nil
+	config.FilterSubject = contracts.GithubFilter("*.*.pr.*")
+	return config
 }
 
 const deliveryFallbackGeneration = 2
@@ -420,7 +393,11 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		envelope = &decoded
 	}
 	if failures == nil {
-		handled, failures = in.route(ctx, in.settings.Load(), envelope)
+		var settings *DeliverySettings
+		if in.settings != nil {
+			settings = in.settings.Load()
+		}
+		handled, failures = in.route(ctx, settings, envelope)
 	}
 	if fencedOut(handling) {
 		return

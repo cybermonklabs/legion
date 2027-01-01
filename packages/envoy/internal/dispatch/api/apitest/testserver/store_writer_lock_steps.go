@@ -954,7 +954,7 @@ func RequireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *Sto
 		run := writer.Ready(t, ctx)
 		holder, release := rig.beginHolder(t, ctx)
 		step.Hold(t, ctx, holder, run)
-		backend := rig.callBackend(t, ctx)
+		backend := apitest.SingleConnectionBackend(t, ctx, rig.CallStore)
 		done := make(chan error, 1)
 		go func() { done <- run.Write() }()
 		rig.waitQueued(t, holder, backend, done, writer.Name+" held at "+step.Name)
@@ -1112,16 +1112,6 @@ func (r *StoreWriterRig) usedSession(t *testing.T, ctx context.Context, prefix s
 		t.Fatalf("record the first use of %s: %v", session, err)
 	}
 	return session
-}
-
-func (r *StoreWriterRig) callBackend(t *testing.T, ctx context.Context) uint32 {
-	t.Helper()
-	conn, err := r.CallStore.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the write's connection: %v", err)
-	}
-	defer conn.Release()
-	return conn.Conn().PgConn().PID()
 }
 
 func (r *StoreWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx, func()) {

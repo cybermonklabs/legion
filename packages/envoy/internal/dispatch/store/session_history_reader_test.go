@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
@@ -242,9 +244,8 @@ func TestNoRequestReadsOrChangesWhenSessionHistoryIsComplete(t *testing.T) {
 		`delete from public.session_history_complete`,
 		`select public.dispatch_session_reader_person('carol', now(), false)`,
 	} {
-		if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is("42501") {
-			t.Errorf("%s in a request: %v, want SQLSTATE 42501", statement, err)
-		}
+		_, err := request.Exec(ctx, statement)
+		wantInsufficientPrivilege(t, statement+" in a request", err)
 	}
 
 	tx, err := database.Pool.Begin(t.Context())
@@ -272,9 +273,9 @@ func TestSessionHistoryIsCompleteFromOneMoment(t *testing.T) {
 	database := openTestStore(t)
 	setSessionHistory(t, database, "-infinity")
 	for _, row := range []struct{ statement, state string }{
-		{`insert into session_history_complete (complete_from) values (now())`, "23505"},
-		{`insert into session_history_complete (singleton, complete_from) values (false, now())`, "23514"},
-		{`update session_history_complete set complete_from = null`, "23502"},
+		{`insert into session_history_complete (complete_from) values (now())`, pgerrcode.UniqueViolation},
+		{`insert into session_history_complete (singleton, complete_from) values (false, now())`, pgerrcode.CheckViolation},
+		{`update session_history_complete set complete_from = null`, pgerrcode.NotNullViolation},
 	} {
 		if _, err := database.Pool.Exec(t.Context(), row.statement); !ReadSQLState(err).Is(row.state) {
 			t.Errorf("%s: %v, want SQLSTATE %s", row.statement, err, row.state)

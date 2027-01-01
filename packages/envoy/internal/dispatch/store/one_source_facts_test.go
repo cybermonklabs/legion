@@ -2,11 +2,13 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -55,9 +57,13 @@ func requestNodeSQL(id string) string {
 }
 
 func runNodeSQL(id, conversation string) string {
+	return runNodeAloneSQL(id, conversation) + conversationFactSQL(id, conversation)
+}
+
+func runNodeAloneSQL(id, conversation string) string {
 	return `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, attributes) values
 		('interaction', '` + id + `', 'interaction', 'author', 'live', '` + factsAskedAt + `', '{"id":"alice@example.com","kind":"user","proven":true}', 0,
-		 '{"source":"going_runs","conversation":"` + conversation + `"}');` + conversationFactSQL(id, conversation)
+		 '{"source":"going_runs","conversation":"` + conversation + `"}');`
 }
 
 func conversationFactSQL(id, conversation string) string {
@@ -75,7 +81,7 @@ const (
 		('` + factsRequest + `', '` + factsAsker + `', 'BAR', 'why', '` + factsAskedAt + `', '2026-12-01T10:01:00.123456Z', 'alice@example.com');`
 	factsRunRow = `insert into going_runs (id, author_login, words, created_at, conversation_id, state) values
 		('` + factsRun + `', 'alice@example.com', 'do it', '` + factsAskedAt + `', '` + factsRun + `', 'queued');`
-	factsPartRow = `insert into going_events (request_id, sequence, name, data) values ('` + factsRequest + `', 1, 'text', '{"text":"because"}');`
+	factsPartRow = `insert into going_events (request_id, sequence, name, data, created_at) values ('` + factsRequest + `', 1, 'text', '{"text":"because"}', '` + factsAskedAt + `');`
 )
 
 func seedCommandBar(t *testing.T, database *Store) {
@@ -208,6 +214,7 @@ func TestOneSourceFactsRefusedWhereOneSideChangesAlone(t *testing.T) {
 		{"the time of a queued run", `update going_runs set created_at = now() ` + run, factsRunGuard, factsRun},
 		{"the conversation of a queued run", `update going_runs set conversation_id = '` + factsOther + `' ` + run, factsRunGuard, factsRun},
 		{"the person on the node of a queued run", `update graph_nodes set made_by = '{"kind":"user","id":"bob@example.com"}' ` + run, factsRunGuard, factsRun},
+		{"the person on the node of a queued run made a session of that name", `update graph_nodes set made_by = '{"kind":"session","id":"alice@example.com","owner":"bob@example.com"}' ` + run, factsRunGuard, factsRun},
 		{"the time on the node of a queued run", `update graph_nodes set made_at = now() ` + run, factsRunGuard, factsRun},
 		{"the conversation on the node of a queued run", `update graph_nodes set attributes = attributes || '{"conversation":"` + factsOther + `"}' ` + run, factsRunGuard, factsRun},
 		{"a newer fact with another conversation", conversationFactSQL(factsRun, factsOther), factsRunGuard, factsRun},
@@ -218,7 +225,6 @@ func TestOneSourceFactsRefusedWhereOneSideChangesAlone(t *testing.T) {
 		{"a removed fact about the conversation", `delete from graph_tuples ` + conversation, factsRunGuard, factsRun},
 		{"the source on the node of a short answer", `update graph_nodes set attributes = attributes || '{"source":"going_runs"}' ` + request, factsRequestGuard, factsRequest},
 		{"the source on the node of a queued run", `update graph_nodes set attributes = attributes || '{"source":"going_requests"}' ` + run, factsRunGuard, factsRun},
-		{"a new fact about the conversation of no node", conversationFactSQL(factsNewRun, factsRun), factsRunGuard, factsNewRun},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			before := commandBarOf(t, database)
@@ -337,9 +343,8 @@ func TestOneSourceFactsPassWhereBothSidesAgree(t *testing.T) {
 		{"a node and its row removed while the facts stay",
 			`delete from graph_nodes where id = '` + factsRun + `'; delete from going_runs`,
 			`select count(*)::text from graph_tuples where from_kind = 'interaction' and kind = 'conversation'`, `2`},
-		{"a fact of no node added and removed together",
-			conversationFactSQL(factsNewRun, factsRun) + `delete from graph_tuples where from_id = '` + factsNewRun + `'`,
-			`select count(*)::text from graph_tuples where from_id = '` + factsNewRun + `'`, `0`},
+		{"a fact about the conversation of no node", conversationFactSQL(factsNewRun, factsRun),
+			`select count(*)::text from graph_tuples where from_id = '` + factsNewRun + `'`, `1`},
 		{"a run that is gone for the reader", `update graph_nodes set state = 'gone' where kind = 'interaction'`,
 			`select count(*)::text from going_requests`, `1`},
 		{"a comment that says no author gets it from its node",
@@ -525,7 +530,7 @@ func TestOneSourceFactsLetTheSecondOfTwoWritersSeeTheFirst(t *testing.T) {
 	}
 	committed := make(chan error, 1)
 	go func() { committed <- second.Commit(context.WithoutCancel(t.Context())) }()
-	testwait.Until(t, "the second writer's guard to wait for the first writer's row", func() (struct{}, bool) {
+	testwait.Until(t, "the second writer's guard to wait for the first writer's guard", func() (struct{}, bool) {
 		select {
 		case err := <-committed:
 			t.Fatalf("the second writer committed beside the open first one: %v", err)
@@ -684,10 +689,22 @@ func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 	}
 }
 
-func TestOneSourceFactsHoldWhereTheNodeOfAnItemIsReplacedOrNotCommittedYet(t *testing.T) {
+func TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet(t *testing.T) {
 	t.Parallel()
 	type order struct{ name, seed, replace, first, last, constraint, id string }
-	var orders []order
+	orders := []order{
+		{"the node is written again beside the new row, then removed", requestNodeSQL(factsNewRequest),
+			`delete from graph_nodes where id = '` + factsNewRequest + `';` + requestNodeSQL(factsNewRequest),
+			`insert into going_requests (id, author, project, words, ends_at) values ('` + factsNewRequest + `', null, null, 'w', now())`,
+			strings.Repeat(`delete from graph_nodes where id = '`+factsNewRequest+`';`, 2), factsRequestGuard, factsNewRequest},
+		{"the fact of a former node is removed beside the new node and its row",
+			runNodeSQL(factsNewRun, factsNewRun) + `delete from graph_nodes where id = '` + factsNewRun + `'`, "",
+			runNodeAloneSQL(factsNewRun, factsNewRun) + factsOlderServerWrites,
+			`delete from graph_tuples where from_id = '` + factsNewRun + `'`, factsRunGuard, factsNewRun},
+		{"the node is written again beside a fact about another conversation, then the row is added", runNodeSQL(factsNewRun, factsNewRun),
+			`delete from graph_nodes where id = '` + factsNewRun + `';` + runNodeAloneSQL(factsNewRun, factsNewRun),
+			conversationFactSQL(factsNewRun, factsOther), factsOlderServerWrites, factsRunGuard, factsNewRun},
+	}
 	for _, item := range []struct{ name, kind, id, row, constraint string }{
 		{"a comment", "comment", factsNewComment, commentRowSQL(factsNewComment), factsCommentGuard}, {"a question", "ask", factsNewAsk, askRowSQL(factsNewAsk), factsAskGuard},
 	} {
@@ -853,15 +870,20 @@ func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
 	}
 }
 
-func TestOneSourceFactsWaitForNoNodeWhereTheRowIsThere(t *testing.T) {
+func TestOneSourceFactsWaitForNoWriterOfTheNodeOrTheRow(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedCommandBar(t, database)
-	openFactsWriter(t, database, `update graph_nodes set state = 'gone' where kind = 'interaction'`)
-	for _, test := range []struct{ name, id string }{{"a short answer", factsRequest}, {"a queued run", factsRun}} {
+	execFixture(t, t.Context(), database, "seed a node without a row", runNodeSQL(factsNewRun, factsNewRun))
+	openFactsWriter(t, database, `update graph_nodes set state = 'gone' where kind = 'interaction'; update going_requests set words = 'x'; update going_runs set words = 'x'`)
+	for _, test := range []struct{ name, write string }{
+		{"a fact about a short answer", conversationFactSQL(factsRequest, factsRun)},
+		{"a fact about a queued run", conversationFactSQL(factsRun, factsRun)},
+		{"a new row", factsOlderServerWrites},
+	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := commitOf(t.Context(), database, `set local lock_timeout = '1s';`+conversationFactSQL(test.id, factsRun)); err != nil {
-				t.Errorf("a fact beside a writer of the node: %v", err)
+			if err := commitOf(t.Context(), database, `set local lock_timeout = '1s';`+test.write); err != nil {
+				t.Errorf("a write beside an open writer of the nodes and the rows: %v", err)
 			}
 		})
 	}
@@ -921,10 +943,29 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 	database := openTestStore(t)
 	seedCommandBar(t, database)
 	request, run := ` where id = '`+factsRequest+`'`, ` where id = '`+factsRun+`'`
+	partOf := func(sequence, name, data string) string {
+		return partFactSQL(factsRequest, sequence, name, data) + `insert into going_events (request_id, sequence, name, data, created_at) values ('` +
+			factsRequest + `', ` + sequence + `, '` + name + `', '` + data + `', '` + factsAskedAt + `');`
+	}
+	var whiteSpace strings.Builder
+	for _, span := range unicode.White_Space.R16 {
+		for letter := rune(span.Lo); letter <= rune(span.Hi); letter += rune(span.Stride) {
+			whiteSpace.WriteRune(letter)
+		}
+	}
+	quoted, err := json.Marshal(whiteSpace.String() + "Alice@Example.com" + whiteSpace.String())
+	if err != nil {
+		t.Fatal(err)
+	}
 	cardOf := func(author, login string) string {
 		return `update graph_nodes set made_by = '` + author + `'` + request + `;
 			update going_requests set author = '` + author + `', card_person = '` + model.CanonicalLogin(login) + `'` + request
 	}
+	migrating, err := pgx.ConnectConfig(t.Context(), database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = migrating.Close(context.WithoutCancel(t.Context())) })
 	for _, test := range []struct{ name, write, want string }{
 		{"every row equal to the graph", `select 1`, ``},
 		{"a short answer without a node", `delete from graph_nodes` + request, `short answer ` + factsRequest + ` has no node`},
@@ -933,16 +974,20 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 		{"other words", `update going_requests set words = 'when'` + request, `short answer ` + factsRequest + ` differs from the graph: words`},
 		{"another time and end", `update going_requests set created_at = now(), ends_at = now()` + request, `short answer ` + factsRequest + ` differs from the graph: created_at, ends_at`},
 		{"a short answer from before the card had a person", `update going_requests set card_person = null` + request, ``},
-		{"an owner with white space around the login", cardOf(`{"id":"s1","kind":"session","owner":"\t\u000b\f Alice@Example.com\r\n"}`, "\t\v\f Alice@Example.com\r\n"), ``},
-		{"a person with white space around the login", cardOf(`{"id":"\tAlice@Example.com\n","kind":"user"}`, "\tAlice@Example.com\n"), ``},
+		{"an owner with every white space around the login", cardOf(`{"id":"s1","kind":"session","owner":`+string(quoted)+`}`, "alice@example.com"), ``},
+		{"a person with every white space around the login", cardOf(`{"id":`+string(quoted)+`,"kind":"user"}`, "alice@example.com"), ``},
 		{"a login with a letter outside ASCII", cardOf(`{"id":"\u00c9lodie@Example.com","kind":"user"}`, "Élodie@Example.com"), ``},
 		{"another person of the card", `update going_requests set card_person = 'session:s1'` + request, `short answer ` + factsRequest + ` differs from the graph: card_person`},
 		{"another part", `update going_events set data = '{"text":"no"}'`, `part 1 of short answer ` + factsRequest + ` differs from the graph`},
+		{"a part of another time", `update going_events set created_at = now()`, `part 1 of short answer ` + factsRequest + ` differs from the graph`},
+		{"parts that stand in another order", partOf("3", "text", `{"text":"c"}`) + partOf("2", "text", `{"text":"b"}`), `part 2 of short answer ` + factsRequest + ` stands after part 3 in the graph`},
+		{"an item that is stored as a source", `insert into going_request_sources (request_id, kind, item_id) values ('` + factsRequest + `', 'issue', 'BAR-1');` + partOf("2", "item", `{"kind":"issue","id":"BAR-1"}`), ``},
+		{"an item that is not stored as a source", partOf("2", "item", `{"kind":"issue","id":"BAR-1"}`), `part 2 of short answer ` + factsRequest + ` cites an item that is not stored as its source`},
 		{"a part that the graph lacks", `insert into going_events (request_id, sequence, name, data) values ('` + factsRequest + `', 2, 'end', '{}')`, `part 2 of short answer ` + factsRequest + ` differs from the graph`},
 		{"a part that the table lacks", partFactSQL(factsRequest, "2", "end", `{}`), `part 2 of short answer ` + factsRequest + ` differs from the graph`},
-		{"a part that the graph states twice", partFactSQL(factsRequest, "1", "text", `{"text":"because"}`), `part 1 of short answer ` + factsRequest + ` stands more than once in the graph`},
+		{"a part that the graph states twice", partFactSQL(factsRequest, "1", "text", `{"text":"because"}`), `part 1 of short answer ` + factsRequest + ` stands after part 1 in the graph`},
 		{"a part without a number that the graph states twice", partFactSQL(factsRequest, "null", "end", `{}`) + partFactSQL(factsRequest, "null", "end", `{}`),
-			`part without a number of short answer ` + factsRequest + ` differs from the graph; part without a number of short answer ` + factsRequest + ` differs from the graph; part without a number of short answer ` + factsRequest + ` stands more than once in the graph`},
+			`part without a number of short answer ` + factsRequest + ` differs from the graph; part without a number of short answer ` + factsRequest + ` differs from the graph`},
 		{"a part without a number in the graph", partFactSQL(factsRequest, "null", "end", `{}`), `part without a number of short answer ` + factsRequest + ` differs from the graph`},
 		{"a part with nothing in it in the graph", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
 			('interaction', '` + factsRequest + `', 'frame', 'value', '{}', '` + factsAskedAt + `', '{}', 0)`, `part without a number of short answer ` + factsRequest + ` differs from the graph`},
@@ -952,7 +997,7 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 		{"two rows", `delete from graph_nodes where kind = 'interaction'`, `queued run ` + factsRun + ` has no node; short answer ` + factsRequest + ` has no node`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tx, err := database.Pool.Begin(t.Context())
+			tx, err := migrating.Begin(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}

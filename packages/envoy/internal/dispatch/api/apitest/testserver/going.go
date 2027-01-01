@@ -86,15 +86,15 @@ func GoingCallOf(catalogue core.GoingCatalogue, action string, arguments map[str
 			return GoingCall{}, fmt.Errorf("%s: encode the argument %s: %w", action, name, err)
 		}
 	}
-	if reason := cmp.Or(core.CheckGoingArguments(entry.Request, given), core.CheckGoingOneOf(action, given)); reason != "" {
+	if reason := cmp.Or(core.CheckGoingArguments(entry.Request, given), going.CheckGoingOneOf(action, given)); reason != "" {
 		return GoingCall{}, fmt.Errorf("%s: %s", action, reason)
 	}
-	route, path, chosen := core.ChooseGoingRoute(entry, given, session)
+	route, path, chosen := going.ChooseGoingRoute(entry, given, session)
 	if !chosen {
-		return GoingCall{}, fmt.Errorf("%s: %s", action, core.GoingNoRouteReason(entry))
+		return GoingCall{}, fmt.Errorf("%s: %s", action, going.GoingNoRouteReason(entry))
 	}
 	call := GoingCall{Route: route, Path: path}
-	if err := json.Unmarshal(core.GoingRequestBody(entry, route, given).JSON(), &call.Body); err != nil {
+	if err := json.Unmarshal(going.GoingRequestBody(entry, route, given).JSON(), &call.Body); err != nil {
 		return GoingCall{}, fmt.Errorf("%s: read its body: %w", action, err)
 	}
 	return call, nil

@@ -1,0 +1,14 @@
+# nats-loss-row-names-the-session: the names that are kept for the cut are those of the sessions and not of the tokens, so no connection is found by them.
+# package: ./internal/cipher/api/
+# must fail: TestANoteEndsWhatItNamesOnce
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -214,7 +214,7 @@
+ // machine has its projects by the operator's entry.
+ func endLostTokens(table string) string {
+ 	return `with live as materialized (
+-			select signature, request_id, lower((request #>> '{session,extra,person}') collate "C") as person, request #>> '{session,extra,projects}' as projects,
++			select signature, request #>> '{session,extra,session}' as request_id, lower((request #>> '{session,extra,person}') collate "C") as person, request #>> '{session,extra,projects}' as projects,
+ 				lower((request #>> '{session,extra,held_for}') collate "C") as holder
+ 			from ` + table + ` where expires_at > now() - interval '1 minute'),
+ 		fits as (select live.signature, live.request_id, loss.id from ` + lossOfEach + `
