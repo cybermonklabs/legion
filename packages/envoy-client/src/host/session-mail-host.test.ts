@@ -2188,7 +2188,7 @@ describe("the order before the agent", () => {
     { what: "messages", isCommand: false },
     { what: "commands of a person", isCommand: true },
   ])(
-    "of sixteen waiting $what that another session handled, four wait as cards and the others are saved as lines, also for the next start",
+    "of sixteen waiting $what that another session handled, four wait at Envoy and the others are saved as the cards that they are, also for the next start",
     async ({ isCommand }) => {
       const world = new World();
       world.hasQueue = true;
@@ -2222,6 +2222,61 @@ describe("the order before the agent", () => {
       expect(world.posts.map(({ id }) => id).sort()).toEqual(isCommand ? ids.map(postOf) : []);
     }
   );
+
+  const heldCards = async (isAfterRestart: boolean) => {
+    const world = new World();
+    world.hasQueue = true;
+    world.isBusy = true;
+    const ids = Array.from({ length: 5 }, (_, index) => `m-${index + 10}`);
+    const mail = { handled_elsewhere: "yes", origin_project: "SECRET" } as const;
+    const postOf = (id: string) => `${id.slice(2)}${POST.slice(2)}`;
+    const first = await world.start();
+    for (const id of ids)
+      first.give(personsMessage(id, `words ${id}`, { mail }, { post: postOf(id) }));
+    await world.settle();
+    const process = isAfterRestart ? await world.start() : first;
+    const held = isAfterRestart ? ids.slice(4) : ids;
+    return { world, process, held: held.map(postOf) };
+  };
+  const showsNothing = async (world: World): Promise<void> => {
+    await world.becomeFree();
+    world.isBusy = true;
+    await world.start();
+    await world.becomeFree();
+    expect(world.read).toEqual([]);
+    expect((await world.view()).owed).toEqual([]);
+  };
+
+  describe.each([
+    { when: "in the process that saved it", isAfterRestart: false },
+    { when: "after a restart", isAfterRestart: true },
+  ])("a saved card that another session handled, $when", ({ isAfterRestart }) => {
+    test("is taken back by a Stop, for good", async () => {
+      const { world, process, held } = await heldCards(isAfterRestart);
+      const stopped = await process.mail.stop();
+      expect(stopped.map(({ delivery, end }) => [delivery.id, end])).toEqual(
+        held.map((id) => [id, "not-known"])
+      );
+      await showsNothing(world);
+    });
+
+    test("goes with its project, for good", async () => {
+      const { world, process } = await heldCards(isAfterRestart);
+      process.mail.host.tellSession({ kind: "project-gone", project: "SECRET" });
+      await world.settle();
+      await showsNothing(world);
+    });
+  });
+
+  test("a saved card whose first showing failed shows in the same process", async () => {
+    const { world } = await heldCards(true);
+    const card = `${HANDLED_ELSEWHERE}\n(card) words m-14`;
+    world.rejectsOnce.add(card);
+    await world.becomeFree();
+    expect(world.read).toEqual([]);
+    await world.pass(5_000);
+    expect(world.read).toEqual([card]);
+  });
 
   test("mail of a replaced session says that it may be a repeat, unless this process ended that session", async () => {
     const world = new World();
