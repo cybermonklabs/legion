@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -148,16 +150,21 @@ func (s *editionsSave) post(body string) string {
 	return id
 }
 
-func (s *editionsSave) reword(id, body string) {
+func (s *editionsSave) correct(id string) {
 	s.w.t.Helper()
 	s.exec(`insert into post_body_history (comment_id, body, edited_by, edited_at) select id, body, '{"kind":"user","id":"bob"}', $2 from comments where id = $1`, id, s.at)
+}
+
+func (s *editionsSave) reword(id, body string) {
+	s.w.t.Helper()
+	s.correct(id)
 	s.exec(`update comments set body = $2, edited_at = $3 where id = $1`, id, body, s.at)
 	s.event("comment.edited", map[string]any{"id": id, "body": body, "edited_at": s.at})
 }
 
 func (s *editionsSave) remove(id string) {
 	s.w.t.Helper()
-	s.exec(`insert into post_body_history (comment_id, body, edited_by, edited_at) select id, body, '{"kind":"user","id":"bob"}', $2 from comments where id = $1`, id, s.at)
+	s.correct(id)
 	s.exec(`update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"bob"}' where id = $1`, id, s.at)
 	s.index(id)
 	if err := store.RunWrite(s.w.t.Context(), s.tx, func(b *store.WriteBatch) error { return TombstoneItem(b, ItemComment, id) }); err != nil {
@@ -315,19 +322,79 @@ func (w *editionsWorld) step(run func(tx pgx.Tx) error) error {
 	})
 }
 
+func (w *editionsWorld) job(copied store.TableCopier) *store.TableCopyJob {
+	return w.database.NewTableCopyJob(TextEditionsCopy, copied, slog.New(slog.DiscardHandler), clock.Real(), time.Hour)
+}
+
 func (w *editionsWorld) fill() (map[string]int, error) {
-	var place json.RawMessage
-	for done := false; !done; {
-		if err := w.step(func(tx pgx.Tx) (err error) {
-			place, _, done, err = (&TextEditions{}).Fill(w.t.Context(), tx, place)
-			return err
-		}); err != nil {
+	if _, err := w.database.Pool.Exec(w.t.Context(), `update table_copies set place = '{}', copied_at = null where copy = $1`, TextEditionsCopy); err != nil {
+		return nil, err
+	}
+	for job := w.job(&TextEditions{}); ; {
+		if _, err := job.Step(w.t.Context()); err != nil {
 			return nil, err
 		}
+		var copied bool
+		var counts map[string]int
+		if err := w.database.Pool.QueryRow(w.t.Context(), `select copied_at is not null, place -> 'fill' -> 'counts' from table_copies where copy = $1`, TextEditionsCopy).Scan(&copied, &counts); err != nil {
+			return nil, err
+		}
+		if copied {
+			return counts, nil
+		}
 	}
-	var end textEditionsFillPlace
-	err := json.Unmarshal(place, &end)
-	return end.Counts, err
+}
+
+func (w *editionsWorld) compare() map[string]int64 {
+	w.t.Helper()
+	step := func(run func(tx pgx.Tx) error) {
+		w.t.Helper()
+		if err := w.step(run); err != nil {
+			w.t.Fatalf("compare text_editions: %v", err)
+		}
+	}
+	var place json.RawMessage
+	counts := map[string]int64{}
+	for done := false; !done; {
+		step(func(tx pgx.Tx) error {
+			compared, err := (&TextEditions{}).Compare(w.t.Context(), tx, place)
+			if err != nil {
+				return err
+			}
+			place, done = compared.Next, compared.Done
+			for name, count := range compared.Counts {
+				counts[name] += count
+			}
+			return store.MarkTableCopyOpen(w.t.Context(), tx, TextEditionsCopy, compared.Differs)
+		})
+	}
+	var differs []store.OpenTableCopyItem
+	step(func(tx pgx.Tx) (err error) {
+		differs, err = store.ReadTableCopyOpen(w.t.Context(), tx, TextEditionsCopy, []string{store.TableCopyDiffers}, store.OpenTableCopyItem{}, 1000)
+		return err
+	})
+	for _, item := range differs {
+		step(func(tx pgx.Tx) error {
+			if equal, err := (&TextEditions{}).Equal(w.t.Context(), tx, item); err != nil || !equal {
+				return err
+			}
+			return store.CloseTableCopyOpen(w.t.Context(), tx, TextEditionsCopy, item)
+		})
+	}
+	return counts
+}
+
+func (w *editionsWorld) requireEqual(what string) map[string]int64 {
+	w.t.Helper()
+	counts := w.compare()
+	if open := w.read(`select concat_ws(' ', kind, id, why, detail) from table_copy_open order by 1 limit 5`); len(open) > 0 {
+		for index, mark := range open {
+			of := strings.Fields(mark)
+			open[index] += "\n\t" + strings.Join(w.editions(of[0], of[1]), "\n\t")
+		}
+		w.t.Fatalf("%s the two places are not the same:\n%s", what, strings.Join(open, "\n"))
+	}
+	return counts
 }
 
 func (w *editionsWorld) again() {

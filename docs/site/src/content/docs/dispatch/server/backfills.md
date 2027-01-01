@@ -262,6 +262,7 @@ To read where it stands:
   The cause then reads `57014`, or that the rows took longer than a save may wait.
   `differs` is a text that the comparison found different, with the columns in `detail`, and the job repairs none of these, because a repair would hide the cause.
   Correct the cause first, in a migration that sets those rows to `to_build` and empties `compared_at`.
+  After each comparison the job compares each of these texts once more, under the lock that a save of it takes, and deletes the mark of one that is equal by then.
 
 The counts of the comparison name what is no difference and still worth a look:
 

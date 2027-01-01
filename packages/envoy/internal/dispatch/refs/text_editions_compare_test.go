@@ -130,7 +130,7 @@ func (w *comparedWorld) pass(tx pgx.Tx, by textEditionsComparison, before func(c
 		if err != nil {
 			w.t.Fatal(err)
 		}
-		pass.Differs, pass.Equal = append(pass.Differs, step.Differs...), append(pass.Equal, step.Equal...)
+		pass.Differs = append(pass.Differs, step.Differs...)
 		pass.Next, pass.Done, pass.Waits = step.Next, step.Done, pass.Waits || step.Waits
 		for name, count := range step.Counts {
 			pass.Counts[name] += count
@@ -184,7 +184,6 @@ func TestTextEditionsCompareRightRows(t *testing.T) {
 	w.rolledBack(func(tx pgx.Tx) {
 		pass := w.pass(tx, wholeTextEditionsComparison, nil)
 		w.want("differs", w.lines(pass.Differs), nil)
-		w.want("equal", w.lines(pass.Equal), nil)
 		if pass.Waits {
 			t.Error("the pass waits, and no text is open")
 		}
@@ -365,8 +364,8 @@ func TestTextEditionsCompareOneWrongThing(t *testing.T) {
 			}
 			pass := w.pass(tx, wholeTextEditionsComparison, nil)
 			w.want(test.name, w.lines(pass.Differs), want)
-			if pass.Waits || len(pass.Equal) > 0 {
-				t.Errorf("%s: the pass waits %v and has %d equal texts, want neither", test.name, pass.Waits, len(pass.Equal))
+			if pass.Waits {
+				t.Errorf("%s: the pass waits, and no text is open", test.name)
 			}
 		})
 	}
@@ -398,7 +397,6 @@ func TestTextEditionsCompareLeavesTextsForTheEnd(t *testing.T) {
 		w.exec(`delete from comment_block_state where comment_id = $1`, w.ids["unplaced"])
 		w.exec(`delete from text_editions where comment_id = $1`, w.ids["unplaced"])
 	})
-	const goneComment, goneAsk = "ffffffff-0000-4000-8000-000000000001", "ffffffff-0000-4000-8000-000000000002"
 
 	w.rolledBack(func(tx pgx.Tx) {
 		run := func(statement string, args ...any) {
@@ -409,8 +407,7 @@ func TestTextEditionsCompareLeavesTextsForTheEnd(t *testing.T) {
 		w.open(tx, store.TableCopyFailed, "comment", w.ids["edited"])
 		w.open(tx, store.TableCopyToBuild, "comment", w.ids["kept"], w.ids["reread"])
 		w.open(tx, store.TableCopyToBuild, "ask", w.ids["here"])
-		w.open(tx, store.TableCopyDiffers, "comment", w.ids["twins"], w.ids["blank"], w.ids["behind"], goneComment)
-		w.open(tx, store.TableCopyDiffers, "ask", w.ids["earlier"], goneAsk)
+		w.open(tx, store.TableCopyDiffers, "comment", w.ids["twins"], w.ids["blank"], w.ids["behind"])
 		run(`update text_editions set at = null where comment_id in ($1, $2)`, w.ids["edited"], w.ids["blank"])
 
 		var place json.RawMessage
@@ -438,7 +435,6 @@ func TestTextEditionsCompareLeavesTextsForTheEnd(t *testing.T) {
 			run(`update text_editions set next_part = 77 where ask_id = $1 and words_in = 'item'`, w.ids["here"])
 		})
 		w.want("differs", w.lines(pass.Differs), []string{"ask here next_part", "comment blank at", "comment late and wrong next_part"})
-		w.want("equal", w.lines(pass.Equal), []string{"ask earlier", "ask " + goneAsk, "comment " + goneComment, "comment twins"})
 		if !pass.Waits || pass.Counts["open"] != 2 || pass.Counts["behind"] != 4 {
 			t.Errorf("the pass waits %v with %v, want that it waits for 2 open texts and counts 4 behind", pass.Waits, pass.Counts)
 		}
@@ -477,16 +473,14 @@ func TestTextEditionsCompareInBatches(t *testing.T) {
 	w.exec(`delete from comments where id = $1`, w.ids["blank"])
 	w.rolledBack(func(tx pgx.Tx) {
 		w.open(tx, store.TableCopyToBuild, "comment", w.ids["edited"], w.ids["kept"])
-		w.open(tx, store.TableCopyDiffers, "comment", w.ids["moved"], w.ids["blank"], "ffffffff-0000-4000-8000-000000000001")
-		w.open(tx, store.TableCopyDiffers, "ask", "ffffffff-0000-4000-8000-000000000002", "ffffffff-0000-4000-8000-000000000003")
+		w.open(tx, store.TableCopyDiffers, "comment", w.ids["moved"])
 		whole := w.pass(tx, wholeTextEditionsComparison, nil)
-		if len(whole.Differs) == 0 || len(whole.Equal) == 0 || !whole.Waits {
+		if len(whole.Differs) == 0 || !whole.Waits {
 			t.Fatalf("the world has nothing to compare by: %+v", whole)
 		}
 		for _, texts := range []int{1, 2, 3} {
 			pass := w.pass(tx, textEditionsComparison{texts: texts, remembered: 10_000}, nil)
 			w.want(fmt.Sprintf("differs, by %d", texts), w.lines(pass.Differs), w.lines(whole.Differs))
-			w.want(fmt.Sprintf("equal, by %d", texts), w.lines(pass.Equal), w.lines(whole.Equal))
 			if pass.Waits != whole.Waits || !maps.Equal(pass.Counts, whole.Counts) {
 				t.Errorf("by %d the pass waits %v with %v, want %v with %v", texts, pass.Waits, pass.Counts, whole.Waits, whole.Counts)
 			}

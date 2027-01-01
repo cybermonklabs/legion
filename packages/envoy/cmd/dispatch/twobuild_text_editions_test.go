@@ -6,13 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"testing"
+	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,71 +76,40 @@ func TestThePreviousReleaseEditsWhileThisBuildCopiesEditions(t *testing.T) {
 		t.Fatalf("before the fill text_editions holds %d rows (%v), want none", copied, err)
 	}
 
-	editions := &refs.TextEditions{}
-	step := func(run func(tx pgx.Tx) error) error {
-		return pool.InBackground(testwait.Context(t), store.BackgroundStep{
-			Name: "table-copies", Hold: -1,
-			Opening: func(_ context.Context, tx pgx.Tx, _ int) error { return run(tx) },
-			Work:    func(context.Context, pgx.Tx) error { return nil },
-		})
-	}
-	filled := make(chan error, 1)
+	ctx, stop := context.WithCancel(t.Context())
+	job := builds.database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, slog.New(slog.NewTextHandler(t.Output(), nil)), clock.Real(), 10*time.Millisecond)
+	ended := make(chan struct{})
 	go func() {
-		var place json.RawMessage
-		for done := false; !done; {
-			var next json.RawMessage
-			if err := step(func(tx pgx.Tx) (err error) {
-				next, _, done, err = editions.Fill(testwait.Context(t), tx, place)
-				return err
-			}); err != nil {
-				filled <- err
-				return
-			}
-			place = next
-		}
-		filled <- nil
+		defer close(ended)
+		job.Run(ctx)
+	}()
+	defer func() {
+		stop()
+		testwait.ReceiveInCleanup(t, "the end of the job", ended)
 	}()
 	for round := range 4 {
 		write(4 + round)
 	}
-	if err := testwait.Receive(t, "the fill beside the previous release", filled); err != nil {
-		t.Fatalf("fill text_editions: %v", err)
-	}
-	var open []store.OpenTableCopyItem
-	if err := step(func(tx pgx.Tx) (err error) {
-		open, err = store.ReadTableCopyOpen(testwait.Context(t), tx, refs.TextEditionsCopy, []string{store.TableCopyFailed, store.TableCopyToBuild}, store.OpenTableCopyItem{}, 100)
-		return err
-	}); err != nil {
-		t.Fatalf("read the texts that stand open: %v", err)
-	}
-	for _, item := range open {
-		if err := step(func(tx pgx.Tx) error { return editions.Again(testwait.Context(t), tx, item) }); err != nil {
-			t.Fatalf("copy %s %s again: %v", item.Kind, item.ID, err)
-		}
-	}
 
-	var place json.RawMessage
-	counts := map[string]int64{}
-	for done := false; !done; {
-		if err := step(func(tx pgx.Tx) error {
-			compared, err := editions.Compare(testwait.Context(t), tx, place)
-			if err != nil {
-				return err
-			}
-			for _, item := range compared.Differs {
-				t.Errorf("the editions of %s %s differ: %s", item.Kind, item.ID, item.Detail)
-			}
-			if compared.Waits {
-				t.Errorf("a text still stands open")
-			}
-			for name, count := range compared.Counts {
-				counts[name] += count
-			}
-			place, done = compared.Next, compared.Done
-			return nil
-		}); err != nil {
-			t.Fatalf("compare text_editions: %v", err)
+	written := time.Now()
+	var equal bool
+	var differs string
+	var counts map[string]int64
+	testwait.Eventually(t, "a comparison that began after the last write", func() bool {
+		if _, err := pool.Exec(t.Context(), `update table_copies set place = place - 'compare_ended_at' where copy = $1 and compare_started_at < $2`, refs.TextEditionsCopy, written); err != nil {
+			t.Fatal(err)
 		}
+		var done bool
+		if err := pool.QueryRow(t.Context(), `
+			select coalesce(compare_started_at >= $2, false) and place ? 'compare_ended_at' and not place ? 'comparing', compared_at is not null, coalesce(counts, '{}'),
+				(select coalesce(string_agg(concat_ws(' ', o.kind, o.id, o.detail), ', '), '') from table_copy_open o where o.copy = $1 and o.why = 'differs')
+			from table_copies where copy = $1`, refs.TextEditionsCopy, written).Scan(&done, &equal, &counts, &differs); err != nil {
+			t.Fatal(err)
+		}
+		return done && (equal || differs != "")
+	})
+	if differs != "" {
+		t.Errorf("the editions of these texts differ: %s", differs)
 	}
 	if counts["editions"] < 60 || counts["lost"] > 0 || counts["behind"] > 0 {
 		t.Errorf("the comparison counted %v, want at least 60 editions, each with its words", counts)

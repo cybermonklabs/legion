@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -22,6 +23,9 @@ const (
 	textEditionsBatchTarget = 200 * time.Millisecond
 	textEditionsMostHeld    = 1 << 20
 	textEditionsHold        = 2500 * time.Millisecond
+	textEditionsSlice       = 20_000
+
+	everyIDUpTo = "ffffffff-ffff-ffff-ffff-ffffffffffff"
 )
 
 // TextEditions copies the editions of comments and questions that stood in comment_blocks,
@@ -35,6 +39,7 @@ const (
 type TextEditions struct {
 	ahead *builtComment
 	hold  time.Duration
+	slice int
 }
 
 type editedText struct{ Kind, ID string }
@@ -51,9 +56,10 @@ type textEditionsFillPlace struct {
 // Fill copies the next batch of texts after place. It walks the issues, then the documents of no issue,
 // each under the lock that a save of their texts takes. Last it walks the texts that have no row yet.
 // There it copies those that have no owner, and leaves to Again each one that moved meanwhile from an
-// owner still to come to one already done. No lock of an owner orders the writes of a text that has none,
-// so there it holds the row of the index, which a delete takes too. It counts what the old tables do not
-// say in place.
+// owner still to come to one already done. Few texts are left by then, so it looks for them in slices of
+// the index. No lock of an owner orders the writes of a text that has none. So it locks the text itself,
+// for which each new row of a part, a wording or an index has to wait, and the row of its index. It counts
+// what the old tables do not say in place.
 func (c *TextEditions) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) (next json.RawMessage, texts int, done bool, err error) {
 	at := textEditionsFillPlace{Walk: walkIssues, Counts: map[string]int{}}
 	if len(place) > 0 {
@@ -138,12 +144,17 @@ func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditi
 	if at.Kind == string(ItemComment) {
 		current = `coalesce((select public.text_edition_sum(c.body) = s.body_sha256 from comments c where c.id = s.comment_id), false)`
 	}
+	from, end := max(at.ID, beforeEveryID), everyIDUpTo
+	if err := tx.QueryRow(ctx, `select s.`+tables.item+`::text from `+tables.state+` s where s.`+tables.item+` > $1::uuid order by s.`+tables.item+` offset $2 limit 1`,
+		from, cmp.Or(c.slice, textEditionsSlice)-1).Scan(&end); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, fmt.Errorf("read the next slice of the %ss: %w", at.Kind, err)
+	}
 	rows, err := tx.Query(ctx, `
 		select s.`+tables.item+`::text, `+current+` from `+tables.state+` s
-		where s.`+tables.item+` > $1::uuid and s.revision > 0
+		where s.`+tables.item+` > $1::uuid and s.`+tables.item+` <= $5::uuid and s.revision > 0
 			and not exists (select from text_editions e where e.`+tables.item+` = s.`+tables.item+` and e.words_in = 'item')
 			and not exists (select from table_copy_open o where o.copy = $2 and o.kind = $3 and o.id = s.`+tables.item+`::text)
-		order by s.`+tables.item+` limit $4`, max(at.ID, beforeEveryID), TextEditionsCopy, at.Kind, textEditionsMostTexts)
+		order by s.`+tables.item+` limit $4`, from, TextEditionsCopy, at.Kind, textEditionsMostTexts, end)
 	if err != nil {
 		return 0, false, fmt.Errorf("read the %ss without editions: %w", at.Kind, err)
 	}
@@ -155,9 +166,17 @@ func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditi
 	if err != nil {
 		return 0, false, fmt.Errorf("read the %ss without editions: %w", at.Kind, err)
 	}
-	texts := 0
+	if len(missing) == textEditionsMostTexts {
+		end = missing[len(missing)-1].ID
+	}
+	started, texts := clock.Real().Now(), 0
 	var open []store.OpenTableCopyItem
 	for _, text := range missing {
+		if clock.Real().Now().Sub(started) > textEditionsBatchTarget {
+			end = at.ID
+			break
+		}
+		at.ID = text.ID
 		if !text.Current {
 			continue
 		}
@@ -189,8 +208,8 @@ func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditi
 		}
 	}
 	switch {
-	case len(missing) == textEditionsMostTexts:
-		at.ID = missing[len(missing)-1].ID
+	case end != everyIDUpTo:
+		at.ID = end
 	case at.Kind == string(ItemAsk):
 		at.Kind, at.ID = string(ItemComment), ""
 	default:
@@ -200,11 +219,20 @@ func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditi
 }
 
 func holdUnownedEditions(ctx context.Context, tx pgx.Tx, tables itemTables, id string) (bool, error) {
-	held, err := tx.Exec(ctx, `select from `+tables.state+` where `+tables.item+` = $1::uuid for share skip locked`, id)
+	held, err := tx.Exec(ctx, `select from `+tables.items+` where id = $1::uuid for update skip locked`, id)
 	if err != nil {
+		return false, fmt.Errorf("hold %s, which has no owner: %w", id, err)
+	}
+	if held.RowsAffected() == 0 {
+		return false, nil
+	}
+	var free bool
+	if err := tx.QueryRow(ctx, `
+		select (select count(*) from `+tables.state+` where `+tables.item+` = $1::uuid)
+			= (select count(*) from (select from `+tables.state+` where `+tables.item+` = $1::uuid for share skip locked) held)`, id).Scan(&free); err != nil {
 		return false, fmt.Errorf("hold the index of %s, which has no owner: %w", id, err)
 	}
-	return held.RowsAffected() > 0, nil
+	return free, nil
 }
 
 func copyEditions(ctx context.Context, tx pgx.Tx, texts []editedText, counts map[string]int) error {
@@ -319,10 +347,11 @@ func textsOwed(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
 }
 
 // Again copies the editions of one text that stands in table_copy_open. It builds a comment anew, and a
-// question too where its mark says to build it. It leaves the text as it stands where it cannot hold it
-// now, or where the text changed or got another owner while it waited. A step that finds the owner busy
-// calls Again once more with the owner held, so c keeps the comment that it built until then. Again fails
-// before it has held the owner for three seconds, since no save may wait longer.
+// question too where its mark says to build it. A question that the table refuses stays there as failed,
+// and has no editions until a later call builds them all. Again leaves the text as it stands where it
+// cannot hold it now, or where the text changed or got another owner while it waited. A step that finds
+// the owner busy calls Again once more with the owner held, so c keeps the comment that it built until
+// then. Again fails before it has held the owner for three seconds, since no save may wait longer.
 func (c *TextEditions) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) error {
 	var built *builtComment
 	if item.Kind == string(ItemComment) {
@@ -336,32 +365,8 @@ func (c *TextEditions) Again(ctx context.Context, tx pgx.Tx, item store.OpenTabl
 
 func (c *TextEditions) againHeld(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem, built *builtComment) error {
 	kind := ItemKind(item.Kind)
-	tables, err := kind.tables()
-	if err != nil {
-		return err
-	}
-	lock, _, err := LockItemOwner(ctx, tx, kind, item.ID)
-	if err != nil {
-		return err
-	}
-	var deadline time.Time
-	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&deadline); err != nil {
-		return fmt.Errorf("read since when %s %s is held: %w", kind, item.ID, err)
-	}
-	deadline = deadline.Add(cmp.Or(c.hold, textEditionsHold))
-	if _, err := tx.Exec(ctx, stopStatementsAt, deadline); err != nil {
-		return fmt.Errorf("limit how long %s %s is held: %w", kind, item.ID, err)
-	}
-	owner, found, err := sourceOwner(ctx, tx, item.Kind, item.ID)
-	if err != nil || owner != nil && lock.Covers(tx, *owner) != nil {
-		return err
-	}
-	if found && owner == nil {
-		if held, err := holdUnownedEditions(ctx, tx, tables, item.ID); err != nil || !held {
-			return err
-		}
-	}
-	if err := holdEditedTexts(ctx, tx, kind, []string{item.Kind}, []string{item.ID}); err != nil {
+	held, deadline, err := c.holdText(ctx, tx, kind, item.ID)
+	if err != nil || !held {
 		return err
 	}
 	if kind == ItemComment {
@@ -376,20 +381,57 @@ func (c *TextEditions) againHeld(ctx context.Context, tx pgx.Tx, item store.Open
 			return fmt.Errorf("delete the editions of the question %s: %w", item.ID, err)
 		}
 	}
-	var outcome, detail string
+	var outcome string
 	if err := tx.QueryRow(ctx, `select public.text_editions_follow($1, $2::uuid)`, item.Kind, item.ID).Scan(&outcome); err != nil {
 		return fmt.Errorf("copy the editions of the question %s again: %w", item.ID, err)
 	}
-	switch outcome {
-	case "behind":
+	if outcome == "behind" {
 		return store.CloseTableCopyOpen(ctx, tx, TextEditionsCopy, item)
-	case store.TableCopyFailed:
-		if err := tx.QueryRow(ctx, `select detail from table_copy_open where copy = $1 and kind = $2 and id = $3`, TextEditionsCopy, item.Kind, item.ID).Scan(&detail); err != nil {
-			return fmt.Errorf("read why the editions of the question %s are not copied: %w", item.ID, err)
-		}
-		return fmt.Errorf("text_editions_follow refused a question: %s", detail)
 	}
 	return nil
+}
+
+func (c *TextEditions) holdText(ctx context.Context, tx pgx.Tx, kind ItemKind, id string) (held bool, deadline time.Time, err error) {
+	tables, err := kind.tables()
+	if err != nil {
+		return false, deadline, err
+	}
+	lock, _, err := LockItemOwner(ctx, tx, kind, id)
+	if err != nil {
+		return false, deadline, err
+	}
+	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&deadline); err != nil {
+		return false, deadline, fmt.Errorf("read since when %s %s is held: %w", kind, id, err)
+	}
+	deadline = deadline.Add(cmp.Or(c.hold, textEditionsHold))
+	if _, err := tx.Exec(ctx, stopStatementsAt, deadline); err != nil {
+		return false, deadline, fmt.Errorf("limit how long %s %s is held: %w", kind, id, err)
+	}
+	owner, found, err := sourceOwner(ctx, tx, string(kind), id)
+	if err != nil || owner != nil && lock.Covers(tx, *owner) != nil {
+		return false, deadline, err
+	}
+	if found && owner == nil {
+		if held, err := holdUnownedEditions(ctx, tx, tables, id); err != nil || !held {
+			return false, deadline, err
+		}
+	}
+	return true, deadline, holdEditedTexts(ctx, tx, kind, []string{string(kind)}, []string{id})
+}
+
+// Equal compares one text again that table_copy_open names as different, and holds until tx ends the
+// lock that a save of the text takes. So no save can lose the only trace of an edition that it could not
+// copy, where the caller deletes the mark in tx. Equal says no where it cannot hold the text now, and
+// where the text changed or got another owner while it waited. It fails before it has held the owner for
+// three seconds, as Again does.
+func (c *TextEditions) Equal(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (bool, error) {
+	kind := ItemKind(item.Kind)
+	if held, _, err := c.holdText(ctx, tx, kind, item.ID); err != nil || !held {
+		return false, err
+	}
+	compared := store.TableCopyCompared{Counts: map[string]int64{}}
+	skipped, err := compareTexts(ctx, tx, kind, []string{item.ID}, &compared)
+	return err == nil && len(skipped)+len(compared.Differs) == 0, err
 }
 
 // Compare compares the next batch of texts on both sides.

@@ -2,13 +2,10 @@ package refs
 
 import (
 	"context"
-	"encoding/json"
 	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -139,36 +136,6 @@ func (r *randomEditions) saves(count int) {
 			r.savePost()
 		}
 	}
-}
-
-func (w *editionsWorld) requireEqual(what string) map[string]int64 {
-	w.t.Helper()
-	var place json.RawMessage
-	var differs []store.OpenTableCopyItem
-	counts := map[string]int64{}
-	waits := false
-	for done := false; !done; {
-		if err := w.step(func(tx pgx.Tx) error {
-			compared, err := (&TextEditions{}).Compare(w.t.Context(), tx, place)
-			place, done, waits, differs = compared.Next, compared.Done, waits || compared.Waits, append(differs, compared.Differs...)
-			for name, count := range compared.Counts {
-				counts[name] += count
-			}
-			return err
-		}); err != nil {
-			w.t.Fatalf("%s: compare text_editions: %v", what, err)
-		}
-	}
-	for _, item := range differs[:min(len(differs), 5)] {
-		w.t.Errorf("%s: %s %s differs in %s\n\t%s", what, item.Kind, item.ID, item.Detail, strings.Join(w.editions(item.Kind, item.ID), "\n\t"))
-	}
-	if open := w.read(`select concat_ws(' ', kind, id, why, detail) from table_copy_open`); waits || len(open) > 0 {
-		w.t.Errorf("%s: the comparison waits for the texts %q", what, open)
-	}
-	if len(differs) > 0 {
-		w.t.Fatalf("%s: %d texts differ", what, len(differs))
-	}
-	return counts
 }
 
 // TestTextEditionsFollowRandomSaves compares the rows after many saves of every kind, with the texts

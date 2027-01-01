@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -332,22 +331,7 @@ func TestTextEditionsOfATextThatDiffers(t *testing.T) {
 		w.save(func(s *editionsSave) { s.reword(ids[name], "A\n\nC"); s.index(ids[name]) })
 	}
 	w.exec(`update text_editions set part_from[2] = part_from[2] - 1 where number = 1`)
-	if err := w.step(func(tx pgx.Tx) error {
-		var place json.RawMessage
-		for done := false; !done; {
-			compared, err := (&TextEditions{}).Compare(t.Context(), tx, place)
-			if err != nil {
-				return err
-			}
-			if err := store.MarkTableCopyOpen(t.Context(), tx, TextEditionsCopy, compared.Differs); err != nil {
-				return err
-			}
-			place, done = compared.Next, compared.Done
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	w.compare()
 	rows := func(id string) []string {
 		return w.read(`select t::text from (select place, number, part_from, part_to, words from text_editions where comment_id = $1 and number < 2 order by place) t`, id)
 	}

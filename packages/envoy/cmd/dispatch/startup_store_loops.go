@@ -155,7 +155,7 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
 	startup.startTableCopy(jobTextEditionsCopy, func() {
-		documentService.RunTableCopy(ctx, refs.TextEditionsCopy, &refs.TextEditions{}, boot.LeaseInterval)
+		database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, slog.Default(), clock.Real(), boot.LeaseInterval).Run(ctx)
 	})
 	// kept for one release: decisions-step
 	if !boot.MigrateStep && !boot.DecisionsStepHeld() {

@@ -22,7 +22,6 @@ const (
 
 	compareEveryText    = "every"
 	compareSkippedTexts = "skipped"
-	compareGoneTexts    = "gone"
 
 	skippedAsOpen   = "open"
 	skippedAsBehind = "behind"
@@ -59,8 +58,6 @@ func (c textEditionsComparison) next(ctx context.Context, tx pgx.Tx, place json.
 		err = c.everyText(ctx, tx, &at, &compared)
 	case compareSkippedTexts:
 		err = c.skippedTexts(ctx, tx, &at, &compared)
-	case compareGoneTexts:
-		err = c.goneTexts(ctx, tx, &at, &compared)
 	default:
 		err = fmt.Errorf("the comparison of text_editions has no step %q", at.Step)
 	}
@@ -116,32 +113,8 @@ func (c textEditionsComparison) skippedTexts(ctx context.Context, tx pgx.Tx, at 
 	case at.Kind == ItemAsk:
 		at.Kind = ItemComment
 	default:
-		at.Step, at.Kind = compareGoneTexts, ""
+		compared.Done = true
 	}
-	return nil
-}
-
-func (c textEditionsComparison) goneTexts(ctx context.Context, tx pgx.Tx, at *textEditionsPlace, compared *store.TableCopyCompared) error {
-	items, err := store.ReadTableCopyOpen(ctx, tx, comparedTextEditions, []string{store.TableCopyDiffers},
-		store.OpenTableCopyItem{Kind: string(at.Kind), ID: at.After}, c.texts)
-	if err != nil {
-		return err
-	}
-	ids := map[ItemKind][]string{}
-	for _, item := range items {
-		at.Kind, at.After = ItemKind(item.Kind), item.ID
-		ids[at.Kind] = append(ids[at.Kind], item.ID)
-	}
-	for kind, ids := range ids {
-		if err := readComparedTexts(ctx, tx, kind, ids, func(text *comparedText) {
-			if text.gone() {
-				compared.Equal = append(compared.Equal, text.item(""))
-			}
-		}); err != nil {
-			return err
-		}
-	}
-	compared.Done = len(items) < c.texts
 	return nil
 }
 
@@ -192,8 +165,6 @@ func compareTexts(ctx context.Context, tx pgx.Tx, kind ItemKind, ids []string, c
 		}
 		if len(text.differs) > 0 {
 			compared.Differs = append(compared.Differs, text.item(strings.Join(text.differs[:min(len(text.differs), 3)], ", ")))
-		} else if text.Open == store.TableCopyDiffers {
-			compared.Equal = append(compared.Equal, text.item(""))
 		}
 	})
 	return skipped, err
