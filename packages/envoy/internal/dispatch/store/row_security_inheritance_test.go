@@ -38,6 +38,153 @@ func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
 	}
 }
 
+func TestSearchRecordPredicateUsesTheSuppliedViewer(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
+	predicate, err := RowSecurityPredicate(RowSecurityClasses, "search_records", "t", RowSecurityViewer{
+		Projects: "$1::text[]", Open: "$2::boolean", Parties: "'{}'::text[]", Person: "$3::text",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		projects  []string
+		open      bool
+		person    string
+		truncated bool
+		want      bool
+	}{
+		{[]string{"ALPHA"}, false, "carol", false, true},
+		{[]string{"ALPHA"}, false, "dave", false, false},
+		{[]string{"ALPHA"}, false, "carol", true, false},
+		{[]string{"ALPHA", "BETA"}, false, "carol", true, true},
+		{[]string{"ALPHA"}, true, "dave", false, true},
+		{nil, false, "carol", false, false},
+	} {
+		var visible bool
+		err := database.Pool.QueryRow(ctx, "select coalesce(("+predicate+"), false) from (select '{ALPHA}'::text[] filter_project_keys, $4::boolean filter_projects_truncated, 'person:carol'::text maker_key, null::text maker_project_key, true names_project) t", row.projects, row.open, row.person, row.truncated).Scan(&visible)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if visible != row.want {
+			t.Errorf("supplied viewer projects=%v full=%t person=%s truncated=%t visible=%t, want %t", row.projects, row.open, row.person, row.truncated, visible, row.want)
+		}
+	}
+}
+
+// TestAListCoversTheProjectsOnlyIfItHoldsEachOfThem holds the answer that shows a full member the rows marked for every
+// project.
+func TestAListCoversTheProjectsOnlyIfItHoldsEachOfThem(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	lists := []struct {
+		name string
+		list any
+		want bool
+	}{
+		{"a null list", nil, false},
+		{"an empty list", "{}", false},
+		{"a null alone", "{NULL}", false},
+		{"an unknown key alone", "{GONE}", false},
+		{"one project missing", "{ALPHA}", false},
+		{"one project missing beside a null", "{ALPHA,NULL}", false},
+		{"one project missing beside an unknown key", "{ALPHA,GONE}", false},
+		{"one project missing and the other twice", "{ALPHA,ALPHA}", false},
+		{"every project", "{ALPHA,BETA}", true},
+		{"every project beside a null", "{ALPHA,NULL,BETA}", true},
+		{"every project beside an unknown key", "{BETA,GONE,ALPHA}", true},
+		{"every project twice", "{ALPHA,BETA,BETA,ALPHA}", true},
+	}
+	covers := func(list any) bool {
+		t.Helper()
+		var all bool
+		if err := database.Pool.QueryRow(t.Context(), `select public.dispatch_projects_cover_all($1::text::text[])`, list).Scan(&all); err != nil {
+			t.Fatal(err)
+		}
+		return all
+	}
+	for _, row := range lists {
+		if !covers(row.list) {
+			t.Errorf("with no project at all, %s does not cover every project", row.name)
+		}
+	}
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
+	for _, row := range lists {
+		if got := covers(row.list); got != row.want {
+			t.Errorf("%s covers every project: %t, want %t", row.name, got, row.want)
+		}
+	}
+}
+
+func TestAnonymousSearchPredicatesNeedNoOwnerFunctionPrivileges(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	viewer := RowSecurityViewer{
+		Projects: "'{ALPHA}'::text[]", Open: "false", Parties: "'{}'::text[]", Anonymous: true,
+	}
+	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local role dispatch_row_limited`); err != nil {
+			return err
+		}
+		var executes bool
+		if err := tx.QueryRow(ctx, `select has_function_privilege(current_user,
+			'public.dispatch_projects_cover_all(text[])'::regprocedure, 'EXECUTE')`).Scan(&executes); err != nil {
+			return err
+		}
+		if executes {
+			t.Fatal("anonymous-role control can execute the owner-run cover-all helper")
+		}
+		for _, table := range []string{"search_records", "search_opened_hits"} {
+			predicate, err := RowSecurityPredicate(RowSecurityClasses, table, "t", viewer)
+			if err != nil {
+				return err
+			}
+			var eligible, truncated, unfilled, missing int
+			if err := tx.QueryRow(ctx, `select
+				count(*) filter (where marker = 'eligible'),
+				count(*) filter (where marker = 'truncated'),
+				count(*) filter (where marker = 'unfilled'),
+				count(*) filter (where marker = 'missing')
+				from (
+					values ('eligible', '{ALPHA}'::text[], false, 'person:carol'::text, null::text),
+						('truncated', '{ALPHA}'::text[], true, 'person:carol'::text, null::text),
+						('unfilled', null::text[], null::boolean, null::text, null::text)
+				) t(marker, filter_project_keys, filter_projects_truncated, maker_key, maker_project_key)
+				where `+predicate).Scan(&eligible, &truncated, &unfilled, &missing); err != nil {
+				return err
+			}
+			if eligible != 0 || truncated != 0 || unfilled != 0 || missing != 0 {
+				t.Errorf("anonymous %s reads eligible=%d truncated=%d unfilled=%d missing=%d, want all zero",
+					table, eligible, truncated, unfilled, missing)
+			}
+		}
+		content, err := RowSecurityPredicate(RowSecurityClasses, "issues", "t", viewer)
+		if err != nil {
+			return err
+		}
+		var public, private, missing int
+		if err := tx.QueryRow(ctx, `select count(*) filter (where project_key = 'ALPHA'),
+			count(*) filter (where project_key = 'BETA'), count(*) filter (where project_key = 'MISSING')
+			from (values ('ALPHA'), ('BETA')) t(project_key) where `+content).Scan(&public, &private, &missing); err != nil {
+			return err
+		}
+		if public != 1 || private != 0 || missing != 0 {
+			t.Errorf("anonymous content positive control public=%d private=%d missing=%d, want 1/0/0", public, private, missing)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProtectionMaintenancePreservesCommentSequenceGuards(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -116,5 +263,92 @@ func TestCommentScopeMaintenanceFunctionsRunAsOwnerAndStayPrivate(t *testing.T) 
 	if definer || !immutable || !strict || !reader || !request {
 		t.Errorf("quoted-item parser definer=%t immutable=%t strict=%t read login=%t request=%t, want false/true/true/true/true",
 			definer, immutable, strict, reader, request)
+	}
+}
+
+func TestSearchPoliciesNameOnlyParallelSafeFunctions(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	rows, err := database.Pool.Query(t.Context(), `select distinct policy.polname,
+		p.oid = 'public.dispatch_projects_cover_all(text[])'::regprocedure,
+		p.oid::regprocedure::text, p.proparallel::text
+		from pg_catalog.pg_policy policy
+		join pg_catalog.pg_depend dependency
+			on dependency.classid = 'pg_catalog.pg_policy'::regclass and dependency.objid = policy.oid
+		join pg_catalog.pg_proc p
+			on dependency.refclassid = 'pg_catalog.pg_proc'::regclass and dependency.refobjid = p.oid
+		where policy.polrelid in ('public.search_records'::regclass, 'public.search_opened_hits'::regclass)
+		order by 1, 2`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var policy, function, parallel string
+		var coverAll bool
+		if err := rows.Scan(&policy, &coverAll, &function, &parallel); err != nil {
+			t.Fatal(err)
+		}
+		if coverAll {
+			found = true
+		}
+		if parallel != "s" {
+			t.Errorf("policy %s calls %s with parallel safety %q, want safe", policy, function, parallel)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("search policies have no catalog dependency on dispatch_projects_cover_all(text[])")
+	}
+}
+
+func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, function := range []struct {
+		signature string
+		parallel  string
+	}{
+		{"public.dispatch_projects_cover_all(text[])", "s"},
+		{"public.dispatch_search_sees_every_project()", "s"},
+		{"public.dispatch_project_hidden_private(text,text[])", "s"},
+		{"public.session_title_readable(text)", "s"},
+		{"public.dispatch_search_items_policy()", "s"},
+		{"public.dispatch_search_items_statement(text,text,boolean,boolean)", "s"},
+		{"public.dispatch_search_condition_words(tsquery,integer,interval,jsonb)", "s"},
+		{"public.dispatch_search_builtin_candidates(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,jsonb)", "s"},
+		{"public.dispatch_search_project_share(text[])", "s"},
+		{"public.dispatch_search_coverage(text)", "s"},
+		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text)", "s"},
+		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text,text)", "s"},
+		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text,boolean,text,text)", "s"},
+		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text,boolean,text,text,text)", "s"},
+		{"public.dispatch_recipient_keys(text,boolean)", "s"},
+		{"public.dispatch_title_writer_keys(jsonb,text,text,boolean,text,text)", "s"},
+		{"public.dispatch_title_writer_keys(jsonb,text,text,boolean,text,text,text)", "s"},
+		{"public.dispatch_session_reader_person(text,timestamptz,boolean)", "s"},
+		{"public.user_threads_login(text)", "u"},
+		{"public.dispatch_session_recorded(text)", "s"},
+		{"public.dispatch_session_visible(text)", "u"},
+		{"public.dispatch_session_content_visible(text)", "u"},
+		{"public.session_clause_visible(text,jsonb,boolean)", "u"},
+		{"public.session_content_visible(text,jsonb)", "u"},
+		{"public.dispatch_search_coverage_facts()", "u"},
+		{"public.dispatch_search_items(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,text,integer,tid[],text[],jsonb)", "u"},
+		{"public.dispatch_search_items_terms(tid[],text,jsonb)", "s"},
+		{"public.dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])", "u"},
+	} {
+		var parallel string
+		if err := database.Pool.QueryRow(t.Context(),
+			`select proparallel::text from pg_catalog.pg_proc where oid = $1::regprocedure`,
+			function.signature).Scan(&parallel); err != nil {
+			t.Fatalf("%s: %v", function.signature, err)
+		}
+		if parallel != function.parallel {
+			t.Errorf("%s parallel safety=%q, want %q", function.signature, parallel, function.parallel)
+		}
 	}
 }
