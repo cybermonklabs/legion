@@ -11,7 +11,7 @@ import {
 import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { partsAskedIn } from "../../test/issue-answers";
+import { asksForLegion, partsAskedIn } from "../../test/issue-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { forgetShownPictures } from "../dispatch-picture-tools";
@@ -167,6 +167,19 @@ const OPEN_ASKS_ABSENT = [
   "/open_asks/*/urgency",
 ];
 
+const HELD_BY_THE_DESIGN_GATE = {
+  start_wait: "approval",
+  start_hold_reason: "design_gate",
+  legion: {
+    issue: ISSUE,
+    project: "DSP",
+    configured: true,
+    state: null,
+    read: null,
+    runs_revision: 0,
+  },
+};
+
 function issueRead(when: When, include: readonly string[]): Answered {
   const openAsk = presentOnly(
     {
@@ -200,6 +213,7 @@ function issueRead(when: When, include: readonly string[]): Answered {
       ["ids", "unknown"]
     ),
     ...(include.includes("open_asks") ? { open_asks: [openAsk] } : {}),
+    ...(include.includes("legion") ? HELD_BY_THE_DESIGN_GATE : {}),
   };
   return {
     body: issue,
@@ -723,7 +737,8 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
       const url = new URL(request.url);
       const held = runs.get(request.headers.get("Authorization") ?? "");
       if (held === undefined) return refusal(401, "UNAUTHORIZED", "the bearer is no run's");
-      const { route, kind, params } = matchRoute(request.method, url.pathname);
+      const { route, params, ...matched } = matchRoute(request.method, url.pathname);
+      const kind = asksForLegion(url.searchParams) ? "no history" : matched.kind;
       const asOf = url.searchParams.getAll("as_of");
       const call: Call = {
         text: `${request.method} ${url.pathname}${url.search}`,

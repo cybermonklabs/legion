@@ -10,7 +10,7 @@ import {
 import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { partsAskedIn } from "../../test/issue-answers";
+import { asksForLegion, partsAskedIn } from "../../test/issue-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { forgetShownPictures } from "../dispatch-picture-tools";
@@ -913,12 +913,13 @@ const server = Bun.serve({
     const calls = callsByBearer.get(request.headers.get("Authorization") ?? "");
     if (calls === undefined) return refusal(401, "UNAUTHORIZED", "the bearer is no run's");
     const matched = matchRoute(request.method, url.pathname);
+    const kind = asksForLegion(url.searchParams) ? "no history" : matched?.kind;
     const asOf = url.searchParams.getAll("as_of");
     calls.push({
       text: `${request.method} ${url.pathname}${url.search}`,
       method: request.method,
       route: matched?.route,
-      kind: matched?.kind,
+      kind,
       asOf,
     });
     if (matched === undefined) {
@@ -930,7 +931,7 @@ const server = Bun.serve({
     if (asOf.length === 0) {
       return answerFor(matched.route, matched.params, url.searchParams, false);
     }
-    if (matched.kind !== "answers") {
+    if (kind !== "answers") {
       return refusal(
         400,
         DISPATCH_AS_OF_NOT_SERVED,

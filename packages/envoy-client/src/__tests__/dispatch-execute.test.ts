@@ -37,7 +37,7 @@ import { PATH_KEEPS_BYTES } from "@legion/contracts/dispatch-tools-constants";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { onlyAsked, withoutVersions } from "../../test/issue-answers";
+import { asksForLegion, onlyAsked, withoutVersions } from "../../test/issue-answers";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { problemAnswer, routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
@@ -21644,7 +21644,7 @@ describe("executeDispatchTool", () => {
   test("reading an issue summary does not subscribe the session to the issue", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v2/issues/DSP-42") {
+      if (target.pathname === "/api/v2/issues/DSP-42" && !asksForLegion(target.searchParams)) {
         return response({
           key: "DSP-42",
           title: "Dispatch issue",
@@ -21758,6 +21758,14 @@ describe("executeDispatchTool", () => {
       ) {
         return response({ node: { kind: "issue", id: "DSP-42" }, edges: [] });
       }
+      if (target.pathname === "/api/v2/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          status: "todo",
+          start_wait: "approval",
+          start_hold_reason: "design_gate",
+        });
+      }
       if (target.pathname === "/api/v1/issues/DSP-42/coverage") {
         return response({
           issue: "DSP-42",
@@ -21791,7 +21799,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain("Status: open\nAssignee: alice\n");
     expect(result.text).toContain("Claimed by: Implementer since 2026-09-13T01:00:00Z");
     expect(result.text).toContain(
-      "Labels: frontend, urgent\nComponents: web (inherited from DSP-40) (retired: legacy-ui)\nAdvances: ship-the-daemon (own), legion-first (inherited); revision 12\nRoute: none\nRepository: acme/widgets (inherited or project default)\nDue date: none\nProgress: tasks 1/4\n"
+      "Labels: frontend, urgent\nLegion: has not started it: it waits for the approval of its tree's design\nComponents: web (inherited from DSP-40) (retired: legacy-ui)\nAdvances: ship-the-daemon (own), legion-first (inherited); revision 12\nRoute: none\nRepository: acme/widgets (inherited or project default)\nDue date: none\nProgress: tasks 1/4\n"
     );
     expect(result.text).toContain(
       "Progress: tasks 1/4\nExternal links:\n- https://github.com/owner/repo/pull/7 (github_pr)\n- https://example.com/runs/3\nDocuments:"

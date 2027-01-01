@@ -3,6 +3,10 @@ export function partsAskedIn(query: URLSearchParams): readonly string[] {
   return query.getAll("exclude").includes("artifacts") ? parts : ["artifacts", ...parts];
 }
 
+export function asksForLegion(query: URLSearchParams): boolean {
+  return partsAskedIn(query).includes("legion");
+}
+
 export function onlyAsked<Read extends object, Member extends keyof Read & string>(
   issue: Read,
   members: readonly Member[],

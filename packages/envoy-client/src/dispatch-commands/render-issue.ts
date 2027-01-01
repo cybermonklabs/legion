@@ -28,6 +28,7 @@ import {
 import type {
   AgentStateRow,
   IssueReachV2,
+  IssueReadV2,
   ReferenceDirectionV2,
   ReferenceSummaryV2,
 } from "@legion/contracts/dispatch-api-v2";
@@ -41,6 +42,7 @@ import { nodeChangeHead } from "../node-change";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
 import { indexOwedLines } from "./index-owed";
+import { legionLines } from "./legion-state";
 import { linkFor } from "./links";
 import {
   type EdgeDirection,
@@ -525,6 +527,7 @@ export function issueSummary(
   outgoing: GraphReferences | string,
   linkBase: string | undefined,
   coverage: IssueCoverage | string,
+  legion: IssueReadV2 | string,
   agents?: LiveAgents,
   asOf?: string
 ): string {
@@ -552,6 +555,7 @@ export function issueSummary(
     `Claimed by: ${issue.claim === null ? "nobody" : claimText(issue.claim, agents, { read: issue.reach ?? {}, asOf })}`,
     ...(priority === undefined ? [] : [`Priority: ${priority}`]),
     `Labels: ${labels.length === 0 ? "none" : labels.join(", ")}`,
+    ...legionLines(legion, labels),
     componentsLine(issue.components, asOf),
     advancesLine(issue),
     `Route: ${routeText(routeOf(issue), { titles: agents?.titles, asOf })}`,
