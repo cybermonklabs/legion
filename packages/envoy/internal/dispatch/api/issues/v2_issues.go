@@ -542,6 +542,14 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 		return
 	}
+	// viewer.Sees holds the projects of today. This read comes before the refusals of a form, which
+	// would tell a project made after the cut from one that does not exist.
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	filters := core.V2Query[projectIssuesV2Query](r).IssueFiltersV2
 	if RefuseIssueListAtCut(w, r, filters) || issueListContinuationRefused(w, r, filters) {
 		return

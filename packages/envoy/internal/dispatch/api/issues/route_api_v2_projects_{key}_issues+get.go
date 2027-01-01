@@ -11,7 +11,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/issues", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
-		Read:  core.AnswersAtACut(core.ReadNoHistoryNoted(IssueContinuationWriteNote), IssueListAtACutText),
+		Read: core.AnswersAtACut(core.ReadNoHistoryNoted(IssueContinuationWriteNote), IssueListAtACutText(
+			"A project that did not exist at that time is answered 404 PROJECT_NOT_FOUND, as one that does not exist, "+
+				"where GET /api/v2/issues?project={key} lists nothing.")),
 		Description: "List one project's issues, filtered: the rows GET /api/v2/issues?project={key} answers for the " +
 			"same filters. " + IssueListText + " " + core.IncludedPageLimitText(V2IssueList, projectIssuesV2Query{}) + IssueListTotalText + IssueListContinuationText +
 			" 404 PROJECT_NOT_FOUND for a project that does not exist or that the reader may not see.",
