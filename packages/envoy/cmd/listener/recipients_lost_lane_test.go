@@ -226,8 +226,8 @@ func TestAStoppedFormerHolderIsNoRecipientOfItsLostLane(t *testing.T) {
 			}
 			rig.subscribe(t, consumerRegistration(next, "epoch-1"))
 			claimThroughRoute(t, rig, next, lostLaneRole)
-			if record, ok := rig.deps.known.Get(sessionID); !ok || !slices.Contains(record.Topics, lostLane) {
-				t.Fatalf("UNKNOWN: after the takeover the stopped %s's known-session record is %+v (%t), not one naming %s, so the row tests nothing", sessionID, record, ok, lostLane)
+			if record := knownRecordAtTheLeader(t, rig.deps.known, sessionID); slices.Contains(record.Topics, lostLane) {
+				t.Errorf("after the takeover the stopped %s's known-session record follows %v, want %s gone with the lane the claim took off its interest row", sessionID, record.Topics, lostLane)
 			}
 			requireNoticeCounts(t, publishLaneNotice(t, rig), 0, 0)
 		})
