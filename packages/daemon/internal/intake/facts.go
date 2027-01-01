@@ -1556,6 +1556,14 @@ func LookIDLine(id string) string {
 }
 
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
+	return ApplyFactThen(ctx, pool, source, eventID, fact, nil, handlers...)
+}
+
+// ApplyFactThen runs after in the same transaction once the fact's handlers settle.
+// The callback starts with its own handler scope if it applies another fact.
+func ApplyFactThen(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact,
+	after func(context.Context, pgx.Tx) error, handlers ...Handler,
+) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	hooks := testHooks.Load()
 	if hooks != nil && hooks.BeforeTransaction != nil {
@@ -1569,7 +1577,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 	var reread []record.LaunchKey
 	for {
-		result, err := applyFact(ctx, pool, source, eventID, fact, handlers, hooks)
+		result, err := applyFact(ctx, pool, source, eventID, fact, after, handlers, hooks)
 		var needed *ReadsNeeded
 		if errors.As(err, &needed) && !joins &&
 			!slices.ContainsFunc(needed.Keys, func(key record.LaunchKey) bool { return slices.Contains(reread, key) }) {
@@ -1589,7 +1597,9 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 }
 
-func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers []Handler, hooks *TestHooks) (Result, error) {
+func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact,
+	after func(context.Context, pgx.Tx) error, handlers []Handler, hooks *TestHooks,
+) (Result, error) {
 	transact := func(write func(context.Context, pgx.Tx) error) error {
 		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
 	}
@@ -1660,6 +1670,7 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			return err
 		}
 		fact := settled
+		transaction := ctx
 		ctx, settle := OpenSettlers(ctx, applying...)
 		applied, err := ApplyHandlers(ctx, tx, fact, applying)
 		if err != nil {
@@ -1680,7 +1691,13 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 				return err
 			}
 		}
-		return closeReplayed(ctx, tx, record.IntakeApplied)
+		if err := closeReplayed(ctx, tx, record.IntakeApplied); err != nil {
+			return err
+		}
+		if apply && after != nil {
+			return after(transaction, tx)
+		}
+		return nil
 	}); err != nil {
 		return Result{}, err
 	}
