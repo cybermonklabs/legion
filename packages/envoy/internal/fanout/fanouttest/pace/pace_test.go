@@ -2,19 +2,23 @@ package pace
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/testbridge"
@@ -22,8 +26,11 @@ import (
 )
 
 const (
-	replayInput = "pace-replay"
-	collect     = 15 * time.Second
+	collect = 15 * time.Second
+
+	dockerBridge    = "bridge"
+	serverPort      = "4000"
+	containerServer = "/nats-server"
 
 	containerPlan   = "/tmp/plan.json"
 	containerRun    = "/tmp/replica.json"
@@ -32,17 +39,18 @@ const (
 
 var runProcessNames = []string{"replica", "nats n1", "nats n2", "nats n3"}
 
-// TestPace replays the staged day's first minute into three nats-server processes and runs the replica that
-// owns every slice in a container of the test's Docker, held to 2 CPUs and 8 GiB on the runner's network,
-// where it reaches the rig on loopback. Every slice must pass the minute, with each copy stored once.
+// TestPace replays one minute of made-up mail into three nats-server processes, each in a container of the
+// test's Docker, and runs the replica that owns every slice in a fourth, held to 2 CPUs and 8 GiB. They meet
+// on that Docker's bridge, since CI's Docker lets no container reach the runner. Every slice must pass the
+// minute, with each copy stored once.
 // It writes record.json.gz before it judges the run, and then result.json, summary.txt, the times of each
-// copy and message, and the logs to the test's outputs. "pace run" plays the measured loads.
+// copy and message, and the logs to the test's outputs, beside the day that it played. "pace run" plays the
+// measured loads.
 func TestPace(t *testing.T) {
 	testbridge.RequireReaperOff(t)
 	image := required(t, "PACE_REPLICA_IMAGE", "the target passes the replica image's tag")
-	inputs := required(t, "RT_INPUTS", "a run on the build service passes the staged day with --input "+replayInput+"=<object>#<generation>@<sha256>")
 	out := required(t, "TEST_UNDECLARED_OUTPUTS_DIR", "Bazel gives every test a directory of outputs")
-	cfg := Config{Standing: StandingWithin, Server: testimage.Runfile(t, "PACE_NATS_SERVER"), Replay: filepath.Join(inputs, replayInput), Dir: t.TempDir(), Out: out, QuietOpen: 1, Mailboxes: EmptyMailboxes}
+	cfg := Config{Standing: StandingWithin, Word: rand.Text(), Replay: madeMinute(t, filepath.Join(out, "made-day.zst")), Out: out, QuietOpen: 1, Mailboxes: EmptyMailboxes}
 	var err error
 	if cfg.Arrangement, err = Arrange(fanouttest.Smoke, false, 0); err != nil {
 		t.Fatal(err)
@@ -54,7 +62,10 @@ func TestPace(t *testing.T) {
 	ctx, cancel := context.WithDeadline(t.Context(), deadline.Add(-collect/3))
 	defer cancel()
 
-	rec := &Record{Result: Result{Args: os.Args[1:], Commit: os.Getenv("GITHUB_SHA"), Replica: Replica{Image: image}}}
+	if cfg.Members, err = serverContainers(ctx, t, image, testimage.Runfile(t, "PACE_NATS_SERVER"), cfg.Word); err != nil {
+		t.Fatal(err)
+	}
+	rec := &Record{Result: Result{Args: os.Args[1:], Replica: Replica{Image: image}}}
 	r := &rec.Result
 	giveUp := min(GiveUp(cfg.Arrangement, cfg.Standing), time.Until(deadline.Add(-collect)))
 	r.Replica.GiveUpSeconds = giveUp.Seconds()
@@ -77,6 +88,32 @@ func required(t *testing.T, name, why string) string {
 		t.Fatalf("%s is empty: %s", name, why)
 	}
 	return value
+}
+
+func serverContainers(ctx context.Context, t *testing.T, image, server, word string) ([]string, error) {
+	addresses, errs := make([]string, 3), make([]error, 3)
+	var wg sync.WaitGroup
+	for i := range addresses {
+		wg.Go(func() {
+			ctr, err := testcontainers.Run(ctx, image,
+				testcontainers.WithEntrypoint("/bin/sh", "-c"),
+				testcontainers.WithCmd(`exec /usr/local/bin/pace server -listen="$(hostname -i):`+serverPort+`" -dir=/rig -nats-server=`+containerServer),
+				testcontainers.WithEnv(map[string]string{"PACE_WORD": word}),
+				testcontainers.WithFiles(testcontainers.ContainerFile{HostFilePath: server, ContainerFilePath: containerServer, FileMode: 0o755}),
+				testcontainers.WithWaitStrategy(wait.ForLog("pace server: answers at")),
+				testbridge.NoPublish(),
+			)
+			testcontainers.CleanupContainer(t, ctr)
+			if err != nil {
+				errs[i] = fmt.Errorf("start the container of server %d: %w", i+1, err)
+				return
+			}
+			address, err := testbridge.Address(ctx, ctr, dockerBridge)
+			addresses[i], errs[i] = net.JoinHostPort(address, serverPort), err
+		})
+	}
+	wg.Wait()
+	return addresses, errors.Join(errs...)
 }
 
 type containerReplica struct {
@@ -102,7 +139,6 @@ func (c containerReplica) start(ctx context.Context, plan fanouttest.ReplicaConf
 			host.NanoCPUs = BoundCPUs * 1_000_000_000
 			host.Memory = BoundBytes
 			host.MemorySwap = BoundBytes
-			host.NetworkMode = "host"
 		}),
 		testbridge.NoPublish(),
 	)
