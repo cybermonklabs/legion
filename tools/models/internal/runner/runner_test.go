@@ -457,9 +457,11 @@ func TestDeclaredFaultsAreCheckedAgainstThePropertiesARunLeavesOut(t *testing.T)
 	for _, run := range []struct {
 		name               string
 		depths, properties []string
+		leg                string
 	}{
-		{"--property leaves it out", nil, []string{"agrees"}},
-		{"the depth leaves it out", []string{"deep"}, nil},
+		{"--property leaves it out", nil, []string{"agrees"}, ""},
+		{"the depth leaves it out", []string{"deep"}, nil, ""},
+		{"a leg leaves it out", nil, nil, "go-tests"},
 	} {
 		for _, tc := range []struct {
 			name   string
@@ -474,8 +476,14 @@ func TestDeclaredFaultsAreCheckedAgainstThePropertiesARunLeavesOut(t *testing.T)
 				m = withOtherGoFault(t, s, m)
 				m.Properties = append(m.Properties, manifest.Property{Name: "alsoAgrees", Kind: "hold", GoTest: "comparison", Depths: run.depths})
 				m.Faults[1].Violates = "alsoAgrees"
+				stages := []string{"go-tests"}
+				if run.leg != "" {
+					depth := m.Depths["ci"]
+					depth.Legs = []manifest.Leg{{Name: run.leg, Stages: stages, Properties: []string{"agrees"}}}
+					m.Depths, stages = map[string]manifest.Depth{"ci": depth}, nil
+				}
 				models, err := selection.Select(t.Context(), s.Root, []manifest.Model{m},
-					selection.Options{Models: []string{m.ID}, Properties: run.properties, Depth: "ci", Stages: []string{"go-tests"}, Jobs: 1}, nil, io.Discard)
+					selection.Options{Models: []string{m.ID}, Properties: run.properties, Depth: "ci", Leg: run.leg, Stages: stages, Jobs: 1}, nil, io.Discard)
 				if err != nil {
 					t.Fatal(err)
 				}
