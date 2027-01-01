@@ -68,6 +68,7 @@ import {
   released,
   rightsChanged,
   sent,
+  standsSince,
   superseded,
   take,
   verbOf,
@@ -799,7 +800,9 @@ class Step {
       const watched = watch(silent, this.#serviceWaits(), this.#now);
       if (watched.news?.kind === "moves") this.#tell({ kind: "answers" });
       else if (watched.news?.kind === "stands") {
-        this.#tell({ kind: "silent", since: watched.news.of.since });
+        const { since } = watched.news.of;
+        this.#tell({ kind: "silent", since });
+        this.#set({ lease: standsSince(lease, since) });
       }
       this.#watched(watched);
       this.#set({ silent: watched.still });
