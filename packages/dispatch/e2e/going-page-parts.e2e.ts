@@ -3,9 +3,9 @@
  *  approves and undoes, and the chip that says how the run stands while the bar is closed. */
 import { createIssue, createProject, createProjectDocument, getIssue } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
+import { bar, box, closeBar, needsStandIns, openBar, shots } from "./going-plan-helpers";
 import { pressOnceTheShellListens } from "./keyboard";
-import { modKey } from "./keyboard-palette";
-import { expect, type Locator, type Page, type TestInfo, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 const RUN_READ = "**/api/v2/going-runs/*";
 
@@ -16,6 +16,7 @@ interface PlanRowFixture {
   readonly arguments: Record<string, unknown>;
   readonly before: Record<string, unknown>;
   readonly class: string;
+  readonly editable?: readonly string[];
   readonly fields: readonly string[];
   readonly issue?: string;
   readonly item: string;
@@ -23,14 +24,8 @@ interface PlanRowFixture {
   readonly row: number;
   readonly state: string;
   readonly tool: string;
-}
-
-function bar(page: Page): Locator {
-  return page.getByRole("dialog", { name: "Search" });
-}
-
-function box(page: Page): Locator {
-  return bar(page).getByRole("combobox");
+  readonly undoable: boolean;
+  readonly values?: readonly Record<string, unknown>[];
 }
 
 function pageBar(page: Page): Locator {
@@ -46,16 +41,6 @@ function drawnAt(page: Page, key: string): Locator {
     `[data-issue-row="${key}"] [data-testid="going-planned"], ` +
       `[data-board-card="${key}"] [data-testid="going-planned"]`
   );
-}
-
-async function openBar(page: Page): Promise<void> {
-  await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
-  await expect(bar(page), "the bar after Ctrl+K").toBeVisible();
-}
-
-async function closeBar(page: Page): Promise<void> {
-  await page.keyboard.press("Escape");
-  await expect(bar(page), "the bar after Escape").toBeHidden();
 }
 
 async function readTheRunAgain(page: Page): Promise<void> {
@@ -90,19 +75,6 @@ async function fontOnThePage(page: Page): Promise<{ family: string; loaded: bool
   }, FONT);
 }
 
-async function shoot(page: Page, testInfo: TestInfo, name: string): Promise<void> {
-  for (const colorScheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme });
-    const path = testInfo.outputPath(`${name}-${testInfo.project.name}-${colorScheme}.png`);
-    await page.screenshot({ fullPage: true, path });
-    await testInfo.attach(`${name} ${testInfo.project.name} ${colorScheme}`, {
-      contentType: "image/png",
-      path,
-    });
-  }
-  await page.emulateMedia({ colorScheme: "light" });
-}
-
 async function standIn(
   page: Page,
   change: (run: Record<string, unknown>) => Record<string, unknown>
@@ -130,10 +102,7 @@ function planOf(run: Record<string, unknown>, rows: readonly PlanRowFixture[]): 
 test("the issue list draws a waiting plan at its rows, and the page's bar lands and undoes them @phone", async ({
   page,
 }, testInfo) => {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
-  );
+  needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   const rigging = (await createIssue({ project: "CORE", title: "Rigging inspection" })).key;
@@ -161,7 +130,7 @@ test("the issue list draws a waiting plan at its rows, and the page's bar lands 
 
   const font = await fontOnThePage(page);
   expect(font.family, `the page's font family, which was ${font.family}`).toContain("Inter");
-  await shoot(page, testInfo, "page-parts-review");
+  await shots(page, testInfo, "page-parts-review");
 
   const approve = pageBar(page).getByRole("button", { name: /^Approve/u });
   await expect(approve, "Approve on the page bar once the plan can be read").not.toHaveAttribute(
@@ -179,7 +148,7 @@ test("the issue list draws a waiting plan at its rows, and the page's bar lands 
     })
     .toBe(1);
   expect(await getIssue(rigging).then((issue) => issue.priority)).toBe(1);
-  await shoot(page, testInfo, "page-parts-made");
+  await shots(page, testInfo, "page-parts-made");
 
   await page.mouse.move(2, 2);
   await expect(page.locator("#ref-preview"), "a hover card over the page bar").toHaveCount(0);
@@ -191,16 +160,13 @@ test("the issue list draws a waiting plan at its rows, and the page's bar lands 
       message: "the hull issue's priority after Undo",
     })
     .toBeNull();
-  await shoot(page, testInfo, "page-parts-undone");
+  await shots(page, testInfo, "page-parts-undone");
 });
 
 test("the board and both issue pages draw the plan where the issue stands @phone", async ({
   page,
 }) => {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
-  );
+  needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   await setDecisions({ picks: { [`priority:${hull}`]: "1" }, yes: ["op:priority"] });
@@ -234,10 +200,7 @@ test("the board and both issue pages draw the plan where the issue stands @phone
 test("the new issue page draws the plan under its header, in Dispatch's own font", async ({
   page,
 }) => {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
-  );
+  needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   await setDecisions({ picks: { [`priority:${hull}`]: "1" }, yes: ["op:priority"] });
@@ -278,10 +241,7 @@ test("the new issue page draws the plan under its header, in Dispatch's own font
 test("the Children tab and a document page draw the plan's rows that belong to them", async ({
   page,
 }) => {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
-  );
+  needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   const made = await createProjectDocument("CORE", {
@@ -289,6 +249,9 @@ test("the Children tab and a document page draw the plan's rows that belong to t
     name: "The sextant rota",
   });
   const rota = made.artifact.id;
+  const rotaOps = [
+    { find: "The rota is on Monday.", op: "replace", with: "The rota moves to Tuesday." },
+  ];
   await setDecisions({ picks: { [`priority:${hull}`]: "1" }, yes: ["op:priority"] });
 
   await standIn(page, (run) => ({
@@ -296,38 +259,58 @@ test("the Children tab and a document page draw the plan's rows that belong to t
     plan: planOf(run, [
       {
         after: { parent: hull, title: "Parse the footnotes" },
-        arguments: {},
+        arguments: {
+          body: { parent: hull, project: "CORE", title: "Parse the footnotes" },
+          method: "POST",
+          path: "/api/v2/issues",
+        },
         before: {},
         class: "create_plain",
-        fields: ["title"],
+        editable: ["title"],
+        fields: ["issue"],
         item: "CORE",
         needs: [],
         row: 0,
         state: "waiting",
-        tool: "dispatch_create_issue",
+        tool: "dispatch",
+        undoable: true,
       },
       {
-        after: {
-          diff: [
-            "--- a/rota.md",
-            "+++ b/rota.md",
-            "@@ -1,2 +1,2 @@",
-            "-The rota is on Monday.",
-            "+The rota moves to Tuesday.",
-          ].join("\n"),
-          summary: "The rota moves to Tuesday.",
-          title: "The sextant rota",
+        after: { ops: rotaOps, summary: "The rota moves to Tuesday." },
+        arguments: {
+          body: { ops: rotaOps, summary: "The rota moves to Tuesday." },
+          method: "POST",
+          path: `/api/v2/artifacts/${rota}/edits`,
         },
-        arguments: {},
         before: {},
-        class: "document",
-        fields: ["text"],
-        issue: hull,
-        item: rota,
+        class: "call",
+        editable: ["summary"],
+        fields: ["ops", "summary"],
+        item: `/api/v2/artifacts/${rota}/edits`,
         needs: [],
         row: 1,
         state: "waiting",
-        tool: "dispatch_edit_document",
+        tool: "dispatch",
+        undoable: true,
+        values: [
+          {
+            editable: false,
+            in: "path",
+            label: "document",
+            name: "id",
+            shown: "The sextant rota",
+            type: "string",
+            value: rota,
+          },
+          { editable: false, in: "body", label: "change", name: "ops", value: rotaOps },
+          {
+            editable: true,
+            in: "body",
+            name: "summary",
+            type: "string",
+            value: "The rota moves to Tuesday.",
+          },
+        ],
       },
     ]),
   }));
@@ -372,17 +355,14 @@ test("the Children tab and a document page draw the plan's rows that belong to t
   );
   const oldWords = drawnDocument.getByText("The rota is on Monday.");
   await expect(oldWords, "the old words before the change is opened").toBeHidden();
-  await drawnDocument.getByText("The full change").click();
+  await drawnDocument.getByText("Show the change: 1 line out, 1 line in").click();
   await expect(oldWords, "the old words of the document's change").toBeVisible();
 });
 
 test("a chip on a page that draws no row says how the run stands, and opens it", async ({
   page,
 }) => {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
-  );
+  needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   await setDecisions({ picks: { [`priority:${hull}`]: "1" }, yes: ["op:priority"] });

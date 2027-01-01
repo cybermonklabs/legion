@@ -15,7 +15,7 @@ import { whoAmIQuery } from "../../../api/queries";
 import { askOpenRun, runGoingOn } from "../open-ask";
 import { usePanelCovers } from "../panel/panel-covers";
 import { panelRun, panelState, subscribePanel } from "../panel/panel-store";
-import { choicesFit, type Ticks } from "../plan-card/plan-review";
+import { type Choices, choicesFit } from "../plan-card/plan-review";
 import { planTitle } from "../plan-card/plan-rows";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { runEnded, runGone } from "../plan-card/run-api";
@@ -35,16 +35,24 @@ import { type ChipKind, chipKind, chipWord } from "./going-words";
 import { PagePlanBar } from "./PagePlanBar";
 import { setPagePlan, useDrawnOnPage } from "./page-plan";
 import { RunChip } from "./RunChip";
-
-const NO_TICKS: Ticks = {};
+import { type NoticeHold, useHeldNotice } from "./useHeldNotice";
 
 const BAR_PHASES: Readonly<Record<string, true>> = { landing: true, result: true, review: true };
 
 type DrewHere = { readonly named: string; readonly path: string } | undefined;
 
-function ticksOf(id: string | undefined, plan: ChangePlan | undefined): Ticks {
+const NO_CHOICES: Pick<Choices, "edits" | "ticks" | "values"> = {
+  edits: {},
+  ticks: {},
+  values: {},
+};
+
+function choicesOf(
+  id: string | undefined,
+  plan: ChangePlan | undefined
+): Pick<Choices, "edits" | "ticks" | "values"> {
   const kept = keptChoices(id);
-  return kept !== undefined && plan !== undefined && choicesFit(kept, plan) ? kept.ticks : NO_TICKS;
+  return kept !== undefined && plan !== undefined && choicesFit(kept, plan) ? kept : NO_CHOICES;
 }
 
 const URGENCY: Readonly<Record<ChipKind, number>> = {
@@ -146,13 +154,12 @@ function useEndNotice(
   id: string | undefined,
   kind: ChipKind | undefined,
   quiet: boolean
-): { readonly hold: (held: boolean) => void; readonly shown: boolean } {
+): { readonly hold: NoticeHold; readonly shown: boolean } {
   const before = useRef<{ readonly id: string | undefined; readonly kind: ChipKind | undefined }>({
     id: undefined,
     kind: undefined,
   });
   const [notice, setNotice] = useState<string | undefined>(undefined);
-  const [held, setHeld] = useState(false);
   useEffect(() => {
     const was = before.current;
     before.current = { id, kind };
@@ -160,12 +167,8 @@ function useEndNotice(
     if (was.id === id && was.kind === "working") setNotice(`${id}:${kind}`);
   }, [id, kind, quiet]);
   const shown = !quiet && notice !== undefined && notice === `${id}:${kind}`;
-  useEffect(() => {
-    if (!shown || held) return;
-    const timer = window.setTimeout(() => setNotice(undefined), END_NOTICE_MS);
-    return () => window.clearTimeout(timer);
-  }, [held, shown]);
-  return { hold: setHeld, shown };
+  const hold = useHeldNotice(shown, END_NOTICE_MS, () => setNotice(undefined));
+  return { hold, shown };
 }
 
 function RunOnPage({
@@ -203,10 +206,12 @@ function RunOnPage({
     runGoingOn(goesOn);
     return () => runGoingOn(undefined);
   }, [goesOn]);
-  const ticks = ticksOf(id, plan);
+  const { edits, ticks, values } = choicesOf(id, plan);
   useEffect(() => {
-    setPagePlan(id === undefined || plan === undefined ? undefined : { plan, runId: id, ticks });
-  }, [id, plan, ticks]);
+    setPagePlan(
+      id === undefined || plan === undefined ? undefined : { edits, plan, runId: id, ticks, values }
+    );
+  }, [edits, id, plan, ticks, values]);
   useEffect(() => () => setPagePlan(undefined), []);
   const drawn = useDrawnOnPage();
   const { pathname } = useLocation();
@@ -230,7 +235,7 @@ function RunOnPage({
           approve: live.approve,
           busy: live.local.busy,
           drawn: drawn.length,
-          edits: live.edits,
+          edits,
           onOpen: () => {
             askOpenRun(id, "bar");
             onOpen();
@@ -243,6 +248,7 @@ function RunOnPage({
           ticks,
           undo: run.undoable ? live.undoRun : undefined,
           undone: live.undo,
+          values,
         }}
       />
     );
@@ -252,11 +258,11 @@ function RunOnPage({
   if (kind === undefined || word === undefined) return null;
   const shown = (
     <RunChip
+      hold={notice.hold}
       kind={kind}
       more={ranked.more}
       notice={notice.shown ? NOTICE_WORDS[kind] : undefined}
       onDismiss={runEnded(run.state) ? () => forgetRun(id) : undefined}
-      onHold={notice.hold}
       onOpen={() => {
         askOpenRun(id, "bar");
         onOpen();

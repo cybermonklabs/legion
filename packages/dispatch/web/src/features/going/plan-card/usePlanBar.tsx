@@ -772,7 +772,7 @@ export function restingModel(
     enterApproves:
       live.readable &&
       local.busy === undefined &&
-      approveHeld(plan?.rows ?? [], live.ticks, live.edits) === undefined,
+      approveHeld(plan?.rows ?? [], live.ticks, live.edits, live.values) === undefined,
     failure:
       live.failure === undefined
         ? undefined
@@ -952,7 +952,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setLevelOf(run.id);
     setLevel(run.level);
   }
-  const savedMode = useQuery(approvalModeQuery(input.login));
+  // Only a bar whose agent can change things offers a run, so only it reads the saved mode.
+  const savedMode = useQuery(approvalModeQuery(input.canChange ? input.login : undefined));
   // A run in the conversation, or a start on its way, shows the mode it went with until the person
   // chooses one.
   const mode = modeNow(chosenMode ?? run?.mode ?? shown?.ticket.mode, savedMode);
@@ -1109,7 +1110,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     busy: local.busy !== undefined,
     drawn: shownKey !== undefined && drawnKey === shownKey,
     gone,
-    held: approveHeld(plan?.rows ?? [], live.ticks, live.edits),
+    held: approveHeld(plan?.rows ?? [], live.ticks, live.edits, live.values),
     lost: live.lost !== undefined,
     read: now,
     readable: live.readable,

@@ -4308,7 +4308,7 @@ test("the new issue page draws a waiting plan's changes under its header", async
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     act(() => {
-      setPagePlan({ plan, runId: "run-1", ticks: {} });
+      setPagePlan({ edits: {}, plan, runId: "run-1", ticks: {}, values: {} });
     });
     const drawn = await screen.findByTestId("going-planned");
     expect(drawn).toHaveTextContent("Priority");

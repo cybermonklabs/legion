@@ -90,9 +90,10 @@ const fewerChanges = "None: `request` asks for fewer than %d changes."
 // likelihood do not lose to none. The first call also asks whether the words ask for more than one write.
 // When they do, one further call shows the write chosen for the first change and asks, for each
 // change up to the fourth, which write makes it, among every write and the answer that there is no
-// such change; these questions do not wait on each other's answers. The changes end at the first
-// that is no such change. A write chosen for an earlier change may make a later one too, and is
-// then not chosen twice.
+// such change; these questions do not wait on each other's answers. Each change whose chosen write
+// is more likely than that there is no such change is kept, also after an earlier change that
+// answered there is none, since the questions are asked apart and one can miss a change another
+// finds. A write chosen for an earlier change may make a later one too, and is then not chosen twice.
 func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
 	chosen, _, err := chooseWrites(ctx, source, request, catalogue)
 	return chosen, err
@@ -151,11 +152,9 @@ func (c chooser) choose() ([]string, []string, error) {
 			return nil, nil, err
 		}
 		for number := 2; number <= maxWrites; number++ {
-			next := later.pick(changeID(number))
-			if next == noRoute {
-				break
+			if next := later.pick(changeID(number)); next != noRoute {
+				changes = append(changes, next)
 			}
-			changes = append(changes, next)
 		}
 	}
 	var chosen []string

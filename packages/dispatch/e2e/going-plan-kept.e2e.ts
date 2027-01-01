@@ -148,7 +148,7 @@ test("a kept plan opened on another page plans its follow-up for the page it was
   expect(sent, "the page each request was made on").toHaveLength(2);
   expect(sent[1], "the follow-up's page, which is the page the plan was made on").toEqual(sent[0]);
   await expect(
-    planRow(bar(page).getByRole("region", { name: "Plan" }), bollard),
+    planRow(bar(page).getByRole("region", { name: "Plan" }).last(), bollard),
     "the follow-up's row, on the issue the plan was made for"
   ).toBeVisible();
   expect(await priorityOf(fender), "the issue whose page the plan was reopened on").toBeNull();
