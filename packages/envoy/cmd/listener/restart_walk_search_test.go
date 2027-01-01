@@ -445,7 +445,7 @@ func walkRestarts(t *testing.T, mode walkMode) {
 	case choices < walkChoices:
 		t.Logf("%d choices are fewer than the test's %d, so no floor holds the number of states", choices, walkChoices)
 	case len(s.states) < floor:
-		t.Errorf("the walk reached %d states, want at least %d", len(s.states), floor)
+		t.Errorf("the walk reached %d states, want at least %d: either its key takes two states for one, or fewer can be reached now and walkFloors goes down with them", len(s.states), floor)
 	}
 	t.Logf("%d states, %d events played, at most %d choices and %d events in an order", len(s.states), s.played, choices, s.longest)
 	s.reports(t)
