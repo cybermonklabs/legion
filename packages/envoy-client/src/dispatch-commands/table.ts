@@ -50,6 +50,7 @@ import {
   issueCommand,
   issuesCommand,
   issueUpdateCommand,
+  issueUpdateDryRun,
   relatedCommand,
   searchCommand,
 } from "./issues";
@@ -121,7 +122,7 @@ function readingOnSession(
 
 export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_issue: acting(issueCommand),
-  dispatch_issue_update: acting(issueUpdateCommand),
+  dispatch_issue_update: { ...acting(issueUpdateCommand), dryRun: issueUpdateDryRun },
   dispatch_issue_blocker_add: acting(issueBlockerAddCommand),
   dispatch_issue_blocker_remove: acting(issueBlockerRemoveCommand),
   dispatch_claim: acting(claimCommand),

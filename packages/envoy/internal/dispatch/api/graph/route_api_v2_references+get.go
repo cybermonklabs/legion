@@ -14,12 +14,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  core.ReadNoHistoryNoted("Writes nothing itself. With an after position, readReferences waits on the event horizon; the observation may persist event_horizon through writePersisted on its own context, as with since on /api/v1. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."),
 		Description: "Edges of one node in the reference graph: to=<dispatch ref> its backlinks or from=<dispatch ref> its " +
 			"links, exactly one (400 INVALID_REFERENCE); kind=<kind>,<kind>... keeps those edge kinds, and a kind this build " +
-			"does not emit is listed in unknown_kinds beside the page rather than refused. dependency_kind=build or runtime " +
-			"keeps the depends_on edges of that kind alone, and each depends_on edge between components answers its kind as " +
-			"dependency_kind. within=true with to=<issue> reads the edges that end at the issue or at a document, an ask, a comment " +
+			"does not emit is listed in unknown_kinds beside the page rather than refused. Some edges have two names, and " +
+			"kind takes either: needs for a blocked_by between issues and a depends_on between components, part_of for a " +
+			"child_of and for a document's attached_to, and replies_to for a comment's answers. Each edge comes once, under the " +
+			"name kind holds, and under the older one (blocked_by, depends_on, child_of, attached_to, answers) where kind holds " +
+			"both or is absent; a reply to the first comment of a thread comes as replies_to there, not as answers. " +
+			"dependency_kind=build or runtime " +
+			"keeps the depends_on edges of that kind alone, under either name, and each of them between components answers its " +
+			"kind as dependency_kind. within=true with to=<issue> reads the edges that end at the issue or at a document, an ask, a comment " +
 			"or a message of it, or at a block of one, and at names the node such an edge ends at, left out where it ends at the issue itself. " +
 			"It takes kind=prevented_by,part_of or one of the two, where part_of is the place of a lens or a constraint and not that of a " +
-			"block in its document; no kind, another kind, from, or a to that is no issue is 400 INVALID_REFERENCE. " +
+			"block, a document or a child issue; no kind, another kind, from, or a to that is no issue is 400 INVALID_REFERENCE. " +
 			"With no kind, an ask's backlinks " +
 			"leave out its own replies and parts, and a document's, an ask's, a comment's or a message's leave out part_of. " +
 			"Position: source_seq, the mention's publication position in events.id. A late block index publishes an unlisted " +
