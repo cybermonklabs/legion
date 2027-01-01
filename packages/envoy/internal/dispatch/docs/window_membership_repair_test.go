@@ -123,6 +123,8 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 	}
 }
 
+const eventsCausedByMigration = 20270101082900
+
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
 // owners still wait for the repair, and while one of its calls runs. The repair then finds texts that
 // the window writer put into embeddings before, and it must leave each window with its vector or in
@@ -132,6 +134,16 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
+	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration}); err != nil {
+		t.Fatalf("add the column that this build's append of an event writes: %v", err)
+	}
+	for _, later := range []int{20261231131700, 20270101132051} {
+		migration, err := store.MigrationText(later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		membershipExec(t, database, migration)
+	}
 	service := blockIndexServiceOn(t, database)
 	embedding := embedqueue.DevDepsForTest(database)
 	membershipExec(t, database, `update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
@@ -214,8 +226,19 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	if err := testwait.Receive(t, "the repair's call that was open when the triggers stopped", spanning); err != nil {
 		t.Fatal(err)
 	}
+	membershipExec(t, database, `drop table document_version_totals`)
+	membershipExec(t, database, `alter table artifact_version_forms drop column schema_digest`)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("run the migrations after the one that stops the triggers: %v", err)
+	}
+	if left := membershipReasons(t, database); len(left) == 0 {
+		t.Fatal("no owner waits for the repair when the older upkeep goes")
+	}
+	if _, err := database.RetireSearchUpkeep(ctx); err != nil {
+		t.Fatalf("drop the older upkeep beside the repair: %v", err)
+	}
+	if standing, err := store.RetiredUpkeepStanding(ctx, database.Pool); err != nil || len(standing) != 0 {
+		t.Fatalf("after the removal %q of the older upkeep stand, %v", standing, err)
 	}
 	finishMembership(t, database, service)
 	if got := searchableWindows(t, database); !slices.Equal(got, want) {
@@ -1232,7 +1255,11 @@ func TestTheWindowMembershipRepairEndsBesideADocumentTheIndexLeavesOwed(t *testi
 // is not stored yet, so it proves no document unchanged. A stored change decides at once.
 func TestWindowMembershipRepairWaitsForTheRoomOfAnUnchangedDocument(t *testing.T) {
 	t.Parallel()
-	for name, changed := range map[string]bool{"no change": false, "a later change of content": true} {
+	for name, tc := range map[string]struct{ changed, behind bool }{
+		"no change":                 {},
+		"a later change of content": {changed: true},
+		"an index that is behind":   {behind: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			database, service := blockIndexService(t)
@@ -1241,24 +1268,30 @@ func TestWindowMembershipRepairWaitsForTheRoomOfAnUnchangedDocument(t *testing.T
 			settle(t, database, document)
 			storeSpacedOlder(t, database, document)
 			newRoomPeer(t, service, document, 1, reuseAlice, nil)
-			if changed {
+			if tc.changed {
 				membershipExec(t, database, laterChangeOfContent, document)
+			}
+			if tc.behind {
+				membershipExec(t, database, `update document_block_versions set version = null where artifact_id = $1`, document)
 			}
 			membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
 
 			settled, err := service.repairWindowOwner(t.Context(), "document", document)
 			want := ""
-			if changed {
+			if tc.changed {
 				want = string(refusedIndex)
 			}
-			if reason, listed := membershipReasons(t, database)[document]; settled || !listed || reason != want || (err != nil) != changed {
+			if reason, listed := membershipReasons(t, database)[document]; settled || !listed || reason != want || (err != nil) != tc.changed {
 				t.Fatalf("beside the open room the repair answered %t, %v and lists the document %t with the reason %q, want it listed with %q", settled, err, listed, reason, want)
 			}
-			if changed {
+			if tc.changed {
 				return
 			}
 			if err := service.Evict(t.Context(), document); err != nil {
 				t.Fatalf("close the document's room: %v", err)
+			}
+			if tc.behind {
+				reconcileBlockIndex(t, service, "")
 			}
 			if settled, err := service.repairWindowOwner(t.Context(), "document", document); err != nil || !settled {
 				t.Fatalf("after the room closed the repair answered %t, %v, want the document settled", settled, err)

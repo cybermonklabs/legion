@@ -34,6 +34,7 @@ const (
 	jobNATSAccess
 	jobGitHubCallReceipts
 	jobCallerShares
+	jobCommitStamps
 	jobGitHubRatePublisher
 	jobPrivateProjects
 	jobDatabaseSampler
@@ -65,17 +66,21 @@ const (
 	jobOwedIndexBuild
 	jobIndexBuildOverdueCheck
 	jobSearchIndexCompaction
+	jobSearchPagesWarm
 	jobMergeWindowJournalPrune
 	jobSettlementResumption
 	jobTermStatisticsRefresh
+	jobSearchItemLengths
 	jobTaskProgressReconciliation
 	jobReferenceExcerptReconciliation
 	jobCompactionSweep
 	jobDisplayTreeFill
 	jobVersionPass
+	jobVersionWords
 	jobHNSWFreeze
 	jobEditNotices
 	jobBlockIndexReconciliation
+	jobObjectNodes
 	jobRefsFormsReconciliation
 	jobIssueAskRepair
 	jobGitHubReadsCopy
@@ -96,13 +101,11 @@ const (
 	jobPushSender
 	jobDeliveryIntakes
 	jobLegionIntake
-	jobSearchCoverageCounts
 	jobSearchCoverageReport
 	jobSearchUpkeep
 	jobSearchUpkeepRecount
 	jobSuggestionOutcomeSweep
 	jobCheckStates
-	jobDeliveryChangesAge
 	jobMaintenanceSweep
 	jobDeliveryResume
 	jobRegistryPrune
@@ -134,6 +137,7 @@ var jobs = [...]struct {
 	jobNATSAccess:                     {"NATS access", workerRole, nil, nil},
 	jobGitHubCallReceipts:             {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
+	jobCommitStamps:                   {"commit stamps", roles.All, nil, nil},
 	jobGitHubRatePublisher:            {"GitHub rate publisher", roles.All, nil, nil},
 	jobPrivateProjects:                {"private projects", roles.All, nil, nil},
 	jobDatabaseSampler:                {"database sampler", roles.All, nil, nil},
@@ -165,17 +169,21 @@ var jobs = [...]struct {
 	jobOwedIndexBuild:                 {"owed index build", workerRole, nil, nil},
 	jobIndexBuildOverdueCheck:         {"index build overdue check", roles.All, nil, nil},
 	jobSearchIndexCompaction:          {"search index compaction", workerRole, nil, []string{"search-index-compaction"}},
+	jobSearchPagesWarm:                {"search pages warm-up", workerRole, nil, []string{"search-pages-warm"}},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
 	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}, []string{"search-term-stats"}},
+	jobSearchItemLengths:              {"search item lengths", workerRole, nil, []string{"search-item-lengths"}},
 	jobTaskProgressReconciliation:     {"task progress reconciliation", workerRole, nil, nil},
 	jobReferenceExcerptReconciliation: {"reference excerpt reconciliation", workerRole, []string{"reference excerpts"}, []string{docs.ReferenceExcerptLease}},
 	jobCompactionSweep:                {"compaction sweep", workerRole, []string{"document compaction"}, []string{"document-compaction"}},
 	jobDisplayTreeFill:                {"display tree fill", workerRole, []string{"text tree fill"}, []string{"text-tree-fill"}},
 	jobVersionPass:                    {"version pass", workerRole, nil, nil},
+	jobVersionWords:                   {"version words", workerRole, nil, []string{"version-words:"}},
 	jobHNSWFreeze:                     {"HNSW freeze", workerRole, []string{"HNSW freeze"}, []string{hnswfreeze.Lease}},
 	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}, []string{"edit-notices"}},
 	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}, []string{docs.BlockIndexLease}},
+	jobObjectNodes:                    {"object nodes", workerRole, []string{"object nodes"}, []string{docs.ObjectNodesLease}},
 	jobRefsFormsReconciliation:        {"refs forms reconciliation", workerRole, []string{"refs forms"}, []string{docs.RefsFormsLease}},
 	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}, []string{"issue-ask-repair"}},
 	jobGitHubReadsCopy:                {"GitHub reads copy", workerRole, nil, nil},
@@ -196,13 +204,11 @@ var jobs = [...]struct {
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
 	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
-	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
 	jobSearchCoverageReport:           {"search coverage report", workerRole, []string{"search coverage report"}, []string{embedqueue.ReportLease}},
 	jobSearchUpkeep:                   {"search upkeep", workerRole, upkeep.LeaseCallers(), []string{upkeep.HoldName}},
 	jobSearchUpkeepRecount:            {"search upkeep recount", workerRole, nil, nil},
 	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
 	jobCheckStates:                    {"check states settler", workerRole, []string{"check states"}, []string{"check-states:"}},
-	jobDeliveryChangesAge:             {"delivery changes age", workerRole, nil, nil},
 	jobMaintenanceSweep:               {"maintenance sweep", workerRole, []string{"maintenance sweep"}, []string{"suggestion-outcomes"}},
 	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}, []string{conversations.DeliveryResumeLease}},
 	jobRegistryPrune:                  {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},
@@ -315,7 +321,7 @@ func waitForJob(done <-chan struct{}) {
 }
 
 func logProcessRoles(ctx context.Context, boot bootConfig, callers int, process string) {
-	var attrs [12]slog.Attr
+	var attrs [14]slog.Attr
 	fields := append(attrs[:0], slog.String("roles", boot.Roles.String()))
 	defaults := store.DefaultPoolSizes(boot.Roles)
 	pools := defaults.Settings()
@@ -328,7 +334,10 @@ func logProcessRoles(ctx context.Context, boot bootConfig, callers int, process 
 			fields = append(fields, slog.Int(override.LogKey, *size))
 		}
 	}
+	requests, system := store.SharedPartsFor(boot.Roles, boot.PoolSizes)
 	fields = append(fields,
+		slog.Int("shared_requests", requests),
+		slog.Int("shared_system", system),
 		slog.Int("connections", store.ConnectionsFor(boot.Roles, boot.PoolSizes)),
 		slog.Int("lease_callers", callers),
 		slog.String("process", process),

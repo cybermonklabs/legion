@@ -506,6 +506,7 @@ type recipientPublisher struct {
 func (p *recipientPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 func (p *recipientPublisher) Connected() bool                                  { return true }
 func (p *recipientPublisher) ConnectionChanged() <-chan struct{}               { return p.changed }
+func (*recipientPublisher) AcknowledgedAt(<-chan error) time.Time              { return time.Time{} }
 func (p *recipientPublisher) Probe(time.Duration) error                        { return nil }
 func (p *recipientPublisher) record(subject string, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
@@ -540,7 +541,7 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	defer func() { cancel(); <-done }()
 	testwait.Until(t, "write events published", func() (int, bool) {
 		var pending int
-		if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from events where id = any($1::bigint[]) and published_at is null`, answer.EventIDs).Scan(&pending); err != nil {
+		if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from event_delivery where id = any($1::bigint[]) and published_at is null`, answer.EventIDs).Scan(&pending); err != nil {
 			t.Fatal(err)
 		}
 		return pending, pending == 0
@@ -679,7 +680,8 @@ func TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant(t *t
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !slices.Contains(f.subjects, base+".comment.created") || slices.Contains(f.subjects, base+".marker") {
+	project := contracts.DispatchIssueSubject("RECIP", f.issue, "")
+	if !slices.Contains(f.subjects, project+"comment.created") || slices.Contains(f.subjects, project+"marker") {
 		t.Fatalf("ListInterests subjects = %v", f.subjects)
 	}
 }
@@ -760,6 +762,38 @@ func TestWriteRecipientsLeaveOutTheEventsOfAHiddenProject(t *testing.T) {
 	named("bob", map[string]any{"status": "todo", "reason": "The work waits."})
 }
 
+func TestWriteRecipientsLeaveOutASessionThatGetsNoCopyOfALimitedMembersWrite(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	const withLogin, withoutLogin = "with-login", "without-login"
+	apitest.SeedExec(t, f.db, "make bob a limited member", `insert into people (email, member_kind) values ('bob', 'restricted') on conflict (email) do update set member_kind = excluded.member_kind`)
+	apitest.SeedExec(t, f.db, "let bob see RECIP", `insert into project_access (project_key, principal_kind, principal, added_by) values ('RECIP', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
+	apitest.SeedExec(t, f.db, "let bob see each session", `insert into session_projects (session_id, project_key) select unnest($1::text[]), 'RECIP' on conflict do nothing`,
+		[]string{"recipient", withLogin, withoutLogin})
+	apitest.SeedExec(t, f.db, "record what the sessions' logins named", `insert into agent_sessions (id, person, target_project_keys) values ($1, 'alice', '{RECIP}'), ($2, 'alice', '{OTHER}')`,
+		withLogin, withoutLogin)
+	f.mu.Lock()
+	f.interests = map[string][]string{
+		withLogin:    {"notifications.dispatch.issue." + f.issue + ".>"},
+		withoutLogin: {"notifications.dispatch.issue." + f.issue + ".>"},
+	}
+	f.mu.Unlock()
+	for login, want := range map[string][]string{"alice": {"recipient", withLogin, withoutLogin}, "bob": {withLogin}} {
+		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments",
+			map[string]any{"body": "Who gets this?"}, false, uuid.NewString(), false, login))
+		var sessions []string
+		for _, item := range answer.Items {
+			if item.Kind == "session" {
+				sessions = append(sessions, item.ID)
+			}
+		}
+		slices.Sort(sessions)
+		if !slices.Equal(sessions, want) {
+			t.Errorf("the answer to %s names the sessions %q, want %q", login, sessions, want)
+		}
+	}
+}
+
 // Unmarked events use the current route on replay, not the route at commit.
 func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	t.Parallel()
@@ -770,7 +804,7 @@ func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	firstResponse := f.request(t, http.MethodPost, path, body, false, key, false)
 	first := audienceOf(t, firstResponse)
 	for _, id := range first.EventIDs {
-		unmark(t, f.db, id)
+		storetest.ForgetRecipients(t, f.db, id)
 	}
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:changed' where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
@@ -805,14 +839,14 @@ func TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt(t *testing.T) {
 	f := newRecipientFixture(t)
 	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/messages", map[string]any{"body": "Route can move."}, false, uuid.NewString(), false))
 	for _, id := range answer.EventIDs {
-		unmark(t, f.db, id)
+		storetest.ForgetRecipients(t, f.db, id)
 	}
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:changed' where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
 	}
 	f.comparePublication(t, answer, false)
 	var subjects []string
-	if err := f.db.Pool.QueryRow(t.Context(), `select published_destinations from events where id = $1`, answer.EventIDs[len(answer.EventIDs)-1]).Scan(&subjects); err != nil {
+	if err := f.db.Pool.QueryRow(t.Context(), `select published_destinations from event_delivery where id = $1`, answer.EventIDs[len(answer.EventIDs)-1]).Scan(&subjects); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(subjects, "notifications.agent.changed") {
@@ -927,15 +961,20 @@ func TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk(t *testing.T) {
 	assigned := f.write(t, "/api/v1/issues", map[string]any{
 		"project": "RECIP", "title": "Check the delivery", "assignee": "bob",
 	}, false)["key"].(string)
+	question := map[string]any{"question": "Is the delivery on time?"}
+	asked := f.write(t, "/api/v1/issues/"+assigned+"/asks", question, false)["id"]
 	if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private', owner = 'alice' where key = 'RECIP'`); err != nil {
 		t.Fatalf("make the project private: %v", err)
 	}
 	for _, tc := range []struct {
-		issue string
-		want  []string
-	}{{assigned, nil}, {f.issue, []string{"alice"}}} {
-		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+tc.issue+"/asks",
-			map[string]any{"question": "Is the delivery on time?"}, false, uuid.NewString(), true))
+		path string
+		body map[string]any
+		want []string
+	}{
+		{assigned + "/comments", map[string]any{"body": "It is late.", "ask_id": asked}, nil},
+		{f.issue + "/asks", question, []string{"alice"}},
+	} {
+		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+tc.path, tc.body, false, uuid.NewString(), true))
 		var people []string
 		for _, item := range answer.Items {
 			if item.Kind == "person" && item.State == "inbox" {
@@ -943,7 +982,7 @@ func TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk(t *testing.T) {
 			}
 		}
 		if !answer.Known || !slices.Equal(people, tc.want) {
-			t.Errorf("Inbox recipients of the ask on %s: %v (known=%t), want %v", tc.issue, people, answer.Known, tc.want)
+			t.Errorf("Inbox recipients of the write to %s: %v (known=%t), want %v", tc.path, people, answer.Known, tc.want)
 		}
 	}
 }
@@ -989,6 +1028,25 @@ func TestWriteRecipientsOmitParticipantsWhoLostProjectAccess(t *testing.T) {
 	}
 	if !answer.Known || !slices.Equal(named, []string{alice}) {
 		t.Errorf("Inbox recipients of the reply on the private project: %v (known=%t), want only %s", named, answer.Known, alice)
+	}
+}
+
+func TestAReplyNamesNoPersonWhoOnlySnoozed(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	storetest.LetThreadRowsLackAPart(t, f.db)
+	path := "/api/v1/issues/" + f.issue + "/comments"
+	joined := f.write(t, path, map[string]any{"body": "Is the delivery on time?"}, false)["id"].(string)
+	if response := f.request(t, http.MethodPost, path, map[string]any{"body": "It is.", "reply_to": joined}, false, uuid.NewString(), false, "bob"); response.Code != http.StatusCreated {
+		t.Fatalf("bob's reply: %d %s", response.Code, response.Body.String())
+	}
+	storetest.PlantSnoozeAlone(t, f.db, "bob", "comment", f.comment)
+	for root, want := range map[string]bool{joined: true, f.comment: false} {
+		answer := audienceOf(t, f.request(t, http.MethodPost, path, map[string]any{"body": "It left today.", "reply_to": root}, false, uuid.NewString(), false))
+		named := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool { return item.Kind == "person" && item.ID == "bob" })
+		if !answer.Known || named != want {
+			t.Errorf("alice's reply names bob: %t (known=%t), want %t, where bob wrote in the thread: %#v", named, answer.Known, want, answer.Items)
+		}
 	}
 }
 
@@ -1127,17 +1185,5 @@ func TestWriteRecipientsPreserveBroadcastRecipientArrays(t *testing.T) {
 				t.Fatalf("broadcast omitted its receiving session: %#v", newReader.Audience)
 			}
 		})
-	}
-}
-
-func unmark(t *testing.T, database *store.Store, eventID int64) {
-	t.Helper()
-	for _, statement := range []string{
-		`delete from event_recipients_written where event_id = $1`,
-		`delete from event_recipients where event_id = $1`,
-	} {
-		if _, err := database.Pool.Exec(t.Context(), statement, eventID); err != nil {
-			t.Fatalf("unmark event %d: %s: %v", eventID, statement, err)
-		}
 	}
 }

@@ -40,6 +40,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from quality_set import Diagnostic, with_diagnostics
+
 SEARCH_QUALITY_VERSION = "1"
 SEARCH_USER_AGENT = f"dispatch-search-quality/{SEARCH_QUALITY_VERSION}"
 LIST_LIMIT = 200
@@ -339,6 +341,7 @@ _CLI_STATUSES = {
     "RATE_LIMITED": 503,
     "RECOVERY_UNREADABLE": 503,
     "REFERENCES_TIMEOUT": 503,
+    "REQUEST_BODIES_BUSY": 503,
     "REQUEST_ENDED": 503,
     "REQUEST_TIMEOUT": 503,
     "REWRITE_NO_MODEL": 503,
@@ -352,6 +355,7 @@ _CLI_STATUSES = {
     "SEARCH_ITEMS_NOT_FILLED": 503,
     "SEARCH_TIMEOUT": 503,
     "SERVICE_UNAVAILABLE": 503,
+    "SESSION_UNRECORDED": 503,
     "SHUTTING_DOWN": 503,
     "SIGNIN_UNAVAILABLE": 503,
     "SLOW_WRITE_CUT_OFF": 503,
@@ -384,7 +388,7 @@ _CLI_RETRY_CODES = frozenset({
 })
 
 # dispatch_read_test reads the package packages/envoy/internal/dispatch/api/apicode and
-# requires every code the server answers with a 5xx to be above, so a code the server adds cannot
+# requires every code whose statuses are all 5xx to be above, so a code the server adds cannot
 # quietly become a refusal this client never tries again.
 
 
@@ -525,10 +529,12 @@ def _token():
     if path:
         try:
             return read_bearer(path)
-        except UnicodeError:
+        except (OSError, UnicodeError) as error:
+            with_diagnostics(error, Diagnostic("DISPATCH_TOKEN_FILE", "cannot read bearer file"))
             raise
         except ValueError as error:
-            raise RuntimeError(f"DISPATCH_TOKEN_FILE: {error}") from None
+            raise with_diagnostics(RuntimeError(f"DISPATCH_TOKEN_FILE: {error}"),
+                                   Diagnostic("DISPATCH_TOKEN_FILE", str(error))) from None
     token = os.environ.get("DISPATCH_TOKEN", "").strip()
     if not token:
         raise RuntimeError("DISPATCH_TOKEN is required when DISPATCH_TOKEN_FILE is not set")

@@ -69,6 +69,86 @@ func TestAReaddedTaskKeepsItsCancellationReason(t *testing.T) {
 	}
 }
 
+func TestAPullEditUpdatesOnlyAnUnstartedCheckAttempt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	const issue = "LEG-1"
+	const pull = 71
+	seedIssues(t, pool, "LEG", seededIssue{issue, "todo", nil})
+	prior, edited := &Plan{Issue: issue}, &Plan{Issue: issue}
+	cases := []struct {
+		id, storedType string
+		session        bool
+		placement      *report.Placement
+		want           int
+	}{
+		{id: "waiting", storedType: "reviewing", want: pull},
+		{id: "bound", storedType: "reviewing", session: true},
+		{id: "confirmed", storedType: "reviewing", session: true, want: 70,
+			placement: &report.Placement{Repository: "acme/widgets", Revision: "aaaa7ea4919b09d87d4eded8c9fd40ff2636f666", PullRequest: 70}},
+		{id: "producer", storedType: "joining"},
+	}
+	for _, tc := range cases {
+		check := PlanTask{ID: tc.id, Role: "audit", Type: "reviewing", Attests: []string{"work"}}
+		if tc.placement != nil {
+			check.Repository, check.PullRequest = tc.placement.Repository, tc.placement.PullRequest
+		}
+		prior.Tasks = append(prior.Tasks, check)
+		check.Repository, check.PullRequest = "acme/widgets", pull
+		edited.Tasks = append(edited.Tasks, check)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := SyncTaskPlan(ctx, tx, issue, nil, prior, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range cases {
+		stored := prior.Tasks[i]
+		stored.Type = tc.storedType
+		var run string
+		err := tx.QueryRow(ctx, `with attempt as (
+			insert into workflow_task_attempts (issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+			values ($1, $2, $3, gen_random_uuid(), 'LEG', 'native-plan', 1, $4::jsonb) returning id
+		) update workflow_task_slots set attempt = (select id from attempt)
+		where issue_key = $1 and task_key = $2 returning attempt::text`, issue, stored.TaskKey(), stored.ID, stored).Scan(&run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.session {
+			if _, err := tx.Exec(ctx, `insert into workflow_run_launches
+				(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
+				values ($1, $2::uuid, 1, $3, 'review', 1, 1, 'saved-session', gen_random_uuid(), $4::jsonb)`,
+				issue, run, stored.ID, tc.placement); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := SyncTaskPlan(ctx, tx, issue, prior, edited, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range cases {
+		var got int
+		var placement *report.Placement
+		err := tx.QueryRow(ctx, `select coalesce((a.task->>'pull_request')::int, 0), l.placement
+			from workflow_task_attempts a join workflow_task_slots s on s.issue_key = a.issue_key and s.attempt = a.id
+			left join workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id and l.launch = 1
+			where s.issue_key = $1 and s.task_key = $2`, issue, prior.Tasks[i].TaskKey()).Scan(&got, &placement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("%s attempt names pull %d, want %d", tc.id, got, tc.want)
+		}
+		if tc.placement != nil && (placement == nil || *placement != *tc.placement) {
+			t.Errorf("%s attempt placement is %+v, want %+v", tc.id, placement, tc.placement)
+		}
+	}
+}
+
 // TestANeedByAMovedFixsBlockBelongsToTheNextChange checks the next change's membership when a fix
 // was moved onto a document task's block: the fix keeps its earlier slot key, and a task needs it by
 // the stored block key. That task belongs to the next change, so it does not hold the fix. The
@@ -174,6 +254,11 @@ func TestArchitectPlanCanOmitTheAttesterOfUnchangedFinishedWork(t *testing.T) {
 		changed     bool
 		adopted     bool
 		transferred bool
+		cancelled   bool
+		held        bool
+		neededLater bool
+		recorded    string
+		merges      *bool
 		wantRefusal bool
 	}{
 		{name: "no standing report", wantRefusal: true},
@@ -188,8 +273,18 @@ func TestArchitectPlanCanOmitTheAttesterOfUnchangedFinishedWork(t *testing.T) {
 		{name: "transfer of unfinished work", transferred: true, wantRefusal: true},
 		{name: "included in an unfinished merge", reported: true, included: true, wantRefusal: true},
 		{name: "included in a finished merge", reported: true, included: true, joined: true},
+		{name: "released work recorded as an implementation owes its own merge", reported: true, recorded: "implementation", wantRefusal: true},
+		{name: "held work recorded as an implementation with proof of its own merge", reported: true, held: true, recorded: "implementation", merges: new(true), ready: new(true)},
+		{name: "work recorded as an implementation that merges with nothing", reported: true, recorded: "implementation", merges: new(false)},
+		{name: "work recorded as testing", reported: true, recorded: "testing"},
+		{name: "held work recorded as an implementation that a new producer needs", reported: true, held: true, recorded: "implementation", neededLater: true, wantRefusal: true},
+		{name: "cancelled work recorded as an implementation", reported: true, held: true, recorded: "implementation", cancelled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			work := work
+			if tc.recorded != "" {
+				work.Role, work.Merges = "client-generator", tc.merges
+			}
 			previous := &Plan{ID: "plan", Issue: "LEG-1", Document: &PlanDocument{ArtifactID: "document", Version: 1},
 				Tasks: []PlanTask{work, check}}
 			selected := &Plan{ID: previous.ID, Issue: previous.Issue, Document: &PlanDocument{ArtifactID: "document", Version: 2},
@@ -214,13 +309,22 @@ func TestArchitectPlanCanOmitTheAttesterOfUnchangedFinishedWork(t *testing.T) {
 				previous.Tasks = append(previous.Tasks, join, joinCheck)
 				selected.Tasks = append(selected.Tasks, join, joinCheck)
 			}
-			slot := TaskSlot{ID: work.ID, Key: previous.Tasks[0].TaskKey(), CompletedWithoutCommit: tc.completed, DeliveryReady: tc.ready}
+			if tc.neededLater {
+				selected.Tasks = append(selected.Tasks,
+					PlanTask{ID: "bundle", BlockID: "LEG-1/plan-md#bundle@1", Role: "implementer", Merges: new(false), Needs: new([]string{"work"})},
+					PlanTask{ID: "check-bundle", Role: "reviewer", Attests: []string{"bundle"}})
+			}
+			slot := TaskSlot{ID: work.ID, Key: previous.Tasks[0].TaskKey(), CompletedWithoutCommit: tc.completed, DeliveryReady: tc.ready,
+				Cancelled: tc.cancelled}
+			if tc.held {
+				slot.Attempt = "written"
+			}
 			prior := &TaskWorkflow{Plan: previous, byTaskKey: map[string]taskSlotState{slot.Key: {index: 0}},
 				byAttempt: make(map[string]taskAttemptState)}
 			prior.Issue = previous.Issue
 			if tc.reported {
 				prior.Attempts = []TaskAttempt{{ID: "written", TaskKey: slot.Key, Definition: report.AttemptPlanTask(work),
-					PassStands: true, Delivered: tc.delivered}}
+					RoleType: tc.recorded, PassStands: true, Delivered: tc.delivered}}
 				prior.byTaskKey[slot.Key] = taskSlotState{index: 0, resultAttempt: "written"}
 				prior.byAttempt["written"] = taskAttemptState{index: 0}
 			}

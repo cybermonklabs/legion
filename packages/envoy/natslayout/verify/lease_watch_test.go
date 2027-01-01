@@ -26,8 +26,8 @@ func TestTheLeaseWatchCrossesToRoleAlone(t *testing.T) {
 	stream := func(to, from, subject string, local natslayout.Local) func(*testing.T, *Input) {
 		return func(t *testing.T, in *Input) { importStream(t, &in.Layout, to, from, subject, local) }
 	}
-	service := func(to, from, subject, alias string) func(*testing.T, *Input) {
-		return func(t *testing.T, in *Input) { importService(t, &in.Layout, to, from, subject, alias) }
+	service := func(to, from, subject string) func(*testing.T, *Input) {
+		return func(t *testing.T, in *Input) { importService(t, &in.Layout, to, from, subject) }
 	}
 	for _, at := range []struct {
 		step   natslayout.Step
@@ -42,8 +42,7 @@ func TestTheLeaseWatchCrossesToRoleAlone(t *testing.T) {
 			{"wider-stream-into-fanout", fanout, wider, stream(fanout, at.holder, wider, natslayout.SameName())},
 			{"from-serving", role, watch, stream(role, serving, watch, natslayout.SameName())},
 			{"another-subject-mapped-onto-a-delivery", role, delivery, stream(role, at.holder, "ordinary.x", natslayout.MapTo(delivery))},
-			{"service-from-fanout-into-role", fanout, delivery, service(fanout, role, delivery, "")},
-			{"service-out-of-the-holder-under-a-delivery", at.holder, "ordinary.x", service(at.holder, fanout, "ordinary.x", delivery)},
+			{"service-from-fanout-into-role", fanout, delivery, service(fanout, role, delivery)},
 			{"all-replies-from-serving", clients, allReplies, stream(clients, serving, allReplies, natslayout.SameName())},
 		}
 		if at.step == containment {

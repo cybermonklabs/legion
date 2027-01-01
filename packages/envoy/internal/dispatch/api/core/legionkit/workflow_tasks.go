@@ -7,6 +7,7 @@ import (
 
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -55,7 +56,7 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 			plan := core.PlanRecord(*workflow.Plan)
 			answer.Plan = &plan
 		}
-		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow)
+		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow, caller != nil)
 		if err != nil {
 			return err
 		}
@@ -109,16 +110,46 @@ func TaskWriteError(err error) error {
 	}
 }
 
+// SettleHeldCI settles the CI of the work that a write on issue can have released: a required
+// check that failed while a merger held the work, or at the head of a released task's kept result,
+// starts its fix (workflowstore.TaskWorkflow.SettleHeldCI). It reads the workflow as
+// callerProject's dependencies show it, and it returns the event, by actor, of each task whose fix
+// started, except announced: the task whose change the caller's write announces itself. It also
+// returns the notices that tell the running dependents of that work which fix is active.
+func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor, announced string) ([]model.Event, error) {
+	workflow, err := workflowstore.ReadTaskWorkflow(TaskDependencyContext(ctx, callerProject), tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	basis := workflow.TaskNoticeBasis()
+	tasks, err := workflow.SettleHeldCI(ctx, tx)
+	if err != nil || len(tasks) == 0 {
+		return nil, err
+	}
+	events := make([]model.Event, 0, len(tasks))
+	for _, task := range tasks {
+		if task == announced {
+			continue
+		}
+		event, err := s.AppendEvent(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event(actor), actor, report.TaskChanged{Task: task}))
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	notices, err := AppendTaskDependentNotices(ctx, tx, s.Deps.Events, issue, TaskWorkflowActor.After(actor), basis)
+	if err != nil {
+		return nil, err
+	}
+	return append(events, notices...), nil
+}
+
 func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, teamIssue string) error {
 	var eligible bool
 	err := tx.QueryRow(ctx, `
-		with lifecycle as (
-			select id, seq, stops_work from workflow_task_issue_lifecycle where issue_key = $4
-			union all
-			select id, seq, true from events where issue_key = $4 and
-				(type = 'issue.stopped' or type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled'
-					and seq > coalesce((select (task->>'team_seq')::bigint from workflow_task_attempts where issue_key = $1 and id = $2), 0))
-		)
+		with lifecycle_input(issue, cancelled_after) as (
+			select $4::text, coalesce((select (task->>'team_seq')::bigint from workflow_task_attempts where issue_key = $1 and id = $2), 0)
+		), lifecycle as (`+workflowstore.TaskLaunchLifecycleSQL+`)
 		select (team.closed_at is not null or coalesce((select not stops_work from lifecycle order by seq desc limit 1), true))
 			and (l.launch is null or (l.team_lifecycle_event_id is not null
 				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)))
@@ -269,7 +300,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	} else if facts.Verdict == "fail" {
 		result.Decision = report.TaskFail
 	}
-	if !historical && result.Decision == report.TaskPass && !workflow.InputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
+	if !historical && result.Decision == report.TaskPass && !workflow.ReportInputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
 		return slices.Contains(r.Members, a.ID)
 	}) {
 		result.Decision = report.TaskStale
@@ -292,4 +323,44 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	}
 	result.Failed = failed
 	return result, nil
+}
+
+// ErrMergerReportShape refuses a merger report that neither reports the merge of its assigned pull
+// request nor returns the work it merges.
+var ErrMergerReportShape = core.Errorf(apicode.RunReportInput, "a merger report requires the head and merge commit of its assigned pull request, "+
+	"or returns the work it merges with a failed verdict, its head and no pull_request")
+
+// ValidateMergerReturn accepts a bound merger's return for a required check failure or an
+// unresolved conflict at the assigned open pull's unchanged head and current base (R13, R23). A
+// return names the head and no pull request, as every failing report of a merger does. Dispatch
+// asks it of each failing report of a live generated or converted merger, and the import of a
+// legacy workflow asks it of a live converted merger's undecided failing report.
+func ValidateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
+	if facts.PullRequest != nil || facts.ReturnTo != nil {
+		return ErrMergerReportShape
+	}
+	source, pull, failed := workflow.MergerReturnChecks(attempt)
+	if source == nil && workflow.ConvertedMerger(attempt) {
+		return core.Errorf(apicode.RunReportConflict, "no single producer's result binds this merger's pull request, so it has no work to return")
+	}
+	if source == nil || source.Report == nil || !source.Current || source.Delivered || source.Decision != report.TaskPass {
+		return core.Errorf(apicode.RunReportConflict, "the work this merger merges is no longer current and passing, so it has no unmerged work to return")
+	}
+	if pull == nil || pull.State != "open" || !strings.EqualFold(pull.Repository, placement.Repository) || pull.Number != placement.PullRequest {
+		return core.Errorf(apicode.RunReportConflict, "a merger returns only the unmerged work of its assigned open pull request")
+	}
+	if facts.Commit != pull.Head {
+		return core.Errorf(apicode.RunReportInput, "a merger's return names the assigned pull request's head %s", pull.Head)
+	}
+	if len(facts.FailedTasks) > 1 || len(facts.FailedTasks) == 1 && facts.FailedTasks[0] != source.Task && facts.FailedTasks[0] != source.TaskKey {
+		return core.Errorf(apicode.RunReportInput, "a merger's return names no task other than the one it merges, %s", source.TaskKey)
+	}
+	if source.Report.Commit != pull.Head {
+		return core.Errorf(apicode.RunReportConflict, "the assigned head %s is not the merged work's head %s, so the merger repairs what its base merge changed", pull.Head, source.Report.Commit)
+	}
+	if len(failed) == 0 && !workflow.MergerHasCurrentConflict(source, pull, placement) {
+		return core.Errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed at %s; "+
+			"a merger reports an incidental defect without returning work", pull.Head)
+	}
+	return nil
 }

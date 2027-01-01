@@ -22,7 +22,7 @@ It prints `WARNING: LIKELY CLEANUP/FINALIZER ISSUES`, then one `is reachable fro
 The rule covers the cleanup's argument as well as its closure, so an argument that reaches the object is the same defect: the room load `keepInstance` passed reached a document of its own, which is the finding this job made on a head where the closure itself was already weak, and the comment on that cleanup names the path it took (dispatch://INFRA-1085).
 A run that reports nothing is no proof on its own: the check runs at a garbage collection, so a short run can pass with the path present.
 `GOGC=10` beside the detector makes a single test likelier to fire it, not certain, so repeat the run before you read a quiet one as a clean one: with this fix reversed, `TestALiveWritesAskBlockKeepsItsWriterWhenAnotherProcessSettlesIt` under `GOGC=10 GODEBUG=checkfinalizers=1` fired in 2 of 3 runs for the implementer and in 1 of 6 for the reviewer, and at the fixed head it was quiet in 9 of 9.
-CI runs it in the document package's race tests, `docs_test` with its numbered shards, `docs_room_bus_test`, `docs_room_bus_replay_test`, `docs_room_bus_relay_test` and `docs_room_bus_awareness_test`:
+CI runs it in the document package's race tests, the numbered shards of `docs_test`, `docs_room_bus_test`, `docs_room_bus_replay_test`, `docs_room_bus_relay_test` and `docs_room_bus_awareness_test`:
 `GODEBUG=checkfinalizers=1` is in the `env` of the package's `go_test`, `docs_test` (`packages/envoy/internal/dispatch/docs/BUILD.bazel`), each `go_test_part` of the package takes that `env` unless it gives its own (`bazel/go/defs.bzl`), and `docs_alone_test`, which gives its own, writes the variable again, so one run of the package's tests serves both detectors.
 The same `env` reaches the package's plain Bazel test targets:
 
@@ -30,7 +30,7 @@ The same `env` reaches the package's plain Bazel test targets:
 
 - `docs_norace_rebuild_test` checks upload rebuilds past the decode cap.
 
-- `docs_norace_unloadable_test` checks the read and the rebuild of a document whose history does not decode.
+- `docs_norace_unloadable_test` checks the read and the rebuild of a document that does not load, also where its latest saved version is past the cap of items.
 
 - `docs_norace_rebuild_past_cap_test`, `docs_norace_rebuild_past_cap_waiting_test` and `docs_norace_rebuild_unreadable_test` check document rebuilds past the cap of items.
 

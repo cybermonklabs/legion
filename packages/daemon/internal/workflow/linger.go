@@ -103,6 +103,9 @@ func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue recor
 	if err := e.store.DropStatusWrites(ctx, tx, left.Key); err != nil {
 		return err
 	}
+	if err := record.ForgetPodFailures(ctx, tx, left.Key); err != nil {
+		return err
+	}
 	if err := e.store.EndFlowRun(ctx, tx, left, e.now(), "cancelled"); err != nil {
 		return err
 	}
@@ -157,6 +160,9 @@ func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue recor
 
 func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn, holding bool, fenced map[string]bool, nativeWorkers []claim.Token) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
+	if err := record.ForgetPodFailures(ctx, tx, issue.Key); err != nil {
+		return err
+	}
 	// A root's leave other than done ends its tree's runs. Every other leave ends the issue's own
 	// run: ApplyStop ends the runs of the members beneath a named issue, never the named issue's.
 	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != "done" {
@@ -1310,6 +1316,21 @@ func (e *Engine) stopTrees(ctx context.Context, tx pgx.Tx, trees []treeStop, sta
 	return nil
 }
 
+type stopNoticeHistoryKey struct{}
+
+type stopNoticeHistory struct {
+	issue string
+	seq   int64
+	after int64
+}
+
+// WithStopNoticeHistory records that the issue worker found no pending move away
+// from done through the event before this notice, starting at the record's cursor.
+func WithStopNoticeHistory(ctx context.Context, notice intake.StopReached, after int64) context.Context {
+	history := stopNoticeHistory{issue: notice.Issue, seq: notice.Seq, after: after}
+	return context.WithValue(ctx, stopNoticeHistoryKey{}, history)
+}
+
 func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopReached) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
@@ -1331,9 +1352,11 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		return intake.Result{}, err
 	}
 	if reach := reaches[issue.Key]; reach != stopReachesIssue {
+		history, checked := ctx.Value(stopNoticeHistoryKey{}).(stopNoticeHistory)
+		checked = checked && history.issue == fact.Issue && history.seq == fact.Seq && issue.LastDispatchSeq >= history.after
 		closedBeforeNotice := reach == stopShownDone && !held && ClosedHere(*issue) &&
 			!claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Behind(fact.Seq)
-		return intake.Result{Unspent: closedBeforeNotice}, nil
+		return intake.Result{Unspent: closedBeforeNotice && !checked}, nil
 	}
 	if fact.BySeq <= 0 {
 		return intake.Result{}, unsequencedStop(fact)

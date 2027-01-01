@@ -85,8 +85,7 @@ func openForwardRepairBuild(t *testing.T, variable, binary string) (forwardRepai
 	if !forwardRepairCommitPattern.MatchString(build.Commit) {
 		t.Fatalf("%s=%s has no 40-hex COMMIT", variable, dir)
 	}
-	_, current := twoBuildCurrentSource(t)
-	build.executable.stamp, build.executable.earlier = build.Commit, build.Commit != current
+	build.executable.stamp, build.executable.earlier = build.Commit, !isCurrentCommit(t, build.Commit)
 	build.executable.input.DirectoryCommit = build.Commit
 	if binary == "envoy-dispatch" {
 		build.web = filepath.Join(dir, "web")

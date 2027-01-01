@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn } from "bun:test";
+import type { Agent, Issue, IssueSummary } from "@legion/contracts";
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -12,6 +13,7 @@ import { controlBar } from "../../__tests__/chips-line";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
+import { lateEndings } from "../../__tests__/late-endings";
 import { optionNames, pickNamed } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -27,7 +29,6 @@ import {
 } from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Agent, Issue, IssueSummary } from "../../api/types";
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { useTableLayout } from "../../components/table-layout";
 import { newSendKey } from "../../lib/send-key";
@@ -37,8 +38,9 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { plainWrite, writesOf } from "../writes/write-store";
+import { stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
 import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
 import { issueTableLayout } from "./issues-table-columns";
@@ -510,7 +512,7 @@ test("Start next refused after its first step keeps the selection, marks the iss
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
   await user.click(barStartNext());
   expect((await screen.findByRole("alert")).textContent).toBe(
-    "Did not move up: CORE-2. 0 of 1 changes saved. Changes not saved: CORE-2. Moves are closed for CORE. Retry each failed change in Pending changes."
+    "Did not move up: CORE-2. Changes not saved: CORE-2. Moves are closed for CORE. Retry it in Pending changes."
   );
   for (const key of ["CORE-2", "CORE-3"])
     expect(screen.getByRole("checkbox", { name: `Select ${key}` })).toBeChecked();
@@ -770,31 +772,33 @@ test("Start next stops at a refused predecessor and names every issue that did n
   expect(writesOf(client).rows()).toHaveLength(1);
 });
 
-const stoppedStep = (key: string) =>
-  stoppedWriteNote(`the change to ${key}`, "saved", {
-    method: "PATCH",
-    stopped: new SendStoppedError(),
-  });
+const stoppedStep = (key: string, stopped: Error) =>
+  stoppedWriteNote(`the change to ${key}`, "saved", { method: "PATCH", stopped });
 
 // If this test fails because it is brittle, delete it.
-test("Start next names a stopped step as unconfirmed, not as an issue that did not move up", async () => {
-  const user = userEvent.setup();
-  const send = spyOn(api, "send").mockRejectedValue(new SendStoppedError());
-  restores.push(() => send.mockRestore());
-  table([
-    issue("CORE-1", { labels: ["legion"], rank: "A" }),
-    issue("CORE-2", { labels: ["legion"], rank: "B" }),
-    issue("CORE-3", { labels: ["legion"], rank: "C" }),
-  ]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
-  await user.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" }));
-  const said = (await screen.findByRole("alert")).textContent;
-  expect(said).toContain(
-    `Did not move up: CORE-2. 0 of 1 changes saved. ${stoppedStep("CORE-3")} Retry each failed change in Pending changes.`
-  );
-  expect(said).not.toContain("CORE-3, CORE-2");
-});
+test.each(lateEndings)(
+  "Start next names a step %s as unconfirmed, not as an issue that did not move up",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    const send = spyOn(api, "send").mockRejectedValue(stopped);
+    restores.push(() => send.mockRestore());
+    table([
+      issue("CORE-1", { labels: ["legion"], rank: "A" }),
+      issue("CORE-2", { labels: ["legion"], rank: "B" }),
+      issue("CORE-3", { labels: ["legion"], rank: "C" }),
+    ]);
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
+    await user.click(
+      within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" })
+    );
+    const said = (await screen.findByRole("alert")).textContent;
+    expect(said).toContain(
+      `Did not move up: CORE-2. ${stoppedStep("CORE-3", stopped)} Retry it in Pending changes.`
+    );
+    expect(said).not.toContain("CORE-3, CORE-2");
+  }
+);
 
 test("x selects the focused issue and the bar is told, in the order the table lists them", async () => {
   const user = userEvent.setup();
@@ -1622,7 +1626,7 @@ test("the List writes a reader's saved layout back under the same key in the sam
   table([issue("CORE-1")]);
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(localStorage.getItem("dispatch.project-table.CORE")).toBe(
-    '{"sizing":{"title":360},"order":["status","key"],"visibility":{"updated":true,"labels":false},"kept":1}'
+    '{"sizing":{"title":360},"order":["status","key"],"visibility":{"closed":false,"updated":true,"labels":false},"kept":1}'
   );
 });
 
@@ -2605,7 +2609,7 @@ test("a scoped table lists the issues the server answers for the priority, over 
   expect(screen.getByRole("table", { name: "Priority issues table" })).toBeDefined();
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
   expect(localStorage.getItem("dispatch.project-table.priority-work")).toBe(
-    '{"sizing":{},"order":[],"visibility":{"updated":false,"project":false,"advances":false}}'
+    '{"sizing":{},"order":[],"visibility":{"closed":false,"updated":false,"project":false,"advances":false}}'
   );
   expect(localStorage.getItem("dispatch.project-table.priority:PRI-7")).toBeNull();
 });
@@ -2895,6 +2899,85 @@ test("Finish of a start next whose rank write was refused sends it again, with n
   expect(refusedWrites(client)).toEqual([]);
 });
 
+test("Finish sends each refused write of its action again", async () => {
+  const user = userEvent.setup();
+  const rows = ["CORE-3", "CORE-1", "CORE-2"].map((key, at) =>
+    issue(key, { labels: ["legion"], rank: `a${at}` })
+  );
+  let refuse = true;
+  const patches = answerIssuePatches().mockImplementation(async (key) => {
+    if (refuse) throw new ApiError(400, { code: "REFUSED_ONCE", error: "refused once" });
+    rewrite(rows, key, { rank: `0-${key}` });
+    return savedIssue(key);
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const writes: Record<string, string> = {};
+  for (const [key, before] of [
+    ["CORE-2", "CORE-3"],
+    ["CORE-1", "CORE-2"],
+  ] as const) {
+    const write = newSendKey();
+    writes[key] = write;
+    const sent = writesOf(client).run({
+      detail: null,
+      key: write,
+      kind: plainWrite,
+      label: `Update ${key} from the issues table`,
+      presentation: "indicator",
+      request: issuePatchRequest(key, { rank: { before } }),
+      target: `issue:${key}`,
+    });
+    await expect(sent).rejects.toThrow("refused once");
+  }
+  expect(refusedWrites(client)).toHaveLength(2);
+  interruptedBy({
+    id: "both",
+    keys: ["CORE-1", "CORE-2"],
+    kind: "startNext",
+    project: "CORE",
+    startedAt: Date.now(),
+    writes,
+  });
+  table(rows, "", { client });
+  refuse = false;
+  patches.mockClear();
+  await pressFinish(user);
+  await noticeOnceDone("Finished the interrupted action.");
+  expect(patches.mock.calls.map(([key]) => key)).toEqual(["CORE-2", "CORE-1"]);
+  expect(refusedWrites(client)).toEqual([]);
+});
+
+test("a Finish whose table leaves the page while it reads the list writes nothing over a newer interrupted action", async () => {
+  const user = userEvent.setup();
+  const interrupted = (id: string, key: string) => ({
+    id,
+    keys: [key],
+    kind: "startNext",
+    project: "CORE",
+    startedAt: Date.now(),
+    writes: {},
+  });
+  const patches = answerIssuePatches();
+  interruptedBy(interrupted("first", "CORE-3"));
+  const rows = queuedIssues(3);
+  const { listing, view } = table(rows);
+  await screen.findByRole("region", { name: "Interrupted table action" });
+  const read = Promise.withResolvers<IssueSummary[]>();
+  const reads = listing.mock.calls.length;
+  listing.mockImplementation(() => read.promise);
+  await pressFinish(user);
+  await waitFor(() => expect(listing.mock.calls.length).toBeGreaterThan(reads));
+  view.unmount();
+  const newer = interrupted("second", "CORE-2");
+  interruptedBy(newer);
+  await act(async () => read.resolve(rows));
+  await afterFrameAndTasks();
+  expect(JSON.parse(localStorage.getItem("dispatch.project-table.CORE") ?? "{}").action).toEqual(
+    newer
+  );
+  expect(patches).not.toHaveBeenCalled();
+});
+
 test("a page that fails while Finish reads the whole list ends Finish in an error with no write but the retry, and Finish again sends the rest", async () => {
   const user = userEvent.setup();
   const rows = rowsBehindQueueHead(250);
@@ -3067,7 +3150,7 @@ const FITS_NARROW = {
   },
 } as const;
 
-async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked: boolean }> {
+async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked: string[] }> {
   stubScrollBoxWidth(width);
   table([issue("CORE-1", { advances: [{ id: "p", inherited: false }] })], "", undefined, {
     layout: FITS_NARROW,
@@ -3076,13 +3159,12 @@ async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked:
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   const head = screen.getByRole("table", { name: "Priority issues table" }).querySelector("thead");
   const cells = [...(head?.querySelectorAll("th") ?? [])];
-  const title = cells.find((cell) => cell.textContent?.startsWith("Title"));
+  const name = (cell: Element) => (cell.textContent ?? "").replace(/[▲▼]|Filter$/g, "") || "-";
   return {
-    cells: cells.map(
-      (cell) =>
-        `${(cell.textContent ?? "").replace(/[▲▼]|Filter$/g, "") || "-"} ${cell.style.width}`
-    ),
-    stacked: title?.firstElementChild?.classList.contains("flex-col") ?? true,
+    cells: cells.map((cell) => `${name(cell)} ${cell.style.width}`),
+    stacked: cells
+      .filter((cell) => cell.firstElementChild?.classList.contains("flex-col"))
+      .map(name),
   };
 }
 
@@ -3090,7 +3172,7 @@ async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked:
 test("a filling layout that fits a 606 px box lays it out as a desktop's", async () => {
   expect(await narrowHeaders(606)).toEqual({
     cells: ["- 44px", "Key 96px", "Title 242px", "Project 72px", "Status 150px"],
-    stacked: false,
+    stacked: [],
   });
 });
 
@@ -3139,10 +3221,10 @@ test("a layout's pins keep Title pinned in a 606 px box, where the registry's wo
 });
 
 // If this test fails because it is brittle, delete it.
-test("the same layout in a 390 px phone's box keeps the phone's widths and stacks Title's header", async () => {
+test("the same layout in a 390 px phone's box keeps the phone's widths and stacks the headers of Key and Title", async () => {
   expect(await narrowHeaders(390)).toEqual({
     cells: ["- 44px", "Key 88px", "Title 199.5px", "Project 72px", "Status 150px"],
-    stacked: true,
+    stacked: ["Key", "Title"],
   });
 });
 

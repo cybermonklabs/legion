@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -76,7 +75,7 @@ type Runtime struct {
 	dispatchURL                              string
 	dispatch                                 DispatchCredential
 	listenerBroker                           bool
-	natsURLs                                 []string
+	natsURLs, nativeNATSURLs                 []string
 	tools                                    Tools
 	pod                                      Pod
 	issueRoles                               []claim.Role
@@ -118,7 +117,6 @@ type Runtime struct {
 	launchedMu                               sync.Mutex
 	slotFences                               map[slotKey]*slotFence
 	testPostgresDisk                         *resource.Quantity
-	prepushRepositories                      string
 	keptVolumeBound                          time.Duration
 	cacheStartBound                          time.Duration
 	renames                                  ghrepo.Renames
@@ -135,6 +133,7 @@ type Runtime struct {
 	launchTakes                              runtime.LaunchTakes
 	launchTook                               runtime.LaunchTook
 	launchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)
+	tellPodFailed                            func(context.Context, runtime.PodFailure) error
 	launchAfterTemplate, launchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	podShapes                                map[podShapeKey]string
 	cacheConfig                              RepositoryCache
@@ -144,6 +143,7 @@ type Runtime struct {
 	gitBaseURL                               string
 	gitCA                                    []byte
 	originTips                               workspace.OriginTips
+	launchersClosed                          <-chan struct{}
 
 	lifetime                          context.Context
 	dyn                               dynamic.Interface
@@ -400,7 +400,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		namespace: opts.Namespace, project: opts.Project, dispatchProject: opts.DispatchProject, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
-		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
+		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, nativeNATSURLs: opts.NativeNATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
@@ -411,12 +411,12 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup), plugins: opts.Plugins,
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
+		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused, tellPodFailed: opts.PodFailed,
 		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
-		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
+		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
-		store:      opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
+		store:      opts.Store, conns: opts.Conns, launchersClosed: opts.LaunchersClosed, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), launcherChanged: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
@@ -480,6 +480,7 @@ func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 	if err := r.startInformers(ctx, c); err != nil {
 		return err
 	}
+	r.logUnprobedPods()
 	go r.refreshGitHubCredentialsEvery(ctx, r.clock.NewTimer(r.gitHubRefresh), r.gitHubRefresh)
 	go r.keepWarmPoolEvery(ctx, warmPoolInterval)
 	return nil
@@ -895,7 +896,7 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 		return nil
 	}
 	pod := r.storedPod(loc.Sandbox.Name)
-	if !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || terminal(pod) {
+	if !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || terminal(pod) || endAskedFor(s, loc) {
 		r.forgetIf(loc)
 		return nil
 	}
@@ -1025,17 +1026,6 @@ func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 		ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation,
 		GraceMs: int(math.Ceil(r.terminationGrace.Seconds() * 1000)),
 	}
-}
-
-const issueRoleReleaseGrace = 3 * time.Second
-
-func (r *Runtime) releaseStop(s runtime.SandboxLocator) shimwire.LauncherStop {
-	stop := r.stopFrame(s.Generation)
-	if s.Container == runtime.IssuePodContainer {
-		stop.ID = "release-" + stop.ID
-		stop.GraceMs = min(stop.GraceMs, int(issueRoleReleaseGrace.Milliseconds()))
-	}
-	return stop
 }
 
 const daemonSuspendedAct = "the daemon suspended the pod's sandbox"

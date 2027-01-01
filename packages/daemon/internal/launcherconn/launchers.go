@@ -54,6 +54,8 @@ type Session struct {
 	CredentialWait   bool
 	NestedFiles      bool
 	agentPrograms    []string
+	sendsReports     bool
+	taskStart        bool
 	orders           []string
 	sequence         uint64
 
@@ -79,8 +81,9 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
 		ReadsWorkspace: hello.ReadsWorkspace, TaskWorktrees: hello.TaskWorktrees, CredentialWait: hello.CredentialWait,
-		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms,
-		orders: hello.Orders}
+		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms, sendsReports: hello.SendsReports,
+		taskStart: hello.DispatchTaskStart,
+		orders:    hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
 	d.opened++
@@ -160,10 +163,11 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 			s.deliver(value.ID, value)
 		case shimwire.LauncherCompactAnswer:
 			s.deliver(value.ID, value)
-		case shimwire.LauncherStartTask:
-			go s.startTask(serving, value)
 		case shimwire.LauncherTurnEnded:
 			go s.turnEnded(serving, value)
+		case shimwire.LauncherSavedReport:
+			// A launcher of an earlier release: an unknown frame would end the connection, and every request on it.
+			go s.refuseSavedReport(serving, value)
 		default:
 			return
 		}
@@ -302,25 +306,29 @@ func (s *Session) Ready() bool {
 	}
 }
 
+// Await returns the pod's current launcher once it has told its state, and waits for one until ctx ends.
 func (d *Launchers) Await(ctx context.Context, token claim.Token, podUID string) (*Session, error) {
 	for {
-		d.mu.Lock()
-		session := d.sessions[token]
-		d.mu.Unlock()
-		if session != nil && session.PodUID == podUID {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		session := d.forPod(token, podUID)
+		var told <-chan struct{}
+		if session != nil {
 			select {
 			case <-session.ready:
-				session.mu.Lock()
-				closed := session.closed
-				session.mu.Unlock()
-				if !closed {
+				if session.Ready() {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
 					return session, nil
 				}
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			default:
+				told = session.ready
 			}
 		}
 		select {
+		case <-told:
 		case <-time.After(25 * time.Millisecond):
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -328,9 +336,14 @@ func (d *Launchers) Await(ctx context.Context, token claim.Token, podUID string)
 	}
 }
 
-func (d *Launchers) request(ctx context.Context, token claim.Token, podUID string, frame shimwire.Frame, id string) (shimwire.Frame, *Session, error) {
-	session, err := d.Await(ctx, token, podUID)
-	if err != nil {
+func (d *Launchers) request(awaiting, ctx context.Context, token claim.Token, podUID string, frame shimwire.Frame, id string) (shimwire.Frame, *Session, error) {
+	session, err := d.Await(awaiting, token, podUID)
+	if err != nil && ctx.Err() == nil {
+		if current := d.forPod(token, podUID); current != nil && current.Ready() {
+			session = current
+		}
+	}
+	if session == nil {
 		return nil, nil, fmt.Errorf("launcher %s did not connect: %w", token, err)
 	}
 	return d.RequestSession(ctx, session, frame, id)
@@ -342,6 +355,10 @@ func (d *Launchers) RequestSession(ctx context.Context, session *Session, frame 
 	if session.closed || session.write == nil {
 		session.mu.Unlock()
 		return nil, nil, errors.New("launcher connection closed")
+	}
+	if err := ctx.Err(); err != nil {
+		session.mu.Unlock()
+		return nil, nil, err
 	}
 	session.waiters[id] = waiter
 	deadline := time.Now().Add(writeBound)
@@ -440,6 +457,11 @@ func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Sessi
 	if err := d.recordAgentRun(ctx, token, session, command); err != nil {
 		return err
 	}
+	if command.Agent != nil {
+		order := *command.Agent
+		order.CallLimits = d.AgentRuns.CallLimits()
+		command.Agent = &order
+	}
 	answer, _, err := d.RequestSession(ctx, session, command, command.ID)
 	if err != nil {
 		return err
@@ -462,7 +484,14 @@ func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Sessi
 func SliceWaiter(sequence string, index int) string { return sequence + "/" + strconv.Itoa(index) }
 
 func (d *Launchers) Stop(ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop) error {
-	answer, session, err := d.request(ctx, token, podUID, command, command.ID)
+	return d.StopAwaiting(ctx, ctx, token, podUID, command)
+}
+
+// StopAwaiting is Stop whose wait for the pod's launcher to connect ends at awaiting,
+// while the stop it sends to a connected launcher and the wait for its answer end at ctx.
+// When awaiting ends while ctx is live, it still sends the stop through the pod's current launcher if that launcher has told its state.
+func (d *Launchers) StopAwaiting(awaiting, ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop) error {
+	answer, session, err := d.request(awaiting, ctx, token, podUID, command, command.ID)
 	if err != nil {
 		return err
 	}
@@ -487,13 +516,27 @@ func (d *Launchers) Stop(ctx context.Context, token claim.Token, podUID string, 
 	return nil
 }
 
+// TakesAgentRun says whether this launcher can take a start through ACP (shimwire.LauncherStart.Agent) of program:
+// its hello names the program and says that it sends the reports of its agent to Dispatch itself, and that its image
+// has `dispatch task start`. A launcher from v41.31.0 to v49.2.0 names the program too, but it would give each report
+// to the daemon, which takes none. In an image from v54.2.0 to v57.0.0 the agent could not start its task.
+func (s *Session) TakesAgentRun(program string) bool {
+	return s.sendsReports && s.taskStart && slices.Contains(s.agentPrograms, program)
+}
+
+// LacksProgram reports whether the launcher of the claim in this pod is connected and takes no run of program.
+func (d *Launchers) LacksProgram(token claim.Token, podUID, program string) bool {
+	session := d.forPod(token, podUID)
+	return session != nil && !session.TakesAgentRun(program)
+}
+
 func (d *Launchers) CheckAgentRun(token claim.Token, session *Session, command shimwire.LauncherStart) error {
 	if command.Agent == nil {
 		return nil
 	}
-	if !slices.Contains(session.agentPrograms, command.Agent.Program) {
-		return fmt.Errorf("launcher %s start: its launcher in pod %s runs the programs %v, and not %s",
-			token, session.PodUID, session.agentPrograms, command.Agent.Program)
+	if !session.TakesAgentRun(command.Agent.Program) {
+		return fmt.Errorf("launcher %s start: its launcher in pod %s takes no run of %s (it runs the programs %v, sends their reports itself: %t, and its image has dispatch task start: %t): %w",
+			token, session.PodUID, command.Agent.Program, session.agentPrograms, session.sendsReports, session.taskStart, runtime.ErrProgramMissing)
 	}
 	if d.AgentRuns == nil {
 		return fmt.Errorf("launcher %s start: this daemon records no run of a %s program", token, command.Agent.Program)

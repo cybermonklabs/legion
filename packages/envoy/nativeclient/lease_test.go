@@ -187,7 +187,7 @@ func TestLeaseABusyRoleLosesNoClaimByForce(t *testing.T) {
 				h.mailEnds(leaseMailEnd{epoch: 1, rights: h.changes, result: "claim_again"}, scriptTime(80.1))
 			}
 		}
-		if due := h.dueAt(80.1); due.call.mode != native.RoleClaimModeHard || due.call.seen != 0 {
+		if due := h.dueAt(80.1); due.call.mode != native.RoleClaimModeSoft || due.call.word != h.word.number {
 			t.Errorf("after %q the next call is %+v", played, due)
 		}
 	}
@@ -531,7 +531,7 @@ func TestLeaseOnlyTheNewestReadFindsNobodyForAClaimByForce(t *testing.T) {
 		t.Fatalf("after an answer of 6 seconds ago %+v goes", due.call)
 	}
 	h.answered(second, leaseAnswer{result: "no_lease"}, scriptTime(16.1))
-	if call := h.callAt(16.1, "claim"); call.mode != native.RoleClaimModeHard {
+	if call := h.callAt(16.1, "claim"); call.mode != native.RoleClaimModeSoft || call.word != h.word.number {
 		t.Fatalf("%+v goes", call)
 	}
 }
@@ -684,8 +684,7 @@ func TestLeaseReleasedCountsAgainstARefusalOnlyIfItWasAskedAfter(t *testing.T) {
 func TestLeaseAClaimAfterNoLeaseCounts(t *testing.T) {
 	h := newLeaseHand(t)
 	h.claim(true, scriptTime(10))
-	h.answered(h.goesAt(10, "read"), leaseAnswer{result: "no_lease"}, scriptTime(10.1))
-	h.goesAt(10.1, "claim")
+	h.blindAt(10, 10.1)
 	h.answered(h.goesAt(15.1, "read"), leaseAnswer{result: "no_lease"}, scriptTime(15.2))
 	h.answered(h.goesAt(15.2, "claim"), refusalBy(leaseMine), scriptTime(15.3))
 	if due := h.dueAt(15.3); due.call.verb != "" || !due.at.Equal(scriptTime(20.3)) {
@@ -954,7 +953,7 @@ func TestLeaseTheLookForAWordByForceHasPausesOfItsOwn(t *testing.T) {
 	h.callAt(19, "read")
 }
 
-func TestLeaseAClaimWithoutAnEpochGoesBehindNoOtherCall(t *testing.T) {
+func TestLeaseTheClaimBehindNoLeaseGoesOnceAnOlderLooksReleaseIsAnswered(t *testing.T) {
 	h := newHeldLease(t, 1)
 	h.endsAt(10, "superseded")
 	older := h.goesAt(10, "read")
@@ -963,7 +962,9 @@ func TestLeaseAClaimWithoutAnEpochGoesBehindNoOtherCall(t *testing.T) {
 	h.answered(h.goesAt(16, "read"), leaseAnswer{result: "no_lease"}, scriptTime(17))
 	h.answered(older, leaseOf(leaseMine, 1), scriptTime(17))
 	h.answered(h.goesAt(17, "release"), leaseAnswer{result: "claim_again"}, scriptTime(17.5))
-	h.callAt(21, "read")
+	if call := h.callAt(17.5, "claim"); call.mode != native.RoleClaimModeSoft || call.word != h.word.number {
+		t.Fatalf("%+v goes", call)
+	}
 }
 
 func TestLeaseAnUnsentClaimHidesNoRefusal(t *testing.T) {
@@ -1548,14 +1549,17 @@ func TestLeaseANoLeaseFromBeforeANewHoldEndsNothing(t *testing.T) {
 }
 
 func TestLeaseABusyPlaceAsksOnceMoreBeforeForce(t *testing.T) {
-	h := newHeldLease(t, 1)
-	h.changesRights(scriptTime(10))
-	h.connects(scriptTime(10))
-	h.goesAt(10, "claim")
-	h.claim(true, scriptTime(10.2))
-	h.mailEnds(leaseMailEnd{epoch: 1, rights: h.changes, result: "superseded"}, scriptTime(10.3))
-	h.answered(h.goesAt(10.3, "read"), leaseAnswer{result: "no_lease"}, scriptTime(10.4))
-	h.callAt(15, "read")
+	h := newLeaseHand(t)
+	h.claim(true, scriptTime(10))
+	h.answered(h.goesAt(10, "read"), leaseNone, scriptTime(10.1))
+	claim := h.goesAt(10.1, "claim")
+	look := h.sent(leaseCall{verb: "read"}, 0, scriptTime(10.2))
+	h.answered(claim, leaseUnnamed, scriptTime(10.3))
+	if due := h.dueAt(10.3); due.call.verb != "" {
+		t.Fatalf("beside the open look %+v goes", due.call)
+	}
+	h.answered(look, leaseNone, scriptTime(10.4))
+	h.callAt(10.4, "read")
 }
 
 func TestLeaseAfterASupersededReleaseTheClaimGoesOnAndCounts(t *testing.T) {
@@ -1575,8 +1579,7 @@ func TestLeaseAfterASupersededReleaseTheClaimGoesOnAndCounts(t *testing.T) {
 func TestLeaseAnEarlierRefusalLeavesALaterClaimItsAnswer(t *testing.T) {
 	h := newLeaseHand(t)
 	h.claim(true, scriptTime(10))
-	h.answered(h.goesAt(10, "read"), leaseAnswer{result: "no_lease"}, scriptTime(10.1))
-	first := h.goesAt(10.1, "claim")
+	first := h.blindAt(10, 10.1)
 	h.answered(h.goesAt(15.1, "read"), leaseAnswer{result: "no_lease"}, scriptTime(15.2))
 	claim := h.goesAt(15.2, "claim")
 	h.answered(first, refusalBy(leaseB), scriptTime(16))
@@ -1601,13 +1604,15 @@ func TestLeaseNoClaimGoesWhileTheLibraryStillAsksWhoHasTheRole(t *testing.T) {
 	h.heardLast(heardHeld, leaseHolder{})
 }
 
-func TestLeaseABrokenConnectionAsksOnceMoreBeforeForce(t *testing.T) {
+func TestLeaseTheClaimBehindNoLeaseGoesOnTheNextConnection(t *testing.T) {
 	h := newLeaseHand(t)
 	h.claim(true, scriptTime(10))
 	h.answered(h.goesAt(10, "read"), leaseAnswer{result: "no_lease"}, scriptTime(10.1))
 	h.disconnects(scriptTime(10.1))
 	h.connects(scriptTime(10.2))
-	h.callAt(10.2, "read")
+	if call := h.callAt(10.2, "claim"); call.mode != native.RoleClaimModeSoft {
+		t.Fatalf("%+v goes", call)
+	}
 }
 
 func TestLeaseANewQuestionStartsItsPausesAnew(t *testing.T) {
@@ -1667,7 +1672,7 @@ func TestLeaseAPendingClaimOnANewConnectionHasItsPauseToo(t *testing.T) {
 	}
 }
 
-func TestLeaseANamedWaitBesideNobodyAsksOnceMoreBeforeForce(t *testing.T) {
+func TestLeaseK4EighthTheSoftClaimGoesAfterANamedWait(t *testing.T) {
 	h := newLeaseHand(t)
 	h.claim(false, scriptTime(0))
 	old := h.goesAt(0, "claim")
@@ -1678,7 +1683,9 @@ func TestLeaseANamedWaitBesideNobodyAsksOnceMoreBeforeForce(t *testing.T) {
 	if due := h.dueAt(5.1); due.call.verb != "" || !due.at.Equal(scriptTime(125.1)) {
 		t.Fatalf("beside the named wait %+v", due)
 	}
-	h.callAt(125.1, "read")
+	if call := h.callAt(125.1, "claim"); call.mode != native.RoleClaimModeSoft {
+		t.Fatalf("%+v goes", call)
+	}
 }
 
 func TestLeaseNewsShortensNoPauseOfAReadWithoutAnAnswer(t *testing.T) {
@@ -1917,8 +1924,7 @@ func TestLeaseALookBesideAnOpenReleaseKeepsTheForce(t *testing.T) {
 func TestLeaseTheSoftClaimBehindTheForceIsACallOfItsOwn(t *testing.T) {
 	h := newLeaseHand(t)
 	h.claim(true, scriptTime(10))
-	h.answered(h.goesAt(10, "read"), leaseAnswer{result: "no_lease"}, scriptTime(10.1))
-	h.goesAt(10.1, "claim")
+	h.blindAt(10, 10.1)
 	h.answered(h.goesAt(15.1, "read"), leaseAnswer{result: "no_lease"}, scriptTime(15.2))
 	h.goesAt(15.2, "claim")
 	if due := h.dueAt(16); due.call.verb != "" || !due.at.Equal(scriptTime(20.2)) {
@@ -1944,8 +1950,7 @@ func TestLeaseADoubtWaitsForTheReadThatHasNoAnswer(t *testing.T) {
 func TestLeaseALookBehindTheForceLeavesTheWishToTheSoftClaim(t *testing.T) {
 	h := newLeaseHand(t)
 	h.claim(true, scriptTime(10))
-	h.answered(h.goesAt(10, "read"), leaseAnswer{result: "no_lease"}, scriptTime(10.1))
-	h.goesAt(10.1, "claim")
+	h.blindAt(10, 10.1)
 	h.answered(h.goesAt(15.1, "read"), leaseAnswer{result: "no_lease"}, scriptTime(15.2))
 	h.goesAt(15.2, "claim")
 	h.beats(scriptTime(20.3))
@@ -1956,7 +1961,7 @@ func TestLeaseALookBehindTheForceLeavesTheWishToTheSoftClaim(t *testing.T) {
 	h.heardLast(heardHeld, leaseHolder{})
 }
 
-func TestLeaseNoLeaseEndsTheReleaseOfAnOldEpochAndTheForceGoes(t *testing.T) {
+func TestLeaseNoLeaseEndsTheReleaseOfAnOldEpochAndTheClaimGoes(t *testing.T) {
 	h := newHeldLease(t, 1)
 	h.mailEnds(leaseMailEnd{epoch: 1, rights: h.changes, result: "claim_again"}, scriptTime(10))
 	h.answered(h.goesAt(10, "claim"), leaseHeldAnswer(1), scriptTime(10.1))
@@ -1964,18 +1969,18 @@ func TestLeaseNoLeaseEndsTheReleaseOfAnOldEpochAndTheForceGoes(t *testing.T) {
 	h.claim(true, scriptTime(12))
 	read := h.sent(leaseCall{verb: "read"}, 0, scriptTime(15.2))
 	h.answered(read, leaseAnswer{result: "no_lease"}, scriptTime(15.3))
-	if call := h.callAt(15.3, "claim"); call.mode != native.RoleClaimModeHard || call.seen != 0 {
+	if call := h.callAt(15.3, "claim"); call.mode != native.RoleClaimModeSoft || call.word != h.word.number {
 		t.Fatalf("%+v goes", call)
 	}
 }
 
-func TestLeaseTheForceGoesOnTheNewestReadBesideAnOlderOne(t *testing.T) {
+func TestLeaseTheWordByForceGoesOnTheNewestReadBesideAnOlderOne(t *testing.T) {
 	h := newHeldLease(t, 1)
 	h.claim(true, scriptTime(1))
 	h.goesAt(1, "read")
 	h.endsAt(1.1, "superseded")
 	h.answered(h.goesAt(1.1, "read"), leaseAnswer{result: "no_lease"}, scriptTime(1.5))
-	if call := h.callAt(1.5, "claim"); call.mode != native.RoleClaimModeHard || call.seen != 0 {
+	if call := h.callAt(1.5, "claim"); call.mode != native.RoleClaimModeSoft || call.word != h.word.number {
 		t.Fatalf("%+v goes", call)
 	}
 }
@@ -2186,7 +2191,8 @@ func TestLeaseNoClaimWithoutAnEpochOnceAnotherTryHasGone(t *testing.T) {
 	release := h.callAt(1, "release")
 	h.goesAt(1, "release")
 	h.claim(true, scriptTime(2))
-	h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(8)), leaseAnswer{result: "no_lease"}, scriptTime(8.25))
+	h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(8)), leaseNone, scriptTime(8.25))
+	h.answered(h.goesAt(8.25, "claim"), leaseUnnamed, scriptTime(8.5))
 	h.sent(release, 0, scriptTime(8.5))
 	h.callAt(8.5, "read")
 }
@@ -2292,8 +2298,7 @@ func TestLeaseADoubtHasItsClaimBehindAForceThatFoundNobody(t *testing.T) {
 	h.claim(false, scriptTime(0))
 	soft := h.goesAt(0, "claim")
 	h.claim(true, scriptTime(1))
-	h.answered(h.goesAt(5, "read"), leaseAnswer{result: "no_lease"}, scriptTime(5.25))
-	force := h.goesAt(5.25, "claim")
+	force := h.blindAt(5, 5.25)
 	h.answered(soft, leaseHeldAnswer(2), scriptTime(5.5))
 	h.answered(force, refusalBy(leaseMine), scriptTime(6))
 	h.answered(h.goesAt(10.25, "read"), leaseOf(leaseMine, 1), scriptTime(10.5))
@@ -2326,7 +2331,7 @@ func TestLeaseTheLookForANewWordHasItsOwnPlace(t *testing.T) {
 	h.nextClaimAt(11, 15)
 }
 
-func TestLeaseABusyPlaceStaysBusyForTheForceOnceItIsFree(t *testing.T) {
+func TestLeaseTheClaimBehindNoLeaseTakesThePlaceOnceItIsFree(t *testing.T) {
 	h := newHeldLease(t, 1)
 	h.changesRights(scriptTime(10))
 	h.connects(scriptTime(10))
@@ -2335,7 +2340,9 @@ func TestLeaseABusyPlaceStaysBusyForTheForceOnceItIsFree(t *testing.T) {
 	h.endsAt(10.5, "superseded")
 	h.answered(h.goesAt(10.5, "read"), leaseAnswer{result: "no_lease"}, scriptTime(10.75))
 	h.answered(claim, refusalBy(leaseMine), scriptTime(11))
-	h.callAt(11, "read")
+	if call := h.callAt(11, "claim"); call.mode != native.RoleClaimModeSoft || call.word != h.word.number {
+		t.Fatalf("%+v goes", call)
+	}
 }
 
 func TestLeaseRule10TheClaimsThatWinARestoredLeaseCount(t *testing.T) {

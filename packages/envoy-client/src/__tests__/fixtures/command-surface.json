@@ -570,7 +570,7 @@
       "text": [
         "Asked 01234567-0000-4000-8000-000000000001 on DSP-1 (urgency med): Which way should the release go?",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Release Friday migration'",
-        "Before asking a person, run skill://dispatch-decision-support.",
+        "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.",
         "You follow this ask: its answer and replies reach you directly."
       ]
     },
@@ -849,8 +849,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/issues/DSP-1/claim",
+          "method": "PUT",
+          "path": "/api/v2/issues/DSP-1/claim",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1938,7 +1938,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues",
+          "path": "/api/v2/issues",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1975,7 +1975,7 @@
       "text": [
         "Created DSP-216: Native workspace → http://dispatch.test/issues/DSP-216; assigned to person@example.com",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Native workspace'",
-        "Before asking a person, run skill://dispatch-decision-support.",
+        "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.",
         "Project DSP has an architecture model, but this issue is not linked to any of its current components. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason."
       ]
     },
@@ -1991,7 +1991,7 @@
       "requests": [
         {
           "method": "PATCH",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2032,7 +2032,7 @@
       "requests": [
         {
           "method": "PATCH",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2082,7 +2082,7 @@
         },
         {
           "method": "PATCH",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2785,6 +2785,16 @@
         },
         {
           "method": "GET",
+          "path": "/api/v2/references?kind=prevented_by,part_of&limit=200&to=dispatch://DSP-1&within=true",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
           "path": "/api/v1/references?from=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
@@ -2898,7 +2908,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/projects/CORE/related",
+          "path": "/api/v2/projects/CORE/related-searches?include=other_projects",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

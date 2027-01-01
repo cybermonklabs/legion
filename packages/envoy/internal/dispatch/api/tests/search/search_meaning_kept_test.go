@@ -484,7 +484,7 @@ func (w *keptWorld) mostVectors(t *testing.T, kind, project string) int {
 	if err != nil {
 		t.Fatalf("read the reach of %s's %s vectors: %v", project, kind, err)
 	}
-	return int(core.MeaningWalkBreakEvenVectorsForTest(int(w.depth.Load()), reach[kind][project].Copies))
+	return int(searchkit.MeaningWalkBreakEvenVectorsForTest(int(w.depth.Load()), reach[kind][project].Copies))
 }
 
 // An issue, ask or message search whose filter keeps few items of a project reads those items'
@@ -950,7 +950,7 @@ func TestAFilterIsReadFromItsItemsUpToTheWalksBreakEven(t *testing.T) {
 		copies int64
 		most   int64
 	}{{1000, 53_000, 4203}, {1000, 400_000, 20_000}, {1000, 525_642, 26_282}, {150, 27_496, 1172}} {
-		if most := core.MeaningWalkBreakEvenVectorsForTest(row.depth, row.copies); most != row.most {
+		if most := searchkit.MeaningWalkBreakEvenVectorsForTest(row.depth, row.copies); most != row.most {
 			t.Errorf("a walk of depth %d over %d vectors breaks even at %d, want %d", row.depth, row.copies, most, row.most)
 		}
 	}
@@ -1420,7 +1420,7 @@ func TestWalksOfColdGraphsHaveOneSecondTogether(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
 	arm := searchkit.MeaningVectorIssueArmForTest
-	q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{Clock: clock}, []*searchkit.MeaningVectorArmKindForTest{arm}, nil, clock.Now().Add(time.Minute), "", nil)
+	q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{Clock: clock}, []*searchkit.MeaningVectorArmKindForTest{arm}, nil, clock.Now().Add(time.Minute), "")
 	queue := func(kind core.MeaningItemKindForTest, project string) {
 		searchkit.MeaningQueueQueueForTest(q, searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{Kind: kind, Arm: arm, Project: project, Cold: kind == searchkit.MeaningWalkItemForTest}))
 	}

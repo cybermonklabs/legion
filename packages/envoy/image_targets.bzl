@@ -4,10 +4,11 @@ load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_oci//oci:defs.bzl", "oci_image")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("@tar.bzl", "tar")
 load("//bazel/go:static_binaries.bzl", "static_binaries")
 load("//bazel/images:debian.bzl", "debian_layers")
 load("//bazel/images:go_notices.bzl", "go_notices")
-load("//bazel/images:oci_files.bzl", "image_account", "oci_file")
+load("//bazel/images:oci_files.bzl", "image_account", "oci_file", "oci_layer_files")
 
 _BOOKWORM = "@base_debian_bookworm_slim"
 _TRIXIE = "@base_debian_trixie_slim"
@@ -87,6 +88,7 @@ def _listener_and_dispatch_proof_images():
         "//packages/envoy/cmd/envoy-admin": "envoy-admin",
         _DISPATCH: "envoy-dispatch",
         "//packages/envoy/cmd/event-jobs": "event-jobs",
+        "//packages/envoy/cmd/merge-bot-fault-proxy": "envoy-merge-bot-fault-proxy",
         "//packages/envoy/cmd/role-service": "envoy-role-service",
         _LISTENER: "envoy-listener",
     }
@@ -172,22 +174,48 @@ def _listener_and_dispatch_proof_images():
         entrypoint = ["/usr/local/bin/envoy-listener"],
         exposed_ports = ["9020/tcp"],
         tars = layers + [":smoke_application"],
-        **(image | {"labels": image["labels"] | {"org.cybermonklabs.envoy.login-levels": '{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}},{"level":2,"settings":{}},{"level":3,"settings":{}},{"level":4,"settings":{}},{"level":5,"settings":{}},{"level":6,"settings":{}}]}'}})
+        **(image | {"labels": image["labels"] | {"org.cybermonklabs.envoy.login-levels": '{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}},{"level":2,"settings":{}},{"level":3,"settings":{}},{"level":4,"settings":{}},{"level":5,"settings":{}},{"level":6,"settings":{}},{"level":7,"settings":{}},{"level":8,"settings":{}}]}'}})
     )
     oci_file(name = "shipped_combined_notice", image = ":smoke_image", path = "/usr/share/doc/legion/THIRD_PARTY_NOTICES")
     oci_file(name = "shipped_web_notice", image = ":smoke_image", path = "/srv/dispatch-web/" + _WEB_NOTICE)
-    _program_layer(
+    oci_layer_files(
+        name = "dispatch_proof_shell",
+        image = _BOOKWORM,
+        paths = [
+            "bin",
+            "lib*",
+            "tmp",
+            "usr/bin/cat",
+            "usr/bin/dash",
+            "usr/bin/mkdir",
+            "usr/bin/rm",
+            "usr/bin/sh",
+            "usr/bin/sleep",
+            "usr/bin/stat",
+            "usr/bin/true",
+            "usr/lib*/ld-linux-*.so.*",
+            "usr/lib/*/libc.so.6",
+            "usr/lib/*/libpcre2-8.so.*",
+            "usr/lib/*/libselinux.so.1",
+        ],
+    )
+    static_binaries(name = "dispatch_proof_bin", binaries = {_DISPATCH: binaries[_DISPATCH]})
+    tar(
         name = "dispatch_proof_application",
-        binaries = {_DISPATCH: binaries[_DISPATCH]},
-        notice = ":smoke_web_notice",
-        uid = uid,
-        web = _WEB,
+        srcs = [":dispatch_proof_bin"],
+        compress = "zstd",
+        mtree = ["./usr/local/bin/envoy-dispatch uid=0 gid=0 mode=0755 time=0 type=file content=$(execpath :dispatch_proof_bin)/envoy-dispatch"],
     )
     oci_image(
         name = "dispatch_proof_image",
+        architecture = select({
+            "@platforms//cpu:aarch64": "arm64",
+            "@platforms//cpu:x86_64": "amd64",
+        }),
         entrypoint = ["/usr/local/bin/" + binaries[_DISPATCH]],
-        tars = layers + [":dispatch_proof_application"],
-        **image
+        os = "linux",
+        tars = [":dispatch_proof_shell", ":smoke_debs_cacerts", ":smoke_account", ":dispatch_proof_application"],
+        **{key: value for key, value in image.items() if key != "base"}
     )
 
 def envoy_images():

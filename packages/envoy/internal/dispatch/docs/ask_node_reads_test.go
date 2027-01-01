@@ -47,7 +47,7 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 		t.Fatalf("read the copy's question map: %v", err)
 	}
 	if meta.HasPendingCopies() {
-		meta, err = refs.QuestionMapCopies(ctx, service.store.Pool, model.Actor{}, meta)
+		meta, err = refs.QuestionMapCopies(ctx, service.store.Pool, *model.ServerViewer, model.Actor{}, meta)
 		if err != nil {
 			t.Fatalf("read the copy's source: %v", err)
 		}

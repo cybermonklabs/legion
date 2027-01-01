@@ -100,8 +100,8 @@ type recordedEmbedCalls struct {
 // answers the second, so one call is listed ok and taken, with its headers, and the other canceled
 // and not taken, with none. With a hedge deployment the two calls' bodies name the two
 // deployments; with none, both name the primary's. Both calls list one idle time, the host's when
-// the embedding began, after the issue's related-item check had called it. Both search-records
-// routes answer the calls.
+// the embedding began, after the issue's related-item check had called it. The read of the search
+// records answers the calls.
 func TestASearchRecordListsEachCallOfItsQueryEmbeddingAndTheOneItTook(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -149,24 +149,23 @@ func TestASearchRecordListsEachCallOfItsQueryEmbeddingAndTheOneItTook(t *testing
 
 			to := time.Now().UTC().Add(time.Minute)
 			window := url.Values{"from": {from.Format(time.RFC3339Nano)}, "to": {to.Format(time.RFC3339Nano)}}.Encode()
-			for _, route := range []string{"/api/v1/search-records", "/api/v2/search-records"} {
-				read := apitest.DispatchRequest(t, handler, http.MethodGet, route+"?"+window, nil, "alice")
-				if read.Code != http.StatusOK {
-					t.Fatalf("GET %s answered %d %s", route, read.Code, read.Body.String())
-				}
-				answer := apitest.DecodeBody[recordedEmbedCalls](t, read)
-				found := false
-				for _, item := range answer.Items {
-					for _, step := range item.Steps {
-						if item.ID == id && step.Name == searchkit.SearchStepEmbedForTest {
-							found = true
-							requireEmbedCalls(t, "GET "+route, step.Calls, tc.want)
-						}
+			const route = "/api/v2/search-records"
+			read := apitest.DispatchRequest(t, handler, http.MethodGet, route+"?"+window, nil, "alice")
+			if read.Code != http.StatusOK {
+				t.Fatalf("GET %s answered %d %s", route, read.Code, read.Body.String())
+			}
+			answer := apitest.DecodeBody[recordedEmbedCalls](t, read)
+			found := false
+			for _, item := range answer.Items {
+				for _, step := range item.Steps {
+					if item.ID == id && step.Name == searchkit.SearchStepEmbedForTest {
+						found = true
+						requireEmbedCalls(t, "GET "+route, step.Calls, tc.want)
 					}
 				}
-				if !found {
-					t.Errorf("GET %s answered no embed step of the search %s: %s", route, id, read.Body.String())
-				}
+			}
+			if !found {
+				t.Errorf("GET %s answered no embed step of the search %s: %s", route, id, read.Body.String())
 			}
 		})
 	}
@@ -194,7 +193,7 @@ func requireEmbedCalls(t *testing.T, what string, calls []searchkit.SearchEmbedC
 		slices.Contains(taken.OtherHeaders, "apim-request-id") {
 		t.Errorf("%s lists the taken call's other headers %v, want the sorted names of content-type, date and the rest, and no kept header", what, taken.OtherHeaders)
 	}
-	if ended.Outcome != searchkit.SearchOutcomeCanceledForTest || ended.Headers != nil || ended.OtherHeaders != nil {
+	if ended.Outcome != core.SearchOutcomeCanceledForTest || ended.Headers != nil || ended.OtherHeaders != nil {
 		t.Errorf("%s lists the call not taken %+v, want it canceled with no headers", what, ended)
 	}
 	idle := func(call searchkit.SearchEmbedCallForTest) string {
@@ -215,7 +214,7 @@ type scriptedHedge struct {
 
 func (h *scriptedHedge) Embed(ctx context.Context, texts []string, kind embed.InputType) ([][]float32, error) {
 	if h.fails.Load() {
-		return nil, errors.New(`embed: azure embeddings: HTTP 404 Not Found, error code "DeploymentNotFound"`)
+		return nil, errors.New(`embed: azure embeddings: HTTP 404, error code "DeploymentNotFound"`)
 	}
 	return h.FakeEmbedder.Embed(ctx, texts, kind)
 }

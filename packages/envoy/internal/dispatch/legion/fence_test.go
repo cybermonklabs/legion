@@ -55,6 +55,32 @@ func sameFence(a, b Fence) bool {
 	return a.Project == b.Project && a.Epoch == b.Epoch && sameTime && sameBy
 }
 
+func TestTheFenceJudgesAWriterThatMayNotSeeItsProject(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedProject(t, database, "FENCEA")
+	mustRaise(t, database, "FENCEA", 2)
+	request := storetest.Request(t, database)
+	unseeing := store.WithViewer(context.Background(), store.Viewer{Person: "mallory"})
+	ctx := store.WithFenceStep(unseeing, TransactionStep("FENCEA", 1, func(string, *StaleEpochError) {}, StepHooks{}))
+	tx, err := request.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var seen int
+	if err := tx.QueryRow(ctx, `select count(*) from legion_fences where pg_current_xact_id() is not null`).Scan(&seen); err != nil || seen != 0 {
+		t.Fatalf("the writer sees %d fences (%v), want none", seen, err)
+	}
+	var stale *StaleEpochError
+	if err := tx.Commit(ctx); !errors.As(err, &stale) || stale.Fence != 2 {
+		t.Errorf("the commit of a write at epoch 1 answers %v, want a refusal by the fence of 2", err)
+	}
+	if raised, err := RaiseFence(unseeing, request.Pool, "FENCEA", 3, "legion-daemon:FENCEA", RaiseHooks{}); err != nil || !raised.Raised || raised.Fence.Epoch != 3 {
+		t.Errorf("the raise to 3 answers %+v, %v, want the fence raised", raised, err)
+	}
+}
+
 func gateHeld(t *testing.T, database *store.Store, project, mode string) bool {
 	t.Helper()
 	var held bool
@@ -181,7 +207,7 @@ func TestAnIsolationRefusalIsLoggedWithTheEpochAndTheFence(t *testing.T) {
 	mustRaise(t, database, "FENCEA", 3)
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
-	ctx := store.WithFenceStep(context.Background(), TransactionStep("FENCEA", 2, nil, StepHooks{}))
+	ctx := store.WithFenceStep(context.Background(), TransactionStep("FENCEA", 2, func(string, *StaleEpochError) {}, StepHooks{}))
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatalf("begin: %v", err)

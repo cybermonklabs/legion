@@ -24,11 +24,14 @@ import (
 func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, 20261230225000))
-	queued, err := store.MigrationText(20261230225300)
-	if err != nil {
-		t.Fatal(err)
+	mustExec(t, database.Pool, `create table public.search_upkeep_switched (id boolean primary key)`)
+	for _, number := range []int{20261230225300, 20261231131700} {
+		later, err := store.MigrationText(number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, database.Pool, later)
 	}
-	mustExec(t, database.Pool, `create table public.search_upkeep_switched (id boolean primary key);`+queued)
 	return database
 }
 
@@ -101,7 +104,7 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 						enqueueWindow(t, tx, refs.DocumentWindowKind, id, "first", "Upgrade notes\n\n"+markdown, "first", secondID)
 						return nil
 					}
-					return refs.WriteDocumentWindows(ctx, tx, id, markdown, blocks)
+					return refsindex.WriteDocumentWindows(ctx, tx, id, markdown, blocks)
 				}); err != nil {
 					t.Fatalf("write and window version %d of %s through refs: %v", version[id], id, err)
 				}
@@ -233,6 +236,8 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 					t.Fatalf("before activation: want an actual earlier-text legacy vector under current text/hash, stale legacy covers, and current queue text/hash/covers: %v", err)
 				}
 				seedRetries("embedding_queue")
+				mustExec(t, database.Pool, `update embedding_queue q set covers = e.covers from embeddings e
+					where q.kind = e.kind and q.id = e.id and q.kind = 'document_block' and q.id = $1`, windowID)
 				before := readRows(owner)["embedding_queue"]
 				activatedAt = activate()
 				if after := readRows(owner)["embedding_queue"]; after.metadata != before.metadata {

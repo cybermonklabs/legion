@@ -99,6 +99,31 @@ test("a key that names its event is remembered for the duplicate window and not 
   expect(dedupe.claim({ ...retry, event_id: "evt-retry-late" })).toBeDefined();
 });
 
+test("an outbox event still in the reader's event-id memory is a repeat at key expiry", () => {
+  let now = 0;
+  const dedupe = createDeliveryDedupe(() => now);
+  const frame = {
+    event_id: "dispatch-42",
+    source: "dispatch",
+    topic: "notifications.dispatch.issue.T-1.message.created",
+    dedupe_key: "dispatch-42",
+  };
+  const claimed = dedupe.claim(frame);
+  expect(claimed).toBeDefined();
+  claimed?.settle();
+
+  now = DELIVERY_DUPLICATE_WINDOW_MS;
+  expect(dedupe.claim(frame)).toBeUndefined();
+  const sessionCopy = { ...frame, topic: "notifications.agent.S" };
+  const roleCopy = {
+    ...frame,
+    topic: "notifications.role.reviewer",
+    dedupe_key: "envoy.role.forward.dispatch-42",
+  };
+  expect(dedupe.claim(sessionCopy)).toBeUndefined();
+  expect(dedupe.claim(roleCopy)).toBeUndefined();
+});
+
 test("a repeat is still recognised after as many other keys as the whole stream stored in one window", () => {
   const dedupe = createDeliveryDedupe(() => 0);
   const frame = (n: number) => ({

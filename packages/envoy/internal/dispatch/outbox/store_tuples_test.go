@@ -76,8 +76,8 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	}
 
 	requireBaseAttributes(t, database, []graphstore.Node{
-		{Kind: graphstore.KindRole, ID: role},
-		{Kind: graphstore.KindPage, ID: graphstore.RolePageID(role)},
+		{Type: graphstore.TypeRole, ID: role},
+		{Type: graphstore.TypePage, ID: graphstore.RolePageID(role)},
 	})
 }
 
@@ -102,7 +102,7 @@ func TestAnEventPublishedOnDispatchsFormIsStoredAsDeliveredToItsSessionsNode(t *
 		t.Fatalf("record the published event: holds %t, %v", holds, err)
 	}
 	var recorded []string
-	if err := database.Pool.QueryRow(context.Background(), `select published_destinations from events where id = $1`, created.ID).Scan(&recorded); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select published_destinations from event_delivery where id = $1`, created.ID).Scan(&recorded); err != nil {
 		t.Fatalf("read the event's published destinations: %v", err)
 	}
 	slices.Sort(recorded)
@@ -121,16 +121,14 @@ func requireBaseAttributes(t *testing.T, database *store.Store, written []graphs
 	if err != nil {
 		t.Fatalf("read the nodes the store holds: %v", err)
 	}
-	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Node, error) {
-		var node graphstore.Node
-		return node, row.Scan(&node.Kind, &node.ID, &node.Supertag)
-	})
+	type storedNode struct{ Kind, ID, Supertag string }
+	held, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedNode])
 	if err != nil {
 		t.Fatalf("read the nodes the store holds: %v", err)
 	}
 	for _, want := range written {
-		if !slices.ContainsFunc(held, func(node graphstore.Node) bool { return node.Kind == want.Kind && node.ID == want.ID }) {
-			t.Errorf("the publisher wrote no %s node %s, so nothing below reads its base attributes", want.Kind, want.ID)
+		if !slices.ContainsFunc(held, func(node storedNode) bool { return node.Kind == want.Type.Kind() && node.ID == want.ID }) {
+			t.Errorf("the publisher wrote no %s node %s, so nothing below reads its base attributes", want.Type.Kind(), want.ID)
 		}
 	}
 	for _, node := range held {

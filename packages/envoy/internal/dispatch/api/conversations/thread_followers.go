@@ -16,33 +16,9 @@ import (
 
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
-
-func ThreadRootOf(ctx context.Context, q core.Queryer, commentID string) (root, askID string, err error) {
-	var rootID, ask *string
-	if err := q.QueryRow(ctx, `
-		with recursive up as (
-			select id, reply_to, ask_id, 0 as depth from comments where id = $1
-			union
-			select c.id, c.reply_to, c.ask_id, u.depth + 1
-			from up u
-			join comments c on c.id = u.reply_to
-			where u.depth < $2
-		)
-		select (select id::text from up where reply_to is null order by depth limit 1),
-		       (select ask_id::text from up where ask_id is not null order by depth limit 1)
-	`, commentID, recipients.MaxDepth).Scan(&rootID, &ask); err != nil {
-		return "", "", fmt.Errorf("find the thread of comment %s: %w", commentID, err)
-	}
-	if ask != nil {
-		return "", *ask, nil
-	}
-	if rootID == nil {
-		return "", "", nil
-	}
-	return *rootID, "", nil
-}
 
 func ThreadRootless(commentID string) error {
 	return core.Errorf(apicode.ThreadRootless,
@@ -87,7 +63,7 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 	if !s.ReadsProjectOf(w, r, s.ProjectOfComment, missing) {
 		return
 	}
-	root, askID, err := ThreadRootOf(ctx, pool, id)
+	root, askID, err := conversationkit.ThreadRootOf(ctx, pool, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -107,7 +83,7 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
+	routing.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
 }
 
 const commentIssueReachQuery = `
@@ -283,7 +259,7 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 }
 
 func FollowableThread(ctx context.Context, q core.Queryer, version core.ApiVersion, commentID, sessionID string, follow bool) (string, error) {
-	root, askID, err := ThreadRootOf(ctx, q, commentID)
+	root, askID, err := conversationkit.ThreadRootOf(ctx, q, commentID)
 	switch {
 	case err != nil:
 		return "", err

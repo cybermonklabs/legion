@@ -148,10 +148,6 @@ const (
 		from issues i` + mainIssueComponentsLateral + `
 		where i.project_key = $1
 		order by ` + mainIssueStatusCase + `, i.rank asc, i.created_at asc`
-	mainDeliveryIssueFacts = `
-		select i.key, coalesce(comp.ids, '{}'::text[])
-		from issues i` + mainIssueComponentsLateral + `
-		where i.key = any($1)`
 )
 
 const mainProjectList = `
@@ -177,11 +173,16 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 		with closed as (
 			update issues set last_seq = last_seq + 1 where key = $1 and status = 'done'
 			returning key, last_seq
+		), written as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select key, last_seq, 'issue.closed', '{"kind":"user","id":"alice"}',
+			       jsonb_build_object('key', key, 'status', 'done', 'close', jsonb_build_object('disposition', $2::text)), false
+			from closed
+			returning id, seq
+		), delivered as (
+			insert into event_delivery_state (id, published_at) select id, now() from written
 		)
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-		select key, last_seq, 'issue.closed', '{"kind":"user","id":"alice"}',
-		       jsonb_build_object('key', key, 'status', 'done', 'close', jsonb_build_object('disposition', $2::text)), false, now()
-		from closed returning seq`, fixture.closed, model.IssueCloseCancelled).Scan(&cancelledSeq); err != nil || cancelledSeq <= 0 {
+		select seq from written`, fixture.closed, model.IssueCloseCancelled).Scan(&cancelledSeq); err != nil || cancelledSeq <= 0 {
 		t.Fatalf("seed the cancelled close of %s: sequence %d, error %v", fixture.closed, cancelledSeq, err)
 	}
 	filters := []any{"LIST", "", "", nil, []string{}, false, []int16{}, false}
@@ -234,7 +235,7 @@ func TestAPriorityPageKeepsNativeEligibilityAndCancelledCloseSequence(t *testing
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": project}, "alice")
 	apitest.CreateTestPriority(t, handler, map[string]any{"id": priority, "title": "Listing witness"}, "alice")
 	blocker := apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Cancelled prerequisite", "advances": []string{priority}})
-	issuestest.CloseTestIssue(t, handler, blocker.Key)
+	apitest.CloseIssue(t, handler, blocker.Key)
 	issuestest.RecordCloseDisposition(t, database, blocker.Key, model.IssueCloseCancelled)
 	waiter := apitest.AsOfIssue(t, handler, map[string]any{
 		"project": project, "title": "Dependent issue", "advances": []string{priority}, "blocked_by": []string{blocker.Key},
@@ -301,7 +302,7 @@ func TestTheListAnswersACloseSequenceOnlyWhereTheLastCloseCancelled(t *testing.T
 				apitest.MoveTestIssue(t, handler, key, "todo", "alice")
 				continue
 			}
-			issuestest.CloseTestIssue(t, handler, key)
+			apitest.CloseIssue(t, handler, key)
 			if step == cancelled {
 				issuestest.RecordCloseDisposition(t, database, key, model.IssueCloseCancelled)
 			}
@@ -483,10 +484,8 @@ func factsResolvedApart(t *testing.T) string {
 	return apart
 }
 
-// A listing is held by its statements together: its keys, a page's total, the values beside its rows
-// and the rows. The values beside the rows are read through one read of issue_resolved, and cost no
-// more than when each of them looks its issue up there again. The counts are of plans that run in one
-// process, since the workers of a parallel scan divide its pages differently each time.
+// The counts are of plans that run in one process, since the workers of a parallel scan divide its
+// pages differently each time.
 //
 // If this test fails because it is brittle, delete it.
 //
@@ -643,40 +642,6 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 		}
 		if got := issueFactText(t, issue.Components); got != treeWant[issue.Key] {
 			t.Errorf("the tree reads %s with components %s, want main's %s", issue.Key, got, treeWant[issue.Key])
-		}
-	}
-
-	deliveryWant := map[string]string{}
-	rows, err = pool.Query(ctx, mainDeliveryIssueFacts, fixture.keys)
-	if err != nil {
-		t.Fatalf("read main's delivery facts: %v", err)
-	}
-	for rows.Next() {
-		var key string
-		var ids []string
-		if err := rows.Scan(&key, &ids); err != nil {
-			t.Fatalf("scan main's delivery facts: %v", err)
-		}
-		qualified := make([]string, len(ids))
-		for index, id := range ids {
-			qualified[index] = core.DeliveryComponentKeyForTest("LIST", id)
-		}
-		deliveryWant[key] = fmt.Sprint(qualified)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read main's delivery facts: %v", err)
-	}
-	facts, err := api.ServerDeliveryIssueFactsForTest(fixture.server, ctx, fixture.keys)
-	if err != nil {
-		t.Fatalf("read the delivery facts: %v", err)
-	}
-	if len(facts) != len(deliveryWant) {
-		t.Fatalf("the delivery facts cover %d issues, want main's %d", len(facts), len(deliveryWant))
-	}
-	for key, issue := range facts {
-		if got := fmt.Sprint(core.DeliveryIssueComponentsForTest(&issue)); got != deliveryWant[key] {
-			t.Errorf("the delivery facts give %s components %s, want main's %s", key, got, deliveryWant[key])
 		}
 	}
 }

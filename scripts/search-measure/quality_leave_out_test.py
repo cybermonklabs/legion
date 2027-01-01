@@ -7,7 +7,7 @@ import itertools
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
@@ -20,7 +20,7 @@ from quality_judge_test import OTHER_MODEL, PROMPT, publish_prompt
 from quality_run import MODES, SavedRun, read_saved_run, write_saved_run
 from quality_run_test import production_run
 from quality_score import ScoreRefused
-from quality_score_test import answer, request
+from quality_score_test import answer, request, run_main
 from quality_set import REFERENCE_SET_ISSUE, ClassRule, classify, read_set
 from quality_set_test import (CLASS_RULE, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person,
                              sourced)
@@ -1028,16 +1028,14 @@ class LeaveOutGateTest(GateRun, unittest.TestCase):
         self.write_run(self.paths["change", "full"], "full", 3, "change", [
             answer(qid, ITEM, requests=[request() | {"rerank_fallback": "timed_out"}]) if qid == timed_out
             else answer(qid, ITEM) for qid in self.ids])
-        out, err = io.StringIO(), io.StringIO()
         first, second = "private-score-before", "private-score-after"
-        with redirect_stdout(out), redirect_stderr(err):
-            status = main(["score", "--set-issue", ISSUE, "--model-under-test", "none", "--no-judge",
-                           "--cache", str(self.root / "cache"), "--run", f"{first}={self.paths['main', 'full']}",
-                           "--run", f"{second}={self.paths['change', 'full']}", "--compare", second, first])
-        self.assertEqual(status, 0, err.getvalue())
-        self.assertIn("Paired difference: run 1 minus run 2", out.getvalue())
-        self.assertIn("run 1: degraded 0, rerank_fallback 0, failed 0\n", out.getvalue())
-        self.assertIn("run 2: degraded 0, rerank_fallback 1, failed 0\n", out.getvalue())
+        out, err = run_main(self, ["score", "--set-issue", ISSUE, "--model-under-test", "none", "--no-judge",
+                                   "--cache", str(self.root / "cache"),
+                                   "--run", f"{first}={self.paths['main', 'full']}",
+                                   "--run", f"{second}={self.paths['change', 'full']}", "--compare", second, first])
+        self.assertIn("Paired difference: run 1 minus run 2", out)
+        self.assertIn("run 1: degraded 0, rerank_fallback 0, failed 0\n", out)
+        self.assertIn("run 2: degraded 0, rerank_fallback 1, failed 0\n", out)
         self.assertEqual(set(self.records), {(ISSUE, "answers-run-1.jsonl.gz"), (ISSUE, "answers-run-2.jsonl.gz")})
         for index, expected in ((1, {}), (2, {timed_out: True})):
             [payload] = self.records[ISSUE, f"answers-run-{index}.jsonl.gz"]
@@ -1046,7 +1044,7 @@ class LeaveOutGateTest(GateRun, unittest.TestCase):
             self.assertEqual(first_row["results"], answer(self.ids[0], ITEM)["results"])
             self.assertEqual({row["id"]: row["requests"][0]["rerank_fallback"] for row in (first_row, *rows)
                               if "rerank_fallback" in row["requests"][0]}, expected)
-        self.assert_hidden([first, second], out.getvalue(), err.getvalue())
+        self.assert_hidden([first, second], out, err)
 
     def test_v3_gate_reports_invalid_options_without_echoing_caller_values(self):
         self.version_three()
@@ -1088,12 +1086,9 @@ class LeaveOutGateTest(GateRun, unittest.TestCase):
 
     def test_gate_cli_does_not_echo_an_unknown_model_value(self):
         hidden = person("P003")["text"]
-        err = io.StringIO()
-        with redirect_stderr(err):
-            status = main(["gate", "--issue", CHANGE, "--commit", COMMIT, "--model-under-test", hidden])
-        self.assertEqual(status, 1)
-        self.assertIn("--model-under-test row 1:", err.getvalue())
-        self.assertNotIn(hidden, err.getvalue())
+        _, err = run_main(self, ["gate", "--issue", CHANGE, "--commit", COMMIT, "--model-under-test", hidden], 1)
+        self.assertIn("--model-under-test row 1:", err)
+        self.assertNotIn(hidden, err)
 
     def test_v3_gate_refuses_an_invalid_saved_run_without_a_held_out_id(self):
         self.version_three()
@@ -1259,13 +1254,19 @@ class LeaveOutGateTest(GateRun, unittest.TestCase):
         qid = self.held[0]
         path = self.root / "set-v2.jsonl.gz"
         path.write_bytes(data(agent(qid, held_out=False), meta=header(1)))
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            status = main(["read-set", "--issue", ISSUE, "--file", str(path)])
-        self.assertEqual(status, 1)
-        self.assertEqual(out.getvalue(), "")
-        self.assertIn("set-v2.jsonl.gz: header declares set version 1", err.getvalue())
-        self.assertNotIn(qid, err.getvalue())
+        out, err = run_main(self, ["read-set", "--issue", ISSUE, "--file", str(path)], 1)
+        self.assertEqual(out, "")
+        self.assertIn("set-v2.jsonl.gz: header declares set version 1", err)
+        self.assertNotIn(qid, err)
+
+    def test_read_set_names_a_set_file_that_is_not_gzip_or_is_cut_short(self):
+        path = self.root / "set-v1.jsonl.gz"
+        for case, content in (("not gzip", b"not gzip"), ("cut short", data(agent(), meta=header(1))[:-12])):
+            with self.subTest(case=case):
+                path.write_bytes(content)
+                out, err = run_main(self, ["read-set", "--issue", ISSUE, "--file", str(path)], 1)
+                self.assertEqual(out, "")
+                self.assertIn("set: invalid gzipped JSON Lines", err)
 
     def test_v3_read_set_names_only_aggregate_agreement_for_untrusted_sample(self):
         path = self.root / "set-v3.jsonl.gz"
@@ -1273,26 +1274,20 @@ class LeaveOutGateTest(GateRun, unittest.TestCase):
         sample = self.root / "sample.jsonl"
         label, unknown = "synthetic private model", "synthetic private pair"
         sample.write_bytes(json_lines({"pair": f"{unknown}|{ITEM}", "score": 3, "model": label}))
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            status = main(["read-set", "--issue", ISSUE, "--file", str(path), "--sample", str(sample)])
-        self.assertEqual(status, 0)
-        self.assertEqual(err.getvalue(), "")
-        self.assertIn("Pairs not found: 1", out.getvalue())
-        self.assertNotIn(label, out.getvalue())
-        self.assertNotIn(unknown, out.getvalue())
+        out, err = run_main(self, ["read-set", "--issue", ISSUE, "--file", str(path), "--sample", str(sample)])
+        self.assertEqual(err, "")
+        self.assertIn("Pairs not found: 1", out)
+        self.assertNotIn(label, out)
+        self.assertNotIn(unknown, out)
 
     def test_v3_read_set_refuses_to_show_a_held_out_prompt(self):
         self.version_three()
         self.publish_prompt()
-        out, err = io.StringIO(), io.StringIO()
         with patch("quality_dispatch.ReadOnlyDispatch", return_value=self.client):
-            with redirect_stdout(out), redirect_stderr(err):
-                status = main(["read-set", "--issue", ISSUE, "--show-prompt", "P003"])
-        self.assertEqual(status, 1)
-        self.assertIn("cannot show a held-out prompt", err.getvalue())
-        self.assertNotIn("P003", err.getvalue())
-        self.assertEqual(out.getvalue(), "")
+            out, err = run_main(self, ["read-set", "--issue", ISSUE, "--show-prompt", "P003"], 1)
+        self.assertIn("cannot show a held-out prompt", err)
+        self.assertNotIn("P003", err)
+        self.assertEqual(out, "")
 
     def test_v3_read_set_reports_prompt_identity_without_previewing_query_wording(self):
         self.version_three()
@@ -1301,13 +1296,10 @@ class LeaveOutGateTest(GateRun, unittest.TestCase):
         self.client.routes[file_path(ISSUE, "set-v3-jsonl-gz")] = data(
             sourced(agent(qid, text=hidden)), meta=header(3))
         self.publish_prompt()
-        out, err = io.StringIO(), io.StringIO()
         with patch("quality_dispatch.ReadOnlyDispatch", return_value=self.client):
-            with redirect_stdout(out), redirect_stderr(err):
-                status = main(["read-set", "--issue", ISSUE, "--show-prompt", qid])
-        self.assertEqual(status, 0, err.getvalue())
-        self.assertEqual(out.getvalue(), f"Prompt hash for {qid}: {header(3)['judge_prompt_hash']}\n")
-        self.assert_hidden([hidden], out.getvalue(), err.getvalue())
+            out, err = run_main(self, ["read-set", "--issue", ISSUE, "--show-prompt", qid])
+        self.assertEqual(out, f"Prompt hash for {qid}: {header(3)['judge_prompt_hash']}\n")
+        self.assert_hidden([hidden], out, err)
 
     def test_v4_gate_uses_v2_and_pinned_cases_without_requiring_an_earlier_v3(self):
         excluded = self.version_three()

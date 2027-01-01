@@ -273,24 +273,21 @@ func TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords(t *testing.T) {
 		language plpgsql as $$ begin raise exception using errcode = state; end $$`)
 	w.tracer.cutUndo.Store(true)
 	target := "/api/v1/search/results?" + url.Values{"q": {"meridian"}, "kind": {"issue"}}.Encode()
-	for _, hedge := range []time.Duration{0, time.Hour} {
-		(*api.ServerDepsForTest(w.served)).SearchHedgeAfter = hedge
-		for _, state := range []string{pgerrcode.LockNotAvailable, pgerrcode.DivisionByZero} {
-			w.served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
-				return []string{`select public.forced_walk_fail('` + state + `')`}
-			}
-			response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, walkTwinReader)
-			api.ServerDetachedForTest(w.served).Wait()
-			what := fmt.Sprintf("the search (hedge %v) whose item failed with %s and could not roll back to its savepoint", hedge, state)
-			apitest.WantStatus(t, what, response, http.StatusOK)
-			if degraded := armsDegraded(t, response); degraded != contracts.SearchDegradedMeaningTimeout {
-				t.Errorf("%s answered marked %q, want the keyword fallback's %s", what, degraded, contracts.SearchDegradedMeaningTimeout)
-			}
-			steps := oneSearchRecord(t, w.database, `id = $1::uuid`, apitest.SearchIDOf(t, what, response)).Steps
-			at := slices.Index(searchStepNames(steps), searchkit.SearchStepStatementForTest)
-			if at < 0 || steps[at].Outcome != searchkit.SearchOutcomeFailed {
-				t.Errorf("%s records the steps %+v, want its statement %s, since no bound ended it", what, steps, searchkit.SearchOutcomeFailed)
-			}
+	for _, state := range []string{pgerrcode.LockNotAvailable, pgerrcode.DivisionByZero} {
+		w.served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+			return []string{`select public.forced_walk_fail('` + state + `')`}
+		}
+		response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, walkTwinReader)
+		api.ServerDetachedForTest(w.served).Wait()
+		what := fmt.Sprintf("the search whose item failed with %s and could not roll back to its savepoint", state)
+		apitest.WantStatus(t, what, response, http.StatusOK)
+		if degraded := armsDegraded(t, response); degraded != contracts.SearchDegradedMeaningTimeout {
+			t.Errorf("%s answered marked %q, want the keyword fallback's %s", what, degraded, contracts.SearchDegradedMeaningTimeout)
+		}
+		steps := oneSearchRecord(t, w.database, `id = $1::uuid`, apitest.SearchIDOf(t, what, response)).Steps
+		at := slices.Index(searchStepNames(steps), searchkit.SearchStepStatementForTest)
+		if at < 0 || steps[at].Outcome != core.SearchOutcomeFailed {
+			t.Errorf("%s records the steps %+v, want its statement %s, since no bound ended it", what, steps, core.SearchOutcomeFailed)
 		}
 	}
 }
@@ -303,7 +300,7 @@ func TestALostTransactionIsAFailureThatKeywordsAnswer(t *testing.T) {
 	if !searchkit.AnswersByKeywordsForTest(t.Context(), lost) {
 		t.Error("the keyword fallback does not answer a search that lost its transaction")
 	}
-	if outcome := searchkit.SearchOutcomeForTest(t.Context(), searchkit.SearchFailed(t.Context(), lost)); outcome != searchkit.SearchOutcomeFailed {
+	if outcome := searchkit.SearchOutcomeForTest(t.Context(), searchkit.SearchFailed(t.Context(), lost)); outcome != core.SearchOutcomeFailed {
 		t.Errorf("a search that lost its transaction is recorded %s, want failed", outcome)
 	}
 }

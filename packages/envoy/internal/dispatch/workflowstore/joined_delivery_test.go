@@ -65,7 +65,7 @@ func TestJoinedDeliveryReadsItsPullRequestByIdentityAfterARename(t *testing.T) {
 		t.Fatalf("ReportedPull(top) = %+v, want nil: the report names the repository before its rename", got)
 	}
 	w.pullState[taskPullID{pull.Repository, pull.Number}] = taskPullState{repositoryID: 501, pullRequestID: 9001,
-		carriedReceipts: []string{"base-receipt"}}
+		carriedReceipts: []string{"base-receipt"}, provedReceipts: []string{"base-receipt"}}
 
 	w.holdJoinedDeliveries()
 
@@ -82,7 +82,7 @@ func TestQualifiedCodeUsesTheSameRenamedDeliveryAsVerifiedClose(t *testing.T) {
 	top := w.Attempt("top-run")
 	w.setSlotResultAttempt(w.Slot(top.TaskKey), top.ID)
 	w.pullState[taskPullID{pull.Repository, pull.Number}] = taskPullState{repositoryID: 501, pullRequestID: 9001,
-		carriedReceipts: []string{"base-receipt"}}
+		carriedReceipts: []string{"base-receipt"}, provedReceipts: []string{"base-receipt"}}
 	w.holdJoinedDeliveries()
 	if !top.Delivered || w.DeliveryPull(top) != pull {
 		t.Fatal("the retained joined result must have an exact protected delivery under the new repository name")
@@ -160,5 +160,87 @@ func TestRetainedProductionTaskUsesItsSavedDefinition(t *testing.T) {
 		return slot.Key == key && slot.Role == "tester" && !slot.Ready
 	}) {
 		t.Fatalf("released production result disappeared: %+v", slots)
+	}
+}
+
+func TestACarryRecordedWhileACheckWaitedProvesNoJoinedInputAfterTheMerge(t *testing.T) {
+	const repo = "example-org/source"
+	const head = "2222222222222222222222222222222222222222"
+	const reported = "6666666666666666666666666666666666666666"
+	for _, tc := range []struct {
+		name          string
+		proved        []string
+		wantDelivered bool
+		wantProofs    []JoinedInputProof
+	}{
+		{name: "carry with a joined approval", proved: []string{"base-receipt", "top-receipt"}, wantDelivered: true},
+		{name: "carry while a check waited",
+			wantProofs: []JoinedInputProof{{Receipt: "base-receipt", Commit: "5555555555555555555555555555555555555555",
+				Base: "4444444444444444444444444444444444444444"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, pull := joinedDeliveryWorkflow(repo, repo, reported, head)
+			top := w.Attempt("top-run")
+			w.pullState[taskPullID{pull.Repository, pull.Number}] = taskPullState{repositoryID: 501, pullRequestID: 9001,
+				carriedReceipts: []string{"base-receipt", "top-receipt"}, provedReceipts: tc.proved}
+
+			w.holdJoinedDeliveries()
+
+			if top.Delivered != tc.wantDelivered {
+				t.Fatalf("delivered = %t, want %t: the merged pull request carries both reports at %s", top.Delivered, tc.wantDelivered, head)
+			}
+			if got := w.UnheldJoinedInputs(top, pull); !slices.Equal(got, tc.wantProofs) {
+				t.Fatalf("UnheldJoinedInputs(top) = %+v, want %+v: the carry of the top report holds the merged head", got, tc.wantProofs)
+			}
+		})
+	}
+}
+
+// TestExpectedTaskCloseMergeNamesTheMergeOfAReviewBeforeItsInputCounts has a review that merged an existing pull
+// request and needs work that merged on its own. The plan gave the work another agent since, so the review counts as
+// delivered only once the work's own delivery is recorded, which a verified close does after it read the checks.
+func TestExpectedTaskCloseMergeNamesTheMergeOfAReviewBeforeItsInputCounts(t *testing.T) {
+	const repository, number = "example-org/example", 17
+	const head = "2222222222222222222222222222222222222222"
+	const merge = "3333333333333333333333333333333333333333"
+	merges := true
+	work := PlanTask{ID: "work", Role: "implementer", Merges: &merges}
+	review := PlanTask{ID: "review", Role: "reviewer", Needs: &[]string{"work"}, Repository: repository, PullRequest: number, Merges: &merges}
+	replanned := work
+	replanned.Agent = "another"
+	w := &TaskWorkflow{
+		TaskWorkflow: report.TaskWorkflow{
+			Issue: "EXAMPLE-1", Open: true,
+			Tasks: []TaskSlot{{ID: work.ID, Key: work.TaskKey(), Attempt: "work-run"}, {ID: review.ID, Key: review.TaskKey(), Attempt: "review-run"}},
+			Attempts: []TaskAttempt{
+				{ID: "work-run", Task: work.ID, TaskKey: work.TaskKey(), Definition: report.AttemptPlanTask(work),
+					Report: &report.Receipt{ID: "work-receipt", Facts: report.Facts{Verdict: "pass"}}},
+				{ID: "review-run", Task: review.ID, TaskKey: review.TaskKey(), Definition: report.AttemptPlanTask(review), PassStands: true,
+					Inputs: []AttemptInput{{Attempt: "work-run"}},
+					Report: &report.Receipt{ID: "review-receipt", Issue: "EXAMPLE-1", Run: "review-run", Launch: 1, Session: "review-session",
+						Facts: report.Facts{Verdict: "pass", Commit: head}},
+					Launches: []AttemptLaunch{{Number: 1, Session: "review-session",
+						Placement: &report.Placement{Repository: repository, PullRequest: number, Revision: head}}}},
+			},
+			PullRequests: []TaskPull{{Repository: repository, Number: number, Head: head, Merge: merge, State: "merged", Protected: true}},
+		},
+		Plan:      &Plan{Tasks: []PlanTask{replanned, review}},
+		byTaskKey: map[string]taskSlotState{work.TaskKey(): {index: 0}, review.TaskKey(): {index: 1}},
+		bySlug:    map[string]int{work.ID: 0, review.ID: 1},
+		byAttempt: map[string]taskAttemptState{"work-run": {index: 0}, "review-run": {index: 1}},
+	}
+	slot, attempt := w.Slot(review.TaskKey()), w.Attempt("review-run")
+	if basis, got := w.checkedPullDeliveryBasis(attempt), w.TaskCloseMerge(slot); len(basis) != 0 || got != "" {
+		t.Fatalf("before the work's delivery is recorded the review counts by %d attempts at merge %q, want none", len(basis), got)
+	}
+	if got := w.ExpectedTaskCloseMerge(slot); got != merge {
+		t.Errorf("the merge that a close can come to judge is %q, want %q", got, merge)
+	}
+
+	w.Attempt("work-run").Delivered = true
+	attempt.Delivered = len(w.checkedPullDeliveryBasis(attempt)) != 0
+
+	if got := w.TaskCloseMerge(slot); got != merge {
+		t.Errorf("with the work's delivery recorded the review's merge is %q, want %q", got, merge)
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -125,6 +126,7 @@ func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		shape.Members = append(shape.Members, core.ReadShapeMember{Name: "shape", Value: meInboxShapeCounts})
 	}
 	core.NoteReadShape(ctx, shape)
+	request.Schema = pmdoc.ServedSchema()
 	page, err := inbox.Read(ctx, s.Deps.Store.Pool, request)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -145,7 +147,7 @@ func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(contracts.DispatchAsOfHeader, page.AsOf.UTC().Format(time.RFC3339Nano))
 	if page.Absent != nil {
 		asof.LeaveOut(ctx, page.Absent...)
-		core.WriteJSON(w, http.StatusOK, body)
+		routing.WriteJSON(w, http.StatusOK, body)
 		return
 	}
 	s.WriteMeInbox(w, r, body)
@@ -264,7 +266,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			if err != nil {
 				return err
 			}
-			reader.Prime(stored)
+			reader.Prime(request.Schema, stored)
 		}
 		asks, askRanks = ShapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
 		reader.Resolve()

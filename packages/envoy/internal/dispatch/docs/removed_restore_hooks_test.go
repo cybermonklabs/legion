@@ -18,6 +18,7 @@ func TestAnUploadRefusedAtItsRecordHoldsNoRoomRemovalItDecided(t *testing.T) {
 	issue := newSpecIssue(t, head+specAskBlock("q-own", "Which store holds the corpus?"))
 	ask := issue.answer(issue.spec, "q-own", "The database we run.")
 	browserReplaceText(t, issue.service, issue.spec, head, model.Actor{Kind: "user", ID: "alice"})
+	base := liveDocumentToken(t, issue.service, issue.spec)
 	failed := false
 	issue.service.OnWriteSchemaCheckForTest(func() {
 		if !failed {
@@ -35,7 +36,7 @@ func TestAnUploadRefusedAtItsRecordHoldsNoRoomRemovalItDecided(t *testing.T) {
 	joined, ledger := issue.service.Join(ctx, tx)
 	defer ledger.Discard()
 	agent := model.Actor{Kind: "session", ID: "session-record-refusal"}
-	if _, err := issue.service.ReplaceText(joined, issue.spec, strings.Replace(head, "holds the corpus", "holds the whole corpus", 1), agent, nil); err == nil || !failed {
+	if _, err := issue.service.ReplaceText(joined, issue.spec, strings.Replace(head, "holds the corpus", "holds the whole corpus", 1), agent, base); err == nil || !failed {
 		t.Fatalf("the upload whose room failed before its record answered %v (room failed %t), want it refused", err, failed)
 	}
 	if ledger.holdsRemoval(issue.spec, ask) {

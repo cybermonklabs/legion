@@ -309,6 +309,12 @@ func (r *podUpdateRig) worker() context.Context {
 
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
+	r.s.reconcilePodUpdates(r.ctx, r.sweptClaims())
+}
+
+// sweptClaims reads the claims a sweep of the rig reconciles.
+func (r *podUpdateRig) sweptClaims() []supervise.Claim {
+	r.t.Helper()
 	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
@@ -316,7 +322,7 @@ func (r *podUpdateRig) tick() {
 	if r.podAwaited {
 		claims = withPodsAwaited(r.t, claims)
 	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
+	return claims
 }
 
 func withPodsAwaited(t *testing.T, claims []supervise.Claim) []supervise.Claim {
@@ -367,18 +373,18 @@ func (r *podUpdateRig) awaitInRound(role claim.Role, round string) supervise.Cla
 }
 
 // awaitInRoundOf waits, sweeping, until the claim records the update round. The round asks the
-// claim nothing.
+// claim nothing. It sweeps only when the claim has decided what the sweep before posted: a sweep
+// replaces the pod of an open round that nothing holds, which ends the round.
 func (r *podUpdateRig) awaitInRoundOf(token claim.Token, round string) supervise.Claim {
 	r.t.Helper()
 	recorded := func() bool { return r.machineClaim(token).UpdateRound == round }
-	landing := true
 	testwait.Eventually(r.t, fmt.Sprintf("%s: the update round %s on its claim", token, round), func() bool {
 		if recorded() {
 			return true
 		}
-		if landing {
-			landing = false
-			return false
+		r.awaitPostedOf(token, string(token))
+		if recorded() {
+			return true
 		}
 		r.tick()
 		return recorded()

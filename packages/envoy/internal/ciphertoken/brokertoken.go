@@ -72,15 +72,19 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
-// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace,
+// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace, OnlyPath,
 // PathProblem, PathInstall and ListDiffers are the answer's members of the same names
 // (oauthwire.Introspection), "" and nil from a verifier that does not ask for them and from a broker
 // built before them.
 type Caller struct {
-	Session       string
-	Person        string
-	PersonPod     bool
-	SandboxUID    string
+	Session    string
+	Person     string
+	PersonPod  bool
+	SandboxUID string
+	// Instance is the answer's member of the same name (oauthwire.Introspection): the instance an
+	// OIDC issuer's token named, for which the broker registered the session, "" for every other
+	// token.
+	Instance      string
 	BoxMachine    string
 	KeyThumbprint string `json:"-"`
 	Service       string
@@ -108,6 +112,7 @@ type Caller struct {
 	IssueCreate       bool
 	StoredPath        string
 	StoredPathPlace   *int64
+	OnlyPath          string
 	PathProblem       string
 	PathInstall       string
 	ListDiffers       string
@@ -222,9 +227,9 @@ func New(options Options) (*Verifier, error) {
 	}
 	client := options.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: introspectTimeout}
+		client = &http.Client{Transport: NewTransport(), Timeout: introspectTimeout}
 		if options.WaitArm != nil {
-			client = &http.Client{}
+			client.Timeout = 0
 		}
 	}
 	now := options.Now
@@ -261,6 +266,28 @@ func New(options Options) (*Verifier, error) {
 	}, nil
 }
 
+const (
+	keptConnections = 1024
+	sendableAgain   = "Idempotency-Key"
+)
+
+var goTransport = http.DefaultTransport.(*http.Transport)
+
+// NewTransport is the transport of a Verifier's questions to the broker: Go's default one, which keeps
+// two open connections to a host, with room for keptConnections. A question past the kept ones opens a
+// connection of its own, which costs a handshake and holds a port for a minute after the close. Go's
+// default is read as the process starts, since a test binary can put a transport of another type in its
+// place (testtransport.Install).
+//
+// A broker that stops closes its kept connections, also under a question that has just gone out on one.
+// The transport asks such a question again on another connection only where the request has an entry
+// sendableAgain, since it is a POST. An entry without a value puts no header on the wire.
+func NewTransport() *http.Transport {
+	transport := goTransport.Clone()
+	transport.MaxIdleConns, transport.MaxIdleConnsPerHost = keptConnections, keptConnections
+	return transport
+}
+
 func (v *Verifier) RetryAfter() time.Duration { return v.addresses.Every() }
 
 func (v *Verifier) LivePeak() int { return v.cache.livePeak() }
@@ -294,7 +321,7 @@ func (v Verified) Expires() time.Time { return expiryOf(v.kept.answer) }
 
 // VerifyHeld is Verify for a holder that needs the answer it decided the caller on. One runs a
 // step of its own between deciding the caller and admitting it, such as Dispatch's record of the
-// session the caller names (api.recordSessionToken), which can wait on a lock, and checks that
+// session the caller names (core.recordSessionToken), which can wait on a lock, and checks that
 // answer's deadline once more after its step (Recheck). Another reads the token's expiry from that
 // answer (Expires), such as the listener's relay socket upgrade, and asks the broker nothing more.
 func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, error) {

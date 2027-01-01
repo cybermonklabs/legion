@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -65,9 +66,7 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		return answer, refusal
 	}
 	if request.Kind == agentwire.KindDecision {
-		var approved bool
-		err := a.S.Deps.Store.Pool.QueryRow(ctx, `select coalesce((select state = 'approved'
-			from going_plans where run_id = $1::uuid order by plan desc limit 1), false)`, request.Run).Scan(&approved)
+		approved, err := goingplan.ApprovedPlanWaits(ctx, a.S.Deps.Store.Pool, request.Run)
 		if err != nil {
 			return answer, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
@@ -227,7 +226,7 @@ func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCall
 	if tool != agentwire.ReadRoster {
 		return a.serveRead(ctx, caller, path), nil
 	}
-	listed, answer, err := core.GoingPages(nil, func(row core.AgentResponse) string { return row.SessionID },
+	listed, answer, err := core.GoingPages(url.Values{"sort": {"-last_seen"}}, func(row core.AgentResponse) string { return row.SessionID },
 		func(page url.Values) (agentwire.CallAnswer, error) {
 			return a.serveRead(ctx, caller, path+"?"+page.Encode()), nil
 		})

@@ -427,7 +427,7 @@ func requireNoCloseOnTheDeployBeforeOneThatIsBeingRecorded(t *testing.T, route d
 			deploy := rig.holdDeployAhead(t)
 			response := rig.answerBehind(t, deploy, pid, route.start(t, handler, rig.Key, false))
 			apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
-			apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "live")
+			apitest.RequireRefused(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "live")
 
 			rig.Record(t, rig.Key, "live", "tester", "pass", apitest.AfterMergeC2)
 			again := testwait.Receive(t, "the close at the new deploy", route.start(t, handler, rig.Key, false))
@@ -577,7 +577,7 @@ func TestAStatusChangeStepDoesNotCloseOnADeployReadBeforeAnEarlierStep(t *testin
 	apitest.CloseCheckStatus(t, rig.Database, child, "done", true)
 	apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
 	apitest.CloseCheckStatus(t, rig.Database, parent, "triage", false)
-	apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "live")
+	apitest.RequireRefused(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "live")
 	if got, want := testserver.ChangedOf(t, response), []string{child + " done under " + rig.Key}; !slices.Equal(got, want) {
 		t.Errorf("the refusal names the changes %v, want %v", got, want)
 	}
@@ -613,7 +613,7 @@ func TestARefusedCloseWaitsForItsOwnerWithoutHoldingOffDeploys(t *testing.T) {
 				t.Fatal(err)
 			}
 			holder.Release()
-			apitest.CloseCheckRefusal(t, testwait.Receive(t, "the refused close once its owner is free", answered), http.StatusConflict, apitest.CloseCheckNotPassing, "live")
+			apitest.RequireRefused(t, testwait.Receive(t, "the refused close once its owner is free", answered), http.StatusConflict, apitest.CloseCheckNotPassing, "live")
 			apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
 		})
 	}

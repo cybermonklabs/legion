@@ -56,21 +56,44 @@ Every pod of a machine id, active or standby:
   Each pod's liveness report carries a fresh event id and says that this pod can report wakes, not that it holds the delivery lease.
 
 Only the pod holding the machine's **delivery lease** receives the durable consumer, writes its policy, and runs the loops one deliverer runs (`holderLoops`, `holder_loops.go`):
-the interest reaper, the role-claim reaper, the session reaper, the interest marker collector, the sweep of the kept role lanes with the takeover passes it runs (`startKeptRoleSweep`), the session consumer sweep and, on a listener with the GitHub webhook route, the CI summary and merge-state loops.
+the interest reaper, the role-claim reaper, the session reaper, the interest marker collector, the sweep of the kept role lanes with the takeover passes it runs (`startKeptRoleSweep`, `keptSweepConfig`), the session consumer sweep and, on a listener with the GitHub webhook route, the CI summary and merge-state loops.
 A listener without a lease, including an edge listener or one whose NATS user lacks the grant for `envoy_listener`, runs as its machine id's only pod.
 It receives while no other subscriber holds the durable and runs those loops, plus the edge repository loop on an edge listener.
+One whose grant lacks `envoy_listener` does so only until a grant lets it open that bucket and it joins the lease ("Without the grant: no-lease mode" below).
 A standby runs none of them, never creates or updates the durable, and registers no JetStream subscription, so a NATS restart leaves it nothing to re-subscribe.
 
 ### The delivery lease
 
 The lease is the key `lease.<durable>` (`lease.listener-<machine id>`) in the KV bucket `envoy_listener` (`bus.ListenerStateBucket`), which the listener creates at `ENVOY_NATS_REPLICAS` replicas, file storage, one value per key and a 20 minute `MaxAge` (`topology.ListenerStateMaxAge`), raising a bucket with a shorter one on every open.
 With `ENVOY_STREAMS_OPERATOR_MADE=1` the listener neither makes nor changes that bucket: the topology Job makes it from its table (`topology.Declared`), and a shorter `MaxAge` is one WARN at each open.
-The `<durable>` of the lease's key is the durable's name as one KV key token (`bus.ListenerLeaseKey`): each byte outside nats.go's key alphabet, and a `.`, is `/` and two upper-case hex digits, since nats.go refuses the `%` a dotted machine id's durable spells its dots with.
+The `<durable>` of every key of this bucket, the lease's, the hand-back and standby marks' and the ledger's, is the durable's name as one KV key token (`bus.ListenerLeaseKey`, `bus.ListenerHandBackPrefix`, `bus.ListenerStandbyPrefix`, `bus.ListenerLedgerPrefix`): each byte outside nats.go's key alphabet, and a `.`, is `/` and two upper-case hex digits, since nats.go refuses the `%` a dotted machine id's durable spells its dots with.
 So `host.example.internal`, whose durable is `listener-host%2Eexample%2Einternal`, holds the lease `lease.listener-host/252Eexample/252Einternal`, and an id with none of the characters the durable escapes keeps the key it has always had.
 The record lives for 20 minutes after its last write.
 Only its subscription evidence, not its age or expiry, permits a successor to receive beside a push binding.
-The lease record's value is JSON: `holder` (the holding pod's instance), `boot` (random per process start), `acquisition_id` (new at every take), `deliver_subject`, `service_since`, `acquired_at`, `released`, `subscribed`, `stale_binding` and `unsettled`;
+The bucket holds the lease, the clean-hand-back and standby marks, the delivery ledger and the pods' failed role renewals alone, so no record of it outlives its 20 minutes; the sessions' last-seen records, which must outlive the session's last-seen window, are in a bucket of their own, `envoy_last_seen` ("State the pods share" below).
+The lease record's value is JSON: `holder` (the holding pod's instance), `boot` (random per process start), `acquisition_id` (new at every take), `deliver_subject`, `service_since`, `acquired_at`, `released`, `subscribed`, `former_boots` (below), and `stale_binding`, `unsettled` and `ack_wait_owed` ("Take-over" below);
 a field this build does not know is kept across every rewrite.
+`former_boots` names the boots that held the lease before `holder` (`formerBoots`, `lease_record.go`):
+each entry holds `boot`, `stopped` and `released`.
+`stopped` is not the time that boot stopped holding the lease.
+It is the server time of the write that took the lease from that boot, the `acquired_at` of the record that write made (`acquire`, `lease.go`).
+`released` is `true` when that boot released the record, and is left out when a standby took the record after it expired.
+Each acquisition adds the boot of the record it replaces, unless that boot is the acquiring pod's own, and keeps of the list before it only the other boots that stopped less than 70 s before it (`leaseFormerBootAge`), at most the newest 16 (`leaseFormerBootsMax`) (`formerBoots`, `lease_record.go`).
+So the 70 s counts from that take, not from the release.
+A boot that released the record long before a pod took it is still named, and each successor whose record names it waits for its settle (`FormerHolder`, `FormerSettleWait`), as for a recent release.
+A renewal and a release leave the list as it stands.
+
+Beside the lease, a pod that stopped gracefully writes one key per hand-over it saw through:
+`handback.<durable>.<revision>` (`bus.ListenerHandBackPrefix`), the clean-hand-back mark, named for the revision of the lease record its own release wrote.
+Its value is JSON: `instance`, `boot` and `revision`.
+The pod that takes that very revision reads it inside its settle hold, which ends once every outstanding message is in its hands and, with the mark there, at the latest at the first settle poll (250 ms) at or after the hand-back delay and a second (3 s, `handBackSettleCap`), where with no mark it lasts up to its 7 s cap ("Take-over" below).
+Nothing deletes a mark: the bucket's 20 minute `MaxAge` drops it, no pod reads a mark for a revision it did not replace, and revisions never repeat, so an old mark is never read as a newer hand-over's.
+
+A pod that delivered without a lease and stands by once its join reads another pod holding the lease writes one more key ("Without the grant: no-lease mode" below):
+`standby.<durable>.<holder boot>` (`bus.ListenerStandbyPrefix`), the standby mark, named for the `boot` of the record it stood by for.
+Its value is JSON: `instance`, `boot` and `holder_boot`.
+The holder takes it only when it names its own boot and the bucket wrote it after that holder's acquiring write, so a mark an earlier term of the same process was given is not read as this term's (`lease.StandbyMarked`); the bucket's `MaxAge` drops it.
+One key per holder boot is one mark for the one pod without a lease that can receive beside a holder; two that receive at once, which the one-pod rule excludes, write the same key, and "Without the grant: no-lease mode" below says what that leaves uncovered.
 
 | Constant (`lease.go`) | Value | What it does |
 | --- | --- | --- |
@@ -210,18 +233,30 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
 ### Take-over
 
 - **Graceful stop** (SIGTERM on the active pod):
-  the stopping pod stops handing messages to the handler, gives the message in hand its grace, and hands back everything it has not handled:
-  it NAKs those messages with a 2 s delay (`handBackDelay`), as one batch in stream order, stops the session relays and waits up to 250 ms (`handBackRelayWritesWait`) for in-flight answer writes and owed role receipts to finish, and then releases the lease marked `unsettled`.
+  the stopping pod first waits up to 125 ms (`handBackProbesWait`) for a paused session relay to confirm a message that its session has answered (`settleAnsweredProbes`).
+  It then stops handing messages to the handler, gives the message in hand its grace, and hands back everything it has not handled:
+  it NAKs those messages with a 2 s delay (`handBackDelay`), as one batch in stream order, stops the session relays and waits for what the first wait left of 250 ms (`handBackRelayWritesWait`) for in-flight answer writes and owed role receipts to finish, and then releases the lease marked `unsettled`.
   A message in hand whose grace runs out has its handling cancelled.
-  A retry uses the same hand-back delay (`handBackCancel`).
+  A retry uses the same hand-back delay (`handBackCancel`):
+  a retry due at once would be pushed back to the stopping pod alone, or, once its subscription is gone and before the standby subscribes, to no subscriber, and then wait out its ack wait.
   A message for a session with no record still reaches its decision: it either returns to the next pod or stores its wake report before acknowledgement.
-  So no message is due again while the subscription goes:
-  the server pushes a message due at once at the deliver subject, and one that lands after the drain's unsubscribe and before the standby subscribes reaches no subscriber, so the server leaves it to its ack wait.
-  Right after its own release it drains its subscription, for 2 s at most (`handBackDrainWait`).
-  Until the drain ends, each repeat of a handed-back message that reaches it is NAKed again with the same delay, up to three NAKs of one message (`handBackNaksMax`);
-  a repeat past that is dropped and comes back at its ack wait.
   A standby takes the released lease at its next poll and settles (below):
-  it subscribes at once and holds what it receives until every outstanding message is in its hands, then delivers in stream order, so per-session order is kept.
+  it subscribes at once and holds what it receives until every outstanding message is in its hands, or until the stopping pod's clean-hand-back mark is there and the hand-back delay and a second (3 s) have passed since it subscribed, then delivers in stream order, so per-session order is kept.
+  The stopping pod keeps its subscription meanwhile, since nats-server loses a message whose first delivery is still in its send queue when the deliver subject's last subscriber goes:
+  it NAKs with the same delay each message that reaches it after the stop, a repeat of one it already handed back included (three NAKs of one message at most, `handBackNaksMax`, then it drops it), and reads the lease record every 250 ms (`lingerPoll`) until it names another holder with `subscribed` true (which that holder writes once the server has accepted its subscription), or for 3 s (`lingerMax`) after the batch at most.
+  When no other pod has taken the record, there is no standby to wait for and it stops waiting;
+  no end but a subscribed holder comes before 1 s (`lingerUntaken`, two standby polls) and one poll have passed since the release, however far its 3 s cap has run, so a standby taking the record has the deliver subject held for it while it subscribes.
+  Then it drains the subscription, for 2 s at most (`handBackDrainWait`).
+
+  Once that is done the stopping pod writes the mark, `handback.<durable>.<the revision its own
+  release wrote>`, and only when every part of the hand-over went through:
+  its own release wrote that record (a release its lease loop outlasted writes none), the term had no lost node's push binding open beside it (`stale_binding` false on the record it released), the message in hand's handler returned rather than ignoring its cancel, its linger ended by reading another holder `subscribed`, and the server confirmed its drain rather than the 2 s drain wait running out.
+  So everything it handed back is back within the standby's 3 s hold.
+  A stop that falls short of any of that - no standby took the record, no other holder was subscribed when the linger ended, the successor's subscribe never reached the server, the release timed out and a later one wrote the record, a lost node's binding stood beside the term, or a handler was still running after its cancel, holding a message nothing keeps alive once the term stops - writes no mark, and what the durable pushed meanwhile may have gone to no subscriber, or to that binding alone, so the next holder settles for an ack wait instead (below).
+  A write of the mark that fails, or that outlasts its 250 ms (`handBackMarkWait`), costs the same and nothing more.
+  The stop's own line says which of those it was (`no_mark`).
+  The standby delivers about 2 to 3 s after the stop (the hand-back delay and a settle read), about 3 to 4 s after it when a message waits out a retry's delay and holds the hold to the mark, plus the message in hand's grace when it takes it.
+  The tests bound it at 10 s.
 
 - **Hard stop** (SIGKILL, node or network loss): a standby takes the expired lease about 5 to 6 s after the last renewal (the TTL and one poll).
   Its term must settle: it subscribes at once, beside the dead pod's push binding when the server still counts a lost node's connection, and holds every message it receives, keeping it alive with `InProgress`, until every message the durable has outstanding is in its hands.
@@ -232,16 +267,19 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   With nothing outstanding the hold ends at its first read and messages reach their sessions about 5 to 6 s after the last renewal;
   otherwise once the dead pod's messages are back, or when a message waits out the rest of a retry's delay (a failed delivery's 30 s, an unplaceable delivery's 5 s, a copy held for its session's own consumer's 9 s, `consumerCopyHold`), once that rest ends or at the cap, whichever comes first.
   A message whose delay ends after the cap stays outstanding and arrives after the hold, as it would have on the dead pod.
+  A copy held for its session's own consumer is such a message to the standby, which cannot tell it from one the dead pod had in hand; the pod's own held copies are not: a settle hold counts each copy its own pod holds as in hand while that copy's hold runs, since it comes back only to be decided and is delivered to nobody (`unplaceableDeferrals.consumerHoldsWaiting`, `receiveTerm.settle`).
+  So a pod whose late join adopts its own subscription over a dead holder's record ("Without the grant: no-lease mode" below) ends its hold at its first read when nothing but its own held copies is outstanding.
   Only the durable's own work waits for the hold (wake reports, hand-offs, the fan-out): the session relays start before it.
-  The tests bound it at 15 s, except for an idle session after a node or network loss.
+  The tests bound it at 15 s, an idle session after a node or network loss included (`TestTwoPodsNodeLossDeliversAnIdleSessionsNextMessagesWithin15s`).
   A server lost with the dead pod's node can leave a request of the take-over unanswered.
   So each read of the durable through `readListenerDurable` (among them the take-over's preparation, the bind and the bind's claim, the reconnect check, the probe, the settle hold's reads, the hand-back read and the start's read) sends its `CONSUMER.INFO` again 1, 3 and 7 s after its first request while none is answered, leaves every request open until the read's bound, and takes the first answer to any of them (`readDurableAgain`).
   The bound is the caller's deadline, or 10 s (`bus.RequestTimeout`) where the caller sets none, and a repeat due after it is not sent.
   One lost answer then costs the take-over about a second, not the bound and a `durablePoll`.
   An error answer and a lost connection end the read at once; `/healthz` reads the durable with one request.
-  The server keeps the lost pod's pull request on the session's consumer for up to 30 s (`sessionPullExpires`).
-  Where nothing awaits an ack at the take-over, the new relay pulls beside that request, and the request can take the session's next message, or a later one while it lasts.
-  A message it took comes back only after the consumer's ack wait (60 s, `bus.SessionConsumerAckWait`), so the session gets it that late, and behind later ones.
+  The server keeps the lost pod's pull request on the session's consumer for up to 30 s (`sessionPullExpires`), and while it lasts the request would take the session's next message, which would come back only after the consumer's ack wait (60 s, `bus.SessionConsumerAckWait`), late and behind later ones.
+  So a relay that the gain of a receive term starts, where the pod took the lease from an expired record as the take-over after a node loss does, makes its session's consumer again at its ack floor, before it pulls, where the server reports a pull request waiting on it, until a restart of that relay works (`relayRun.gained`, `bus.SessionConsumers.RestartAtFloorDroppingRequests`): no request of its own waits then, and the delete ends the lost pod's.
+  A consumer that such a gain's list read with a waiting request is not kept as listed (`KeepListed`).
+  A term taken from a released record or an absent one, or held with no lease, keeps a consumer that a request waits on where nothing awaits an ack: only an expired take follows a holder that may have left a pull waiting, since a holder that released its term unsubscribed its pull's inbox as the term ended, which ends its request, a record the bucket holds none of was never written or was dropped at its 20-minute MaxAge, long after a lost pull's 30 s, and a term with no lease has no record that names a lost holder, so a request that waits then is taken as another listener's.
   A pod that is killed or stops closes its connection, which ends its requests.
   A pod that takes its own lease back after such a loss drops the requests that its earlier term left on the consumers, before it pulls (`sessionRelays.mayMeetOwnRequest`).
   A consumer list read while an old request could still take a message is not used to restart that session, even if the request ended before the restart.
@@ -252,6 +290,8 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   Only `stale_binding` permits receiving beside a push binding; settling alone does not.
   A pod that merely waited for an old build never invents that evidence after a lapse, receive loss or bucket loss.
   A holder that finds the durable not push-bound clears `stale_binding`.
+  A holder whose term is a hand-back candidate (below) clears it too once that hand-back's mark is there:
+  the mark says the binding it subscribed beside was the stopping pod's own linger.
   The first graceful release keeps the flags and stays before the drain, so the successor may subscribe beside the draining holder without a delivery gap.
   After the drain completes, a second write at that release's revision always clears `subscribed` and clears `stale_binding` if a durable read proves it unbound.
   The server can count the drained subscription for a moment longer, so where the released record carries `stale_binding` the stop reads again every 20 ms (`handBackReadEvery`), for 250 ms at most (`handBackReadWait`).
@@ -259,13 +299,20 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   A conflict leaves the newer holder alone.
   An unfinished drain or exhausted stop budget leaves the flags unchanged.
   `unsettled` remains until the outstanding-message hold ends, so a stop during that hold hands the debt on.
-
+  `ack_wait_owed` is the ack wait the releasing term still owed its successor:
+  every term that must settle owes one from its acquiring write until its own settle hold ends, one taken from a hand-back included, so every release - a stop, a lapse, a give-up, a stop before the term ever subscribed - writes the debt as the term stands, a release during a lapse or after a lost receive connection writes it set, and every take writes it false.
+  A release the lease's loop outlasts (`handBackReleaseWait`, 2 s) writes no record and records the debt instead, so the release that lands after the linger has let go of the deliver subject carries it, and that release is vouched for by no mark.
+  The successor's term is a hand-back candidate when the released record it took carries `unsettled` without `ack_wait_owed` and without `stale_binding`.
+  Its settle hold then ends at the hand-back delay and a second once the mark for the revision it replaced is there, read every `settlePoll` inside the hold.
+  Otherwise the cap is one ack wait and a second:
+  the messages the stopping pod handed back come back after the hand-back delay to the next pod and to a lingering binding alike, but one that went to such a binding alone, or to no subscriber at all once the linger ended, or that a dead pod before the stopping one still held, comes back one ack wait later.
+  A mark that cannot be read leaves the ack wait's cap standing, so a bucket that does not answer costs 4 s of a hand-over and no message.
 
 - **A holder that cannot use the durable.**
   A holder whose reads, creations, policy corrections or subscribes of the durable fail retries every second (`durablePoll`), timing the give-up from the start of the first failure since its term began or an attempt last succeeded.
   The alarm counts from the start of the take-over until the pod receives, and from that first failure afterwards:
   at 135 s (`durableTakeoverAlarmAfter`) it logs `lease holder cannot deliver from the durable` at ERROR, with the failure as `reason` and `waited_ms`, which the AWS `subscribe-exhausted` alarm matches; once failures themselves have lasted 135 s it gives the lease up:
-  it releases the record, keeping `unsettled` as its term left it, so the next holder settles as this one would have, and a standby takes the record at its next poll.
+  it releases the record, keeping `unsettled` and `ack_wait_owed` as its term left them, so the next holder settles as this one would have, and a standby takes the record at its next poll.
   The pod goes back to standby and does not take back the record it released for two standby polls (1 s), so every other standby has its chance first;
   a pod that runs alone takes it back after that and tries again, alarming again at the end of each stuck term.
   A listener without a lease has no one to give it to: it keeps retrying and logs the line again every 5 min (`durableTakeoverAlarmEvery`).
@@ -282,16 +329,19 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   the main client's link freezes or its hub stops answering, nats.go declares the connection stale two to three seconds later (`bus.WithSilentCutDetection`) and reconnects about a second after that, while the lease's own connection renews throughout.
   A holder whose receive signal has been down for `leaseReceiveLost` (3 s) stops renewing and releases the record with the WARN `listener lease released: the receive
   connection is down`, naming `down_ms`; a connection back inside those 3 s costs it nothing, not even a new term.
-  The release carries `unsettled` for messages a subscribed term may have left outstanding, and preserves evidence that its subscription can still be bound.
+  The release carries `unsettled` for messages a subscribed term may have left outstanding and `ack_wait_owed` set, and preserves evidence that its subscription can still be bound.
   A term that only waited for an old build's binding does not acquire subscription evidence from losing its connection.
   The successor settles, but receives beside a binding only when the record carries `stale_binding`.
+  With `ack_wait_owed` set the successor's term is no hand-back candidate, so its settle hold keeps its 7 s cap, and no clean-hand-back mark vouches for a release no hand-over went through.
   The receive loop ends the term as it ends any lost lease - it drops the subscription and leaves what it queued to come back at its ack wait - since nothing can be NAKed over a connection that is down.
   Where the bucket answers the lease's calls at once and takes the release, and a standby's own receive connection is up, the take-over delays a message that the stream stores as the connection is cut by
   up to 3 s before nats.go declares the connection stale (`bus.WithSilentCutDetection`), up to the holder's 1 s renewal round before the lease reads the signal down (`leaseRenewEvery`), the 3 s bound, the standby's 0.5 s poll (`leaseStandbyPoll`) and its 7 s settle hold (`consumerAckWait` and `settleMargin`), plus the standby's subscribe and the delivery itself.
-  The settle hold is the durable's: a session's own messages ride its consumer, which the cut pod's relay still pulls until the term ends, so what waits is a message published between that end and the successor's first pull (the standby's poll and its start).
+  The settle hold is the durable's: a session's own messages ride its consumer, which the cut pod's relay still pulls until the term ends, so what waits is a message published between that end and the successor's first pull: the standby's poll, its start, and its relays' wait beside the lost connection's binding, which no standby mark ends, so it lasts the 2.5 s cap from the standby's acquisition (`besideCap`: a standby poll, a renewal and `relayFormerSettle`; "Without the grant: no-lease mode" below says why the relays wait there).
   A message that also waits for something else, such as the retry of a failed delivery, can take longer.
   A role message that a client publishes straight onto NATS has no such bound: the role lane has a connection of its own, so the cut pod goes on taking messages that it cannot forward, and each waits until the main connection is back, or is lost.
   One sent through a ready pod's `POST /v1/messages/publish` does not use the role lane.
+
+- **A cut holder after its release.**
   No standby takes the lease while its own receive connection is down - not an absent record, not a released one, not an expired one - so the cut pod does not take back what it just released;
   it stands by again, and may take the lease, once the connection is up.
   A holder whose renewals have lapsed still renews while its connection has been down less than those 3 s, and so resumes its own record; at 3 s it releases the record instead.
@@ -303,10 +353,13 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   it reads atomics instead ("The delivery lease" above), and the release lands on its own bound.
 
 The lines to read are `listener lease acquired` (with `from`:
-`absent`, `released` or `expired`, and `settle` and `stale_binding`), `listener lease term must settle; receiving at
-once and holding what arrives until the durable's outstanding messages are in hand` (with `cap`), `durable still push-bound by an earlier lease holder; receiving beside it`, `settle hold ended;
-delivering the held messages in stream order` (with `outcome` `settled` or `cap`, `held_ms`, `messages` and `ack_pending`), `durable receiving` (with `lease`, `waited_ms` and `settle`), `handed the durable's messages back to the next holder` (with `handed_back`, `renaked_repeats` and `dropped_repeats`), `cancelling the message in hand after the shutdown grace` (with `grace`), `the message
-in hand was still being handled after its cancel`, `durable consumer read failed; retrying` and `durable subscribe failed;
+`absent`, `released` or `expired`, and `settle`, `stale_binding`, `hand_back` - the term is a hand-back candidate - and `replaced`, the revision its mark would be keyed by), `listener lease term must settle; receiving at
+once and holding what arrives until the durable's outstanding messages are in hand` (with `cap` and `hand_back`, and `adopted` when a lease that joined holds the term it took over), `durable still push-bound by an earlier lease holder; receiving beside it`, `settle hold ended;
+delivering the held messages in stream order` (with `outcome` `settled`, `cap` or `handed back`, `held_ms`, `messages`, `ack_pending` and `hand_back_marked`), `settle hold: hand-back mark read
+failed; holding on` (with `error`), `durable receiving` (with `lease`, `waited_ms` and `settle`), `handed the durable's messages back to the next holder` (with `handed_back`, `lingered_ms`, `linger_end` `receiving holder seen`, `not taken` or `timeout`, `renaked_repeats`, `dropped_repeats`, `hand_back_marked` and, when that is false, `no_mark`:
+why no mark was written), `cancelling the message in hand after the shutdown grace` (with `grace`), `the message
+in hand was still being handled after its cancel`, `clean hand-back not marked; the next holder
+settles for an ack wait` (with `error`), `durable consumer read failed; retrying` and `durable subscribe failed;
 retrying` (with `error`), `durable consumer refused by the NATS grant; retrying` (ERROR, with `subject`, `error` and `retry_in`), `lease holder cannot deliver from the durable` (ERROR, with `reason` and `waited_ms`), `giving the listener lease up: this pod cannot deliver from the durable`, `listener
 lease lost: another listener holds it`, `listener lease released: the receive connection is down` (WARN, with `down_ms` and the `revision` it released), `listener lease released`, `listener lease not released; a standby takes it once it expires` (WARN, with `error`), `listener lease lapsed: its renewals failed for the lease's validity` (WARN), `listener lease resumed: a renewal after its validity found its own record current` (with `term` and `revision`), `listener lease state unavailable` (WARN, with `action` and `error`, once per failed-call streak), `listener lease state available again`, the bucket reopen lines above, `settle hold: durable read failed; holding on` (WARN, with `error`) and `settle hold: durable read recovered`.
 
@@ -314,31 +367,43 @@ lease lost: another listener holds it`, `listener lease released: the receive co
 
 On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
-1. the self-health monitor, the background passes over the stores and the `listener_ready` loop stop, and role handovers started by requests are cancelled and accept no new work;
+1. the self-health monitor, the background passes over the stores and the `listener_ready` loop stop, and so does the last-seen bucket's open while it still tries the bucket (`stopLastSeen`), and role handovers started by requests are cancelled and accept no new work;
 
 2. receiving stops, inside a 10 s budget the HTTP stop shares:
-   the holder-only loops are told to stop, the handler takes no more messages, and the message in hand gets 3 s (`inflightGrace`) before its handling is cancelled.
+   the holder-only loops are told to stop, and the listener waits, unless it has lost the lease, up to 125 ms (`handBackProbesWait`) for a paused session relay to confirm a message that its session has answered (`settleAnsweredProbes`).
+   The handler then takes no more messages, and the message in hand gets 3 s (`inflightGrace`) before its handling is cancelled.
    Its handler has a second more (`inflightCancelWait`) to return.
-   A retry NAKs with the 2 s hand-back delay, while a delivery call already under way runs to its own time limit.
+   A cancelled handling is a retryable failure: its ledger attempt is cleared, and the handler's next retry NAKs the message with the 2 s hand-back delay, while a delivery call already under way runs to its own time limit.
    A no-record delivery still decides whether to return the message or store its wake report, at any delivery count.
    A message on the broker's lane or the notice lane is read again first: if that read fails once the handling is cancelled, the message goes back.
-   Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order; the session relays then stop and wait up to 250 ms (`handBackRelayWritesWait`, inside `handBackMax`) for in-flight answer writes and owed role receipts before the lease is marked released and `unsettled` (2 s at most), and the subscription drains (2 s at most):
-   the stop budget bounds the pre-release relay write wait, the release, the post-drain durable reads (250 ms at most together) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
+   Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order; the session relays then stop and wait for what the first wait left of 250 ms (`handBackRelayWritesWait`, inside `handBackMax`) for in-flight answer writes and owed role receipts before the lease is marked released and `unsettled` (2 s at most).
+   The subscription then stays until the lease record names another holder `subscribed`, 3 s after the NAKs at most and 1.25 s after the release at least (the floor that holds the deliver subject while a standby subscribes), and then drains (2 s at most); when every part of the hand-over went through, the clean-hand-back mark is written (one bucket call, 250 ms at most, `handBackMarkWait`).
+   The stop budget bounds both of these relay waits, the release, the post-drain durable reads (250 ms at most together) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
+   These bounds add up to 11.25 s (`handBackMax`), so a hand-back whose every step runs to its bound outlasts the 10 s budget.
+   The stopped relays' settle is not in `handBackMax`: the shutdown's next step waits up to 750 ms (`relaySettleGrace`) for each stopped relay to settle the frame it had unanswered.
    The budget also bounds how long the shutdown waits for the receive stop.
-   Past it the shutdown goes on to the relays, the HTTP stop and the kept reports with no time left, then to the NATS drains and the exit, while the hand-back may still be running.
-   The listener's own shutdown, not the runtime's kill, cuts that hand-back off:
-   `client.Drain` ends the subscription of a hand-back still draining.
+   Past it the shutdown goes on to the relays, the HTTP stop and the kept reports with no time left, while the hand-back may still be running.
+   Before it closes the lease's own connection and drains the NATS client (step 7), the shutdown waits for that hand-back until 11.25 s (`handBackMax`) after the stop began, so a hand-back inside its bounds writes its mark however soon the steps in between return.
+   A hand-back still running then is cut off by the listener's own shutdown, not the runtime's kill: the lease's connection closes under a mark write still in flight, and `client.Drain` ends the subscription of a hand-back still lingering or draining.
+   So a longer grace period in the runtime keeps no more marks, and after a stop that wrote none the next holder holds until its messages settle or its 7 s cap.
    A listener without a lease drains its subscription and NAKs what it has not handled at once, in stream order;
 
-3. the session relays stop, and each returns with a nak what it still holds;
+3. each relay the term's end stopped settles the frame it had unanswered, up to 750 ms (`relaySettleGrace`), out of what the receive stop left of the budget, then returns to the server, with a nak, every message it still holds, the frames the settle left in doubt among them (`sessionRelays.release`), and has the server confirm those naks, so the pod that receives the durable next is delivered them at once.
+   It returns them, and passes on the session's naks and progress, only until the pod that takes the lease may act on the session's consumer (`sessionRelays.handOverLeft`): while this pod holds the lease, to its loss deadline, and after its release, for the 1 s that pod waits before it restarts a session's consumer, shortened to 800 ms for the two pods' clock rates (`lease.UntilHandedOver`).
+   What is left then it does not give back, and the next pod's restart at the ack floor sends it once more ("When a session can see a message twice" below).
+   The session's `done` is acked through the whole grace whatever the bound: the server acks by stream sequence only and ignores an ack above the consumer's delivery pointer (nats-server v2.15.1 `processAckMsgLocked`), so an ack, which names a message the session holds, can at most drop a redelivery of it on a consumer created again, and loses, repeats and reorders nothing.
+   A listener without a lease, whose term ends with the shutdown itself, returns nothing;
 
 4. the HTTP server shuts down within what is left of the budget, and then the endpoints for Dispatch take no further request and answer those they have begun within the same budget;
 
-5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s);
+5. the work on base pushes ends after the HTTP server and, where the listener reads cloud queues, after that reader.
+   It works off the pushes that the listener still holds, for 5 s at most (`lastPushWork`), and the stop waits for it within the same 10 s budget.
+   A push it does not finish keeps its note, and the next scan of the listener that holds the delivery lease works it off.
+   Role handovers are then joined within that budget, and the role lane drains (5 s);
 
 6. the reports that the listener still keeps are tried at once, within what is left of the 10 s, and the cache watchers stop;
 
-7. the NATS client drains while the lease's own connection closes, and the stop waits for a delivery, a request or a report of one that still runs.
+7. once the receive stop's hand-back has ended, or 11.25 s have passed since the stop began (step 2), the NATS client drains while the lease's own connection closes, and the stop waits for a delivery, a request or a report of one that still runs.
    All of these share 13 s.
    At their end each report that is still open logs its line and is counted;
 
@@ -386,7 +451,7 @@ Each kind of refusal backs off on a wait of its own, so a refusal of one kind th
   A server answers some requests from its cluster's state and not from the request, even where the answer reads like a refused setting:
   no member can place the copies `ENVOY_NATS_REPLICAS` asks for (`no suitable peers for placement`, JetStream error code 10005; `replicas > 1 not supported in non-clustered mode`, 10074), JetStream is temporarily unavailable (the meta group has no leader, `JetStream system temporarily unavailable`, 10008; `insufficient resources`, 10023), or the member asked leads no longer (10009).
   A NATS rolling restart and a cluster that is still forming answer so, and the same start succeeds once the members are back, with no setting changed; the start reads the code, never the text (`bus.ClusterStateAnswer`).
-  The start's opens of the stream (the NATS connect, `connectListener`), the spent-proof bucket (`openSpentProofBucket`), the store buckets (`openStartStore`), the listener state bucket (`openDeliveryLease`) and, with `ENVOY_CI_LANE=on`, the CI events stream's read or create (`openCIEventsStream`) each log `start refused by the NATS cluster's state; retrying` at every such try, with what was refused (`stream`, `bucket` or `buckets`), the `setting` it asked (`ENVOY_NATS_REPLICAS=<n>`), the answer's `code`, the server's text in `error` and `retry_in`, and try again after a wait that starts at 1 s and doubles up to 30 s (`refusedBackoff`).
+  The start's opens of the stream (the NATS connect, `connectListener`), the spent-proof bucket (`openSpentProofBucket`), the store buckets (`openStartStore`), the listener state bucket (`openDeliveryLease`), the last-seen bucket (`startLastSeenBucket`) and, with `ENVOY_CI_LANE=on`, the CI events stream's read or create (`openCIEventsStream`) each log `start refused by the NATS cluster's state; retrying` at every such try, with what was refused (`stream`, `bucket` or `buckets`), the `setting` it asked (`ENVOY_NATS_REPLICAS=<n>`), the answer's `code`, the server's text in `error` and `retry_in`, and try again after a wait that starts at 1 s and doubles up to 30 s (`refusedBackoff`).
   The CI events stream's copies are its topology row's, which no setting chooses, so its line names them as `declared_replicas` in place of the `setting`; the topology package returns the hub's answer, and the start reads the same codes from it (`ciLaneClusterState`).
   The reads of the notification stream's server time (`serverTimeStep`) and, with `ENVOY_GITHUB_CI_COPIES=on`, the CI copies stream's identity (`openCICopyEpoch`) use the same rule, naming the stream but no replica setting because they ask for no copies.
   The line is an ERROR from the first try, except for 10008 and 10023, what a routine JetStream leader change answers until its election ends: those are a WARN until the step's first of them came 30 s before, and an ERROR at each try after (`clusterUnavailableWarnFor`).
@@ -417,7 +482,7 @@ Each kind of refusal backs off on a wait of its own, so a refusal of one kind th
 ### A NATS that does not answer keeps the pod up, and the start waits for it
 
   A dial no server answers, a server that ends the handshake because the connect's CONNECT came after its `auth_timeout` (`nats: Authentication Timeout`), a request no server answers, an edge listener's read of the stream that drew no answer, a connection that closed under a step (the stream's ensure finding it closed as it reads the server's version among them), a request sent while nats.go reconnects the connection (`bus: NATS is reconnecting`, `bus.ErrReconnecting`), and a step the start's hang guard ends (36 s for one open of the stream or of a bucket, `bus.EnsureKeyValue`) are tried again every 2 s (`startRetry`, `natsConnectionError`) with a WARN, for as long as NATS takes:
-  `NATS connect failed; retrying`, `<store> open failed; retrying`, `spent-proof bucket open failed; retrying`, `listener state bucket open failed; retrying`, `notification stream read failed; retrying`, `CI copies stream read failed; retrying`, `CI events stream read or create failed; retrying`, and, once the ten dials of the session consumers' or role lane's connection found no server, their connection-failed retry lines.
+  `NATS connect failed; retrying`, `<store> open failed; retrying`, `spent-proof bucket open failed; retrying`, `listener state bucket open failed; retrying`, `last-seen bucket open failed; retrying`, `notification stream read failed; retrying`, `CI copies stream read failed; retrying`, `CI events stream read or create failed; retrying`, and, once the ten dials of the session consumers' or role lane's connection found no server, their connection-failed retry lines.
 
 An answer to the CI copies stream's identity read from a copy that is not the stream's leader (`bus.ErrNotFromLeader`) follows the same WARN and retry rule.
 That answer supplies no epoch; the start waits for the leader's answer.
@@ -427,9 +492,26 @@ The start installs no handler for either before the listener can keep a report; 
 `host:Listener` waits at most 90 s for its health check unless `waitForHealthy: false`, so `pulumi up` fails when the listener takes longer to become ready.
 ECS replaces an `aws:WebhookListener` task whose health check keeps failing: that check reads `/healthz` until it has passed once with a status other than `starting`, and `/livez` from then on.
 
-The listener state bucket's grant refusal ends nothing either: the pod delivers without a lease ("Without the grant: no-lease mode" below).
+The listener state bucket's grant refusal ends nothing either: the pod delivers without a lease, tries the bucket again by this rule, and joins the lease with no restart once a grant lets it open the bucket ("Without the grant: no-lease mode" below).
 With `ENVOY_STREAMS_OPERATOR_MADE=1` a missing listener state bucket is no such refusal: the pod stays up and unready, and tries again on the 1 to 30 s backoff.
 Each try logs `listener state bucket missing, and this process makes no store; retrying until it exists` at ERROR, with an `error` that names the topology Job (`bus.MissingStore`).
+
+The last-seen bucket, `envoy_last_seen` ("State the pods share" below), ends nothing and holds nothing back either.
+Its open starts once the session registry is open, on the main client's connection, in a loop of its own that neither the lease's open nor the lease's join waits on (`startLastSeenBucket`).
+The start waits only for the loop's first try to end, whatever it came to, before `/v1` opens, and that try ends within 6 s (`lastSeenOpenBound`), so a healthy start has the bucket before its first registration.
+Each try that fails is tried again by the rule above:
+
+- a grant that refuses the bucket logs `last-seen bucket refused by the NATS grant; keeping last-seen in process and retrying` at ERROR at each try, with the `bucket`, the `grant` it lacks, the refused `subject`, the server's text in `error` and `retry_in`, which starts at 1 s and doubles up to 30 s (`refusedBackoff`);
+
+- an answer of the cluster's state logs `start refused by the NATS cluster's state; retrying` as above, with the `bucket`;
+
+- an account at one of its JetStream limits, or a server that fails the request, logs `last-seen bucket refused by the NATS account's limits or the server's state; keeping last-seen in process and retrying` at ERROR at each try, with the `bucket`, the answer's `code`, the server's text in `error` and `retry_in`, which starts at 1 s and doubles up to 30 s (`refusedBackoff`);
+
+- any other failure, a bucket that does not exist yet and a try that drew no answer within its 6 s included, logs `last-seen bucket open failed; retrying` at WARN, with the `bucket`, `retry_in` 2 s and the `error`.
+
+None of them keeps the pod unready, and none ends it: the pod serves, keeps last-seen times in its own process meanwhile, and opens the bucket with no restart once the bucket exists and the grant, the cluster and the account take the open, logging `last-seen bucket opened: recording each session's last-seen time in it` at INFO.
+A try the shutdown cut logs nothing.
+An edge listener opens no last-seen bucket: its grant holds no call of it (`natsgrant.Edge`), so it logs `last-seen bucket not opened: an edge listener's grant holds no last-seen bucket; keeping last-seen in process` at INFO once and keeps last-seen times in process.
 
 ## Readiness: `/healthz`
 
@@ -520,6 +602,54 @@ A probe contract that fits these answers:
 
 Every pod of a machine id reads and writes the same records, so a pod that takes over, or a standby answering `/v1`, answers as the active pod would, except where it answers from a record of its own (below):
 
+- **Delivery ledger** (`internal/dedupe`, `delivery.<durable>.<32 hex of sha256(dedupe key)>.<session token>` in `envoy_listener`, where the session token is the session id itself when the id is 1 to 128 characters of ASCII letters, digits, `_` and `-`, and otherwise `=` and the first 32 hex of the id's sha256, `bus.SessionKeyToken`):
+  these ask it, and nothing else does — a role-lane forward, the kept lane's drain of a role's stored copies (`keptRoleForwardAttempt`), a fan-out refusal, an unplaceable agent delivery's give-up, an agent-subject delivery to a session with no record or whose record it could not read, which hands the message to the session's stopped Legion agent's daemon (`offerAgentDeliveryToLegion`, recorded delivered once the hand-off is published), reports a wake or sends the message back (`noRecordAgentDelivery`, `decideNoRecordAgentMessage`, `unreadAgentDelivery`; a message there whose session's consumer took it before the session went gives its attempt up), the wake a copy on a session's agent subject that its own consumer holds reports, held and not taken by that consumer or finding the hold's cap reached (`reportConsumerCopyWake`; the hold and a copy the consumer took ask nothing), and the publish route's confirmation that the stream stored a forward it made.
+  A role forward's copy on its holder's agent subject asks it as any message there does, under the copy's own dedupe key, which no forward records, and its skip is logged under the agent subject's lines, not `listener role dedupe skip`.
+  No session receives from a plain NATS subscription, so no copy is read off the bus outside this listener and nothing asks the ledger for one.
+  Before any of them, a pod records the pair attempted, and once it lands, delivered, in one write (`dedupe.Ledger.Record`) that names the forward's stored copy unless the publisher names the message or the pod does not know the copy (a role forward the stream answered as a duplicate whose copy it could not read, `laneForwardRecord`, or a stored sequence of 0, `forwardRecord`), so no stop leaves the record delivered without a copy it would have named:
+  a pair another pod delivered is not delivered again.
+  A refusal or a give-up stays reported only in the process of the pod that reported it, which keeps that attempt (`dedupe.Ledger.Keep`, below):
+  another pod that reaches the same pair takes the attempt over once it is 35 s old, or sooner as a former holder's, and handles it again, so the same refusal or give-up is reported again under the same id ("Delivery exceptions" below).
+  An ask on the durable lane holds its message: while the ledger cannot answer, the message is NAKed and retried every 30 s (`durableRetryDelay`).
+  The relay of a session's own consumer asks it for nothing ("When a session can see a message twice" below).
+
+- **Delivery ledger skips, take-overs and an unreadable ledger.**
+  A pod skips a pair as `listener attempt-dedupe skip` only for an attempt it holds itself:
+  one whose forward may still be running (less than 35 s old and not settled), or one a delivery kept (`dedupe.Ledger.Keep`:
+  a give-up, a fanout refusal) for 5 minutes.
+  On the role lane that skip, and every other skip the ledger answers there, is logged as `listener role dedupe skip` instead (`ledgerAttempt`).
+  An attempted record of its own boot that it holds no such attempt for (a clear that could not be written, a write whose reply was lost) is taken over and the pair delivered.
+  An attempt by a boot that held this machine's lease before the current holder (the lease record's `former_boots`) is taken over without that wait, so the settle hold delivers that message in stream order:
+  at once for a holder taken over by force (killed, its node lost, its record left to expire), which writes nothing more, and, on a pod that has held a term, only 2.25 s after that term's acquisition (`ledgerFormerSettle`, `roleForwardTimeout` + 250 ms, `lease_record.go`) for one that released the record, which is alive and whose role lane is finishing the forward it had in flight; a pod that has never held a term takes that attempt over at once too (`lease.FormerHolder`).
+  An attempt by a pod that still holds or renews a lease, or by a live pod's role lane, less than 35 s old (`deliveryHandlingLimit` and `ledgerTakeoverMargin`) is retried later on the durable lane;
+  an older one is taken over, since its writer died; a role forward's attempted record, the live lane's and the kept drain's, names the copy it is about to store and its message id (`roleForward.intent`, `keptIntent`), and either lane that takes that record over stores an unchanged message under that id (`roleForward.storedAs`), so the stream drops it when the dead pod stored its copy first; a clear of that take-over marks the record cleared with those ids, which any pod's next attempt takes over at once.
+  A ledger that cannot be read NAKs the durable message for a retry; the role lane then delivers without it and logs `delivery ledger unavailable`.
+  The one exception is a report this listener owes at the stream's 20th and last delivery (`consumerMaxDeliver`), after which the server sends the message no more, so a retry there would end it with no report and no line (`reportLedgerAttempt`): the wake, or the hand-off, of a message on a session's agent subject, and the delivery exception of a recipient the fan-out refuses.
+  A ledger that cannot be read (`delivery ledger unavailable` with `"retry":false,"last_delivery":true`) and another pod's attempt (WARN `listener decides at the stream's last delivery a message another pod's attempt holds`) each have the pod make the report there, under no attempt of its own, which leaves the other pod's attempt standing.
+  Both pods may then publish the same report, which the stream stores once under its one id (the wake's `agentWakeID`, the hand-off's MsgId, the exception's `deliveryExceptionID`).
+
+- **Delivery exceptions** carry an id derived from the event id, the recipient session and the reason, so a redelivery that fails the same way publishes an exception with the same id and dedupe key, which the stream stores once.
+
+- **Clean-hand-back marks** (`handback.<durable>.<revision>` in `envoy_listener`):
+  a pod that stopped gracefully vouches for the lease record it released, and the pod that took that record reads the mark inside its settle hold ("Take-over" above).
+  A mark nobody reads leaves the bucket with its 20 minute `MaxAge`.
+
+- **Standby marks** (`standby.<durable>.<holder boot>` in `envoy_listener`):
+  a pod that delivered without a lease and stood by names the holder it stood by for, and that holder's relays, when its term received beside this pod's binding, read the mark before they restart a session's consumer ("Without the grant: no-lease mode" below).
+  A mark nobody reads leaves the bucket with its 20 minute `MaxAge`.
+
+- **Last seen** (`seen.<session token>` in the KV bucket `envoy_last_seen`, `bus.LastSeenBucket` and `bus.LastSeenKey`, the same session token as in the ledger key above):
+  every session registration write records when the session was last seen, only over an earlier time and at the revision of the record it read (`session.SessionRegistry`'s `recordSeen`), so a registration that stalls while a newer one records never moves the time back, and every pod of every machine that has opened the bucket answers a lapsed session's `last_seen` out of that record alone, so two such pods never answer one session differently - a pod that watched the session keeps no answer of its own.
+  The registry reports it for the session TTL and then its last-seen retention (`session.LastSeenMemory`, 2 hours, never less than the TTL) past the last write, 4 hours at the default 2 hour TTL (`session.SessionRegistry.LastSeenWindow`).
+  The bucket must keep each record for that window and the interest reaper's 15 minutes more (`store.InterestReapAllowance`), 4 h 15 min at the default session settings (`lastSeenMaxAge`), so that window, not the bucket, ends the answer on every pod at once.
+  A longer session TTL raises that age: `ENVOY_SESSION_MAX_AGE`, or a session bucket that already keeps its records longer, at 6 h makes it 12 h 15 min (`lastSeenAge`).
+  No listener makes the bucket or changes its age: the hub's deploy makes it, and each try of the listener opens the bucket that exists.
+  A bucket that keeps its keys for less than that age is logged at WARN, `last-seen bucket keeps a record for less than the listener needs, and the listener leaves its age as its maker set it: a lapsed session's last_seen can end before its last-seen window does`, with `max_age` and `needed`, and the pod goes on with it.
+  The records are in a bucket of their own so that their age keeps no lease or ledger record: `envoy_listener` keeps its keys 20 minutes.
+  The bucket is opened on the main client's connection, by a loop of its own that never ends the process ("Start" above), and opened again on each connection the client dials to replace a closed one, so the records and reads follow the client's connection; until it opens, at the start or later, and after a try on such a replacement failed, until a later try opens it, the pod keeps last-seen times in its own process, which a restart forgets.
+  So until the bucket exists, each pod tries the open again and answers from its own process, and two pods can answer one session's `last_seen` differently.
+  With no record in the bucket - it was never written, a bucket with a shorter age removed it, or it could not be read within the request's budget - no pod answers one.
+
 - **Role-claim grace** counts from the machine's service start, `service_since` in the lease record:
   the server's time of the write that took the lease when no pod of the machine was serving (no record, an unstamped take, or one last written more than two TTLs before).
   A claim stored before `service_since` keeps its grace for `ENVOY_SESSION_LIVE_WINDOW` (5 minutes by default) after it; every pod answers a claim alike, whenever it started.
@@ -542,17 +672,18 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   - A takeover record (`bus.TakeoverSubject`, `cmd/listener/role_takeover.go`) is a message of the stream rather than a key, written by a pass only while its subject's newest message is the one its pass read (`bus.Client.WriteTakeoverRecordAt`), and never over a finished record (`bus.ErrTakeoverRecordFinished`); a write that lost that race, or whose record the stream removed meanwhile, stores nothing (`bus.ErrTakeoverRecordMoved`) unless the stream refused a resend after a first send nobody answered, which may have stored the record, and the record's next pass reads it again either way.
     The claim route's first write of a record stores only while the record's subject holds nothing (`bus.Client.WriteTakeoverRecord`), so no send of it lands over a pass's write, a finish included; a resend after a first send nobody answered, refused because the subject holds a message, counts as stored only when the subject's newest record names the same claim (role, previous holder and claim time), and fails the write otherwise.
     The claim route writes a new record and runs its passes on whichever pod served the claim, within its handover window (10 min, `roleKeepHandoverWindow`) and not the request's;
-    the kept lane's sweep runs the passes of every unfinished record on the lease holder alone.
+    the kept lane's sweep runs the passes of every unfinished record on the lease holder alone, each copy and record write held to its receive term and the lease's loss deadline (`takeoverWriteContext`), as the reapers' deletes are.
     Two pods' passes over one record store each copy once, under its message id (`takenCopyIdentity`), which the stream's 72-hour duplicate window keeps for as long as the frame it copies is stored.
 
   A pod whose cache has not seen a registration reads the bucket before `/v1/messages/send` or `/v1/roles/set` answers that the session is unknown.
 
 Some records are each pod's own:
-the delivery caches of what the pod delivered and attempted (`listenerDeliveryHandlerConfig`'s `dedupeCache` and `attemptCache`, `internal/dedupe`'s in-process caches), so a pod that takes over forwards again a role message the pod before it forwarded, which the stream stores once under its `Nats-Msg-Id`, and reports again, under a new event id, an exception the pod before it reported (`deliveryExceptionEnvelope`);
-a lapsed session's `last_seen`, which each pod answers from its own memory of the session's registrations (`session.SessionRegistry.LastSeen`), so two pods can answer one session differently;
 the renewals of a role's claim that failed on this pod (`store.Registry.RenewalFailedWithin`), which the pod also shares with the machine's other pods (below);
 and, deliberately, the **publish route's confirmation record** (`listenerDeps.confirmed`, `internal/dedupe`'s in-process cache), which holds each (dedupe key, session) the stream stored a forward of through `/v1/messages/publish` on this pod, with the stream sequence of that stored copy, and each such forward under the request that made it (`forwardRequest`: the source, the source session, the role topic and the dedupe key).
 Only a forward the route itself made counts.
+The route's confirmation records its stored forward in the delivery ledger above too (`listenerDeps.confirm`), but a ledger record can also come from another pod, or from another lane's forward, refusal or give-up,
+so the ledger cannot show that this route forwarded the key to this holder, and the route reads its own record instead.
+The ledger cannot answer a repeat with the copy it repeats either: its record names neither the request nor the stream sequence of the stored copy, which the answer reads back (`storedCopy`).
 So a repeat of a role send to the same holder is answered from this record's sequence (`dedupe.Cache.Stored`), and an echo, the repeat of a sender that has since taken the role, from the forward recorded under its request (`dedupe.Cache.Forward`, `roleSend.settledBeforeForward`).
 No answer reads another pod's record.
 A send retried against another pod of the machine forwards again, and the stream keeps one copy of that forward under its `Nats-Msg-Id` (`bus.ForwardMsgID`), so that pod answers the duplicate from the copy the stream holds.
@@ -574,7 +705,7 @@ A listener without the delivery lease's bucket, an edge listener among them, kee
 
 ### When a session can see a message twice
 
-The listener delivers a stored message to a session through that session's own consumer, relayed as a frame, and the consumer's ack floor is what says the session has it.
+The listener delivers a stored message to a session through that session's own consumer, relayed as a frame, and the consumer's ack floor, not the delivery ledger, is what says the session has it.
 Every restart of a session's consumer (`bus.SessionConsumers.RestartAtFloor`) sends again every message that awaits an ack.
 Most restarts keep the consumer and have the server put those messages back (`keepAtFloor`).
 A few delete it and create it again after its ack floor: the doc comments of `bus.SessionConsumers.RestartAtFloor` and its two variants name when, and `sessionRelays.restart` chooses the variant.
@@ -585,11 +716,23 @@ Every repeat carries the message's own event id, and the client's dedupe writes 
 
 A relay restarts when:
 
-- a receive term ends and the pod that takes over starts the session's relay:
-  every frame left above the consumer's ack floor is sent again, as above.
-  The stopping relay reads the replies its connection already holds before it hands its frames back, so a frame the session answered is acked rather than given back.
+- a receive term ends and the pod that takes over starts the session's relay.
+  The stopping relay has `relaySettleGrace` (750 ms) to hear a `done` and ack the frame on it, and the successor waits what is left of `relayFormerSettle` (1 s from its acquisition) before it restarts, so a `done` that arrives inside the grace is acked in time to lift the ack floor as far as the frames still held below it allow;
+  every frame left above that floor is sent again, as above.
+  The successor waits whenever the record it took names in `former_boots` a pod that released the lease, after a forced take too, and waits for nothing only when every pod named there was taken over by force; each entry stays named for 70 s (`leaseFormerBootAge`) from the take that replaced it, however long before that take its pod released ("The delivery lease" above).
+  A frame still unwritten when the grace ends is in doubt (`session relay left a frame in doubt`), whether or not its `received` came back:
+  the session answers `received` once it decodes a frame and `done` once its host wrote it, and only `done` says the message landed.
+  Before the grace, the stopping relay reads the replies its connection already holds, so a frame whose `done` reached the pod while it was not scheduled is acked rather than left to the grace.
+  The stopping relay naks on the consumer - the naks of its hand-back, which returns with its frames a role message whose judgement the term's end cut (`listener session relay left a role message to the session's next relay`), and the session's own naks and progress it passes on - only until the pod that takes over may act there (`sessionRelays.handOverLeft`): while it holds the lease, to the lease's loss deadline, and after its own release, for the successor's `relayFormerSettle` wait counted from that release and shortened to 800 ms for the two pods' clock rates (`lease.UntilHandedOver`).
+  It acks the session's `done` whatever the bound, since the server acks by stream sequence only and ignores an ack above the consumer's delivery pointer (`processAckMsgLocked`): such an ack can only drop a redelivery of a message the session took.
+  A pod that lives on past its loss deadline, as one cut off from its lease's updates does, naks nothing and gives nothing back, and the successor's restart sends every frame it held and the session did not answer `done` once more, each under its own event id and in stream order:
+  a nak of the old relay's that landed after that restart would name a delivery of the consumer the successor now acts on and have that message sent again behind later ones (nats-server's `processNak`).
+  Each of its relays whose pull or frame publish finds the term over, or the loss deadline passed, writes `session relay sends nothing more` once and acts on no consumer until the term's end stops it or a new term starts it again at the ack floor; a registration of the session meanwhile restarts nothing, and a frame it judged to withhold or give back (a lane frame it could not read again among them) gets no ack or nak once the term its pull was held to is over, but stays unanswered at the consumer for the next relay (`termAcker`).
+  A hand-back's naks count as given back only once a flush the server answered inside that bound has confirmed them (`session relay stopped; its hand-over bound ran out` otherwise).
   A term that comes back to the same pod, as a lease that lapsed and was resumed does, restarts a session's relay only once the run the ended term stopped has handed that session's frames back:
   its naks name the consumer, which the restart creates again under the same name, and a nak that reached the new consumer after it had delivered that message would deliver it once more;
+
+- the session moves to another machine, or its record leaves consumer delivery or goes (a clean stop, a reap or a lapse): its relay here gives back nothing it held and passes on only the session's `done`, since the consumer is no longer this listener's to act on, and the relay that takes the session next, at its next registration where its record went, restarts the consumer at the floor;
 
 - its session-consumer link drops and comes back.
   The frame's reply and the consumer's acknowledgement ride that one link, so a frame answered under the drop was recorded nowhere, and the relay restarts at the ack floor as soon as the link is back;
@@ -598,7 +741,8 @@ A relay restarts when:
 
 - a frame drew no reply inside the relay's receipt wait, so the relay pauses and probes again after 2, 4, 8, 16 and then every 30 s.
   This one can therefore repeat a frame more than once.
-  The relay reads the replies its connection already holds before it judges a frame unanswered, so a pod that was not scheduled for longer than the receipt wait does not repeat a frame whose answer reached it meanwhile;
+  The relay reads the replies its connection already holds before it judges a frame unanswered, so a pod that was not scheduled for longer than the receipt wait does not repeat a frame whose answer reached it meanwhile.
+  Nor does it count such a stretch (over 1 s, `relayStallGap`) against a frame published before it: a publish only buffers, so the frame may have reached the session only once the pod ran again, and its unanswered frames get a full receipt wait from then;
 
 - a pull, a publish or a restart failed and the run retries;
 
@@ -613,6 +757,8 @@ This notifies the active pod without another heartbeat, while preserving a newer
 The active pod tells its own relay instead and writes nothing.
 When it cannot learn whether its creation succeeded, it starts the relay, which looks for the consumer until it is there or the session has ended: NATS can finish the creation later.
 
+Outside the relay, a repeat also comes from the role lane's take-over of a former boot's unresolved attempt, and from the kept lane's drain forwarding again a copy whose pod was killed before it settled the forward (`role_keep.go`).
+Each of those carries its own event id too.
 ## Two builds of the listener
 
 During a roll two builds run for one machine id, and each must deliver what the other expects:
@@ -697,36 +843,84 @@ A rollback that stops every pod of this build before starting the old one avoids
 ## Without the grant: no-lease mode
 
 The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/core` `ListenerPermissions`, `DispatchPermissions` and `HostPermissions`, and the NATS auth service's answer to a listener or Dispatch connection, carry it).
-That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `standby.listener-<machine id>.*`, `delivery.listener-<machine id>.*.*` and `renewal.listener-<machine id>.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key.
-The hand-back, standby and ledger keys are reserved:
-this build writes and reads the lease key and the renewal keys ("State the pods share" says what the renewal keys hold).
+That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `standby.listener-<machine id>.*`, `delivery.listener-<machine id>.*.*` and `renewal.listener-<machine id>.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key ("State the pods share" says what the renewal keys hold).
 The listener's other calls on the bucket are the bucket stream's info, create and update, which the open and the raises send (`natsgrant.ListenerState` names the call behind each subject);
 that is a subject's reach.
+The same grants hold the `envoy_last_seen` bucket, every session's last-seen record: the bucket stream's info, create and update, and a write and a read by key of every session's `seen.*` record (`natsgrant.LastSeen`).
+A hub's users gain it only when envoy-infra renders their grant again; a pod whose grant lacks it serves all the same, keeping last-seen in its own process, and opens the bucket once the grant carries it ("Start" above).
 The grant reads each of the listener's other buckets by key too, a direct get on the key's own subject, and on every bucket it refuses a get by revision, a direct get on the stream's bare subject.
-So the listener reads back the one write it must stamp, the lease's acquiring write, by key, and counts it as its own only at the revision it wrote;
-another revision there means a newer write landed first.
+So the listener reads back each write it must stamp, the lease's acquiring write and a session registration in `envoy_sessions`, by key, and counts it as its own only at the revision it wrote;
+another revision there means a newer write landed first, except that a registration's read back that finds an older revision or no record, which a copy behind the stream's leader can answer, reads the key again from the leader, a stream message get the grant holds on `envoy_sessions` (`session.SessionRegistry`'s `recordSeen`).
 A grant that allows the bucket and refuses the machine's lease key gives no delivery without a lease: the listener tries the key again and stays not ready.
 A listener whose grant refuses `envoy_listener` does not exit: it logs one ERROR, `listener lease unavailable: the NATS user lacks the grant for KV bucket envoy_listener; delivering without a lease`, and delivers as the machine's one deliverer, receiving from the durable only while no other subscriber holds it push-bound and waiting for as long as one does.
-It delivers without a lease until it restarts: the open closes the lease's connection and does not try the bucket again (`openDeliveryLease`), so a grant fixed meanwhile reaches it only at its next start.
 `/healthz` says so in `lease`: `"lease":"unavailable: missing NATS grant for KV bucket envoy_listener"`.
-The shared state above falls back to the pod's own: the role-claim grace counts from the pod's own start, and the role grant guard reads only the failed renewals the pod itself recorded.
+The shared state above falls back to the pod's own: the ledger is in process, the role-claim grace counts from the pod's own start, and the role grant guard reads only the failed renewals the pod itself recorded.
+Last-seen is the last-seen bucket's, which a pod without the lease opens all the same when its grant carries it, and keeps in process when it does not.
 Run one pod per machine id in this mode: it has no fencing against a second deliverer after a reconnect in place.
+The rule holds while any pod of the machine id runs with a grant that lacks `envoy_listener`: no second pod of the machine id may hold the lease meanwhile.
+One case the listener cannot cover breaks it, a pod whose grant lacks the bucket that first opens it after another pod of its machine id took the lease and received beside its binding:
+that holder's relays restart the session consumers once its cap passes (below), and this pod's relays act on the same consumers until its join can read the record, up to the 30 s retry of the bucket later, so a session can be handed a message twice, or after a later one.
+Covering it would hold every holder that receives beside a binding it cannot name, a lost node's lingering connection among them, for about 35 s (the 30 s retry, the join's try, a renewal, a poll and the 800 ms hand-over bound) before its relays restart a session's consumer, past the 15 s a hard take-over is bounded at.
+A pod that finds it was in that case says so at its decision: the record its join first read already named the holder it stands by for, with `subscribed` true, and it logs `listener delivered without a lease beside another pod that held the lease and received: both pods' relays may have acted on the same session consumers; run one pod per machine id while its NATS grant lacks the listener state bucket` at ERROR (`lease.StoodByForAnEarlierReceiver`).
+A second pod run without a lease breaks the rule in another way the listener does not cover, once both receive at once:
+two pods that read the durable before either's subscription reached the server both subscribe, and one whose connection was replaced subscribes again on the new one with no read of the binding (`durableReceiver.resubscribe`), beside a pod that bound the durable in the gap.
+Their relays then act on the same session consumers as each other, each restarting a consumer at its ack floor under the other's pull, so a session can be handed a message twice, or after a later one, before any pod holds the lease.
+A holder that settles beside the two does not make that whole, and adds a window of its own: each pod writes a standby mark at its decision, under the one key the holder's boot names, and the holder's relays restart a session's consumer `relayFormerSettle` after the first mark they read, which can fall inside the later pod's 800 ms hand-over bound.
+The holder cannot wait for every such mark: nothing tells it how many pods stand by, since a pod's join writes nothing to the bucket before its decision.
+So neither a take-over's delivery of each message once and in stream order ("Take-over" above) nor a join's hand-over to the holder below holds for two pods without a lease that receive at once.
+A second pod without a lease that waits out the first one's binding, as a pod without a lease does whenever it finds the durable push-bound (`durableReceiver.serve`), is no such pod: its relays follow no term until it subscribes (`durableReceiver.begin`), so it acts on no session's consumer, and its join, finding another pod holding the lease, stands it by with no term to clear and writes no mark.
 
-Deploy prerequisite: render and apply the NATS grant carrying `envoy_listener` (for a `gcp:NatsHub`, its users;
-for a host, its NATS authorization) before running a second pod of a machine id, and restart every pod of it that started without that grant.
+The pod tries the bucket again on the lease's own connection by the start rule ("Start" above), logging `listener state bucket refused by the NATS grant; delivering without a lease and retrying` at ERROR at each try, with the `bucket`, the `grant` it lacks, the refused `subject`, the server's text in `error` and `retry_in`, which starts at 2 s (the pod waits 1 s before its first try) and doubles up to 30 s (`joinDeliveryLease`).
+A grant applied after the pod started is so taken within one wait, with no restart, and the pod joins the lease:
+
+- The shared state follows: the keeper keeps the bucket, the role-claim grace counts from the lease's `service_since`, and the ledger is the machine's shared one.
+  Last-seen does not follow the join: it is recorded in the last-seen bucket from the moment that bucket opens, which its own loop does, before the join, after it or at the start ("Start" above).
+  A pair the pod delivered or attempted before the join is still answered from its own ledger for as long as that record stops a delivery, since the shared ledger holds nothing of it (`dedupe.Joining`).
+  Another pod that meets a repeat of such a message forwards it again with no pair in the shared ledger, and the stream stores that forward once: every forward to a session carries one `Nats-Msg-Id` however often it is sent (`bus.ForwardMsgID`), which the stream keeps for its 72 h duplicate window, so the session is handed the message once.
+
+- The pod tries to take the record before it gives anything up (`lease.Contend`).
+  A record that is absent or released it takes, and its subscription, its queue and the message in hand become the holder's: nothing is unsubscribed, so no message waits for the switch and no second pod delivers (`durableReceiver.joinTerm`, `durableReceiver.adopt`).
+  A record that is not released and that nobody writes, a dead holder's however long the bucket has kept it, it takes as any standby takes it, once its revision has stood unchanged for the TTL (5 s), delivering on its subscription until then, and that subscription becomes the holder's in the same way.
+  The term then settles as a term taken over an expired record does, on that subscription (`durableReceiver.adopt`): it holds what arrives until every message the durable has outstanding is in its hands, or for the settle cap (7 s), and delivers that in stream order, so what the dead holder received and never acked, which comes back at its ack wait, goes before newer messages;
+  where no other subscriber holds any, the hold ends at its first read of the durable, the copies this pod holds for their sessions' own consumers counted as in hand ("Hard stop" above).
+  `/healthz` drops `lease` and names the pod `active`, and the holder's loops start under the lease.
+
+- A record another pod holds it cannot take: that pod took the lease while this one delivered without it.
+  That pod waits out this pod's push binding as a pre-lease build's ("Two builds of the listener" above), unless its term must settle (it took an expired record, or a released one carrying `stale_binding` or `unsettled`): such a term subscribes beside the binding at once.
+  Its durable delivery goes on from that subscribe, but its relays restart no session's consumer until this pod's relays can no longer act on it: until it has read this pod's standby mark and `relayFormerSettle` (1 s) has passed since, or, with no mark read, until 2.5 s after its acquisition (`besideCap`: a standby poll, a renewal and `relayFormerSettle`), the time by which a pod whose join already read the record when that pod took it has decided and its relays' bound has ended (`lease.BesideWait`).
+  It reads the mark every 250 ms (`settlePoll`) until it has it or the cap has passed, and logs `standby mark read: the pod beside this term's subscription stood by, so its relays restart session consumers relayFormerSettle from now` when it reads it.
+  nats-server reports a push consumer's binding as one flag, which the holder's own subscription keeps set, so the holder cannot see this pod's binding go, and it cannot tell it from a dead or lost holder's lingering connection: beside a binding no mark ever comes from, its relays wait the cap.
+  A term taken from a hand-back candidate waits for no mark: the binding beside it is the stopping pod's own linger, and no pod without a lease can bind the durable while that pod held it.
+  This pod tells that record from a dead holder's by its revision alone, with no clock: it reads the record again until it finds it at another revision than its first read did, which that pod's next renewal writes, within the 1 s renewal and a 0.5 s poll of that first read.
+  It delivers until then, and then stops delivering at once: from that read on, nothing its handler takes is forwarded or acked, so each such message comes back to the holder at its ack wait and is delivered there once, and the message in hand settles as normal, its ack included.
+  Its relays stop at that decision, and so does each act they started on a session's consumer under the term, a restart that waits for its connection among them, though the pod's own context lives on (`sessionRelays.termContext`).
+  The decision gives the cleared term a hand-over bound of its own, which a term no lease bounds has none of: 800 ms from the decision, `relayFormerSettle` (1 s) shortened by (ttl - margin) / ttl as a release's bound is (`lease.handOverWait`).
+  Each stopped relay has `relaySettleGrace` (750 ms) to settle the frames it forwarded and acks each frame the session answers `done` within it; it gives back what the settle leaves, and passes on a session's `nak` or progress, only inside the bound (`sessionRelays.handOverLeft`).
+  Then it writes its standby mark for the holder (`lease.MarkStandby`), after the decision, so a holder that waits `relayFormerSettle` from its read of the mark waits past this pod's bound; a write that fails is logged at WARN and leaves that holder its cap.
+  `relayFormerSettle` after the decision, its subscription goes, and the pod stands by under the lease.
+  That end ends, at its next poll (1 s), the wait of a holder that waits the binding out, whose relays then restart each session's consumer at its ack floor at once: each frame the session answered `done` within the grace is acked before they read that floor, and a frame still in doubt, one the session answered `nak`, and any frame above either is sent again ("When a session can see a message twice" above).
+
+- A stop ends a join still trying before it stops receiving, and waits for it, within the receive stop's budget ("Graceful stop order" above): a lease the join took as the pod stopped is ended with the pod's receiving, its term handed back as any holder's is, or released by the stop when the pod had not taken it up yet, so no standby waits out the record of a pod that stopped gracefully (`durableReceiver.Stop`).
+  The join's wait for its next try of the bucket, up to 30 s, ends at the stop too, so it spends none of that budget, and an open that succeeds once the stop came makes no lease (`joinDeliveryLease`).
+  A try the stop cut, in that wait or in its open of the bucket, logs nothing of its own from the stop on, so a pod stopped while it still tries the bucket logs none of `listener state bucket refused by the NATS grant; delivering without a lease and retrying` at ERROR, `start refused by the NATS cluster's state; retrying` (`clusterStateLine`) and `listener state bucket open failed; retrying` at WARN for a retry it will not make.
+  A shutdown that comes as the lease joins ends the term the pod received on without a lease, its subscription drained and what it holds NAKed, rather than handing that term to the lease (`durableReceiver.receive`); one that comes once the lease has taken the term over ends it as the holder's term, with the hand-back a holder's stop makes (`durableReceiver.run`).
+
+Deploy prerequisite: render and apply the NATS grant carrying `envoy_listener` and `envoy_last_seen` (for a `gcp:NatsHub`, its users, which gain `envoy_last_seen` only when envoy-infra renders their grant again;
+for a host, its NATS authorization) before running a second pod of a machine id.
 
 An edge listener (`ENVOY_EDGE_PROJECTS` set) always runs in this mode.
 Its grant (`natsgrant.Edge`) holds no call of `envoy_listener`, so it opens no lease connection, logs one INFO, `delivery lease not opened: an edge listener's grant holds no listener state bucket; delivering without a lease`, and never tries the bucket again (`main.go`).
+It holds no call of `envoy_last_seen` either, so it opens no last-seen bucket, logs one INFO, `last-seen bucket not opened: an edge listener's grant holds no last-seen bucket; keeping last-seen in process`, and keeps last-seen times in process.
 `/healthz` says `"lease":"unavailable: missing NATS grant for KV bucket envoy_listener"` as above.
 Run one edge pod per machine id, since a second one has no lease to stand by under:
 a second edge pod for one machine id, a rolling update's surge pod included, can deliver a message twice.
 So an edge Deployment runs one replica under the `Recreate` strategy.
-The relays of an edge listener acknowledge a frame they withhold (a GitHub event while no fresh repository answer stands, or a frame of no project the session's token lists, `edge_frames.go`), or give it back (`acknowledgeWithheld`, `giveBackWithheld`, `session_relay.go`).
-An edge listener holds no lease and runs one pod, so nothing fences that withhold:
-an edge standby would need it fenced by the lease, with the change to the edge's grant that its owner approves.
+The relays of an edge listener acknowledge a frame they withhold (a GitHub event while no fresh repository answer stands, or a frame of no project the session's token lists, `edge_frames.go`), or give it back, while their pull's receive term lasts, as every relay does (`termAcker`), but no lease fences that term (`acknowledgeWithheld`, `giveBackWithheld`, `session_relay.go`), because an edge listener holds no lease and runs one pod:
+an edge standby would need that withhold fenced by the lease, with a reviewed change to the edge's grant.
 An edge listener serves its sessions' relay sockets (`relay_socket.go`) on a NATS connection of their own, and opens that connection by the start rule, as it opens the session consumers' (`openStartConnection`, "Start: what ends it and what it waits out" above).
 A server that refuses that connection, or dials that find no server, log `relay socket connection failed; retrying` (and a grant refusal `relay socket connection refused by the NATS grant; retrying`) and the start waits, since an exit would only send the pod into a crash loop.
-At a stop the relay sockets close, each with 1012, after the session relays stop (`shutdownListener`), and before the HTTP server shuts down, which does not wait for a hijacked connection.
+At a stop the relay sockets close, each with 1012, after the session relays have settled (`shutdownListener`), and before the HTTP server shuts down, which does not wait for a hijacked connection.
+An edge session answers its frames over its socket alone, so a socket closed before the relays settled would leave each stopped relay's 750 ms settle (`relaySettleGrace`) nothing to hear, and every frame it had out would be given back and sent again.
 
 ## Environment
 
@@ -758,7 +952,7 @@ the lease holder stamps the rest of the policy onto it and subscribes.
 The two-process and two-build tests start real listener binaries against one in-process NATS server, each behind a relay that can cut, freeze or delay its link.
 They carry the build tag `multiprocess`.
 `BUILD.bazel` partitions them into `listener_multiprocess_state_test` and the `listener_multiprocess_<group>_test` targets.
-The targets carry `x86_64`; affected small targets run on pull requests as other small tests do.
+The targets carry `x86_64`; `ci` selects the small ones for a pull request as it selects other small tests.
 Those whose cases a time limit of a few seconds decides (`_MULTIPROCESS_ALONE` in `BUILD.bazel`, and `listener_multiprocess_state_test`) also carry `exclusive-if-local` and run alone; the others run beside other targets.
 For example, the standby-readiness rows run with `bazel test --config=ci //packages/envoy/cmd/listener:listener_multiprocess_readiness_test`.
 To run the same suite locally with `go test`:
@@ -775,7 +969,7 @@ With a build that does, it also rolls back, and it waits for unread mail to reac
 CI's run does not set the variable and skips the row.
 Check `c-oldbinary` in the change's Verification records the run with the released build.
 
-The lease and receive rows that need no second process (`lease_test.go` and the `lease_*_test.go` files beside it, `receive_test.go` and the `receive_*_test.go` files beside it) run with the package's other tests.
+The lease, receive and ledger rows that need no second process (`lease_test.go` and the `lease_*_test.go` files beside it, `receive_test.go` and the `receive_*_test.go` files beside it, `ledger_test.go`) run with the package's other tests.
 
 The durable-grant-refusal and JetStream-unavailable process tests keep their default observations short.
 To watch both processes until 60 seconds after their first refusal or unavailable answer, run:

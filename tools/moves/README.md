@@ -47,7 +47,7 @@ Call the built binary by its path, `"$bin"`.
 Remove the temporary directory when the merge attempt finishes or you stop.
 
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
-A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data to resolve a possible `unresolved-member` refusal.
+A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data where it cannot tell which declaration a member or the key of a composite literal names.
 A `module_merge` also needs `go` on `PATH`, with support for the folded modules' Go versions and the `go mod edit -tool` and `-ignore` flags.
 A map with `bazel_format: true` also needs `bazel`, buildozer and buildifier on `PATH` ("Bazel files after a move", below).
 A map with `biome_format: true` also needs `biome` on `PATH` ("TypeScript and JSON files after a move", below).
@@ -198,7 +198,7 @@ The native clock proof carries a whole tree of this repository with `bazel_forma
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI runs it as `//tools/moves/registry:registry_format_test` for every map that sets `bazel_format`, `//tools/moves/registry:registry_fold_test` for every other `module_merge` map, and `//tools/moves/registry:registry_test` for all remaining maps and to check that no map `main` has merged was edited.
+CI runs it as `//tools/moves/registry:registry_format_test` for every map that sets `bazel_format`, `//tools/moves/registry:registry_fold_test` for every other `module_merge` map, and `//tools/moves/registry:registry_test_shard_1` for all remaining maps and to check that no map `main` has merged was edited.
 
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.

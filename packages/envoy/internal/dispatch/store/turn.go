@@ -15,14 +15,20 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // AdvisoryLock is a transaction's advisory lock on something that is no owner, which a write takes
 // before its owner's lock (LockAdvisory). Key is the SQL of the lock's key, in which $1 is Arg. A key
-// that LockAdvisories takes several of is a bigint.
+// that LockAdvisories takes several of is a bigint. With a Space the lock is one of two numbers, Space
+// and Key, and Key is an int4. Last marks a lock that the write takes after its last owner's lock. A
+// writer of BeginInTurn waits in Postgres for such a lock alone, so that it never waits for another
+// lock while it holds this one.
 type AdvisoryLock struct {
-	Key string
-	Arg string
+	Space int32
+	Key   string
+	Arg   string
+	Last  bool
 }
 
 func (l AdvisoryLock) args() []any {
@@ -39,7 +45,24 @@ type turnLock struct {
 	load     string
 }
 
-var turnRanks = map[OwnerKind]int{OwnerArtifact: 2, OwnerIssue: 4, OwnerProject: 6}
+var turnRanks = map[OwnerKind]int{OwnerArtifact: 4, OwnerIssue: 6, OwnerProject: 8}
+
+const (
+	turnRankTree = 2
+	turnRankLast = 10
+)
+
+func (l turnLock) ofTree() bool { return l.advisory.Space == advisorystore.DependencyTreeLockNamespace }
+
+func (l turnLock) rank() int {
+	switch {
+	case l.advisory.Last:
+		return turnRankLast
+	case l.ofTree():
+		return turnRankTree
+	}
+	return turnRanks[l.owner.Kind]
+}
 
 func (l turnLock) ofOwner() bool { return l.owner != (Owner{}) && l.load == "" }
 
@@ -93,17 +116,52 @@ func (e *TurnRefusedError) Error() string {
 }
 
 type turnRequest struct {
+	turnClock
 	ownWait   time.Duration
 	mu        sync.Mutex
 	number    uint64
-	waited    time.Duration
 	committed bool
+}
+
+type turnClock struct {
+	mu     sync.Mutex
+	waited time.Duration
+}
+
+func (c *turnClock) noteWait(waited time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.waited += waited
+}
+
+func (c *turnClock) left(limit time.Duration) time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return limit - c.waited
 }
 
 type (
 	turnRequestKey struct{}
 	turnWaitKey    struct{}
+	turnClockKey   struct{}
 )
+
+// WithTurnClock makes the waits of all writes under ctx count together toward TurnLimits.Release. It is
+// for a caller in this process that sends one write again in a new request. WithTurnRequest does it for
+// the writes of a request whose context has no clock yet, and WithoutTurnRequest leaves the clock.
+func WithTurnClock(ctx context.Context) context.Context {
+	if _, runs := ctx.Value(turnClockKey{}).(*turnClock); runs {
+		return ctx
+	}
+	return context.WithValue(ctx, turnClockKey{}, &turnClock{})
+}
+
+func turnClockOf(ctx context.Context) *turnClock {
+	if clock, runs := ctx.Value(turnClockKey{}).(*turnClock); runs {
+		return clock
+	}
+	return &turnClock{}
+}
 
 // WithTurnWait limits how long each request that starts under ctx (WithTurnRequest) waits for its
 // turn, where TurnLimits.Wait sets no shorter limit. It is for a caller in this process that holds
@@ -118,7 +176,7 @@ func WithTurnWait(ctx context.Context, limit time.Duration) context.Context {
 // AsideFromRequest, whose commit is no part of the request's own change.
 func WithTurnRequest(ctx context.Context) context.Context {
 	ownWait, _ := ctx.Value(turnWaitKey{}).(time.Duration)
-	return context.WithValue(ctx, turnRequestKey{}, &turnRequest{ownWait: ownWait})
+	return context.WithValue(WithTurnClock(ctx), turnRequestKey{}, &turnRequest{ownWait: ownWait})
 }
 
 // WithoutTurnRequest takes the mark of WithTurnRequest off ctx.
@@ -169,18 +227,6 @@ func (r *turnRequest) noteCommit() {
 	r.number = 0
 }
 
-func (r *turnRequest) noteWait(waited time.Duration) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.waited += waited
-}
-
-func (r *turnRequest) left(limit time.Duration) time.Duration {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return limit - r.waited
-}
-
 func (r *turnRequest) waitWithin(limit time.Duration) time.Duration {
 	if r == nil || r.ownWait == 0 || limit > 0 && limit < r.ownWait {
 		return limit
@@ -201,7 +247,7 @@ func (p *Pool) TurnLimits() TurnLimits {
 // opening is what the write does up to its last owner's lock. It reads what tells the owner, and
 // takes locks through this package's functions (LockOwner, LockOwners, LockOwnerAndRead,
 // LockOwnersAndRead, LockOwnersShared, LockAdvisory, LockAdvisories, LockAdvisoriesShared,
-// LockRows). On the transaction it gets, each of these tries and never waits. When a lock is busy,
+// LockAdvisoryTimed, LockDependencyGraph, LockDependencyTrees, LockRows). On the transaction it gets, each of these tries and never waits. When a lock is busy,
 // BeginInTurn rolls the transaction back, waits with no connection, and runs opening again in a new
 // one. So opening does nothing outside its transaction, and returns the error of a lock as it got
 // it, wrapped or not.
@@ -212,9 +258,16 @@ func (p *Pool) TurnLimits() TurnLimits {
 // process has the lock does it wait in Postgres, as one of TurnLimits.Places writers. While these
 // places are taken, or the busy lock is a row's, it tries again from time to time. A step of the
 // server (Pool.InBackground) that waits for one of its locks can go before a try that comes after a
-// busy row. In Postgres it waits for documents, then issues, then projects, for the owners that the
+// busy row. In Postgres it waits for issue trees, then documents, then issues, then projects, for the owners that the
 // opening asks for in one call where the first kind of them stands, and for each other lock where the
-// opening asks for it: before or after the owners of one kind.
+// opening asks for it: before or after the owners of one kind. A lock that is Last (AdvisoryLock) it
+// takes after all of these and only tries. When that lock is busy, it gives them back, waits in
+// Postgres for that lock alone, keeps it, and then only tries the others.
+//
+// A write that has waited for TurnLimits.Release, over all that its clock counts (WithTurnClock), holds up no
+// write of something free: from then on it keeps its place at its busy lock alone, in memory and in
+// Postgres, and takes its other locks anew once that one is free. Where its busy lock is no owner's and
+// it needs the lock alone, it tries from time to time and lets each write pass that shares the lock.
 //
 // A request (WithTurnRequest) that waits past a limit gets a TurnRefusedError. The turn ends with the
 // transaction, or with the last HoldTurn after it. A step that repeats its write keeps its place
@@ -229,7 +282,7 @@ func (p *Pool) beginInTurn(ctx context.Context, w turnWriter) (pgx.Tx, error) {
 	}
 	watchInTurn(p)
 	w.pool, w.queue, w.request, w.limits, w.repeat = p, p.turns, turnRequestOf(ctx), p.TurnLimits(), turnRepeatOf(ctx)
-	w.limits.Wait = w.request.waitWithin(w.limits.Wait)
+	w.limits.Wait, w.clock = w.request.waitWithin(w.limits.Wait), turnClockOf(ctx)
 	w.onLine = accesslog.EditOf(ctx)
 	w.onLine.AwaitTurn()()
 	return w.begin(ctx)
@@ -251,6 +304,7 @@ type turnWriter struct {
 	queue     *turnQueue
 	limits    TurnLimits
 	request   *turnRequest
+	clock     *turnClock
 	repeat    *turnRepeat
 	load      *TurnLoad
 	start     TransactionStart
@@ -262,6 +316,7 @@ type turnWriter struct {
 	started   time.Time
 	firstHeld time.Time
 	onLine    accesslog.Edit
+	asked     map[turnLock]time.Time
 }
 
 func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
@@ -286,14 +341,17 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 		if w.request != nil {
 			w.request.noteWait(took)
 		}
+		if w.clock != nil {
+			w.clock.noteWait(took)
+		}
 		w.queue.waited(w.turn, turnOutcome(granted, err), took)
 	}()
 	if err := w.loadFirst(ctx); err != nil {
 		return nil, err
 	}
-	inLine := false
+	inLine, busy := false, turnLock{}
 	for {
-		tx, elsewhere, err := w.try(ctx, inLine)
+		tx, elsewhere, err := w.try(ctx, inLine, busy)
 		if err == nil {
 			granted = true
 			w.repeat.leavePlace()
@@ -302,7 +360,8 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 		if !errors.Is(err, errTurnBusy) {
 			return nil, err
 		}
-		if inLine, err = w.await(ctx, elsewhere); err != nil {
+		busy = elsewhere
+		if inLine, err = w.await(ctx, busy); err != nil {
 			return nil, err
 		}
 	}
@@ -328,8 +387,6 @@ func turnOutcome(granted bool, err error) string {
 	return turnExpired
 }
 
-// elsewherePause is how long a write waits before it asks again for a lock held outside its line. The
-// random part keeps writes that met one lock from asking together.
 func elsewherePause() time.Duration { return 10*time.Millisecond + rand.N(20*time.Millisecond) }
 
 func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool, err error) {
@@ -340,6 +397,7 @@ func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool
 	if lock, admitted := w.queue.admit(w.turn); !admitted {
 		return false, &TurnRefusedError{Owner: lock.owner, Full: true, Limit: w.limits}
 	}
+	defer w.releaseInTime()()
 	var expired <-chan time.Time
 	if left, limited := w.left(); limited {
 		if left <= 0 {
@@ -358,7 +416,7 @@ func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool
 	if elsewhere == (turnLock{}) {
 		return false, nil
 	}
-	if !elsewhere.rows && w.queue.claimKnown(w.turn, true) {
+	if !elsewhere.rows && w.queue.mayStand(w.turn) {
 		return true, nil
 	}
 	pause := time.NewTimer(elsewherePause())
@@ -380,6 +438,41 @@ func (w *turnWriter) left() (time.Duration, bool) {
 	return w.request.left(w.limits.Wait) - time.Since(w.started), true
 }
 
+func (w *turnWriter) releaseLeft() (time.Duration, bool) {
+	if w.step != nil || w.limits.Release == 0 {
+		return 0, false
+	}
+	return w.clock.left(w.limits.Release) - time.Since(w.started), true
+}
+
+func (w *turnWriter) releaseInTime() (stop func()) {
+	left, ends := w.releaseLeft()
+	if !ends {
+		return func() {}
+	}
+	release := func() {
+		w.queue.age(w.turn)
+		w.repeat.leavePlace()
+	}
+	if left <= 0 {
+		release()
+		return func() {}
+	}
+	timer := time.AfterFunc(left, release)
+	return func() { timer.Stop() }
+}
+
+func (w *turnWriter) lineLeft(locks int) (time.Duration, bool) {
+	if w.step != nil {
+		return w.partialLeft(locks)
+	}
+	left, limited := w.left()
+	if release, ends := w.releaseLeft(); ends && (!limited || release < left) && (w.queue.hasToRelease(w.turn) || w.repeat.placeIn(w.queue) != nil) {
+		return release, true
+	}
+	return left, limited
+}
+
 func (w *turnWriter) noteHeld() {
 	if w.firstHeld.IsZero() {
 		w.firstHeld = time.Now()
@@ -397,7 +490,7 @@ func (w *turnWriter) expired(elsewhere turnLock) error {
 	return &TurnRefusedError{Owner: busy.owner, Limit: w.limits}
 }
 
-func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere turnLock, err error) {
+func (w *turnWriter) try(ctx context.Context, inLine bool, busy turnLock) (_ pgx.Tx, elsewhere turnLock, err error) {
 	var tx *turnTx
 	w.firstHeld = time.Time{}
 	granted := false
@@ -412,12 +505,8 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 			w.step.tries = time.Now()
 		}
 	}()
-	known := w.queue.knownInOrder(w.turn)
-	if len(known) > 0 && !inLine && !w.queue.claimKnown(w.turn, false) {
+	if !w.queue.mayTry(w.turn, inLine) {
 		return nil, turnLock{}, errTurnBusy
-	}
-	if w.load != nil && len(known) == 1 && !inLine {
-		known = nil
 	}
 	answered := w.onLine.AwaitLock()
 	defer func() {
@@ -425,12 +514,21 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 			answered(granted)
 		}
 	}()
+	stopRelease := w.releaseInTime()
 	opened, err := w.pool.conn.BeginTx(withWriteChecked(ctx, w.committed), BeginOptions{TxOptions: w.options})
+	stopRelease()
 	if err != nil {
 		return nil, turnLock{}, err
 	}
 	tx = &turnTx{Tx: opened, writer: w, opening: true}
 	watchOpening(opened, true)
+	if !w.queue.claimKnown(w.turn, inLine) {
+		return nil, turnLock{}, errTurnBusy
+	}
+	known := w.queue.knownInOrder(w.turn)
+	if w.load != nil && len(known) == 1 && !inLine {
+		known = nil
+	}
 	within := ctx
 	if w.start != nil {
 		bounded, release, err := w.start(ctx, tx.Tx)
@@ -440,7 +538,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 		defer release()
 		within = bounded
 	}
-	if err := w.takeKnown(within, tx, known, inLine); err != nil {
+	if err := w.takeKnown(within, tx, known, inLine, busy); err != nil {
 		return nil, tx.elsewhere, err
 	}
 	err = w.opening(within, tx)
@@ -460,22 +558,24 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 	return tx, turnLock{}, nil
 }
 
-func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant, inLine bool) error {
+func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant, inLine bool, busy turnLock) error {
+	if inLine && busy.advisory.Last {
+		at := slices.IndexFunc(known, func(want turnWant) bool { return want.lock == busy })
+		if err := w.standAt(ctx, tx, known[at:at+1]); err != nil {
+			return err
+		}
+		known, inLine = slices.Concat(known[:at], known[at+1:]), false
+	}
 	for start := 0; start < len(known); {
 		end := start + 1
 		for end < len(known) && known[end].inOneCallWith(known[start]) {
 			end++
 		}
-		if !inLine {
+		if !inLine || known[start].lock.advisory.Last {
 			if err := tx.tryKnown(ctx, tx.Tx, known[start:end]); err != nil {
 				return err
 			}
-		} else if busy, err := w.standFor(ctx, tx.Tx, known[start:end]); err != nil {
-			if tx.elsewhere = busy; busy != (turnLock{}) {
-				w.queue.noteFound(w.turn, busy)
-			} else if w.step != nil {
-				w.queue.noteFound(w.turn)
-			}
+		} else if err := w.standAt(ctx, tx, known[start:end]); err != nil {
 			return err
 		}
 		start = end
@@ -484,11 +584,21 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 	return nil
 }
 
-func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) (busy turnLock, err error) {
-	left, limited := w.left()
-	if w.step != nil {
-		left, limited = w.partialLeft(len(wants))
+func (w *turnWriter) standAt(ctx context.Context, tx *turnTx, wants []turnWant) error {
+	busy, err := w.standFor(ctx, tx.Tx, wants)
+	if err == nil {
+		return nil
 	}
+	if tx.elsewhere = busy; busy != (turnLock{}) {
+		w.queue.noteFound(w.turn, busy)
+	} else if w.step != nil {
+		w.queue.noteFound(w.turn)
+	}
+	return err
+}
+
+func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) (busy turnLock, err error) {
+	left, limited := w.lineLeft(len(wants))
 	if limited && left <= 0 {
 		return turnLock{}, errTurnBusy
 	}
@@ -551,80 +661,6 @@ func byMode(wants []turnWant) (alone, shared []turnLock) {
 		}
 	}
 	return alone, shared
-}
-
-// Each statement of a line answers the names of its locks in the order in which it takes them, and
-// then the name of each lock once it has it. PostgreSQL sends the rows that it has before the error
-// that ends the wait, so they tell which locks it got and which one was busy.
-const (
-	lineOfOwners = "with wanted as materialized (select listed.key, listed.mode from rows from (" +
-		"pg_catalog.unnest($2::text[]), pg_catalog.unnest($3::text[])) as listed(key, mode)" +
-		" order by pg_catalog.hashtext(listed.key), listed.mode)" +
-		" select wanted.key from wanted union all select wanted.key from wanted" +
-		" cross join lateral public.owner_lock(wanted.mode, $1, array[wanted.key], 0, 0) as locked"
-	lineOfAdvisories = "with wanted as materialized (select listed.arg, listed.alone, (%s)::bigint as key from rows from (" +
-		"pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::bool[])) as listed(arg, alone)" +
-		" order by key, listed.alone desc)" +
-		" select wanted.arg from wanted union all select wanted.arg from wanted where case when wanted.alone" +
-		" then pg_advisory_xact_lock(wanted.key)::text else pg_advisory_xact_lock_shared(wanted.key)::text end is not null"
-)
-
-func lineStatement(wants []turnWant) (string, []any) {
-	locks, modes, alone := make([]turnLock, len(wants)), make([]string, len(wants)), make([]bool, len(wants))
-	for index, want := range wants {
-		locks[index], modes[index], alone[index] = want.lock, "exclusive", want.mode != turnShared
-		if !alone[index] {
-			modes[index] = "shared"
-		}
-	}
-	if locks[0].ofOwner() {
-		return lineOfOwners, []any{OwnerLockNamespace, ownerKeysOf(locks), modes}
-	}
-	return fmt.Sprintf(lineOfAdvisories, locks[0].advisory.keyOfListed()), append(advisoryArgs(locks), alone)
-}
-
-func ownerKeysOf(locks []turnLock) []string {
-	keys := make([]string, len(locks))
-	for index, lock := range locks {
-		keys[index] = lock.owner.LockKey()
-	}
-	return keys
-}
-
-func turnStatement(locks []turnLock, mode turnMode) (string, []any) {
-	if advisory := locks[0].advisory; !locks[0].ofOwner() {
-		if len(locks) == 1 {
-			return "select " + advisoryFunction(mode) + "(" + advisory.Key + ")", advisory.args()
-		}
-		return "select " + advisoryFunction(mode) + "(keys.key) from (select distinct (" + advisory.keyOfListed() + ")::bigint as key" +
-			" from " + listedAdvisories + " order by key offset 0) keys", advisoryArgs(locks)
-	}
-	keys := ownerKeysOf(locks)
-	if mode == turnShared {
-		return ownersLockShared, []any{OwnerLockNamespace, keys}
-	}
-	return ownersLock, []any{OwnerLockNamespace, keys}
-}
-
-func advisoryFunction(mode turnMode) string {
-	if mode == turnShared {
-		return "pg_advisory_xact_lock_shared"
-	}
-	return "pg_advisory_xact_lock"
-}
-
-const listedAdvisories = "pg_catalog.unnest($1::text[]) as listed(arg)"
-
-func (l AdvisoryLock) keyOfListed() string {
-	return strings.ReplaceAll(l.Key, "$1", "listed.arg")
-}
-
-func advisoryArgs(locks []turnLock) []any {
-	args := make([]string, len(locks))
-	for index, lock := range locks {
-		args[index] = lock.advisory.Arg
-	}
-	return []any{args}
 }
 
 // LockAdvisory takes lock for tx's transaction. It waits as ExecLockWait does, and only tries while
@@ -732,9 +768,6 @@ func (t *turnTx) lockRow(ctx context.Context, tx pgx.Tx, sql string, args, dest 
 	}
 	return t.tryRows(func() error { return tx.QueryRow(ctx, sql+onlyTried, args...).Scan(dest...) })
 }
-
-const ownersTryLockShared = `select listed.lock_key from pg_catalog.unnest($2::text[]) as listed(lock_key)
-	where pg_catalog.pg_try_advisory_xact_lock_shared($1, pg_catalog.hashtext(listed.lock_key))`
 
 type turnTx struct {
 	pgx.Tx
@@ -851,7 +884,9 @@ func (t *turnTx) take(ctx context.Context, q pgx.Tx, locks []turnLock, mode turn
 		return errTurnBusy
 	}
 	for _, lock := range locks {
-		t.reached = max(t.reached, turnRanks[lock.owner.Kind])
+		if !lock.advisory.Last {
+			t.reached = max(t.reached, lock.rank())
+		}
 	}
 	return t.tryAndRead(ctx, q, locks, mode, read)
 }
@@ -899,24 +934,4 @@ func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mod
 		return read.scan(results)
 	}
 	return results.Close()
-}
-
-func (l turnLock) tryAnswer() string {
-	if l.ofOwner() {
-		return l.owner.LockKey()
-	}
-	return l.advisory.Arg
-}
-
-func turnTryStatement(locks []turnLock, mode turnMode) (string, []any) {
-	if !locks[0].ofOwner() {
-		try := strings.Replace(advisoryFunction(mode), "pg_", "pg_try_", 1)
-		return "select listed.arg from " + listedAdvisories +
-			" where " + try + "(" + locks[0].advisory.keyOfListed() + ")", advisoryArgs(locks)
-	}
-	_, args := turnStatement(locks, mode)
-	if mode == turnShared {
-		return ownersTryLockShared, args
-	}
-	return ownersTryLock, args
 }

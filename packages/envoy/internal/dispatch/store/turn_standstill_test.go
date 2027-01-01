@@ -106,9 +106,57 @@ func TestARepeatAndTheWritersBesideItsPlaceNeverAllWaitForEachOther(t *testing.T
 	}
 }
 
+func TestAWriteThatGaveItsLocksBackStillWaitsForTheStepBeforeIt(t *testing.T) {
+	t.Parallel()
+	issues := turnIssues(2)
+	found, other, document := turnLock{owner: issues[0]}, turnLock{owner: issues[1]}, turnLock{owner: issues[0], load: "document"}
+	alone := func(lock turnLock) turnWant { return turnWant{lock: lock, mode: turnExclusive} }
+	shared := func(lock turnLock) turnWant { return turnWant{lock: lock, mode: turnShared} }
+	for _, test := range []struct {
+		name        string
+		step, write []turnWant
+	}{
+		{name: "it gave back a lock that the step waits for", step: []turnWant{shared(found), alone(document), alone(other)}, write: []turnWant{alone(other), shared(found), alone(document)}},
+		{name: "the step stands at a lock that they share, and stops it at another one", step: []turnWant{alone(other), shared(found)}, write: []turnWant{shared(found), shared(other)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			q, turns := standInLine([]lineTurn{{number: 1, gaveBack: 9, step: true, wants: test.step, found: []turnLock{found}}, {number: 2, wants: test.write}})
+			step, write := turns[0], turns[1]
+			q.age(write)
+			if q.order().mayGo(write) {
+				t.Fatal("the write may go, though the step stops it at the locks that it takes next, and so it tries without end")
+			}
+			q.end(step)
+			if !q.order().mayGo(write) {
+				t.Fatal("the write still waits after the step has ended")
+			}
+		})
+	}
+}
+
+func TestALateWriteThatNeedsALockAloneHoldsUpNobodyWhoSharesIt(t *testing.T) {
+	t.Parallel()
+	board := turnLock{advisory: AdvisoryLock{Key: "the board"}}
+	q, turns := standInLine([]lineTurn{
+		{number: 1, wants: []turnWant{{lock: board, mode: turnExclusive}}, found: []turnLock{board}},
+		{number: 2, wants: []turnWant{{lock: board, mode: turnShared}}, found: []turnLock{board}},
+		{number: 3, wants: []turnWant{{lock: board, mode: turnExclusive}}},
+	})
+	late, sharing, later := turns[0], turns[1], turns[2]
+	if q.order().mayGo(sharing) {
+		t.Fatal("the write that shares the lock may go before the earlier one has waited its time")
+	}
+	q.age(late)
+	q.age(later)
+	if order := q.order(); !order.mayGo(late) || !order.mayGo(sharing) || order.mayGo(later) {
+		t.Fatalf("the late write may go: %t, the one that shares the lock: %t, the later one that needs it alone: %t; want all but the last", order.mayGo(late), order.mayGo(sharing), order.mayGo(later))
+	}
+}
+
 // drawLine draws a line in which every writer waits in memory and each kept place has its repeat.
 func drawLine(draw *rand.Rand) []lineTurn {
-	issues := turnIssues(3)
+	issues, board := turnIssues(3), turnLock{advisory: AdvisoryLock{Key: "the board"}}
 	some := func(busy bool) (wants []turnWant, found []turnLock) {
 		want := func(lock turnLock, mode turnMode) {
 			wants = append(wants, turnWant{lock: lock, mode: mode})
@@ -121,6 +169,9 @@ func drawLine(draw *rand.Rand) []lineTurn {
 			for _, document := range draw.Perm(2)[:max(0, draw.IntN(5)-2)] {
 				wants = append(wants, turnWant{lock: turnLock{owner: issues[at], load: fmt.Sprint(document)}, mode: turnExclusive})
 			}
+		}
+		if draw.IntN(2) == 0 {
+			want(board, turnMode(1+draw.IntN(2)))
 		}
 		if busy && draw.IntN(4) == 0 {
 			found = append(found, turnLock{rows: true})
@@ -173,9 +224,11 @@ type linePlay struct {
 type lineWriter struct {
 	*turn
 	place *turn
+	wants []turnWant
 	loads turnLock
 	reads bool
 	tries int
+	ages  bool
 }
 
 func newLinePlay(t *testing.T, seed uint64) *linePlay {
@@ -187,7 +240,7 @@ func newLinePlay(t *testing.T, seed uint64) *linePlay {
 		if turn.kept {
 			continue
 		}
-		writer := &lineWriter{turn: turn, tries: draw.IntN(3)}
+		writer := &lineWriter{turn: turn, wants: p.line[index].wants, tries: draw.IntN(3), ages: !turn.step && draw.IntN(2) == 0}
 		if index > 0 && turns[index-1].kept {
 			writer.place = turns[index-1]
 		}
@@ -210,6 +263,15 @@ func (p *linePlay) fail(format string, args ...any) {
 func (p *linePlay) run() {
 	p.t.Helper()
 	for len(p.waiting)+len(p.running) > 0 {
+		if len(p.log) > 3000 {
+			p.log = p.log[len(p.log)-30:]
+			p.fail("the line does not come to its end, and its last moves are these")
+		}
+		for _, w := range p.waiting {
+			if w.ages && w.loads == (turnLock{}) && w.state == turnWaiting && p.draw.IntN(3) == 0 {
+				p.ages(w)
+			}
+		}
 		order := p.queue.order()
 		p.requirePlacesKept(order)
 		free := slices.DeleteFunc(slices.Clone(p.waiting), func(w *lineWriter) bool { return w.state != turnWaiting || !order.mayGo(w.turn) })
@@ -230,6 +292,16 @@ func (p *linePlay) run() {
 	}
 }
 
+func (p *linePlay) ages(w *lineWriter) {
+	p.log = append(p.log, fmt.Sprintf("the writer of number %d has waited its time", w.number))
+	w.ages = false
+	p.queue.age(w.turn)
+	if w.place != nil {
+		p.queue.end(w.place)
+		w.place = nil
+	}
+}
+
 func (p *linePlay) goes(w *lineWriter) {
 	p.t.Helper()
 	note := func(what string) { p.log = append(p.log, fmt.Sprintf("the writer of number %d %s", w.number, what)) }
@@ -245,6 +317,12 @@ func (p *linePlay) goes(w *lineWriter) {
 			note("has loaded")
 			p.queue.giveBack(w.turn)
 		})
+		return
+	case slices.ContainsFunc(w.wants, func(want turnWant) bool {
+		return !p.queue.claim(w.turn, []turnLock{want.lock}, want.mode, false, 0)
+	}):
+		note("finds one of its locks taken")
+		p.queue.giveBack(w.turn)
 		return
 	case w.tries > 0:
 		w.tries--
@@ -296,8 +374,9 @@ func (p *linePlay) requirePlacesKept(order *turnOrder) {
 
 // TestEachWriterOfALineGoesThoughDocumentsLoad plays drawn lines to their end. The writers load
 // documents first, find locks busy, and read their documents again once they left their owners. In
-// each state one of them goes or ends, and no writer goes before the repeat of an earlier place that
-// needs one of its documents, or one of its owners while nothing loads.
+// each state one of them goes or ends, also once some have waited for TurnLimits.Release, and no writer
+// goes before the repeat of an earlier place that needs one of its documents, or one of its owners
+// while nothing loads.
 func TestEachWriterOfALineGoesThoughDocumentsLoad(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(3_000) {

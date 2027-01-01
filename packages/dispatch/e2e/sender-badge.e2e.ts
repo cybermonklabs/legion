@@ -38,9 +38,9 @@ const WORDS_ONLY: FakeSession = {
 };
 
 const AUTHORS = [
-  { badge: "🚦", name: ICON_LED.title },
-  { badge: "MW", name: WORDS_ONLY.title },
-  { badge: "A", name: "alice" },
+  { badge: "🚦", drawn: "🚦", name: ICON_LED.title },
+  { badge: "MW", drawn: "M", name: WORDS_ONLY.title },
+  { badge: "A", drawn: "A", name: "alice" },
 ] as const;
 
 const WIDTHS = [390, 1024, 1440] as const;
@@ -53,11 +53,10 @@ interface BadgeReading {
   readonly aria: string | null;
   readonly below: number | null;
   readonly box: { readonly bottom: number; readonly top: number };
-  readonly client: number;
+  readonly cut: readonly string[];
+  readonly drawn: string;
   readonly line: string;
-  readonly lines: number;
   readonly overflow: readonly [x: string, y: string];
-  readonly scroll: number;
   readonly text: { readonly bottom: number; readonly top: number; readonly width: number };
   readonly words: string;
 }
@@ -126,21 +125,20 @@ async function seedAuthor(session: FakeSession, title: string, line: string): Pr
   return { approval: approval.ask.id, ask, issue: issue.key, root, session };
 }
 
-function readBadges(root: Element): BadgeReading[] {
-  return [...root.querySelectorAll<HTMLElement>("[data-ask-avatar]")]
+function readBadges(root: Element, slack: number): BadgeReading[] {
+  return [...root.querySelectorAll<HTMLElement>("[data-person-avatar]")]
     .filter((badge) => badge.checkVisibility())
     .map((badge) => {
-      const text = document.createRange();
-      text.selectNodeContents(badge);
-      const rects = [...text.getClientRects()]
-        .filter((rect) => rect.width > 0 && rect.height > 0)
-        .sort((one, other) => one.top - other.top);
-      let lines = 0;
-      let foot = Number.NEGATIVE_INFINITY;
-      for (const rect of rects) {
-        if (rect.top >= foot - 1) lines += 1;
-        foot = Math.max(foot, rect.bottom);
-      }
+      const text = badge.firstChild;
+      if (!(text instanceof Text)) throw new Error(`no letters in ${badge.outerHTML}`);
+      const box = badge.getBoundingClientRect();
+      const characters = [...new Intl.Segmenter().segment(text.data)].map(({ index, segment }) => {
+        const range = document.createRange();
+        range.setStart(text, index);
+        range.setEnd(text, index + segment.length);
+        return { rect: range.getBoundingClientRect(), segment };
+      });
+      const drawn = characters.filter(({ rect }) => rect.top < box.bottom);
       const line = badge.closest("[data-ask-byline], p");
       let below: number | null = null;
       for (
@@ -153,19 +151,25 @@ function readBadges(root: Element): BadgeReading[] {
         const first = [...words.getClientRects()].find((rect) => rect.width > 0 && rect.height > 0);
         below = first?.top ?? null;
       }
-      const box = badge.getBoundingClientRect();
-      const bounds = text.getBoundingClientRect();
+      const edges = drawn.map(({ rect }) => rect);
+      const left = Math.min(...edges.map((rect) => rect.left));
+      const right = Math.max(...edges.map((rect) => rect.right));
       const style = getComputedStyle(badge);
       return {
         aria: badge.getAttribute("aria-hidden"),
         below,
         box: { bottom: box.bottom, top: box.top },
-        client: badge.clientHeight,
+        cut: drawn
+          .filter(({ rect }) => rect.left < box.left - slack || rect.right > box.right + slack)
+          .map(({ segment }) => segment),
+        drawn: drawn.map(({ segment }) => segment).join(""),
         line: line?.textContent ?? "",
-        lines,
         overflow: [style.overflowX, style.overflowY] as const,
-        scroll: badge.scrollHeight,
-        text: { bottom: bounds.bottom, top: bounds.top, width: bounds.width },
+        text: {
+          bottom: Math.max(...edges.map((rect) => rect.bottom)),
+          top: Math.min(...edges.map((rect) => rect.top)),
+          width: right - left,
+        },
         words: badge.textContent ?? "",
       };
     });
@@ -184,7 +188,7 @@ async function holdsBadges(
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
     const at = `${what}, ${colorScheme}`;
-    const readings = await scope.evaluate(readBadges);
+    const readings = await scope.evaluate(readBadges, SLACK);
     expect(
       readings.filter(({ line }) => line.includes(author.title)).length,
       `${at}: the badges beside ${author.title}`
@@ -198,8 +202,8 @@ async function holdsBadges(
       expect.soft(reading.words, `${beside} holds`).toBe(who.badge);
       expect.soft(CLIPS, `${beside} clips its text across`).toContain(reading.overflow[0]);
       expect.soft(CLIPS, `${beside} clips its text down`).toContain(reading.overflow[1]);
-      expect.soft(reading.lines, `${beside}: the lines its text takes`).toBe(1);
-      expect.soft(reading.scroll, `${beside} holds one line`).toBeLessThanOrEqual(reading.client);
+      expect.soft(reading.drawn, `${beside} draws`).toBe(who.drawn);
+      expect.soft(reading.cut, `${beside}: the characters its sides cut`).toEqual([]);
       expect.soft(text.top, `${beside}: its text's top`).toBeGreaterThanOrEqual(box.top - SLACK);
       expect
         .soft(text.bottom, `${beside}: its text's foot`)
@@ -218,7 +222,7 @@ async function holdsBadges(
 
 for (const width of WIDTHS) {
   // SLOW(>=2s): six items seeded, then each read in the Inbox and the Threads tab in both themes
-  test(`the badge beside an author holds the icon alone or two letters on one line and clips them, in the Inbox and the Threads tab at ${width} px${width === 390 ? " @phone" : ""}`, async ({
+  test(`the badge beside an author draws the icon alone or the letters that fit, none of them cut, in the Inbox and the Threads tab at ${width} px${width === 390 ? " @phone" : ""}`, async ({
     page,
   }) => {
     await drawIcons(page);

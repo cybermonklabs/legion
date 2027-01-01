@@ -40,9 +40,8 @@ func authoredLink(actor string) string {
 // token's actor carries, each canonicalised the way user_threads_login canonicalises a login
 // (migration 0095, which is model.CanonicalLogin in SQL); a session's id is the session. It is
 // spelled once here for every reading of who wrote a row: the far end of the authored_by a
-// comment's or a run's row states (authorNode, which authoredLink reads for the census and the
-// sizing alike), the people an actor names (actorPeople, read by commentWriterPeople and
-// commentPeople) and the person whose aliases the sizing counts (sizingWritesWith).
+// comment's or a run's row states (authorNode, which authoredLink reads) and the people an actor
+// names (actorPeople, read by commentWriterPeople and commentPeople).
 func actorAuthor(actor string) string {
 	return `case
 			when ` + actor + `->>'kind' = 'user' and coalesce(` + actor + `->>'id', '') <> ''
@@ -73,9 +72,7 @@ func actorPeople(actor string) string {
 // proven session whose proven act names the daemon that acted for it, and the session is within
 // the store's bound. Its `owner`, where it names one, is then the person the session belongs to,
 // whom the write that stored the actor ties to the session by an alias_of tuple and makes a node
-// of (graphstore.AuthorFacts). It is actorPeople's second arm, spelled once here so that
-// commentWriterPeople, commentPeople and the sizing's count of a comment's aliases
-// (sizingWritesWith) read one rule.
+// of (graphstore.AuthorFacts). It is actorPeople's second arm.
 func provedSessionOwner(actor string) string {
 	return actor + `->>'kind' = 'session' and coalesce(` + actor + `->>'id', '') <> ''
 		  and (` + actor + `->'act'->>'session' = ` + actor + `->>'id'
@@ -94,22 +91,17 @@ var commentWriters = `
 	where ` + refs.CommentInTheStore
 
 // commentWriterPeople is each person a comment the store holds names as its writer
-// (commentWriters), one row for each such comment and person, with the time the comment was
-// written. It reads each comment's actor through actorPeople: the person graphstore.AuthorOf reads
-// off it (actorAuthor) and, where the actor is a session the server proved within the store's
-// bound, that session's owner (provedSessionOwner).
+// (commentWriters), one row for each such comment and person. It reads each comment's actor
+// through actorPeople: the person graphstore.AuthorOf reads off it (actorAuthor) and, where the
+// actor is a session the server proved within the store's bound, that session's owner
+// (provedSessionOwner).
 //
 // Only the comments the store holds name anybody here (refs.CommentInTheStore): a comment
 // anchored to or owned by a document whose address is past the bound is left whole out of the
 // store, so it states no authored_by and makes no author node, and a person whose only comment is
 // one of those is no node of the store and no difference of this census.
-//
-// It is the one reading of who a comment names, read by two: the census's person row side
-// (commentPeople) and the sizing's people (sizingWritesWith), so the sizing counts the people
-// the census holds to a node for a comment. It reads no table of the store, so the sizing can
-// read it where the census reads no kind (storeAbsence).
 var commentWriterPeople = `
-	select user_threads_login(author.login) as login, written.at
+	select user_threads_login(author.login) as login
 	from (` + commentWriters + `) written
 	cross join lateral (` + actorPeople("written.actor") + `
 	) author (login)
@@ -173,7 +165,7 @@ func commentPeople(authors string) string {
 
 // reasoningAuthored is the author every lens, finding (graphstore.FindingIDSQL), risk and
 // constraint states now, as (kind, id, at) (storedAuthors): the far end of its current
-// authored_by into a person or a session. Their one writer (api's writeReasoningNodes)
+// authored_by into a person or a session. Their one writer (api's WriteReasoningNodes)
 // states that tuple to the writer graphstore.AuthorOf names of the node's made_by, and that
 // writer's own node beside it (graphstore.AuthorFacts), whatever the credential proved (spec v46
 // R12), so the far end is a person or a session the store owes a node, and the owner the server
@@ -184,7 +176,7 @@ var reasoningAuthored = currentAuthors(`(` + kindIn("held.kind", []string{graphs
 	` or (held.kind = '` + refs.BlockNodeKind + `' and ` + graphstore.FindingIDSQL("held.id") + `))`)
 
 // goneRunsAuthored is the author every run whose row is gone states now - one the sweep stated gone
-// and removed the rows of an hour after it was asked (api's sweepGoingRequests), or one a process
+// and removed the rows of an hour after it was asked (api's SweepGoingRequests), or one a process
 // of the release before deleted an hour old during a roll, whose interaction the sweep or the
 // backfill stated gone (backfillGoneRuns) - in the shape of reasoningAuthored. The row that named
 // the author went with the run, so the store's own record of the writer stands on the row side, as
@@ -275,7 +267,7 @@ var writtenHistory = `select writer.kind, writer.id, writer.made_at
 	where writer.kind in ('` + graphstore.KindPerson + `', '` + graphstore.KindSession + `') and exists (
 		select 1 from graph_tuples t
 		where t.to_kind = writer.kind and t.to_kind <> '` + graphstore.KindValue + `' and t.to_id = writer.id
-		  and t.kind in ('` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleAuthoredBy + `', '` + refs.TupleKeptBy + `')
+		  and t.kind in ('` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleAuthoredBy + `', '` + graphstore.TupleKeptBy + `')
 		  and t.from_kind = '` + refs.BlockNodeKind + `')`
 
 // currentAuthors is the author every node held of graph_nodes that holders selects states now:
@@ -335,7 +327,7 @@ func storedOwners(authors string) string {
 //
 // A comment mention's attempt is read twice for the same reason: as its row, and as the
 // comment.delivery receipt its settle appends in the transaction that records the session
-// (api's settleRelayIntent), from which the outbox records that session as well
+// (api's SettleRelayIntent), from which the outbox records that session as well
 // (outbox.mentionReached). The attempt's row cannot exist without its comment, and the receipt
 // keeps its state and its session id in the log whatever becomes of either, so a session only a
 // mention reached stays held to that receipt. A fallback copy's row carries no foreign key to its

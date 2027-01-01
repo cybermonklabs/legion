@@ -142,11 +142,11 @@ func TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun(
 	text := "The time of your wait " + view.ID + " came.\nYou waited on this: " + waitingOn +
 		"\nContinue the work as it stands. If you must wait more, declare a new wait."
 	if len(sent) != 1 || sent[0].Target != generatedRetroSession || sent[0].Text != text ||
-		sent[0].IdempotencyKey != record.OutboxPublishKey(row.ID, row.CreatedAt) {
+		sent[0].IdempotencyKey != "legion-task-wait/"+view.ID {
 		t.Fatalf("the retro's deadline sent %+v, want one message %q to its open session %s", sent, text, generatedRetroSession)
 	}
-	if _, ended := r.client.waitWrites(); len(ended) != 1 || ended[0] != proof {
-		t.Fatalf("the retro's deadline ended its wait in Dispatch with %+v, want once with its launch proof %+v", ended, proof)
+	if _, ended := r.client.waitWrites(); len(ended) != 1 || ended[0] != (report.TaskWaitEnd{TaskWaitProof: proof, EndReason: "deadline"}) {
+		t.Fatalf("the retro's deadline ended its wait in Dispatch with %+v, want once at its deadline with its launch proof %+v", ended, proof)
 	}
 	if err := runner.run(ctx, row); err != nil || len(sent) != 1 {
 		t.Fatalf("replaying the retro's delivered deadline returned %v and sent %d messages, want no second message", err, len(sent))

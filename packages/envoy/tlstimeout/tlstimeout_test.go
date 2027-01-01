@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
@@ -111,12 +112,8 @@ func TestHostInLineReadsTheHostOfGhsLineAlone(t *testing.T) {
 	}
 }
 
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 type idleCloser struct {
-	roundTripperFunc
+	roundtrip.Func
 	closed *int
 }
 
@@ -148,7 +145,7 @@ func TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout(t *testing.T) {
 		real := &http.Transport{TLSHandshakeTimeout: shortHandshake}
 		var gotResponse *http.Response
 		var gotErr error
-		base := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		base := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			gotResponse, gotErr = real.RoundTrip(r)
 			return gotResponse, gotErr
 		})
@@ -181,7 +178,7 @@ func TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var stderr logtest.Buffer
-			base := roundTripperFunc(func(*http.Request) (*http.Response, error) { return tc.response, tc.err })
+			base := roundtrip.Func(func(*http.Request) (*http.Response, error) { return tc.response, tc.err })
 			req := request(t, "https://"+testport.Refused(t)+"/")
 			if tc.cancel != nil {
 				ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
@@ -238,7 +235,7 @@ func TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				base := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				base := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 					if legacy {
 						<-req.Cancel
 						return nil, errors.New("net/http: request canceled")
@@ -266,7 +263,7 @@ func TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes(t *testing.T) {
 			}
 			clientTimer := make(chan struct{})
 			req.Cancel = clientTimer
-			base := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			base := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				return nil, r.Context().Err()
 			})
 			result := make(chan error, 1)

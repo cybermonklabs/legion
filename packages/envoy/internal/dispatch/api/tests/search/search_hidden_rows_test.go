@@ -732,9 +732,7 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 			t.Errorf("%s: %s as %s answered degraded %q, want a full answer with its meaning list", w.side, target, login, degraded)
 		}
 		if w.meaning != hiddenRowsArmsOff {
-			if ran := oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response)).Shape; !strings.HasSuffix(ran, searchkit.SearchShapeVectorsForTest) {
-				t.Errorf("%s ran the shape %q, want one ending in %s: its vector arms did not run", what, ran, searchkit.SearchShapeVectorsForTest)
-			}
+			requireVectorArms(t, target, oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response)).Shape, true)
 		}
 	}
 	switch shape {
@@ -808,12 +806,15 @@ func (w *hiddenTwinWorld) termsAnswer(t *testing.T, login, title, text string, d
 	if err != nil {
 		t.Fatalf("%s: pick the terms of %q as %s: %v", w.side, title, login, err)
 	}
+	return hiddenTwinAnswer{exact: relatedTermsExact(picked)}
+}
+
+func relatedTermsExact(picked searchkit.RelatedTermsForTest) string {
 	terms := make([]string, len(picked.Terms))
 	for index, term := range picked.Terms {
 		terms[index] = fmt.Sprintf("%s/%s df=%d idf=%.12f score=%.12f", term.Lexeme, term.Surface, term.DF, term.IDF, term.Score)
 	}
-	return hiddenTwinAnswer{exact: fmt.Sprintf("items=%d text_lexemes=%d no_lexemes=%t terms=%v",
-		picked.Items, picked.TextLexemes, picked.NoLexemes, terms)}
+	return fmt.Sprintf("items=%d text_lexemes=%d no_lexemes=%t terms=%v", picked.Items, picked.TextLexemes, picked.NoLexemes, terms)
 }
 
 func (w *hiddenTwinWorld) gateAnswer(t *testing.T, login, title, spec string) hiddenTwinAnswer {

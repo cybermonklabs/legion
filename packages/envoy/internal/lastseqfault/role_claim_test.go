@@ -57,7 +57,7 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 		Row:                "A4",
 		Writer:             asks.WriterListener,
 		Record:             fmt.Sprintf("a role's claim (store.Registry.SetRoleWithPrevious, internal/store/role_claim.go), %s", shape),
-		Owner:              "INFRA-7052",
+		Issue:              "INFRA-7052",
 		NamedOutcome:       "two sessions acting as one role's holder",
 		NamedOutcomeSource: "dispatch://INFRA-7052/spec#b-storage-expect-empty",
 		ControlsShow:       "two_holders",

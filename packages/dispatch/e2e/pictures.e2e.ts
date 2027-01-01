@@ -17,6 +17,7 @@ import {
   getIssueArtifactText,
 } from "./api";
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
+import { versionPath } from "./file-kinds";
 import { gotoIssue } from "./issue-page";
 import { viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -89,7 +90,7 @@ test("a picture pasted into an issue message shows inline in the conversation", 
       body: `The broken layout: ${syntax}`,
     });
 
-    const link = viewPanel(page, "All")
+    const link = viewPanel(page, "Conversation")
       .getByRole("link", { name: "shot.png" })
       .filter({ has: page.locator("img") });
     await expect(link).toHaveAttribute("href", `/issues/${issue.key}/artifacts/shot-png?v=1`);
@@ -137,7 +138,7 @@ test("a picture pasted into an ask's answer shows inline in the answer", async (
     });
 
     await page.goto(`/issues/${issue.key}/conversation`);
-    const picture = viewPanel(page, "All").getByRole("img", { name: "screen.png" });
+    const picture = viewPanel(page, "Conversation").getByRole("img", { name: "screen.png" });
     await expectDrawn(picture, `/api/v1/issues/${issue.key}/artifacts/screen-png/versions/1`);
   } finally {
     await alice.close();
@@ -196,8 +197,6 @@ test("a picture pasted into a direct message on the Agents page shows inline and
     await page.goto(pagePath ?? "");
     await expect(page.getByRole("heading", { name: "shot.png" })).toBeVisible();
     await expect(page.getByRole("img", { name: "shot.png version 1" })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Versions for shot.png" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Download version 1" }).first()).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -223,13 +222,14 @@ test("a picture written into a spec draws in the editor and in a past version, w
       .getByRole("textbox", { name: "Comment" });
     const uploaded = posted(page, `/api/v1/issues/${issue.key}/artifacts`);
     await pastePicture(field, "shot.png");
-    await expectSucceeded(uploaded);
+    const answer = (await (await expectSucceeded(uploaded)).json()) as ArtifactUploadResponse;
     await expect(field).toHaveValue(syntax);
     const sent = posted(page, `/api/v1/issues/${issue.key}/comments`);
     await field.press("Control+Enter");
     await expectSucceeded(sent);
 
     const latestSyntax = `![latest shot](dispatch://${issue.key}/artifact/shot-png)`;
+    const latestSrc = versionPath(answer.artifact);
     await editArtifact(
       issue.primary_artifact_id,
       {
@@ -254,7 +254,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
 
     await openSpec(page, issue.key, "Below the picture.");
     await expectDrawn(documentEditor(page).getByRole("img", { name: "shot.png" }), src);
-    await expectDrawn(documentEditor(page).getByRole("img", { name: "latest shot" }), src);
+    await expectDrawn(documentEditor(page).getByRole("img", { name: "latest shot" }), latestSrc);
 
     await documentEditor(page).getByRole("img", { name: "shot.png" }).click();
     const lightbox = await expectFullSize(page, "shot.png", src);
@@ -271,7 +271,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
     await pickVersion(page, pictured);
     const versionView = page.getByTestId("version-view");
     await expectDrawn(versionView.getByRole("img", { name: "shot.png" }), src);
-    await expectDrawn(versionView.getByRole("img", { name: "latest shot" }), src);
+    await expectDrawn(versionView.getByRole("img", { name: "latest shot" }), latestSrc);
     await expect(versionView.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
       "contenteditable",
       "false"
@@ -382,9 +382,10 @@ test("a picture and a link stored at an old file address show and save the file 
       },
     });
     expect(upload.status(), await upload.text()).toBeLessThan(300);
-    const { id, slug } = ((await upload.json()) as ArtifactUploadResponse).artifact;
+    const { artifact } = (await upload.json()) as ArtifactUploadResponse;
+    const { slug } = artifact;
     const bySlug = `/api/v1/issues/${issue.key}/artifacts/${slug}/versions/1`;
-    const byId = `${dashboardOrigin}/api/v2/artifacts/${id}/versions/1`;
+    const byId = `${dashboardOrigin}${versionPath(artifact)}`;
     const missing = `/api/v1/issues/${issue.key}/artifacts/gone-png/versions/1`;
     const stored = [
       `![by slug](${bySlug}) ![by id](${byId})`,

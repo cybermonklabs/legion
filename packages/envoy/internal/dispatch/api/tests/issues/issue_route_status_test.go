@@ -510,8 +510,6 @@ func TestARouteStatusFilterNeedsTheListenerForASessionsClaimAlone(t *testing.T) 
 	}
 }
 
-// routeFilterForms reads the filtered list in its two forms, by what the query adds to ask for it:
-// every issue as an array, and a page of them.
 var routeFilterForms = map[string]func(t *testing.T, handler http.Handler, query string) []displaymodel.IssueSummary{
 	"": issuestest.V1ListedIssues,
 	"&limit=50": func(t *testing.T, handler http.Handler, query string) []displaymodel.IssueSummary {

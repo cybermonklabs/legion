@@ -7,7 +7,14 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { DeploymentRole } from "./deployment-roles";
 import { capturedAnswer, plansPath, repositoryParser, storedTextFor } from "./dispatch-fixtures";
 import { LabelFeatures } from "./label-features-contracts";
-import { ARMS, ownerCasesCaseName, QUESTION, runCasesOf, runPlans } from "./owner-cases";
+import {
+  ARMS,
+  ownerCasesCaseName,
+  QUESTION,
+  runCasesOf,
+  runPlans,
+  uncheckedFilings,
+} from "./owner-cases";
 import {
   AnsweredWriteLine,
   type CapturedRead,
@@ -851,6 +858,19 @@ describe("the arm's texts in the checkout", () => {
     });
     expect(rowOf(2, "README.md")).toMatchObject({ outcome: "scored", ownerTextReads: [] });
   });
+});
+
+test("a filing that Dispatch refused is no unchecked filing", () => {
+  const filing = (status: number) =>
+    AnsweredWriteLine.parse({
+      at: "2026-01-01T00:00:00Z",
+      method: "POST",
+      path: "/api/v2/issues",
+      body: JSON.stringify({ title: "A child" }),
+      answered: true,
+      status,
+    });
+  expect(uncheckedFilings([filing(201), filing(409)])).toBe(1);
 });
 
 describe("the two panels", () => {

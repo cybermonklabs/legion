@@ -8,7 +8,32 @@ import (
 	"sync"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+type unnamedBatch struct{}
+
+type unnamedBatches struct{ store.Conn }
+
+func (c unnamedBatches) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
+	return c.Conn.SendTxBatchUnnamed(context.WithValue(ctx, unnamedBatch{}, batch), tx, batch)
+}
+
+// KeepUnnamedBatches puts each batch that a pool sends with SendTxBatchUnnamed in the context of its
+// trace. The pool gives its tracer the texts of such a batch without their arguments, and
+// SentArguments reads them from here.
+func KeepUnnamedBatches(inner store.Conn) store.Conn { return unnamedBatches{Conn: inner} }
+
+// SentArguments are the arguments of one statement of a batch that a tracer was given.
+func SentArguments(ctx context.Context, traced *pgx.Batch, index int) []any {
+	queued := traced.QueuedQueries[index]
+	sent, ok := ctx.Value(unnamedBatch{}).(*pgx.Batch)
+	if !ok || sent.Len() != traced.Len() || sent.QueuedQueries[index].SQL != queued.SQL {
+		return queued.Arguments
+	}
+	return sent.QueuedQueries[index].Arguments
+}
 
 type ListReadStatements struct {
 	mu   sync.Mutex

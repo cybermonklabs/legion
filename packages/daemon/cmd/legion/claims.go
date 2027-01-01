@@ -158,7 +158,7 @@ type claimsCall struct {
 
 func newClaimsCall(cmd *cobra.Command, stdout, stderr io.Writer) *claimsCall {
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names (required)", stdout, stderr)
-	c.withWait("how long the whole command may take before it refuses with what it was waiting for")
+	c.withWait(&defaultWait, "how long the whole command may take before it refuses with what it was waiting for")
 	return &claimsCall{operatorCall: c, asJSON: c.flags.Bool("json", false, "print the daemon's answer as it served it")}
 }
 
