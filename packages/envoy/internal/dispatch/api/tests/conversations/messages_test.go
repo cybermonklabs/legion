@@ -483,6 +483,8 @@ func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *te
 			"title": "planner", "capabilities": []string{}, "topics": []string{}, "roles": []string{}}},
 		{"an unresponsive session read from a legacy entry that names no machine", map[string]any{"session_id": "s1", "state": "unresponsive", "machine_id": "", "host": "", "dir": "/work",
 			"title": "planner", "capabilities": []string{}, "topics": []string{}, "roles": []string{}}},
+		{"an unresponsive session read from its record, which names other modes", map[string]any{"session_id": "s1", "state": "unresponsive", "last_seen": 1,
+			"title": "planner", "capabilities": []string{"aside", "btw"}, "topics": []string{}, "from_record": true}},
 	} {
 		listenerState.Lock()
 		listenerState.registry = row.registry
@@ -496,7 +498,7 @@ func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *te
 		listenerState.Unlock()
 		if len(refused.Deliveries) != 1 || delivery.State != "failed" ||
 			delivery.Error == nil || *delivery.Error != "session s1 (planner) does not advertise steer" || sends != 1 {
-			t.Errorf("a steer to %s with no capabilities: delivery %#v, %d sends; want it refused with nothing sent", row.name, delivery, sends)
+			t.Errorf("a steer to %s: delivery %#v, %d sends; want it refused with nothing sent", row.name, delivery, sends)
 		}
 	}
 }
