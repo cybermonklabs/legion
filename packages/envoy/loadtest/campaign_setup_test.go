@@ -598,6 +598,7 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	n4["read_limit_iops"], n4["read_limit_mibps"] = 70000, 1200
 	inrow["read_limit_iops"], inrow["read_limit_mibps"] = 6000, 1200
 	small["tier"] = "db-custom-2-7680"
+	n4["search_pages_warm_bytes"], testTableShapeAt(table, 2)["search_pages_warm_bytes"] = 69793218560, 69793218560
 	c := testStoreCampaign(t, table)
 	c.dir, c.now = t.TempDir(), func() time.Time { return testCampaignSnapshot }
 	c.st.Config.Project, c.st.Config.DispatchImage, c.st.Config.Namespace = "example-project", "example.invalid/envoy@sha256:aa", "dispatch-scratch"
@@ -626,12 +627,14 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 			"DISPATCH_MEANING_GRAPH_BUILD_WORKERS": "0",
 			"DISPATCH_MEANING_PREWARM_SCOPE":       scope, "DISPATCH_MEANING_PREWARM_SESSIONS": sessions, "DISPATCH_VERSION_PASS": "off"}
 	}
+	warmed := settings("96GB", "6", "graphs", "3")
+	warmed[tableSearchPagesWarmEnv] = "69793218560"
 	for _, tc := range []struct {
 		shape string
 		want  map[string]string
 	}{
 		{"prod-32", settings("52GB", "4", "graphs", "1")},
-		{"n4-48", settings("96GB", "6", "graphs", "3")},
+		{"n4-48", warmed},
 		{"n4-48-inrow", settings("96GB", "6", "graphs", "2")},
 		{"ep-32-cache", settings("64GB", "4", tableScopeRerank, "3")},
 		{"shared-64", settings("1920MB", "1", "graphs", "3")},

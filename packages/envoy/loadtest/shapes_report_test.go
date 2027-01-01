@@ -2103,8 +2103,23 @@ func TestShapesReportVoidsARunWhoseInstanceDiffersFromItsShape(t *testing.T) {
 	slow.instance["dataDiskProvisionedIops"] = 16000
 	rerank := specRun(t, "ep-32-cache", 7500, passingLines())
 	rerank.env = map[string]string{"DISPATCH_MEANING_PREWARM_SCOPE": "graphs"}
-	sum, _ := runShapesReportIn(t, root, []string{"-table", writeTable(t, root, specLadders, specTableShapes())},
-		slow, specRun(t, "n4-48", 7000, passingLines()), rerank, specRun(t, "prod-32", 4060, passingLines()))
+	warmed, unwarmed := specRun(t, "shared-64", 7600, passingLines()), specRun(t, "alone-32", 4000, passingLines())
+	warmed.env = map[string]string{tableVectorArmsEnv: "on", tableSearchPagesWarmEnv: "69793218560"}
+	unwarmed.env = map[string]string{tableVectorArmsEnv: "on"}
+	shapes := specTableShapes()
+	for _, s := range shapes {
+		if s["name"] == "shared-64" || s["name"] == "alone-32" {
+			s["search_pages_warm_bytes"] = 69793218560
+		}
+	}
+	sum, _ := runShapesReportIn(t, root, []string{"-table", writeTable(t, root, specLadders, shapes)},
+		slow, specRun(t, "n4-48", 7000, passingLines()), rerank, specRun(t, "prod-32", 4060, passingLines()), warmed, unwarmed)
+	if r := shapeNamed(t, sum, "shared-64").Runs[0]; r.Void {
+		t.Errorf("shared-64: void %q, want none: its servers had the bytes of its table entry", r.VoidReasons)
+	}
+	if r := shapeNamed(t, sum, "alone-32").Runs[0]; r.VoidClass != voidInstanceDiffers {
+		t.Errorf("alone-32: void class %q, want the instance's differing: its servers never had the bytes that the table gives it", r.VoidClass)
+	}
 	s := shapeNamed(t, sum, "n4-48")
 	if !s.Runs[0].Void || s.Runs[0].VoidClass != voidInstanceDiffers || s.Runs[1].Void || s.CountedPasses != 1 {
 		t.Fatalf("n4-48: runs void %v and %v (%q), counted passes %d, want its run at 16,000 IOPS void and the one at 70,000 counted",

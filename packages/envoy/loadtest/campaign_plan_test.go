@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -271,6 +272,24 @@ func TestCampaignPlanTakesAWaitFromTheScopesBytesOverTheRate(t *testing.T) {
 	}
 	if b := planRun(t, plan, 1, "b"); b.GraphWaitS != 1800 || b.WaitBytes != 0 {
 		t.Fatalf("b: wait %gs from %g bytes, want its given 30m and no bytes", b.GraphWaitS, b.WaitBytes)
+	}
+}
+
+func TestCampaignPlanStartsAReplayOnceSearchItemsIsReadBesideTheGraphWait(t *testing.T) {
+	t.Parallel()
+	args := []string{"-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=20m,b=2h,c:control=20m", "-price", "a=7300", "-price", "b=7300", "-price", "c=7300"}
+	without := runCampaignPlanOn(t, args...)
+	plan := runCampaignPlanOn(t, append(args, "-search-read-bytes", "a=72e9", "-search-read-bytes", "b=72e9", "-search-read-bytes", "c=72e9")...)
+	if a := planRun(t, plan, 1, "a"); !a.ReplayStart.Equal(at(t, "2026-12-01T07:00:00Z")) {
+		t.Errorf("a's replay starts at %s, want 07:00: its clone's 30m and 72 GB at 40 MB/s, 30m, which is past its graphs' 20m", a.ReplayStart)
+	}
+	for _, name := range []string{"b", "c"} {
+		if got, want := planRun(t, plan, 1, name).ReplayStart, planRun(t, without, 1, name).ReplayStart; !got.Equal(want) {
+			t.Errorf("%s's replay starts at %s, want %s: b's graphs take longer than the read, and a control waits for none", name, got, want)
+		}
+	}
+	if added := *plan.InstanceUSD - *without.InstanceUSD; math.Abs(added-10.0/6) > 0.01 {
+		t.Errorf("the read adds $%.2f to the runs, want a's 10 minutes at $10 an hour", added)
 	}
 }
 
