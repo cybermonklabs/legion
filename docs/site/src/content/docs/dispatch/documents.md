@@ -95,7 +95,8 @@ controls at the end of the Spec view's row of view buttons work with them:
 An issue's other documents carry the same controls in their header.
 
 A project's document and a file that an agent saved open on one kind of page. Its header says how
-big the version you read is and when it was saved, and has these controls:
+big the version you read is and when it was saved. For a file, it also shows the start of the
+SHA-256, with a button that copies all of it. The header has these controls:
 
 - **Version** lists the versions that have a name, each with its date. **All versions** adds the
   ones without a name. While none has a name, the list holds them all.
@@ -134,12 +135,19 @@ A person decides this, because the upload replaces the whole document:
   Then Dispatch refuses an upload that names no version, and the mended text stays.
 - Choose the newest version that is whole. In a damaged table one row is short.
 
-**In the web page,** for a document other than a spec: open it, look at the newest versions under
-**Version**, and save the one you want. Under an issue's document, choose **Download version** in the
-list, after **Show all versions** where some versions have no name. On a project's document, choose
-**Download** while the page shows that version, then choose **Current** under **Version**. Then choose
-**Upload** under the message, pick the file, and choose **Upload** again: the first one only opens
-the choice of a file.
+**In the web page,** for a document other than a spec:
+
+1. Open the document, then its menu **Version**. Where the menu ends with **All versions**, as it can
+   on a project's document, choose that first, each time you open the menu. Until you do, the menu
+   leaves out versions without a name, and the newest can be one of them.
+2. Choose the version with the highest number. If it is not whole, choose the next lower number, until
+   you find one that is. Do not go by the order of the menu: on a project's document, the versions
+   with a name come first.
+3. Save that version. On a project's document, choose **Download** while the page shows it. Under an
+   issue's document, choose its **Download version** in the list **Versions**, after
+   **Show all versions** where the list has that button.
+4. Choose **Current** under **Version**, then **Upload** under the message. Pick the file, and choose
+   **Upload** again: the first one only opens the choice of a file.
 
 **With commands,** also for a spec, whose slug is `spec` and whose file name is `spec.md`:
 
@@ -364,9 +372,11 @@ or **Request changes** again. The same holds for a **Retry** of a review that Di
 confirm. When a request covers several documents, this check is for the document whose header you
 used.
 
-On the page of an old version both buttons are unavailable, and so they are while **Compare** shows
-an older version under **To**. Open the current version to review it: under **Version**, choose
-**Current**.
+On the page of an old version both buttons are unavailable. Open the current version to review it:
+under **Version**, choose **Current**. While **Compare** is open on a project's document, the version
+under **To** decides instead, also on the page of an old version. With **To** on **Current**, both
+buttons are available and count for the version that **To** shows. With **To** on an older version,
+they are unavailable.
 
 The request also reaches your Inbox as an **Approval request** card. Answering either one is the
 same review. When you approved an earlier version of the document, the card puts
