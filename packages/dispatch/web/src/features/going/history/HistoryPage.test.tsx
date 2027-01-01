@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { holdStreams } from "../../../__tests__/held-streams";
+import { layPlanRowsApart } from "../../../__tests__/laid-out-rows";
 import { userOnFakeClock } from "../../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
@@ -507,6 +508,43 @@ test("the newest turn of a conversation that waits can be approved from History"
   } finally {
     page.restore();
   }
+});
+
+const REVIEW_ROUTE = "/api/v2/going-runs/run-2/plan-review";
+
+async function enterOnFirstTick(below: boolean): Promise<string[]> {
+  const user = userOnFakeClock();
+  const rows = [0, 1, 2].map((at) =>
+    planRow(at, { issue: `DEMO-${15 + at}`, item: `DEMO-${15 + at}` })
+  );
+  const plan = changePlan(rows, { run: "run-2" });
+  const read = readOf();
+  const runs = new Map<string, ChangeRun>([
+    ["run-2", changeRun({ id: "run-2", plan, state: "waiting", words: "Now assign it to me" })],
+  ]);
+  const laid = layPlanRowsApart(below ? window.innerHeight : 120, rows.length);
+  const page = open({ read, runs }, "/command-bar/run-1");
+  try {
+    await flush();
+    await tick(PLAN_READ_MS + 100, 100);
+    const first = screen.getByTestId("plan-run").querySelector<HTMLElement>("[data-plan-tick]");
+    if (first === null) throw new Error("no tick on the first row");
+    first.focus();
+    await user.keyboard("{Enter}");
+    await flush();
+    return page.sent.filter((write) => write.path === REVIEW_ROUTE).map((write) => write.method);
+  } finally {
+    page.restore();
+    laid();
+  }
+}
+
+test("in History, Enter on a row approves nothing while later rows were never in view", async () => {
+  expect(await enterOnFirstTick(true)).toEqual([]);
+});
+
+test("in History, Enter on a row approves once every row was in view", async () => {
+  expect(await enterOnFirstTick(false)).toEqual(["PUT"]);
 });
 
 test("a conversation continues in the side panel from its newest turn, with the earlier turns above", async () => {

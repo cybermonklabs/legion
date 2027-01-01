@@ -34,7 +34,7 @@ import { useDocumentTitle } from "../../shell/useDocumentTitle";
 import { keepAtSide } from "../panel/panel-store";
 import { preloadSidePanel } from "../panel/side-panel-loader";
 import { loadRunView, useRunView } from "../plan-card/run-view-store";
-import { restingModel } from "../plan-card/usePlanBar";
+import { restingModel, usePlanGate } from "../plan-card/usePlanBar";
 import { useRun } from "../plan-card/useRun";
 import { levelWords } from "../run-states";
 import { keptOfConversation } from "./continue";
@@ -232,8 +232,13 @@ function HistoryTurn({
   const live = useRun(id, login);
   const viewRef = useRef<HTMLDivElement>(null);
   const runView = useRunView();
+  const gate = usePlanGate(live, id, viewRef, newest);
   if (live.gone || live.run === undefined || runView === undefined) return null;
-  const model = restingModel(live, login, () => undefined, [], !newest);
+  const model = {
+    ...restingModel(live, login, () => undefined, [], !newest),
+    enter: gate.enter,
+    enterApproves: gate.onPlan?.act === "approve",
+  };
   return newest ? (
     <runView.RunView model={model} viewRef={viewRef} />
   ) : (
