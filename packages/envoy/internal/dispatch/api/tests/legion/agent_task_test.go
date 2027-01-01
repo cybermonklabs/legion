@@ -130,23 +130,20 @@ func TestALaunchThatWasTakenIsNamedAndAReportedOneIsNot(t *testing.T) {
 	}
 }
 
-// openTasks answers the worker of a session, and a call that gives it an open launch of a task of the plan.
-func openTasks(t *testing.T, rig testserver.TaskWorkflowRig, session string) (testserver.TourCaller, func(task string) testserver.TaskTextRig) {
-	team, worker := uuid.NewString(), rig.Worker(t, session)
-	return worker, func(task string) testserver.TaskTextRig {
-		t.Helper()
-		one := testserver.TaskTextRig{TaskWorkflowRig: rig, Attempt: rig.Take(t, task, team), Team: team, Binding: uuid.NewString(), Bound: worker}
-		one.Saved(t, "save the text of "+task, worker.Token, map[string]any{"text": "Do " + task + ".", "plan_id": one.PlanID(t)})
-		return one
-	}
+// openTask gives worker an open launch of a task of the plan, with its text.
+func openTask(t *testing.T, rig testserver.TaskWorkflowRig, worker testserver.TourCaller, team, task string) testserver.TaskTextRig {
+	t.Helper()
+	one := testserver.TaskTextRig{TaskWorkflowRig: rig, Attempt: rig.Take(t, task, team), Team: team, Binding: uuid.NewString(), Bound: worker}
+	one.Saved(t, "save the text of "+task, worker.Token, map[string]any{"text": "Do " + task + ".", "plan_id": one.PlanID(t)})
+	return one
 }
 
 func TestTwoOpenTasksOfOneSessionComeInTheirOrder(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "zebra", "role": "implementer"}, map[string]any{"id": "ant", "role": "implementer"})
-	worker, open := openTasks(t, rig, "session-of-two-tasks")
-	first, second := open("zebra"), open("ant")
+	team, worker := uuid.NewString(), rig.Worker(t, "session-of-two-tasks")
+	first, second := openTask(t, rig, worker, team, "zebra"), openTask(t, rig, worker, team, "ant")
 	read := func(reported ...string) *httptest.ResponseRecorder {
 		return rig.AgentTask(t, worker.Token, worker, reported...)
 	}
@@ -173,8 +170,8 @@ func TestTheTaskThatAWorkerReadFirstComesAgainBeforeAnOlderOne(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "older", "role": "implementer"}, map[string]any{"id": "newer", "role": "implementer"})
-	worker, open := openTasks(t, rig, "session-of-a-newer-task")
-	older, newer := open("older"), open("newer")
+	team, worker := uuid.NewString(), rig.Worker(t, "session-of-a-newer-task")
+	older, newer := openTask(t, rig, worker, team, "older"), openTask(t, rig, worker, team, "newer")
 	requireAgentTask(t, "the older report is on its way", rig.AgentTask(t, worker.Token, worker, older.Attempt+":1"), newer, "newer", "Do newer.")
 	requireAgentTask(t, "a repeat that forgot the report", rig.AgentTask(t, worker.Token, worker), newer, "newer", "Do newer.")
 }
@@ -207,4 +204,20 @@ func TestATaskWhoseInputWasRejectedIsNotReadyForItsWorker(t *testing.T) {
 	after := newRejectedInputRig(t)
 	apitest.WantStatus(t, "the worker still hears about its launch", after.Call(t, http.MethodGet, "/runs/"+after.Attempt+"/launches/1?task=after", after.Bound, nil), http.StatusOK)
 	requireTextRefusal(t, "a launch that is not ready", after.AgentTask(t, after.Bound.Token, after.Bound), apicode.NoTaskReady)
+	other := testserver.TaskWorkflowRig{RouteTour: after.RouteTour, Issue: after.RouteTour.Issue(t)}
+	other.Daemon = testserver.OutageByItsDaemon(t, other.RouteTour, core.LegionProjectOfForTest(other.Issue.Key), nil).As
+	other.SetPlan(t, map[string]any{"id": "ready", "role": "reviewer"})
+	ready := openTask(t, other, after.Bound, uuid.NewString(), "ready")
+	requireAgentTask(t, "a later launch that is ready", after.AgentTask(t, after.Bound.Token, after.Bound), ready, "ready", "Do ready.")
+}
+
+func TestAStepWithoutATaskPlanIsNoTaskOfItsWorker(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	worker, run := rig.Worker(t, "session-of-a-step"), uuid.NewString()
+	apitest.WantStatus(t, "start a step", rig.Call(t, http.MethodPut, "/steps/"+run, rig.Daemon,
+		apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(rig.Issue.Key)))), http.StatusOK)
+	apitest.WantStatus(t, "bind its worker", rig.Call(t, http.MethodPut, "/runs/"+run+"/launches/1"+apitest.DurableReportBind, rig.Daemon,
+		report.Binding{Session: worker.Token, Start: 1, BindingID: uuid.NewString()}), http.StatusOK)
+	requireTextRefusal(t, "a session whose only launch is a step", rig.AgentTask(t, worker.Token, worker), apicode.NoTaskReady)
 }

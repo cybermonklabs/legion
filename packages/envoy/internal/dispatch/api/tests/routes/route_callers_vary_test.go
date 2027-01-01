@@ -256,6 +256,21 @@ var callerValueChecks = []callerValueCheck{
 			defer v.Exec(t, bind, issue, run, number, bound)
 			return v.Send(t, built.send, built.target)
 		}},
+	{code: apicode.RunReportForbidden, check: "a session's hold of its task to itself (agentTask)",
+		value:   "the session the path names",
+		why:     "the rule admits every proven session, and each reads the task of its own session alone",
+		mounts:  []string{apitest.AgentTaskReadRow},
+		witness: callerMounted{mount: apitest.AgentTaskReadRow},
+		vary: func(t *testing.T, v callerVary) (reply callerReply) {
+			session := v.credentialActor(t, v.built).ID
+			send := v.built.send.rekeyed()
+			send.target = callerFilled(t, v.mount.pattern, map[string]string{"session_id": session}, nil)
+			v.w.whileDriveProjectIsPublic(t, func() {
+				v.w.drive.SeedAgentTask(t, session)
+				reply = v.Send(t, send, v.built.target)
+			})
+			return reply
+		}},
 	{code: apicode.RunReportForbidden, check: "the daemon of the team that took the exact task attempt (RecordTaskLaunchExecution)",
 		value:   "the attempt's stored team project",
 		why:     "the daemon's proven project must match the launch's executing team",
