@@ -188,7 +188,7 @@ func (s *Server) appendMainFailureRows(ctx context.Context, artifact model.Artif
 	}
 	var published *model.Event
 	if version.Wrote {
-		published, err = s.CommitArtifactVersionEvent(ledger, owner, actor, artifact.ID, artifact.Name, version, nil)
+		published, err = documentkit.Of(s.Server).CommitArtifactVersionEvent(ledger, owner, actor, artifact.ID, artifact.Name, version, nil)
 		if err != nil {
 			return err
 		}
