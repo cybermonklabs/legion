@@ -481,7 +481,7 @@ func walkedCopyWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConf
 }
 
 func keptCopyWakesItsRole(cfg listenerDeliveryHandlerConfig, wait keptLaneWait, stored bus.StoredMessage, now time.Time) bool {
-	if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
+	if now.Sub(bus.KeptCopyStart(stored)) > max(0, bus.KeptCopyWindow(stored, listenerRoleKeepWindow)-roleKeepWakeMargin) {
 		return false
 	}
 	judged := judgeKeptRoleCopy(cfg, wait.lane.role, "", session.SessionEntry{}, stored,
