@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -363,6 +365,34 @@ func TestSessionCredentialKeepsTheBrokerOutageWait(t *testing.T) {
 		t.Errorf("through a broker outage of %s, the request returned status %d with error %t after %s and %d broker calls on a %s attempt budget; want 200 from the second call once the outage ended",
 			retryAfter, status, err != nil, elapsed, asked.Load(), budget)
 	}
+}
+
+// Not parallel: sets the process-wide trade attempt budget.
+func TestAShortTradeBudgetDoesNotTakeOverAHeartbeatingDeviceLoginLock(t *testing.T) {
+	const budget = 2 * time.Second
+	broker, trades := cacheAuditBroker(t, nil)
+	login := filepath.Join(t.TempDir(), "device-login.json")
+	now := time.Now()
+	writeDeviceLoginSpendFile(t, login, testKey(t), deviceLoginCorpusFields{
+		CredentialID: "fixture-login", RefreshToken: "fixture-refresh", Broker: broker,
+		ExpiresAt: now.Add(time.Hour), AccessToken: "fixture-access", AccessExpiresAt: now.Add(time.Hour),
+	})
+	holder := startDeviceLoginLockChild(t, login, 15*time.Second)
+	setAttemptBudget(t, budget)
+	const origin = "https://example.test"
+	waiting := mustSessionCredential(t, SessionCredentialConfig{Origin: origin, Session: sessionTradeName,
+		Getenv: getenvOf(map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: login})})
+	started := time.Now()
+	status, err := credentialCall(watchdogContext(t, 3*budget, "the request behind another process's device-login lock"), waiting.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("the service saw a request while another process held the device-login lock")
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})), origin+"/service")
+	elapsed := time.Since(started)
+	if status != 0 || !errors.Is(err, context.DeadlineExceeded) || len(trades) != 0 {
+		t.Errorf("with a %s trade budget behind a holder that beats every 5s, the request returned status %d after %s, deadline exceeded %t, %d trades; want it to wait out its budget and leave the lock to its holder",
+			budget, status, elapsed, errors.Is(err, context.DeadlineExceeded), len(trades))
+	}
+	holder.release(t, true)
 }
 
 func setAttemptBudget(t *testing.T, budget time.Duration) {
