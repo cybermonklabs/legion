@@ -27,6 +27,10 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/asks/{id}/rewrites":               {postCall: noObject},
 })
 
+var _ = apitest.AddRows(routesWithTheirOwnValidator, "routesWithTheirOwnValidator", map[string]bool{
+	"GET /api/v2/asks": true,
+})
+
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"POST /api/v2/artifacts/{id}/asks": {
 		{Name: "a recipient who has not signed in", Change: refusalBody("asked_of", "unknown@example.com"), Code: apicode.AssigneeNotAllowed},

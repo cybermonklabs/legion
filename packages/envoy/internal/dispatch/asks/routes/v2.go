@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -29,25 +30,67 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
+// AsksV2Query is what GET /asks takes in all its cases.
+type AsksV2Query struct {
+	AskFiltersV2Query
+	ParticipantV2Query
+	AskOrderV2Query
+	State    string   `query:"state" closedset:"ask_state_or_all"`
+	Issue    string   `query:"issue"`
+	Artifact string   `query:"artifact"`
+	Include  []string `query:"include,comma" enum:"thread,mark,issue_open" renders:"thread"`
+}
+
 // AskListV2Query asks for asks across the projects that the caller reads.
 type AskListV2Query struct {
+	AskFiltersV2Query
+	AskOrderV2Query
+	State   string   `query:"state" closedset:"ask_state_or_all"`
+	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
+}
+
+// AskFiltersV2Query are the filters that only asks across projects take.
+type AskFiltersV2Query struct {
+	Project   []string                    `query:"project"`
+	WaitingOn routing.QueryFilter[string] `query:"waiting_on"`
+	Agent     string                      `query:"agent"`
+	Kind      string                      `query:"kind" enum:"question,approval"`
+	IDs       []string                    `query:"ids,comma"`
+	Source    string                      `query:"source"`
+	From      *time.Time                  `query:"from"`
+	To        *time.Time                  `query:"to"`
+}
+
+// AskOrderV2Query is the order of a list of asks, a page of it, and the time that it is read at.
+type AskOrderV2Query struct {
 	routing.AsOfQuery
 	routing.PageQuery
-	State         string                      `query:"state" closedset:"ask_state_or_all"`
-	Project       []string                    `query:"project"`
-	WaitingOn     routing.QueryFilter[string] `query:"waiting_on"`
-	AuthorSession string                      `query:"author_session"`
-	Source        string                      `query:"source"`
-	From          *time.Time                  `query:"from"`
-	To            *time.Time                  `query:"to"`
-	Include       []string                    `query:"include,comma" enum:"thread,mark" renders:"thread"`
-	Sort          routing.QuerySort           `query:"sort" enum:"priority,created_at" default:"priority"`
+	Sort routing.QuerySort `query:"sort" enum:"created_at,priority,last_activity_at" default:"created_at"`
+}
+
+// ParticipantV2Query narrows the asks on an issue to those in whose threads somebody wrote.
+type ParticipantV2Query struct {
+	Participant *string `query:"participant"`
+}
+
+// AsksOnIssueV2Query asks GET /asks for the asks on an issue.
+type AsksOnIssueV2Query struct {
+	AskOrderV2Query
+	ParticipantV2Query
+	State   string   `query:"state" closedset:"all_or_ask_state" default:"all"`
+	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
+}
+
+// AsksAboutDocumentV2Query asks GET /asks for the asks about a document.
+type AsksAboutDocumentV2Query struct {
+	AskOrderV2Query
+	State   string   `query:"state" closedset:"all_or_ask_state" default:"all"`
+	Include []string `query:"include,comma" enum:"thread,mark,issue_open" renders:"thread"`
 }
 
 // AskListV2 is a page of asks, with how many wait on whom.
 type AskListV2 struct {
 	dispatchwire.Page[displaymodel.AskV2]
-	Count          int     `json:"count"`
 	WaitingOnHuman int     `json:"waiting_on_human"`
 	WaitingOnAgent int     `json:"waiting_on_agent"`
 	AsOf           string  `json:"as_of"`
@@ -90,7 +133,11 @@ func (h *Routes) including(w http.ResponseWriter, r *http.Request, include []str
 	return read, true
 }
 
-const marked = "mark"
+const (
+	marked         = "mark"
+	withIssueOpen  = "issue_open"
+	lastActivityAt = "last_activity_at"
+)
 
 func (i including) reader(who model.Actor) asks.Reader {
 	return asks.Reader{Who: who, Snoozes: i.marks}
@@ -134,8 +181,16 @@ func NoAsk(id string) *apicode.Refused {
 
 // ListV2 lists the asks that the caller may open, on /api/v2.
 func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Query) {
+	if query.Sort.Field == lastActivityAt {
+		h.Kit.Refuse(w, r, apicode.Refuse(apicode.InvalidQuery, "sort: last_activity_at orders the asks on one issue or about one document; send issue or artifact with it"))
+		return
+	}
 	if err := refuseListAtCut(r.Context(), query); err != nil {
 		h.Kit.Refuse(w, r, err)
+		return
+	}
+	if query.IDs != nil && query.Source != "" {
+		h.Kit.Refuse(w, r, apicode.Refuse(apicode.InvalidQuery, "ids, source: each names the asks of the list; send one of them"))
 		return
 	}
 	caller, ok := h.caller(w, r)
@@ -146,10 +201,10 @@ func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Q
 	if !ok {
 		return
 	}
-	list := asking.List{Page: asks.Page(query.PageQuery), Snoozes: include.marks, Show: include.showing(), Filter: asks.Filter{
-		State: query.State, Projects: query.Project, Session: query.AuthorSession, From: query.From, To: query.To,
-		Created: query.Sort.Field == "created_at", Descending: query.Sort.Descending,
-	}}
+	list := query.list(asks.Filter{State: query.State, Projects: query.Project, Session: query.Agent, Kind: query.Kind, From: query.From, To: query.To}, include)
+	if query.IDs != nil {
+		list.Filter.IDs, list.Filter.State = wholeIDs(query.IDs), cmp.Or(list.Filter.State, asks.StateAll)
+	}
 	if query.Source != "" {
 		source, err := h.source(r.Context(), caller, query.Source)
 		if err != nil {
@@ -168,7 +223,7 @@ func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Q
 		if !ok {
 			return
 		}
-		list.Filter.WaitsOn = &person.ID
+		list.Filter.WaitsOn, list.Filter.AwakeAt = &person.ID, new(h.Asks.Reads.Now())
 	default:
 		login, err := h.Kit.SignedIn(r.Context(), waitingOn.Value)
 		if err != nil {
@@ -177,6 +232,90 @@ func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Q
 		}
 		list.Filter.WaitsOn = &login
 	}
+	h.answerList(w, r, caller, list, include)
+}
+
+// ListOnIssueV2 lists the asks on the issue with the key as ListV2 does. held refuses an issue that is not
+// there or that the caller may not see.
+func (h *Routes) ListOnIssueV2(w http.ResponseWriter, r *http.Request, key string, held asking.Held, query AsksOnIssueV2Query) {
+	if err := cmp.Or(
+		apiform.RefuseFormAtCut(r.Context(), query.Participant != nil, "participant", "who wrote in the thread of an ask is listed at the present only"),
+		refuseOrderAtCut(r.Context(), query.Sort),
+	); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	filter := asks.Filter{State: query.State, Place: &asks.Place{Issue: key}}
+	if query.Participant != nil {
+		if *query.Participant == "" {
+			h.Kit.Refuse(w, r, apicode.Refuse(apicode.InvalidInput, "participant must be one non-empty login or session ID"))
+			return
+		}
+		filter.Participant = *query.Participant
+	}
+	h.listPlaced(w, r, held, query.AskOrderV2Query, query.Include, filter)
+}
+
+// ListAboutDocumentV2 lists the asks on a project's document, or those about an issue's, as ListV2 does.
+// held refuses a document that is not there or that the caller may not see, and judge one that no ask can
+// stand on.
+func (h *Routes) ListAboutDocumentV2(w http.ResponseWriter, r *http.Request, id string, held asking.Held, judge func(asks.Placed) error, query AsksAboutDocumentV2Query) {
+	if err := cmp.Or(
+		apiform.RefuseFormAtCut(r.Context(), slices.Contains(query.Include, marked), "include=mark",
+			"a person's mark on an ask is kept for the present only, so a list at a past time gives none"),
+		refuseOrderAtCut(r.Context(), query.Sort),
+	); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	h.listPlaced(w, r, held, query.AskOrderV2Query, query.Include, asks.Filter{State: query.State, Place: &asks.Place{
+		Document: id, WithOpen: slices.Contains(query.Include, withIssueOpen), Judge: func(placed asks.Placed) error {
+			if err := judge(placed); err != nil || placed.Issue == nil {
+				return err
+			}
+			return apiform.RefuseFormAtCut(r.Context(), true, "artifact", fmt.Sprintf(
+				"the asks about an issue's document are listed at the present only; GET /api/v2/asks?issue=%s&as_of=<time> lists every ask of the issue at that time, "+
+					"and each names its document in block_artifact.id, else in anchor.artifact_id", *placed.Issue))
+		},
+	}})
+}
+
+func (h *Routes) listPlaced(w http.ResponseWriter, r *http.Request, held asking.Held, query AskOrderV2Query, members []string, filter asks.Filter) {
+	caller, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	include, ok := h.including(w, r, members, inPage)
+	if !ok {
+		return
+	}
+	list := query.list(filter, include)
+	list.Show.Held = held
+	h.answerList(w, r, caller, list, include)
+}
+
+func (q AskOrderV2Query) list(filter asks.Filter, include including) asking.List {
+	filter.Descending = q.Sort.Descending
+	switch q.Sort.Field {
+	case "priority":
+		filter.Order = asks.Urgent
+	case lastActivityAt:
+		filter.Order = asks.Active
+	}
+	return asking.List{Filter: filter, Page: asks.Page(q.PageQuery), Snoozes: include.marks, Show: include.showing()}
+}
+
+func wholeIDs(named []string) []string {
+	ids := make([]string, 0, len(named))
+	for _, id := range named {
+		if canonical, whole := access.CanonicalID(id); whole {
+			ids = append(ids, canonical)
+		}
+	}
+	return ids
+}
+
+func (h *Routes) answerList(w http.ResponseWriter, r *http.Request, caller Caller, list asking.List, include including) {
 	listed, err := h.Asks.List(r.Context(), caller.Actor, list)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
@@ -188,16 +327,20 @@ func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Q
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	answer := AskListV2{Count: listed.Total, WaitingOnHuman: listed.OnHuman, WaitingOnAgent: listed.OnAgent, AsOf: apiform.Timestamp(listed.AsOf)}
+	for index := range rows {
+		if at := listed.Asks[index].LastActivity; at != nil {
+			rows[index].LastActivityAt = at.UTC().Format(threadpage.ActivityTime)
+		}
+	}
+	answer, page := AskListV2{WaitingOnHuman: listed.OnHuman, WaitingOnAgent: listed.OnAgent, AsOf: apiform.Timestamp(listed.AsOf)}, routing.PageQuery(list.Page)
 	if list.Source == nil {
-		answer.Page = routing.NewPage(rows, listed.Total, query.PageQuery)
+		answer.Page = routing.NewPage(rows, listed.Total, page)
 	} else {
 		answer.questions(rows, listed)
-		answer.Page = routing.PageOf(answer.Items, query.PageQuery)
-		answer.Count = answer.Total
+		answer.Page = routing.PageOf(answer.Items, page)
 	}
 	w.Header().Set(contracts.DispatchAsOfHeader, answer.AsOf)
-	h.Kit.Answer(w, http.StatusOK, answer)
+	h.Kit.AnswerTagged(w, r, answer)
 }
 
 func (a *AskListV2) questions(rows []displaymodel.AskV2, listed asking.Listed) {
@@ -313,7 +456,7 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 	show := include.showing()
 	show.Held = held
 	listed, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor),
-		asks.OfOwner(owner.IssueKey, owner.ArtifactID, query.State, new(asks.Page(query.PageQuery))).Resolved(), show)
+		asks.OfOwner(owner.IssueKey, owner.ArtifactID, query.State, new(asks.Page(query.PageQuery))), show)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return

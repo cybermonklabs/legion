@@ -32,8 +32,8 @@ func TestEachStatementOfTheAskListWorksOutTheCallersGrantOnce(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", read.target, response.Code, response.Body.String())
 	}
-	if listed := apitest.DecodeBody[askroutes.AskListV2](t, response); listed.Count != 2 || len(listed.Items) != 2 {
-		t.Fatalf("GET %s counts %d asks and lists %d, want both asks", read.target, listed.Count, len(listed.Items))
+	if listed := apitest.DecodeBody[askroutes.AskListV2](t, response); listed.Total != 2 || len(listed.Items) != 2 {
+		t.Fatalf("GET %s counts %d asks and lists %d, want both asks", read.target, listed.Total, len(listed.Items))
 	}
 	var grants []float64
 	for _, statement := range probe.Recorded() {

@@ -455,9 +455,9 @@ func (schema QuerySchema) HoldIncludedPage(query reflect.Value, values map[strin
 	field, _ := schema.Field("limit")
 	limit := query.FieldByIndex(field.Index)
 	switch _, given := values["limit"]; {
-	case given && limit.Int() > IncludedPageMax:
+	case given && limit.Int() > int64(bounds.includedMax()):
 		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer from 1 to %d with %s%s",
-			IncludedPageMax, includeMembersText(named, "and"), RendersEachRowText(named))
+			bounds.includedMax(), includeMembersText(named, "and"), RendersEachRowText(named))
 	case !given:
 		limit.SetInt(int64(IncludedPageDefault(bounds)))
 	}

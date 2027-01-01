@@ -83,6 +83,32 @@ func asksTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/asks", Name: "an agent's own among some ids, by priority", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{
+					"ids": {tour.Ask(t, tour.Issue(t)) + "," + uuid.NewString()}, "agent": {apitest.TourSession}, "sort": {"priority"},
+				}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/asks", Name: "on an issue, by the last activity, where one took part", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				tour.Ask(t, issue)
+				return TourRequest{Query: url.Values{
+					"issue": {issue.Key}, "participant": {apitest.TourSession}, "sort": {"-last_activity_at"}, "include": {"thread,mark"},
+				}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/asks", Name: "about a document, with the issue's other open ones", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				tour.Ask(t, issue)
+				return TourRequest{Query: url.Values{"artifact": {issue.Document}, "include": {"issue_open"}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/asks/{id}", Status: http.StatusOK,
 			Setup: onAsk(nil, nil), Missing: askMissing,
 		},

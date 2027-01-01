@@ -16,13 +16,23 @@ var ThreadPageStatements = map[string]string{
 	rows.StateResolved: threadPageStatement(` and a.state = 'resolved'`),
 }
 
+func lastActivity(replied string) string {
+	return `greatest(a.created_at, ` + replied + `,
+   regexp_replace(a.answered_at_text, '(\.\d{6})\d+', '\1')::timestamptz,
+   regexp_replace(a.resolution->>'at', '(\.\d{6})\d+', '\1')::timestamptz)`
+}
+
+func wroteIn(who string) string {
+	return `(` + threadpage.WrittenBy("a.author", who) + `
+    or exists (select 1 from comments c where c.ask_id = a.id and ` + threadpage.WrittenBy("c.author", who) + `)
+    or user_threads_login(a.answered_by) = user_threads_login(` + who + `)
+    or ` + threadpage.WrittenBy("(a.resolution->'actor')", who) + `)`
+}
+
 func threadPageStatement(inState string) string {
 	return `
  with threads as (
-  select a.id, greatest(a.created_at, c.last_at,
-   regexp_replace(a.answered_at_text, '(\.\d{6})\d+', '\1')::timestamptz,
-   regexp_replace(a.resolution->>'at', '(\.\d{6})\d+', '\1')::timestamptz
-  ) as last_activity_at
+  select a.id, ` + lastActivity(`c.last_at`) + ` as last_activity_at
   from ` + rows.Judged(rows.ID, rows.IssueKey, rows.Author, rows.CreatedAt, rows.State, rows.NodeOpen,
 		rows.AnsweredBy, rows.AnsweredAtText, rows.Resolution) + ` a
   left join lateral (

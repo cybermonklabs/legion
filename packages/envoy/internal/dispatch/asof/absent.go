@@ -172,6 +172,15 @@ func CommentFields(prefix string) []AbsentField {
 		AbsentField{Pointer: prefix + "/anchor/block_id", Reason: ReasonAnchorBlockID})
 }
 
+// ReplyFields are CommentFields for a reply of a schema that requires each member a reply has now, with why as
+// the StillRequired of those.
+func ReplyFields(why, prefix string) []AbsentField {
+	attempt := prefix + "/deliveries/*/"
+	return StillRequiring(why, CommentFields(prefix),
+		prefix+"/body", prefix+"/reply_block/text", prefix+"/reply_block/removed", prefix+"/anchor/orphaned", prefix+"/anchor/block_id",
+		attempt+"state", attempt+"reply_id", attempt+"envelope_id", attempt+"resolve_error", attempt+"created_at", attempt+"delivery", attempt+"session_id")
+}
+
 // MessageFields are the fields of an issue message at prefix, with the block that the reply names
 // and the delivery mode and the session of an attempt for the reasons CommentFields gives.
 func MessageFields(prefix string) []AbsentField {

@@ -22,7 +22,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).listDocumentAsks(arg0, arg1)
 	},
-	Successor:    core.SuccessorIs(http.MethodGet, "/artifacts/{id}/asks"),
+	Successor:    core.SuccessorIs(http.MethodGet, "/asks?artifact={id}"),
 	ID:           &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the document's asks that existed then, each at its newest state event at or before the cut."},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: []displaymodel.ShapedAsk{}, Params: ArtifactAsksQuery{}},

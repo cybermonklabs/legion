@@ -769,7 +769,9 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 
 		v1Tag, _ := requireFreshTag(t, srv, "alice", "artifact", specID, "v1 tag for v2 check")
 		res, _ = srv.PollPath(t, "alice", "/api/v2/asks?source=artifact:"+specID, v1Tag)
-		requireNoETag(res, http.StatusOK, "GET /api/v2/asks?source= with v1 tag")
+		if res.Code != http.StatusOK || res.Header().Get("ETag") == v1Tag {
+			t.Fatalf("GET /api/v2/asks?source= with v1 tag: status=%d ETag=%q, want 200 with a tag of its own", res.Code, res.Header().Get("ETag"))
+		}
 		v2Page := apitest.DecodeBody[struct {
 			Items []struct {
 				ID              string `json:"id"`

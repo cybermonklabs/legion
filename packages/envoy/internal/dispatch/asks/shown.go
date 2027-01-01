@@ -76,9 +76,9 @@ func (r *Reads) InRead(tx store.Tx) *Reads {
 func (r *Reads) Tx() store.Tx { return r.tx }
 
 // OverSnapshot runs read with the reads of a case. Those of a list that is read outside a transaction
-// take two round trips, so they are of one snapshot of the database: a page draws an ask's words
+// take two round trips or more, so they are of one snapshot of the database: a page draws an ask's words
 // beside the Rewrite that wrote them, and both must be of one time. The first batch opens the snapshot
-// and the second ends it, each in its own round trip. more says that read reads beyond the case: then
+// and the last ends it, each in its own round trip. more says that read reads beyond the case: then
 // the snapshot ends after read, in a round trip of its own. Asks that a case names take one round trip,
 // and a snapshot only where the case is Judged. A read at a past time takes no snapshot: its cut holds
 // each statement to one time.
@@ -163,6 +163,7 @@ type Shown struct {
 	// ScopeDocument is the document that the ask's text belongs to, or nil.
 	ScopeDocument *string
 	SnoozedUntil  *time.Time
+	LastActivity  *time.Time
 }
 
 // OnIssue is the issue that an ask stands on. ResolvedPriority and PriorityFrom are what Waiting,
@@ -181,10 +182,10 @@ type OnDocument struct{ Project, Slug, Name string }
 type Answer struct {
 	Asks []Shown
 	// Total counts the asks of a case that takes a Page, over all its pages, and OnHuman and OnAgent
-	// the open ones of Across by whose turn it is.
+	// the open ones of Across by whose turn it is. OnHuman leaves out what Filter.AwakeAt says.
 	Total, OnHuman, OnAgent int
-	// Viewer is the access that Across or Waiting chose the asks by. It is nil where there are none,
-	// and for the other cases.
+	// Viewer is the access that Across or Waiting chose the asks by. For the other cases it is nil, and
+	// where a list of no Place holds no ask.
 	Viewer *model.Viewer
 
 	Resolved bool
@@ -197,7 +198,8 @@ type Answer struct {
 	planned bool
 }
 
-// Page is the part of a list that a request asks for. A nil Page is the whole list, not counted.
+// Page is the part of a list that a request asks for. A nil Page is the whole list, not counted. With
+// a Limit of 0 the asks are counted and none is read.
 type Page struct{ Limit, Offset int }
 
 // Case is one of the reads below. They are all the reads of whole asks that a request makes.
@@ -278,9 +280,9 @@ func byID(id string) func(*statement) {
 }
 
 // OfIssue reads the asks on an issue, the oldest first, and of those in a state the ones that the
-// graph holds in it.
+// graph holds in it. With a page the case is Resolved.
 func OfIssue(key, state string, page *Page) Case {
-	return Case{page: page, hangs: reworded, write: func(s *statement) {
+	return Case{page: page, hangs: reworded, resolved: page != nil, write: func(s *statement) {
 		s.where(`a.issue_key = `+s.arg(key), rows.IssueKey)
 		s.inState(state)
 		s.orderBy(oldestFirst, rows.CreatedAt)
@@ -297,7 +299,7 @@ func OfOwner(issueKey, artifactID *string, state string, page *Page) Case {
 
 // OfDocument is OfIssue for the asks on a project's document.
 func OfDocument(id, state string, page *Page) Case {
-	return Case{page: page, hangs: reworded, write: func(s *statement) {
+	return Case{page: page, hangs: reworded, resolved: page != nil, write: func(s *statement) {
 		s.where(`a.artifact_id = `+s.arg(id), rows.ArtifactID)
 		s.inState(state)
 		s.orderBy(oldestFirst, rows.CreatedAt)
@@ -318,12 +320,13 @@ func OpenInDocument(key, document string) Case {
 func aboutDocument(key, document string, sources []string, state string, withOpen bool) Case {
 	return Case{hangs: reworded, write: func(s *statement) {
 		issue, held := s.arg(key), s.arg(document)
-		s.where(`a.issue_key = ` + issue)
+		s.where(`a.issue_key = `+issue, rows.IssueKey)
 		s.where(`exists (select 1 from artifacts doc where doc.id = ` + held + `::uuid and doc.issue_key = ` + issue + ` and doc.kind = 'doc')`)
-		s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = ` + held + `::uuid
-			or a.id = any(` + s.arg(sources) + `::uuid[]) or (` + s.arg(withOpen) + `::boolean and a.node_open))`)
+		s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = `+held+`::uuid
+			or a.id = any(`+s.arg(sources)+`::uuid[]) or (`+s.arg(withOpen)+`::boolean and a.node_open))`,
+			rows.BlockArtifactID, rows.Anchor, rows.NodeOpen)
 		s.inState(state)
-		s.orderBy(oldestFirst)
+		s.orderBy(oldestFirst, rows.CreatedAt)
 	}}
 }
 
@@ -355,41 +358,88 @@ func Picked(ids []string) Case {
 // person. It leaves out an ask with a stored value that cannot be read, and names it in Undecoded.
 func OpenQuestions(key, spec string) Case {
 	return Case{hangs: mentioned, lenient: true, write: func(s *statement) {
-		s.where(`a.issue_key = ` + s.arg(key))
-		s.where(`a.block_artifact_id = ` + s.arg(spec) + `::uuid`)
+		s.where(`a.issue_key = `+s.arg(key), rows.IssueKey)
+		s.where(`a.block_artifact_id = `+s.arg(spec)+`::uuid`, rows.BlockArtifactID, rows.BlockID)
 		s.where(`exists (
 			select 1 from document_blocks d
 			where d.artifact_id = a.block_artifact_id and d.block_id = a.block_id and d.type = any(` + s.arg(pmdoc.WaitingTypes()) + `::text[]))`)
 		s.open = true
-		s.orderBy(oldestFirst)
+		s.orderBy(oldestFirst, rows.CreatedAt)
 	}}
 }
 
-// Filter narrows Across. A zero field narrows nothing.
+// Order is what a list of asks goes by.
+type Order int
+
+const (
+	// Oldest is the time of the ask and then its id, neither of which changes.
+	Oldest Order = iota
+	// Urgent is the priority that the issue of the ask resolves to, none last, and then as Oldest. All
+	// asks of a Place have one priority, so a list of a Place under it is in the order of Oldest.
+	Urgent
+	// Active is the time of the last activity in the ask's thread, and then its id.
+	Active
+)
+
+// Filter narrows Across. A zero field narrows nothing. Participant is a login or a session that wrote
+// the ask, a reply to it, its answer or its resolution. AwakeAt narrows no list: it leaves out of
+// Answer.OnHuman the asks that WaitsOn put off to a later time.
 type Filter struct {
+	Place    *Place
 	State    string
 	Projects []string
 	// WaitsOn is a login that the asks wait on.
 	WaitsOn       *string
 	WaitsOnNobody bool
+	AwakeAt       *time.Time
 	Session       string
+	Kind          string
 	From, To      *time.Time
 	// IDs, where it is not nil, are the only asks.
-	IDs []string
-	// Created orders by the time of the ask alone, and Descending the other way round.
-	Created, Descending bool
+	IDs         []string
+	Participant string
+	Order       Order
+	Descending  bool
 }
 
-// Across reads the asks of every project that the reader finds in a list. An open one is open by
-// its row and by the graph, on an issue that is open too. credential is the request's. The case is
-// Resolved. At a past time a filter of the open asks names one project or one session.
+// Place is an issue, a document of a project, or the Document of an Issue, which WithOpen gives the other
+// open asks of its issue too. ReadDocument reads a Document before its list, since the issue that it is of
+// decides which asks are about it. Judge then refuses a document whose asks the request cannot list.
+type Place struct {
+	Issue, Document string
+	WithOpen        bool
+	Judge           func(Placed) error
+
+	noText bool
+}
+
+// Placed is the Issue that a document is of, or the agent in whose conversation a file is, by its Session.
+type Placed struct {
+	Issue, Session *string
+}
+
+// Across reads the asks of every project that the reader finds in a list, or those of a Place. An open
+// one of no Place is open by its row and by the graph, on an issue that is open too. credential is the
+// request's. The case is Resolved. At a past time the document of a Place is a project's, and no filter
+// names whom the asks wait on.
 func Across(credential []byte, filter Filter, page *Page) Case {
+	order := filter.Order
+	if order == Urgent && filter.Place != nil {
+		order = Oldest
+	}
 	return Case{page: page, hangs: reworded, resolved: true, write: func(s *statement) {
-		s.terms = append(s.terms, s.sees(credential))
-		if filter.State == rows.StateOpen {
+		s.turns = true
+		switch {
+		case filter.Place != nil:
+			s.placed = true
+			s.at(*filter.Place)
+			s.inState(filter.State)
+		case filter.State == rows.StateOpen:
+			s.terms = append(s.terms, s.sees(credential))
 			s.where(`a.open and a.issue_open`, rows.Open, rows.IssueOpen)
 			s.openAtCut(filter)
-		} else {
+		default:
+			s.terms = append(s.terms, s.sees(credential))
 			s.inState(filter.State)
 		}
 		if len(filter.Projects) > 0 {
@@ -399,9 +449,13 @@ func Across(credential []byte, filter Filter, page *Page) Case {
 			s.where(`a.person is null`, rows.Person)
 		} else if filter.WaitsOn != nil {
 			s.where(rows.WaitsOn(s.arg(*filter.WaitsOn)), rows.AskedOf, rows.Person)
+			s.awakeFor, s.awakeAt = *filter.WaitsOn, filter.AwakeAt
 		}
 		if filter.Session != "" {
 			s.where(`a.author->>'kind' = 'session' and a.author->>'id' = `+s.arg(filter.Session), rows.Author)
+		}
+		if filter.Kind != "" {
+			s.where(`a.kind = `+s.arg(filter.Kind), rows.Kind)
 		}
 		if filter.From != nil {
 			s.where(`a.created_at >= `+s.arg(*filter.From), rows.CreatedAt)
@@ -412,17 +466,64 @@ func Across(credential []byte, filter Filter, page *Page) Case {
 		if filter.IDs != nil {
 			s.where(`a.id = any(` + s.arg(filter.IDs) + `::uuid[])`)
 		}
-		switch {
-		case filter.Created && filter.Descending:
-			s.orderBy(`a.created_at desc, a.id desc`, rows.CreatedAt)
-		case filter.Created:
-			s.orderBy(oldestFirst, rows.CreatedAt)
-		case filter.Descending:
-			s.orderBy(`a.issue_priority desc nulls first, a.turn asc, `+active+` asc, a.id asc`, urgent...)
-		default:
-			s.orderBy(`a.issue_priority asc nulls last, a.turn desc, `+active+` desc, a.id desc`, urgent...)
+		if filter.Participant != "" {
+			s.where(wroteIn(s.arg(filter.Participant)), rows.Author, rows.AnsweredBy, rows.Resolution)
 		}
+		s.orderAs(order, filter.Descending)
 	}}
+}
+
+func (s *statement) at(place Place) {
+	if place.Document != "" && place.Issue == "" {
+		s.where(`a.artifact_id = `+s.arg(place.Document)+`::uuid`, rows.ArtifactID)
+		return
+	}
+	s.where(`a.issue_key = `+s.arg(place.Issue), rows.IssueKey)
+	if place.Document == "" {
+		return
+	}
+	held := s.arg(place.Document)
+	s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = `+held+`::uuid
+			or a.id::text = any(array(`+refs.CopiedAsks(held)+`)) or (`+s.arg(place.WithOpen)+`::boolean and a.node_open))`,
+		rows.BlockArtifactID, rows.Anchor, rows.NodeOpen)
+	if place.noText {
+		s.where(`false`)
+	}
+}
+
+func (s *statement) orderAs(order Order, descending bool) {
+	direction, none := ``, ` nulls last`
+	if descending {
+		direction, none = ` desc`, ` nulls first`
+	}
+	switch order {
+	case Oldest:
+		s.orderBy(`a.created_at`+direction+`, a.id`+direction, rows.CreatedAt)
+	case Urgent:
+		s.urgent = true
+		s.orderBy(refs.IssuePriorityResolved+direction+none+`, a.created_at`+direction+`, a.id`+direction, rows.CreatedAt)
+	case Active:
+		s.activity = lastActivity(`(select max(c.created_at) from comments c where c.ask_id = a.id)`)
+		s.orderBy(`last_activity_at`+direction+`, a.id`+direction, rows.CreatedAt, rows.AnsweredAtText, rows.Resolution)
+	}
+}
+
+// ReadDocument reads the Document of a place and judges it, in the round trip of what first holds, which
+// refuses a document that is not there. The place that it returns names the issue that the document is of.
+func (r *Reads) ReadDocument(ctx context.Context, first *pgx.Batch, place Place) (Place, error) {
+	var placed Placed
+	var kind string
+	first.Queue(`select d.issue_key, d.session_id, d.kind from artifacts d where d.id = $1::uuid`, place.Document).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&placed.Issue, &placed.Session, &kind)
+	})
+	if err := r.Send(ctx, first); err != nil {
+		return Place{}, err
+	}
+	if err := place.Judge(placed); err != nil {
+		return Place{}, err
+	}
+	place.Issue, place.noText = nonNil(placed.Issue), kind != "doc"
+	return place, nil
 }
 
 // Waiting reads the open asks of every project that the reader finds in a list, on open issues,
@@ -453,10 +554,9 @@ const (
 	active      = `coalesce(a.last_reply_at, a.created_at)`
 )
 
-var urgent = []rows.Column{rows.IssuePriority, rows.Turn, rows.LastReplyAt, rows.CreatedAt}
-
-// A statement reads the asks of a case. reads are the columns that the conditions and the order of
-// a case with a page name, since such a case picks the asks of the page before it reads them whole.
+// A statement reads the asks of a case. reads are the columns that the conditions and the order name. A
+// Resolved case picks its asks by them before it reads the asks whole: PostgreSQL looks up all that a select
+// names before it sorts, so a list that reads its asks whole and then cuts pays for every ask it leaves out.
 type statement struct {
 	args       []any
 	conditions []string
@@ -468,6 +568,12 @@ type statement struct {
 	resolved   bool
 	open       bool
 	cut        *time.Time
+	placed     bool
+	turns      bool
+	awakeFor   string
+	awakeAt    *time.Time
+	urgent     bool
+	activity   string
 }
 
 func (s *statement) with() string {
@@ -521,12 +627,15 @@ func (s *statement) openAtCut(filter Filter) {
 	if s.cut == nil {
 		return
 	}
-	scope := OpenScope{Session: filter.Session}
+	const project = `coalesce(i.project_key, ar.project_key)`
+	named := access.OwnedRowClause(project, `ar.session_id`, s.viewer)
 	if len(filter.Projects) > 0 {
-		scope.Project = filter.Projects[0]
+		named += ` and ` + project + ` = any(` + s.arg(filter.Projects) + `::text[])`
 	}
-	inScope := inOpenScope(s.viewer, s.arg(scope.Session), s.arg(scope.Project))
-	s.where(`a.id = any(array(` + asof.OpenAskCandidates(s.arg(*s.cut)+`::timestamptz`, inScope) + `))`)
+	if filter.Session != "" {
+		named += ` and a.author->>'kind' = 'session' and a.author->>'id' = ` + s.arg(filter.Session)
+	}
+	s.where(`a.id = any(array(` + asof.OpenAskCandidates(s.arg(*s.cut)+`::timestamptz`, named) + `))`)
 }
 
 func (s *statement) from(columns []rows.Column) string {
@@ -550,19 +659,41 @@ func (s *statement) filter() string {
 var wholeColumns = append(slices.Clone(rows.Whole), rows.State, rows.NodeOpen, rows.Open, rows.IssueOpen, rows.ProjectKey)
 
 func (s *statement) count(b *pgx.Batch, answer *Answer) {
-	columns, counted, into := append(slices.Clone(s.reads), rows.ID), `count(*)`, []any{&answer.Total}
-	if s.viewer != "" {
-		columns, into = append(columns, rows.NodeOpen, rows.Turn), append(into, &answer.OnHuman, &answer.OnAgent)
-		counted += `,
-		count(*) filter (where a.node_open and a.turn = 'human'),
-		count(*) filter (where a.node_open and a.turn = 'agent')`
+	columns, into, args := append(slices.Clone(s.reads), rows.ID), []any{&answer.Total}, slices.Clone(s.args)
+	counted := `count(*)` + s.from(columns) + s.filter()
+	if s.turns {
+		into = append(into, &answer.OnHuman, &answer.OnAgent)
+		counted = s.countTurns(&args)
 	}
-	b.Queue(s.with()+`select `+counted+s.from(columns)+s.filter(), slices.Clone(s.args)...).QueryRow(func(row pgx.Row) error {
+	b.Queue(s.with()+`select `+counted, args...).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(into...); err != nil {
 			return fmt.Errorf("count the asks: %w", err)
 		}
 		return nil
 	})
+}
+
+// countTurns counts the asks of the statement, and the open ones by whose turn it is. At a Place most
+// asks are closed, so there the turn is looked up in a select of the open ones alone.
+func (s *statement) countTurns(args *[]any) string {
+	columns := append(slices.Clone(s.reads), rows.ID)
+	turning := append(slices.Clone(columns), rows.NodeOpen, rows.Turn)
+	if s.placed {
+		waiting := *s
+		waiting.conditions = append(slices.Clone(s.conditions), `a.node_open`)
+		return `(select count(*)` + s.from(columns) + s.filter() + `),
+		count(*) filter (where a.turn = 'human'),
+		count(*) filter (where a.turn = 'agent')` + waiting.from(turning) + waiting.filter()
+	}
+	awake := ``
+	if s.awakeAt != nil {
+		*args = append(*args, s.awakeFor, *s.awakeAt)
+		awake = fmt.Sprintf(` and not exists (select 1 from %s sn where sn.ask_id = a.id and sn.login = $%d and sn.snoozed_until > $%d)`,
+			rows.SnoozedUnchecked, len(*args)-1, len(*args))
+	}
+	return `count(*),
+		count(*) filter (where a.node_open and a.turn = 'human'` + awake + `),
+		count(*) filter (where a.node_open and a.turn = 'agent')` + s.from(turning) + s.filter()
 }
 
 var (
@@ -584,21 +715,16 @@ func (s *statement) list(reader Reader, c Case) string {
 	if !c.unscoped {
 		scope = readerScope(s.arg(refs.VisibilityArg(reader.Who)))
 	}
-	if c.resolved {
+	if c.resolved && !s.resolved {
 		s.resolve(c.page)
-	} else if c.page != nil {
-		s.pick(c.page)
 	}
-	return s.with() + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer +
+	activity := `null::timestamptz`
+	if s.activity != "" {
+		activity = `(select picked.last_activity_at from picked where picked.id = a.id) as last_activity_at`
+	}
+	return s.with() + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer + `, ` + activity +
 		s.from(slices.Clone(wholeColumns)) + scopeJoin + s.joins + s.filter() + `
 	order by ` + s.order
-}
-
-// pick narrows the statement to the asks of a page. PostgreSQL looks up all that a select names
-// before it sorts, so a list that reads its asks whole and then cuts pays for every ask it leaves out.
-func (s *statement) pick(page *Page) {
-	picked := `select a.id` + s.from(append(slices.Clone(s.reads), rows.ID)) + s.filter() + s.paged(page)
-	s.viewer, s.conditions = ``, []string{`a.id = any(array(` + picked + `))`}
 }
 
 func (s *statement) paged(page *Page) string {
@@ -612,7 +738,16 @@ func (s *statement) paged(page *Page) string {
 
 func (s *statement) resolve(page *Page) {
 	found := s.from(append(slices.Clone(s.reads), rows.ID, rows.IssueKey)) + s.filter()
-	s.terms = append(s.terms, `picked as materialized (select a.id, a.issue_key`+found+s.paged(page)+`)`, subjectsOf(`picked`, `true`), refs.IssuePriorityTerms)
+	if s.urgent {
+		s.terms = append(s.terms, `matching as materialized (select a.id, a.issue_key, a.created_at`+found+`)`, subjectsOf(`matching`, `true`), refs.IssuePriorityTerms,
+			`picked as materialized (select a.id from matching a `+refs.IssuePriorityJoinOn(`a.issue_key`)+s.paged(page)+`)`)
+	} else {
+		activity := ``
+		if s.activity != "" {
+			activity = `, ` + s.activity + ` as last_activity_at`
+		}
+		s.terms = append(s.terms, `picked as materialized (select a.id, a.issue_key`+activity+found+s.paged(page)+`)`, subjectsOf(`picked`, `true`), refs.IssuePriorityTerms)
+	}
 	s.join(refs.IssuePriorityJoinOn(`a.issue_key`))
 	s.viewer, s.conditions = ``, []string{`a.id = any(array(select picked.id from picked))`}
 }
@@ -691,13 +826,17 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 	answer.Resolved = s.resolved || c.resolved
 	if c.page != nil {
 		s.count(b, answer)
+		if c.page.Limit == 0 {
+			return answer, nil
+		}
 	}
 	statement := s.list(reader, c)
 	b.Queue(statement, s.args...).Query(func(found pgx.Rows) error {
 		for found.Next() {
 			var holder, scope *string
 			var viewer []byte
-			shown, err := ScanShown(found, &holder, &scope, &viewer)
+			var activity *time.Time
+			shown, err := ScanShown(found, &holder, &scope, &viewer, &activity)
 			if undecodable, ok := errors.AsType[*UndecodableError](err); ok && c.lenient {
 				answer.Undecoded = append(answer.Undecoded, undecodable)
 				continue
@@ -715,7 +854,7 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 			if s.open && shown.State != rows.StateOpen || s.cut != nil && c.waits && shown.WaitingOnPerson == "" {
 				continue
 			}
-			shown.ScopeDocument = holder
+			shown.ScopeDocument, shown.LastActivity = holder, activity
 			if !c.unscoped {
 				shown.Scope = model.ScopeNamed(scope)
 			}

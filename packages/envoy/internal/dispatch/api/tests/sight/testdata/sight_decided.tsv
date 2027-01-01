@@ -144,8 +144,13 @@ agent	GET /api/v1/reference-targets	targets[].deleted_by.id
 agent	GET /api/v1/references	edges[].node.changed_by[].id
 agent	GET /api/v1/references	node.changed_by[].id
 agent	GET /api/v2/artifacts/{id}/versions	items[].authors[].id
+agent	GET /api/v2/asks	items[].answer.act.session
+agent	GET /api/v2/asks	items[].author.id
 agent	GET /api/v2/asks	items[].last_reply.author.id
+agent	GET /api/v2/asks	items[].resolution.actor.id
+agent	GET /api/v2/asks	items[].thread.answers[].act.session
 agent	GET /api/v2/asks	items[].thread.claimant
+agent	GET /api/v2/asks	items[].thread.edits[].edited_by.id
 agent	GET /api/v2/asks	items[].thread.followers[].session_id
 agent	GET /api/v2/asks	items[].thread.replies[].author.id
 agent	GET /api/v2/asks/{id}	answer.act.session

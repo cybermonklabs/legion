@@ -52,7 +52,7 @@ var whatIsNoGate = map[string][]string{
 		"goingplan.readGoingPlan", "goingrun.LockOwned", "refs.Closure", "refs.IssueDescendants",
 		"refs.readLinkRows", "refs.ReferencedByCount", "searchkit.readBM25As", "searchkit.countMatched", "searchkit.querySearchPage", "searchkit.(*Server).openPageItems",
 	},
-	"it shares its round trip with the content that the handler reads": {"asks.(*Reads).ReadWith", "asks.(*Reads).InRead", "issues.(*Server).commitRunReport", "going.(*PlanBackend).visibleTitles"},
+	"it shares its round trip with the content that the handler reads": {"asks.(*Reads).ReadWith", "issues.(*Server).commitRunReport", "going.(*PlanBackend).visibleTitles"},
 	"its answer is the same for every caller":                          {"conversationkit.(*Server).DescribeAsk", "core.(*Server).ReadLegionIssue", "issuekit.(*Server).PrepareIssueWrite", "documentkit.(*Server).LockUploadDestination", "conversationkit.ReadNewComment", "core.readLegionBoardSetting", "asking.(*Asks).StartRun", "conversationkit.askServer.HoldAsk"},
 	"it asks who may make one change to a record":                      {"issuekit.readIssuePriorityStanding"},
 	"it writes what the request asked for":                             {"writequeue.(*Writes).CommitReading"},

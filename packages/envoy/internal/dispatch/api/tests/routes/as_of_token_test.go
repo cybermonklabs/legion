@@ -28,9 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// cutTokenRoutes are one route of each API version. What a cut token's as_of does is decided once,
-// before any route's handler.
-var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/me/inbox"}
+// cutTokenRoutes are one route of each API version, and one with cases, which reads the query to choose its case. What a
+// cut token's as_of does is decided once, before any route's handler.
+var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/me/inbox", "GET /api/v2/asks"}
 
 // aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with four forms of as_of to
 // cutTokenRoutes. It holds every other route of kind answers to a read in the harness, whose test

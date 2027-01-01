@@ -1,6 +1,7 @@
 package conversationkit
 
 import (
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -19,3 +20,7 @@ const AskRowText = "The ask's own fields at top level, ref (its dispatch:// addr
 	"caller's mark on it."
 
 var V2AskList = routing.ListBounds{}
+
+// V2Asks bounds a page of GET /asks, which holds as many asks with their threads as a page of an issue's
+// threads.
+var V2Asks = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true, Included: contracts.MaxThreadPageLimit}

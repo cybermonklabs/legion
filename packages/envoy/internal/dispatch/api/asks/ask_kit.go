@@ -2,6 +2,8 @@ package asks
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -38,6 +40,21 @@ func (k AskKit) Decode(r *http.Request, input any) error { return core.DecodeJSO
 
 func (k AskKit) Answer(w http.ResponseWriter, status int, body any) {
 	routing.WriteJSON(w, status, body)
+}
+
+func (k AskKit) AnswerTagged(w http.ResponseWriter, r *http.Request, body any) {
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		k.WriteHandlerError(w, r, fmt.Errorf("encode the answer: %w", err))
+		return
+	}
+	encoded = append(encoded, '\n')
+	if core.AnswerTagNotModified(w, r, core.TagOfBody(r.Context(), w.Header(), encoded)) {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(encoded)
 }
 
 func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {

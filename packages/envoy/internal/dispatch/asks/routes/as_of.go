@@ -21,23 +21,28 @@ func refuseListAtCut(ctx context.Context, query AskListV2Query) error {
 	refused := cmp.Or(
 		apiform.RefuseFormAtCut(ctx, state != asks.StateOpen, "state="+state, openThen),
 		apiform.RefuseFormAtCut(ctx, query.WaitingOn.Set, "waiting_on", openThen),
+		apiform.RefuseFormAtCut(ctx, query.Kind != "", "kind", openThen),
 		apiform.RefuseFormAtCut(ctx, query.From != nil, "from", openThen),
 		apiform.RefuseFormAtCut(ctx, query.To != nil, "to", openThen),
 		apiform.RefuseFormAtCut(ctx, query.Source != "", "source", "the question map of a document is read at the present only"),
+		apiform.RefuseFormAtCut(ctx, query.IDs != nil, "ids", openThen),
 	)
 	scopes := len(query.Project)
-	if query.AuthorSession != "" {
+	if query.Agent != "" {
 		scopes++
 	}
 	switch {
 	case refused != nil:
 		return refused
 	case scopes != 1 || slices.Contains(query.Project, ""):
-		return apicode.Refuse(apicode.AsOfNotServed, "project, author_session: a list at a past time is of one project or of one session; send one project or an author_session")
-	case query.Sort != routing.QuerySort{Field: "created_at"}:
-		return apicode.Refuse(apicode.AsOfNotServed, "sort: a list at a past time is in the order of created_at, the oldest first, and the default is sort=priority; send sort=created_at")
+		return apicode.Refuse(apicode.AsOfNotServed, "project, agent: a list at a past time is of one project, of one agent, of one issue or about one document; send one project, an agent, an issue or an artifact")
 	}
-	return nil
+	return refuseOrderAtCut(ctx, query.Sort)
+}
+
+func refuseOrderAtCut(ctx context.Context, sort routing.QuerySort) error {
+	return apiform.RefuseFormAtCut(ctx, sort != routing.QuerySort{Field: "created_at"}, "sort",
+		"a list at a past time is in the order of created_at, the oldest first, which is the default")
 }
 
 // LeftOutV2 is UnmarkedLeftOutV2 for a read that answers include=mark at a past time.
@@ -49,13 +54,9 @@ func LeftOutV2(place string) []asof.AbsentField {
 // past time.
 func UnmarkedLeftOutV2(place string) []asof.AbsentField {
 	thread := place + "/thread"
-	reply := thread + "/replies/*"
 	return slices.Concat(
 		asof.StillRequiring(asof.SharedWithInboxRow, asof.AskFields(place), place+"/approval/documents", place+"/anchor/block_id"),
 		asof.StillRequiring(asof.SharedWithInboxRow, asof.RouteReachFields(thread), thread+"/route_status", thread+"/route_holder", thread+"/route_status_reason"),
-		asof.StillRequiring(asof.SharedWithInboxRow, asof.CommentFields(reply),
-			reply+"/body", reply+"/reply_block/text", reply+"/reply_block/removed", reply+"/anchor/orphaned", reply+"/anchor/block_id",
-			reply+"/deliveries/*/state", reply+"/deliveries/*/reply_id", reply+"/deliveries/*/envelope_id", reply+"/deliveries/*/resolve_error",
-			reply+"/deliveries/*/created_at", reply+"/deliveries/*/delivery", reply+"/deliveries/*/session_id"),
+		asof.ReplyFields(asof.SharedWithInboxRow, thread+"/replies/*"),
 	)
 }

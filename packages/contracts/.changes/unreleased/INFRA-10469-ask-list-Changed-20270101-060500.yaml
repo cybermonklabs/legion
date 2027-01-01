@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  In `@legion/contracts/dispatch-api-v2`, `AskListV2` has no `count` any more: `total` holds the same
+  number. `AskV2` has an optional `last_activity_at`, which `GET /api/v2/asks` gives under
+  `sort=last_activity_at`. That route takes `issue`, `artifact`, `ids`, `kind` and `participant`, and `agent`
+  in place of `author_session`.
+time: 2027-01-01T06:05:00Z
+custom:
+  Issue: INFRA-10469

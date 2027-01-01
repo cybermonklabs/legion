@@ -48,8 +48,14 @@ var (
 )
 
 func V2InboxStages(filter string) []ReadStage {
-	return []ReadStage{{BeginSnapshot}, {"asks.SnapshotTime", "asks.Across(" + filter + ") count", "asks.Across(" + filter + ") page"},
-		slices.Concat(AskDetailsStage, AnsweredThreadStage), ReadReplySides, {CommitRead}}
+	list := []ReadStage{{BeginSnapshot, "asks.SnapshotTime", "asks.Across(" + filter + ") count", "asks.Across(" + filter + ") page"}}
+	switch filter {
+	case "issue":
+		list = []ReadStage{{BeginSnapshot, "asks.SnapshotTime", "sightIssueNowStatement", "asks.Across(issue) count", "asks.OfIssue page"}}
+	case "document":
+		list = []ReadStage{{BeginSnapshot, "asks.SnapshotTime", "sightArtifactNowStatement", "asks.ReadDocument"}, {"asks.Across(document) count", "asks.Across(document) page"}}
+	}
+	return append(list, slices.Concat(AskDetailsStage, AnsweredThreadStage), ReadReplySides, ReadStage{CommitRead})
 }
 
 type StatementProbe struct {

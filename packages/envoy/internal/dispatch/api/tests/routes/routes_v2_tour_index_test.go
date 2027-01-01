@@ -62,7 +62,7 @@ func TestTheV2IndexAndDocumentStateTheBoundsOfEveryList(t *testing.T) {
 		entries[entry.Method+" "+entry.Path] = entry
 	}
 	asks := entries["GET /api/v2/asks"].List
-	if asks == nil || asks.DefaultLimit == nil || *asks.DefaultLimit != 50 || asks.MaxLimit == nil || *asks.MaxLimit != 200 || asks.MinLimit != 1 {
-		t.Fatalf("GET /api/v2/asks's index entry states the bounds %+v, want default 50, max 200, min 1", asks)
+	if asks == nil || asks.DefaultLimit == nil || *asks.DefaultLimit != 50 || asks.MaxLimit == nil || *asks.MaxLimit != 200 || asks.MinLimit != 0 {
+		t.Fatalf("GET /api/v2/asks's index entry states the bounds %+v, want default 50, max 200, min 0", asks)
 	}
 }

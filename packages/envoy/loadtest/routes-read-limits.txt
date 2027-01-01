@@ -42,7 +42,7 @@
 # requests_per_day=10582.5
 10582.5 agent agent GET /api/v2/asks?state=open&project={project}&limit=200
 # requests_per_day=10582.5
-10582.5 agent agent GET /api/v2/asks?state=open&author_session=ses-ask-seed&limit=200
+10582.5 agent agent GET /api/v2/asks?state=open&agent=ses-ask-seed&limit=200
 # requests_per_day=345
 345 cli person GET /api/v2/asks?state=open&project={project}&limit=200
 # requests_per_day=11630

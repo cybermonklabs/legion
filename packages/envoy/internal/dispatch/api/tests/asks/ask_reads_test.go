@@ -178,7 +178,7 @@ func TestListOpenAsksForSession(t *testing.T) {
 		return apitest.DecodeBody[model.Ask](t, response)
 	}
 
-	if empty := listOpenAsks(t, handler, "author_session=session-with-no-asks"); empty.Count != 0 || len(empty.Items) != 0 {
+	if empty := listOpenAsks(t, handler, "agent=session-with-no-asks"); empty.Total != 0 || len(empty.Items) != 0 {
 		t.Fatalf("empty open asks = %#v, want no asks", empty)
 	}
 
@@ -227,13 +227,13 @@ func TestListOpenAsksForSession(t *testing.T) {
 		t.Fatalf("document human reply: status=%d body=%s", documentReply.Code, documentReply.Body.String())
 	}
 
-	first := listOpenAsks(t, handler, "author_session="+ownerSession)
+	first := listOpenAsks(t, handler, "sort=priority&agent="+ownerSession)
 	if first.AsOf == "" || slices.ContainsFunc(first.Items, func(ask displaymodel.AskV2) bool {
 		return ask.Author.ID != ownerSession || ask.CreatedAt.Before(baseline)
 	}) {
 		t.Fatalf("open asks = %#v, want as_of and asks that %s opened since %s", first, ownerSession, baseline)
 	}
-	if first.Count != 3 || first.WaitingOnHuman != 2 || first.WaitingOnAgent != 1 || len(first.Items) != 3 {
+	if first.Total != 3 || first.WaitingOnHuman != 2 || first.WaitingOnAgent != 1 || len(first.Items) != 3 {
 		t.Fatalf("open ask counts = %#v, want three split between human and agent", first)
 	}
 	if first.Items[0].ID != priorityAsk.ID || first.Items[0].Priority == nil || *first.Items[0].Priority != 0 {
@@ -268,8 +268,8 @@ func TestListOpenAsksForSession(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("close issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	closed := listOpenAsks(t, handler, "author_session="+ownerSession)
-	if closed.Count != 2 || len(closed.Items) != 2 || closed.Items[0].ID != priorityAsk.ID || closed.Items[1].ID != documentAsk.ID {
+	closed := listOpenAsks(t, handler, "sort=priority&agent="+ownerSession)
+	if closed.Total != 2 || len(closed.Items) != 2 || closed.Items[0].ID != priorityAsk.ID || closed.Items[1].ID != documentAsk.ID {
 		t.Fatalf("closed issue open asks = %#v, want priority and document asks", closed)
 	}
 	for _, id := range []string{issueAsk.ID, otherSessionAsk.ID} {
@@ -286,12 +286,12 @@ func TestListOpenAsksForSession(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("reopen issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	reopened := listOpenAsks(t, handler, "author_session="+ownerSession)
+	reopened := listOpenAsks(t, handler, "sort=priority&agent="+ownerSession)
 	restored := false
 	for _, ask := range reopened.Items {
 		restored = restored || ask.ID == issueAsk.ID
 	}
-	if reopened.Count != 3 || !restored {
+	if reopened.Total != 3 || !restored {
 		t.Fatalf("reopened issue open asks = %#v, want all active asks", reopened)
 	}
 }
@@ -333,7 +333,7 @@ func TestListOpenAsksForProject(t *testing.T) {
 	createAsk("/api/v2/issues/"+otherIssue.Key+"/asks", "Other project question", "session-a")
 
 	listed := listOpenAsks(t, handler, "project=TEST&sort=created_at")
-	if listed.Count != 2 || len(listed.Items) != 2 {
+	if listed.Total != 2 || len(listed.Items) != 2 {
 		t.Fatalf("project open asks = %#v, want the issue ask and the document ask", listed)
 	}
 	if listed.Items[0].ID != issueAsk.ID || listed.Items[1].ID != documentAsk.ID {
@@ -356,7 +356,7 @@ func TestListOpenAsksForProject(t *testing.T) {
 		t.Fatalf("close issue: status=%d body=%s", response.Code, response.Body.String())
 	}
 	closed := listOpenAsks(t, handler, "project=TEST&sort=created_at")
-	if closed.Count != 1 || len(closed.Items) != 1 || closed.Items[0].ID != documentAsk.ID {
+	if closed.Total != 1 || len(closed.Items) != 1 || closed.Items[0].ID != documentAsk.ID {
 		t.Fatalf("project open asks after close = %#v, want only the document ask", closed)
 	}
 	testserver.RequireWithdrawn(t, handler, issue.Key, issueAsk.ID, model.Actor{Kind: "user", ID: "alice", Proven: true})

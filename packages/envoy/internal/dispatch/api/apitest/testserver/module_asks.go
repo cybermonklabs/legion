@@ -26,9 +26,13 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 })
 
 var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []AsOfRow{
-	{Route: "GET /api/v2/asks", Reads: func(*AsOfWorld) []apitest.AsOfRead {
-		list := "/api/v2/asks?sort=created_at&project=" + apitest.AsOfProject
-		return []apitest.AsOfRead{{Target: list + "&include=thread"}, {Target: list + "&limit=1&offset=1"}}
+	{Route: "GET /api/v2/asks", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		all, issue, document := "/api/v2/asks?project="+apitest.AsOfProject, "/api/v2/asks?issue="+w.Parent, "/api/v2/asks?artifact="+w.handbook
+		return []apitest.AsOfRead{
+			{Target: all + "&sort=created_at&include=thread"}, {Target: all + "&limit=1&offset=1"},
+			{Target: issue + "&include=thread"}, {Target: issue + "&state=open&limit=1&offset=1"}, {Target: issue + "&sort=created_at&state=all&limit=200"},
+			{Target: document}, {Target: document + "&state=open&include=thread"}, {Target: document + "&limit=1"},
+		}
 	}, Window: asOfIsTheCut},
 	{Route: "GET /api/v2/asks/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		return []apitest.AsOfRead{{Target: "/api/v2/asks/" + w.approval}, {Target: "/api/v2/asks/" + w.approval + "?include=thread"}}

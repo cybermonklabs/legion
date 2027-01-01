@@ -16,6 +16,8 @@ type TurnAskRow struct {
 	WaitingOn string              `json:"waiting_on"`
 	EditedAt  *string             `json:"edited_at"`
 	LastReply *model.AskLastReply `json:"last_reply"`
+
+	LastActivityAt string `json:"last_activity_at"`
 }
 
 func ReadInboxRow(t *testing.T, handler http.Handler, askID string) TurnAskRow {

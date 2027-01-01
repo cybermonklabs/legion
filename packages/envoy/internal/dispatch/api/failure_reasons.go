@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
@@ -65,8 +64,7 @@ func (s *server) answeredByTagOfCut(w http.ResponseWriter, r *http.Request, body
 		return false
 	}
 	w.Header().Del("Content-Length")
-	sum := sha256.Sum256(body)
-	return core.AnswerTagNotModified(w, r, core.QuotedTag(sum[:]))
+	return core.AnswerTagNotModified(w, r, core.TagOfBody(r.Context(), w.Header(), body))
 }
 
 func (s *server) withoutHiddenDeliveries(ctx context.Context, header http.Header, body []byte) ([]byte, error) {

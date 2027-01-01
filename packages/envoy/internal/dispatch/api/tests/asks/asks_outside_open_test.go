@@ -90,6 +90,16 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 		{"/api/v2/artifacts/" + document + "/asks?state=open", []string{"document open node", "document plain"}},
 		{"/api/v1/artifacts/" + document + "/asks?state=answered", []string{"document open row"}},
 		{"/api/v2/artifacts/" + document + "/asks?state=answered", []string{"document open row"}},
+		{"/api/v2/asks?state=open&issue=" + issues["closed issue"], []string{"closed issue"}},
+		{"/api/v2/asks?state=answered&issue=" + issues["closed issue"], nil},
+		{"/api/v2/asks?state=open&issue=" + issues["open row"], nil},
+		{"/api/v2/asks?state=answered&issue=" + issues["open row"], []string{"open row"}},
+		{"/api/v2/asks?state=open&issue=" + issues["open node"], []string{"open node"}},
+		{"/api/v2/asks?state=answered&issue=" + issues["open node"], nil},
+		{"/api/v2/asks?include=issue_open&artifact=" + seeded.OpenRow.Issue.Spec, nil},
+		{"/api/v2/asks?include=issue_open&artifact=" + seeded.OpenNode.Issue.Spec, []string{"open node"}},
+		{"/api/v2/asks?state=open&artifact=" + document, []string{"document open node", "document plain"}},
+		{"/api/v2/asks?state=answered&artifact=" + document, []string{"document open row"}},
 	} {
 		body := alice.Must(t, rig.handler, http.MethodGet, list.target, nil, http.StatusOK).Body.String()
 		var listed []string
@@ -136,8 +146,13 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 		Human int `json:"waiting_on_human"`
 		Agent int `json:"waiting_on_agent"`
 	}
-	if counts, want := apitest.OutsideRead[turns](t, rig.handler, "/api/v2/asks?project=ODDS&state=all"), (turns{Human: 4, Agent: 1}); counts != want {
-		t.Errorf("the asks in every state wait %+v, want those whose nodes are open, %+v", counts, want)
+	for query, want := range map[string]turns{
+		"project=ODDS&state=all": {Human: 4, Agent: 1}, "artifact=" + document: {Human: 1, Agent: 1},
+		"issue=" + issues["closed issue"]: {Human: 1}, "issue=" + issues["open row"]: {}, "issue=" + issues["open node"]: {Human: 1},
+	} {
+		if counts := apitest.OutsideRead[turns](t, rig.handler, "/api/v2/asks?"+query); counts != want {
+			t.Errorf("GET /api/v2/asks?%s: the asks in every state wait %+v, want those whose nodes are open, %+v", query, counts, want)
+		}
 	}
 
 	type page struct {
@@ -343,9 +358,10 @@ func TestEachWriteKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.
 	}
 }
 
-// Of asks whose issues have one priority, those that wait on a person come first, and then the one
-// that was asked or replied to last.
-func TestTheAsksOfV2ComeByTurnThenByTheirLastReply(t *testing.T) {
+// Without a sort the oldest ask comes first, whatever was written to it since. Of asks whose issues have
+// one priority the oldest comes first under sort=priority too. Of the asks on one issue
+// sort=last_activity_at puts the one that was asked or replied to last at the end.
+func TestTheAsksOfV2ComeByAgeByPriorityOrByTheirLastActivity(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t, withOutsideListener(t))
 	alice, session := apitest.OutsidePerson("alice"), apitest.OutsideSession(apitest.OutsideOddsSession)
@@ -360,26 +376,33 @@ func TestTheAsksOfV2ComeByTurnThenByTheirLastReply(t *testing.T) {
 			map[string]any{"ask_id": ids[name], "body": "What does it cost?"}, http.StatusCreated)
 	}
 
-	want := []string{ids["fourth"], ids["third"], ids["first"], ids["second"]}
+	project, onIssue := "project=TURN", "issue="+issue
+	byAge := []string{ids["first"], ids["second"], ids["third"], ids["fourth"]}
+	byActivity := []string{ids["third"], ids["fourth"], ids["second"], ids["first"]}
 	for _, sorted := range []struct {
 		query      string
+		want       []string
 		descending bool
 		from, to   int
 	}{
-		{"", false, 0, 4}, {"&sort=-priority", true, 0, 4},
-		{"&limit=2", false, 0, 2}, {"&limit=2&offset=2", false, 2, 4}, {"&sort=-priority&limit=2", true, 0, 2},
-		{"&waiting_on=none&limit=2", false, 0, 0},
+		{project, byAge, false, 0, 4}, {project + "&sort=-created_at", byAge, true, 0, 4},
+		{project + "&sort=priority", byAge, false, 0, 4}, {project + "&sort=-priority", byAge, true, 0, 4},
+		{onIssue + "&sort=priority", byAge, false, 0, 4}, {onIssue + "&sort=-priority", byAge, true, 0, 4},
+		{onIssue + "&sort=last_activity_at", byActivity, false, 0, 4}, {onIssue + "&sort=-last_activity_at", byActivity, true, 0, 4},
+		{project + "&limit=2", byAge, false, 0, 2}, {project + "&limit=2&offset=2", byAge, false, 2, 4}, {project + "&sort=-priority&limit=2", byAge, true, 0, 2},
+		{onIssue + "&sort=-last_activity_at&limit=2&offset=1", byActivity, true, 1, 3},
+		{project + "&waiting_on=none&limit=2", byAge, false, 0, 0},
 	} {
 		var got []string
-		for _, ask := range apitest.OutsideRead[apitest.OutsideAskPage](t, rig.handler, "/api/v2/asks?project=TURN"+sorted.query).Items {
+		for _, ask := range apitest.OutsideRead[apitest.OutsideAskPage](t, rig.handler, "/api/v2/asks?"+sorted.query).Items {
 			got = append(got, ask.ID)
 		}
-		order := slices.Clone(want)
+		order := slices.Clone(sorted.want)
 		if sorted.descending {
 			slices.Reverse(order)
 		}
 		if order = order[sorted.from:sorted.to]; !slices.Equal(got, order) {
-			t.Errorf("GET /api/v2/asks?project=TURN%s lists %v, want %v", sorted.query, got, order)
+			t.Errorf("GET /api/v2/asks?%s lists %v, want %v", sorted.query, got, order)
 		}
 	}
 }

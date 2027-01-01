@@ -134,7 +134,7 @@ func TestAPersonsListsShowNoKindOfRowOfAProjectTheyDoNotRead(t *testing.T) {
 		{"/api/v2/asks?limit=100&waiting_on=me", waiting},
 		{"/api/v2/asks?limit=100&state=answered", everyKindWords(held, kindAnsweredQuestion)},
 		{"/api/v2/asks?limit=20&state=answered&include=thread", everyKindWords(held, kindAnsweredQuestion, kindReply)},
-		{"/api/v2/asks?limit=100&state=all&author_session=" + url.QueryEscape(f.HiddenSession), everyKindWords(held, kindSessionQuestion)},
+		{"/api/v2/asks?limit=100&state=all&agent=" + url.QueryEscape(f.HiddenSession), everyKindWords(held, kindSessionQuestion)},
 		{"/api/v1/asks/open?project=" + apitest.SightHidden, waiting},
 		{"/api/v1/asks/open?author_session=" + url.QueryEscape(f.HiddenSession), everyKindWords(held, kindSessionQuestion)},
 		{"/api/v2/me/asks/by-session", nil},

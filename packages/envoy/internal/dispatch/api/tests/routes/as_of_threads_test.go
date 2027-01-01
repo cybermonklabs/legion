@@ -1006,14 +1006,20 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		agent + "asks-rarely" + sinceThen: {Count: 5},
 		v2 + "project=BUSY":               {Count: 40},
 		v2 + "project=QUIET":              {Count: 5},
-		v2 + "author_session=asks-here":   {Count: 40},
+		v2 + "agent=asks-here":            {Count: 40},
 	}
 	read := func(target string, tables ...string) apitest.RowsRead {
 		t.Helper()
 		took := recorder.ReadAtTheCut(t, handler, database, target, cut, tables...)
-		var answer askroutes.OpenAsksResponse
+		var answer struct {
+			askroutes.OpenAsksResponse
+			Total int `json:"total"`
+		}
 		if err := json.Unmarshal([]byte(took.Answer), &answer); err != nil {
 			t.Fatalf("decode GET %s: %v", target, err)
+		}
+		if strings.HasPrefix(target, v2) {
+			answer.Count = answer.Total
 		}
 		if answer.Count != want[target].Count || answer.OpenedSince != want[target].OpenedSince {
 			t.Fatalf("GET %s as of the cut lists %d asks with opened_since %v, want %d and %v",

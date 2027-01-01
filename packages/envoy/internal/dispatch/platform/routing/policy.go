@@ -305,10 +305,11 @@ type BodyLimit struct {
 type DocumentOwnerKind int
 
 type ListBounds struct {
-	Default int
-	Max     int
-	Whole   bool
-	Counts  bool
+	Default  int
+	Max      int
+	Included int
+	Whole    bool
+	Counts   bool
 }
 
 type PositionField struct {

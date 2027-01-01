@@ -1,0 +1,33 @@
+kind: Changed
+body: |-
+  `GET /api/v2/asks` lists the asks on an issue (`issue=<key>`) and those about a document
+  (`artifact=<id>`), beside the asks of every project that the caller reads.
+  `include=issue_open` adds the other open asks on the issue of that document, each once.
+  `participant=<login or session id>`, with `issue`, keeps the asks in whose thread they wrote.
+  `ids=<id>,<id>...` keeps those asks, and says nothing of an id that the caller does not see.
+  `kind=question` or `kind=approval` keeps the questions or the requests for an approval. As the other
+  filters across projects, it does not go with `issue` or `artifact`.
+  A request that names an issue, a document, ids or a source gets the asks of every state, and any
+  other the open ones.
+
+  The default order is now `created_at`, the oldest first, and then the id. Nothing changes these
+  values, so each ask stands on one page. The default was the priority of the issue.
+  `sort=priority` now goes by the priority that the issue has or takes from an issue above it, and
+  then by age: whose turn it is and the last reply no longer count. `sort=last_activity_at` is new
+  and gives that time in each row. It needs `issue` or `artifact`, and is `400 INVALID_QUERY` without.
+  An empty `participant`, and a file of an agent's conversation in `artifact`, are `400 INVALID_INPUT`.
+
+  `agent=<session id>` takes the place of `author_session`. `total` takes the place of `count`, which
+  held the same number. With `waiting_on=me`, `waiting_on_human` leaves out the asks that the caller
+  put off to a later time.
+
+  Each list now has an `ETag`, which leaves out `as_of`, the time of the read. So a request with
+  `If-None-Match` gets `304` while the rows and the counts stay as they are.
+
+  At a past time (`as_of`), `issue` and the `artifact` of a project's document answer too. An issue's
+  document is `400 AS_OF_NOT_SERVED` there: `issue` lists every ask of the issue at that time, and
+  each names its document. `participant`, `kind`, `include=mark` with `artifact`, and every `sort` but
+  `created_at` are refused in the same way.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10469

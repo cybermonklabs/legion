@@ -3,6 +3,7 @@
 package inbox_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -218,16 +219,16 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 				wantIDs = slices.Clone(privateAskIDs)
 				slices.Sort(wantIDs)
 			}
-			for _, query := range []string{"?author_session=" + privateAsker, "?project=" + countsPrivateProject} {
+			for _, query := range []string{"?agent=" + privateAsker, "?project=" + countsPrivateProject} {
 				privateAsks := readAsksV2(t, handler, login, query)
 				var ids []string
 				for _, item := range privateAsks.Items {
 					ids = append(ids, item.ID)
 				}
 				slices.Sort(ids)
-				if !slices.Equal(ids, wantIDs) || privateAsks.Count != len(wantIDs) || privateAsks.WaitingOnHuman != len(wantIDs) {
+				if !slices.Equal(ids, wantIDs) || privateAsks.Total != len(wantIDs) || privateAsks.WaitingOnHuman != len(wantIDs) {
 					t.Errorf("GET /api/v2/asks%s as %s lists %v, counts %d total and %d on a human; want %v and %d for both counts",
-						query, login, ids, privateAsks.Count, privateAsks.WaitingOnHuman, wantIDs, len(wantIDs))
+						query, login, ids, privateAsks.Total, privateAsks.WaitingOnHuman, wantIDs, len(wantIDs))
 				}
 			}
 
@@ -472,7 +473,7 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.To
 		ids = append(ids, row.ID)
 	}
 	checkIDs("v1 open asks", ids)
-	listed := read("/api/v2/asks?author_session=" + session + "&include=thread")
+	listed := read("/api/v2/asks?agent=" + session + "&include=thread")
 	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/asks"), listed)
 	page := apitest.DecodeBody[askroutes.AskListV2](t, listed)
 	ids = nil
@@ -480,9 +481,9 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.To
 		ids = append(ids, row.ID)
 	}
 	checkIDs("v2 asks", ids)
-	if open.Count != len(want) || open.WaitingOnHuman != len(want) || page.Count != len(want) || page.WaitingOnHuman != len(want) {
+	if open.Count != len(want) || open.WaitingOnHuman != len(want) || page.Total != len(want) || page.WaitingOnHuman != len(want) {
 		t.Errorf("open ask totals (v1 %d/%d, v2 %d/%d) want %d total and waiting on a human in both",
-			open.Count, open.WaitingOnHuman, page.Count, page.WaitingOnHuman, len(want))
+			open.Count, open.WaitingOnHuman, page.Total, page.WaitingOnHuman, len(want))
 	}
 	checkUnifiedInboxAsks(t, handler, contract, login, want, waiting)
 }
@@ -637,41 +638,74 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		path  string
-		empty []byte
+		path        string
+		empty       []byte
+		gone        string
+		ofBlock     bool
+		commitAfter string
 	}{
-		{"/api/v1/inbox", []byte("[]")},
-		{"/api/v2/me/asks/waiting-count", []byte(`{"count":0}`)},
-		{"/api/v2/asks", nil},
-		{"/api/v2/asks?author_session=session-snapshot-ask", nil},
+		{path: "/api/v1/inbox", empty: []byte("[]")},
+		{path: "/api/v2/me/asks/waiting-count", empty: []byte(`{"count":0}`)},
+		{path: "/api/v2/asks"},
+		{path: "/api/v2/asks?agent=session-snapshot-ask"},
+		{path: "/api/v2/asks?issue={issue}", gone: "ISSUE_NOT_FOUND"},
+		{path: "/api/v2/asks?artifact={document}&include=issue_open", gone: "ARTIFACT_NOT_FOUND"},
+		{path: "/api/v2/asks?artifact={document}&include=issue_open", commitAfter: "select d.issue_key, d.session_id, d.kind from artifacts d"},
+		{path: "/api/v2/asks?ids={ask}", ofBlock: true},
+		{path: "/api/v2/asks?source=artifact:{document}", ofBlock: true},
+		{path: "/api/v2/asks?source=ask:{ask}", gone: "NOT_FOUND", ofBlock: true},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			database := storetest.Open(t)
-			commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
+			commits := storetest.NewCommitBetweenReads(cmp.Or(tc.commitAfter, access.Marker+"VisibleProjectsSQL"))
 			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, batchedCommitBetweenReads{commits})})
 			writer, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 			apitest.CreateTestProject(t, writer, countsPrivateProject)
 			issue := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, writer, http.MethodPost, "/api/v1/issues",
-				map[string]any{"project": countsPrivateProject, "title": "Release checklist", "assignee": "bob"}, "alice"))
+				map[string]any{"project": countsPrivateProject, "title": "Release checklist", "assignee": "bob", "spec": apitest.AskSpec}, "alice"))
+			testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
+			blockAsk := apitest.RequireBlockAsk(t, writer, issue.Key, issue.PrimaryArtifactID, "a1")
+			target := strings.NewReplacer("{issue}", issue.Key, "{document}", issue.PrimaryArtifactID, "{ask}", blockAsk).Replace(tc.path)
 
 			var askID string
 			commits.Arm(func() {
 				askID = testserver.OpenAskAs(t, writer, issue.Key, "session-snapshot-ask", "Is the checklist ready?")
 				makeInboxFixtureProjectPrivate(t, database, deps)
 			})
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, tc.path, nil, "bob")
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "bob")
 			if !commits.Fired() || askID == "" {
 				t.Fatal("no new ask landed while the request read project access")
 			}
+			if strings.HasPrefix(tc.path, "/api/v2/asks") {
+				listed := askID
+				if tc.ofBlock {
+					listed = blockAsk
+				}
+				if owned := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"); owned.Code != http.StatusOK || !strings.Contains(owned.Body.String(), `"id":"`+listed+`"`) {
+					t.Errorf("the owner is answered %d %s, want the ask %s", owned.Code, owned.Body.String(), listed)
+				}
+			}
+			if tc.gone != "" {
+				if code := apitest.GateRefusalOf(response).Code; response.Code != http.StatusNotFound || code != tc.gone {
+					t.Errorf("read as Bob: %d %s, want 404 %s", response.Code, response.Body.String(), tc.gone)
+				}
+				return
+			}
 			if response.Code != http.StatusOK {
 				t.Fatalf("read as Bob: status=%d body=%s", response.Code, response.Body.String())
+			}
+			if tc.commitAfter != "" {
+				if page := apitest.DecodeBody[askroutes.AskListV2](t, response); page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != blockAsk {
+					t.Errorf("read as Bob: %s, want the ask %s alone, as before the commit", response.Body.String(), blockAsk)
+				}
+				return
 			}
 			if tc.empty != nil {
 				if got := strings.TrimSpace(response.Body.String()); got != string(tc.empty) {
 					t.Errorf("read as Bob returned %s, want %s", got, tc.empty)
 				}
-			} else if page := apitest.DecodeBody[askroutes.AskListV2](t, response); page.Count != 0 || len(page.Items) != 0 {
-				t.Errorf("read as Bob counted %d and returned %d asks, want none", page.Count, len(page.Items))
+			} else if page := apitest.DecodeBody[askroutes.AskListV2](t, response); page.Total != 0 || len(page.Items) != 0 {
+				t.Errorf("read as Bob counted %d and returned %d asks, want none", page.Total, len(page.Items))
 			}
 			owner := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?waiting_on=anyone", nil, "alice")
 			if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), askID) {
@@ -683,8 +717,16 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 
 func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 	t.Parallel()
-	for path, read := range map[string]func(t *testing.T, handler http.Handler, login, ask string) displaymodel.AskThread{
-		"/api/v2/me/inbox": func(t *testing.T, handler http.Handler, login, ask string) displaymodel.AskThread {
+	listed := func(t *testing.T, handler http.Handler, login, query, ask string) displaymodel.AskThread {
+		t.Helper()
+		asks := readAsksV2(t, handler, login, query).Items
+		if len(asks) != 1 || asks[0].ID != ask || asks[0].Thread == nil {
+			t.Fatalf("read as %s did not return the seeded ask and thread", login)
+		}
+		return *asks[0].Thread
+	}
+	for path, read := range map[string]func(t *testing.T, handler http.Handler, login string, issue model.Issue, ask string) displaymodel.AskThread{
+		"/api/v2/me/inbox": func(t *testing.T, handler http.Handler, login string, _ model.Issue, ask string) displaymodel.AskThread {
 			t.Helper()
 			asks := readInboxAsks(t, handler, login, "?waiting_on=anyone")
 			if len(asks) != 1 || asks[0].ID != ask {
@@ -692,13 +734,17 @@ func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 			}
 			return asks[0].Thread
 		},
-		"/api/v2/asks": func(t *testing.T, handler http.Handler, login, ask string) displaymodel.AskThread {
+		"/api/v2/asks": func(t *testing.T, handler http.Handler, login string, _ model.Issue, ask string) displaymodel.AskThread {
 			t.Helper()
-			asks := readAsksV2(t, handler, login, "?include=thread").Items
-			if len(asks) != 1 || asks[0].ID != ask || asks[0].Thread == nil {
-				t.Fatalf("read as %s did not return the seeded ask and thread", login)
-			}
-			return *asks[0].Thread
+			return listed(t, handler, login, "?include=thread", ask)
+		},
+		"/api/v2/asks?issue=": func(t *testing.T, handler http.Handler, login string, issue model.Issue, ask string) displaymodel.AskThread {
+			t.Helper()
+			return listed(t, handler, login, "?include=thread&issue="+issue.Key, ask)
+		},
+		"/api/v2/asks?artifact=": func(t *testing.T, handler http.Handler, login string, issue model.Issue, ask string) displaymodel.AskThread {
+			t.Helper()
+			return listed(t, handler, login, "?include=thread,issue_open&artifact="+issue.PrimaryArtifactID, ask)
 		},
 	} {
 		t.Run(path, func(t *testing.T) {
@@ -708,7 +754,7 @@ func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 			writer, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 			apitest.CreateTestProject(t, writer, countsPrivateProject)
 			issue := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, writer, http.MethodPost, "/api/v1/issues",
-				map[string]any{"project": countsPrivateProject, "title": "Release checklist"}, "alice"))
+				map[string]any{"project": countsPrivateProject, "title": "Release checklist", "spec": "# Spec"}, "alice"))
 			ask := testserver.OpenAskAs(t, writer, issue.Key, "session-snapshot-thread", "Which checklist should we use?")
 			first := apitest.CreateThreadComment(t, writer, issue.Key, map[string]any{"ask_id": ask, "body": "Use the public checklist."}, "alice")
 
@@ -720,7 +766,7 @@ func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 			})
 			replyIDs := func(login string) []string {
 				t.Helper()
-				thread := read(t, reader, login, ask)
+				thread := read(t, reader, login, issue, ask)
 				ids := make([]string, 0, len(thread.Replies))
 				for _, reply := range thread.Replies {
 					ids = append(ids, reply.ID)

@@ -1,48 +1,8 @@
 {
   "get": {
-    "description": "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, resolved or all. project=\u003ckey\u003e, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or \u003cemail\u003e keeps the asks waiting on that person, resolved as each ask is read: the person named at creation or handed to later, then the issue's assignee, then the project's default assignee (an email nobody has signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. author_session=\u003csession\u003e keeps one session's own asks. from and to (RFC3339) window created_at, from inclusive and to exclusive. source=\u003ckind\u003e:\u003cid\u003e (kind artifact, ask, comment or message; id a whole uuid or a unique prefix of 8 characters or more) reads the question map of the document that source's text belongs to: one row for each `:::ask{#id}` block the document's latest version declares with the ask settlement made for it, question_block_id naming the block a #id in the source's text names, of every state where no state is given; the document's id is beside the page as document, a source on no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 INVALID_QUERY). The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names). priority is the issue's own, and resolved_priority the one it resolves to: its own, else that of the nearest issue above it that has one, whose key priority_from is; it is null where the priority is the issue's own or none, and where the caller does not read that issue; all three are null for an ask on a project document. include=thread adds its thread and include=mark (the person scope) the caller's mark on it. sort=priority (the default: the issue's priority, unset last, then whose turn it is, the person's before the agent's, then the latest activity, newest first) or created_at (oldest first), each reversed after a -. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; {items, total, limit, offset, count, waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent count the rows among them whose state is open by whose turn it is (under state=open, the open asks on open issues and project documents; under another state, every ask of state open it keeps, one on a closed issue among them), and as_of the database time the read was made at, or the past time that it answers. Dispatch-As-Of gives that time too, so as_of= with the time of the first page reads the other pages of a list that a past time serves as the list stood then. At a cut the list holds the asks that were open then, of one project (one project=) or of one session (author_session=), each at its newest state event at or before the cut, with its newest reply then; include=thread gives each thread as it stood at the cut. total, count, waiting_on_human and waiting_on_agent count the asks open then, and as_of is the cut. sort=created_at is the one order: every other sort, the default among them, is 400 AS_OF_NOT_SERVED, and so are waiting_on, source, from, to, a state other than open, and a request that names neither a project nor a session, both, or more than one project. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/referenced_by_count, /items/*/revision, /items/*/options/*/id, /items/*/answer/id, /items/*/waiting_on_person, /items/*/approval/documents, /items/*/anchor/block_id, /items/*/rewrite, /items/*/question, /items/*/options, /items/*/multiple, /items/*/urgency, /items/*/question_tree, /items/*/thread/route_status, /items/*/thread/route_holder, /items/*/thread/route_status_reason, /items/*/thread/replies/*/body, /items/*/thread/replies/*/reply_block/text, /items/*/thread/replies/*/reply_block/removed, /items/*/thread/replies/*/reply_block/text_tree, /items/*/thread/replies/*/deliveries/*/state, /items/*/thread/replies/*/deliveries/*/reply_id, /items/*/thread/replies/*/deliveries/*/envelope_id, /items/*/thread/replies/*/deliveries/*/resolve_error, /items/*/thread/replies/*/deliveries/*/created_at, /items/*/thread/replies/*/deliveries/*/delivery, /items/*/thread/replies/*/deliveries/*/session_id, /items/*/thread/replies/*/anchor/orphaned, /items/*/thread/replies/*/anchor/block_id, /items/*/mark/snoozed_until. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+    "description": "List asks: those on an issue (issue=\u003ckey\u003e), those about a document (artifact=\u003cid\u003e), or those of every project that the caller reads. A request that names an issue, a document, ids or a source gets the asks of every state, and any other the open ones: open themselves and on an open issue or a project document. state=open, answered, resolved or all says otherwise. Of a project's document the list holds the asks that stand on it. Of an issue's document it holds those of its blocks, those anchored in it and the sources of the asks copied into it, and include=issue_open adds the issue's other open asks, each once. participant=\u003clogin or session id\u003e, with issue alone, keeps the asks in whose thread they wrote: the ask, a reply, its answer or its resolution. Without issue and artifact these filters hold together. project=\u003ckey\u003e, repeatable, keeps those projects' asks. agent=\u003csession id\u003e keeps those that the session asked. kind=question or kind=approval keeps the questions or the requests for an approval, across projects alone: with issue or artifact it is 400 INVALID_QUERY, and at a past time 400 AS_OF_NOT_SERVED. ids=\u003cid\u003e,\u003cid\u003e... keeps those asks, and an id that no ask has keeps none; it goes with no source. waiting_on=me (the person scope) or \u003cemail\u003e keeps the asks waiting on that person, resolved as each ask is read: the person named at creation or handed to later, then the issue's assignee, then the project's default assignee (an email nobody has signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. from and to (RFC3339) window created_at, from inclusive and to exclusive. source=\u003ckind\u003e:\u003cid\u003e (kind artifact, ask, comment or message; id a whole uuid or a unique prefix of 8 characters or more) reads the question map of the document that source's text belongs to: one row for each `:::ask{#id}` block the document's latest version declares with the ask settlement made for it, question_block_id naming the block a #id in the source's text names; the document's id is beside the page as document, a source on no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 INVALID_QUERY). The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names). priority is the issue's own, and resolved_priority the one it resolves to: its own, else that of the nearest issue above it that has one, whose key priority_from is; it is null where the priority is the issue's own or none, and where the caller does not read that issue; all three are null for an ask on a project document. include=thread adds its thread and include=mark (the person scope) the caller's mark on it. sort=created_at (the default, oldest first, then id) is a fixed order: nothing changes its values, so its pages hold each ask once. Two orders move as the asks do. sort=priority goes by resolved_priority, unset last, then as created_at; the asks on an issue or a document all have one priority, so there it is the order by age. sort=last_activity_at, which needs issue or artifact, goes by the last activity in the thread (the ask, its newest reply, its answer, its resolution), which each row then carries as last_activity_at. A - before the name reverses an order. limit 0 to 200 (default 50), and 1 to 100 (default 20) with include=thread, and offset; limit=0 gives the counts alone. {items, total, limit, offset, waiting_on_human, waiting_on_agent, as_of}: total counts the rows the filters keep (under source=, one per question block, so an ask two blocks hold counts twice), and waiting_on_human and waiting_on_agent the open ones among them by whose turn it is. With waiting_on=me, waiting_on_human leaves out the asks that the caller put off to a later time, which total counts. as_of is the database time the read was made at, or the past time that it answers. Dispatch-As-Of gives that time too, so as_of= with the time of the first page reads the other pages of a list that a past time serves as the list stood then. The ETag leaves as_of out, so If-None-Match answers 304 while the rows and the counts stay as they are. 404 ISSUE_NOT_FOUND or ARTIFACT_NOT_FOUND; a file of an agent's conversation and an empty participant are 400 INVALID_INPUT. At a past time, for all: At a cut the list holds the asks that were open then, of one project (one project=) or of one agent (agent=), each at its newest state event at or before the cut, with its newest reply then; include=thread gives each thread as it stood at the cut. total, waiting_on_human and waiting_on_agent count the asks open then, and as_of is the cut. created_at, the oldest first, is the one order: every other sort is 400 AS_OF_NOT_SERVED, and so are waiting_on, kind, source, ids, from, to, a state other than open, and a request that names neither a project nor an agent, both, or more than one project. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/referenced_by_count, /items/*/revision, /items/*/options/*/id, /items/*/answer/id, /items/*/waiting_on_person, /items/*/approval/documents, /items/*/anchor/block_id, /items/*/rewrite, /items/*/question, /items/*/options, /items/*/multiple, /items/*/urgency, /items/*/question_tree, /items/*/thread/route_status, /items/*/thread/route_holder, /items/*/thread/route_status_reason, /items/*/thread/replies/*/body, /items/*/thread/replies/*/reply_block/text, /items/*/thread/replies/*/reply_block/removed, /items/*/thread/replies/*/reply_block/text_tree, /items/*/thread/replies/*/deliveries/*/state, /items/*/thread/replies/*/deliveries/*/reply_id, /items/*/thread/replies/*/deliveries/*/envelope_id, /items/*/thread/replies/*/deliveries/*/resolve_error, /items/*/thread/replies/*/deliveries/*/created_at, /items/*/thread/replies/*/deliveries/*/delivery, /items/*/thread/replies/*/deliveries/*/session_id, /items/*/thread/replies/*/anchor/orphaned, /items/*/thread/replies/*/anchor/block_id, /items/*/mark/snoozed_until. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id. At a past time, for artifact: At a cut the list holds the project document's asks that existed then, each at its newest state event at or before the cut, with its newest reply at the cut, and total counts them. include=thread gives each thread as it stood at the cut. An issue's document is 400 AS_OF_NOT_SERVED at a cut: issue= lists every ask of the issue, each naming its document in block_artifact.id, else in anchor.artifact_id. So is include=mark. created_at, the oldest first, is the one order: every other sort is 400 AS_OF_NOT_SERVED. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/referenced_by_count, /items/*/revision, /items/*/options/*/id, /items/*/answer/id, /items/*/waiting_on_person, /items/*/approval/documents, /items/*/anchor/block_id, /items/*/rewrite, /items/*/question, /items/*/options, /items/*/multiple, /items/*/urgency, /items/*/question_tree, /items/*/thread/route_status, /items/*/thread/route_holder, /items/*/thread/route_status_reason, /items/*/thread/replies/*/body, /items/*/thread/replies/*/reply_block/text, /items/*/thread/replies/*/reply_block/removed, /items/*/thread/replies/*/reply_block/text_tree, /items/*/thread/replies/*/deliveries/*/state, /items/*/thread/replies/*/deliveries/*/reply_id, /items/*/thread/replies/*/deliveries/*/envelope_id, /items/*/thread/replies/*/deliveries/*/resolve_error, /items/*/thread/replies/*/deliveries/*/created_at, /items/*/thread/replies/*/deliveries/*/delivery, /items/*/thread/replies/*/deliveries/*/session_id, /items/*/thread/replies/*/anchor/orphaned, /items/*/thread/replies/*/anchor/block_id. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id. At a past time, for issue: At a cut the list holds the issue's asks that existed then, each at its newest state event at or before the cut, with its newest reply then; state keeps those in the state then, and total counts them. include=thread gives each thread as it stood at the cut. An issue made after the cut is 404 ISSUE_NOT_FOUND. created_at, the oldest first, is the one order: every other sort is 400 AS_OF_NOT_SERVED, and so is participant. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/referenced_by_count, /items/*/revision, /items/*/options/*/id, /items/*/answer/id, /items/*/waiting_on_person, /items/*/approval/documents, /items/*/anchor/block_id, /items/*/rewrite, /items/*/question, /items/*/options, /items/*/multiple, /items/*/urgency, /items/*/question_tree, /items/*/thread/route_status, /items/*/thread/route_holder, /items/*/thread/route_status_reason, /items/*/thread/replies/*/body, /items/*/thread/replies/*/reply_block/text, /items/*/thread/replies/*/reply_block/removed, /items/*/thread/replies/*/reply_block/text_tree, /items/*/thread/replies/*/deliveries/*/state, /items/*/thread/replies/*/deliveries/*/reply_id, /items/*/thread/replies/*/deliveries/*/envelope_id, /items/*/thread/replies/*/deliveries/*/resolve_error, /items/*/thread/replies/*/deliveries/*/created_at, /items/*/thread/replies/*/deliveries/*/delivery, /items/*/thread/replies/*/deliveries/*/session_id, /items/*/thread/replies/*/anchor/orphaned, /items/*/thread/replies/*/anchor/block_id, /items/*/mark/snoozed_until. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
     "operationId": "getApiV2Asks",
     "parameters": [
-      {
-        "name": "as_of",
-        "in": "query",
-        "schema": {
-          "type": "string"
-        }
-      },
-      {
-        "name": "limit",
-        "in": "query",
-        "description": "1 to 20 (default 20) with include=thread, which renders each listed row.",
-        "schema": {
-          "default": 50,
-          "maximum": 200,
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      {
-        "name": "offset",
-        "in": "query",
-        "schema": {
-          "default": 0,
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      {
-        "name": "state",
-        "in": "query",
-        "schema": {
-          "enum": [
-            "open",
-            "answered",
-            "resolved",
-            "all"
-          ],
-          "type": "string"
-        }
-      },
       {
         "name": "project",
         "in": "query",
@@ -68,11 +28,33 @@
         }
       },
       {
-        "name": "author_session",
+        "name": "agent",
         "in": "query",
         "schema": {
           "type": "string"
         }
+      },
+      {
+        "name": "kind",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "question",
+            "approval"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "ids",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-comma-list": true
       },
       {
         "name": "source",
@@ -98,33 +80,97 @@
         }
       },
       {
+        "name": "participant",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "as_of",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "limit",
+        "in": "query",
+        "description": "1 to 100 (default 20) with include=thread, which renders each listed row.",
+        "schema": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "sort",
+        "in": "query",
+        "schema": {
+          "default": "created_at",
+          "enum": [
+            "created_at",
+            "-created_at",
+            "priority",
+            "-priority",
+            "last_activity_at",
+            "-last_activity_at"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "state",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "open",
+            "answered",
+            "resolved",
+            "all"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "issue",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "artifact",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
         "name": "include",
         "in": "query",
         "schema": {
           "items": {
             "enum": [
               "thread",
-              "mark"
+              "mark",
+              "issue_open"
             ],
             "type": "string"
           },
           "type": "array"
         },
         "x-comma-list": true
-      },
-      {
-        "name": "sort",
-        "in": "query",
-        "schema": {
-          "default": "priority",
-          "enum": [
-            "priority",
-            "-priority",
-            "created_at",
-            "-created_at"
-          ],
-          "type": "string"
-        }
       },
       {
         "name": "session",
@@ -170,6 +216,18 @@
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/AskListV2"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
             }
           }
         }
@@ -254,33 +312,65 @@
       }
     },
     "x-auth": "any",
-    "x-authorities": [
-      {
-        "in": "query",
-        "name": "waiting_on",
-        "value": "me",
-        "scopes": [
-          "person"
+    "x-cases": {
+      "all": {
+        "x-auth": "any",
+        "x-authorities": [
+          {
+            "in": "query",
+            "name": "waiting_on",
+            "value": "me",
+            "scopes": [
+              "person"
+            ]
+          },
+          {
+            "in": "query",
+            "name": "include",
+            "value": "mark",
+            "scopes": [
+              "person"
+            ]
+          }
         ]
       },
-      {
-        "in": "query",
-        "name": "include",
-        "value": "mark",
-        "scopes": [
-          "person"
+      "artifact": {
+        "x-auth": "any",
+        "x-authorities": [
+          {
+            "in": "query",
+            "name": "include",
+            "value": "mark",
+            "scopes": [
+              "person"
+            ]
+          }
+        ]
+      },
+      "issue": {
+        "x-auth": "any",
+        "x-authorities": [
+          {
+            "in": "query",
+            "name": "include",
+            "value": "mark",
+            "scopes": [
+              "person"
+            ]
+          }
         ]
       }
-    ],
+    },
     "x-list": {
       "default_limit": 50,
       "max_limit": 200,
-      "min_limit": 1
+      "min_limit": 0
     },
     "x-refusal-codes": {
       "ACTOR_SESSION_MISMATCH": 403,
       "APPROVE_ONLY_TOKEN": 403,
       "ARTIFACT_DELETED": 410,
+      "ARTIFACT_NOT_FOUND": 404,
       "ASSIGNEE_NOT_ALLOWED": 400,
       "AS_OF_NOT_SERVED": 400,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -294,10 +384,14 @@
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
       "INVALID_AS_OF": 400,
+      "INVALID_BODY": 400,
+      "INVALID_INPUT": 400,
+      "INVALID_KIND": 400,
       "INVALID_LIMIT": 400,
       "INVALID_OFFSET": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
+      "ISSUE_NOT_FOUND": 404,
       "NOT_FOUND": 404,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,

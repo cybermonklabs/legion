@@ -35,6 +35,8 @@ type Kit interface {
 	// Decode reads the JSON body of a request into input.
 	Decode(r *http.Request, input any) error
 	Answer(w http.ResponseWriter, status int, body any)
+	// AnswerTagged answers with body, or 304 to a caller who holds it, whose as_of may be of an earlier read.
+	AnswerTagged(w http.ResponseWriter, r *http.Request, body any)
 	Refuse(w http.ResponseWriter, r *http.Request, err error)
 	// LogUnread logs why what could not be read, which the refusal with code leaves unsaid.
 	LogUnread(r *http.Request, what string, code apicode.Code, err error)

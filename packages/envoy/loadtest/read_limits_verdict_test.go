@@ -342,7 +342,7 @@ func TestTheVerdictRoutesEachLineAsTheServerDoes(t *testing.T) {
 func TestTheReadLimitsVerdictNamesEachRouteAtTheFloor(t *testing.T) {
 	t.Parallel()
 	const (
-		openProject, openSession = "agent GET /api/v2/asks?state=open&project={project}", "person GET /api/v2/asks?state=open&author_session=ses-ask-seed"
+		openProject, openSession = "agent GET /api/v2/asks?state=open&project={project}", "person GET /api/v2/asks?state=open&agent=ses-ask-seed"
 		comment                  = "agent GET /api/v2/comments/{comment_id}"
 	)
 	v := newVerdictWitness(t)

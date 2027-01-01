@@ -60,9 +60,9 @@ func TestTheV2InboxReadsTheThreadsOfItsPageAlone(t *testing.T) {
 					t.Errorf("page has %d items, limit %d, offset %d; want %d items, limit %d, offset %d",
 						len(page.Items), page.Limit, page.Offset, pageSize, pageSize, form.offset)
 				}
-				if page.Total != len(ids) || page.Count != len(ids) || page.WaitingOnHuman != human || page.WaitingOnAgent != len(ids)-human {
-					t.Errorf("total/count/waiting_on_human/waiting_on_agent = %d/%d/%d/%d, want %d/%d/%d/%d",
-						page.Total, page.Count, page.WaitingOnHuman, page.WaitingOnAgent, len(ids), len(ids), human, len(ids)-human)
+				if page.Total != len(ids) || page.WaitingOnHuman != human || page.WaitingOnAgent != len(ids)-human {
+					t.Errorf("total/waiting_on_human/waiting_on_agent = %d/%d/%d, want %d/%d/%d",
+						page.Total, page.WaitingOnHuman, page.WaitingOnAgent, len(ids), human, len(ids)-human)
 				}
 				gotIDs := make([]string, 0, len(page.Items))
 				for _, item := range page.Items {
@@ -80,9 +80,9 @@ func TestTheV2InboxReadsTheThreadsOfItsPageAlone(t *testing.T) {
 		}
 	}
 
-	response, _ := rig.Request(t, target+"&limit=21", false)
+	response, _ := rig.Request(t, target+"&limit=101", false)
 	if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_LIMIT" {
-		t.Errorf("limit=21 answered %d %s, want 400 INVALID_LIMIT", response.Code, response.Body.String())
+		t.Errorf("limit=101 answered %d %s, want 400 INVALID_LIMIT", response.Code, response.Body.String())
 	}
 }
 
@@ -149,8 +149,7 @@ func requireV2InboxPageReads(t *testing.T, trips []storetest.RoundTrip, names ma
 
 type v2InboxPageAsk struct {
 	id, person string
-	priority   int
-	activity   time.Time
+	created    time.Time
 	agentTurn  bool
 }
 
@@ -198,17 +197,16 @@ func seedV2InboxPage(t *testing.T, database *store.Store) []v2InboxPageAsk {
 				person, askedOf[i] = "bob", "bob"
 			}
 			createdAt[i] = origin.Add(time.Duration(i) * time.Minute)
-			activity := createdAt[i]
 			agentTurn := i%3 == 0
 			if i%3 != 2 {
 				turn := "human"
 				if agentTurn {
 					turn = "agent"
 				}
-				activity = origin.Add(24*time.Hour + time.Duration((issue.size-1-i)/6)*time.Minute)
+				activity := origin.Add(24*time.Hour + time.Duration((issue.size-1-i)/6)*time.Minute)
 				repliedIDs, turns, repliedAt = append(repliedIDs, id), append(turns, turn), append(repliedAt, activity)
 			}
-			seed = append(seed, v2InboxPageAsk{id, person, issue.priority, activity, agentTurn})
+			seed = append(seed, v2InboxPageAsk{id, person, createdAt[i], agentTurn})
 		}
 		apitest.SeedExec(t, database, "open asks and their opened events on "+key, `
 			with opened as (
@@ -229,19 +227,7 @@ func seedV2InboxPage(t *testing.T, database *store.Store) []v2InboxPageAsk {
 			key, repliedIDs, turns, repliedAt)
 	}
 	slices.SortFunc(seed, func(a, b v2InboxPageAsk) int {
-		if byPriority := cmp.Compare(a.priority, b.priority); byPriority != 0 {
-			return byPriority
-		}
-		if a.agentTurn != b.agentTurn {
-			if a.agentTurn {
-				return 1
-			}
-			return -1
-		}
-		if byActivity := b.activity.Compare(a.activity); byActivity != 0 {
-			return byActivity
-		}
-		return cmp.Compare(b.id, a.id)
+		return cmp.Or(a.created.Compare(b.created), cmp.Compare(a.id, b.id))
 	})
 	return seed
 }

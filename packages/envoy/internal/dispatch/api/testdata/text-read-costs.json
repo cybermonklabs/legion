@@ -1158,11 +1158,11 @@
   "GET /api/v2/asks [open with threads] trees": {
     "cold": {
       "statements": 23,
-      "round_trips": 12
+      "round_trips": 11
     },
     "warm": {
       "statements": 23,
-      "round_trips": 7
+      "round_trips": 6
     }
   },
   "GET /api/v2/asks [waiting on a login nobody signed in as] trees": {
@@ -1178,21 +1178,21 @@
   "GET /api/v2/asks [waiting on me] trees": {
     "cold": {
       "statements": 23,
-      "round_trips": 12
+      "round_trips": 11
     },
     "warm": {
       "statements": 23,
-      "round_trips": 7
+      "round_trips": 6
     }
   },
   "GET /api/v2/asks trees": {
     "cold": {
       "statements": 14,
-      "round_trips": 10
+      "round_trips": 8
     },
     "warm": {
       "statements": 14,
-      "round_trips": 6
+      "round_trips": 4
     }
   },
   "GET /api/v2/asks/{id} [a block ask with its thread] trees": {

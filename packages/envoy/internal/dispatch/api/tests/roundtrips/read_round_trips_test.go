@@ -26,7 +26,10 @@ import (
 const (
 	v2AskRoute          = "/api/v2/asks/{id}"
 	v2AskThreadsRoute   = "/api/v2/issues/{key}/ask-threads"
-	oldestAsksForm      = "project=RINB&state=open&sort=created_at&include=thread"
+	urgentAsksForm      = "project=RINB&state=open&sort=priority&include=thread"
+	issueAsksForm       = "issue={key}&include=thread"
+	activeAsksForm      = "issue={key}&sort=-last_activity_at&include=thread"
+	documentAsksForm    = "artifact={id}&include=thread"
 	artifactAsksRoute   = "/api/v1/artifacts/{id}/asks"
 	v2ArtifactAsksRoute = "/api/v2/artifacts/{id}/asks"
 	myThreadsRoute      = "/api/v2/me/threads"
@@ -49,15 +52,16 @@ func (r roundTripRoute) label() string {
 func (r roundTripRoute) Target(c threadCorpus) string {
 	id := c.ask
 	switch r.pattern {
-	case artifactAsksRoute, v2ArtifactAsksRoute:
+	case artifactAsksRoute, v2ArtifactAsksRoute, apitest.V2AsksRoute:
 		id = c.artifact
 	case apitest.V1CommentRoute, apitest.V2CommentRoute:
 		id = c.comment
 	}
-	target := strings.NewReplacer("{key}", c.issue, "{id}", id).Replace(r.pattern)
+	target := r.pattern
 	if r.query != "" {
 		target += "?" + r.query
 	}
+	target = strings.NewReplacer("{key}", c.issue, "{id}", id).Replace(target)
 	return target
 }
 
@@ -97,7 +101,10 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, openAsksRoute, "author_session=session-0123456789abcdef", []apitest.ReadStage{{"asks.ListOpen"}}},
 	{http.MethodGet, apitest.V2AsksRoute, "project=RINB&state=open&include=thread", apitest.V2InboxStages("all")},
 	{http.MethodGet, apitest.V2AsksRoute, "project=RINB&state=open&include=thread&waiting_on=me", apitest.V2InboxStages("me")},
-	{http.MethodGet, apitest.V2AsksRoute, oldestAsksForm, apitest.V2InboxStages("all")},
+	{http.MethodGet, apitest.V2AsksRoute, urgentAsksForm, apitest.V2InboxStages("all")},
+	{http.MethodGet, apitest.V2AsksRoute, issueAsksForm, apitest.V2InboxStages("issue")},
+	{http.MethodGet, apitest.V2AsksRoute, activeAsksForm, apitest.V2InboxStages("issue")},
+	{http.MethodGet, apitest.V2AsksRoute, documentAsksForm, apitest.V2InboxStages("document")},
 	{http.MethodGet, apitest.InboxRoute, "", inboxStages()},
 	{http.MethodGet, apitest.InboxRoute, "assignee=me", inboxStages()},
 	{http.MethodGet, apitest.InboxRoute, "project=RINB", inboxStages()},
@@ -281,7 +288,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 	switch {
 	case r.pattern == apitest.MyRepliesRoute:
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", nil
-	case r.query == activityForm, r.pattern == apitest.V2AsksRoute && r.query != oldestAsksForm:
+	case r.query == activityForm, r.pattern == apitest.V2AsksRoute && (strings.Contains(r.query, "sort=") || strings.Contains(r.query, "waiting_on=")):
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", slices.Concat([]apitest.ReadStage{{apitest.ClockRead}}, apitest.SightGateStages)
 	}
 
@@ -307,12 +314,12 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 		stages[0] = append(stages[0], askAbsences...)
 	case apitest.IssueAsksRoute, artifactAsksRoute, apitest.InboxRoute, apitest.V2AsksRoute:
 		details := 1
-		if r.pattern == apitest.InboxRoute || r.pattern == apitest.V2AsksRoute {
+		if r.pattern == apitest.InboxRoute || r.query == documentAsksForm {
 			details = 2
 		}
 		stages[details] = append(stages[details], askAbsences...)
 	}
-	if r.pattern == apitest.IssueAsksRoute || r.pattern == artifactAsksRoute {
+	if r.pattern == apitest.IssueAsksRoute || r.pattern == artifactAsksRoute || r.pattern == apitest.V2AsksRoute {
 		for i := range stages {
 			stages[i] = slices.DeleteFunc(stages[i], func(statement string) bool {
 				return statement == apitest.BeginSnapshot || statement == apitest.CommitRead

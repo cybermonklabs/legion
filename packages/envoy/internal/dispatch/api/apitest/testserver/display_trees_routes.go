@@ -5,6 +5,7 @@ package testserver
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,9 +29,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func variantsOf(route core.ApiRouteForTest) []apitest.ReadVariant {
+func variantsOf(route core.ApiRouteForTest, target string) []apitest.ReadVariant {
 	variants := []apitest.ReadVariant{{Name: "as the target asks"}}
-	if params := core.ApiRouteShapeForTest(route).Params; params != nil {
+	if params := paramsOfCase(route, target); params != nil {
 		shape := reflect.TypeOf(params)
 		for shape.Kind() == reflect.Pointer {
 			shape = shape.Elem()
@@ -56,6 +57,19 @@ func variantsOf(route core.ApiRouteForTest) []apitest.ReadVariant {
 	return append(variants, apitest.ShapeVariants[route.Method+" "+route.Pattern]...)
 }
 
+func paramsOfCase(route core.ApiRouteForTest, target string) any {
+	params, named := core.ApiRouteShapeForTest(route).Params, -1
+	_, query, _ := strings.Cut(target, "?")
+	sent, _ := url.ParseQuery(query)
+	for _, entry := range route.Entries {
+		missing := slices.ContainsFunc(slices.Collect(maps.Values(entry.Path)), func(field string) bool { return !sent.Has(field) })
+		if !missing && len(entry.Path) > named {
+			params, named = core.ApiRouteShapeForTest(entry.Route).Params, len(entry.Path)
+		}
+	}
+	return params
+}
+
 type storedTextReading struct {
 	at, variant string
 	past        bool
@@ -63,9 +77,8 @@ type storedTextReading struct {
 
 func storedTextReadings(route core.ApiRouteForTest, targets, atTheCut []string, cut string) []storedTextReading {
 	var readings []storedTextReading
-	variants := variantsOf(route)
 	for _, target := range targets {
-		for _, variant := range variants {
+		for _, variant := range variantsOf(route, target) {
 			readings = append(readings, storedTextReading{at: apitest.WithQuery(target, variant.Query), variant: variant.Name})
 		}
 	}
@@ -87,7 +100,8 @@ func storedTextReadings(route core.ApiRouteForTest, targets, atTheCut []string, 
 }
 
 func answersAtACut(route core.ApiRouteForTest) bool {
-	return route.Method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest
+	return route.Method == http.MethodGet && (route.Read.AsOf == core.AsOfAnswersForTest ||
+		slices.ContainsFunc(route.Entries, func(entry core.CaseEntry) bool { return entry.Route.Read.AsOf == core.AsOfAnswersForTest }))
 }
 
 // DriveStoredText reads the route at each target, in every variant of it, and at the cut: at the

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"hash"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -94,6 +96,23 @@ func (s *Server) ListETag(hash hash.Hash, trees bool) string {
 
 func AnswerNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
 	return AnswerTagNotModified(w, r, SightedTag(r.Context(), etag))
+}
+
+// TagOfBody is the tag of an answer's body. At the present it leaves out the as_of that the Dispatch-As-Of header
+// repeats: that time moves with each read, also where everything else stands. At a past time as_of is the time
+// that the request asks for, so it counts.
+func TagOfBody(ctx context.Context, header http.Header, body []byte) string {
+	sum := sha256.New()
+	_, past := asof.CutFrom(ctx)
+	if at := header.Get(contracts.DispatchAsOfHeader); at != "" && !past {
+		member := []byte(`"as_of":"` + at + `"`)
+		if start := bytes.LastIndex(body, member); start >= 0 {
+			sum.Write(body[:start])
+			body = body[start+len(member):]
+		}
+	}
+	sum.Write(body)
+	return QuotedTag(sum.Sum(nil))
 }
 
 // AnswerTagNotModified is AnswerNotModified for a tag that a write takes back in If-Match, so that

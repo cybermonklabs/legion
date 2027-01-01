@@ -196,10 +196,13 @@ func Read(ctx context.Context, q store.Queryer, statement string, args ...any) (
 	return result, nil
 }
 
-// AuthorMatches is the condition that the jsonb actor is the login or session bound at $2.
-func AuthorMatches(actor string) string {
+// AuthorMatches is WrittenBy for the login or session bound at $2.
+func AuthorMatches(actor string) string { return WrittenBy(actor, `$2`) }
+
+// WrittenBy is the condition that the jsonb actor is the login or session bound at who.
+func WrittenBy(actor, who string) string {
 	return fmt.Sprintf(`(case %[1]s->>'kind'
-  when 'user' then user_threads_login(%[1]s->>'id') = user_threads_login($2)
-  when 'session' then %[1]s->>'id' = $2
-  else false end)`, actor)
+  when 'user' then user_threads_login(%[1]s->>'id') = user_threads_login(%[2]s)
+  when 'session' then %[1]s->>'id' = %[2]s
+  else false end)`, actor, who)
 }

@@ -209,6 +209,15 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 		return []string{url.Values{"kind": {"artifact"}, "id": {of.Document}}.Encode(), url.Values{"kind": {"ask"}, "id": {of.Ask}}.Encode()}
 	case strings.HasSuffix(pattern, "/reference-targets"):
 		return []string{url.Values{"ref": {"dispatch://" + of.Issue, "dispatch://" + of.Issue + "/comment/" + of.Comment}}.Encode()}
+	case pattern == "/api/v2/asks":
+		spec, _ := f.driveValue("spec", of)
+		queries := []string{"artifact=" + of.Document + "&include=thread,mark", "artifact=" + spec + "&include=thread,mark,issue_open"}
+		for _, issue := range append([]string{of.Issue}, f.PlantedIDs["issue"]...) {
+			if core.LegionProjectOf(issue) == of.Key {
+				queries = append(queries, "include=thread,mark&state=all&issue="+issue)
+			}
+		}
+		return queries
 	case pattern == "/api/v2/issues/{key}/nodes":
 		return []string{"state=" + graphstore.StateProposed}
 	case strings.HasSuffix(pattern, "/block-links"):

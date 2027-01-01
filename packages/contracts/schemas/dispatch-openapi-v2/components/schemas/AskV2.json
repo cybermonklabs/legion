@@ -115,6 +115,9 @@
     "kind": {
       "type": "string"
     },
+    "last_activity_at": {
+      "type": "string"
+    },
     "last_reply": {
       "anyOf": [
         {

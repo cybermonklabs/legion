@@ -57,7 +57,7 @@ func askReadTourSteps() []TourStep {
 						"/api/v2/me/inbox?type=question", "/api/v2/me/inbox?type=approval", "/api/v2/me/inbox?type=thread", "/api/v2/me/inbox?type=decision",
 						"/api/v2/me/inbox?issue=" + issue.Key, "/api/v2/me/inbox?artifact=" + issue.Document, "/api/v2/me/inbox?shape=counts",
 						"/api/v2/me/inbox?waiting_on=me", "/api/v2/me/inbox?waiting_on=agent", "/api/v2/me/inbox?waiting_on=" + login, "/api/v1/inbox?assignee=all",
-						"/api/v1/inbox?assignee=" + login, "/api/v1/inbox?project=" + project, "/api/v2/asks?state=all&author_session=" + apitest.TourSession,
+						"/api/v1/inbox?assignee=" + login, "/api/v1/inbox?project=" + project, "/api/v2/asks?state=all&agent=" + apitest.TourSession,
 						"/api/v2/asks?waiting_on=" + login, "/api/v2/asks?waiting_on=none", "/api/v2/asks?" + span.Encode(),
 					} {
 						apitest.OutsidePerson(login).Send(t, tour.Handler, http.MethodGet, target, nil)

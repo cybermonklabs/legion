@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// List is a request for asks across the projects that its caller reads.
+// List is a request for asks across the projects that its caller reads, or for those of one place.
 type List struct {
 	Filter asks.Filter
 	// Source, where set, narrows the list to the questions in the blocks of the document that the
@@ -42,7 +42,8 @@ type Listed struct {
 	Questions []displaymodel.ReferenceQuestion
 }
 
-// List reads asks. caller is who asks, with the credential that says what they may see.
+// List reads asks. caller is who asks, with the credential that says what they may see. A count of no place
+// is one statement, which needs no snapshot.
 func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed, error) {
 	who := caller.Recorded()
 	credential, err := access.CredentialArgument(caller)
@@ -50,33 +51,70 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 		return Listed{}, err
 	}
 	var listed Listed
-	listed.Shown, err = a.Snapshot(ctx, func(tx store.Tx, withoutRoutes bool) (Shown, error) {
-		page, show := &list.Page, list.Show
-		show.AsOf, show.WithoutRoutes = &listed.AsOf, withoutRoutes
-		if source := list.Source; source != nil {
-			page = nil
-			first := &store.ReadBatch{}
-			queueAsOf(ctx, first, show.AsOf)
-			if err := a.Reads.InRead(tx).Send(ctx, first); err != nil {
+	reader, source := asks.Reader{Who: who, Snoozes: list.Snoozes}, list.Source
+	switch place := list.Filter.Place; {
+	case source != nil:
+	case list.Filter.IDs != nil && len(list.Filter.IDs) == 0:
+		alone := &store.ReadBatch{}
+		queueAsOf(ctx, alone, &listed.AsOf)
+		return listed, a.Reads.Send(ctx, alone)
+	case place == nil && list.Page.Limit == 0:
+		first := &store.ReadBatch{}
+		queueAsOf(ctx, first, &listed.AsOf)
+		listed.Shown, err = a.show(ctx, a.Reads, first, reader, asks.Across(credential, list.Filter, &list.Page), Showing{})
+		return listed, err
+	case place != nil && place.Document != "":
+		listed.Shown, err = a.showOver(ctx, asks.Case{}, list.Show, func(reads *asks.Reads, show Showing) (Shown, error) {
+			first, filter := &store.ReadBatch{}, list.Filter
+			queueAsOf(ctx, first, &listed.AsOf)
+			var seen *model.Viewer
+			if err := show.Held(first, func(viewer model.Viewer) { seen = &viewer }); err != nil {
 				return Shown{}, err
 			}
-			show.AsOf = nil
-			viewer, err := access.Resolve(ctx, tx, caller)
+			document, err := reads.ReadDocument(ctx, first, *place)
 			if err != nil {
 				return Shown{}, err
 			}
-			access.KeepReader(ctx, viewer)
-			if listed.Document, listed.Questions, err = a.questionsOf(ctx, tx, viewer, who, *source); err != nil {
-				return Shown{}, err
-			}
-			list.Filter.IDs = make([]string, 0, len(listed.Questions))
-			for _, question := range listed.Questions {
-				if !slices.Contains(list.Filter.IDs, question.Ask) {
-					list.Filter.IDs = append(list.Filter.IDs, question.Ask)
+			filter.Place, show.Held = &document, func(_ *store.ReadBatch, give func(model.Viewer)) error {
+				if seen != nil {
+					give(*seen)
 				}
+				return nil
+			}
+			return a.show(ctx, reads, &store.ReadBatch{}, reader, asks.Across(credential, filter, &list.Page), show)
+		})
+		return listed, err
+	default:
+		listed.Shown, err = a.showOver(ctx, asks.Case{}, list.Show, func(reads *asks.Reads, show Showing) (Shown, error) {
+			first := &store.ReadBatch{}
+			queueAsOf(ctx, first, &listed.AsOf)
+			return a.show(ctx, reads, first, reader, asks.Across(credential, list.Filter, &list.Page), show)
+		})
+		return listed, err
+	}
+	listed.Shown, err = a.Snapshot(ctx, func(tx store.Tx, withoutRoutes bool) (Shown, error) {
+		first := &store.ReadBatch{}
+		queueAsOf(ctx, first, &listed.AsOf)
+		if err := a.Reads.InRead(tx).Send(ctx, first); err != nil {
+			return Shown{}, err
+		}
+		viewer, err := access.Resolve(ctx, tx, caller)
+		if err != nil {
+			return Shown{}, err
+		}
+		access.KeepReader(ctx, viewer)
+		if listed.Document, listed.Questions, err = a.questionsOf(ctx, tx, viewer, who, *source); err != nil {
+			return Shown{}, err
+		}
+		list.Filter.IDs = make([]string, 0, len(listed.Questions))
+		for _, question := range listed.Questions {
+			if !slices.Contains(list.Filter.IDs, question.Ask) {
+				list.Filter.IDs = append(list.Filter.IDs, question.Ask)
 			}
 		}
-		return a.Show(ctx, tx, asks.Reader{Who: who, Snoozes: list.Snoozes}, asks.Across(credential, list.Filter, page), show)
+		show := list.Show
+		show.WithoutRoutes = withoutRoutes
+		return a.Show(ctx, tx, reader, asks.Across(credential, list.Filter, nil), show)
 	})
 	return listed, err
 }

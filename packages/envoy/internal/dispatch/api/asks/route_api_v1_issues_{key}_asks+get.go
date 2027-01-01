@@ -26,7 +26,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, w http.ResponseWriter, r *http.Request) {
 		(&Server{Server: s}).listIssueAsks(w, r)
 	},
-	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/asks").ThreadsAt("/issues/{key}/ask-threads"),
+	Successor: core.SuccessorIs(http.MethodGet, "/asks?issue={key}").ThreadsAt("/asks?issue={key}&sort=-last_activity_at"),
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the asks that existed then, each at its newest state event at or before the cut, with its newest reply at the cut. ?thread=1 gives each thread as it stood at the cut. " + core.AsOfThreadPageAtACut},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: []displaymodel.IssueAskRow{}, Params: issueAsksQuery{},

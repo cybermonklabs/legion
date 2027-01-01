@@ -32,10 +32,10 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 		"GET /api/v2/artifacts/{id}/asks":        {"limit=200": {3630, 60}, "": {3.5, 0}, "include=thread": {3.5, 0}},
 		"GET /api/v2/artifacts/{id}/subscribers": {"limit=200": {14, 14}},
 		"GET /api/v2/asks": {
-			"state=open&project={project}&limit=200":           {10582.5 + 11975, 11630},
-			"state=open&author_session=ses-ask-seed&limit=200": {10582.5, 0},
-			"state=open&include=thread":                        {16.5, 0},
-			"state=open&include=thread&waiting_on=me":          {16.5, 0},
+			"state=open&project={project}&limit=200":  {10582.5 + 11975, 11630},
+			"state=open&agent=ses-ask-seed&limit=200": {10582.5, 0},
+			"state=open&include=thread":               {16.5, 0},
+			"state=open&include=thread&waiting_on=me": {16.5, 0},
 		},
 		"GET /api/v2/asks/{id}":                {"include=thread": {178380 + 13.5 - 153, 169215 - 153}, "": {13.5, 0}},
 		"GET /api/v2/comments/{id}":            {"": {135420 + 6 - 5, 82140 - 5}, "include=blocks": {6, 0}},
@@ -214,7 +214,7 @@ const floorMix = `# route=GET /api/v2/asks
 # requests_per_day=4000
 7201.500313 agent agent GET /api/v2/asks?state=open&project={project}
 # requests_per_day=799
-1438.499687 agent agent GET /api/v2/asks?state=open&author_session=ses-ask-seed
+1438.499687 agent agent GET /api/v2/asks?state=open&agent=ses-ask-seed
 
 # route=GET /api/v2/comments/{id}
 # requests_per_day=4800

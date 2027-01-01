@@ -106,18 +106,18 @@ func TestAskReplyTurnDecidesWhoTheAskWaitsOn(t *testing.T) {
 	}
 }
 
-func openAskRows(t *testing.T, handler http.Handler) []apitest.TurnAskRow {
+func openAskRows(t *testing.T, handler http.Handler, query string) []apitest.TurnAskRow {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks"+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list the open asks: status=%d body=%s", response.Code, response.Body.String())
 	}
 	return apitest.DecodeBody[core.PageForTest[apitest.TurnAskRow]](t, response).Items
 }
 
-// The list of open asks groups them by whose turn it is, not by who replied last: a progress
-// note keeps its ask with the human-replied ones under "waiting on agents".
-func TestOpenAsksGroupAProgressNotedAskWithThoseWaitingOnAgents(t *testing.T) {
+// The list of open asks says whose turn each waits on, not who replied last: a progress note keeps
+// its ask with the human-replied ones, waiting on an agent. Whose turn it is moves no ask in the list.
+func TestOpenAsksSayThatAProgressNotedAskWaitsOnAnAgent(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Inbox turns", "spec")
@@ -128,16 +128,15 @@ func TestOpenAsksGroupAProgressNotedAskWithThoseWaitingOnAgents(t *testing.T) {
 	}); response.Code != http.StatusCreated {
 		t.Fatalf("progress note: status=%d body=%s", response.Code, response.Body.String())
 	}
-	rows := openAskRows(t, handler)
-	if len(rows) != 2 || rows[0].ID != fresh || rows[0].WaitingOn != "human" || rows[1].ID != noted || rows[1].WaitingOn != "agent" {
-		t.Fatalf("open asks = %#v, want the fresh ask (waiting on human) before the noted one (waiting on agent)", rows)
+	rows := openAskRows(t, handler, "")
+	if len(rows) != 2 || rows[0].ID != noted || rows[0].WaitingOn != "agent" || rows[1].ID != fresh || rows[1].WaitingOn != "human" {
+		t.Fatalf("open asks = %#v, want the noted ask (waiting on agent) and then the fresh one (waiting on human)", rows)
 	}
 }
 
-// Priority outranks whose turn it is: the list of open asks orders every row by the owning
-// issue's priority (unset last) and only then puts the human-turn asks before the
-// agent-turn ones, so a P0 ask an agent is still working on sits above a P2 ask
-// nobody has answered.
+// Priority outranks whose turn it is: under sort=priority the list of open asks orders every row by
+// the priority that the owning issue has or takes from an issue above it (unset last) and only then by
+// age, so a P0 ask an agent is still working on sits above a P2 ask nobody has answered.
 func TestOpenAsksOrderByPriorityBeforeWhoseTurn(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -183,16 +182,21 @@ func TestOpenAsksOrderByPriorityBeforeWhoseTurn(t *testing.T) {
 	p0Issue := createIssue("P0 issue", 0)
 	p0Agent := testserver.OpenTurnAsk(t, handler, p0Issue, "P0, waiting on agent")
 	progressNote(p0Issue, p0Agent)
+	underP0 := createIssue("Unset issue under P0", nil)
+	apitest.RequireTaken(t, "put an issue under the P0 one", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+underP0,
+		map[string]any{"parent": p0Issue}, "alice"), http.StatusOK)
+	testserver.OpenTurnAsk(t, handler, underP0, "Under P0, waiting on human")
 
-	rows := openAskRows(t, handler)
+	rows := openAskRows(t, handler, "?sort=priority")
 	got := make([]string, 0, len(rows))
 	for _, row := range rows {
 		got = append(got, row.Question+" ("+row.WaitingOn+")")
 	}
 	want := []string{
 		"P0, waiting on agent (agent)",
-		"P2, waiting on human (human)",
+		"Under P0, waiting on human (human)",
 		"P2, waiting on agent (agent)",
+		"P2, waiting on human (human)",
 		"Unset, waiting on human (human)",
 	}
 	if strings.Join(got, "; ") != strings.Join(want, "; ") {
@@ -357,10 +361,17 @@ func TestAReplyThatWaitedForTheOwnerRowIsTheNewest(t *testing.T) {
 				t.Fatalf("ask replies = %#v, want the human's reply %s then the agent's %s", replies, humanReplyID, reply.ID)
 			}
 
-			rows := openAskRows(t, handler)
-			if len(rows) != 2 || rows[0].ID != askID || rows[0].WaitingOn != "human" || rows[0].LastReply == nil ||
-				rows[0].LastReply.Author.ID != path.author || rows[1].ID != otherAskID || rows[1].WaitingOn != "human" {
-				t.Fatalf("open asks = %#v, want %s (waiting on human after %s's reply) above %s", rows, askID, path.author, otherAskID)
+			active := func(key string) apitest.TurnAskRow {
+				rows := openAskRows(t, handler, "?issue="+key+"&state=open&sort=-last_activity_at")
+				if len(rows) != 1 || rows[0].LastActivityAt == "" {
+					t.Fatalf("the open asks of %s = %#v, want one with its last activity", key, rows)
+				}
+				return rows[0]
+			}
+			raced, answered := active(issue.Key), active(other.Key)
+			if raced.ID != askID || raced.WaitingOn != "human" || raced.LastReply == nil || raced.LastReply.Author.ID != path.author ||
+				answered.ID != otherAskID || answered.WaitingOn != "human" || raced.LastActivityAt <= answered.LastActivityAt {
+				t.Fatalf("open asks = %#v and %#v, want %s (waiting on human after %s's reply) active later than %s", raced, answered, askID, path.author, otherAskID)
 			}
 		})
 	}

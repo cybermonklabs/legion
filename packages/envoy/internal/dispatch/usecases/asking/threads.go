@@ -33,7 +33,6 @@ type Showing struct {
 	// Held queues the refusal that the request reads before the asks in the same round trip. Its error
 	// wins over theirs. It may be nil.
 	Held Held
-	AsOf *time.Time
 	// Beside queues what else the request reads of the asks that were found. It may be nil.
 	Beside func(b *store.ReadBatch, answer *asks.Answer)
 	// Threads asks for what followed each ask, and Answers for every answer that it was given.
@@ -62,16 +61,22 @@ type Shown struct {
 // show.
 func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks.Case, show Showing) (Shown, error) {
 	if tx != nil {
-		return a.show(ctx, a.Reads.InRead(tx), reader, c, show)
+		return a.show(ctx, a.Reads.InRead(tx), &store.ReadBatch{}, reader, c, show)
 	}
 	if show.Held != nil {
 		c = c.Judged()
 	}
+	return a.showOver(ctx, c, show, func(reads *asks.Reads, show Showing) (Shown, error) {
+		return a.show(ctx, reads, &store.ReadBatch{}, reader, c, show)
+	})
+}
+
+func (a *Asks) showOver(ctx context.Context, c asks.Case, show Showing, read func(reads *asks.Reads, show Showing) (Shown, error)) (Shown, error) {
 	var shown Shown
 	err := againWithoutRefusedRoutes(func(withoutRoutes bool) error {
 		show.WithoutRoutes = withoutRoutes
 		return a.Reads.OverSnapshot(ctx, c, show.Threads, func(reads *asks.Reads) (err error) {
-			shown, err = a.show(ctx, reads, reader, c, show)
+			shown, err = read(reads, show)
 			return err
 		})
 	})
@@ -81,11 +86,7 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 	return shown, err
 }
 
-func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, c asks.Case, show Showing) (Shown, error) {
-	first := &store.ReadBatch{}
-	if show.AsOf != nil {
-		queueAsOf(ctx, first, show.AsOf)
-	}
+func (a *Asks) show(ctx context.Context, reads *asks.Reads, first *store.ReadBatch, reader asks.Reader, c asks.Case, show Showing) (Shown, error) {
 	var seen *model.Viewer
 	if show.Held != nil {
 		if err := show.Held(first, func(viewer model.Viewer) { seen = &viewer }); err != nil {

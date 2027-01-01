@@ -22,10 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type pastAsks struct {
@@ -229,6 +231,122 @@ func TestOneAskAtACutOnV2IsWhatV1Answers(t *testing.T) {
 	}
 }
 
+// TestAnIssuesAsksAtACutOnV2AreWhatV1Answers: in each state the list of an issue's asks at a past
+// time is the old route's, in its order, and its pages and total are those of that time.
+func TestAnIssuesAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
+	t.Parallel()
+	w := newPastAsks(t, "ASVI")
+	open := []string{w.answered, w.edited, w.replied, w.anchored, w.resolved}
+	all := []string{w.answered, w.edited, w.replied, w.anchored, w.closedBefore, w.resolvedBefore, w.resolved}
+	for state, want := range map[string][]string{"all": all, "open": open, "answered": {w.closedBefore}, "resolved": {w.resolvedBefore}} {
+		t.Run(state, func(t *testing.T) {
+			target := "/api/v2/asks?issue=" + w.issue + "&include=thread&state=" + state
+			read, _ := w.ReadAt(t, target, w.cut)
+			page := read.(map[string]any)
+			items, _ := page["items"].([]any)
+			if ids := idsOf(items); !slices.Equal(ids, want) || page["total"] != number(len(want)) {
+				t.Fatalf("the asks at the cut are %v of %v, want %v and their number", ids, page["total"], want)
+			}
+			ofOldRoute := state
+			if state == "resolved" {
+				ofOldRoute = "all"
+			}
+			for _, trees := range []bool{true, false} {
+				_, old, leftOld := answerAtCut(t, w.Handler, "/api/v1/issues/"+w.issue+"/asks?thread=1&state="+ofOldRoute, w.cut, trees)
+				_, read, left := answerAtCut(t, w.Handler, target, w.cut, trees)
+				was := slices.DeleteFunc(old.([]any), func(ask any) bool { return !slices.Contains(want, ask.(map[string]any)["id"].(string)) })
+				requireSameRows(t, was, read.(map[string]any)["items"].([]any))
+				if state == ofOldRoute {
+					requireSameLeftOut(t, "the list", leftOld, left, func(pointer string) string { return "/items" + pointer })
+				}
+			}
+			w.requirePages(t, target, items, len(want))
+		})
+	}
+	_, left := w.ReadAt(t, "/api/v2/asks?include=mark&issue="+w.issue, w.cut)
+	if !slices.Contains(left, "/items/*/mark/snoozed_until") {
+		t.Errorf("the marks at the cut leave out %v, want /items/*/mark/snoozed_until among them", left)
+	}
+}
+
+// TestTheAsksOfAnIssueAndOfADocumentAtACutAreThoseOfTheirOldListsInEachState: in each state that the list takes, the
+// asks of an issue and those of a project's document at a past time are the ones that their old lists hold in that state,
+// in the same order and with the same members. At the present each of these lists is another.
+func TestTheAsksOfAnIssueAndOfADocumentAtACutAreThoseOfTheirOldListsInEachState(t *testing.T) {
+	t.Parallel()
+	w, takeCut := testserver.NewAsOfThreadWorld(t, "ASVE")
+	document := apitest.AsOfUpload(t, w.Handler, "/api/v1/projects/ASVE", "plan.md", "# Plan\n\nThe plan.\n").ID
+	places := map[string]string{"issue=" + w.Issue: "/api/v1/issues/" + w.Issue + "/asks", "artifact=" + document: "/api/v1/artifacts/" + document + "/asks"}
+	end := func(ask, how string) {
+		t.Helper()
+		if how == "answered" {
+			apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"text": "Yes."}, "alice")
+			return
+		}
+		apitest.AsOfSessionWrite(t, w.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", map[string]any{"kind": how, "reason": "Not needed."})
+	}
+	open := func(old, question string) string {
+		t.Helper()
+		return apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, w.Handler, http.MethodPost, old, map[string]any{"question": question})).ID
+	}
+	later, stood := map[string]string{}, map[string]map[string][]string{}
+	for place, old := range places {
+		stood[place] = map[string][]string{}
+		for _, one := range []struct{ state, before, after string }{
+			{"open", "", ""}, {"answered", "answered", ""}, {"resolved", "resolved", ""}, {"resolved", "retracted", ""},
+			{"open", "", "answered"}, {"open", "", "resolved"}, {"open", "", "retracted"},
+		} {
+			ask := open(old, "Is it "+one.before+" and then "+one.after+"?")
+			stood[place][one.state], stood[place]["all"] = append(stood[place][one.state], ask), append(stood[place]["all"], ask)
+			if one.before != "" {
+				end(ask, one.before)
+			}
+			if one.after != "" {
+				later[ask] = one.after
+			}
+		}
+	}
+	cut := takeCut()
+	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(w.Served).Store, cut.Time().Add(time.Millisecond))
+	for ask, how := range later {
+		end(ask, how)
+	}
+	for _, old := range places {
+		open(old, "Opened after the cut?")
+	}
+	w.Settle(t)
+	for place, old := range places {
+		_, all, _ := answerAtCut(t, w.Handler, old, cut, false)
+		for _, state := range append([]string{"all"}, pmdoc.AskStateChoices...) {
+			what := "GET /api/v2/asks?" + place + " in the state " + state
+			was := slices.DeleteFunc(slices.Clone(all.([]any)), func(ask any) bool { return state != "all" && ask.(map[string]any)["state"] != state })
+			list, _ := w.ReadAt(t, "/api/v2/asks?include=thread&"+place+"&state="+state, cut)
+			items := list.(map[string]any)["items"].([]any)
+			if want := stood[place][state]; len(want) == 0 || !slices.Equal(idsOf(was), want) || !slices.Equal(idsOf(items), want) {
+				t.Errorf("%s holds %v at the cut and the old list %v, want %v of both", what, idsOf(items), idsOf(was), want)
+				continue
+			}
+			for index := range was {
+				requireSameMembers(t, what+": ask "+idsOf(items)[index], was[index].(map[string]any), items[index].(map[string]any), append([]string{"thread"}, addedToAskRows...))
+			}
+			if now := w.ReadNow(t, "/api/v2/asks?"+place+"&state="+state).(map[string]any)["items"].([]any); slices.Equal(idsOf(now), idsOf(items)) {
+				t.Errorf("%s holds the same asks now as at the cut, so the cut proves nothing", what)
+			}
+		}
+	}
+}
+
+func requireSameRows(t *testing.T, was, is []any) {
+	t.Helper()
+	if len(was) != len(is) {
+		t.Fatalf("the old route lists %d asks at the cut and the new one %d", len(was), len(is))
+	}
+	for index := range was {
+		row, now := was[index].(map[string]any), is[index].(map[string]any)
+		requireSameMembers(t, "ask "+now["id"].(string), row, now, slices.DeleteFunc(slices.Clone(addedToAskRows), func(member string) bool { return member == "last_reply" }))
+	}
+}
+
 // TestTheOpenAsksAtACutOnV2AreWhatV1Answers: the open asks of a project and those of a session at a
 // past time are the ones of the old route, whose members they give at that time. The counts, the
 // pages and as_of are of that time too.
@@ -238,7 +356,7 @@ func TestTheOpenAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
 	want := []string{w.answered, w.edited, w.replied, w.anchored, w.resolved, w.onProject}
 	for name, scope := range map[string]string{"a project's": "project=ASVL", "a session's": "author_session=" + apitest.SessionActor()["id"].(string)} {
 		t.Run(name, func(t *testing.T) {
-			target := "/api/v2/asks?state=open&sort=created_at&include=thread&" + scope
+			target := "/api/v2/asks?state=open&sort=created_at&include=thread&" + strings.Replace(scope, "author_session", "agent", 1)
 			read, left := w.ReadAt(t, target, w.cut)
 			list := read.(map[string]any)
 			items, _ := list["items"].([]any)
@@ -248,7 +366,7 @@ func TestTheOpenAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
 			if at, _ := list["as_of"].(string); !apitest.NamesInstant(at, w.cut.Time()) {
 				t.Errorf("as_of at the cut is %q, want %s", at, w.cut)
 			}
-			counts := map[string]any{"total": number(6), "count": number(6), "waiting_on_human": number(5), "waiting_on_agent": number(1)}
+			counts := map[string]any{"total": number(6), "waiting_on_human": number(5), "waiting_on_agent": number(1)}
 			for member, value := range counts {
 				if list[member] != value {
 					t.Errorf("%s at the cut is %v, want %v", member, list[member], value)
@@ -328,6 +446,7 @@ func TestAListOfAsksNamesTheTimeToReadItsOtherPagesAt(t *testing.T) {
 		at    string
 	}
 	lists := map[string]string{
+		"asks by issue": "/api/v2/asks?include=thread&issue=" + w.issue,
 		"the open asks": "/api/v2/asks?sort=created_at&include=thread&project=ASVH",
 	}
 	stood := map[string]reading{}
@@ -401,7 +520,7 @@ func TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers(t *testing.T) {
 	const served = "/api/v2/asks?project=ASVF&sort=created_at"
 	day := url.QueryEscape(cut.Time().Add(-24 * time.Hour).Format(time.RFC3339))
 	for _, form := range []struct{ target, named string }{
-		{"/api/v2/asks?project=ASVF", "sort"},
+		{"/api/v2/asks?project=ASVF&sort=-priority", "sort"},
 		{"/api/v2/asks?project=ASVF&sort=priority", "sort"},
 		{"/api/v2/asks?project=ASVF&sort=-created_at", "sort"},
 		{served + "&state=answered", "state=answered"},
@@ -409,16 +528,24 @@ func TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers(t *testing.T) {
 		{served + "&state=all", "state=all"},
 		{served + "&waiting_on=none", "waiting_on"},
 		{served + "&waiting_on=me", "waiting_on"},
+		{served + "&kind=question", "kind"},
 		{served + "&from=" + day, "from"},
 		{served + "&to=" + day, "to"},
+		{served + "&ids=" + uuid.NewString(), "ids"},
 		{"/api/v2/asks?sort=created_at&source=artifact:" + issue.PrimaryArtifactID, "source"},
-		{"/api/v2/asks?sort=created_at", "project, author_session"},
-		{"/api/v2/asks?sort=created_at&project=", "project, author_session"},
-		{served + "&project=ASVG", "project, author_session"},
-		{served + "&author_session=" + apitest.SessionActor()["id"].(string), "project, author_session"},
+		{"/api/v2/asks?sort=created_at", "project, agent"},
+		{"/api/v2/asks?sort=created_at&project=", "project, agent"},
+		{served + "&project=ASVG", "project, agent"},
+		{"/api/v2/asks?issue=" + issue.Key + "&participant=alice", "participant"},
+		{"/api/v2/asks?issue=" + issue.Key + "&sort=-last_activity_at", "sort"},
+		{"/api/v2/asks?issue=" + issue.Key + "&sort=priority", "sort"},
+		{"/api/v2/asks?artifact=" + issue.PrimaryArtifactID, "artifact"},
+		{"/api/v2/asks?artifact=" + issue.PrimaryArtifactID + "&include=issue_open", "artifact"},
+		{"/api/v2/asks?artifact=" + issue.PrimaryArtifactID + "&include=mark", "include=mark"},
+		{served + "&agent=" + apitest.SessionActor()["id"].(string), "project, agent"},
 	} {
 		for what, refusal := range refusalsAtCut(t, rig, reader, token, cut, form.target, form.named) {
-			if form.named == "sort" && !strings.HasSuffix(refusal, "send sort=created_at") {
+			if form.named == "sort" && !strings.Contains(refusal, "the order of created_at, the oldest first") {
 				t.Errorf("%s is refused with %q, want one that names the order it takes", what, refusal)
 			}
 		}
@@ -434,18 +561,165 @@ func TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers(t *testing.T) {
 	}
 }
 
-// TestAnAskMadeAfterTheCutIsMissingOnV2: an ask opened after the cut is the refusal of an ask that is
-// not there.
-func TestAnAskMadeAfterTheCutIsMissingOnV2(t *testing.T) {
+// TestEveryCaseOfTheListOfAsksAnswersAPastTimeAsItsEntrySays: a case whose entry answers a past time gives the asks
+// of that time in the states that they had, and any other refuses as_of by its code. The access to an issue or a
+// document is read there by a statement before the rows, without a snapshot: the rows of a past time do not change, so
+// the answer is the one that a request at the moment of that statement would get.
+func TestEveryCaseOfTheListOfAsksAnswersAPastTimeAsItsEntrySays(t *testing.T) {
+	t.Parallel()
+	w := newPastAsks(t, "ASVC")
+	open := []string{w.answered + " open", w.edited + " open", w.replied + " open", w.anchored + " open"}
+	asked := map[string]struct {
+		named string
+		then  []string
+	}{
+		"all":      {"project=ASVC", append(slices.Clone(open), w.resolved+" open", w.onProject+" open")},
+		"issue":    {"issue=" + w.issue, append(slices.Clone(open), w.closedBefore+" answered", w.resolvedBefore+" resolved", w.resolved+" open")},
+		"artifact": {"artifact=" + w.document, []string{w.onProject + " open"}},
+	}
+	read := func(target string) (int, string, []string) {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, w.Handler, http.MethodGet, target, nil, "alice")
+		if answer.Code != http.StatusOK {
+			return answer.Code, apitest.GateRefusalOf(answer).Code, nil
+		}
+		rows := []string{}
+		for _, ask := range apitest.DecodeBody[askroutes.AskListV2](t, answer).Items {
+			rows = append(rows, ask.ID+" "+ask.State)
+		}
+		return answer.Code, "", rows
+	}
+	cases := 0
+	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+		if route.Method+" "+route.Pattern != "GET /api/v2/asks" {
+			continue
+		}
+		for _, entry := range route.Entries {
+			cases++
+			list, held := asked[entry.Name]
+			if !held {
+				t.Errorf("no request is stated for the case %s of GET /asks", entry.Name)
+				continue
+			}
+			target := "/api/v2/asks?" + list.named
+			status, refusal, then := read(testserver.WithAsOf(t, target, w.cut))
+			if entry.Route.Read.AsOf != core.AsOfAnswersForTest {
+				if status != http.StatusBadRequest || refusal != contracts.DispatchAsOfNotServed {
+					t.Errorf("the case %s holds no past and answers %d %s at the cut, want 400 %s", entry.Name, status, refusal, contracts.DispatchAsOfNotServed)
+				}
+				continue
+			}
+			if status != http.StatusOK || !slices.Equal(then, list.then) {
+				t.Errorf("the case %s answers %d %s %v at the cut, want 200 %v", entry.Name, status, refusal, then, list.then)
+			}
+			if _, _, now := read(target); slices.Equal(now, then) {
+				t.Errorf("the case %s answers the same at the present, so its answer at the cut proves nothing", entry.Name)
+			}
+		}
+	}
+	if cases != len(asked) {
+		t.Errorf("GET /asks has %d cases, want %d", cases, len(asked))
+	}
+}
+
+// TestTheListOfAsksRefusesAnAsOfThatIsNoPastTime: each case of the list refuses a time that it cannot read, one sent
+// twice and one that is still to come.
+func TestTheListOfAsksRefusesAnAsOfThatIsNoPastTime(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "ASVT", "Asks at no past time", "The spec.\n")
+	document := testserver.CreateProjectDocument(t, handler, "ASVT", "notes.md", "# Notes").ID
+	now := testserver.DatabaseNow(t, database.Pool).UTC()
+	past, later := now.Add(-time.Minute).Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339)
+	for _, list := range []string{"project=ASVT", "issue=" + issue.Key, "artifact=" + document} {
+		for _, asOf := range []string{"as_of=yesterday", "as_of=" + past + "&as_of=" + past, "as_of=" + later, "as_of=%zz", "as_of=" + past + ";x"} {
+			answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks?"+list+"&"+asOf, nil, "alice")
+			if code := apitest.GateRefusalOf(answer).Code; answer.Code != http.StatusBadRequest || code != contracts.DispatchInvalidAsOf {
+				t.Errorf("GET /asks?%s&%s answers %d %s, want 400 %s", list, asOf, answer.Code, answer.Body, contracts.DispatchInvalidAsOf)
+			}
+		}
+	}
+}
+
+// TestTheAsksOfOneDocumentAreListedAtThePresentOnly: at a past time the list refuses the document of an
+// issue, and says how to find its asks in the list of the issue. That way finds, of each document, the asks
+// that the old list of that document's asks holds at that time.
+func TestTheAsksOfOneDocumentAreListedAtThePresentOnly(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewAsOfRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ASVD", "Asks of two documents", "The spec.\n")
+	old, list := "/api/v1/issues/"+issue.Key, "/api/v2/asks?issue="+issue.Key
+	source := apitest.UploadDocument(t, rig.Handler, old, "source.md", "Context\n\n"+apitest.WaveAsk).Artifact
+	block := apitest.IndexedDecisionBlocks(t, rig.Handler, issue.Key, source.ID, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
+	copied := apitest.UploadDocument(t, rig.Handler, old, "copy.md", testserver.DocumentMarkdown(t, rig.Handler, source.ID)).Artifact
+	apitest.AwaitTextShows(t, rig.Handler, copied.ID, "its open source", apitest.Contains(`copied_from="`+block+`"`), nil)
+	open := func(body map[string]any) string {
+		t.Helper()
+		return apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, rig.Handler, http.MethodPost, old+"/asks", body)).ID
+	}
+	onSource := open(map[string]any{"question": "An ask of the source?", "anchor": map[string]any{"artifact": source.Slug, "quote": "Context"}})
+	onCopy := open(map[string]any{"question": "An ask of the copy?", "anchor": map[string]any{"artifact": copied.Slug, "quote": "Context"}})
+	open(map[string]any{"question": "On no document?"})
+	rig.Settle(t)
+	cut := rig.Cut(t)
+	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+	reader, token := rig.Callers(t)[1], rig.CutCaller(t, cut)
+
+	for _, form := range []string{"?artifact=" + source.ID, "?include=issue_open&artifact=" + source.ID} {
+		for what, refusal := range refusalsAtCut(t, rig, reader, token, cut, "/api/v2/asks"+form, "artifact") {
+			for _, way := range []string{"GET " + list + "&as_of=", "block_artifact.id", "anchor.artifact_id"} {
+				if !strings.Contains(refusal, way) {
+					t.Errorf("%s is refused with %q, want one that names %s", what, refusal, way)
+				}
+			}
+		}
+	}
+
+	var page struct{ Items []model.Ask }
+	if answer := rig.Read(t, reader, testserver.WithAsOf(t, list, cut), false); json.Unmarshal(answer.Body, &page) != nil || len(page.Items) != 4 {
+		t.Fatalf("GET %s at the cut answers %d %s, want four asks", list, answer.Status, apitest.AbbreviateAnswer(answer.Body))
+	}
+	named := map[string][]string{}
+	for _, ask := range page.Items {
+		switch {
+		case ask.BlockArtifact != nil:
+			named[ask.BlockArtifact.ID] = append(named[ask.BlockArtifact.ID], ask.ID)
+		case ask.Anchor != nil:
+			named[ask.Anchor.ArtifactID] = append(named[ask.Anchor.ArtifactID], ask.ID)
+		}
+	}
+	for document, want := range map[string][]string{source.ID: {block, onSource}, copied.ID: {onCopy}} {
+		if !slices.Equal(named[document], want) {
+			t.Errorf("at the cut the asks that name document %s are %v, want %v", document, named[document], want)
+		}
+		var was []model.Ask
+		target := testserver.WithAsOf(t, old+"/asks?state=all&document="+document, cut)
+		if answer := rig.Read(t, reader, target, false); json.Unmarshal(answer.Body, &was) != nil || answer.Status != http.StatusOK {
+			t.Fatalf("GET %s answers %d %s, want 200", target, answer.Status, apitest.AbbreviateAnswer(answer.Body))
+		}
+		ids := make([]string, len(was))
+		for index, ask := range was {
+			ids[index] = ask.ID
+		}
+		if !slices.Equal(ids, want) {
+			t.Errorf("GET %s holds the asks %v, want %v", target, ids, want)
+		}
+	}
+}
+
+// TestAnAskOrAnIssueMadeAfterTheCutIsMissingOnV2: an ask opened after the cut and the asks of an
+// issue made after it are the refusals of an ask and an issue that are not there.
+func TestAnAskOrAnIssueMadeAfterTheCutIsMissingOnV2(t *testing.T) {
 	t.Parallel()
 	w := newPastAsks(t, "ASVM")
+	late := apitest.AsOfIssue(t, w.Handler, map[string]any{"project": "ASVM", "title": "Made after the cut"}).Key
 	for target, want := range map[string]struct {
 		status int
 		code   string
 	}{
-		"/api/v2/asks/" + w.late:                     {http.StatusNotFound, "ASK_NOT_FOUND"},
-		"/api/v2/asks/" + w.late + "?include=mark":   {http.StatusNotFound, "ASK_NOT_FOUND"},
-		"/api/v2/issues/" + w.issue + "/ask-threads": {http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
+		"/api/v2/asks/" + w.late:                   {http.StatusNotFound, "ASK_NOT_FOUND"},
+		"/api/v2/asks/" + w.late + "?include=mark": {http.StatusNotFound, "ASK_NOT_FOUND"},
+		"/api/v2/asks?issue=" + late:               {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 	} {
 		if now := apitest.DispatchRequest(t, w.Handler, http.MethodGet, target, nil, "alice"); now.Code != http.StatusOK {
 			t.Errorf("GET %s now answers %d %s, want 200", target, now.Code, now.Body.String())
@@ -486,9 +760,11 @@ func TestAPrivateProjectsAsksStayHiddenAtACutOnV2(t *testing.T) {
 		}
 	}
 	for target, hidden := range map[string]int{
-		"/api/v2/asks/" + w.edited:                  http.StatusNotFound,
-		"/api/v2/asks?sort=created_at&project=ASVP": http.StatusOK,
-		"/api/v2/asks?sort=created_at&author_session=" + apitest.SessionActor()["id"].(string): http.StatusOK,
+		"/api/v2/asks/" + w.edited:                                                    http.StatusNotFound,
+		"/api/v2/asks?issue=" + w.issue:                                               http.StatusNotFound,
+		"/api/v2/asks?artifact=" + w.document:                                         http.StatusNotFound,
+		"/api/v2/asks?sort=created_at&project=ASVP":                                   http.StatusOK,
+		"/api/v2/asks?sort=created_at&agent=" + apitest.SessionActor()["id"].(string): http.StatusOK,
 	} {
 		for login, sees := range map[string]bool{"alice": true, "bob": false} {
 			want := http.StatusOK
@@ -497,16 +773,16 @@ func TestAPrivateProjectsAsksStayHiddenAtACutOnV2(t *testing.T) {
 			}
 			for when, read := range map[string]string{"at the cut": testserver.WithAsOf(t, target, w.cut), "at the present": target} {
 				answer := apitest.DispatchRequest(t, w.Handler, http.MethodGet, read, nil, login)
-				if shows := strings.Contains(answer.Body.String(), w.edited); answer.Code != want || shows != sees && !(login == "bob" && want == http.StatusNotFound) {
+				if shows := strings.Contains(answer.Body.String(), w.edited) || strings.Contains(answer.Body.String(), w.onProject); answer.Code != want || shows != sees && !(login == "bob" && want == http.StatusNotFound) {
 					t.Errorf("GET %s %s as %s answers %d %s, want %d and the ask shown: %t", target, when, login, answer.Code, answer.Body.String(), want, sees)
 				}
 				if sees || answer.Code != http.StatusOK {
 					continue
 				}
 				page := apitest.DecodeBody[askroutes.AskListV2](t, answer)
-				if len(page.Items) != 0 || page.Total != 0 || page.Count != 0 || page.WaitingOnHuman != 0 || page.WaitingOnAgent != 0 {
-					t.Errorf("GET %s %s as %s holds %d asks, total %d, count %d, waiting_on_human %d, waiting_on_agent %d, want none and 0 of each",
-						target, when, login, len(page.Items), page.Total, page.Count, page.WaitingOnHuman, page.WaitingOnAgent)
+				if len(page.Items) != 0 || page.Total != 0 || page.WaitingOnHuman != 0 || page.WaitingOnAgent != 0 {
+					t.Errorf("GET %s %s as %s holds %d asks, total %d, waiting_on_human %d, waiting_on_agent %d, want none and 0 of each",
+						target, when, login, len(page.Items), page.Total, page.WaitingOnHuman, page.WaitingOnAgent)
 				}
 			}
 		}
@@ -574,11 +850,17 @@ func (w *inheritedAsks) reads(atACut bool) map[string][]string {
 		"/api/v2/asks/" + w.ofRaised + "?include=thread,mark":                              {w.ofRaised},
 		"/api/v2/asks/" + w.ofMoved:                                                        {w.ofMoved},
 		"/api/v2/asks?state=open&sort=created_at&include=thread,mark&project=" + w.project: every,
-		"/api/v2/asks?state=open&sort=created_at&author_session=" + session:                every,
+		"/api/v2/asks?include=thread,mark&issue=" + w.raised:                               {w.ofRaised, w.inSpec},
+		"/api/v2/asks?issue=" + w.moved:                                                    {w.ofMoved},
+		"/api/v2/asks?artifact=" + w.document:                                              {w.onProject},
+		"/api/v2/asks?include=issue_open&artifact=" + w.document:                           {w.onProject},
+		"/api/v2/asks?state=open&sort=created_at&agent=" + session:                         every,
 		"/api/v2/issues/" + w.raised + "?include=open_asks":                                {w.ofRaised, w.inSpec},
 	}
 	if !atACut {
 		reads["/api/v2/asks?project="+w.project] = every
+		reads["/api/v2/asks?artifact="+w.spec] = []string{w.inSpec}
+		reads["/api/v2/asks?issue="+w.raised+"&sort=-last_activity_at"] = []string{w.ofRaised, w.inSpec}
 		reads["/api/v2/issues/"+w.raised+"/asks?include=thread,mark"] = []string{w.ofRaised, w.inSpec}
 		reads["/api/v2/issues/"+w.moved+"/asks"] = []string{w.ofMoved}
 		reads["/api/v2/artifacts/"+w.document+"/asks"] = []string{w.onProject}
@@ -656,7 +938,7 @@ func (w *inheritedAsks) requireEveryRead(t *testing.T, reads map[string][]string
 	for _, route := range api.ServerRoutesForTest(w.Served) {
 		if holdsAskRow(reflect.TypeOf(route.ShapeForAPI().Response), map[reflect.Type]bool{}) {
 			pattern := route.Method + " " + route.Pattern
-			routes.HandleFunc(pattern, route.Handler)
+			routes.Handle(pattern, http.NotFoundHandler())
 			unread[pattern] = true
 		}
 	}

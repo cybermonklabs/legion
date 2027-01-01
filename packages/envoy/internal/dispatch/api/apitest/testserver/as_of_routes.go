@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/cipheroauth"
@@ -36,9 +37,18 @@ func Declared(name string) core.RouteDeclForTest {
 	return v2AnswersRows()[name]
 }
 
+// v2AnswersRows are the reads of /api/v2 alone that answer a past time. A route with cases is one of
+// them where each case answers, and it leaves out what any of them leaves out.
 func v2AnswersRows() map[string]core.RouteDeclForTest {
 	rows := map[string]core.RouteDeclForTest{}
 	for _, row := range api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		refuses := func(entry core.RouteRowForTest) bool { return entry.Read.AsOf != core.AsOfAnswersForTest }
+		if entries := row.EntriesOfCases(); len(entries) > 0 && !slices.ContainsFunc(entries, refuses) {
+			row.Caller, row.Read = entries[0].Caller, entries[0].Read
+			for _, entry := range entries {
+				row.AbsentFields = slices.Concat(row.AbsentFields, entry.AbsentFields)
+			}
+		}
 		if row.Method == http.MethodGet && row.Versions == core.OnlyV2ForTest && row.Read.AsOf == core.AsOfAnswersForTest {
 			pattern := core.VersionPrefixForTest(core.ApiV2ForTest) + row.Pattern
 			rows[row.Method+" "+pattern] = core.RouteDeclForTest{

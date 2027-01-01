@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"cmp"
 	"fmt"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
@@ -8,7 +9,7 @@ import (
 )
 
 func IncludedPageText(bounds ListBounds, members []string) string {
-	return fmt.Sprintf("1 to %d (default %d) with %s", IncludedPageMax, IncludedPageDefault(bounds), includeMembersText(members, "or"))
+	return fmt.Sprintf("1 to %d (default %d) with %s", bounds.includedMax(), IncludedPageDefault(bounds), includeMembersText(members, "or"))
 }
 
 func RendersEachRowText(members []string) string {
@@ -38,6 +39,8 @@ func IncludedPageDefault(bounds ListBounds) int {
 }
 
 const IncludedPageMax = 20
+
+func (bounds ListBounds) includedMax() int { return cmp.Or(bounds.Included, IncludedPageMax) }
 
 type AsOfKind int
 
