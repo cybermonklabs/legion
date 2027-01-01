@@ -8,7 +8,12 @@ import { REPORT_ISSUE, reportFilePath } from "./report-destination.ts";
 import type { Notice } from "./report-notice.ts";
 import { retryDeferredUnknownCreateNotices } from "./report-unknown-create.ts";
 import { reserveWakeReportSlot, wakeReportQueue } from "./report-wake-queue.ts";
-import { appendRunReportOnce, runReportPath, withRunReport } from "./run-report-file.ts";
+import {
+  appendRunReportOnce,
+  ReportLockContention,
+  runReportPath,
+  withRunReport,
+} from "./run-report-file.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 import { activeJudgmentFailures } from "./wake-judgment-failures.ts";
 import { sendWakeReport } from "./wake-reports.ts";
@@ -52,7 +57,7 @@ export async function flushWakeReports(
             await sendWakeReport(state, failure, previous, retryOf);
           } catch (error) {
             if (error instanceof WakeDeadlineExceeded) throw error;
-            replayError ??= error;
+            replayError = preferReportError(replayError, error);
           }
         }
       }
@@ -107,7 +112,7 @@ async function deliverWakePlan(
       );
     } catch (error) {
       if (error instanceof WakeDeadlineExceeded) throw error;
-      appendError ??= error;
+      appendError = preferReportError(appendError, error);
     }
   };
   const plan = await planCauseNotices(
@@ -118,7 +123,9 @@ async function deliverWakePlan(
     healthy,
     activeJudgmentFailures(state),
     send
-  );
+  ).catch((error: unknown) => {
+    throw preferReportError(error, appendError);
+  });
   for (const { failure, id, cause, notice } of plan.observations) {
     try {
       await state.append({
@@ -139,7 +146,7 @@ async function deliverWakePlan(
       });
     } catch (error) {
       if (error instanceof WakeDeadlineExceeded) throw error;
-      appendError ??= error;
+      appendError = preferReportError(appendError, error);
       break;
     }
   }
@@ -148,4 +155,11 @@ async function deliverWakePlan(
     if (reserveWakeReportSlot(config)) await send(report);
   }
   if (appendError) throw appendError;
+}
+
+function preferReportError(first: unknown, next: unknown): unknown {
+  if (first instanceof ReportLockContention && !(next instanceof ReportLockContention)) {
+    return next ?? first;
+  }
+  return first ?? next;
 }

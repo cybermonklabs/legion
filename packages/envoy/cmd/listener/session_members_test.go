@@ -163,7 +163,7 @@ func TestAFrameTellsWhichAgentActedForAPersonOnlyToThatAgent(t *testing.T) {
 				}
 				continue
 			}
-			hidden := `{"session":"dispatch","token_name":"architect","scopes":["person"]}`
+			hidden := `{"session":"dispatch"}`
 			_, around, shown := readFrame(t, output)
 			want := decodedJSON(t, strings.ReplaceAll(payload, act, hidden))
 			if !reflect.DeepEqual(shown, want) || !reflect.DeepEqual(around["actor"], decodedJSON(t, strings.ReplaceAll(person, act, hidden))) {

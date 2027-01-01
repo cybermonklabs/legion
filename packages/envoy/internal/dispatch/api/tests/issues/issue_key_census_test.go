@@ -88,35 +88,43 @@ var issueKeyPathAnswers = map[string]struct {
 // their bodies, each part a fixed slice of its cases; TestTheIssueKeyCensusPartsHoldEveryRow
 // checks that the parts together run each case once and every row of the census.
 func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1(t *testing.T) {
-	runIssueKeyCensusPart(t, issueKeyPathCases, 1)
+	runIssueKeyCensusPart(t, issueKeyPathCases, issueKeyCensusPartBounds, 1)
 }
 
 func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart2(t *testing.T) {
-	runIssueKeyCensusPart(t, issueKeyPathCases, 2)
+	runIssueKeyCensusPart(t, issueKeyPathCases, issueKeyCensusPartBounds, 2)
 }
 
 func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart3(t *testing.T) {
-	runIssueKeyCensusPart(t, issueKeyPathCases, 3)
+	runIssueKeyCensusPart(t, issueKeyPathCases, issueKeyCensusPartBounds, 3)
 }
 
 func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(t *testing.T) {
-	runIssueKeyCensusPart(t, issueKeyPathCases, 4)
+	runIssueKeyCensusPart(t, issueKeyPathCases, issueKeyCensusPartBounds, 4)
 }
 
 func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1(t *testing.T) {
-	runIssueKeyCensusPart(t, issueKeyBodyCases, 1)
+	runIssueKeyCensusPart(t, issueKeyBodyCases, issueKeyBodyCensusPartBounds, 1)
 }
 
 func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart2(t *testing.T) {
-	runIssueKeyCensusPart(t, issueKeyBodyCases, 2)
+	runIssueKeyCensusPart(t, issueKeyBodyCases, issueKeyBodyCensusPartBounds, 2)
 }
 
 func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart3(t *testing.T) {
-	runIssueKeyCensusPart(t, issueKeyBodyCases, 3)
+	runIssueKeyCensusPart(t, issueKeyBodyCases, issueKeyBodyCensusPartBounds, 3)
 }
 
 func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(t *testing.T) {
-	runIssueKeyCensusPart(t, issueKeyBodyCases, 4)
+	runIssueKeyCensusPart(t, issueKeyBodyCases, issueKeyBodyCensusPartBounds, 4)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart5(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, issueKeyBodyCensusPartBounds, 5)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart6(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, issueKeyBodyCensusPartBounds, 6)
 }
 
 func TestAPlanlessWorkflowImportRefusesADifferentPlanIssue(t *testing.T) {
@@ -176,10 +184,21 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	held := map[string]bool{}
-	for _, cases := range [][]issueKeyCase{issueKeyPathCases(t, tour), issueKeyBodyCases(t, tour)} {
+	for _, census := range []struct {
+		cases  []issueKeyCase
+		parts  int
+		bounds func(cases, part int) (int, int)
+	}{
+		{issueKeyPathCases(t, tour), issueKeyCensusParts, issueKeyCensusPartBounds},
+		{issueKeyBodyCases(t, tour), issueKeyBodyCensusParts, issueKeyBodyCensusPartBounds},
+	} {
+		cases := census.cases
 		ran := make([]int, len(cases))
-		for part := 1; part <= issueKeyCensusParts; part++ {
-			low, high := issueKeyCensusPartBounds(len(cases), part)
+		for part := 1; part <= census.parts; part++ {
+			low, high := census.bounds(len(cases), part)
+			if low == high {
+				t.Errorf("census part %d runs no cases", part)
+			}
 			for index := low; index < high; index++ {
 				ran[index]++
 				for _, row := range cases[index].rows {
@@ -207,7 +226,10 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	}
 }
 
-const issueKeyCensusParts = 4
+const (
+	issueKeyCensusParts     = 4
+	issueKeyBodyCensusParts = 6
+)
 
 type issueKeyCase struct {
 	name string
@@ -215,14 +237,14 @@ type issueKeyCase struct {
 	run  func(t *testing.T, issues *unbornIssues)
 }
 
-func runIssueKeyCensusPart(t *testing.T, build func(*testing.T, *testserver.RouteTour) []issueKeyCase, part int) {
+func runIssueKeyCensusPart(t *testing.T, build func(*testing.T, *testserver.RouteTour) []issueKeyCase, bounds func(cases, part int) (int, int), part int) {
 	t.Parallel()
 	issues := &unbornIssues{
 		tour:     testserver.NewRouteTourServing(t, apptest.RegisterModules),
 		tourCall: &issueKeyTourCall{parent: t},
 	}
 	cases := build(t, issues.tour)
-	low, high := issueKeyCensusPartBounds(len(cases), part)
+	low, high := bounds(len(cases), part)
 	for _, c := range cases[low:high] {
 		if !t.Run(c.name, func(t *testing.T) { c.run(t, issues) }) {
 			if issues.tourCall != nil && issues.tourCall.cleanupIncomplete {
@@ -235,6 +257,17 @@ func runIssueKeyCensusPart(t *testing.T, build func(*testing.T, *testserver.Rout
 
 func issueKeyCensusPartBounds(cases, part int) (int, int) {
 	return cases * (part - 1) / issueKeyCensusParts, cases * part / issueKeyCensusParts
+}
+
+func issueKeyBodyCensusPartBounds(cases, part int) (int, int) {
+	if part < issueKeyCensusParts {
+		return issueKeyCensusPartBounds(cases, part)
+	}
+	low, high := issueKeyCensusPartBounds(cases, issueKeyCensusParts)
+	const workflowBatchSize = 7
+	boundaries := [4]int{low, min(low+workflowBatchSize, high), min(low+2*workflowBatchSize, high), high}
+	index := part - issueKeyCensusParts
+	return boundaries[index], boundaries[index+1]
 }
 
 func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase {

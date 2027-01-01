@@ -1525,13 +1525,36 @@ with_tools_test(
 
 # keep
 _MEMORY_PARTS = {
-    "dispatch_full_margin_memory_test": ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
     "dispatch_memory_history_test": ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"],
     "dispatch_memory_write_limits_test": ["TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold"],
 }
 
 # keep
 _MEMORY_SMALL_PARTS = {
+    "dispatch_full_margin_memory_parentheses_tables_test": (
+        "postgres_large",
+        ["TestClosingParenthesesAndTwoColumnTablesWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_headings_test": (
+        "postgres_large",
+        ["TestHeadingsWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_breaks_spans_test": (
+        "postgres_large",
+        ["TestHardBreaksOfTwoSpacesAndHTMLSpansWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_images_test": (
+        "postgres_large",
+        ["TestImagesWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_empty_list_items_test": (
+        "postgres_large",
+        ["TestEmptyListItemsWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_empty_footnotes_test": (
+        "postgres_large",
+        ["TestEmptyFootnoteDefinitionsWithAFullMarginStayWithinTheMemoryBound"],
+    ),
     "dispatch_full_margin_memory_other_test": (
         "postgres_large",
         ["TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
@@ -1603,10 +1626,8 @@ go_tagged_test(
         args = [
             "-test.run",
             anchored(cases),
-        ] + (["-test.parallel=8"] if name == "dispatch_full_margin_memory_test" else []),
-        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
+        ],
         deadline = 120,
-        services = ["postgres_dispatch_disk"] if name == "dispatch_full_margin_memory_test" else None,
         shared = True,
     )
     for name, cases in _MEMORY_PARTS.items()

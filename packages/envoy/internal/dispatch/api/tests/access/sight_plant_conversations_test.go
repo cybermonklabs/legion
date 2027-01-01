@@ -287,7 +287,10 @@ func (p sightPlanter) plantTouching() apitest.ProjectFixture {
 	return visible
 }
 
-const sightAnswerThroughHiddenSession = "I sign it."
+const (
+	sightAnswerThroughHiddenSession = "I sign it."
+	sightAnswerThroughTokenOnly     = "I sign it without a session."
+)
 
 func (p sightPlanter) plantPublicActs() (acted, undone, replied apitest.ProjectFixture) {
 	p.t.Helper()
@@ -342,8 +345,23 @@ func (p sightPlanter) plantPublicActs() (acted, undone, replied apitest.ProjectF
 	}
 	if of := alice("alice's question for a person's agent to answer", on+"/asks", map[string]any{"question": "Who signs it?"}); of.ID != "" {
 		token := testserver.PersonalTokenOwnedBy(p.t, p.tour.Database, apitest.SightControl, model.ScopePerson)
+		if reply, wrote := p.wrote("the person's reply to the question",
+			p.as(apitest.SightControl, http.MethodPost, on+"/comments", map[string]any{"body": "A reply to withdraw.", "ask_id": of.ID}), created); wrote {
+			target := "/api/v1/comments/" + reply.ID + "?session=" + url.QueryEscape(testserver.SightHiddenAgentSession)
+			p.wrote("the hidden agent deletes the person's reply",
+				apitest.AgentRequest(p.t, p.tour.Handler, http.MethodDelete, target, nil, token), http.StatusOK)
+		}
 		p.wrote("a person's answer that their hidden agent gives for them", apitest.AnswerAsToken(p.t, p.tour.Handler, of.ID, token, testserver.SightHiddenAgentSession, map[string]any{"text": sightAnswerThroughHiddenSession}), http.StatusOK)
 		undone.Ask = of.ID
+		if other := alice("alice's question for the same token without a session", on+"/asks", map[string]any{"question": "Who signs the other one?"}); other.ID != "" {
+			if reply, wrote := p.wrote("the person's reply to the other question",
+				p.as(apitest.SightControl, http.MethodPost, on+"/comments", map[string]any{"body": "A reply to withdraw without a session.", "ask_id": other.ID}), created); wrote {
+				p.wrote("the token deletes the person's reply without a session",
+					apitest.AgentRequest(p.t, p.tour.Handler, http.MethodDelete, "/api/v1/comments/"+reply.ID, nil, token), http.StatusOK)
+			}
+			p.wrote("an answer through the same token without a session",
+				apitest.AnswerAsToken(p.t, p.tour.Handler, other.ID, token, "", map[string]any{"text": sightAnswerThroughTokenOnly}), http.StatusOK)
+		}
 	}
 
 	if message := act("planted80messaged", "posted a message", http.MethodPost, on+"/messages", map[string]any{"body": "A note."}, created); message.ID != "" {

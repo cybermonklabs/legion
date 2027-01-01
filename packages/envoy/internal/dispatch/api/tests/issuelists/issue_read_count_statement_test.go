@@ -118,6 +118,21 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) {
 	t.Parallel()
+	issueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t, false, false, true)
+}
+
+func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewersAtACut(t *testing.T) {
+	t.Parallel()
+	issueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t, true, false)
+}
+
+func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewersAtACutWithoutCount(t *testing.T) {
+	t.Parallel()
+	issueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t, true, true)
+}
+
+func issueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T, past bool, suppressCounts ...bool) {
+	t.Helper()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
 	apitest.CreateReferenceAPIProject(t, handler, "PARITY")
@@ -188,16 +203,18 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		}
 
 		before := make(map[string]int, len(viewers))
-		for _, who := range viewers {
-			n := count(read(who, "/api/v1/issues/"+key, false, nil))
-			if n == nil {
-				t.Fatalf("%s issue's default count is null for %s", name, who.name)
+		if !past {
+			for _, who := range viewers {
+				n := count(read(who, "/api/v1/issues/"+key, false, nil))
+				if n == nil {
+					t.Fatalf("%s issue's default count is null for %s", name, who.name)
+				}
+				before[who.name] = *n
 			}
-			before[who.name] = *n
-		}
-		if before["author"] != before["person"]+2 {
-			t.Errorf("%s issue's count is %d for its author and %d for another person, want 2 more for the author: a private block and a private comment link to the issue",
-				name, before["author"], before["person"])
+			if before["author"] != before["person"]+2 {
+				t.Errorf("%s issue's count is %d for its author and %d for another person, want 2 more for the author: a private block and a private comment link to the issue",
+					name, before["author"], before["person"])
+			}
 		}
 		var comment string
 		if err := database.Pool.QueryRow(ctx, `
@@ -231,54 +248,57 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 				}
 			}
 		}
-		for _, who := range viewers {
-			n := count(read(who, "/api/v1/issues/"+key, false, nil))
-			added := 2
-			if who.login == "alice" {
-				added = 3
-			}
-			if n == nil || *n != before[who.name]+added {
-				t.Errorf("%s issue as %s: count after three links = %v, before = %d; want increase %d",
-					name, who.name, n, before[who.name], added)
+		if !past {
+			for _, who := range viewers {
+				n := count(read(who, "/api/v1/issues/"+key, false, nil))
+				added := 2
+				if who.login == "alice" {
+					added = 3
+				}
+				if n == nil || *n != before[who.name]+added {
+					t.Errorf("%s issue as %s: count after three links = %v, before = %d; want increase %d",
+						name, who.name, n, before[who.name], added)
+				}
 			}
 		}
 		issues = append(issues, issueFixture{key: key, seeded: true})
 	}
 	issues = append(issues, issueFixture{key: create("An issue without incoming links")})
-	var now time.Time
-	if err := database.Pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
-		t.Fatalf("read the database's time: %v", err)
+	var cut asof.Cut
+	if past {
+		var now time.Time
+		if err := database.Pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+			t.Fatalf("read the database's time: %v", err)
+		}
+		cut = asof.CutAt(now)
 	}
-	cut := asof.CutAt(now)
 	before := refstest.Main1c54deaeStatement(t)
 	twice := doubleCounts(before)
 	for _, issue := range issues {
 		for _, who := range viewers {
-			for _, noCount := range []bool{false, true} {
-				for _, past := range []bool{false, true} {
-					for _, trees := range []bool{false, true} {
-						target := "/api/v1/issues/" + issue.key
-						if noCount {
-							target += "?referenced_by_count=none"
-						}
-						if past {
-							target = testserver.WithAsOf(t, target, cut)
-						}
-						oracle := read(who, target, trees, before)
-						got := read(who, target, trees, nil)
-						if got != oracle {
-							t.Errorf("GET %s as %s (trees %v): current answer\n%s\npre-change answer\n%s", target, who.name, trees, got, oracle)
-						}
-						if noCount && count(got) != nil {
-							t.Errorf("GET %s as %s: no-count answer has a count: %s", target, who.name, got)
-						}
-						control := read(who, target, trees, twice)
-						if issue.seeded && !past && control == oracle {
-							t.Errorf("GET %s as %s (trees %v): doubled counts did not change the answer: %s", target, who.name, trees, control)
-						}
-						if past && control != oracle {
-							t.Errorf("GET %s as %s (trees %v): past read changed under doubled counts", target, who.name, trees)
-						}
+			for _, noCount := range suppressCounts {
+				for _, trees := range []bool{false, true} {
+					target := "/api/v1/issues/" + issue.key
+					if noCount {
+						target += "?referenced_by_count=none"
+					}
+					if past {
+						target = testserver.WithAsOf(t, target, cut)
+					}
+					oracle := read(who, target, trees, before)
+					got := read(who, target, trees, nil)
+					if got != oracle {
+						t.Errorf("GET %s as %s (trees %v): current answer\n%s\npre-change answer\n%s", target, who.name, trees, got, oracle)
+					}
+					if noCount && count(got) != nil {
+						t.Errorf("GET %s as %s: no-count answer has a count: %s", target, who.name, got)
+					}
+					control := read(who, target, trees, twice)
+					if issue.seeded && !past && control == oracle {
+						t.Errorf("GET %s as %s (trees %v): doubled counts did not change the answer: %s", target, who.name, trees, control)
+					}
+					if past && control != oracle {
+						t.Errorf("GET %s as %s (trees %v): past read changed under doubled counts", target, who.name, trees)
 					}
 				}
 			}

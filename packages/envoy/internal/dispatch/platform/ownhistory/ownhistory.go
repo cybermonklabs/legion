@@ -60,7 +60,10 @@ func (filters Filters) WithRecordedAct(session, tokenID *string) Filters {
 }
 
 // NamesAct reports whether the filters need the recorded act.
-func (filters Filters) NamesAct() bool { return filters.session != nil || filters.tokenID != nil }
+func (filters Filters) NamesAct() bool { return filters.NamesSession() || filters.tokenID != nil }
+
+// NamesSession reports whether the caller filters by a recorded session.
+func (filters Filters) NamesSession() bool { return filters.session != nil }
 
 // V2Query names a page of a person's own history on /api/v2, and the filters that narrow it.
 type V2Query struct {

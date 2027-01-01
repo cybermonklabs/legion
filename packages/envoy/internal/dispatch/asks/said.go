@@ -91,7 +91,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 		mine += `
 			left join events e on e.id = mine.event_id
 			left join comments c on c.id = mine.reply_id`
-		if !all {
+		if !all && filters.NamesSession() {
 			session := act + "->>'session'"
 			seen += " and (nullif(" + session + ", '') is null or " + access.SessionClause(session, "$5") + ")"
 		}

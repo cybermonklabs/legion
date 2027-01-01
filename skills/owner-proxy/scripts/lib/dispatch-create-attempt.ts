@@ -6,6 +6,7 @@ import {
   type CreateBody,
   type CreateObservation,
   createBodyKind,
+  priorReportArtifactCreates,
   replacementDispatchCreateKey,
   savedDispatchCreateKeys,
 } from "./dispatch-create-journal.ts";
@@ -57,6 +58,17 @@ export async function savedDispatchCreateAttempts(path: string) {
   if (!existsSync(journal)) return;
   const origin = process.env.DISPATCH_URL ?? "";
   return withRunReport(true, (file) => attemptsByKey(file, origin, path), journal);
+}
+
+export async function priorReportArtifactAttempts(issue: string, entryName: string) {
+  const journal = createJournalPath();
+  if (!existsSync(journal)) return [];
+  const origin = process.env.DISPATCH_URL ?? "";
+  return withRunReport(
+    true,
+    (file) => priorReportArtifactCreates(file, origin, issue, entryName),
+    journal
+  );
 }
 
 export async function pendingDispatchCreates(path: string): Promise<PendingDispatchCreate[]> {
@@ -224,6 +236,9 @@ interface DispatchCreateRecovery {
   post?(attempt: DispatchCreateAttempt): Promise<CommandResult>;
   directReceipt?(receipt: unknown, attempt: DispatchCreateAttempt): string;
   readConfirmed?: boolean;
+  initialEndpoint?: string;
+  prepareInitial?(endpoint: string): Promise<CreateBody>;
+  reconcileOnly?: boolean;
   reserveReplacement?(): boolean;
   replacementEndpoint?: string;
   prepareReplacement?(endpoint: string): Promise<CreateBody>;
@@ -232,7 +247,7 @@ interface DispatchCreateRecovery {
 type RecoveredCreate =
   | { status: "confirmed" }
   | { status: "sent"; receipt: string; endpoint: string }
-  | { status: "unknown"; committed: boolean; detail: string }
+  | { status: "unknown"; committed: boolean; detail: string; endpoint: string }
   | { status: "pending"; detail: string };
 
 export function recoverDispatchCreate(
@@ -275,7 +290,7 @@ export function recoverDispatchCreate(
     const committed = attempt.committed || attempt.confirmed;
     if (committed || receipt === null) {
       if (!committed) await attempt.recordUnknown();
-      return { status: "unknown", committed, detail } as const;
+      return { status: "unknown", committed, detail, endpoint: attempt.endpoint } as const;
     }
     return { status: "missing" } as const;
   }
@@ -287,7 +302,23 @@ export function recoverDispatchCreate(
     const latest = keys.at(-1) ?? logicalKey;
     // A replacement saved before a wake ran out of room must still check the old request.
     const previous = saved?.get(latest)?.firstPostAt === undefined ? keys.at(-2) : undefined;
-    let attempt = await load(previous ?? latest);
+    const resumeKey = previous ?? latest;
+    const state = saved?.get(resumeKey);
+    const initial =
+      resumeKey === logicalKey && state?.firstPostAt === undefined && !state?.confirmed;
+    if (initial && recovery.reconcileOnly)
+      return { status: "pending", detail: "The saved create has not started" };
+    const initialEndpoint = initial ? (recovery.initialEndpoint ?? path) : undefined;
+    const proposed =
+      post && initialEndpoint && recovery.prepareInitial
+        ? await recovery.prepareInitial(initialEndpoint)
+        : body;
+    let attempt = await load(
+      resumeKey,
+      proposed,
+      initialEndpoint,
+      initial && (recovery.initialEndpoint !== undefined || recovery.prepareInitial !== undefined)
+    );
     let replacementReserved = false;
     if (attempt.confirmed && !recovery.readConfirmed) return { status: "confirmed" };
     if (attempt.started || attempt.confirmed) {
@@ -295,6 +326,15 @@ export function recoverDispatchCreate(
       if (found.status !== "missing") return found;
       if (!post) return { status: "pending", detail: "The saved create is absent" };
       if (attempt.expired) {
+        if (recovery.reconcileOnly) {
+          await attempt.recordUnknown();
+          return {
+            status: "unknown",
+            committed: false,
+            detail: "The Dispatch key has expired",
+            endpoint: attempt.endpoint,
+          };
+        }
         const endpoint = recovery.replacementEndpoint ?? path;
         const key = replacementDispatchCreateKey(path, attempt.key);
         if (recovery.prepareReplacement && saved?.get(key)?.firstPostAt === undefined) {

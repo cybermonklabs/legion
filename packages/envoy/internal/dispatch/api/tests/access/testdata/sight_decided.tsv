@@ -9,6 +9,7 @@ agent	GET /api/v1/asks/{id}	claimant
 agent	GET /api/v1/asks/{id}	edits[].edited_by.id
 agent	GET /api/v1/asks/{id}	followers[].session_id
 agent	GET /api/v1/asks/{id}	replies[].author.id
+agent	GET /api/v1/asks/{id}	replies[].deleted_by.act.session
 agent	GET /api/v1/asks/{id}/followers	followers[].session_id
 agent	GET /api/v1/block-links	to.changed_by[].id
 agent	GET /api/v1/comments/{id}	comment.author.id
@@ -57,6 +58,7 @@ agent	GET /api/v1/issues/{key}/asks	[].thread.followers[].session_id
 agent	GET /api/v1/issues/{key}/asks	[].thread.replies[].author.id
 agent	GET /api/v1/issues/{key}/comments	[].author.act.session
 agent	GET /api/v1/issues/{key}/comments	[].author.id
+agent	GET /api/v1/issues/{key}/comments	[].deleted_by.act.session
 agent	GET /api/v1/issues/{key}/comments	[].deleted_by.id
 agent	GET /api/v1/issues/{key}/comments	[].resolved_by.id
 agent	GET /api/v1/issues/{key}/comments	threads[].comment.resolved_by.id
@@ -93,6 +95,7 @@ agent	GET /api/v1/issues/{key}/messages	threads[].replies[].author.id
 agent	GET /api/v1/issues/{key}/messages	threads[].replies[].target
 agent	GET /api/v1/issues/{key}/messages/{id}	message.author.id
 agent	GET /api/v1/issues/{key}/messages/{id}	message.deleted_by.id
+agent	GET /api/v1/me/answers	rows[].reply.deleted_by.act.session
 agent	GET /api/v1/me/replies	rows[].reply.author.act.session
 agent	GET /api/v1/me/replies	rows[].reply.author.id
 agent	GET /api/v1/messages/{id}	message.author.id
@@ -132,6 +135,8 @@ agent	GET /api/v2/asks/{id}	thread.claimant
 agent	GET /api/v2/asks/{id}	thread.edits[].edited_by.id
 agent	GET /api/v2/asks/{id}	thread.followers[].session_id
 agent	GET /api/v2/asks/{id}	thread.replies[].author.id
+agent	GET /api/v2/asks/{id}	thread.replies[].deleted_by.act.session
+agent	GET /api/v2/asks/{id}/my-answers	items[].reply.deleted_by.act.session
 agent	GET /api/v2/block-links	to.changed_by[].id
 agent	GET /api/v2/comments/{id}	author.id
 agent	GET /api/v2/comments/{id}	blocks.item.changed_by[].id
@@ -187,6 +192,7 @@ agent	GET /api/v2/issues/{key}/comment-threads	items[].replies[].author.id
 agent	GET /api/v2/issues/{key}/comment-threads	items[].resolved_by.id
 agent	GET /api/v2/issues/{key}/comments	items[].author.act.session
 agent	GET /api/v2/issues/{key}/comments	items[].author.id
+agent	GET /api/v2/issues/{key}/comments	items[].deleted_by.act.session
 agent	GET /api/v2/issues/{key}/comments	items[].deleted_by.id
 agent	GET /api/v2/issues/{key}/comments	items[].resolved_by.id
 agent	GET /api/v2/issues/{key}/decisions	entries[].resolution.actor.id
@@ -230,6 +236,7 @@ agent	GET /api/v2/issues/{key}/workflow	people.asks[].author.id
 agent	GET /api/v2/issues/{key}/workflow	people.asks[].opened.actor.id
 agent	GET /api/v2/issues/{key}/workflow	people.asks[].resolution.actor.id
 agent	GET /api/v2/issues/{key}/workflow	people.status.changed.actor.id
+agent	GET /api/v2/me/answers	items[].reply.deleted_by.act.session
 agent	GET /api/v2/me/inbox	items[].thread.reply.author.act.session
 agent	GET /api/v2/me/inbox	items[].thread.reply.author.id
 agent	GET /api/v2/me/threads	items[].reply.author.act.session

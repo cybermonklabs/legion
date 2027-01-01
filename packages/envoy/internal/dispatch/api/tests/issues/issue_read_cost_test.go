@@ -148,6 +148,12 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		t.Fatalf("seed %s (issues and children): %v", shape.name, err)
 	}
 
+	exec("pause scope scans for the new documents, flat comments, and unattached asks", `
+		alter table artifacts disable trigger artifacts_scope_marks;
+		alter table comments disable trigger comments_scope_marks;
+		alter table asks disable trigger asks_scope_marks
+	`)
+
 	exec("documents", `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
 		select $1, $2,
@@ -164,6 +170,10 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		t.Fatalf("seed %s: read deepest doc id: %v", shape.name, err)
 	}
 
+	exec("batch version-derived fixture rows", `
+		alter table artifact_versions disable trigger artifact_versions_question_revisions_written,
+			disable trigger artifact_versions_document_search
+	`)
 	exec("versions", `
 		insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named, created_at)
 		select a.id, v,
@@ -177,6 +187,28 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		cross join lateral generate_series(1, case when a.is_primary then $5 else 1 end) v
 		where a.issue_key = $1
 	`, issueKey, specMarkdown, actor, base, shape.deepestVersions)
+	exec("write one question revision per new document", `
+		select question_document_bump(a.id) from artifacts a where a.issue_key = $1
+	`, issueKey)
+	exec("write the new version revisions", `
+		insert into question_version_revisions (artifact_id, number, weight)
+		select v.artifact_id, v.number, 1
+		from artifact_versions v join artifacts a on a.id = v.artifact_id
+		where a.issue_key = $1
+	`, issueKey)
+	exec("write the newest search row for each document", `
+		insert into document_search (artifact_id, number, created_at, search)
+		select distinct on (v.artifact_id) v.artifact_id, v.number, v.created_at, v.search
+		from artifact_versions v join artifacts a on a.id = v.artifact_id
+		where a.issue_key = $1
+		order by v.artifact_id, v.number desc
+	`, issueKey)
+	exec("restore version projections", `
+		set constraints task_progress_owe_versions immediate;
+		alter table artifact_versions enable trigger artifact_versions_question_revisions_written,
+			enable trigger artifact_versions_document_search;
+		set constraints task_progress_owe_versions deferred
+	`)
 
 	if shape.raceVersion995BeforeCut {
 		exec("race version 995 timestamp", `
@@ -247,6 +279,17 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		insert into refs (from_kind, from_id, to_kind, to_id)
 		values ('artifact', $1, 'artifact', $2)
 	`, citerID, issueKey+"/spec")
+
+	exec("mark the new specification's issue threads", `
+		select public.comment_list_mark_document($1::uuid, $2)
+	`, deepestID, issueKey)
+
+	exec("restore the scope scans", `
+		set constraints all immediate;
+		alter table asks enable always trigger asks_scope_marks;
+		alter table comments enable always trigger comments_scope_marks;
+		alter table artifacts enable always trigger artifacts_scope_marks
+	`)
 
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit seed %s: %v", shape.name, err)

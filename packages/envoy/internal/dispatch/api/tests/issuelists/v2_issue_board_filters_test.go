@@ -8,10 +8,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -65,17 +67,10 @@ func loadBoardIssues(t *testing.T, issues map[string]apitest.StoredIssueMeta, qu
 // issue it marks, where the outsider's leave half of them unread, so unread=true answers each
 // reader by its own marks alone.
 func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
+	const continuationPageSize = 50
 	t.Parallel()
 	ctx := t.Context()
-	roster := &apitest.FakeRoster{}
-	handler, database := testserver.RouteStatusServer(t, roster)
-	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
-	if err != nil {
-		t.Fatalf("seed AccessTree: %v", err)
-	}
-	if corpus, err = issuelistseed.WriteBoard(ctx, database.Pool, corpus); err != nil {
-		t.Fatalf("write the board: %v", err)
-	}
+	database, corpus := openSeededCorpus(t, issuelistseed.AccessTree)
 	if _, err := database.Pool.Exec(ctx, `
 		update user_issue_state m set last_read_seq = i.last_seq
 		from issues i where i.key = m.issue_key and m.login = $1 and m.last_read_seq < i.last_seq`, corpus.Member); err != nil {
@@ -108,7 +103,9 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 	if blocking == "" {
 		t.Fatal("AccessTree holds no issue a session claims, which claim=takeable's oracle needs")
 	}
+	roster := &apitest.FakeRoster{}
 	roster.Set(blocking)
+	handler, _, _ := testserver.CachedRouteStatusServerOn(t, roster, database)
 	if _, err := database.Pool.Exec(ctx, `
 		update issues set claimed_by = jsonb_build_object('kind', 'user', 'id', 'alice'), claimed_at = now()
 		where key = (select key from issues where project_key = $1 and claimed_by is null order by key limit 1)`, corpus.PublicProject); err != nil {
@@ -174,7 +171,11 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 								want[key] = true
 							}
 						}
-						items, total := apitest.FetchAllV2IssuePages(t, send, read.target, 50)
+						offsetPageSize := continuationPageSize
+						if len(want) > contracts.MaxIssuePageLimit {
+							offsetPageSize = contracts.MaxIssuePageLimit
+						}
+						items, total := apitest.FetchAllV2IssuePages(t, send, read.target, offsetPageSize)
 						got := map[string]bool{}
 						for _, item := range items {
 							got[item.Key] = true
@@ -183,7 +184,19 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 							t.Errorf("%s reads %s as %s: %d items (total %d), want the oracle's %d\nextra %v\nmissing %v", login, read.target, read.name,
 								len(got), total, len(want), keysOnlyIn(got, want), keysOnlyIn(want, got))
 						}
-						if paged, continued := v2ItemKeys(items), continuedKeys(t, database, send, read.target+"&continuation=true&limit=50"); !slices.Equal(paged, continued) {
+						paged := v2ItemKeys(items)
+						firstTarget := apitest.WithQuery(read.target, "continuation=true&limit="+strconv.Itoa(continuationPageSize))
+						first := apitest.WantStatus(t, firstTarget, send(firstTarget), http.StatusOK)
+						firstKeys := pageKeys(apitest.DecodeV2IssueListPage(t, first))
+						if wantFirst := paged[:min(continuationPageSize, len(paged))]; !slices.Equal(firstKeys, wantFirst) {
+							t.Errorf("%s reads %s as %s with continuation=true: first page keys %v, want %v from the offset listing", login, read.target, read.name, firstKeys, wantFirst)
+						}
+						continued := firstKeys
+						if hasNextLink(first) {
+							_, token := apitest.NextLinkOf(t, first)
+							continued = readStoredContinuation(t, database, token.ID).keptKeys()
+						}
+						if !slices.Equal(paged, continued) {
 							t.Errorf("%s reads %s as %s with continuation=true: %d keys, want the %d of the same list paged by offset, in its order", login, read.target, read.name, len(continued), len(paged))
 						}
 						if read.name == "every project" {
