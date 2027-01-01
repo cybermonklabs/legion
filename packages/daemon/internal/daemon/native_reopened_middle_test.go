@@ -31,15 +31,20 @@ import (
 // move and keeping the rule's in_progress, and the grandchild re-enters under it with the design gate shut. Once the
 // architect registers the existing approved spec, the grandchild takes its slot and the middle issue starts as an
 // admitted child does, with its architect and no status write. The daemon takes the write from the bus or from
-// Dispatch at boot (R53).
+// Dispatch at boot (R53). The bus can deliver the middle issue's move before the root's: the middle issue then waits
+// while its root stands closed, and re-enters once the root is re-admitted.
 func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWithIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		missed bool
+		name     string
+		missed   bool
+		rootLast bool
 	}{
 		{name: "the bus delivers the write's events"},
 		{name: "the daemon was down when Dispatch committed the write", missed: true},
+		// The bus orders no event of one issue against an event of another: the daemon can take the middle issue's
+		// move while the root is still closed in its record, and take the root's move later.
+		{name: "the bus delivers the middle issue's events before the root's", rootLast: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -205,16 +210,32 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 			})
 			if !tc.missed {
 				commit()
-				for _, move := range moves {
-					var header struct {
-						ID   int64  `json:"id"`
-						Type string `json:"type"`
+				publish := func(ofRoot bool) {
+					for _, move := range moves {
+						if tc.rootLast && (move.key == root) != ofRoot {
+							continue
+						}
+						var header struct {
+							ID   int64  `json:"id"`
+							Type string `json:"type"`
+						}
+						if err := json.Unmarshal(move.event, &header); err != nil {
+							t.Fatal(err)
+						}
+						subject := dispatchSubject(move.key, header.Type)
+						r.publishEnvelope(subject, dispatchEnvelope(subject, header.ID, move.event))
 					}
-					if err := json.Unmarshal(move.event, &header); err != nil {
-						t.Fatal(err)
-					}
-					subject := dispatchSubject(move.key, header.Type)
-					r.publishEnvelope(subject, dispatchEnvelope(subject, header.ID, move.event))
+				}
+				publish(false)
+				if tc.rootLast {
+					// Premise: the daemon took the middle issue's move while the root stood closed in its record, and
+					// said that the middle issue waits for the root (the daemon's own log line is the only mark a wait
+					// leaves). Only then does the bus deliver the root's events.
+					testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Second), testwait.Poll,
+						"the daemon to take the middle issue's move before the root's", func() bool {
+							return strings.Contains(r.logs.String(), "parent-status rule reopened waits for the re-admission of its tree's root")
+						})
+					publish(true)
 				}
 			}
 
