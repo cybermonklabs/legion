@@ -535,9 +535,9 @@
 #     directory, no label's checkout, nothing else of the batch's services (no Postgres URL or
 #     socket), and nothing of the operator's home or the disks but those installs: a search of the
 #     whole machine (`find / -name …`) would read other labels' profiles in older work directories,
-#     and the operator's own plugins. It shares the host's network, so over loopback it still
-#     reaches the batch's Envoy listener and NATS, and its own Dispatch server and every other
-#     run's, each of which accepts the batch's one Dispatch token. visible-world.ts walks every name
+#     and the operator's own plugins. Each agent has a private network namespace with routes to
+#     its configured model and the stand-in services it needs. It cannot reach other runs' ports.
+#     visible-world.ts walks every name
 #     of the view. score.ts does not score a run that reads a skill file outside its own label or a
 #     file of another label's checkout (unscored). It flags, and still scores, a run whose tool
 #     calls only name such a skill file or checkout (skillReaches), or name a path outside its work
@@ -1386,9 +1386,25 @@ memory_cap_remove() {
   return "$status"
 }
 
+launch_network() {
+  local python models=$P/home/.omp/profiles/$profile/agent/models.yml urls='[]'
+  python=$(PATH=/usr/bin:/bin:$PATH command -v python3) || fail "python3 is not on PATH: a run's agent needs the network relay"
+  if [ -f "$models" ]; then
+    urls=$("$bun_bin" -e '
+      const { providers } = Bun.YAML.parse(await Bun.file(process.argv[1]).text());
+      console.log(JSON.stringify(Object.values(providers).flatMap(provider =>
+        (provider.models?.length ? provider.models : [{}]).map(model => model.baseUrl ?? provider.baseUrl)
+      ).filter(Boolean)));
+    ' "$models") || fail "cannot read the profile's model destinations"
+  fi
+  "$python" -I "$here/launch-network.py" prepare "$R/pane.env" "$evidence/logs/command.log" \
+    "$R/network.json" <<<"$urls" || fail "cannot prepare the agent's network"
+  network=("$python" -I "$here/launch-network.py" run "$R/network.json")
+}
+
 launch() {
   local system='' extra='' omp run mise='' bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
-  local cap=() cap_args
+  local cap=() network=() cap_args launcher
   local commands=$work/commands/${R##*/} session_dir=$R/home/.omp/sessions
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   run=$(printf %q "$omp")
@@ -1400,14 +1416,16 @@ launch() {
   session=$tag-${R##*/}
   tmux kill-session -t "=$session" 2>/dev/null || true
   memory_cap "$memory_max" "${R##*/}" agent '' ''
-  bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in a PID namespace and a view of its own"
+  bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in PID and network namespaces and a view of its own"
   command_service
+  launch_network
   agent_view "$omp" "$mise"
   pid_view
-  view+=(--chdir "$R/cwd")
+  view+=(--unshare-net --chdir "$R/cwd")
   mkdir -p "$work/views"
   printf '%s\0' "${view[@]}" >"$work/views/${R##*/}"
   cap_args=$(printf ' %q' "${cap[@]}")
+  launcher=$(printf '%q ' "${network[@]}" "$bwrap")
   [ $# = 0 ] || extra=" $(printf '%q ' "$@")" extra=${extra% }
   [ ! -f "$R/system-args" ] || system=" $(<"$R/system-args")"
   cat >"$R/launch.sh" <<EOF
@@ -1420,7 +1438,7 @@ shift
 cd $(printf %q "$R/cwd") || exit
 mapfile -t vars <$(printf %q "$R/pane.env") || exit
 prompt=\$(cat $(printf %q "$R/prompt.txt")) || exit
-exec "\$@" env -i $(printf %q "$bwrap") --args 3 --args 4 -- $run -p "\$prompt"$extra$system --session-dir $(printf %q "$session_dir") 3<$(printf %q "$work/views/${R##*/}") 4< <(for var in "\${vars[@]}"; do [ -z "\$var" ] || printf '%s\0' --setenv "\${var%%=*}" "\${var#*=}"; done)
+exec "\$@" env -i ${launcher}--args 3 --args 4 -- $run -p "\$prompt"$extra$system --session-dir $(printf %q "$session_dir") 3<$(printf %q "$work/views/${R##*/}") 4< <(for var in "\${vars[@]}"; do [ -z "\$var" ] || printf '%s\0' --setenv "\${var%%=*}" "\${var#*=}"; done)
 EOF
   chmod +x "$R/launch.sh"
   : >"$R/out.txt"
