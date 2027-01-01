@@ -13,7 +13,7 @@ import (
 // DeletedPostMark reads a post's deleted_at and deleted_by columns into the mark every read of
 // a deleted comment or message carries - the comment and message rows themselves, the event
 // log's payloads, the Inbox's reply rows, a session's answers, the body history, the reference
-// graph's comment and message nodes and their blocks' nodes (refs/graph.go,
+// graph's comment and message nodes and their blocks' nodes (refs/node_loaders.go,
 // refs/item_block_nodes.go), the block a reply quotes (refs.ReplyBlocks), an id prefix's
 // candidates (refs/prefix.go) and a search hit (api.stampSearchPostMarks) - so that one decode
 // stands behind all of them and no read of a deleted post can answer a mark of another shape. A
@@ -21,7 +21,7 @@ import (
 // row itself (docs.ScanArtifact), the document an ask's write would write
 // (conversationkit's askServer.RefuseDeleted), a reference's document (issues.loadArtifactsByRefKey), an issue
 // summary's document (api/documents/issue_summary.go), a question map's document (refs.QuestionMap) and
-// the reference graph's document nodes (refs/graph.go). Both are nil for a post that stands, the
+// the reference graph's document nodes (refs/node_loaders.go). Both are nil for a post that stands, the
 // time is answered in UTC as every other time a read answers is, and an author that deleted the
 // post is read as the actor it was stored as. A mark with no actor stored (deleted_by null, which
 // no delete of this build writes) is the time alone.
