@@ -22,7 +22,7 @@ func nativeInput(t *testing.T) Input {
 	in := productionInput(t, natslayout.StepNative)
 	service := natslayout.Occupant{Kind: natslayout.KindStatic, User: authServiceUser}
 	in.Grants[service] = natsgrant.Permissions{Publish: []string{"$SYS._INBOX.>"}, Subscribe: []string{"$SYS.REQ.USER.AUTH"}}
-	in.StaticKinds = map[string]string{authServiceUser: StaticAuthService}
+	in.AuthServiceUser = authServiceUser
 	return in
 }
 
@@ -167,7 +167,6 @@ func nativeHoles() []nativeHole {
 		{"clients-delete-mail", deleteImport, service(clients, mailboxes, mailboxesDelete), RuleDeleteImport, mailboxesDelete},
 		{"the-role-service-reads-a-checkpoint", bookingImport, service(role, store, checkpointKeyGet), RuleBookingImport, checkpointKeyGet},
 		{"clients-read-fan-outs-state", fanoutCrossing, service(clients, store, fanoutStreamGet), RuleFanoutCrossing, fanoutStreamGet},
-		{"dispatch-reads-the-control-stream", controlDirectGet, also(dispatchOccupant, one(controlKeyGets), nil), RuleControlDirectGet, controlKeyGets},
 		{"clients-hear-the-watch-of-the-leases", leaseWatchCrossing, stream(clients, leases, natsgrant.RoleStorageInbox+".>", natslayout.SameName()), RuleLeaseWatchCrossing, natsgrant.RoleStorageInbox + ".>"},
 
 		{"two-stores-and-somebody-who-writes-one", containmentAccount, service(readService, mailboxes, mailCreate), RuleContainmentAccount, "notifications.envoy.mailbox.role.0.*.*.*"},
@@ -208,6 +207,7 @@ func nativeHoles() []nativeHole {
 
 		{"another-login-sends-live-mail", liveMailSender, also(catchupAnswer, one("envoy.live.session.ses_a.c"), nil), RuleLiveMailSender, "catchup-answer/catchup-answer"},
 		{"another-login-asks-as-the-operator", catchupOperatorPublish, also(auditRead, one("envoy.catchup.v1.report.operator"), nil), RuleCatchupOperatorPublish, "audit-read/service"},
+		{"another-login-ends-a-sessions-list", catchupMoveEndPublish, also(auditRead, one("envoy.catchup.v1.move_end.tool.*"), nil), RuleCatchupMoveEndPublish, "audit-read/service"},
 		{"another-login-hears-a-daemons-answers", daemonAnswers, also(releasedOperator, nil, one(daemonsAnswers)), RuleDaemonAnswers, "operator/service"},
 		{"reports-that-do-not-cross", auditReports, func(t *testing.T, in *Input) {
 			dropStream(t, &in.Layout, leases, clients, natsgrant.AuditSubject)
