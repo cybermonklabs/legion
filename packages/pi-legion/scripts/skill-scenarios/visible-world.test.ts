@@ -849,9 +849,12 @@ fi
 `,
     { mode: 0o755 }
   );
+  // A Docker dump runs scripts/e2e/lib/docker-call.py from the checkout beside visible-world.ts, as
+  // an operator runs it. The bundle has no checkout beside it, so the Docker route runs the source.
+  const docker = !/^postgres(?:ql)?:\/\//.test(postgres);
   const result = spawnWithin(
     { ...SCRIPT_RUN, part: "visible-world.ts --live" },
-    [process.execPath, bundle(), run, "--live"],
+    [process.execPath, docker ? SOURCE : bundle(), run, "--live"],
     {
       env: {
         ...process.env,
