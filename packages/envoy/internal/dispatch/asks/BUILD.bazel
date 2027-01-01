@@ -64,6 +64,7 @@ _ANSWER = [
 ]
 
 _ONE_SOURCE = [
+    "TestFollowFromTheGraph",
     "TestOneSourceFactsAskAnswersFollowTheGraphWhereTheRowDiffers",
     "TestOneSourceFactsAskAnswersKeepEachMemberOfTheRow",
     "TestOneSourceFactsAskAnswersReadTheGraphByTheQuestion",
@@ -110,6 +111,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/writequeue",
+        "//packages/envoy/internal/dispatch/recipients",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

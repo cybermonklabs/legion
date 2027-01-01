@@ -38,9 +38,8 @@ import (
 const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
 // ownsAsk is the SQL predicate, on the ask that the alias a names, that holds when the session $1
-// owns that ask: it wrote the ask (asks.author) or follows it, read through the primary
-// key of its followers (ask_id, session_id). It is false, never null, where a is null: a comment outside an
-// ask's thread.
+// owns that ask: it wrote the ask (asks.author) or follows it. It is false, never null, where a is
+// null: a comment outside an ask's thread.
 const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
 	       or exists (select 1 from ` + askrows.FollowersUnchecked + ` f where f.ask_id = a.id and f.session_id = $1))`
 
