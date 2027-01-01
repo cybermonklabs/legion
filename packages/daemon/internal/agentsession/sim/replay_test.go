@@ -294,11 +294,12 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		var runErr error
 		ended := false
 		// A Run that the log refuses before its reservation or consume never reaches its fenced
-		// write: the executor records the call not_started instead, through its result path. The
-		// model's refused exRun writes no row, and the log refuses that record when the call
-		// already has a result, so the replay lets it go and compares the log afterwards. It does
-		// so only when no other result of the call is held, so a held collection is never released
-		// by mistake.
+		// write. The model's refused Run writes no row for the call, and exRunOpensOnly writes
+		// only the reservation of the generation it opened. The executor writes nothing for a
+		// lease refusal, and for a call that already has a result the log returns that result
+		// rather than adding a not_started, so the replay lets the result path go and compares the
+		// log afterwards. It does so only when no other result of the call is held, so a held
+		// collection is never released by mistake.
 		resultHeldBefore := r.exg.count("result/"+cmd.Call) + r.exg.count("forget/"+cmd.Call)
 		if err := within(r.ctx, "the executor's Run of "+cmd.Call+" reaches its fenced write or ends", func() bool {
 			if r.exg.count("write/"+cmd.Call) > 0 {
@@ -326,8 +327,18 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			if stale != errors.Is(runErr, execcmd.ErrStale) {
 				return fmt.Errorf("Run under epoch %d, the model's newest %d, answered %v", cmd.Epoch, prev.Newest, runErr)
 			}
-			if !stale {
+			if stale {
+				return nil
+			}
+			// A Run the model admitted must reach its fenced write.
+			if st.Action == "exRunCrash" || next.BusyCall == cmd.Call {
 				return fmt.Errorf("Run of %s under epoch %d ended with %v before its fenced write", cmd.Call, cmd.Epoch, runErr)
+			}
+			// The model refused it, so the executor must refuse it for a reason the model holds.
+			// What either wrote is compared row for row once the step is done.
+			reasons := modelRefusals(prev, cmd)
+			if !slices.ContainsFunc(reasons, func(reason refusal) bool { return reason.is(runErr) }) {
+				return fmt.Errorf("the model refuses Run of %s under epoch %d for %v; the executor answered %v", cmd.Call, cmd.Epoch, reasons, runErr)
 			}
 			return nil
 		}
@@ -1356,4 +1367,60 @@ var modelActions = []string{
 	"pause", "driverFenced", "driverCrash", "expireOrphan",
 	"exRun", "exRunOpensOnly", "exStart", "exReconcile", "exKill", "procExit", "exCollect", "exForget", "exCrash", "exRunCrash",
 	"machineLost", "resendReconcile", "toolwrapGateClosed", "toolwrapDie",
+}
+
+// refusal is one reason the model's runAdmits refuses a Run, as the executor or the log answers
+// it.
+type refusal struct {
+	name string
+	is   func(error) bool
+}
+
+func (r refusal) String() string { return r.name }
+
+// modelRefusals are the reasons runAdmits (protocol_executor.qnt) refuses cmd in prev that the
+// replay can read from the model's state, each with the answer the executor or the log gives
+// for it: the executor's own check of the call's record, then the reservation's checks of the
+// lease, a pending stop, a cancelled turn, a start and a result (stop.up.sql). A stop that is
+// pending answers ErrStopping, which wraps ErrCancelled, so a cancelled turn is matched only by
+// an ErrCancelled that is not a stop's. The spawn rules are not here: a refusal by them fails
+// the replay with the executor's answer, to be added when a trace reaches one.
+func modelRefusals(prev modelState, cmd command) []refusal {
+	c := cmd.Call
+	var reasons []refusal
+	add := func(name string, is func(error) bool) {
+		reasons = append(reasons, refusal{name: name, is: is})
+	}
+	sentinel := func(want error) func(error) bool {
+		return func(err error) bool { return errors.Is(err, want) }
+	}
+	if prev.Records[c] != "none" {
+		add("the call has a record", sentinel(execcmd.ErrHasRecord))
+	}
+	if prev.LeaseEpoch != cmd.Epoch || !prev.LeaseLive {
+		add("the lease is not live under the Run's epoch", sentinel(sessionlog.ErrFenced))
+	}
+	if prev.StopPending {
+		add("a stop is pending", sentinel(sessionlog.ErrStopping))
+	}
+	if prev.Cancelled[c] {
+		add("the call's turn is cancelled", func(err error) bool {
+			return errors.Is(err, sessionlog.ErrCancelled) && !errors.Is(err, sessionlog.ErrStopping)
+		})
+	}
+	started, finished := false, false
+	for _, e := range prev.Log {
+		if e.Call != c {
+			continue
+		}
+		started = started || e.Kind == "tool_started"
+		finished = finished || e.Kind == "tool_result"
+	}
+	if started {
+		add("the call started", sentinel(sessionlog.ErrStarted))
+	}
+	if finished {
+		add("the call has a result", sentinel(sessionlog.ErrResultExists))
+	}
+	return reasons
 }

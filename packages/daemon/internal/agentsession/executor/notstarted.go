@@ -66,6 +66,14 @@ func (e *Executor) refuseStart(ctx context.Context, r command.Run, output string
 	if !definitiveRefusal(cause) {
 		return fmt.Errorf("executor: %s could not be admitted, and whether anything forked is unknown: %w", r.Call, cause)
 	}
+	if errors.Is(cause, sessionlog.ErrFenced) {
+		// The Run's epoch is not the session's live lease, so the call is not this Run's to end.
+		// Nothing forked, but the holder of the live lease may still run the call, and a result
+		// written here would close it under that holder: the reservation checks the lease before
+		// it checks whether the call started, so a stale Run could even close a call that is
+		// running. A lease refusal opens nothing and writes nothing.
+		return fmt.Errorf("%w: %s was refused under a lease that is not live, before anything forked: %w", command.ErrNotStarted, r.Call, cause)
+	}
 	if err := e.writeNotStarted(ctx, r.Session, r.Call, cause); err != nil {
 		// The refusal was definitive but could not be recorded. Saying "not started" without the
 		// durable half would leave a driver settling a call the log does not hold as settled.
