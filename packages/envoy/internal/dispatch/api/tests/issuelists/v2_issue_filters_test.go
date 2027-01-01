@@ -1538,23 +1538,27 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 // any text not in the table), reads each over TinyAccessTree as a person who sees the private
 // project PB, as one who does not, or as both, verifies every page and total against the Go oracle,
 // and checks GET /api/v2/projects/PB/issues as a non-member answers the 404 of a missing project.
-// Both persons read each list that names no filter in the default order, and each list of PB alone
-// in every order: of that one the second person may see nothing. A filter's rule of what a reader
-// may see and a list's order are separate parts of a text, so every other list has one reader, who is
-// the second person where that one's request sends the text. Only the texts plain_every_project_...
-// are read as the first person alone, since a list that names no project sends them for a reader of
-// two projects or more. A text gets the projects its reader sees as an argument, whatever
-// credential named the reader, so four rows alone are read under every credential kind (everyCred):
-// the plain list, key=, ancestor= and a pinned list, which a credential that names no person may
-// not read. A key statement of a first page with continuation=true, in each form of the priority
-// and advances terms and its routes form, is read through such a first page, and the keys its
-// continuation kept are held to the oracle. The later pages read those keys whatever statement kept
-// them, so the plain lists and the one of the live routes alone are read to their end.
+// Each row says who reads it (rowReader). The second person may see nothing of a list of PB alone,
+// so both read it, in every order. Every other row that both read is in the default order: a list
+// that names neither the priority or the advances filter nor both projects, one that reads the
+// stored priority and membership, whose text has a branch for a reader of every project, and one
+// with own=true. A filter's rule of what a reader may see and a list's order are separate parts of
+// a text, so any other row has one reader, who is the second person where that one's request sends
+// the text. Only the texts plain_every_project_... are read as the first person alone, since a list
+// that names no project sends them for a reader of two projects or more. A text gets the projects
+// its reader sees as an argument, whatever credential named the reader, so four rows alone are read
+// under every credential kind (everyCred): the plain list, key=, ancestor= and a pinned list, which
+// a credential that names no person may not read. A key statement of a first page with
+// continuation=true, in each form of the priority and advances terms and its routes form, is read
+// through such a first page, and the keys its continuation kept are held to the oracle. The later
+// pages read those keys whatever statement kept them, so the plain lists and the one of the live
+// routes alone are read to their end.
 //
-// The priority and advances filters have rules of their own for what a reader may see. Each
-// statement that holds such a rule is read with the filters that reach it (filterStatements), by
-// the person who does not see PB, and with own=true by both. A line of a builder text that binds a
-// filter's parameter and stands in no statement so read fails the test.
+// The priority and advances filters have rules of their own for what a reader may see. Many texts
+// hold the lines of one rule, and one of them is read with the filters that reach it
+// (filterStatements), by the person who does not see PB, and with own=true by both. The others, such
+// as key_pinned_paged and ancestor_key_paged, are read without a filter. A line of a builder text
+// that binds a filter's parameter and stands in no text so read fails the test.
 //
 // The targets, each in one state of the server, are dealt to the parts by their load, the heaviest
 // first, each to the part with the least so far, and each part reads a corpus of its own. The rows
@@ -1583,6 +1587,10 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart4(t *testing.T)
 const (
 	v2InventoryParts = 4
 	v2InventoryPage  = 100
+	// v2InventoryAncestorPage is the page of the ancestor= lists in another order than the default.
+	// Their text orders twice, once to pick the page and once to sort it, so a list of one page hides
+	// a wrong order of the first.
+	v2InventoryAncestorPage = 40
 )
 
 // rowReader is who reads an inventory row: both persons, or the one who does not see the private
@@ -1596,9 +1604,12 @@ const (
 )
 
 var (
-	filterParameter = regexp.MustCompile(`\$(?:7::smallint|8::boolean|11::text\[\]|12::boolean|13::boolean|15::boolean)`)
-	viewerParameter = regexp.MustCompile(`\$19\b`)
-	otherParameter  = regexp.MustCompile(`\$(?:[1-69]|10|14|1[6-8]|[2-9]\d)\b`)
+	// filterParameters is each parameter of the priority and advances filters as the builder texts
+	// bind it, and viewerParameter the reader's. A parameter added before one of them moves its
+	// number, so the test fails for one that no text binds.
+	filterParameters = []string{"$7::smallint", "$8::boolean", "$11::text[]", "$12::boolean", "$13::boolean", "$15::boolean"}
+	viewerParameter  = "$19::jsonb"
+	otherParameter   = regexp.MustCompile(`\$(?:[1-69]|10|14|1[6-8]|[2-9]\d)\b`)
 )
 
 // filterLinesOf is each line of a builder text that binds a parameter of the priority or advances
@@ -1610,8 +1621,8 @@ func filterLinesOf(text string) []string {
 	filters := false
 	for line := range strings.Lines(text) {
 		line = strings.TrimSpace(line)
-		filter := filterParameter.MatchString(line)
-		if strings.HasSuffix(line, "or true)") || !filter && !viewerParameter.MatchString(line) {
+		filter := slices.ContainsFunc(filterParameters, func(parameter string) bool { return strings.Contains(line, parameter) })
+		if strings.HasSuffix(line, "or true)") || !filter && !strings.Contains(line, viewerParameter) {
 			continue
 		}
 		filters = filters || filter
@@ -1623,9 +1634,10 @@ func filterLinesOf(text string) []string {
 	return lines
 }
 
-// keptList is the keys and the total of the list a first page with continuation=true keeps, or of
-// the page alone where it holds the whole list.
-func keptList(t *testing.T, database *store.Store, send func(target string) *httptest.ResponseRecorder, first string) ([]string, int) {
+// keptList is the items of a first page with continuation=true, and the keys and the total of the
+// list it keeps, or of the page alone where it holds the whole list. It fails for a page that is not
+// the start of the kept keys.
+func keptList(t *testing.T, database *store.Store, send func(target string) *httptest.ResponseRecorder, first string) ([]apitest.V2IssueListTestItem, []string, int) {
 	t.Helper()
 	resp := send(first)
 	if resp.Code != http.StatusOK {
@@ -1635,11 +1647,16 @@ func keptList(t *testing.T, database *store.Store, send func(target string) *htt
 	if page.Total == nil {
 		t.Fatalf("%s answered total null: %s", first, resp.Body.String())
 	}
+	shown := pageKeys(page)
 	if !hasNextLink(resp) {
-		return pageKeys(page), *page.Total
+		return page.Items, shown, *page.Total
 	}
 	_, token := apitest.NextLinkOf(t, resp)
-	return readStoredContinuation(t, database, token.ID).keptKeys(), *page.Total
+	kept := readStoredContinuation(t, database, token.ID).keptKeys()
+	if len(shown) == 0 || len(shown) > len(kept) || !slices.Equal(shown, kept[:len(shown)]) {
+		t.Fatalf("%s answered %v, want the start of the keys its continuation kept: %v", first, shown, kept)
+	}
+	return page.Items, kept, *page.Total
 }
 
 func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int) {
@@ -1828,7 +1845,10 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		pastEnd      bool
 		everyCred    bool
 		reader       rowReader
-		expected     func(c accessCred) []apitest.StoredIssueMeta
+		// page is the page size of a list that must have a second page, or 0 for a list of any length
+		// in pages of v2InventoryPage.
+		page     int
+		expected func(c accessCred) []apitest.StoredIssueMeta
 	}
 	filterOracle := func(c accessCred, pred func(apitest.StoredIssueMeta) bool) []apitest.StoredIssueMeta {
 		var out []apitest.StoredIssueMeta
@@ -2012,8 +2032,11 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 				expected := func(c accessCred) []apitest.StoredIssueMeta {
 					return filterOracle(c, func(m apitest.StoredIssueMeta) bool { return scope.keep(m) && text.keep(c, m) })
 				}
-				everyCred := scope.prefix == "plain" && suffix == "_index_keys"
-				inventory = append(inventory, textRow{name: scope.prefix + suffix, target: target, pinned: text.pinned, stored: text.stored, everyCred: everyCred, expected: expected})
+				row := textRow{name: scope.prefix + suffix, target: target, pinned: text.pinned, stored: text.stored, expected: expected}
+				if row.name == "plain_index_keys" {
+					row.everyCred, row.page = true, v2InventoryPage
+				}
+				inventory = append(inventory, row)
 				if suffix == "_routed_routes" {
 					inventory = append(inventory, textRow{name: scope.prefix + "_routes", target: target, refused: true, expected: expected})
 				}
@@ -2094,6 +2117,10 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			case strings.HasPrefix(row.name, "plain_"):
 				reader = fullReader
 			}
+			page := row.page
+			if row.name == "ancestor_paged" {
+				page = v2InventoryAncestorPage
+			}
 			scope, plainRoutes := strings.CutSuffix(row.name, "_routed_routes")
 			names := []string{row.name + apiissues.V2OrderNameForTest(o.order)}
 			if plainRoutes {
@@ -2104,7 +2131,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			}
 			everyProject := apiissues.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
 			for _, name := range names {
-				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, reader: reader, expected: expected}
+				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, reader: reader, page: page, expected: expected}
 				if everyProject && !strings.HasSuffix(name, "_count") {
 					every := ordered
 					every.name = "plain_every_project_" + strings.TrimPrefix(name, "plain_")
@@ -2181,7 +2208,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					}
 					row := textRow{
 						name: keyStatementName(set.prefix, pinned, form.priority, form.advances, routes), target: target,
-						pinned: pinned, continued: true, keysAlone: true,
+						pinned: pinned, keysAlone: true,
 						expected: func(c accessCred) []apitest.StoredIssueMeta {
 							return filterOracle(c, func(m apitest.StoredIssueMeta) bool {
 								return set.keep(c, m) && (!openOnly || m.ClosedAt == nil) && (!pinned || isPinned(c, m)) && (!routes || isLiveRoute(m)) &&
@@ -2224,7 +2251,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			for _, drops := range []bool{false, true} {
 				inventory = append(inventory, textRow{
 					name: storedKeyStatementName(stored.prefix, set.pinned, drops, set.routes), target: setTarget,
-					pinned: set.pinned, continued: true, keysAlone: true, stored: true, drops: drops,
+					pinned: set.pinned, keysAlone: true, stored: true, drops: drops,
 					expected: func(c accessCred) []apitest.StoredIssueMeta {
 						return filterOracle(c, func(m apitest.StoredIssueMeta) bool {
 							return stored.keep(m) && (!set.pinned || isPinned(c, m)) && (!set.routes || isLiveRoute(m)) && isStored(c, m)
@@ -2252,7 +2279,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			{apiissues.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
 		} {
 			inventory = append(inventory, textRow{
-				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, continued: true, keysAlone: true, stored: row.stored, drops: row.drops, reader: reader,
+				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, keysAlone: true, stored: row.stored, drops: row.drops, reader: reader,
 				expected: func(c accessCred) []apitest.StoredIssueMeta {
 					ordered := slices.Clone(row.expected(c))
 					slices.SortStableFunc(ordered, o.compare)
@@ -2262,14 +2289,16 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 	}
 
-	// filterStatements is each statement whose text holds a rule of the priority or the advances
-	// filter and that no row above reads with the filter, over the list of a row that names neither.
+	// filterStatements is one statement for each form of the priority and advances rules that no row
+	// above reads with the filter, over the list of a row that names neither.
 	// The person who does not see PB reads it once for each rule: two priorities and none, one
 	// priority that an issue advances itself or by an issue above it, any, none, and own=true. The
 	// stored membership has a branch for a reader of every project, so both persons read that one,
 	// and the rows above read it and the stored priority with advances=any. Both read own=true of
 	// every statement, since an issue that states what it also inherits tells the two apart only for
-	// who sees the issue above it.
+	// who sees the issue above it. A text of the routes holds the same lines as its list, so one read
+	// of ancestor_routes shows that the text filters at all: each issue that the person gets there
+	// without the filter advances a priority.
 	filters := map[string]func(accessCred, apitest.StoredIssueMeta) bool{
 		priorityFilter: keepsPriority,
 		"advances=access-01": func(c accessCred, m apitest.StoredIssueMeta) bool {
@@ -2305,6 +2334,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		{"ancestor_paged", over("ancestor_paged"), walked, cutReader},
 		{"changed_after_paged", over("changed_after_paged"), walked, cutReader},
 		{"ancestor_changed_after_paged", over("ancestor_changed_after_paged"), walked, cutReader},
+		{"ancestor_routes", over("ancestor_routes"), []string{"advances=none"}, cutReader},
 	}
 	for _, statement := range filterStatements {
 		base := statement.over
@@ -2314,7 +2344,8 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		for _, query := range statement.queries {
 			row := base
 			row.name, row.target, row.reader = statement.text, apitest.WithQuery(base.target, query), statement.reader
-			row.stored, row.keysAlone, row.everyCred = strings.Contains(statement.text, "_stored_"), base.continued, false
+			row.stored, row.everyCred, row.page = strings.Contains(statement.text, "_stored_"), false, 0
+			row.keysAlone, row.continued = base.continued, false
 			if strings.HasSuffix(query, "own=true") {
 				row.reader = bothReaders
 			}
@@ -2350,6 +2381,15 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			}
 			if _, ok := builtTexts[row.name]; !ok {
 				t.Errorf("inventory row %q names no text in the /api/v2 builder", row.name)
+			}
+		}
+		for _, parameter := range append(slices.Clone(filterParameters), viewerParameter) {
+			bound := false
+			for _, text := range builtTexts {
+				bound = bound || strings.Contains(text, parameter)
+			}
+			if !bound {
+				t.Errorf("no builder text binds %s: correct filterParameters, viewerParameter and otherParameter to the numbers the texts bind", parameter)
 			}
 		}
 		for _, name := range slices.Sorted(maps.Keys(listed)) {
@@ -2450,14 +2490,14 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 							}, row.target, changedCursor)
 							answer.total = len(items)
 						case row.keysAlone:
-							answer.keys, answer.total = keptList(t, database, cred.send, row.target)
+							items, answer.keys, answer.total = keptList(t, database, cred.send, row.target)
 						case row.continued:
 							items, answer.total = readContinuedList(t, database, cred.send, row.target)
 						default:
-							items, answer.total = apitest.FetchAllV2IssuePages(t, cred.send, row.target, v2InventoryPage)
+							items, answer.total = apitest.FetchAllV2IssuePages(t, cred.send, row.target, cmp.Or(row.page, v2InventoryPage))
 						}
+						checkReadableFields(t, row.target+" as "+cred.name, items, issues, blockers, stated, seesOf(cred))
 						if !row.keysAlone {
-							checkReadableFields(t, row.target+" as "+cred.name, items, issues, blockers, stated, seesOf(cred))
 							answer.keys = v2ItemKeys(items)
 						}
 						answers.Lock()
@@ -2471,6 +2511,9 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 						}
 					}
 					want := row.expected(cred)
+					if row.page > 0 && len(want) <= row.page {
+						t.Fatalf("%s as %s lists %d issues, which one page of %d holds, want a second page", row.target, cred.name, len(want), row.page)
+					}
 					if answer.total != len(want) || len(answer.keys) != len(want) {
 						t.Fatalf("%s as %s: got %d (total=%d), want %d", row.target, cred.name, len(answer.keys), answer.total, len(want))
 					}
