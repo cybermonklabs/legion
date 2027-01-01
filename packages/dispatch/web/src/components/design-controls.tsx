@@ -1,14 +1,16 @@
 import type { ReactNode } from "react";
 
-import { dsGhostHoverOnHead, dsGhostRefused } from "../theme/classes";
+import { dsGhostHoverOnHead, dsGhostRefused, tableFilterActive } from "../theme/classes";
 import { focusVisibleRing } from "../theme/shell-classes";
 
 export const dsHeight = "h-7 pointer-coarse:h-9";
 export const dsMinHeight = "min-h-7 pointer-coarse:min-h-9";
 
-const ghostControlBox = `ds-control inline-flex ${dsHeight} shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
+const ghostControlFace = `ds-control inline-flex ${dsHeight} shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+const ghostControlBox = `${ghostControlFace} ${dsGhostHoverOnHead}`;
 
 export const dsGhostControl = `${ghostControlBox} ${dsGhostRefused}`;
+export const dsGhostControlOn = `${ghostControlFace} ${tableFilterActive} ${dsGhostRefused}`;
 export const dsPageGhostControl = `${ghostControlBox} refused:cursor-not-allowed refused:text-page-quiet`;
 
 export const dsGhostControlStart = `${dsGhostControl} -ml-2`;

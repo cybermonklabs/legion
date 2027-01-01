@@ -157,7 +157,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			select 'session', $1::text, 'alias_of', 'person', $2::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0
 			union all select 'comment', id::text, 'delivered_to', 'session', $1::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0
-				from comments where body = any($3)`, "ses-of-the-reader", apitest.SightControl, []string{"A remark on SEEN.", "A remark on HIDDEN."})
+				from comments where body like any($3)`, "ses-of-the-reader", apitest.SightControl, []string{"A remark on SEEN.%", "A remark on HIDDEN.%"})
 		deleted := testserver.SeededID(t, rig, "comment", "/api/v1/issues/"+f.Seen.Issue+"/comments", map[string]any{"body": "A remark to delete."})
 		apitest.SeedExec(t, rig.Database, "HIDDEN's agent deletes it", `update comments set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, deleted, hiddenAgent)
 		apitest.RequireTaken(t, "name HIDDEN's session in the new-issue settings", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When Dispatch refuses a later read of a document version, for example because the reader lost access, the document page says so in place of the version instead of keeping it with no word.
+time: 2026-12-31T09:00:05Z
+custom:
+  Issue: INFRA-6758

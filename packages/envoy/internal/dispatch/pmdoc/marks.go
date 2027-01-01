@@ -79,22 +79,33 @@ func sameWrittenMarks(left, right []Mark) bool {
 
 var anchorMarkTypes = map[string]bool{"proofComment": true, "proofSuggestion": true, "dispatchAsk": true}
 
+// AnchorsOnTextOf reads only the text of r that carries the mark of. It returns the comment, suggestion and ask marks that stand
+// on all of that text, which include that mark itself.
+func AnchorsOnTextOf(doc *Node, r Range, of MarkRef) []Mark {
+	anchors, _ := marksCovering(r, walkOf(doc), func(node *Node) bool {
+		return slices.ContainsFunc(node.Marks, func(mark Mark) bool { return mark.Type == of.Type && mark.Attrs.ID().Value() == of.ID })
+	})
+	return anchors
+}
+
 func MarksCovering(doc *Node, r Range) (anchors, spans []Mark) {
-	return marksCovering(r, walkOf(doc))
+	return marksCovering(r, walkOf(doc), anyNode)
 }
 
 func (d ValidDocument) MarksCovering(r Range) (anchors, spans []Mark) {
-	return marksCovering(r, d.near(r))
+	return marksCovering(r, d.near(r), anyNode)
 }
 
-func marksCovering(r Range, walk treeWalk) (anchors, spans []Mark) {
+func anyNode(*Node) bool { return true }
+
+func marksCovering(r Range, walk treeWalk, reads func(*Node) bool) (anchors, spans []Mark) {
 	var covering []Mark
 	first := true
 	walk(func(node *Node, _ []int, pos, end int) bool {
 		if pos >= r.To {
 			return false
 		}
-		if node.Type != "text" || end <= r.From {
+		if node.Type != "text" || end <= r.From || !reads(node) {
 			return true
 		}
 		if first {

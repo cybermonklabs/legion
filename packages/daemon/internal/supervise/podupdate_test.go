@@ -55,7 +55,7 @@ func (h *harness) unsentAsk(round string) Delivery {
 func (h *harness) olderDaemonsAsk(round string, sent bool, set ...func(*Delivery)) Delivery {
 	h.t.Helper()
 	h.markAsked(round)
-	ask := Delivery{ID: updateTaskID(round), Task: UpdateTask(round, testReasons, epoch.Add(time.Hour)),
+	ask := Delivery{ID: updateTaskID(round), Task: UpdateTask(round, testReasons, epoch.Add(time.Hour), false),
 		QueuedAt: h.clock.Now()}
 	if sent {
 		if err := h.conn.Prompt(h.ctx, runtime.NewSend(ask.ID), ask.Task); err != nil {
@@ -836,8 +836,8 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 	const reason = `reason-marker "quoted"`
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
 	breakingReason := runtime.BreakingDrift + reason
-	ordinary := UpdateTask(round, reason, endsAt)
-	breaking := UpdateTask(round, breakingReason, endsAt)
+	ordinary := UpdateTask(round, reason, endsAt, false)
+	breaking := UpdateTask(round, breakingReason, endsAt, false)
 	for _, tc := range []struct {
 		name, reasons, text string
 	}{
@@ -853,6 +853,29 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 			}
 			if strings.Contains(tc.text, "%!") {
 				t.Errorf("the composed %s task contains a formatting error:\n%s", tc.name, tc.text)
+			}
+		})
+	}
+}
+
+func TestUpdateTaskSaysAnIssuesDiskEndsWithItsPodOnlyWhereTheDaemonReadItSo(t *testing.T) {
+	t.Parallel()
+	const conditional = "If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume."
+	const ends = "This issue's disk is not kept: it ends with this pod, and the next pod starts on a new disk without the files left on it."
+	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name        string
+		endsWithPod bool
+		says, omits string
+	}{
+		{name: "a kept volume, or a disk the daemon could not read", endsWithPod: false, says: conditional, omits: ends},
+		{name: "a disk the daemon read as one that ends with its pod", endsWithPod: true, says: ends, omits: conditional},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			text := UpdateTask("round-marker", "reason-marker", endsAt, tc.endsWithPod)
+			if !strings.Contains(text, tc.says) || strings.Contains(text, tc.omits) {
+				t.Errorf("the task says:\n%s\nwant %q and not %q", text, tc.says, tc.omits)
 			}
 		})
 	}

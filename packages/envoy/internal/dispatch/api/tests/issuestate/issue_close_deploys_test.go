@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -375,8 +376,8 @@ func TestACloseWhoseDeployChangesAtEachTryStopsAfterThree(t *testing.T) {
 			*api.ServerAfterIssueLoadForTest(served) = func(context.Context, string) { tries.Add(1) }
 			response := testwait.Receive(t, "the close", rig.startClose(t, t.Context(), handler))
 			testserver.WantCloseError(t, response, apicode.IssueChecksChanged)
-			if got := tries.Load(); got != core.CloseCheckAttempts {
-				t.Errorf("the close took %d tries, want %d", got, core.CloseCheckAttempts)
+			if got := tries.Load(); got != issuekit.CloseCheckAttempts {
+				t.Errorf("the close took %d tries, want %d", got, issuekit.CloseCheckAttempts)
 			}
 		})
 	}
@@ -530,7 +531,7 @@ func TestSeveralClosesTakeEachDeployKeyOnceInOneOrder(t *testing.T) {
 			config.ConnConfig.Tracer = statements
 			traced, _ := apitest.OneConnectionStoreOn(t, config)
 			if err := pgx.BeginFunc(t.Context(), traced.Pool, func(tx pgx.Tx) error {
-				return core.LockCloseReads(t.Context(), tx, reads...)
+				return issuekit.LockCloseReads(t.Context(), tx, reads...)
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -598,7 +599,7 @@ func TestARefusedCloseWaitsForItsOwnerWithoutHoldingOffDeploys(t *testing.T) {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newCloseDeployRig(t, "", false, false)
-			read, err := rig.Served.ReadCloseChecks(t.Context(), rig.Key, nil, false)
+			read, err := issuekit.Of(rig.Served.Server).ReadCloseChecks(t.Context(), rig.Key, nil, false)
 			if err != nil || read == nil || read.Refusal == nil {
 				t.Fatalf("the close read %+v, %v, want a check refusal", read, err)
 			}

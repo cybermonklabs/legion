@@ -619,6 +619,61 @@
       }
     },
     {
+      "name": "a restricted member's sign-in names no project",
+      "about": "The one answer that the two clients take differently. Its token has already ended, since a restricted member sees only the projects that name them, and projects_required says so. The launcher credential beside it is good. The Go client passes over the field, as every client from before it does. The TypeScript client, which trades for the token alone, fails for good and says which setting names the projects.",
+      "subject": {
+        "kind": "person-device-sign-in",
+        "token": "person.google.identity.token",
+        "token_type": "urn:envoy:params:oauth:token-type:person-google-identity"
+      },
+      "actor": {
+        "kind": "google-metadata",
+        "token": "google.machine.identity.token",
+        "token_type": "urn:envoy:params:oauth:token-type:machine-google-identity"
+      },
+      "session": "ada-box-1",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:person-google-identity",
+        "actor_token": "${actor_token}",
+        "actor_token_type": "urn:envoy:params:oauth:token-type:machine-google-identity",
+        "session": "${session}"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "<broker-access-token-that-has-ended>",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 3600,
+          "credential_id": "cred-signin-1",
+          "credential_expires_at": "2026-12-03T00:00:00Z",
+          "projects_required": true
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "<broker-access-token-that-has-ended>",
+          "token_type": "DPoP",
+          "expires_in": 3600,
+          "credential_id": "cred-signin-1",
+          "credential_expires_at": "2026-12-03T00:00:00Z"
+        }
+      },
+      "expect_typescript": {
+        "outcome": "refuse",
+        "permanent": true,
+        "error_contains": "set AGENT_SECRETS_PROJECTS to those that this session works on"
+      }
+    },
+    {
       "name": "a pod trades for a token that only reads",
       "about": "A trade that asks for the scope read is narrowed to reading: the broker mints a token of the identity the same trade would have had, and Dispatch refuses every write it makes. A read trade makes, moves and extends no launcher credential, so an absent launcher_credential reads as declined and the answer carries no credential_id; the client reads the credential it was given as none. The client reads the scope the answer grants. A trade that asks for no scope sends no scope parameter at all, which is every entry here but the two read trades.",
       "subject": {

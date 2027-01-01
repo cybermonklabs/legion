@@ -1,6 +1,6 @@
 /*
- * launcher: the recorder the prepush strace control names in LEGION_PREPUSH_STRACE
- * (scripts/e2e/docs/prepush-strace-helpers.md). It takes exactly the arguments the leak guard's
+ * launcher: the recorder the prepush strace control names in LEGION_PREPUSH_STRACE.
+ * It takes exactly the arguments the leak guard's
  * push rig gives its recorder,
  *
  *   launcher -f -qq -v -e trace=execve -e signal=none -s 65535 -o TRACE COMMAND [ARG...]
