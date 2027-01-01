@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -248,13 +249,13 @@ func newEventLogRig(t *testing.T, serving testserver.TestServerOptions) (*testse
 	}
 	for index := range readers {
 		if readers[index].request != nil {
-			admitEventLogReader(t, rig, &readers[index])
+			readers[index].resolve(t, rig)
 		}
 	}
 	return rig, readers
 }
 
-func admitEventLogReader(t *testing.T, rig *testserver.PrivateProjectRig, reader *eventLogReader) {
+func (reader *eventLogReader) resolve(t *testing.T, rig *testserver.PrivateProjectRig) {
 	t.Helper()
 	request := testserver.WithAdmittedCaller(t, rig.Served, reader.request("/api/v1/events/log"))
 	reader.who = rig.Served.RequestReader(request)
@@ -289,7 +290,7 @@ func TestTheEventLogLeavesOutEveryControllerFeed(t *testing.T) {
 			return apitest.NewAgentRequest(t, http.MethodGet, target, nil, serviceToken)
 		}},
 	} {
-		admitEventLogReader(t, rig, &extra)
+		extra.resolve(t, rig)
 		readers = append(readers, extra)
 	}
 	for _, project := range []string{public, private} {
@@ -501,6 +502,49 @@ func eventMoment(t *testing.T, database *store.Store, id int64) time.Time {
 	return at
 }
 
+func TestTheRunOfAStepEventIsReadOnlyWhileAProjectIsHiddenFromTheReader(t *testing.T) {
+	t.Parallel()
+	recorder := &storetest.StatementArgsRecorder{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: recorder})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "An issue with a run", nil)
+	apitest.PutStepOK(t, rig.Handler, issue, uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.BrokerTestProject)))
+	head := apitest.EventHead(t, rig.Database)
+	const member = "bob@example.com"
+	apitest.SeedPeople(t, rig.Database, member)
+
+	requireRuns := func(when string, want float64) {
+		t.Helper()
+		reader := eventLogReader{name: "a member " + when, request: func(target string) *http.Request {
+			return apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, target, nil, "", ""), member)
+		}}
+		reader.resolve(t, rig)
+		before := len(recorder.Matching(core.EventFromForTest))
+		page, err := api.ServerReadEventsAfterIDForTest(rig.Served, reader.ctx, reader.who, head-1, head, core.MaxEventReplay)
+		if err != nil || len(page) != 1 || page[0].Type != model.StepRecordedEventType {
+			t.Fatalf("%s reads %+v, want the step's event: %v", reader.name, page, err)
+		}
+		sent := recorder.Matching(core.EventFromForTest)[before:]
+		if len(sent) != 1 {
+			t.Fatalf("%s sent %d reads of the log, want 1", reader.name, len(sent))
+		}
+		for _, mode := range explaintest.PlanCacheModes {
+			plan := explaintest.ExplainBuffered(t, t.Context(), rig.Database.Pool, explaintest.Statement(sent[0]), mode, "json")
+			runs := 0.0
+			for _, scan := range explaintest.ScanReads(t, plan) {
+				if scan.Relation == "workflow_nodes" {
+					runs += scan.RowsRead
+				}
+			}
+			if runs != want {
+				t.Errorf("%s under %s reads %.0f runs, want %.0f:\n%s", reader.name, mode, runs, want, explaintest.Outline(t, plan))
+			}
+		}
+	}
+	requireRuns("while every project is public", 0)
+	rig.MakePrivate(t)
+	requireRuns("from whom a project is hidden", 1)
+}
+
 func TestEventLogReadsOnlyItsPage(t *testing.T) {
 	t.Parallel()
 	const newer, hiddenEach = 40_000, 40
@@ -588,6 +632,10 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	private := rig.Issue(t, apitest.PrivateTestProject, "A hidden issue", nil)
 	public := rig.Issue(t, apitest.BrokerTestProject, "A seen issue", nil)
 	testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Seen notes", "# Seen notes\n")
+	apitest.SeedExec(t, rig.Database, "the run of the step events", `
+		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('step', 'a-seeded-run', 'step', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)
+	`)
 	first := apitest.EventHead(t, rig.Database) + 1
 	records := []struct{ owner, named string }{
 		{private, ""}, {public, ""}, {"", private}, {"", public}, {"", ""}, {public, private}, {private, public},
@@ -595,7 +643,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	for index, record := range records {
 		apitest.SeedExec(t, rig.Database, "a record of each kind and an event after them", `
 			insert into events (issue_key, seq, type, actor, payload, notify)
-			select nullif($1, ''), 1000 + $3 * 3 + n, kind, '{"kind":"user","id":"alice"}', jsonb_strip_nulls(jsonb_build_object('issue', nullif($2, ''))), false
+			select nullif($1, ''), 1000 + $3 * 3 + n, kind, '{"kind":"user","id":"alice"}', jsonb_strip_nulls(jsonb_build_object('id', 'a-seeded-run', 'issue', nullif($2, ''))), false
 			from unnest($4::text[]) with ordinality as written(kind, n) order by n
 		`, record.owner, record.named, index, []string{model.StepRecordedEventType, model.PlanRecordedEventType, "seeded"})
 	}
@@ -648,7 +696,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		if prefix != core.NoRecordVisibility {
 			joined := `(e.type not in ` + apiMoveAccess.WorkflowRecordTypesSQLForTest + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
 				(select project_key from issues where key = e.payload->>'issue')
-				else i.project_key end)`, `(select arg from record_visibility)`) + `)`
+				else i.project_key end)`, `(select arg from record_visibility)`) + ` and ` + apiMoveAccess.StepWriterVisibleSQLForTest + `)`
 			replaced := strings.Replace(visible, apiMoveAccess.WorkflowRecordVisibleSQLForTest, joined, 1)
 			if replaced == visible {
 				t.Fatal("the joined query did not replace workflow record visibility")

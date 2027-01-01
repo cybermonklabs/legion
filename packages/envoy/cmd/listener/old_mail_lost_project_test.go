@@ -326,10 +326,20 @@ func loseAProjectAndRead(t *testing.T, runsOut bool) {
 		read("run out", false)
 		return
 	}
+	itself := func(when string) {
+		t.Run(when+"/the agent itself", func(t *testing.T) {
+			for _, agent := range agents {
+				r.requireView(t, r.tokenReader(t, "the agent itself", agent.id, agent.token), agent.lostAgent, agentShown, false)
+			}
+			r.requireView(t, samePerson, registering, agentHidden, false)
+		})
+	}
 	r.stopAgents(t, func(_, path string) *httptest.ResponseRecorder { return r.callDispatch(t, http.MethodDelete, path, "") }, ids...)
 	read("stopped", false)
+	itself("stopped")
 	reapFollowedSession(t, r.sessionConsumerRig, ids...)
 	read("stopped and reaped", false)
+	itself("stopped and reaped")
 }
 
 func TestAnAgentThatLostItsProjectIsNamedByItsIDAloneOutsideIt(t *testing.T) {

@@ -56,6 +56,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			e.logOnCommit(ctx, "workflow: the owner of a stopped acceptance failed; nothing starts it", "issue", issue.Key, "tree", issue.Tree)
 			return intake.Result{}, nil
 		}
+		if restart == ownerElsewhere {
+			told, err := e.tellTaskWorkersTheOwner(ctx, tx, *issue, "failed", failedClaimFields(*issue, fact))
+			if err != nil || told {
+				return intake.Result{}, err
+			}
+		}
 		failed.Reason = childRestartReason(*issue, restart)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
 	}

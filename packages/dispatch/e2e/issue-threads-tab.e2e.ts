@@ -3479,6 +3479,13 @@ test("an ask's thread in the Threads tab draws no Snooze and keeps no room for i
           await page.goto(threadsAt(issue.key, ask.id));
           const head = pane(page).locator("[data-ask-card-head]");
           await expect(pane(page).getByText(SNOOZED_QUESTION, { exact: true })).toBeVisible();
+          // The card draws its head before its body, so its parts are read once its answer box is drawn.
+          await expect(
+            head
+              .locator("xpath=ancestor::article[1]")
+              .getByRole("textbox", { exact: true, name: "Your answer" }),
+            `${at}: the card's answer box`
+          ).toBeVisible();
           await expect(head.locator("[data-ask-more]"), `${at}: the head's More`).toBeVisible();
           if (read === "held") {
             await expect

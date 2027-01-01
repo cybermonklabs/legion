@@ -53,7 +53,7 @@ func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
 	// Each issue's segments are read on their own, as a reader names one issue, and as the admin
 	// login: a live read of events.issue_intervals takes about a second of 2 CPUs, and on a busy
 	// machine passed legion_dispatch_reader's 5 s. This test checks the rules; the reader's limits
-	// are checked by the parts of TestTheTimelineReadsOneIssueInUnderASecond (readsOneIssueParts).
+	// are TestTheTimelineReadsOneIssueInUnderASecond's.
 	const waitsQuery = "SELECT issue_key, formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), segment, detail, ref FROM events.issue_intervals " +
 		"WHERE project = 'TL' AND issue_key = '%s' AND segment = 'design gate' ORDER BY position"
 	waits := func() string {
