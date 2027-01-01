@@ -69,13 +69,18 @@ func writerOf(raw []byte) (model.Actor, error) {
 }
 
 func (r *Reader) Mentions(body string) []text.Located {
-	located, err := mentions.Mentions(body, r.origins, r)
+	return r.MentionsOf(mentions.SearchNames(body, nil, r.origins))
+}
+
+// MentionsOf is Mentions of a text that is searched already.
+func (r *Reader) MentionsOf(names mentions.Names) []text.Located {
+	located, err := names.Mentions(r)
 	if err != nil {
 		r.failed("resolve the references of a text", err)
-		located = text.ExtractAt(body, r.origins)
+		located, _ = names.Mentions(nil)
 	}
 	if r.kind == "artifact" {
-		located = DocumentIndexed(body, located)
+		located = DocumentIndexed(names.Body(), located)
 	}
 	return text.Indexed(located)
 }

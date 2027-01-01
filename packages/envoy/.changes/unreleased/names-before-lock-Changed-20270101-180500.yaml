@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  An edit of a large document holds the document's lock for less time. Dispatch now looks for the references in the document's text before the edit takes the lock, and under it reads only the blocks that the edit changed. The stored references are the same as before.
+time: 2027-01-01T18:05:00.000000Z
+custom:
+  Issue: names-before-lock

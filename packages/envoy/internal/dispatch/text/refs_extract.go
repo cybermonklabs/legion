@@ -48,16 +48,15 @@ func bracketedHost(body string) int {
 
 func referenceLength(body string) int {
 	start := 0
-	for _, scheme := range [...]string{"dispatch://", "https://", "http://"} {
-		if strings.HasPrefix(body, scheme) {
-			start = len(scheme)
-		}
-	}
-	if start == 0 {
+	switch {
+	case strings.HasPrefix(body, "dispatch://"):
+		start = len("dispatch://")
+	case strings.HasPrefix(body, "https://"):
+		start = len("https://") + bracketedHost(body[len("https://"):])
+	case strings.HasPrefix(body, "http://"):
+		start = len("http://") + bracketedHost(body[len("http://"):])
+	default:
 		return 0
-	}
-	if body[0] == 'h' {
-		start += bracketedHost(body[start:])
 	}
 	if end := referenceEnd(body[start:]); end > 0 {
 		return start + end
@@ -65,7 +64,10 @@ func referenceLength(body string) int {
 	return 0
 }
 
-// ReferenceSpans returns the byte spans [start, end) of reference candidates in body, in order.
+// ReferenceSpans returns the byte spans [start, end) of reference candidates in body, in order. A
+// candidate is a scheme, `dispatch://`, `https://` or `http://`, then for the last two a host in
+// square brackets where one stands (an IPv6 address), then one character or more up to the first
+// that ends a reference (referenceEnd).
 func ReferenceSpans(body string) [][]int {
 	var spans [][]int
 	for from := 0; from < len(body); {
@@ -169,7 +171,7 @@ func extractAt(body string, origins Origins, bounded bool) []Located {
 	return located
 }
 
-// ExtractSpans is extractAt over spans, body's reference spans (referenceLength) already found,
+// ExtractSpans is extractAt over spans, body's reference spans (ReferenceSpans) already found,
 // so a reader that walks the gaps between them as well - mentions.Mentions, reading what a text writes
 // bare - scans body for them once. It reads body's code contexts once here too (codeRanges),
 // marking each reference that sits in one, and hands them back for that same reader to mark what
@@ -182,7 +184,7 @@ func ExtractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]
 }
 
 func extractSpans(body string, origins Origins, spans [][]int, bounded bool, drawnImages func(string) map[int]struct{}) ([]Located, []CodeRange) {
-	refs := []Located{}
+	refs := make([]Located, 0, len(spans))
 	firstPicker := -1
 	var pickerOnly []int
 	for _, span := range spans {
@@ -451,7 +453,7 @@ func pageInBound(ref Ref) (Ref, bool) {
 }
 
 // SpanReference is the reference body writes at [start, end), one reference span
-// (referenceLength), as text reads it. A span that stands as an inline link's or a picture's
+// (ReferenceSpans), as text reads it. A span that stands as an inline link's or a picture's
 // address - it starts right after the `](` of `[words](` or `![caption](` - ends at the link's
 // own `)`, the first in it that no `(` in it opened, as CommonMark reads a link's address
 // (linkAddress): a word written straight after the link, `[@Bob](dispatch://agent/abc)hello`,
@@ -532,7 +534,7 @@ func ReferenceAt(body string, offset int) string {
 }
 
 // DispatchSpans is where each `dispatch://` address stands in value, as text reads one: each
-// reference span (referenceLength) that starts with `dispatch://`, from its first byte to the end
+// reference span (ReferenceSpans) that starts with `dispatch://`, from its first byte to the end
 // of what SpanReference leaves of it, in order, whether or not the address names anything. It is
 // the span pmdoc keeps an address whole over, so no email or URL autolink starts inside it. Its
 // twin is `referenceSpans(text, "dispatch://")` in @legion/contracts, the span the browser

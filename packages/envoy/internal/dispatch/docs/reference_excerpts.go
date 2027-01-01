@@ -80,8 +80,8 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := write(ctx, tx, decisions.Queue); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
+	located := s.mentionsOf(ctx, tx, record.Writer, artifactID, markdown, rendered.layout)
+	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, decisions.Moved(), nil, false)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -172,7 +172,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 	}
 	index, err := s.indexRenderedVersion(ctx, tx, renderedVersion{
 		artifactID: artifactID, number: version, at: versionAt,
-		markdown: markdown, blocks: rendered.offsets, tree: rendered.tree, settled: settled, mostWrites: s.mostIndexWrites(part), mostMoves: s.mostIndexMoves(part),
+		markdown: markdown, blocks: rendered.offsets, tree: rendered.tree, layout: rendered.layout, settled: settled, mostWrites: s.mostIndexWrites(part), mostMoves: s.mostIndexMoves(part),
 	})
 	if errors.Is(err, refs.ErrTooManyBlockWrites) {
 		return leave(leftMuchChanged, "it changes or moves more blocks and links than a write indexes in its own request")
@@ -266,6 +266,7 @@ type renderedVersion struct {
 	markdown       string
 	blocks         []pmdoc.BlockOffset
 	tree           *pmdoc.Node
+	layout         *pmdoc.Layout
 	settled        *askBlockSources
 	publicationSeq *int64
 	ages           *refs.TextAges
@@ -289,7 +290,7 @@ func (s *Service) versionBlocks(ctx context.Context, tx pgx.Tx, version rendered
 	if err != nil {
 		return refs.VersionBlocks{}, err
 	}
-	located := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(version.markdown)
+	located := s.mentionsOf(ctx, tx, record.Writer, artifactID, version.markdown, version.layout)
 	pointers := blockPointers(blocks, tree)
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, pointers, typedSources(ctx, tx, artifactID, tree, version.settled))
 	if err != nil {
@@ -301,6 +302,16 @@ func (s *Service) versionBlocks(ctx context.Context, tx pgx.Tx, version rendered
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
 		PublicationSeq: version.publicationSeq, Ages: version.ages, MostWrites: version.mostWrites, MostMoves: version.mostMoves,
 	}, nil
+}
+
+func (s *Service) mentionsOf(ctx context.Context, tx pgx.Tx, writer model.Actor, artifactID, markdown string, layout *pmdoc.Layout) []text.Located {
+	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
+	live := joinedLiveWrite(ctx, artifactID)
+	if live == nil || !live.names.Searched() {
+		return reader.Mentions(markdown)
+	}
+	live.names = live.names.Edited(markdown, layout.BlockEnds())
+	return reader.MentionsOf(live.names)
 }
 
 func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, version renderedVersion) (renderedIndex, error) {
@@ -374,8 +385,8 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 		return model.ReferenceChanges{}, err
 	}
 	left.countAtCommit(ctx, writer)
-	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
-	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
+	located := s.mentionsOf(ctx, tx, writer, artifactID, markdown, nil)
+	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, nil, nil, false)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
