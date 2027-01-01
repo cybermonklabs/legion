@@ -13,14 +13,15 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A counts transaction sets a bound of its own as it begins (countsTransaction) and takes the
+// The kept fold's transaction sets a bound of its own as it begins (countsTransaction) and takes the
 // counts lock through the registry, whose wait keeps a bound its transaction set, so the lock waits
 // under that bound: never under the role's default statement_timeout, and never with that default
-// lifted. The fold or the recount ahead holds the lock through its whole transaction.
+// lifted. Another process's fold holds the lock through its whole transaction.
 //
 //nolint:paralleltest // each case gives the role a default statement_timeout in the test's database.
 func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {
@@ -121,5 +122,19 @@ func TestTheQueuesLockWaitsPastTheRolesDefault(t *testing.T) {
 		{Name: "an item's queue row (lockQueuedRows)", Hold: queued, Wait: queued},
 		{Name: "an item's queue row for a repair (lockQueueItemRows)", Hold: items, Wait: items},
 		{Name: "the upkeep recount's input tables (lockRecountInputs)", Hold: exclusive("handoffs"), Wait: lockRecountInputs},
+	})
+}
+
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
+func TestTheKeptFoldsSwitchFenceWaitsPastTheRolesDefault(t *testing.T) {
+	fence := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := upkeep.HoldKeptTriggers(ctx, tx)
+		return err
+	}
+	storetest.RequireLockWaitsPastTheRolesDefault(t, storetest.Open(t), []storetest.LockWait{
+		{Name: "the kept fold's switch fence", Hold: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `lock table public.search_upkeep_switched in exclusive mode`)
+			return err
+		}, Wait: fence},
 	})
 }
