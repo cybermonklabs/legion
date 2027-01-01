@@ -20,6 +20,7 @@ import {
   type ReplyTarget,
   sameAnchor,
 } from "./composer-model";
+import "./held-sends";
 import type { HeldSend } from "./held-sends";
 import {
   type KeptDraft,
