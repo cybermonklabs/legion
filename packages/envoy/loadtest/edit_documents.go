@@ -1,0 +1,405 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	editDocumentsSchema = 1
+	editDocumentsFlag   = "edit-documents"
+	editSpecsOfHour     = 200
+	editMeanLimit       = 0.10
+	editSharePoints     = 2.0
+	editOfHour          = "hour"
+	editOfDay           = "day"
+)
+
+type editedDocument struct {
+	N               int    `json:"n"`
+	Kind            string `json:"kind"`
+	Spec            bool   `json:"spec"`
+	ProjectDocument bool   `json:"project_document"`
+	SessionFile     bool   `json:"session_file"`
+	Open            bool   `json:"open"`
+	Hour            int64  `json:"hour"`
+	HourFirst       int64  `json:"hour_first"`
+	Day             int64  `json:"day"`
+	DayFirst        int64  `json:"day_first"`
+	Texts           int64  `json:"texts"`
+	TextsDay        *int64 `json:"texts_day"`
+}
+
+type editDocumentsFile struct {
+	Schema    int              `json:"schema"`
+	Hour      time.Time        `json:"hour"`
+	Documents []editedDocument `json:"documents"`
+}
+
+type editDocumentsInput struct {
+	Name   string
+	SHA256 string
+	File   editDocumentsFile
+}
+
+var editClasses = [...]struct {
+	name string
+	most int64
+}{{"none", 0}, {"1-5", 5}, {"6-20", 20}, {"21-100", 100}, {"101-500", 500}, {"501-2000", 2000}, {"more than 2000", math.MaxInt64}}
+
+func editClassOf(texts int64) int {
+	for i, class := range editClasses {
+		if texts <= class.most {
+			return i
+		}
+	}
+	return len(editClasses) - 1
+}
+
+var editScopeTexts = func() string {
+	askScope, askJoin := refs.AskScopeColumn("k", "ks"), refs.AskScopeJoin("k", "ks")
+	ownScope := `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + askScope + `)`
+	ownJoin := `left join asks k on k.id = c.ask_id ` + askJoin
+	joins := ownJoin + ` ` + refs.AskScopeJoin("c", "cs")
+	scoped := `(` + ownScope + ` = d.id or (` + ownScope + ` is null and c.reply_to is null and cs.id = d.id))`
+	return `with recursive spec as (
+		select issue_key from artifacts where id = d.id and is_primary
+	), scoped_asks as (
+		select k.id, k.created_at from asks k ` + askJoin + `
+		where (coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = d.id or k.artifact_id = d.id or k.issue_key in (select issue_key from spec))
+			and ` + askScope + ` = d.id
+	), scoped_comments(id, created_at) as (
+		select c.id, c.created_at from comments c ` + joins + ` where (c.anchor->>'artifact_id')::uuid = d.id and ` + scoped + `
+		union select c.id, c.created_at from comments c ` + joins + ` where c.artifact_id = d.id and ` + scoped + `
+		union select c.id, c.created_at from scoped_asks ka join comments c on c.ask_id = ka.id ` + joins + ` where ` + scoped + `
+		union select c.id, c.created_at from spec join comments c on c.issue_key = spec.issue_key ` + joins + ` where ` + scoped + `
+		union select c.id, c.created_at from scoped_comments p join comments c on c.reply_to = p.id ` + ownJoin + ` where ` + ownScope + ` is null
+	)
+	select created_at from scoped_asks union all select created_at from scoped_comments
+	union all select m.created_at from messages m where m.issue_key in (select issue_key from spec)`
+}()
+
+func editDocumentsSQL(from, to, dayFrom, dayTo string) string {
+	return `with bounds as (
+	select ` + from + ` as hour, ` + to + ` as hour_end, ` + dayFrom + ` as day, ` + dayTo + ` as day_end
+), edited as materialized (
+	select v.artifact_id as id, v.created_at >= b.hour and v.created_at < b.hour_end as in_hour, count(*) as versions, count(*) filter (where v.number = 1) as first
+	from bounds b join public.artifact_versions v on v.created_at >= b.day and v.created_at < b.day_end group by 1, 2
+), wanted as materialized (
+	select a.id, a.kind, a.is_primary as spec, a.issue_key is null as project_document, a.session_id is not null as session_file, i.closed_at is null as open,
+		coalesce(sum(e.versions) filter (where e.in_hour), 0) as hour, coalesce(sum(e.first) filter (where e.in_hour), 0) as hour_first,
+		sum(e.versions) as day, sum(e.first) as day_first
+	from edited e join public.artifacts a on a.id = e.id left join public.issues i on i.key = a.issue_key
+	group by 1, 2, 3, 4, 5, 6 having a.is_primary or bool_or(e.in_hour)
+)
+select jsonb_build_object('n', row_number() over (order by d.spec desc, s.texts desc, d.id), 'kind', d.kind, 'spec', d.spec,
+	'project_document', d.project_document, 'session_file', d.session_file, 'open', d.open,
+	'hour', d.hour, 'hour_first', d.hour_first, 'day', d.day, 'day_first', d.day_first,
+	'texts', s.texts, 'texts_day', case when d.spec then s.texts_day end)::text
+from bounds b cross join wanted d cross join lateral (
+	select count(*) filter (where q.created_at < b.hour_end) as texts, count(*) filter (where q.created_at < b.day_end) as texts_day
+	from (` + editScopeTexts + `) q
+) s
+order by d.spec desc, s.texts desc, d.id`
+}
+
+func editDocumentsScript() string {
+	const hour = `:'hour'::timestamptz`
+	day := `date_trunc('day', ` + hour + `)`
+	return `set default_transaction_read_only = on;
+set statement_timeout = '20min';
+set jit = off;
+set timezone = 'UTC';
+` + editDocumentsSQL(hour, hour+` + interval '1 hour'`, day, day+` + interval '1 day'`) + ";\n"
+}
+
+func readEditedRows(raw []byte) ([]editedDocument, error) {
+	var out []editedDocument
+	lines := bufio.NewScanner(bytes.NewReader(raw))
+	lines.Buffer(nil, 1<<20)
+	for n := 1; lines.Scan(); n++ {
+		line := bytes.TrimSpace(lines.Bytes())
+		if len(line) == 0 || string(line) == "SET" {
+			continue
+		}
+		var d editedDocument
+		if err := json.Unmarshal(line, &d); err != nil {
+			return nil, fmt.Errorf("line %d: %w", n, err)
+		}
+		out = append(out, d)
+	}
+	return out, lines.Err()
+}
+
+func (f editDocumentsFile) check() error {
+	if f.Schema != editDocumentsSchema {
+		return fmt.Errorf("schema %d; this loadgen reads schema %d", f.Schema, editDocumentsSchema)
+	}
+	if f.Hour.IsZero() || !f.Hour.Equal(f.Hour.UTC().Truncate(time.Hour)) {
+		return fmt.Errorf("hour %s is not the start of a UTC hour", f.Hour.Format(time.RFC3339))
+	}
+	later := int64(0)
+	for i, d := range f.Documents {
+		switch {
+		case d.Hour < 0 || d.HourFirst < 0 || d.HourFirst > d.Hour || d.DayFirst < d.HourFirst || d.Day-d.DayFirst < d.Hour-d.HourFirst || d.Texts < 0:
+			return fmt.Errorf("document %d: its counts do not fit together: %+v", i+1, d)
+		case d.Spec && (d.TextsDay == nil || *d.TextsDay < d.Texts):
+			return fmt.Errorf("document %d is a spec whose texts_day is missing or below its texts", i+1)
+		case d.Spec && d.Kind != "doc":
+			return fmt.Errorf("document %d is a spec of kind %q", i+1, d.Kind)
+		}
+		later += d.Hour - d.HourFirst
+	}
+	if later == 0 {
+		return errors.New("no document has a later version in the hour")
+	}
+	return nil
+}
+
+func readEditDocuments(path string) (*editDocumentsInput, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("-%s: %w", editDocumentsFlag, err)
+	}
+	var f editDocumentsFile
+	if err := json.Unmarshal(b, &f); err != nil {
+		return nil, fmt.Errorf("-%s %s: %w", editDocumentsFlag, path, err)
+	}
+	if err := f.check(); err != nil {
+		return nil, fmt.Errorf("-%s %s: %w", editDocumentsFlag, path, err)
+	}
+	return &editDocumentsInput{Name: filepath.Base(path), SHA256: sha256Hex(b), File: f}, nil
+}
+
+func (in *editDocumentsInput) checkMix(doc mixDocument, hour int) error {
+	at := in.File.Hour.UTC()
+	switch {
+	case doc.Agents != nil && !at.Equal(doc.Agents.Hour):
+		return fmt.Errorf("-%s %s is of the hour %s, and -mix holds a load by agents of the hour %s", editDocumentsFlag, in.Name, at.Format(time.RFC3339), doc.Agents.Hour.UTC().Format(time.RFC3339))
+	case at.Before(doc.Source.From) || !at.Before(doc.Source.To):
+		return fmt.Errorf("-%s %s: its hour %s is outside the mix's day, %s to %s", editDocumentsFlag, in.Name, at.Format(time.RFC3339), doc.Source.From.UTC().Format(time.RFC3339), doc.Source.To.UTC().Format(time.RFC3339))
+	case hour >= 0 && hour != at.Hour():
+		return fmt.Errorf("-%s %s is of the hour %s, and the replay is of hour %02d", editDocumentsFlag, in.Name, at.Format(time.RFC3339), hour)
+	}
+	return nil
+}
+
+type editWeight struct {
+	versions float64
+	texts    int64
+}
+
+type editReads struct {
+	Versions  float64                   `json:"versions"`
+	MeanTexts float64                   `json:"mean_texts"`
+	Shares    [len(editClasses)]float64 `json:"shares"`
+}
+
+func editReadsOf(weights []editWeight) editReads {
+	var r editReads
+	for _, w := range weights {
+		r.Versions += w.versions
+		r.MeanTexts += w.versions * float64(w.texts)
+		r.Shares[editClassOf(w.texts)] += w.versions
+	}
+	if r.Versions > 0 {
+		r.MeanTexts /= r.Versions
+		for i := range r.Shares {
+			r.Shares[i] /= r.Versions
+		}
+	}
+	return r
+}
+
+func scaledEdits(weights []editWeight, versions float64) []editWeight {
+	total := editReadsOf(weights).Versions
+	if total <= 0 {
+		return nil
+	}
+	out := slices.Clone(weights)
+	for i := range out {
+		out[i].versions *= versions / total
+	}
+	return out
+}
+
+type editReadsByKind struct {
+	Specs  editReads `json:"specs"`
+	Others editReads `json:"others"`
+	All    editReads `json:"all"`
+}
+
+type editVersionReads struct {
+	Later editReadsByKind `json:"later"`
+	Every editReadsByKind `json:"every"`
+}
+
+type editUnit struct {
+	editWeight
+	spec    bool
+	project bool
+}
+
+func (f editDocumentsFile) specsOf() string {
+	var specs int64
+	for _, d := range f.Documents {
+		if d.Spec {
+			specs += d.Hour
+		}
+	}
+	if specs < editSpecsOfHour {
+		return editOfDay
+	}
+	return editOfHour
+}
+
+func (f editDocumentsFile) later() []editUnit { return f.laterOf(f.specsOf()) }
+
+func (f editDocumentsFile) laterOf(specs string) []editUnit {
+	var out []editUnit
+	day := specs == editOfDay
+	for _, d := range f.Documents {
+		u := editUnit{editWeight: editWeight{versions: float64(d.Hour - d.HourFirst), texts: d.Texts}, spec: d.Spec, project: d.ProjectDocument}
+		if d.Spec && day {
+			u.versions, u.texts = float64(d.Day-d.DayFirst), *d.TextsDay
+		}
+		if d.Kind == "doc" && !d.SessionFile && u.versions > 0 {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func (f editDocumentsFile) uploads(project bool, accepted float64) (files, documents, versions int64) {
+	for _, d := range f.Documents {
+		switch {
+		case d.SessionFile || d.Spec || d.ProjectDocument != project:
+		case d.Kind == "doc":
+			documents += d.HourFirst
+		default:
+			files += d.Hour
+		}
+	}
+	return files, documents, max(0, int64(math.Round(accepted))-files-documents)
+}
+
+func (f editDocumentsFile) reads() editVersionReads { return f.readsOf(f.specsOf()) }
+
+func (f editDocumentsFile) readsOf(specs string) editVersionReads {
+	day := specs == editOfDay
+	var later, every [2][]editWeight
+	var laterSpecs, everySpecs float64
+	for _, u := range f.laterOf(specs) {
+		kind := kindIndex(u.spec)
+		later[kind] = append(later[kind], u.editWeight)
+	}
+	for _, d := range f.Documents {
+		w := editWeight{versions: float64(d.Hour), texts: d.Texts}
+		if d.Spec {
+			laterSpecs, everySpecs = laterSpecs+float64(d.Hour-d.HourFirst), everySpecs+float64(d.Hour)
+			if day {
+				w = editWeight{versions: float64(d.Day), texts: *d.TextsDay}
+			}
+		}
+		every[kindIndex(d.Spec)] = append(every[kindIndex(d.Spec)], w)
+	}
+	return editVersionReads{Later: readsByKind(later, laterSpecs), Every: readsByKind(every, everySpecs)}
+}
+
+func kindIndex(spec bool) int {
+	if spec {
+		return 0
+	}
+	return 1
+}
+
+func readsByKind(weights [2][]editWeight, specs float64) editReadsByKind {
+	return editReadsByKind{Specs: editReadsOf(weights[0]), Others: editReadsOf(weights[1]),
+		All: editReadsOf(slices.Concat(scaledEdits(weights[0], specs), weights[1]))}
+}
+
+func (r editReadsByKind) table(b *strings.Builder, of string) {
+	for _, kind := range []struct {
+		name  string
+		reads editReads
+	}{{"specs", r.Specs}, {"other documents", r.Others}, {"all", r.All}} {
+		fmt.Fprintf(b, "| %s | %s | %.0f | %.1f |", kind.name, of, kind.reads.Versions, kind.reads.MeanTexts)
+		for _, share := range kind.reads.Shares {
+			fmt.Fprintf(b, " %.1f%% |", 100*share)
+		}
+		b.WriteByte('\n')
+	}
+}
+
+func editTableHead() string {
+	head, rule := "| documents | of | versions | mean texts |", "| --- | --- | --- | --- |"
+	for _, class := range editClasses {
+		head, rule = head+" "+class.name+" |", rule+" --- |"
+	}
+	return head + "\n" + rule + "\n"
+}
+
+func runEditDocuments(args []string) error { return editDocumentsCommand(args, os.Stdout) }
+
+func editDocumentsCommand(args []string, stdout io.Writer) error {
+	fs := newCommandFlagSet(editDocumentsFlag, "-sql | -hour <hour> -rows <file> -out <file>",
+		"Makes the file of -"+editDocumentsFlag+": each document that got a new version in one production hour, with its versions and the number of comments, asks and\n"+
+			"messages that the server reads after one. It holds counts and no id, key or title. -sql prints the read-only query for\n"+
+			"psql -X -At -v ON_ERROR_STOP=1 -v hour=<hour>; run it once the hour's UTC day has ended, and give its output as -rows.")
+	sql := fs.Bool("sql", false, "print the query and end")
+	hour := fs.String("hour", "", "the start of the hour that the query read, as 2006-01-02T15:00:00Z")
+	rows := fs.String("rows", "", "file holding the query's output, one JSON object a line")
+	out := fs.String("out", "", "file to write")
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *sql {
+		_, err := io.WriteString(stdout, editDocumentsScript())
+		return err
+	}
+	if *hour == "" || *rows == "" || *out == "" {
+		return errors.New("-hour, -rows and -out are required without -sql")
+	}
+	at, err := time.Parse(time.RFC3339, *hour)
+	if err != nil {
+		return fmt.Errorf("-hour: %w", err)
+	}
+	raw, err := os.ReadFile(*rows)
+	if err != nil {
+		return fmt.Errorf("-rows: %w", err)
+	}
+	f := editDocumentsFile{Schema: editDocumentsSchema, Hour: at.UTC()}
+	if f.Documents, err = readEditedRows(raw); err != nil {
+		return fmt.Errorf("-rows %s: %w", *rows, err)
+	}
+	if err := f.check(); err != nil {
+		return fmt.Errorf("-rows %s: %w", *rows, err)
+	}
+	if err := writeIndentedJSON(*out, f); err != nil {
+		return err
+	}
+	var b strings.Builder
+	b.WriteString(editTableHead())
+	reads := f.reads()
+	reads.Later.table(&b, "later versions")
+	reads.Every.table(&b, "every version")
+	fmt.Fprintf(&b, "The specs are those of the %s.\n", f.specsOf())
+	_, err = io.WriteString(stdout, b.String())
+	return err
+}

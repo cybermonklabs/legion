@@ -60,6 +60,7 @@ type mixPools struct {
 	closes        *mixCloseHold
 	personalOwner string
 	people        []string
+	edits         *mixEditPlan
 	dry           bool
 	read          bool
 	mixReadItems
@@ -364,6 +365,9 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	}
 	if err := loadMixWriteWeights(ctx, conn, &p, s); err != nil {
 		return p, fmt.Errorf("mix pools: the weights of the writes: %w", err)
+	}
+	if err := loadMixEditPlan(ctx, conn, &p, s); err != nil {
+		return p, fmt.Errorf("mix pools: %w", err)
 	}
 	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return e.Method+" "+e.Route == mixSpecRoute }) {
 		if err := loadMixSpecs(ctx, conn, &p, s); err != nil {

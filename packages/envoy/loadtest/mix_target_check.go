@@ -186,6 +186,8 @@ type mixTargetCheck struct {
 	Limit      float64         `json:"unserved_share_limit"`
 	Needs      []mixTargetNeed `json:"needs"`
 	LeftOut    []mixLeftOut    `json:"left_out,omitempty"`
+
+	EditDocuments *editDocumentsRecord `json:"edit_documents,omitempty"`
 }
 
 func (c mixTargetCheck) refusal() error {
@@ -239,7 +241,7 @@ func checkMixTargets(ctx context.Context, dsn string, s *mixSetup, warmup, windo
 		return p.refill(rows), nil
 	})
 	return mixTargetCheck{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, WarmupS: warmup.Seconds(), DurationS: window.Seconds(),
-		Limit: mixUnservedShare, Needs: needs, LeftOut: planned.leftOut}, err
+		Limit: mixUnservedShare, Needs: needs, LeftOut: planned.leftOut, EditDocuments: planned.editDocuments()}, err
 }
 
 func runMixTargets(args []string) error { return mixTargetsCommand(args, os.Stdout) }

@@ -171,11 +171,14 @@ func (c targetCopy) drawerFor(t *testing.T, routes ...mixRoute) (*mixRun, *mixDr
 		Census: copyCensus{Sizes: copySizes{Copy: copySizeDistributions{IssueBytes: copyDistribution{P50: 100, Max: 1000}}}}})
 }
 
-func (c targetCopy) drawerOn(t *testing.T, doc mixDocument, rec copyRecord) (*mixRun, *mixDrawer) {
+func (c targetCopy) drawerOn(t *testing.T, doc mixDocument, rec copyRecord, change ...func(*mixReplayOptions)) (*mixRun, *mixDrawer) {
 	t.Helper()
 	ctx := context.Background()
 	routes := doc.Routes
 	o := mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7}
+	for _, set := range change {
+		set(&o)
+	}
 	s, err := planMixSetup(o, doc, "", rec, "", dryMixPools(16))
 	if err != nil {
 		t.Fatal(err)

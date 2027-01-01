@@ -474,10 +474,12 @@ type mixEditWalks struct {
 	form           versions.Form
 	database       *store.Store
 	documentsStore *docs.PgVersioned
+	questions      bool
 
 	mu       sync.Mutex
 	slots    map[string]*mixEditSlot
 	prepared []string
+	cells    map[string][]string
 	next     int
 	noEdit   map[string]bool
 	noEditBy map[string]int64
@@ -516,8 +518,13 @@ func (ws *mixEditWalks) connect(ctx context.Context) error {
 		pool.Close()
 		return fmt.Errorf("the edits' source history: %w", err)
 	}
+	var questions bool
+	if err := pool.QueryRow(ctx, `select to_regclass('public.document_scope_questions') is not null`).Scan(&questions); err != nil {
+		pool.Close()
+		return fmt.Errorf("the edits' document_scope_questions: %w", err)
+	}
 	database := &store.Store{Pool: store.NewPool(pool)}
-	ws.pool, ws.form, ws.database = pool, form, database
+	ws.pool, ws.form, ws.database, ws.questions = pool, form, database, questions
 	ws.documentsStore = docs.NewPgVersioned(database)
 	return nil
 }
@@ -596,7 +603,7 @@ func (ws *mixEditWalks) read(ctx context.Context, id string) ([]mixEditVersion, 
 	if err := ws.prepare(ctx, []string{id}); err != nil {
 		return nil, 0, err
 	}
-	vs, err := readEditVersions(ctx, ws.pool, ws.form, id)
+	vs, err := readEditVersions(ctx, ws.pool, ws.form, id, mixSourceVersions)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -608,10 +615,14 @@ type editQuerier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-func readEditVersions(ctx context.Context, q editQuerier, form versions.Form, id string) ([]mixEditVersion, error) {
+const (
+	mixNewestVersions = `public.artifact_versions v where true`
+	mixSourceVersions = `public.artifact_versions v join public.loadtest_mix_edit_sources s on s.artifact_id = v.artifact_id where v.number <= s.source_number`
+)
+
+func readEditVersions(ctx context.Context, q editQuerier, form versions.Form, id, from string) ([]mixEditVersion, error) {
 	rows, err := q.Query(ctx, `select v.number, `+form.TextOf("v")+`, v.named, coalesce(v.summary, '')
-		from public.artifact_versions v join public.loadtest_mix_edit_sources s on s.artifact_id = v.artifact_id
-		where v.artifact_id = $1::uuid and v.number <= s.source_number and `+form.IsDocument("v")+`
+		from `+from+` and v.artifact_id = $1::uuid and `+form.IsDocument("v")+`
 		order by v.number desc limit $2`, id, mixEditDepth+1)
 	if err != nil {
 		return nil, err
@@ -642,13 +653,14 @@ func (ws *mixEditWalks) counts() mixEditCounts {
 }
 
 type mixEdit struct {
-	walks   *mixEditWalks
-	drawn   string
-	id      string
-	marker  string
-	actor   map[string]any
-	refused bool
-	guarded bool
+	walks    *mixEditWalks
+	drawn    string
+	id       string
+	marker   string
+	actor    map[string]any
+	refused  bool
+	guarded  bool
+	question editQuestionState
 }
 
 // mixGuardedEdits is the share of edits that name the token of the document they were made for. A
@@ -710,8 +722,12 @@ func (ws *mixEditWalks) editable(id string) bool {
 func (ws *mixEditWalks) another(id string) (string, bool) {
 	ws.mu.Lock()
 	defer ws.mu.Unlock()
-	for range ws.prepared {
-		other := ws.prepared[ws.next%len(ws.prepared)]
+	among := ws.prepared
+	if ws.cells != nil {
+		among = ws.cells[id]
+	}
+	for range among {
+		other := among[ws.next%len(among)]
 		ws.next++
 		if other != id && !ws.noEdit[other] {
 			return other, true
@@ -806,6 +822,7 @@ func (e *mixEdit) writeTo(ctx context.Context, call func(body any) callResult) (
 		req.Precondition = &model.EditPrecondition{Document: slot.token}
 		ws.guarded.Add(1)
 	}
+	e.question = ws.questionState(ctx, e.id)
 	res := call(req)
 	if res.mayHaveLanded() {
 		slot.adrift, slot.token = true, ""
@@ -927,6 +944,17 @@ func (ws *mixEditWalks) movesAmong(ids []string) {
 	ws.mu.Lock()
 	defer ws.mu.Unlock()
 	ws.prepared = ids
+}
+
+func (ws *mixEditWalks) movesWithin(cells [][]string) {
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	ws.cells = map[string][]string{}
+	for _, cell := range cells {
+		for _, id := range cell {
+			ws.cells[id] = cell
+		}
+	}
 }
 
 type mixEditBlock struct {

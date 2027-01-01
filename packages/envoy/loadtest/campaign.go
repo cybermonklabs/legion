@@ -158,6 +158,7 @@ type campaignConfig struct {
 	ScheduleFullCount   string            `json:"schedule_full_count,omitempty"`
 	MixTopUpSHA256      string            `json:"mix_top_up_sha256,omitempty"`
 	SearchProfileSHA256 string            `json:"search_profile_sha256,omitempty"`
+	EditDocumentsSHA256 string            `json:"edit_documents_sha256,omitempty"`
 	Rehearsal           string            `json:"rehearsal,omitempty"`
 	ScopeBytes          campaignPerShape  `json:"scope_bytes"`
 	ColdReadRate        campaignPerShape  `json:"cold_read_rate"`
@@ -6076,6 +6077,9 @@ func (c *campaign) judge(ctx context.Context, j *campaignJob) error {
 	if err := c.checkRunSearchProfile(j); err != nil {
 		return err
 	}
+	if err := c.checkRunEditDocuments(j); err != nil {
+		return err
+	}
 	if _, err := os.Stat(filepath.Join(j.Dir, judgeInputFile)); err == nil {
 		vcpus, ok := tierVCPUs(inst.Tier)
 		if !ok {
@@ -9566,6 +9570,13 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 			return err
 		}
 		cfg.SearchProfileSHA256 = profile.SHA256
+	}
+	if path := argAfterFlag(cfg.ReplayArgs, "--"+editDocumentsFlag); path != "" {
+		edited, err := readEditDocuments(path)
+		if err != nil {
+			return err
+		}
+		cfg.EditDocumentsSHA256 = edited.SHA256
 	}
 	if err := configureCampaignSearchReplacement(&cfg); err != nil {
 		return err

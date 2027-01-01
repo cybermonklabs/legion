@@ -2791,6 +2791,9 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		live := mixSocketCounts{Registered: cfg.live, Open: liveSocketsOpen, Reconnected: live.sockets.reconnected.Load()}
 		sum.Mix = st.mix.record(reqs, commits, frames, live)
 		sum.Mix.Closes = st.mix.closesRecord(cfg.ep.pg)
+		editsCtx, editsCancel := context.WithTimeout(context.Background(), editWindowReadTimeout)
+		sum.Mix.EditDocuments.measure(editsCtx, cfg.ep.pg, st.winStart, st.winEnd)
+		editsCancel()
 		if st.mix.phaseReceipts != nil {
 			ledger := st.mix.phaseReceipts.snapshot()
 			sum.Requests.PhaseReceipts = &ledger

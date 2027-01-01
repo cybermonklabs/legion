@@ -117,6 +117,7 @@ type mixTargetPool struct {
 	inWindow     bool
 	owners       map[string]string
 	mount        string
+	order        *editOrder
 }
 
 func newMixTargetPool(perReplica bool, read func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error)) *mixTargetPool {
@@ -348,9 +349,21 @@ func (d *mixDrawer) drawPooled(r *rand.Rand, e *mixEntry, pool *mixTargetPool, s
 		}
 		return d.advance(t, pool, spec), src, 0, true
 	}
-	t, moved, ok := d.take(r, pool, spec, src, pooled, s.drawReplica(r), person, s.pin > 0)
-	if !ok {
+	replica := s.drawReplica(r)
+	var stand *editStandIn
+	if pool.order != nil {
+		stand = d.standIn(pool)
+		src, pooled = stand.source(spec.hole), false
+		if s.pin == 0 {
+			replica = stand.replicaFrom(replica)
+		}
+	}
+	t, moved, ok := d.take(r, pool, spec, src, pooled, replica, person, s.pin > 0)
+	if !ok || (stand != nil && moved) {
 		return mixTarget{}, "", 0, false
+	}
+	if stand != nil {
+		t.picks = []string{stand.places[replica].pick}
 	}
 	pool.own(t)
 	if spec.once {
