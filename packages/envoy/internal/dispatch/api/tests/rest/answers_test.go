@@ -397,10 +397,13 @@ type answersOverATree struct {
 	root     string
 }
 
-func seedAnswersOverATree(t *testing.T) answersOverATree {
+func seedAnswersOverATree(t *testing.T, prepare ...func(*store.Store)) answersOverATree {
 	t.Helper()
 	recorder := &storetest.StatementArgsRecorder{}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder})
+	for _, configure := range prepare {
+		configure(database)
+	}
 	root := apitest.CreateInteractionIssue(t, handler, "TEST", "The root of a large tree", "A spec").Key
 	apitest.SeedExec(t, database, "a tree of 400 issues and 600 issues outside it", `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
@@ -483,12 +486,23 @@ func TestARootPageForAReaderWhoMayNotReadEveryProjectComparesNoItemWithEachIssue
 
 func TestThePageAndCountOfMyAnswersReadTheIndexAloneForAReaderWhoMayNotReadEveryProject(t *testing.T) {
 	t.Parallel()
-	f := seedAnswersOverATree(t)
+	f := seedAnswersOverATree(t, func(database *store.Store) {
+		apitest.SeedExec(t, database, "disable automatic vacuum for the planner probe", `alter table person_answers set (autovacuum_enabled = false)`)
+	})
 	hidden := apitest.CreateInteractionIssue(t, f.handler, "HIDE", "A hidden issue", "A spec").Key
 	apitest.CreateThreadComment(t, f.handler, hidden, map[string]any{
 		"body": "Hidden reply", "ask_id": apitest.CreateAnswerListAsk(t, f.handler, hidden, "Hidden question").ID,
 	}, "alice")
 	apitest.SeedExec(t, f.database, "a private project", `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
+	logVisibility := func(phase string) {
+		var pages, visible int
+		if err := f.database.Pool.QueryRow(t.Context(), `select relpages, relallvisible from pg_class where oid = 'person_answers'::regclass`).Scan(&pages, &visible); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("answers planner probe phase=%s pages=%d all_visible=%d", phase, pages, visible)
+	}
+	var explain []func(string)
+	logVisibility("seeded")
 	for _, route := range []string{"/api/v1/me/answers", "/api/v2/me/answers"} {
 		listed := apitest.DispatchRequest(t, f.handler, http.MethodGet, route+"?limit=10", nil, "alice")
 		apitest.RequireTaken(t, "GET "+route, listed, http.StatusOK)
@@ -499,6 +513,12 @@ func TestThePageAndCountOfMyAnswersReadTheIndexAloneForAReaderWhoMayNotReadEvery
 		statement := sent[len(sent)-1]
 		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), f.database.Pool, statement.SQL,
 			[]string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"}, statement.Args...)
+		t.Logf("answers planner probe phase=seeded route=%s plan=%s", route, plan)
+		explain = append(explain, func(phase string) {
+			updated := explaintest.AnalyzedPlanUnder(t, t.Context(), f.database.Pool, statement.SQL,
+				[]string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"}, statement.Args...)
+			t.Logf("answers planner probe phase=%s route=%s plan=%s", phase, route, updated)
+		})
 		scans := 0
 		for _, node := range explaintest.Nodes(t, plan) {
 			if node.Relation != "person_answers" {
@@ -512,6 +532,23 @@ func TestThePageAndCountOfMyAnswersReadTheIndexAloneForAReaderWhoMayNotReadEvery
 		if scans != 2 {
 			t.Errorf("GET %s: %d scans of person_answers, want the count's and the page's: %s", route, scans, plan)
 		}
+	}
+	for _, step := range []struct{ phase, sql string }{
+		{"analyze", `analyze person_answers`},
+		{"vacuum", `vacuum (index_cleanup on) person_answers`},
+	} {
+		if _, err := f.database.Pool.Exec(t.Context(), step.sql); err != nil {
+			t.Fatalf("answers planner probe %s: %v", step.phase, err)
+		}
+		logVisibility(step.phase)
+		for _, replay := range explain {
+			replay(step.phase)
+		}
+	}
+	apitest.VacuumUntilAllVisible(t, f.database, "person_answers")
+	logVisibility("all-visible")
+	for _, replay := range explain {
+		replay("all-visible")
 	}
 }
 
