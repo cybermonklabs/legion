@@ -245,9 +245,9 @@ func (b *rolledBackReview) refusals() []string {
 func (b *rolledBackReview) publishedChecks() {
 	t, ctx := b.r.t, context.Background()
 	t.Helper()
-	var repo string
+	var repo, branch string
 	var number int64
-	if err := b.r.st.Pool().QueryRow(ctx, `select repo, number from pull_requests where issue = $1`, b.r.key).Scan(&repo, &number); err != nil {
+	if err := b.r.st.Pool().QueryRow(ctx, `select repo, number, branch from pull_requests where issue = $1`, b.r.key).Scan(&repo, &number, &branch); err != nil {
 		t.Fatalf("read the pull request of %s: %v", b.r.key, err)
 	}
 	conn, err := pgx.Connect(ctx, b.r.dispatch.database)
@@ -255,13 +255,37 @@ func (b *rolledBackReview) publishedChecks() {
 		t.Fatalf("connect to Dispatch's database: %v", err)
 	}
 	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, `insert into check_state_sets (issue_key, repo, head_sha, checks, pull_requests, event_seq, verification_serial)
-		values ($1, $2, $3, '{}', $4, 1, 1)`, b.r.key, repo, b.head, []int64{number}); err != nil {
-		t.Fatalf("record the checks Dispatch's publisher held for %s at %s: %v", b.r.key, b.head, err)
+	if _, err := conn.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id)
+		values ($1, $2, 3570) on conflict (project, repo) do nothing`, b.r.project, repo); err != nil {
+		t.Fatalf("record the GitHub repository of %s as Dispatch's GitHub reader does: %v", b.r.key, err)
 	}
-	if _, err := conn.Exec(ctx, `insert into check_state_serials (issue_key, serial, verification_serial) values ($1, 1, 1)
-		on conflict (issue_key) do update set serial = excluded.serial, verification_serial = excluded.verification_serial,
-			basis_owed = null, parent_verification_owed = null`, b.r.key); err != nil {
-		t.Fatalf("record the check serial of %s in Dispatch's database: %v", b.r.key, err)
+	tag, err := conn.Exec(ctx, `insert into pull_request_heads
+		(repo, number, head_sha, head_ref, base_ref, base_sha, state, issue_key, title, url,
+		 attribution_source, attribution_complete, event_at, checked_at, verified_head_repository,
+		 verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
+		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, now(), now(),
+		 $1, $3, now(), 3570, $9)
+		on conflict (repo, number) do update set head_sha = excluded.head_sha, event_at = excluded.event_at,
+		 checked_at = excluded.checked_at, verified_repository_head_sha = excluded.verified_repository_head_sha,
+		 verified_repository_event_at = excluded.verified_repository_event_at
+		where pull_request_heads.issue_key = excluded.issue_key`, repo, number, b.head, branch, b.r.repo.Head(t, "main"), b.r.key,
+		b.r.key+": "+b.r.left.task, fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), number)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record the pull request #%d of %s at %s as Dispatch's GitHub reader does: %d rows, %v",
+			number, b.r.key, b.head, tag.RowsAffected(), err)
+	}
+	if _, err := conn.Exec(ctx, `select check_states_owe($1)`, b.r.key); err != nil {
+		t.Fatalf("leave the check states of %s owed to Dispatch's publisher: %v", b.r.key, err)
+	}
+	var published bool
+	var readErr error
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		readErr = conn.QueryRow(ctx, `select exists (select from check_state_sets
+				where issue_key = $1 and lower(repo) = lower($2) and head_sha = $3)
+			and not exists (select from check_states_owed where issue_key = $1 and due_at <= now())`,
+			b.r.key, repo, b.head).Scan(&published)
+		return readErr == nil && published
+	}) {
+		t.Fatalf("Dispatch's publisher published no check set of %s at %s within %s (last read: %v)", b.r.key, b.head, stepRecordsWait, readErr)
 	}
 }
