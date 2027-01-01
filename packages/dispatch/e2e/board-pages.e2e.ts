@@ -216,6 +216,8 @@ test("each Board column mounts one window of its cards, a column far off the scr
   for (const pages of [2, 3]) {
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect.poll(() => reads.length).toBe(pages);
+    const firstNew = order[(pages - 1) * PAGE_ROWS];
+    await expect(triage.locator(`[data-board-card="${firstNew}"]`)).toBeAttached();
     await expectMountedRows(page, { ...TRIAGE_CARDS, max: MOST_CARDS, order });
   }
 

@@ -1198,7 +1198,7 @@ async function credentialRows(stack: Stack, manifest: Manifest): Promise<Credent
   const writer = await mint("results-many-heads-person", ["person"]);
   const reader = await mint("results-many-heads-read", ["read"]);
   const revoked = await mint("results-many-heads-revoked", ["person"]);
-  await asPerson("DELETE", `/api/v2/me/agent-tokens/${encodeURIComponent(revoked.id)}`);
+  await asPerson("DELETE", `/api/v2/tokens/${encodeURIComponent(revoked.id)}`);
   const counts = async () => {
     const [heads = 0, branches = 0, events = 0] = (
       await psql(
