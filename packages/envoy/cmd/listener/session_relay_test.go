@@ -3175,6 +3175,12 @@ func grantConfigBeforeSessionConsumers(public string) string {
 		public, strings.Join(quoted, ", "))
 }
 
+// refusedReadSends is how many times one JetStream read that the server refuses reaches it. The refusal on
+// the shared connection leaves the read uncertain (bus.ErrPublishUncertain), since the refusal names its
+// subject alone. A read is safe to send twice, so the bus sends it again on a connection of its own that
+// carries it alone, and the refusal there is the read's definite answer (bus.ErrPublishDenied).
+const refusedReadSends = 2
+
 func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -3194,7 +3200,7 @@ func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 		refusal := rig.refusedSubscribe(t, consumerRegistration(fmt.Sprintf("ses_no_grant_%d", i), "e"))
 		refusal.requireRefused(t, http.StatusServiceUnavailable, "no_grant")
 	}
-	requireRefusedCalls := func(want int) {
+	requireRefusedCalls := func(asks int) {
 		t.Helper()
 		marker := "relay-test-denied." + id.New()
 		if err := delivery.consumers.Publish(testwait.Context(t), &natsgo.Msg{Subject: marker}); err != nil {
@@ -3210,8 +3216,8 @@ func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 				got++
 			}
 		}
-		if got != want {
-			t.Fatalf("the server refused %d consumer calls, want %d:\n%s", got, want, logs)
+		if want := asks * refusedReadSends; got != want {
+			t.Fatalf("the server refused %d consumer calls, want %d: %d registrations' consumer reads, each refused on the shared connection and again on a connection of its own:\n%s", got, want, asks, logs)
 		}
 	}
 
