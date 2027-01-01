@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   The daemon no longer stores or reads the design-gate step `decisions`. Migration
-  `20270101051500` deletes the step's rows of `design_gates` and `readmitted_approvals`, takes
+  `20270101112417` deletes the step's rows of `design_gates` and `readmitted_approvals`, takes
   the step out of each queued publication of an issue's design gates, and clears it from
   `issues.ready_pending_step`. It logs how many rows it changed and which approved document each
   deleted gate named. Dispatch keeps those documents and their reviews. The daemon log now carries

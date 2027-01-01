@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-const decisionsStepGoneVersion = 20270101051500
+const decisionsStepGoneVersion = 20270101112417
 
 func TestTheMigrationRemovesEachRowOfTheDecisionsStepAndSaysHowMany(t *testing.T) {
 	t.Parallel()
@@ -68,7 +68,7 @@ func TestTheMigrationRemovesEachRowOfTheDecisionsStepAndSaysHowMany(t *testing.T
 		},
 	}
 	holds("after the migration", left)
-	if log := logged.String(); strings.Count(log, "level=WARN") != 1 || !strings.Contains(log, "20270101051500_decisions_step_gone.up.sql") ||
+	if log := logged.String(); strings.Count(log, "level=WARN") != 1 || !strings.Contains(log, "20270101112417_decisions_step_gone.up.sql") ||
 		!strings.Contains(log, "2 design gates, 1 kept approvals, 2 queued publications, 1 pending steps; approved: LEGION-1 document doc-1-decisions version 2") {
 		t.Fatalf("the daemon logged %q, want one warning with the migration, what it removed and the one document with an approval", log)
 	}

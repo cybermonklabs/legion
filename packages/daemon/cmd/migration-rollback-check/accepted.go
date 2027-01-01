@@ -59,9 +59,9 @@ var acceptedMigrations = []acceptedMigration{{
 		"No release and no staging database has this migration: STAGE checked both staging databases on 2026-12-30. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
 }, {
-	version:    20270101051500,
-	path:       daemon + "/internal/store/migrations/20270101051500_decisions_step_gone.up.sql",
-	fileSHA256: "94648aa2f99fd94d478c0bf9fbe6f1d7e2d24fb3393a45557c5a4a2c390c31c8",
+	version:    20270101112417,
+	path:       daemon + "/internal/store/migrations/20270101112417_decisions_step_gone.up.sql",
+	fileSHA256: "875c8cd39898321b36258d7c28e50546984bab2b677f36aeb83059862e07cae1",
 	previous:   []string{"4f379cece97a052efffb896fd667cc54f8d84016"},
 	later: "the reads that pass over a row of the step leave the daemon in the change that adds this migration, so each release without it has them, " +
 		"and no release since the contract entry 20261202213731 writes such a row.",

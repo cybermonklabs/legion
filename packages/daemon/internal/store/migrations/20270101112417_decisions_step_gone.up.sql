@@ -1,4 +1,4 @@
--- 20270101051500_decisions_step_gone.up.sql — the rows of the removed design-gate step decisions go.
+-- 20270101112417_decisions_step_gone.up.sql — the rows of the removed design-gate step decisions go.
 --
 -- A deployment gates the steps criteria and spec. No release since the contract entry
 -- 20261202213731_decisions-step-gone writes a row of the step decisions or acts on one, and each of
@@ -22,7 +22,7 @@
 -- Stop the daemons first.
 --
 -- begin;
--- delete from schema_version where version = 20270101051500;
+-- delete from schema_version where version = 20270101112417;
 -- commit;
 do $decisions$
 declare

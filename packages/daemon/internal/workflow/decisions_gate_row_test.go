@@ -27,7 +27,7 @@ func TestATreeWithRowsOfTheDecisionsStepPublishesItsOtherGatesOnceMigrated(t *te
 	apply := applyFacts(t, pool, engine)
 	seedGatedTree(t, pool)
 	bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
-	back, err := migrations.WayBack(20270101051500)
+	back, err := migrations.WayBack(20270101112417)
 	if err != nil {
 		t.Fatal(err)
 	}

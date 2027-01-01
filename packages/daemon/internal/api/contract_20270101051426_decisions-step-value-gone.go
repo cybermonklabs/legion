@@ -4,7 +4,7 @@ package api
 // `gatedSteps[].step` (designSteps in answers.go), on `GET /legion/v1/state` and on `GET
 // /legion/v1/issues/{key}/record`. No daemon that holds the entry 20261202213731 decisions-step-gone
 // sends the value, and each daemon that may still run holds it. The rows of the step leave the
-// daemon's store in the same change (migration 20270101051500), so this daemon reads none that it
+// daemon's store in the same change (migration 20270101112417), so this daemon reads none that it
 // could send. The contract's schema (`legionGatedStepView` in `packages/contracts/src/legion-api.ts`)
 // narrows with the table to the names of `DESIGN_GATE_STEPS`.
 //
