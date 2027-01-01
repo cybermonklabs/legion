@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,9 +23,11 @@ const queueRowsSQL = `select coalesce(string_agg(entry, ' ' order by entry colla
 	union all select 'grammar:' || kind || ':' || right(id::text, 2) from refs_grammar_owed
 	union all select 'decisions:' || kind || ':' || right(id::text, 2) from refs_decisions_forms_owed) stored`
 
-var queueWrites = []struct {
+type queueWrite struct {
 	name, function, before, write, stored string
-}{
+}
+
+var queueWrites = []queueWrite{
 	{name: "a comment queues its forms", function: "refs_forms_owe()",
 		write:  `insert into comments (id, issue_key, author, body) values ('@c2', 'CORE-1', '@alice', 'See CORE-2')`,
 		stored: "forms:comment:c2 grammar:comment:c2"},
@@ -56,6 +59,14 @@ var queueWrites = []struct {
 	{name: "an ask's link to decisions is queued", function: "refs_decisions_forms_owe_inserted_ask_block_refs()",
 		write:  `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id) values ('@a1', 'b1', 'node#b1', 'artifact', 'CORE-1/decisions-md')`,
 		stored: "decisions:ask:a1"},
+}
+
+var movedAskThread = queueWrite{
+	name: "an ask that moves queues its comments and their replies", function: "refs_grammar_owe_ask_scope()",
+	before: `insert into comments (id, issue_key, author, body, ask_id, reply_to) values
+		('@c3', 'CORE-1', '@alice', 'On it', '@a1', null), ('@c4', 'CORE-1', '@alice', 'Yes', null, '@c3'), ('@c5', 'CORE-1', '@alice', 'No', null, '@c4')`,
+	write:  `update asks set block_artifact_id = '@d2' where id = '@a1'`,
+	stored: "forms:ask:a1 grammar:ask:a1 grammar:comment:c3 grammar:comment:c4 grammar:comment:c5 grammar:scope:d1 grammar:scope:d2",
 }
 
 func queueSQL(statement string) string {
@@ -136,7 +147,7 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedQueueRows(t, database)
-	for _, test := range queueWrites {
+	for _, test := range append(slices.Clone(queueWrites), movedAskThread) {
 		t.Run(test.name, func(t *testing.T) {
 			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
 				closeQueueTables(t, tx)

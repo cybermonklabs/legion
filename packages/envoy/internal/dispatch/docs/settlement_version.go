@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutcome) {
@@ -224,9 +225,9 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 
 func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, offsets []pmdoc.BlockOffset, written *model.Version) ([]graphstore.Uncaused, bool, error) {
 	s := st.service
-	opened := slices.Sorted(maps.Keys(st.reconciliation.opened))
+	opened := mentions.QuestionsNamed(maps.Keys(st.reconciliation.opened))
 	deferred := len(offsets) > s.blockIndexBound
-	if len(opened) == 0 || written != nil && !deferred || !refs.CitesQuestions(markdown, s.origins, opened) {
+	if written != nil && !deferred || !mentions.CitesQuestion(markdown, s.origins, opened) {
 		return nil, false, nil
 	}
 	var stated []graphstore.Uncaused

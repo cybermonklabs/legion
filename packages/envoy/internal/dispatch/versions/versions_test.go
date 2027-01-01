@@ -618,8 +618,8 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 			version int
 			code    string
 		}{{2, pgerrcode.DataCorrupted}, {4, pgerrcode.CharacterNotInRepertoire}} {
-			if _, err := versions.Text(ctx, db.Pool, earlier, corrupt.version); !store.ReadSQLState(err).Is(corrupt.code) {
-				t.Fatalf("read corrupt version %d: %v, want SQLSTATE %s", corrupt.version, err, corrupt.code)
+			if _, err := versions.Text(ctx, db.Pool, earlier, corrupt.version); !errors.Is(err, versions.ErrCorruptVersion) || !store.ReadSQLState(err).Is(corrupt.code) {
+				t.Fatalf("read corrupt version %d: %v, want ErrCorruptVersion with SQLSTATE %s", corrupt.version, err, corrupt.code)
 			}
 		}
 		if written, err := store.FillTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire) {

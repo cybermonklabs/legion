@@ -421,7 +421,7 @@ func wrapReadError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if sqlstate.Read(err).Is(pgerrcode.DataCorrupted) {
+	if sqlstate.Read(err).Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire) {
 		return fmt.Errorf("%w: %w", ErrCorruptVersion, err)
 	}
 	return err

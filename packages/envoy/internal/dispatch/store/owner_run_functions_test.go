@@ -39,6 +39,7 @@ var ownerRunFunctions = []string{
 	"meaning_vectors_queue_repeats",
 	"meaning_vectors_queue_text_change",
 	"priority_members_recompute",
+	"refs_grammar_owe_ask_scope",
 }
 
 var (

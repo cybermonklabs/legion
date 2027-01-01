@@ -758,11 +758,7 @@ func (s *Service) reindexOwedText(ctx context.Context, source refs.Owed) (bool, 
 	case "artifact":
 		return s.drainOwedDocument(ctx, source)
 	case "scope":
-		overtaken, err := s.reindexScope(ctx, source.ID)
-		if err != nil || overtaken {
-			return false, err
-		}
-		return refs.SettleOwed(ctx, s.store.Pool, source)
+		return s.settleScope(ctx, source)
 	}
 	return false, fmt.Errorf("re-index %s %s: not a kind the queue holds", source.Kind, source.ID)
 }
@@ -800,36 +796,6 @@ func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool
 		return false, err
 	}
 	return true, tx.Commit(ctx)
-}
-
-func (s *Service) reindexScope(ctx context.Context, doc string) (overtaken bool, err error) {
-	sources, err := refs.ScopeSources(ctx, s.store.Pool, doc)
-	if err != nil {
-		return false, err
-	}
-	for _, source := range sources {
-		if source.Kind != "artifact" {
-			_, err := refs.ReindexScopeSource(ctx, s.store.Pool, source.Kind, source.ID, s.origins)
-			switch {
-			case errors.Is(err, refs.ErrSchemaOvertaken):
-				overtaken = true
-			case err != nil:
-				return false, err
-			}
-			continue
-		}
-		body, _, found, err := refs.SourceText(ctx, s.store.Pool, source.Kind, source.ID)
-		if err != nil {
-			return false, err
-		}
-		if !found || !refs.HoldsQuestionCandidate(body, s.origins) {
-			continue
-		}
-		if err := oweDocumentIndex(ctx, s.store.Pool, source.ID, s.markingRule); err != nil {
-			return false, err
-		}
-	}
-	return overtaken, nil
 }
 
 var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b", "$2::integer")
