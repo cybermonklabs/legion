@@ -278,7 +278,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A type change of a column, also of one that a new migration adds, refuses with no finding a record can list, since the new type can refuse the column's default, as a shorter `varchar` does.
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
-  It builds those tests outside Bazel, so it gives them the change base of the store migrations that Bazel puts in their runfiles, with the previous release as the base, through `RUNFILES_DIR` and `DAEMON_MIGRATION_BASE_STATE`.
+  It builds those tests outside Bazel.
+  It writes the previous release's store migrations to a runfiles archive and points the tests to its state file with `RUNFILES_DIR` and `DAEMON_MIGRATION_BASE_STATE`.
   It refuses new or changed test failures and missing test results.
   On the candidate-migrated schema it does not run a subtest, one level below a test, whose name is `<table>.<column>` for a column that a new migration adds with `CREATE TABLE` or `ALTER TABLE … ADD COLUMN`, unless a subtest of that name ran on the untouched schema.
   A previous test can run a subtest for each column of a table and fail the one for a column it does not know, as 49.0.0's `TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement` does, and such a subtest has no untouched result to compare with.
