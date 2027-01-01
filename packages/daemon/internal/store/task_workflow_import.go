@@ -1461,6 +1461,27 @@ func retainedReportAttempt(payload json.RawMessage, issue, session string, gener
 	return id, nil
 }
 
+// KeepEndedImportedReport stages the report of an imported attempt whose run the release before
+// ended after the import, as a handoff stages one, for forwardTaskWorkflowReports to send. The first
+// facts staged for the launch stand, and other facts are refused.
+func KeepEndedImportedReport(ctx context.Context, pool TxPool, issue, attempt string, launch uint64, session string, facts report.Facts) error {
+	body, err := json.Marshal(facts)
+	if err != nil {
+		return err
+	}
+	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var same bool
+		err := tx.QueryRow(ctx, `insert into task_workflow_import_reports as kept (issue, attempt, launch, session, facts)
+			values ($1, $2::uuid, $3, $4, $5::jsonb)
+			on conflict (issue, attempt, launch) do update set session = kept.session
+			returning kept.session = $4 and kept.facts = $5::jsonb`, issue, attempt, int64(launch), session, body).Scan(&same)
+		if err == nil && !same {
+			return ErrLegacyTaskReportChanged
+		}
+		return err
+	})
+}
+
 func ReadTaskWorkflowReports(ctx context.Context, pool TxPool, issue string) ([]StagedTaskWorkflowReport, error) {
 	return ReadOnly(ctx, pool, "read legacy reports without Dispatch receipts", func(ctx context.Context, tx pgx.Tx) ([]StagedTaskWorkflowReport, error) {
 		rows, err := tx.Query(ctx, `select attempt::text, launch, session, facts from task_workflow_import_reports

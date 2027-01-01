@@ -28,6 +28,9 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 		return err
 	}
 	for stage.PendingRun != "" {
+		if err := w.forwardEndedImportedRuns(ctx, issue, stage); err != nil {
+			return err
+		}
 		if err := w.continueImportedRun(ctx, issue, stage); err != nil {
 			return err
 		}
@@ -989,6 +992,49 @@ func (w *workflowRuntime) continueImportedRun(ctx context.Context, issue string,
 		return err
 	}
 	return store.CompleteTaskContinuation(ctx, w.pool, issue, stage, process, body)
+}
+
+func (w *workflowRuntime) forwardEndedImportedRuns(ctx context.Context, issue string, stage store.TaskWorkflowImportStage) error {
+	var source legacyTaskWorkflow
+	var imported dispatch.TaskWorkflowImport
+	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(stage.Payload, &imported); err != nil {
+		return err
+	}
+	normalized, err := source.LegacyTaskSource.ForImport(issue, stage.Generation, stage.Tasks)
+	if err == nil {
+		normalized, err = normalized.WithEndedReports(issue)
+	}
+	if err != nil {
+		return err
+	}
+	source.LegacyTaskSource = normalized
+	bindings, err := store.ReadLegacyTaskBindings(ctx, w.pool, issue)
+	if err != nil {
+		return err
+	}
+	for _, attempt := range imported.Attempts {
+		if !attempt.Current || attempt.Report != nil || len(attempt.Launches) != 1 || attempt.Launches[0].Placement == nil {
+			continue
+		}
+		launch := attempt.Launches[0]
+		i := slices.IndexFunc(source.Runs, func(run store.LegacyTaskRun) bool { return run.State == "ended" && run.ID(issue) == attempt.ID })
+		if i < 0 || cmp.Or(source.Runs[i].StartCommit, launch.Placement.Revision) != launch.Placement.Revision {
+			continue
+		}
+		run := source.Runs[i]
+		run.StartCommit = launch.Placement.Revision
+		serving, ended := source.endedTester(issue, run, bindings)
+		if ended == nil || serving.Number != launch.Number || serving.Session != launch.Session {
+			continue
+		}
+		if err := store.KeepEndedImportedReport(ctx, w.pool, issue, attempt.ID, serving.Number, serving.Session, ended.Facts); err != nil {
+			return err
+		}
+	}
+	return w.forwardTaskWorkflowReports(ctx, issue, stage.Payload)
 }
 
 func (s legacyTaskWorkflow) continuation(issue, team string, stage store.TaskWorkflowImportStage, original dispatch.TaskWorkflowImport, bindings []store.LegacyTaskBinding) (dispatch.TaskImportContinuation, error) {
