@@ -201,7 +201,7 @@ func requireLinksOnPurposeAlone(t *testing.T, full referencesAccessArm) {
 	if len(differ) == 0 {
 		t.Errorf("no row of the world joins a mention to a link set on purpose, so the comparison does not show that mentions=false leaves the mention out")
 	}
-	for _, table := range []string{"refs", "block_refs", "comment_block_refs", "message_block_refs", "ask_block_refs"} {
+	for _, table := range []string{"refs", "block_refs", "comment_block_refs", "ask_block_refs"} {
 		if _, err := full.database.Exec(context.Background(), "delete from "+table+" where kind = 'mentions'"); err != nil {
 			t.Fatalf("delete the mentions of %s: %v", table, err)
 		}

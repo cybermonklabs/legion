@@ -520,10 +520,10 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForAsks(
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForKeywords(t *testing.T) {
 	t.Parallel()
 	fixture := drainedSearchResultsFixture(t)
-	for _, kind := range searchResultsKinds {
-		t.Run(kind.kind, func(t *testing.T) {
+	for _, kind := range mainAt4975KindNames {
+		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			searchAnswersMainsRowsOnTheOneKeywordList(t, fixture, kind.kind, false)
+			searchAnswersMainsRowsOnTheOneKeywordList(t, fixture, kind, false)
 		})
 	}
 }
