@@ -35,12 +35,12 @@ import (
 func TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike(t *testing.T) {
 	t.Parallel()
 	stores := openTupleStores(t)
-	stores.writeDocuments(t, historyVersion(t, tupleHolder+tupleSubject+tupleBack+tupleLeaver+tupleTyped))
-	stores.settledStep(t, "a block moves into another", historyVersion(t, holdingBlocks(tupleSubject)+tupleBack+tupleLeaver+tupleTyped))
-	stores.settledStep(t, "two blocks go", historyVersion(t, holdingBlocks(tupleSubject)+tupleTyped))
-	stores.settledStep(t, "one of them comes back to its place", historyVersion(t, holdingBlocks(tupleSubject)+tupleBack+tupleTyped))
-	stores.settledStep(t, "it goes again", historyVersion(t, holdingBlocks(tupleSubject)+tupleTyped))
-	stores.settledStep(t, "it comes back to another place", historyVersion(t, holdingBlocks(tupleSubject, tupleBack)+tupleTyped))
+	stores.writeDocuments(t, uploadsHistory(t, tupleHolder+tupleSubject+tupleBack+tupleLeaver+tupleTyped))
+	stores.settledStep(t, "a block moves into another", uploadsHistory(t, holdingBlocks(tupleSubject)+tupleBack+tupleLeaver+tupleTyped))
+	stores.settledStep(t, "two blocks go", uploadsHistory(t, holdingBlocks(tupleSubject)+tupleTyped))
+	stores.settledStep(t, "one of them comes back to its place", uploadsHistory(t, holdingBlocks(tupleSubject)+tupleBack+tupleTyped))
+	stores.settledStep(t, "it goes again", uploadsHistory(t, holdingBlocks(tupleSubject)+tupleTyped))
+	stores.settledStep(t, "it comes back to another place", uploadsHistory(t, holdingBlocks(tupleSubject, tupleBack)+tupleTyped))
 	stores[1].requireOnlyWhatAnotherRowHoldsIsMissing(t)
 	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, stores[1].builds), "rows_without_a_node=0", "nodes_without_a_row=0")
 	stores.requireOnePast(t)
@@ -51,9 +51,9 @@ func TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike(t *testing.T) {
 func TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks(t *testing.T) {
 	t.Parallel()
 	stores := openTupleStores(t)
-	stores.writeDocuments(t, historyVersion(t, tupleHolder+tupleSubject+tupleBack+tupleLeaver+tupleTyped))
-	stores.settledStep(t, "a block moves into another and two go", historyVersion(t, holdingBlocks(tupleSubject)+tupleTyped))
-	stores.settledStep(t, "one of them comes back to another place", historyVersion(t, holdingBlocks(tupleSubject, tupleBack)+tupleTyped))
+	stores.writeDocuments(t, uploadsHistory(t, tupleHolder+tupleSubject+tupleBack+tupleLeaver+tupleTyped))
+	stores.settledStep(t, "a block moves into another and two go", uploadsHistory(t, holdingBlocks(tupleSubject)+tupleTyped))
+	stores.settledStep(t, "one of them comes back to another place", uploadsHistory(t, holdingBlocks(tupleSubject, tupleBack)+tupleTyped))
 	stores.settledStep(t, "a comment and a finding point at a block", func(held *tupleStore) {
 		target := "dispatch://" + held.issues[1] + "/spec#b-r1"
 		held.process.call(t, http.MethodPost, "/api/v1/issues/"+held.issues[1]+"/comments",
@@ -128,7 +128,7 @@ func holdingBlocks(inner ...string) string {
 	return "::::callout{#holder kind=\"note\" title=\"\"}\nThe block that later holds others.\n" + strings.Join(inner, "") + "\n::::\n"
 }
 
-func historyVersion(t *testing.T, markdown string) func(*tupleStore) {
+func uploadsHistory(t *testing.T, markdown string) func(*tupleStore) {
 	return func(held *tupleStore) {
 		for _, issue := range held.issues {
 			held.upload(t, issue, "history.md", markdown)

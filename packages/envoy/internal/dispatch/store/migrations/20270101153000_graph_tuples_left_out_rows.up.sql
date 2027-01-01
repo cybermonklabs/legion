@@ -48,4 +48,6 @@ as $$ select public.dispatch_visible_block_live_placement(block) $$;
 revoke execute on function public.dispatch_block_live_placement(text) from public;
 grant execute on function public.dispatch_block_live_placement(text) to dispatch_app;
 
+-- A build that reads who from this table alone fails on a row without one; it reads the writer from the event since #20100.
+-- squawk-ignore ban-drop-not-null
 alter table public.graph_tuples alter column who drop not null;
