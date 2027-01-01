@@ -449,11 +449,11 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if !locked {
-		conn.Release()
+		store.ReleaseAsNew(ctx, conn)
 		return false, nil
 	}
 	defer func() {
-		if err := duty.FreeSessionUnlock(conn, publisher.Unlock()); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+		if err := store.FreeUnlockAsNew(ctx, conn, publisher.Unlock()); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 			slog.Warn("dispatch: release the announcement publisher's lock", "error", err)
 		}
 	}()

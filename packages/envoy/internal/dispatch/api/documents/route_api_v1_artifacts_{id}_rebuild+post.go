@@ -42,7 +42,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"A refusal or failed rebuild leaves the document unchanged. The report's source_version identifies " +
 		"the latest saved version or the new version created from the supplied Markdown. A document rebuilt from " +
 		"its stored edits gets its version at its next settlement, so source_version names the latest version " +
-		"saved before the rebuild.",
+		"saved before the rebuild.\n\n" +
+		core.PlanDocumentWriteText("Supplied Markdown for") + " This route writes only as a person, never as that " +
+		"architect's session, so Dispatch refuses supplied Markdown for the plan document. A rebuild without supplied " +
+		"Markdown skips the plan-document authority checks.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).rebuildArtifact(arg0, arg1)
 	},

@@ -285,7 +285,7 @@ func TestAnAbortedRoomsReadKeepsItsPooledConnection(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		pool func(*store.Pool) (*pgxpool.Pool, error)
+		pool func(*store.Pool) (store.SeparatePool, error)
 		read func(ctx context.Context, persistence *PgVersioned, artifactIDs []string) error
 	}{
 		{"a document's load", (*store.Pool).Rooms, func(ctx context.Context, persistence *PgVersioned, artifactIDs []string) error {

@@ -4,14 +4,14 @@
 # must fail: TestALaterWholeListTakesNoOldTopic
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -217,9 +217,7 @@
- 			}
- 		}
+@@ -208,9 +208,7 @@
+ 		old = distinct(f.OldTopics, setOf(r.Add), removed)
  	}
+ 	named := len(requests)
 -	if f.FirstAfterMove {
 -		requests = append(requests, old...)
 -	}
 +	requests = append(requests, old...)
- 	for _, topic := range requests {
- 		verdict := verdictOn(verdicts, topic)
- 		if verdict == nil {
+ 	verdictOn, follows, waitsSince := verdictsByTopic(verdicts), setOf(next.Topics), make(map[string]int64, len(next.Waiting))
+ 	for _, w := range next.Waiting {
+ 		waitsSince[w.Topic] = w.Since
