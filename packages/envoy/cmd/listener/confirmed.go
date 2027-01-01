@@ -130,13 +130,11 @@ func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
 	readCtx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
 	shown, err := s.scope.holderConfirmed(readCtx, s.d.sessions, result)
+	if err == nil {
+		shown, err = s.private.shownHolder(s.d.sessions, s.d.known, shown)
+	}
 	if err != nil {
 		return roles.Resolution{State: roles.Unclaimed}
-	}
-	if shown.State != roles.Unclaimed {
-		if hidden, err := s.private.hidesHolder(s.d.sessions, s.d.known, shown.Holder, shown.Entry); err != nil || hidden {
-			return roles.Resolution{State: roles.Unclaimed}
-		}
 	}
 	return shown
 }

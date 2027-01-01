@@ -39,7 +39,7 @@ func withMessageIDKey(t *testing.T) envoybustest.ConnectOption {
 
 func keyedClient(t *testing.T, url string) *envoybustest.Client {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{url}, withMessageIDKey(t))
+	client, err := envoybustest.Connect([]string{url}, withMessageIDKey(t), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect a client that holds the message id key: %v", err)
 	}

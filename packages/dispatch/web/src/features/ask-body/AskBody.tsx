@@ -94,6 +94,7 @@ import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCom
 import { CardAskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
+import { AnswerActionsSlot } from "./answer-actions-slot";
 import { AskAgent, BYLINE_NAME } from "./ask-agent";
 import {
   ASK_APPROVAL_WORDS,
@@ -477,6 +478,7 @@ export function AskBody({
   const { draft, original, shownRewrite } = rewriting;
   const boxSlot = useContext(BlockInstructionsSlot);
   const blockQuestionSlot = useContext(BlockQuestionSlot);
+  const actionsSlot = useContext(AnswerActionsSlot);
   const instructionsBox =
     rewriting.instructions === undefined ? null : (
       <RewriteInstructionsBox
@@ -815,7 +817,9 @@ export function AskBody({
       </div>
     ) : (
       <div className="flex gap-2">
+        {/* The tree draws these buttons outside the form (AnswerActionsSlot), so the action names it. */}
         <AskMenuButton
+          form={formId}
           menu={menu}
           onRefusedPress={menu.asksBack ? refusedPress.askBack : refusedPress.answer}
           reasonId={menu.asksBack ? reasonId.askBack : reasonId.answer}
@@ -893,7 +897,11 @@ export function AskBody({
                 writing={dispatchWritingBox("ask-answer", "ask-answer")}
               />
               <AskAnswerNotes {...notes} />
-              {answerClosed ? null : answerActions({ reasonId, refusedPress })}
+              {answerClosed
+                ? null
+                : outline && !changing && actionsSlot !== null
+                  ? createPortal(answerActions({ reasonId, refusedPress }), actionsSlot)
+                  : answerActions({ reasonId, refusedPress })}
             </>
           )}
         </AskAnswerArea>

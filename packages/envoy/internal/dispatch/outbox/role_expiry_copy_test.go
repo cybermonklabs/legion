@@ -283,7 +283,7 @@ func TestAStreamWithNoIdentityHasNoNoticeRead(t *testing.T) {
 func lanesReadThrough(t *testing.T, rig *roleRig) (*envoybustest.UnreadableReads, Deps) {
 	t.Helper()
 	reads := envoybustest.StartUnreadableReads(t, rig.url)
-	client, err := envoybustest.Connect([]string{reads.URL()})
+	client, err := envoybustest.Connect([]string{reads.URL()}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's lane reader through the relay: %v", err)
 	}
@@ -348,7 +348,7 @@ func newRoleRigOfItsOwnServer(t *testing.T) (*testnats.Server, *roleRig) {
 	t.Helper()
 	server, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}

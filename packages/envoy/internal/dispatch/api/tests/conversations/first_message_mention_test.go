@@ -42,7 +42,7 @@ import (
 func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := envoybustest.ConnectOwningStream([]string{url})
+	client, err := envoybustest.ConnectOwningStream([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the bus client: %v", err)
 	}

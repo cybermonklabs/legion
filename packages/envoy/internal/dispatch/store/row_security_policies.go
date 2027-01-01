@@ -127,13 +127,19 @@ var contentPolicies = tableStage{
 	AboutOther: "Stored-key policies restrict content while preserving non-request logins.",
 }
 
+// closedAfterContentPolicies are content tables whose policies stand in a later migration than the files that
+// RowSecurityPolicyMigrations renders. A released file never changes, so a table that a later one closes is named here.
+var closedAfterContentPolicies = []string{
+	keptDeliveryForwards, "podview_metric_cache", "push_deliveries", "push_subscriptions", "session_moves",
+}
+
 // RowSecurityPolicyMigrations renders the policies of the content tables, but for those that ClosedLater leaves open and
-// kept_delivery_forwards, whose keys' file (RowSecurityKeptForwardsSQL) gives it its policies.
+// those that a later migration closed.
 func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
 	classes := contentFinalRegistry()
 	policies := map[string]string{}
 	for _, name := range contentSQLTables() {
-		if classes[name].ClosedLater != "" || name == keptDeliveryForwards {
+		if classes[name].ClosedLater != "" || slices.Contains(closedAfterContentPolicies, name) {
 			continue
 		}
 		policy, err := rowSecurityPolicySQL(classes, name)
