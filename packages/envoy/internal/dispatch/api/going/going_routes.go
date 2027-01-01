@@ -25,8 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -100,17 +100,17 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if project != "" {
+		// What is about a hidden project isn't there for its own asker, so a project that nobody made is refused too, or a
+		// caller who asked about both could tell which of them exists. The list of a token limited to one project counts while
+		// its person sees that project. A private project's daemon alone goes by its list whoever its person is.
 		viewer, err := s.ViewerAt(r.Context(), caller)
+		unseen := viewer.AnyPrivate && !viewer.Reads(project)
 		if err == nil && covers.Tied() {
-			private, found, readErr := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
-			err = readErr
-			if err == nil && (!found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)) {
-				err = core.ErrProjectNotFound()
-			}
-		} else if err == nil {
-			err = goingrun.RequireSeen(r.Context(), s.Deps.Store.Pool, viewer, project, "")
+			var private, found bool
+			private, found, err = core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
+			unseen = !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)
 		}
-		if errors.Is(err, goingrun.ErrProjectUnseen) {
+		if err == nil && unseen {
 			err = core.ErrProjectNotFound()
 		}
 		if err != nil {
@@ -128,6 +128,12 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	origin := searchorigin.ForAnswerRun(r)
+	worker, admitted := s.Detached.Reserve()
+	if !admitted {
+		s.WriteHandlerError(w, r, core.ErrShuttingDown)
+		return
+	}
+	defer worker.Release()
 	request, err := s.RecordGoingRequest(r.Context(), caller, project, words)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -136,10 +142,10 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	windowed, endWindow := s.Clock().WithDeadline(answering, request.EndsAt)
 	card, cancel := context.WithCancelCause(windowed)
 	s.ShortCardSlotsOnce.Do(func() { s.ShortCardSlots = make(chan struct{}, shortCardSlots) })
-	stopShutdown := context.AfterFunc(s.Lifetime, func() {
+	stopShutdown := core.OnContextEnd(s.Lifetime, func() {
 		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	})
-	s.Detached.Go(func() {
+	worker.Go(func() {
 		defer endWindow()
 		defer stopShutdown()
 		defer cancel(nil)
@@ -343,6 +349,8 @@ func (s *Server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 		answer, read = &core.GoingAnswerTree{}, 0
 	}
 
+	httpanswer.Declare(w, httpanswer.EventStream)
+	httpanswer.BeginFrame(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -356,7 +364,7 @@ func (s *Server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	reading, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	stopShutdown := context.AfterFunc(s.Lifetime, cancel)
+	stopShutdown := core.OnContextEnd(s.Lifetime, cancel)
 	defer stopShutdown()
 	ctx, done := s.Clock().WithDeadline(reading, until)
 	defer done()

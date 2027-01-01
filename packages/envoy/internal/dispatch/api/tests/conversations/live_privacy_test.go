@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1020,6 +1021,34 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnAgentViewThatLostItsReaderIsCountedUntilItsRelayReturned(t *testing.T) {
+	t.Parallel()
+	rig := newPrivacyRig(t, nil, false)
+	leaving, held := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	rig.source.leaving = func() {
+		close(leaving)
+		<-held
+	}
+	client := rig.DialBuild(t, "dev", apitest.AsUser(bob))
+	rig.openAgentView(t, client, vaultAgent)
+	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.unlist(t, access.PrincipalPerson, bob) })
+	testwait.Receive(t, "the relay to begin to leave the agent's frames", leaving)
+	if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedBehindForTest {
+		t.Fatalf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedBehindForTest)
+	}
+	uncounted := make(chan struct{})
+	go func() {
+		rig.Served.AgentSubscriptions.Wait()
+		close(uncounted)
+	}()
+	testwait.Quiet(t, "the end of the view's count while its relay is held", uncounted, 500*time.Millisecond,
+		"the page has heard the view's end, and no state shows whether the view still waits for the relay that the test holds")
+	release()
+	testwait.Receive(t, "the end of the view's count once its relay returned", uncounted)
 }
 
 func TestAnAgentViewThatEndsByItselfKeepsItsQueuedFramesBack(t *testing.T) {
