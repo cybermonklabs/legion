@@ -54,7 +54,16 @@ const KINDS: readonly KindValue[] = [
   { kind: "thread", word: "thread" },
   { kind: "file", word: "file" },
 ];
-const BADGE_NAMES = ["🚦 Blue", "e\u0301 Kim", "Ada Kim"] as const;
+const BADGE_NAMES = [
+  "🚦 Blue",
+  "e\u0301 Kim",
+  "Ada Kim",
+  "Mirror Watcher",
+  "Window Warden",
+  "Lease index",
+  "Mona Reyes",
+  "W\u030Aide W\u030Aater",
+] as const;
 const STATES = [
   ["Idle", "idle"],
   ["Pending", "pending"],

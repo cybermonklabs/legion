@@ -34,6 +34,7 @@ This package has no `AGENTS.md`.
   `KindGlyph` of `@legion/design/ui` is the filled mark of the Inbox's rows and cards and of an agent without a name.
   `PersonAvatar` draws the badge with the initials of a person or an agent, a photo or the agent's mark.
   The letters are a name's leading icon alone, or the first letters of its first two words, and stay out of a selection.
+  The badge draws only the letters that fit: a second one that would be cut wraps below the badge and is not seen.
 
 - `@legion/design/compositions` builds `CardHeader`, `Row` and the empty state from the controls and forms.
   Callers map their records to the display values and supply links and action callbacks, so routing, data loading and writes stay in the application.
