@@ -196,7 +196,8 @@ async function documentAt(
 async function readerOn(
   browser: Browser,
   login: string,
-  size: { height: number; width: number } = DESKTOP
+  size: { height: number; width: number } = DESKTOP,
+  clock: "fixed" | "running" = "fixed"
 ): Promise<{ context: BrowserContext; page: Page }> {
   const context = await asUser(browser, login, { timezoneId: "UTC" });
   await withIssuePage(context, login);
@@ -209,7 +210,7 @@ async function readerOn(
     }
   );
   const page = await context.newPage();
-  await page.clock.setFixedTime(NOW);
+  if (clock === "fixed") await page.clock.setFixedTime(NOW);
   await page.setViewportSize(size);
   return { context, page };
 }
@@ -230,6 +231,10 @@ function timeline(page: Page): Locator {
 
 function row(page: Page, key: string): Locator {
   return timeline(page).locator(`[data-timeline-task="${key}"]`);
+}
+
+function stateOf(page: Page, key: string): Locator {
+  return row(page, key).locator(".sr-only[data-page-chrome]");
 }
 
 function marks(page: Page, key: string): Promise<(string | null)[]> {
@@ -307,7 +312,7 @@ test("the timeline draws each task's runs, sent-back sign, done ring, pull reque
     await expect(
       row(page, "t1").getByRole("img", { name: ran("Test 1h", -27, -26, "sent back") })
     ).toHaveClass(/border-page-failed/);
-    await expect(row(page, "t1").locator(".sr-only")).toHaveText(`${TIMELINE_WORDS.states.done}: `);
+    await expect(stateOf(page, "t1")).toHaveText(`${TIMELINE_WORDS.states.done}: `);
     await expect(facts(page, "t1")).toHaveText(`${day(-21)} · ${TIMELINE_WORDS.agent_count(3)}`);
     await expect(hours(page, "t1")).toHaveText("8h of 8h expected");
     await expect(row(page, "t1").locator("[data-timeline-sign]")).toHaveText(
@@ -315,9 +320,7 @@ test("the timeline draws each task's runs, sent-back sign, done ring, pull reque
     );
     expect(await links(row(page, "t1"))).toEqual([`Document parser-notes.md, ${day(-25)}`]);
 
-    await expect(row(page, "t2").locator(".sr-only")).toHaveText(
-      `${TIMELINE_WORDS.states.under_way}: `
-    );
+    await expect(stateOf(page, "t2")).toHaveText(`${TIMELINE_WORDS.states.under_way}: `);
     expect((await marks(page, "t2")).slice(-2)).toEqual([
       `Implement 2h, started ${when(-2)}, still running`,
       "Still expected, 2h",
@@ -326,9 +329,7 @@ test("the timeline draws each task's runs, sent-back sign, done ring, pull reque
       `#41 Parse the rows, ${TIMELINE_WORDS.pull_request.merged(day(-3))}`,
       `#42 Wire the hidden rows, ${TIMELINE_WORDS.pull_request.open}`,
     ]);
-    await expect(row(page, "t4").locator(".sr-only")).toHaveText(
-      `${TIMELINE_WORDS.states.not_started}: `
-    );
+    await expect(stateOf(page, "t4")).toHaveText(`${TIMELINE_WORDS.states.not_started}: `);
     expect(await marks(page, "t4")).toEqual([]);
     await expect(
       timeline(page).locator(`svg path.${pageGanttLink}`),
@@ -503,11 +504,9 @@ test("a pull request with no known review is open, one with a review is reviewed
     expect(await pieces("t2"), "t2's pull request does not wait up to its first review").toEqual([
       1, 1,
     ]);
-    await expect(row(page, "t1").locator(".sr-only")).toHaveText(`${TIMELINE_WORDS.states.done}: `);
+    await expect(stateOf(page, "t1")).toHaveText(`${TIMELINE_WORDS.states.done}: `);
     await expect(facts(page, "t1")).toHaveText(`${day(-4)} · ${TIMELINE_WORDS.agent_count(1)}`);
-    await expect(row(page, "t3").locator(".sr-only")).toHaveText(
-      `${TIMELINE_WORDS.states.not_started}: `
-    );
+    await expect(stateOf(page, "t3")).toHaveText(`${TIMELINE_WORDS.states.not_started}: `);
   } finally {
     await context.close();
   }
@@ -728,7 +727,7 @@ test("a run that starts while the timeline is open shows on its row without a re
   browser,
 }) => {
   const { key } = await seedWalk();
-  const { context, page } = await readerOn(browser, "alice");
+  const { context, page } = await readerOn(browser, "alice", DESKTOP, "running");
   try {
     await openTimeline(page, key);
     await expect(row(page, "t2").locator("[data-timeline-run]")).toHaveCount(0);
