@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package prtext
 
 import (
@@ -57,7 +59,7 @@ func TestEveryCitationIsDecidedWithinItsReachAsOverTheWholeBody(t *testing.T) {
 		}
 		t.Run("the 1 MiB body's bare references and CitedIssues' reading", func(t *testing.T) {
 			t.Parallel()
-			bigBare, bigBareReads = bareOverTheWholeBody(repo, bodies[big])
+			bigBare, bigBareReads = bareOverTheWholeBody(repo, bodies[big]), bareReads(bodies[big])
 			citationBigBodyReading()
 		})
 	})
@@ -116,15 +118,15 @@ type reachPart struct {
 func checkReachOfBody(i int, repo, body string, counts *reachCounts, fail func(format string, args ...any)) {
 	counts.bodies.Add(1)
 	var reads Reads
-	got := CitedIssues(repo, NewBody(body, &reads))
+	got := CitedIssues(repo, countedBody(body, &reads))
 	part := checkReachOfPaths(i, body, githubIssuePath.FindAllStringSubmatchIndex(body, -1), counts, fail)
-	bare, bareReads := bareOverTheWholeBody(repo, body)
+	bare := bareOverTheWholeBody(repo, body)
 	if want := wholeBodyURLs(append(part.credited, bare...)); !slices.Equal(got, want) {
 		fail("body %d (%d bytes) cites %v within the reach and %v over the whole body: %.300q", i, len(body), got, want, body)
 	}
 	wantReads := Reads{Passes: 2}
 	addReads(&wantReads, part.reads)
-	addReads(&wantReads, bareReads)
+	addReads(&wantReads, bareReads(body))
 	if reads != wantReads {
 		fail("body %d: CitedIssues read %+v, want %+v: the reach before each path or the body before it where that is shorter, the path, and each credited citation's parts", i, reads, wantReads)
 	}
@@ -179,7 +181,7 @@ type citationReading struct {
 
 var citationBigBodyReading = sync.OnceValue(func() citationReading {
 	var reads Reads
-	urls := CitedIssues("acme/widgets", NewBody(citationBigBody(), &reads))
+	urls := CitedIssues("acme/widgets", countedBody(citationBigBody(), &reads))
 	return citationReading{urls: urls, reads: reads}
 })
 
@@ -192,28 +194,6 @@ func offsetAuthority(at, from int) int {
 	return at + from
 }
 
-type wholeBodyCitation struct {
-	at  int
-	url string
-}
-
-func creditedOverTheWholeBody(body string, match []int) (wholeBodyCitation, bool) {
-	if !citesGitHubIssue(body[:match[1]], match[0]) {
-		return wholeBodyCitation{}, false
-	}
-	return wholeBodyCitation{match[0], "https://github.com/" + body[match[2]:match[3]] + "/" + body[match[4]:match[5]] + "/issues/" + body[match[6]:match[7]]}, true
-}
-
-func bareOverTheWholeBody(repo, body string) ([]wholeBodyCitation, Reads) {
-	var citations []wholeBodyCitation
-	var reads Reads
-	for _, match := range githubBareReference.FindAllStringSubmatchIndex(body, -1) {
-		citations = append(citations, wholeBodyCitation{match[2], "https://github.com/" + repo + "/issues/" + body[match[2]:match[3]]})
-		addSpan(&reads, match[3]-match[2])
-	}
-	return citations, reads
-}
-
 func wholeBodyURLs(citations []wholeBodyCitation) []string {
 	slices.SortStableFunc(citations, func(a, b wholeBodyCitation) int { return cmp.Compare(a.at, b.at) })
 	urls := []string{}
@@ -221,6 +201,14 @@ func wholeBodyURLs(citations []wholeBodyCitation) []string {
 		urls = appendUniqueByScan(urls, c.url)
 	}
 	return urls
+}
+
+func bareReads(body string) Reads {
+	var reads Reads
+	for _, match := range githubBareReference.FindAllStringSubmatchIndex(body, -1) {
+		addSpan(&reads, match[3]-match[2])
+	}
+	return reads
 }
 
 func addSpan(reads *Reads, n int) {

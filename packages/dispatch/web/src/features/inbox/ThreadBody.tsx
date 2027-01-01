@@ -980,7 +980,12 @@ function AskThreadBody({
       {provisional && read.isError ? (
         <FirstReadNote
           noun="thread"
-          read={{ failed: true, retry: read.refetch, retrying: read.isFetching }}
+          read={{
+            error: read.error,
+            failed: true,
+            retry: read.refetch,
+            retrying: read.isFetching,
+          }}
         />
       ) : null}
       <HeadedQuestion question={drawn.ask.question} threadId={thread.thread_id}>

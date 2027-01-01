@@ -327,11 +327,19 @@ function commentOnPersonPage(row: CommentRow): "on" | "off" | "either" {
   if (
     entries.some((entry) => entry.author.kind === "user") ||
     row.comment.anchor !== null ||
-    entries.some((entry) => typeof entry.reply_block?.quote === "string")
+    entries.some((entry) => typeof entry.reply_block?.quote === "string") ||
+    row.comment.note === true ||
+    (row.comment.moved === true &&
+      row.comment.author.kind === "session" &&
+      row.comment.mentions.every((mention) => mention.added_at !== undefined))
   ) {
     return "on";
   }
-  return entries.some((entry) => typeof entry.reply_block?.deleted_at === "string")
+  return entries.some(
+    (entry) =>
+      typeof entry.reply_block?.deleted_at === "string" ||
+      (typeof entry.body === "string" && entry.body.includes("dispatch://person/"))
+  )
     ? "either"
     : "off";
 }
@@ -349,21 +357,33 @@ function askActivity(row: IssueAskRow): string {
   return newest(times);
 }
 
-const COMMENTS_PERSON_IN: PageRead = {
-  idOf: (row) => (isObject(row.comment) ? row.comment.id : undefined),
-  list: "comments",
-  page: "comments?order=activity&person=in",
-  rows: (lists) => commentThreads(listOf(lists, "comments")),
-  select: (lists) =>
-    [...commentThreads(listOf(lists, "comments"))]
-      .flatMap(([id, row]): Selected[] => {
-        const on = commentOnPersonPage(row);
-        if (on === "off") return [];
-        const at = newest([row.comment, ...row.replies].map((entry) => entry.created_at));
-        return [{ at, either: on === "either", id }];
-      })
-      .sort(byActivity),
-};
+function commentPage(person: "in" | "none"): PageRead {
+  const off = person === "in" ? "off" : "on";
+  return {
+    idOf: (row) => (isObject(row.comment) ? row.comment.id : undefined),
+    list: "comments",
+    page: `comments?order=activity&person=${person}`,
+    rows: (lists) => commentThreads(listOf(lists, "comments")),
+    select: (lists, issue) => {
+      const daemon = `legion-daemon:${issueProject(issue)}`;
+      return [...commentThreads(listOf(lists, "comments"))]
+        .flatMap(([id, row]): Selected[] => {
+          const root = row.comment;
+          if (root.anchor === null && root.author.kind === "session" && root.author.id === daemon) {
+            return [];
+          }
+          const on = commentOnPersonPage(row);
+          if (on === off) return [];
+          const at = newest([row.comment, ...row.replies].map((entry) => entry.created_at));
+          return [{ at, either: on === "either", id }];
+        })
+        .sort(byActivity);
+    },
+  };
+}
+
+const COMMENTS_PERSON_IN = commentPage("in");
+const COMMENTS_PERSON_NONE = commentPage("none");
 
 const ASKS_THREADS: PageRead = {
   idOf: (row) => row.id,
@@ -376,7 +396,8 @@ const ASKS_THREADS: PageRead = {
       .sort(byActivity),
 };
 
-const THREAD_PAGES = [COMMENTS_PERSON_IN, ASKS_THREADS];
+const WALKED_PAGES = [COMMENTS_PERSON_IN, COMMENTS_PERSON_NONE, ASKS_THREADS];
+const ALL_PAGES = [COMMENTS_PERSON_IN, ASKS_THREADS];
 
 function pageOf(answer: Answer, page: PageRead): Page {
   const { body, read } = answer;
@@ -542,7 +563,7 @@ async function walk(probe: Probe, issue: string): Promise<void> {
     probe,
     issue,
     false,
-    THREAD_PAGES.map(
+    WALKED_PAGES.map(
       (page): Bracket<WalkedPage[], Selected[], Record<string, number>> => ({
         judge: (selected, pages) => ({
           ...judgeWalk(selected, pages),
@@ -556,7 +577,7 @@ async function walk(probe: Probe, issue: string): Promise<void> {
       })
     )
   );
-  for (const [index, page] of THREAD_PAGES.entries()) {
+  for (const [index, page] of WALKED_PAGES.entries()) {
     write({ step: "walk", issue, page: page.page, ...lines[index] });
   }
 }
@@ -613,7 +634,7 @@ async function weigh(probe: Probe, issue: string): Promise<void> {
     probe,
     issue,
     true,
-    THREAD_PAGES.map(
+    ALL_PAGES.map(
       (page): Bracket<Weighed, unknown[], { bytes: number; threads: number }> => ({
         judge: judgeWeigh,
         page,
@@ -629,7 +650,7 @@ async function weigh(probe: Probe, issue: string): Promise<void> {
     )
   );
   let total = 0;
-  for (const [index, page] of THREAD_PAGES.entries()) {
+  for (const [index, page] of ALL_PAGES.entries()) {
     total += lines[index].bytes;
     write({ step: "weigh", issue, page: page.page, ...lines[index] });
   }
@@ -728,6 +749,12 @@ async function time(probe: Probe): Promise<void> {
     const author = encodeURIComponent(await personOf(probe, issue, page.list));
     reads.push({ issue, page, query: `${page.page}&author=${author}`, view: "Mine" });
   }
+  reads.push({
+    issue: timeComments,
+    page: COMMENTS_PERSON_NONE,
+    query: COMMENTS_PERSON_NONE.page,
+    view: "Agents",
+  });
   let slow: { read: string; p90: number } | undefined;
   for (const { issue, page, query, view } of reads) {
     const path = issuePath(issue, query);

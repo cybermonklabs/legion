@@ -33,11 +33,12 @@ var commentThreadsWith = `
   having bool_or(reply_to is null)
    and ($2 = '' or bool_or(` + threadpage.AuthorMatches("author") + `))
    and ($9 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $9))
-   and ($10 = '' or ($10 = 'in') = bool_or(author->>'kind' = 'user' or
+   and ($10 = '' or ($10 = 'in') = coalesce(bool_or(author->>'kind' = 'user' or
     (reply_to is null and anchor is not null) or replies_to_quote is not null or
+    exists (select from item_person_mentions named where named.comment_id = comments.id) or
+    (reply_to is null and exists (select from user_threads inbox where inbox.thread_id = comments.id and inbox.kind = 'comment')) or
     (reply_to is null and (note or moved and author->>'kind' = 'session' and not exists (
-     select from comment_mentions where comment_id = comments.id and added_at is null offset 0)))))
-   and ($10 = '' or not bool_or(reply_to is null and anchor is null and author->>'kind' = 'session' and author->>'id' = $11))
+     select from comment_mentions where comment_id = comments.id and added_at is null offset 0)))), false))
  )`
 
 // Historical replies can point to other replies. Walk only the descendants
