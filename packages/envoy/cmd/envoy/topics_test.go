@@ -28,8 +28,11 @@ import (
 // listenerclient's broker route look up (cipherclient.MachineIdentity from each identity kind,
 // TradeSession, MachineKey, TradeProjects and BrokerURLVar), each found by running the call with
 // an environment that grows until no new name is read; GCE_METADATA_HOST, which the metadata
-// identity reads from the process; each name cmd/envoy itself passes to Settings.Lookup; and each
-// name envoyops passes to its Config.Lookup.
+// identity reads from the process; HTTP_PROXY, HTTPS_PROXY, NO_PROXY and TMPDIR, which Go's
+// net/http reads for each listener and broker call and os.CreateTemp reads for the output of a
+// bearer command (parent spec line 86: standard and host inputs keep their names and are listed);
+// each name cmd/envoy itself passes to Settings.Lookup; and each name envoyops passes to its
+// Config.Lookup.
 func TestHelpEnvironmentNamesWhatTheCommandReads(t *testing.T) {
 	environment := callWith(migration, "help", "environment")
 	if environment.exit != 0 || environment.stderr != "" {
@@ -105,6 +108,7 @@ func TestHelpOutputAndExitCodeTopics(t *testing.T) {
 	}
 }
 
+
 // TestHelpTopicsOfTheListFlags: help environment names the sources of this machine in the order
 // spec v58 line 2031 gives (ENVOY_MACHINE_ID, then HOSTNAME, then the output of hostname) for
 // both list commands, and help output says that --all reads one complete answer with no pages
@@ -162,6 +166,9 @@ func variablesTheCommandReads(t *testing.T) map[string]bool {
 		_ = get(cipherclient.BrokerURLVar)
 	}, candidates, starts...))
 	read[googleidentity.MetadataHostVar] = true
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "TMPDIR"} {
+		read[name] = true
+	}
 	for _, dir := range []string{".", "../../envoyops"} {
 		names, err := settingsLookups(testcheckout.In(t, dir))
 		if err != nil {
