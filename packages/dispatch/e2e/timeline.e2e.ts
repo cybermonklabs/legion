@@ -17,6 +17,7 @@ import { pageGanttLink, pageGanttNow, pageTimelinePullOpen } from "../web/src/th
 import {
   baseUrl,
   changeIssueStatus,
+  createComment,
   createIssue,
   createIssueArtifact,
   createProject,
@@ -29,7 +30,8 @@ import { whileStagedElementsAreCreated } from "./block-schema";
 import { gotoIssue, iconRail, marginShell, openDetails } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-g";
 import { onScreen } from "./issue-page-i";
-import { daemonOf, focusedNodeFacts, putPlan } from "./issue-page-m";
+import { composerField } from "./issue-page-l";
+import { daemonOf, focusedNodeFacts, historyPanel, putPlan } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { planFixture } from "./plan-fixture";
 import { sql } from "./psql";
@@ -740,6 +742,80 @@ test("the timeline drawn again after the shell's fallback lands the address's ta
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`${presetPath(key, "plan")}#b-t2$`));
     await expect(row(page, "t2"), "the timeline drawn again lands on no row").toBeFocused();
+  } finally {
+    inboxCode.resolve();
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds three tasks and a comment, lands on two, writes a draft and goes Back twice.
+test("Back from the Inbox lands the second address's task with its two-line reply draft, and Back again lands the first @phone", async ({
+  browser,
+}, testInfo) => {
+  const phone = testInfo.project.name === "iphone";
+  const { key } = await seedWalk();
+  const comment = await createComment(
+    key,
+    { body: "The rows read back in order." },
+    { actor: { id: "g-reader", kind: "session" }, as: "agent" }
+  );
+  const draft = "Unsent reply.\nKeep this second line through Back.";
+  const { context, page } = await readerOn(browser, "alice", phone ? PHONE : DESKTOP);
+  const inboxCode = Promise.withResolvers<void>();
+  try {
+    let asked = 0;
+    await page.route(
+      (url) => /\/assets\/inbox-surface-[^/]*\.js$/.test(url.pathname),
+      async (route) => {
+        asked += 1;
+        await inboxCode.promise;
+        await route.continue();
+      }
+    );
+    const lands = async (task: string, how: string) => {
+      await expect(page).toHaveURL(new RegExp(`${presetPath(key, "plan")}#b-${task}$`));
+      await expect
+        .poll(() => onScreen(row(page, task)), `${how} leaves ${task} off screen`)
+        .toBe(true);
+      await expect(row(page, task), `${how} does not land on ${task}`).toBeFocused();
+    };
+    await openTimeline(page, key, "#b-t1");
+    await lands("t1", "#b-t1");
+    await page.goto(`${presetPath(key, "plan")}#b-t3`);
+    await lands("t3", "#b-t3");
+    await page.keyboard.press("Shift+M");
+    await expect(
+      phone ? phoneDetails(page) : marginShell(page),
+      "Shift+M does not open Details"
+    ).toBeVisible();
+    await historyPanel(page).locator(`[data-history-reply="${comment.id}"]`).click();
+    await composerField(page).fill(draft);
+    const inboxLoaded = page.waitForResponse((response) =>
+      /\/assets\/inbox-surface-[^/]*\.js$/.test(new URL(response.url()).pathname)
+    );
+    if (phone) {
+      await page.getByRole("button", { exact: true, name: "Open navigation" }).click();
+      await page
+        .getByRole("navigation", { name: "Navigation" })
+        .getByRole("link", { name: /^Inbox/ })
+        .click();
+    } else {
+      await iconRail(page)
+        .getByRole("link", { name: /^Inbox/ })
+        .click();
+    }
+    await expect
+      .poll(() => asked, { message: "the press on Inbox asked for no Inbox code" })
+      .toBeGreaterThan(0);
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`${presetPath(key, "plan")}#b-t3$`));
+    await expect(composerField(page), "the first Back drops the draft's lines").toHaveValue(draft);
+    await lands("t3", "the first Back");
+    inboxCode.resolve();
+    await inboxLoaded;
+    await expect(row(page, "t3"), "the Inbox's code takes the focus off t3").toBeFocused();
+    await page.goBack();
+    await lands("t1", "the second Back");
   } finally {
     inboxCode.resolve();
     await context.close();
