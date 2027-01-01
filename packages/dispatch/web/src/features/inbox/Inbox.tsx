@@ -111,6 +111,7 @@ import {
   type InboxGroupBy,
   type InboxShow,
   type InboxSort,
+  isInboxAnsweredBy,
   NO_FILTER_VALUE,
 } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -157,6 +158,7 @@ import {
   DoneActLine,
   DoneActWords,
   DoneControl,
+  DoneDismissalWords,
   type DoneView,
   useDoneView,
 } from "./DoneControls";
@@ -167,7 +169,13 @@ import {
   DismissedWindow,
   type DismissedWindowHandle,
 } from "./dismissed-window";
-import { answeredBy as answeredByOf, inAnsweredByFilter } from "./done";
+import {
+  answerAgent,
+  answerSources,
+  dismissalSources,
+  doneActorChoices,
+  inAnsweredByFilter,
+} from "./done";
 import { DONE_WORDS } from "./done-words";
 import { changedInboxViewFields, inboxEntryState, inboxSignInAddress } from "./entry-state";
 import {
@@ -212,6 +220,7 @@ import { useInboxOwnSend } from "./own-send-landing";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
+import { useProxyReceipts } from "./proxy-receipts";
 import { ReadingPane } from "./ReadingPane";
 import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
 import {
@@ -366,10 +375,9 @@ function DrawerRowLeftNotice({ id, show }: { id: string; show: InboxShow }): Rea
   );
 }
 /**
- * An ask the reader answered or replied to, as a row of Done: the Inbox's short row
- * (`ShortRowFrame`), its Title the question and its Marks how the reader handled it - their
- * handled word, or the agent that answered through their approve-scoped token (`DoneActWords`) -
- * before the issue or document it belongs to, whose link opens that issue or document itself, as
+ * `ShortRowFrame` shows an answered ask in Done. Its title carries the question and `DoneActWords`
+ * shows how the reader handled it, including an answer or dismissal made on their behalf.
+ * The issue or document link opens the source itself, as
  * the Answered by you page's did: the ask's own page is its column's **Open page**, and what `o`
  * opens from the row. On a phone, line one says who answered and the question is the row's text,
  * as a question's phone row names who asked. Under them stands the act line (`DoneActLine`):
@@ -610,6 +618,7 @@ function ThreadCardRow({
       selected={false}
     >
       <ThreadRowCard mark={{ marked, onMark, row, thread }} thread={thread}>
+        <DoneDismissalWords thread={thread} />
         {drawerShow === undefined ? null : (
           <DrawerRowLeftNotice id={rowId(row)} show={drawerShow} />
         )}
@@ -1489,10 +1498,55 @@ function InboxBody({
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
   const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
+  const proxySelected = answeredByChosen.includes("proxy");
+  const proxyNeeded = done && (proxySelected || filterOpen);
+  const proxy = useProxyReceipts(viewer, whoAmI.data?.owner_proxy_ledger, proxyNeeded);
+  const proxyReadIncomplete = proxySelected && (!proxy.available || !!proxy.missing);
+  const answerSourceNames = useMemo(() => {
+    const names = new Map<InboxAnsweredBy, string | undefined>();
+    const add = (sources: readonly InboxAnsweredBy[], name: string | undefined) => {
+      for (const source of sources) {
+        if (names.get(source) === undefined) names.set(source, name);
+      }
+    };
+    for (const row of done ? threads.rows : []) {
+      if (row.kind === "ask") continue;
+      const thread = row.kind === "thread" ? row.thread : row.answered.thread;
+      if (row.kind === "answered") {
+        for (const entry of row.answered.entries) {
+          add(answerSources(entry), answerAgent(entry)?.token_name);
+        }
+      }
+      add(dismissalSources(thread), thread?.dismissal?.act?.token_name);
+    }
+    return names;
+  }, [done, threads.rows]);
+  const answerByOptions = [
+    ...new Set([
+      ...INBOX_ANSWERED_BY,
+      ...(proxy.available ? (["proxy"] as const) : []),
+      ...answerSourceNames.keys(),
+      ...answeredByChosen,
+    ]),
+  ];
+  const answerSourceLabel = (value: string): string | undefined => {
+    if (value === "agent" || value === "you") return DONE_WORDS.answeredBy[value];
+    if (value === "proxy") return "Your proxy";
+    if (!isInboxAnsweredBy(value)) return undefined;
+    const id = value.slice(value.indexOf(":") + 1);
+    const name = answerSourceNames.get(value);
+    const shortId = id.slice(-8);
+    return value.startsWith("session:")
+      ? `${agentText.sessionText(id, name)} · session ${shortId}`
+      : name === undefined
+        ? `Token ${shortId}`
+        : `${name} · token ${shortId}`;
+  };
   const donePress = useReadPress(threads.showingMore, () => threads.showMore?.());
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending =
-    threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? ""));
+    (proxySelected && proxy.loading) ||
+    (threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? "")));
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = [...askRows, ...threads.rows];
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
@@ -1511,7 +1565,7 @@ function InboxBody({
       INBOX_FILTER_FIELDS.every((field) =>
         inFieldFilter(row, field, filters[field], viewer ?? "")
       ) &&
-      inAnsweredByFilter(row, answeredByChosen)
+      inAnsweredByFilter(row, answeredByChosen, proxy.sources)
   );
   // Done keeps its own order, newest handled first (`doneRows`), and bands nothing: it is one
   // list of what the reader has already dealt with.
@@ -2761,7 +2815,7 @@ function InboxBody({
     changeView({ ...filter, assignees }, { assignees });
   /** Done's **Answered by**, in the vocabulary's own order, and absent once nothing is chosen. */
   const chooseAnsweredBy = (next: readonly string[]) => {
-    const chosen = INBOX_ANSWERED_BY.filter((word) => next.includes(word));
+    const chosen = answerByOptions.filter((word) => next.includes(word));
     changeFilter({ ...filter, answeredBy: chosen.length === 0 ? undefined : chosen });
   };
 
@@ -2784,13 +2838,13 @@ function InboxBody({
         (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
       ) &&
       (field === "assignee" || inAssigneeFilter(row, selection, viewer)) &&
-      (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen));
-    // How many answered asks each Answered by choice keeps, under every other narrowing.
+      (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen, proxy.sources));
     const answeredByCounts = new Map<string, number>();
     for (const row of done ? candidates : []) {
-      if (row.kind !== "answered" || !matchesOtherFields(row, "answered-by")) continue;
-      const by = answeredByOf(row.answered);
-      if (by !== undefined) answeredByCounts.set(by, (answeredByCounts.get(by) ?? 0) + 1);
+      if (!matchesOtherFields(row, "answered-by")) continue;
+      for (const source of new Set(doneActorChoices(row, proxy.sources))) {
+        answeredByCounts.set(source, (answeredByCounts.get(source) ?? 0) + 1);
+      }
     }
     // A login equal to either reserved word would be a row that means the filter rather than
     // the person, so neither is offered among the people.
@@ -2808,10 +2862,6 @@ function InboxBody({
       (row) => matchesOtherFields(row, "assignee"),
       viewer
     );
-    // Every general field can count rows from either read: an ask's thread takes its starter's
-    // type too. In Done a refused read leaves the other's rows standing, but no general field
-    // shows a partial count. Answered by counts only the answers read and can still count that.
-    const answersCounted = threads.answered && threads.answersError === undefined;
     // No count either while a new Assignee choice's asks read is out: the rows on screen are the
     // last choice's (`inbox.isPlaceholderData`).
     const counted =
@@ -2896,9 +2946,6 @@ function InboxBody({
         >
           {assigneeTriggerText(selection, viewer)}
         </PeoplePicker>
-        {/* Done's **Answered by** (R2): the answered asks an agent answered through an
-            approve-scoped token of the reader's, and the rest. Either choice keeps answered asks
-            alone; a dismissed thread has no answer anyone made. */}
         {done ? (
           <MultiSelect
             {...filterPanel("answered-by")}
@@ -2906,19 +2953,35 @@ function InboxBody({
             label={DONE_WORDS.answeredBy.label}
             onChange={(next) => chooseAnsweredBy(next)}
             optionDetail={(value) =>
-              answersCounted ? `${answeredByCounts.get(value) ?? 0}` : undefined
+              counted && (value !== "proxy" || (!proxy.loading && !proxy.missing))
+                ? `${answeredByCounts.get(value) ?? 0}`
+                : undefined
             }
             optionDetailLabel={(value) =>
-              answersCounted ? `${answeredByCounts.get(value) ?? 0} rows` : undefined
+              counted && (value !== "proxy" || (!proxy.loading && !proxy.missing))
+                ? `${answeredByCounts.get(value) ?? 0} rows`
+                : undefined
             }
-            optionLabel={(value) =>
-              value === "agent" ? DONE_WORDS.answeredBy.agent : DONE_WORDS.answeredBy.you
-            }
-            options={[...INBOX_ANSWERED_BY]}
+            optionLabel={answerSourceLabel}
+            options={answerByOptions}
             searchLabel="Search choices"
             selected={answeredByChosen}
             triggerAriaLabel={`Filter by ${DONE_WORDS.answeredBy.label.toLowerCase()}`}
           />
+        ) : null}
+        {done && proxy.loadFile !== undefined ? (
+          <label>
+            Load a proxy ledger file
+            <input
+              accept=".md,text/markdown,text/plain"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                if (file !== undefined) void proxy.loadFile?.(file);
+                event.currentTarget.value = "";
+              }}
+              type="file"
+            />
+          </label>
         ) : null}
       </>
     );
@@ -2941,7 +3004,11 @@ function InboxBody({
   for (const value of answeredByChosen) {
     tokens.push({
       key: `answered-by:${value}`,
-      label: `${DONE_WORDS.answeredBy.label}: ${DONE_WORDS.answeredBy.chip[value]}`,
+      label: `${DONE_WORDS.answeredBy.label}: ${
+        value === "agent" || value === "you"
+          ? DONE_WORDS.answeredBy.chip[value]
+          : answerSourceLabel(value)
+      }`,
       remove: () => chooseAnsweredBy(answeredByChosen.filter((current) => current !== value)),
     });
   }
@@ -3453,6 +3520,15 @@ function InboxBody({
           />
         </div>
       )}
+      {proxyNeeded && proxy.missing ? (
+        <QueryError
+          message={`Some proxy receipts could not be read: ${proxy.missing}`}
+          onRetry={proxy.retry}
+          retrying={proxy.retrying}
+        />
+      ) : proxySelected && !proxy.available ? (
+        <p role="status">Load a proxy ledger file to use this filter.</p>
+      ) : null}
       {dismissWrite.kept === undefined ? null : (
         <KeptNoteNotice data-inbox-dismiss-kept="" kept={dismissWrite.kept} />
       )}
@@ -3586,7 +3662,7 @@ function InboxBody({
       agentTitle,
       answeredBy: answeredByChosen,
       credentials,
-      failed: threads.rowsRead.failed,
+      failed: threads.rowsRead.failed || proxyReadIncomplete,
       fields: INBOX_FILTER_FIELDS.some((field) => (filters[field] ?? []).length > 0),
       more: threads.rowsRead.more,
       selection,

@@ -3442,8 +3442,11 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     changing: true,
     name: "Save answer",
     press: async (scope, user) => {
+      await user.type(answerBoxOf(scope), "!");
       const save = await scope.findByRole("button", { name: "Save answer" });
-      save.focus();
+      act(() => {
+        save.focus();
+      });
       await user.keyboard("{Enter}");
       return save;
     },
@@ -3456,9 +3459,12 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     heldOutside: (scope) => scope.getByRole("button", { name: "Saving…" }),
     name: "Cancel of a change",
     press: async (scope, user) => {
+      await user.type(answerBoxOf(scope), "!");
       const save = await scope.findByRole("button", { name: "Save answer" });
       const cancel = scope.getByRole("button", { name: "Cancel" });
-      save.focus();
+      act(() => {
+        save.focus();
+      });
       await user.keyboard("{Enter}");
       cancel.focus();
       return cancel;

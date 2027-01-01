@@ -321,6 +321,10 @@ describe("a request", () => {
       "/api/v2/asks/843b4aec-2804-42a5-9459-c60603000003/my-answers?limit=2",
       { answers: [{ event_id: 42, answer: "fixture answer" }] },
     ],
+    [
+      "/api/v2/me/answers?session=judge-session&token_id=owner-proxy-token",
+      { items: [{ event_id: 42, kind: "answer" }], total: 1, limit: 50, offset: 0 },
+    ],
   ])(
     "a guarded GET checks the selected owner's identity before reading %s",
     async (path, payload) => {

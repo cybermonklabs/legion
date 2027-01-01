@@ -15,7 +15,7 @@ import {
 } from "../writes/keyed-write";
 import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
 
-const HELD_BY_THE_CARD: ReadonlySet<string> = new Set(["ASK_RESOLVED"]);
+const HELD_BY_THE_CARD: ReadonlySet<string> = new Set(["ASK_RESOLVED", "REVIEW_VERSION_MOVED"]);
 
 export const QUESTION_CHANGED = "Your answer was not saved, because the question changed.";
 
@@ -39,6 +39,8 @@ function cardReason(error: Error): string | undefined {
       return "Only the person who answered can change this answer.";
     case "ASK_APPROVAL_REVIEW":
       return "An approval is a review; record a new review on the document.";
+    case "REVIEW_VERSION_MOVED":
+      return ASK_FORM_WORDS.approval_reviews_moved;
     case "ASK_CLOSED":
       return `This ask was already answered, so ${tried} was not saved.`;
     case "ASK_RESOLVED":

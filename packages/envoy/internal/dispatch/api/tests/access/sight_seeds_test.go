@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -137,11 +138,13 @@ func (p sightPlanter) plantWork() {
 	p.settled(finished.Document)
 	tour.WritePlan(t, finished, uuid.NewString(), apitest.TourDefaultPlan())
 	apitest.CloseIssue(t, tour.Handler, finished.Key)
-	if asked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": "Which way for HIDDEN's work?", "options": []map[string]string{{"label": "North"}, {"label": "South"}},
-	}, "alice"); asked.Code != http.StatusCreated {
-		t.Fatalf("ask on HIDDEN's issue: %d %s", asked.Code, asked.Body.String())
-	}
+	ask := apitest.CreateAskForEventRead(t, tour.Handler, issue.Key, "Which way for HIDDEN's work?", apitest.SightControl)
+	f.WalkValues[sightAskEventRead+" {id}"] = strconv.FormatInt(*ask.OpenedEventID, 10)
+	f.WalkValues[sightAskEventRead+" ?"] = sightAskEventQuery
+	answered := apitest.CreateAskForEventRead(t, tour.Handler, issue.Key, "Which answer belongs to HIDDEN?", apitest.SightControl)
+	apitest.AnswerAskForChange(t, tour.Handler, answered.ID, apitest.SightControl, "Yes", nil)
+	f.WalkValues["GET /api/v2/asks/{id}/my-answers {id}"] = answered.ID
+	f.PlantedIDs["ask"] = append(f.PlantedIDs["ask"], answered.ID)
 	if sub := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": apitest.SightHidden, "title": "A HIDDEN sub-issue", "parent": issue.Key,
 	}, "alice"); sub.Code != http.StatusCreated {

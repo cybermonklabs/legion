@@ -34,8 +34,14 @@ type MyReplyRow struct {
 	Anchor           *model.Anchor          `json:"anchor,omitempty"`
 	Session          *model.MyReplySession  `json:"session,omitempty"`
 	DismissedAt      *time.Time             `json:"dismissed_at,omitempty"`
+	Dismissal        *MyReplyDismissal      `json:"dismissal,omitempty" description:"The event that set the current dismissal, where Dispatch recorded a link to it."`
 	Version          *int64                 `json:"version,omitempty"`
 	model.NamedDocument
+}
+
+type MyReplyDismissal struct {
+	EventID int64           `json:"event_id"`
+	Act     *model.ActorAct `json:"act,omitempty"`
 }
 
 type MyReplyReply struct {

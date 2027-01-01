@@ -715,13 +715,17 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		}
 	}
 
-	seen := map[string]struct{ records, direct int }{
-		"the server":                           {14, 1},
-		"the private project's owner":          {12, 1},
-		"a member outside the private project": {6, 1},
-		"a token cut to one project":           {6, 0},
+	seen := map[string]struct{ records, direct, binds int }{
+		"the server":                           {14, 1, 3},
+		"the private project's owner":          {12, 1, 4},
+		"a member outside the private project": {6, 1, 4},
+		"a token cut to one project":           {6, 0, 6},
 	}
 	for _, reader := range readers {
+		_, _, args, err := apiaccess.EventLogRecordVisibilityForTest(reader.ctx, reader.who, []any{0, head, core.MaxEventReplay})
+		if want := seen[reader.name].binds; err != nil || len(args) != want {
+			t.Fatalf("%s: event log takes %d arguments, want %d: %v", reader.name, len(args), want, err)
+		}
 		pages(func(after, through int64, limit int) {
 			got := encode(api.ServerReadEventsAfterIDForTest(rig.Served, reader.ctx, reader.who, after, through, limit))
 			if want := joinedLog(reader.ctx, reader.who, after, through, limit); got != want {

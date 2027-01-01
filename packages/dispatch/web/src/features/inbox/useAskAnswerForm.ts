@@ -1,3 +1,7 @@
+import type {
+  ApprovalReviewCorrectionInput,
+  ApprovalReviewCorrectionResponse,
+} from "@legion/contracts/dispatch-api-v2";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Dispatch,
@@ -14,7 +18,13 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
+import {
+  ApiError,
+  answerAskRequest,
+  api,
+  correctApprovalReviewRequest,
+  isSpecFormRefusal,
+} from "../../api/client";
 import { inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough, readWithinBound } from "../../api/read-bound";
@@ -65,6 +75,7 @@ import {
 } from "../doc/form-refusals";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
+import { isApprovalReviewMoved } from "../writes/conflicts";
 import type { WriteFailure } from "../writes/keyed-write";
 import { takeAwayRefused } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
@@ -99,9 +110,15 @@ import {
   withRefusalReason,
 } from "./answer-failure";
 import { formPlaceAtPress } from "./answer-form-press";
+import {
+  approvalCorrectionReviewsKey,
+  approvalReviewsWereRejected,
+  readApprovalCorrectionDocuments,
+} from "./approval-answer-change";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
+import { REQUEST_CHANGES } from "./done";
 import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "./draft-store";
 import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
 import { drawnVersions } from "./held-press-words";
@@ -137,6 +154,7 @@ interface UseAskAnswerFormOptions {
 }
 
 interface AnswerPress extends AskPress {
+  readonly approvalCorrection?: ApprovalReviewCorrectionInput;
   readonly inboxSend: boolean;
   readonly review: boolean;
   readonly input: AnswerAskInput;
@@ -308,7 +326,11 @@ export function useAskAnswerForm({
     };
   }, [landedOn]);
   const justAnsweredByReader = useRef(false);
-
+  const [keptRefusal, setKeptRefusal] = useState<{
+    readonly askId: string;
+    readonly error: Error;
+  } | null>(null);
+  const approvalReviewsKey = approvalCorrectionReviewsKey(ask.id);
   const [askChanged, setAskChanged] = useState(false);
   const [movedRead, setMovedRead] = useState<"reading" | "read" | "missed">("read");
   const [changing, setChanging] = useState(false);
@@ -459,13 +481,27 @@ export function useAskAnswerForm({
     setJustAnswered(null);
     setChanging(false);
   };
-  const mutation = useOutstandingAnswerWrite(AskAnswerWritesContext, ask.id, {
+  function refreshApprovalReviews(updated: Ask) {
+    for (const document of updated.approval?.documents ?? []) {
+      void queryClient.invalidateQueries({ queryKey: ["artifact-reviews", document.artifact_id] });
+    }
+  }
+  const mutation = useOutstandingAnswerWrite<
+    AskWithTrees | ApprovalReviewCorrectionResponse,
+    AnswerPress
+  >(AskAnswerWritesContext, ask.id, {
     drawnFor: answerSubject(ask.id),
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     made: ASK_FORM_WORDS.stopped.answer_done,
     about: (press) => press.at.versions,
     versions,
     onKeptRefusal: (error, row) => {
+      if (isApprovalReviewMoved(error)) {
+        const about = writes.picked({ id: row })[0]?.about;
+        settlePress(pressOfKeptRetry(queryClient, row, refusalSurface, about));
+        setKeptRefusal({ askId: ask.id, error });
+        return;
+      }
       showKeptRefusal({
         client: queryClient,
         error,
@@ -479,7 +515,9 @@ export function useAskAnswerForm({
       if (error.code === "ASK_EDITED" && answersThis) setAskChanged(true);
       if (writes.once(row, "for its refusal")) readAgain(ask.id, error, answersThis);
     },
-    onKeptSuccess: (updatedAsk, write, { body }) => {
+    onKeptSuccess: (written, write, { body }) => {
+      const updatedAsk = written !== null && "ask" in written ? written.ask : written;
+      if (written !== null && "ask" in written) refreshApprovalReviews(written.ask);
       const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, write.about);
       justAnsweredByReader.current = at.byReader;
       settlePress(at);
@@ -499,13 +537,18 @@ export function useAskAnswerForm({
       void invalidateOwnerReads(queryClient, ask);
     },
     replacesRefused: firstAnswerOrNoWords,
-    request: (press: AnswerPress) => answerAskRequest(press.ask.id, press.input),
+    request: (press: AnswerPress) =>
+      press.approvalCorrection === undefined
+        ? answerAskRequest(press.ask.id, press.input)
+        : correctApprovalReviewRequest(press.ask.id, press.approvalCorrection),
     write: (press: AnswerPress, bounds) => {
       if (press.timing !== undefined) {
         registerNamedWrite(bounds.key, press.timing);
         delete press.timing;
       }
-      return api.answerAsk(press.ask.id, press.input, bounds);
+      return press.approvalCorrection === undefined
+        ? api.answerAsk(press.ask.id, press.input, bounds)
+        : api.correctApprovalReview(press.ask.id, press.approvalCorrection, bounds);
     },
     subject: (press: AnswerPress) => answerSubject(press.ask.id),
     removesRow: (press) => !changesAnswer(press) && !press.inboxSend,
@@ -517,6 +560,11 @@ export function useAskAnswerForm({
     },
     onError: (error, press, _before, focus) => {
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
+      if (isApprovalReviewMoved(error)) {
+        settlePress(press.at);
+        if (press.ask.id === ask.id) setKeptRefusal({ askId: ask.id, error });
+        return;
+      }
       const key = requestRefusalKey(press.ask.id);
       const shown = { key: formRefusalKey, versions };
       if (showFormRefusal(queryClient, key, error, press.at, shown, press.input)) return;
@@ -529,8 +577,12 @@ export function useAskAnswerForm({
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       settlePress(press.at);
       const changed = changesAnswer(press);
+      const writtenAsk = written !== null && "ask" in written ? written.ask : written;
+      if (written !== null && "ask" in written) refreshApprovalReviews(written.ask);
       const updatedAsk =
-        written === null ? null : { ...written, question_document: press.ask.question_document };
+        writtenAsk === null
+          ? null
+          : { ...writtenAsk, question_document: press.ask.question_document };
       if (drawnFor(press)) {
         justAnsweredByReader.current = true;
         replacing.current = undefined;
@@ -692,6 +744,25 @@ export function useAskAnswerForm({
   }, [ask.id, strandedReply, strandedReplyKept]);
   const recordedAsk = justAnswered ?? (displayedAsk.state === "open" ? null : displayedAsk);
   const canChangeAnswer = recordedAsk !== null && mayChangeAnswer(recordedAsk, viewer);
+  const approvalReviews = useQuery({
+    enabled: changing && canChangeAnswer && recordedAsk?.kind === "approval",
+    queryFn: async () => {
+      const documents = await readApprovalCorrectionDocuments(displayedAsk);
+      if (
+        approvalReviewsWereRejected(
+          queryClient,
+          displayedAsk.id,
+          documents.map(({ expected_review_id }) => expected_review_id)
+        )
+      ) {
+        throw new Error(ASK_FORM_WORDS.approval_reviews_moved);
+      }
+      return documents;
+    },
+    queryKey: [...approvalReviewsKey, recordedAsk?.answer?.at, displayedAsk.edited_at],
+    staleTime: 0,
+    retry: false,
+  });
   const startChanging = (takeFocus?: () => boolean) => {
     if (!canChangeAnswer || recordedAsk?.answer === null || recordedAsk === null) return;
     changeFocus.current = takeFocus;
@@ -701,6 +772,7 @@ export function useAskAnswerForm({
     );
     replacing.current = current;
     mutation.reset();
+    setKeptRefusal(null);
     setChangePick({
       held: false,
       other: realSelected.length === 0 && current.text !== null && current.text !== "",
@@ -804,6 +876,15 @@ export function useAskAnswerForm({
       draftQuestionBack !== "" &&
       text.trim() === draftQuestionBack.trim()
   );
+  const correctingApproval = isApproval && changing;
+  let reviewRefusal = null;
+  if (correctingApproval) {
+    if (keptRefusal?.askId === ask.id && isApprovalReviewMoved(keptRefusal.error)) {
+      reviewRefusal = ASK_FORM_WORDS.approval_reviews_moved;
+    } else if (!approvalReviews.isSuccess || approvalReviews.fetchStatus !== "idle") {
+      reviewRefusal = approvalReviews.error?.message ?? ASK_FORM_WORDS.approval_reviews_loading;
+    }
+  }
   const refused = isApproval ? ASK_APPROVAL_WORDS.refused : ASK_FORM_WORDS.refused;
   const questionBackRefusal = holdsFailedQuestionBack
     ? refused.question_back
@@ -813,6 +894,7 @@ export function useAskAnswerForm({
   const answerRefusal =
     versionHold ??
     questionBackRefusal ??
+    reviewRefusal ??
     submitHint ??
     (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
   const answerPlaceholder = reasonRequired
@@ -822,16 +904,60 @@ export function useAskAnswerForm({
       : selected.length > 0
         ? ASK_FORM_WORDS.placeholder.add_note
         : ASK_FORM_WORDS.placeholder.own_words;
-  const sendAnswer = (text: string, event?: Event) => {
+  const sendAnswer = (text: string, event?: Event, offerClarification = false) => {
     if (answerRefusal !== null) return;
+    const answerSelection = isApproval || hasOptions ? selected : [];
+    const previous = replacing.current;
+    const input = answerAskInput(displayedAsk, answerSelection, text, previous);
+    if (previous !== undefined) {
+      const previousText = previous.text?.trim() ? previous.text : undefined;
+      const previousOptions = new Set(previous.selected ?? []);
+      if (
+        input.text === previousText &&
+        new Set(answerSelection).size === previousOptions.size &&
+        answerSelection.every((label) => previousOptions.has(label))
+      ) {
+        cancelChanging();
+        return;
+      }
+    }
+    let approvalCorrection: ApprovalReviewCorrectionInput | undefined;
+    if (correctingApproval) {
+      const documents = approvalReviews.data;
+      const choice = answerSelection[0];
+      if (
+        previous === undefined ||
+        documents === undefined ||
+        (choice !== "Approve" && choice !== REQUEST_CHANGES)
+      ) {
+        return;
+      }
+      approvalCorrection = {
+        documents,
+        expected_answer_at: previous.at,
+        expected_edited_at: displayedAsk.edited_at,
+        ...(input.text === undefined ? {} : { reason: input.text }),
+        state: choice === "Approve" ? "approved" : "changes_requested",
+      };
+    }
+    if (
+      offerClarification &&
+      !isApproval &&
+      !hasOptions &&
+      isQuestionShapedAnswer(ownWords(text).trim())
+    ) {
+      choiceFocus.grant();
+      setQuestionChoice(true);
+      return;
+    }
     submitGuard.guard("answer", () => {
       setFormRefusal(formRefusalKey, undefined);
-      const answerSelection = isApproval || hasOptions ? selected : [];
       mutation.mutate({
+        ...(approvalCorrection === undefined ? {} : { approvalCorrection }),
         ask,
         at: pressOn(refusalSurface, versions, formPlaceAtPress()),
         inboxSend: inInbox,
-        input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
+        input,
         questionWords: question.line(),
         review: inInbox && reasonRequired,
         timing: beginNamedPress(TIMING_MARK.askAnswer, event, displayedAsk.issue_key),
@@ -877,14 +1003,7 @@ export function useAskAnswerForm({
 
   const submit = (event: FormEvent<HTMLFormElement>, press?: Event) => {
     event.preventDefault();
-    if (answerRefusal !== null) return;
-    const text = words.read();
-    if (!isApproval && !hasOptions && isQuestionShapedAnswer(ownWords(text).trim())) {
-      choiceFocus.grant();
-      setQuestionChoice(true);
-      return;
-    }
-    sendAnswer(text, press);
+    sendAnswer(words.read(), press, true);
   };
   const sendClarification = () => {
     if (clarificationRefusal !== null) return;

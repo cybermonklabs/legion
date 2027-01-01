@@ -1277,6 +1277,13 @@ While it is false, the merge gate counts a manual check's pass at the commit bef
 While it is true, such a check has no result at the merge commit until its decider records a new result or a carry, and the merge bot does not waive it there, also where it names no branch.
 `clusterOnly` refuses the input because that mode runs no Dispatch.
 
+### Owner proxy receipts
+
+`ownerProxyLedgers` sets `DISPATCH_OWNER_PROXY_LEDGERS` on the Dispatch app container serving the API.
+Set it to the space-separated `login=dispatch://…` entries described in [Running Dispatch](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#owner-proxy-receipts-in-the-inbox).
+An empty value leaves the variable unset.
+`clusterOnly` refuses a configured value because it runs no Dispatch app.
+
 ### Pod priority and disruption budgets
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and

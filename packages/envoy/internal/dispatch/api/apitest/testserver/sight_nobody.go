@@ -34,13 +34,19 @@ func (f *SightFixture) NobodysCall(call apitest.SightCall) apitest.SightCall {
 	for at, sent := range call.Sent {
 		other.Sent[at] = f.NobodysText(sent)
 	}
-	if id, err := strconv.ParseInt(call.Held, 10, 64); err == nil && id > 0 && strings.HasPrefix(call.Target, "/api/v2/events/"+call.Held+"?") {
-		const missingEvent = "9223372036854775807"
-		other.Target = strings.Replace(other.Target, "/api/v2/events/"+call.Held+"?", "/api/v2/events/"+missingEvent+"?", 1)
-		other.Held = missingEvent
-		for at, sent := range call.Sent {
-			if sent == call.Held {
-				other.Sent[at] = missingEvent
+	const eventPath = "/api/v2/events/"
+	if target, ok := strings.CutPrefix(other.Target, eventPath); ok {
+		event, _, _ := strings.Cut(target, "?")
+		if id, err := strconv.ParseInt(event, 10, 64); err == nil && id > 0 {
+			const missingEvent = "9223372036854775807"
+			other.Target = eventPath + missingEvent + strings.TrimPrefix(target, event)
+			if call.Held == event {
+				other.Held = missingEvent
+			}
+			for at, sent := range call.Sent {
+				if sent == event {
+					other.Sent[at] = missingEvent
+				}
 			}
 		}
 	}

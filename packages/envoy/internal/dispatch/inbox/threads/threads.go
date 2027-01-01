@@ -128,19 +128,28 @@ const dismissOwnReplySQL = `
 		  and replied_at <= greatest(read_through, now())
 		returning thread_id
 	)
-	select count(*) from dismissed d
-	join user_threads prior on prior.login = $1 and prior.thread_id = d.thread_id
-	where prior.dismissed_at is null`
+	select count(*) > 0, count(*) filter (where prior.dismissed_at is null)
+	from dismissed d
+	join user_threads prior on prior.login = $1 and prior.thread_id = d.thread_id`
 
-// DismissOwnReply takes the thread out of the writer's Reply list, since the writer's own act at
-// at answers what it held. dismissed receives how many threads left the list.
-func DismissOwnReply(b *store.WriteBatch, login, thread string, at time.Time, dismissed func(int)) {
+// DismissOwnReply takes the thread out of the writer's Reply list. The result says whether
+// the dismissal was written and how many threads left the list.
+func DismissOwnReply(b *store.WriteBatch, login, thread string, at time.Time, result func(updated bool, dismissed int)) {
 	b.Queue("dismiss the writer's Reply thread", dismissOwnReplySQL, login, thread, at).QueryRow(func(row pgx.Row) error {
+		var updated bool
 		var count int
-		if err := row.Scan(&count); err != nil {
+		if err := row.Scan(&updated, &count); err != nil {
 			return err
 		}
-		dismissed(count)
+		result(updated, count)
 		return nil
 	})
+}
+
+// LinkOwnReplyDismissal records the event that caused the dismissal at dismissedAt.
+func LinkOwnReplyDismissal(b *store.WriteBatch, login, thread string, dismissedAt time.Time, eventID int64) {
+	b.Queue("link the writer's Reply dismissal to its ask event", `
+		update user_threads set dismissal_event_id = $4
+		where login = $1 and thread_id = $2 and dismissed_at = $3
+	`, login, thread, dismissedAt, eventID)
 }

@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (w *sightWalk) refusals(route core.ApiRouteForTest) {
@@ -186,7 +188,123 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		}
 	}
 	w.besideSilent(route)
+	if route.Pattern == "/api/v1/me/answers" || route.Pattern == "/api/v2/me/answers" {
+		w.readOwnAnswerThroughHiddenSession(route)
+	}
 	w.covered(name, fmt.Sprintf("%d of %d calls answer the member 2xx%s", answered, len(asked), last))
+}
+
+func (w *sightWalk) readOwnAnswerThroughHiddenSession(route core.ApiRouteForTest) {
+	w.t.Helper()
+	type row struct {
+		AskID  string                      `json:"ask_id"`
+		Answer *model.AskAnswer            `json:"answer"`
+		Reply  *displaymodel.MyAnswerReply `json:"reply"`
+		wire   string
+	}
+	type answerPage struct {
+		Rows  []json.RawMessage `json:"rows"`
+		Items []json.RawMessage `json:"items"`
+		Total int               `json:"total"`
+	}
+	call := apitest.SightCall{Target: route.Pattern}
+	read := func(reader sightCaller, call apitest.SightCall) (*httptest.ResponseRecorder, []row, int) {
+		response := w.read(reader, route, call, nil)
+		if response.Code != http.StatusOK {
+			w.t.Fatalf("%s as %s: got %d %s, want 200", call.Target, reader.who, response.Code, response.Body)
+		}
+		page := apitest.DecodeBody[answerPage](w.t, response)
+		var rows []row
+		for _, raw := range append(page.Rows, page.Items...) {
+			var decoded row
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				w.t.Fatalf("decode %s row: %v", call.Target, err)
+			}
+			decoded.wire = string(raw)
+			rows = append(rows, decoded)
+		}
+		return response, rows, page.Total
+	}
+	findAnswer := func(rows []row, text string) row {
+		index := slices.IndexFunc(rows, func(row row) bool {
+			return row.Answer != nil && row.Answer.Text != nil && *row.Answer.Text == text
+		})
+		if index < 0 {
+			w.t.Fatalf("%s gives no answer with text %q", route.Pattern, text)
+		}
+		return rows[index]
+	}
+	response, rows, _ := read(w.token, call)
+	answer := findAnswer(rows, sightAnswerThroughHiddenSession)
+	w.judge.answer(route, w.token.who, call, response)
+
+	_, ownerRows, _ := read(w.hiddenAgent, call)
+	ownerAnswer := findAnswer(ownerRows, sightAnswerThroughHiddenSession)
+	act := ownerAnswer.Answer.Act
+	if ownerAnswer.AskID != answer.AskID || act == nil || act.Session != testserver.SightHiddenAgentSession || act.TokenID == "" {
+		w.t.Fatalf("%s from the answering session gives no recorded act for ask %s", route.Pattern, answer.AskID)
+	}
+	findDeletion := func(rows []row, askID string) *model.Actor {
+		for _, row := range rows {
+			if row.AskID == askID && row.Reply != nil && row.Reply.DeletedAt != nil && row.Reply.DeletedBy != nil {
+				return row.Reply.DeletedBy
+			}
+		}
+		w.t.Fatalf("%s gives no deleted reply with its deletion actor for ask %s", route.Pattern, askID)
+		return nil
+	}
+	ownerDeletion := findDeletion(ownerRows, answer.AskID)
+	if ownerDeletion.Act == nil || ownerDeletion.Act.Session != act.Session || ownerDeletion.Act.TokenID != act.TokenID ||
+		ownerDeletion.Act.TokenName == "" || !slices.Contains(ownerDeletion.Act.Scopes, model.ScopePerson) {
+		w.t.Fatalf("%s from the answering session gives no recorded deletion token through the hidden session", route.Pattern)
+	}
+	deletion := findDeletion(rows, answer.AskID)
+	if deletion.Kind != ownerDeletion.Kind || deletion.ID != ownerDeletion.ID || deletion.Act == nil ||
+		deletion.Act.Session != ownerDeletion.Act.Session || deletion.Act.SessionProven != ownerDeletion.Act.SessionProven {
+		w.t.Fatalf("%s lost the person, session ID, or session proof on the reply's deletion", route.Pattern)
+	}
+	sessionless := findAnswer(rows, sightAnswerThroughTokenOnly)
+	sessionlessDeletion := findDeletion(rows, sessionless.AskID)
+	if sessionlessDeletion.Act == nil || sessionlessDeletion.Act.Session != "" || sessionlessDeletion.Act.TokenName != ownerDeletion.Act.TokenName {
+		w.t.Fatalf("%s gives no token name on the deletion that recorded no session", route.Pattern)
+	}
+	if route.Pattern == "/api/v1/me/answers" {
+		return
+	}
+
+	sessionlessAnswer := findAnswer(ownerRows, sightAnswerThroughTokenOnly).Answer.Act
+	if sessionlessAnswer == nil || sessionlessAnswer.Session != "" || sessionlessAnswer.TokenID != act.TokenID {
+		w.t.Fatalf("%s gives no sessionless answer through the same token", route.Pattern)
+	}
+	var want []string
+	for _, row := range rows {
+		if row.Answer != nil && row.Answer.Act != nil && row.Answer.Act.TokenID == act.TokenID {
+			want = append(want, row.wire)
+		}
+	}
+	if len(want) != 2 {
+		w.t.Fatalf("%s lists %d answers through the token, want 2", route.Pattern, len(want))
+	}
+	tokenCall := apitest.SightCall{Target: route.Pattern + "?" + (url.Values{"token_id": {act.TokenID}}).Encode()}
+	tokenResponse, tokenRows, tokenTotal := read(w.token, tokenCall)
+	w.judge.answer(route, w.token.who, tokenCall, tokenResponse)
+	got := make([]string, len(tokenRows))
+	for i, row := range tokenRows {
+		got[i] = row.wire
+	}
+	if tokenTotal != len(want) || !slices.Equal(got, want) {
+		w.t.Errorf("%s gives %d items and total %d, want the same %d masked rows as the unfiltered list", tokenCall.Target, len(got), tokenTotal, len(want))
+	}
+	for _, query := range []url.Values{
+		{"session": {act.Session}},
+		{"session": {act.Session}, "token_id": {act.TokenID}},
+	} {
+		target := route.Pattern + "?" + query.Encode()
+		_, filtered, total := read(w.token, apitest.SightCall{Target: target})
+		if total != 0 || len(filtered) != 0 {
+			w.t.Errorf("%s as %s gives %d items and total %d, want zero of both", target, w.token.who, len(filtered), total)
+		}
+	}
 }
 
 type sightSilent struct {

@@ -89,6 +89,7 @@ type AppContext struct {
 	lifetime                       context.Context
 	devSignInHost, devSignInOrigin string
 	hosts                          hostOrigins
+	ownerProxyLedgers              map[string]string
 	trustedProxies                 []netip.Prefix
 	eventHead                      func(context.Context) (int64, error)
 	now                            func() time.Time
@@ -122,6 +123,7 @@ type AppContextOptions struct {
 	ServerURL                string
 	ServedOrigins            []string
 	FormerOrigins            []string
+	OwnerProxyLedgers        map[string]string
 	PushPublicKey            string
 	PushEndpointOrigins      []string
 	InsecureCookie           bool
@@ -309,6 +311,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		devSignInHost:       devSignInHost,
 		devSignInOrigin:     devSignInOrigin,
 		hosts:               hosts,
+		ownerProxyLedgers:   opts.OwnerProxyLedgers,
 		trustedProxies:      opts.TrustedProxyRanges,
 		apiDeps:             apiDeps,
 		eventHead:           eventHead,
@@ -653,6 +656,7 @@ type whoamiAnswer struct {
 	Kind                string   `json:"kind"`
 	Login               string   `json:"login"`
 	Origins             []string `json:"origins,omitempty"`
+	OwnerProxyLedger    string   `json:"owner_proxy_ledger,omitempty"`
 	PrincipalKey        string   `json:"principal_key,omitempty"`
 }
 
@@ -667,6 +671,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	answer := whoamiAnswer{ConversationTreeOff: r.ctx.conversationTreeOff, Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	answer.OwnerProxyLedger = r.ctx.ownerProxyLedgers[strings.ToLower(email)]
 	if signIn {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {

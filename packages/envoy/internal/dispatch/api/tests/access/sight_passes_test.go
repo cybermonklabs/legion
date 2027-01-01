@@ -38,7 +38,7 @@ var sightTellingKinds = []string{sightOpenKind, sightCountedKind}
 
 var sightDecisions = map[string]sightDecision{
 	"agent": {"the id of a hidden agent that wrote, sent or got something visible, follows or claimed it, or changed or deleted it",
-		"dispatch://INFRA-7181/comment/d4a2cffa-2334-4070-89b4-b82988372000, and for later routes dispatch://INFRA-7181/comment/f13eef0e-4e17-48ec-bb12-2dab73f4d730"},
+		"dispatch://INFRA-7181/comment/d4a2cffa-2334-4070-89b4-b82988372000, for later routes dispatch://INFRA-7181/comment/f13eef0e-4e17-48ec-bb12-2dab73f4d730, and for deletion acts dispatch://INFRA-7181/comment/60bae4a1-43c6-42c5-8ec3-5951703e3821"},
 	"broadcast": {"the id of the hidden broadcast, on something visible that names it",
 		"dispatch://INFRA-7181/comment/d4a2cffa-2334-4070-89b4-b82988372000"},
 	"collaborator": {"the id of a hidden agent in the list of those who work on a visible issue",
@@ -115,7 +115,7 @@ func (j *sightJudge) pastDecided(route core.ApiRouteForTest, reader string, call
 			here[one.field] = append(here[one.field], one)
 		}
 	}
-	if len(here) == 0 {
+	if len(here) == 0 && !strings.Contains(body, "deleted_by") {
 		return body
 	}
 	var answer any
@@ -123,7 +123,7 @@ func (j *sightJudge) pastDecided(route core.ApiRouteForTest, reader string, call
 	if len(markers) == 0 || json.Unmarshal([]byte(body), &answer) != nil {
 		return body
 	}
-	values := map[string][]string{}
+	values := map[string][]string{"agent": j.f.OfKind("agent")}
 	for _, entries := range here {
 		for _, one := range entries {
 			if values[one.kind] == nil {
@@ -136,6 +136,16 @@ func (j *sightJudge) pastDecided(route core.ApiRouteForTest, reader string, call
 	walk = func(path string, value any) any {
 		switch value := value.(type) {
 		case map[string]any:
+			if strings.HasSuffix("."+path, ".deleted_by.act") {
+				session, _ := value["session"].(string)
+				if slices.Contains(values["agent"], session) {
+					for _, field := range []string{"token_id", "token_name", "scopes"} {
+						if _, held := value[field]; held {
+							j.leak(route, sightStableField(path+"."+field), reader, "a hidden agent's token data\t"+call.Target)
+						}
+					}
+				}
+			}
 			for name, inner := range value {
 				value[name] = walk(strings.TrimPrefix(path+"."+name, "."), inner)
 			}
@@ -155,6 +165,10 @@ func (j *sightJudge) pastDecided(route core.ApiRouteForTest, reader string, call
 				for _, held := range values[one.kind] {
 					without := apitest.WithoutEcho(rest, held)
 					if without == rest || one.kind == sightItemKind && without != "" {
+						continue
+					}
+					if one.kind == "agent" && strings.HasSuffix("."+path, ".deleted_by.act.session") &&
+						(without != "" || contracts.IsLegionDaemonSession(rest)) {
 						continue
 					}
 					rest = without
@@ -604,10 +618,14 @@ func TestADecidedFieldLetsThroughItsKindAlone(t *testing.T) {
 	const tail, decisions, comment, claim = "/api/v1/merge-window/repos/{owner}/{name}/tail", "/api/v2/merge-window/decisions", "/api/v2/comments/{id}", "/api/v1/issues/{key}/claim"
 	const collaborators, events = "/api/v2/issues/{key}/collaborators", "/api/v2/issues/{key}/events"
 	const agent, member = apitest.SightHiddenSession, testserver.SightHiddenAgentSession
+	const daemon = contracts.LegionDaemonSessionPrefix + "HIDDEN2"
 	j := sightJudgeWithoutServer(t)
+	j.f.PlantedIDs["session"] = append(j.f.PlantedIDs["session"], daemon)
+	j.markers = append(j.markers, daemon)
 	j.decided = []sightDecided{
 		{"agent", "GET " + comment, "author.id"},
 		{"agent", "GET " + comment, "replies[].author.act.session"},
+		{"agent", "GET " + comment, "replies[].deleted_by.act.session"},
 		{"agent", "GET " + comment, "target"},
 		{"agent", "GET " + claim, sightKeptSaid + "claim.actor.id"},
 		{"collaborator", "GET " + collaborators, "items[].session_id"},
@@ -626,6 +644,12 @@ func TestADecidedFieldLetsThroughItsKindAlone(t *testing.T) {
 	}{
 		{"an agent as the author", comment, "", `{"author":{"kind":"session","id":"` + agent + `"}}`, nil},
 		{"an agent that acts for a person", comment, "", `{"replies":[{"author":{"act":{"session":"` + member + `"}}}]}`, nil},
+		{"an agent that deleted a reply for a person", comment, "", `{"replies":[{"deleted_by":{"act":{"session":"` + member + `"}}}]}`, nil},
+		{"a hidden daemon that deleted a reply for a person", comment, "", `{"replies":[{"deleted_by":{"act":{"session":"` + daemon + `"}}}]}`, []string{"replies[].deleted_by.act.session"}},
+		{"a hidden deletion actor's token metadata and origin", comment, "", `{"replies":[{"deleted_by":{"act":{"session":"` + member + `","token_id":"token-id","token_name":"probe","scopes":["person"]},"origin":{"cwd":"/work/planted06original","session_title":"planted89claimed"}}}]}`,
+			[]string{"replies[].deleted_by.act.scopes", "replies[].deleted_by.act.token_id", "replies[].deleted_by.act.token_name", "replies[].deleted_by.origin.cwd", "replies[].deleted_by.origin.session_title"}},
+		{"the token name on a deletion with no session", comment, "", `{"replies":[{"deleted_by":{"act":{"token_name":"probe"}}}]}`, nil},
+		{"a title behind a deletion session", comment, "", `{"replies":[{"deleted_by":{"act":{"session":"` + member + ` planted06original"}}}]}`, []string{"replies[].deleted_by.act.session"}},
 		{"an agent as the recipient", comment, "", `{"target":"session:` + agent + `"}`, nil},
 		{"an agent that nobody planted", comment, "", `{"author":{"id":"legion-daemon:HIDDEN"}}`, []string{"author.id"}},
 		{"a title as the author", comment, "", `{"author":{"id":"planted06original"}}`, []string{"author.id"}},

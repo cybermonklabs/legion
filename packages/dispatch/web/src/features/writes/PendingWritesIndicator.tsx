@@ -34,7 +34,7 @@ import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { useItemPress, useNotedPresses } from "../inbox/second-press";
 import { focusOnDocument } from "../shell/roving";
-import { conflictWords } from "./conflicts";
+import { conflictWords, isConflict } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
   endedWithoutVerdict,
@@ -74,7 +74,12 @@ function checkFailure(refusal: Error): string {
 const REPLACED_SINCE =
   "the version it replaces is no longer the current one. Read what is there now, then make this change again.";
 
-function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
+function refusedLine(
+  row: Write,
+  refusal: Error,
+  request: WriteRequest | undefined,
+  needsFreshReviews: boolean
+): string {
   const change = request !== undefined && !alwaysUnderKey(request.method);
   const repeatActsAgain = request?.repeatActsAgain;
   const words = retryWords(row);
@@ -83,7 +88,7 @@ function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefin
   }
   const unanswered = refusal instanceof NothingSentError ? refusal.message : NETWORK_ERROR_MESSAGE;
   const answer = apiErrorMessage(refusal, unanswered);
-  const conflict = conflictWords(refusal);
+  const conflict = conflictWords(refusal, needsFreshReviews);
   if (conflict !== undefined) {
     return endedWithoutVerdict(refusal)
       ? notConfirmedRowAnswer({ ...row, lastAnswer: refusalNote(row) ?? answer })
@@ -241,10 +246,19 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
   return panel;
 }
 
-function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode {
+function PendingRow({
+  needsFreshReviews,
+  row,
+  writes,
+}: {
+  needsFreshReviews: boolean;
+  row: Write;
+  writes: Writes;
+}): ReactNode {
   const press = useItemPress(`write ${row.id}`);
   const uploaded = uploadedPercent(row);
   const checking = checkingEdit(row);
+  const conflict = row.status === "refused" && isConflict(row.refusal);
   const notHeld =
     checking !== undefined &&
     row.status === "refused" &&
@@ -262,10 +276,12 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
               ? notHeld
                 ? KEPT_EDIT_WORDS.notHeldInPending
                 : checkFailure(row.refusal)
-              : refusedLine(row, row.refusal, writes.requestOf(row.id))}
+              : needsFreshReviews && !conflict
+                ? `${row.sent ? "Dispatch has not confirmed this correction. " : ""}Read the current approval before sending another correction.`
+                : refusedLine(row, row.refusal, writes.requestOf(row.id), needsFreshReviews)}
           </span>
           {draft === undefined ? null : <DraftToCopy text={draft} />}
-          {!notHeld && retryCanHelp(row.refusal) ? (
+          {!notHeld && !needsFreshReviews && retryCanHelp(row.refusal) ? (
             <Button
               onClick={() => press.press("retry", () => writes.retry(row.id))}
               variant="secondary-compact"
@@ -327,6 +343,11 @@ export function PendingWritesIndicator(): ReactNode {
   useNotedPresses();
   const writes = useWrites();
   const rows = useWriteSelection("indicator", [EVERY_WRITE], shown);
+  const blockedApprovals = useWriteSelection("pending-approval-retries", [EVERY_WRITE], (rows) =>
+    rows
+      .filter((row) => row.status === "refused" && writes.needsFreshApprovalReviews(row.id))
+      .map((row) => row.id)
+  );
   const panel = usePanelFocusReturn();
   if (rows.length === 0) return null;
   const out = rows.filter(
@@ -370,7 +391,12 @@ export function PendingWritesIndicator(): ReactNode {
         >
           <ul className={`space-y-1 ${pressClearanceStack}`}>
             {named.map((row) => (
-              <PendingRow key={row.id} row={row} writes={writes} />
+              <PendingRow
+                key={row.id}
+                needsFreshReviews={blockedApprovals.includes(row.id)}
+                row={row}
+                writes={writes}
+              />
             ))}
           </ul>
         </section>

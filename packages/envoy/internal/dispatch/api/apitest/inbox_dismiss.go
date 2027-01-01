@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -94,4 +95,39 @@ func ThreadRowWrites(t *testing.T, database *store.Store, login, threadID string
 		t.Fatalf("read %s's row for %s: %v", login, threadID, err)
 	}
 	return row
+}
+
+func InboxDismissalEventsWritten(t *testing.T, response *httptest.ResponseRecorder, count int) []int64 {
+	t.Helper()
+	receipt := DecodeBody[struct {
+		Recipients model.WriteRecipients `json:"write_recipients"`
+	}](t, response)
+	if len(receipt.Recipients.EventIDs) != count {
+		t.Fatalf("dismissal receipt = %v, want %d events", receipt.Recipients.EventIDs, count)
+	}
+	return receipt.Recipients.EventIDs
+}
+
+type InboxDismissalStamp struct {
+	EventID int64           `json:"event_id"`
+	Act     *model.ActorAct `json:"act"`
+}
+
+func InboxDismissalHistory(t *testing.T, handler http.Handler, login string) map[string]*InboxDismissalStamp {
+	t.Helper()
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies?kind=reply,agent&state=dismissed", nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s's dismissed history: status=%d body=%s", login, response.Code, response.Body.String())
+	}
+	page := DecodeBody[struct {
+		Rows []struct {
+			ThreadID  string               `json:"thread_id"`
+			Dismissal *InboxDismissalStamp `json:"dismissal"`
+		} `json:"rows"`
+	}](t, response)
+	rows := make(map[string]*InboxDismissalStamp, len(page.Rows))
+	for _, row := range page.Rows {
+		rows[row.ThreadID] = row.Dismissal
+	}
+	return rows
 }

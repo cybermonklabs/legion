@@ -119,6 +119,7 @@ func (w *DriveWorld) SeedWorkflowStoredTexts(t *testing.T) {
 			"state": "answered", "selected": []string{releaseLabel}, "text": "Ship the **release** branch instead.",
 			"expected_edited_at": nil, "expected_answer_at": first.Answer.At.Format(time.RFC3339Nano),
 		}), http.StatusOK)
+	w.Values["workflowAnswerTextAsk"] = ask.ID
 
 	resolved, _ := f.Wait(t)
 	apitest.WantStatus(t, "resolve a separate declared wait", PeopleRequest(t, f.Tour, http.MethodPut,

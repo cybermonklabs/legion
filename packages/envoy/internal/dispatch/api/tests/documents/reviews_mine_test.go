@@ -115,6 +115,50 @@ func TestMyReviewsFilters(t *testing.T) {
 	}
 }
 
+func TestMyReviewsUsesRequestCredential(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	const login = apitest.ListedPerson
+	const publicReason = "Keep the public checklist current"
+	const privateReason = "Revise the private checklist"
+	const delegatedReason = "Approve the private child spec"
+	publicReview := apitest.ReviewDocument(t, rig.Handler, rig.Public.Document, login, "changes_requested", publicReason)
+	privateReview := apitest.ReviewDocument(t, rig.Handler, rig.Private.Document, login, "changes_requested", privateReason)
+	child := apitest.AsOfIssue(t, rig.Handler, map[string]any{
+		"project": rig.Private.Project, "title": "Private child for review", "spec": "The child spec.\n",
+		"parent": rig.Private.Issue, "assignee": login,
+	})
+	var delegatedID string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		insert into artifact_reviews (artifact_id, version, state, kind, actor, reason, parent_issue_key, created_at)
+		values ($1, 1, 'approved', 'parent_owner', '{"kind":"session","id":"architect","proven":true}', $2, $3,
+		        (select max(created_at) from events) + interval '1 second')
+		returning id::text`, child.PrimaryArtifactID, delegatedReason, rig.Private.Issue).Scan(&delegatedID); err != nil {
+		t.Fatalf("seed the parent architect's review of the private child: %v", err)
+	}
+	token := apitest.MintPersonalToken(t, rig.Handler, login, "review-history", []string{model.ScopePerson}).Token
+	const path = "/api/v1/me/reviews"
+	type historyRow struct{ ID, Ref, Reason string }
+	public := historyRow{publicReview.ID, rig.Public.Address() + "@v1", publicReason}
+	private := historyRow{privateReview.ID, rig.Private.Address() + "@v1", privateReason}
+	delegated := historyRow{delegatedID, "dispatch://" + child.Key + "/artifact/" + rig.Private.IssueSlug + "@v1", delegatedReason}
+	require := func(what string, response *httptest.ResponseRecorder, total int, rows ...historyRow) {
+		t.Helper()
+		apitest.RequireTaken(t, what, response, http.StatusOK)
+		page := apitest.DecodeBody[struct {
+			Rows  []historyRow
+			Total int
+		}](t, response)
+		if page.Total != total || !slices.Equal(page.Rows, rows) {
+			t.Errorf("%s: total=%d rows=%+v, want total=%d rows=%+v", what, page.Total, page.Rows, total, rows)
+		}
+	}
+	require("listed member at a browser", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login), 3, delegated, private, public)
+	require("the same member's person-scoped token", apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, token), 1, public)
+	require("the token's first page", apitest.AgentRequest(t, rig.Handler, http.MethodGet, path+"?limit=1", nil, token), 1, public)
+	require("the token filtering history by the private project", apitest.AgentRequest(t, rig.Handler, http.MethodGet, path+"?project="+rig.Private.Project, nil, token), 0)
+}
+
 func TestMyReviewsFiltersOnV2(t *testing.T) {
 	t.Parallel()
 	handler, rootKey, childKey, reviews := seedMyReviews(t)

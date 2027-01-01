@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -150,6 +151,7 @@ type DispatchArgs struct {
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
+	OwnerProxyLedgers         string             `pulumi:"ownerProxyLedgers,optional"`
 	MeaningGraphBuildMemory   *string            `pulumi:"meaningGraphBuildMemory,optional"`
 	MeaningGraphBuildCpus     *int               `pulumi:"meaningGraphBuildCpus,optional"`
 	MeaningGraphBuildWorkers  *int               `pulumi:"meaningGraphBuildWorkers,optional"`
@@ -361,6 +363,9 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 		"Service accounts allowed to consume and assign session moves. "+
 			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
 			"Requires named oidcIssuer entries and oidcAudience. Unset or empty admits no session move consumers.")
+	an.Describe(&a.OwnerProxyLedgers,
+		"Space-separated login=dispatch://PROJECT or login=dispatch://PROJECT/artifact/slug entries. "+
+			"Sets DISPATCH_OWNER_PROXY_LEDGERS for the app serving the Dispatch API.")
 	an.Describe(&a.AdoptedNetwork, "An externally owned VPC and subnet used by the cluster and Cloud SQL instance managed by this component.")
 }
 
@@ -489,6 +494,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"signInClientSecretName", args.SignInClientSecretName},
 		{"signInClientSecretKey", args.SignInClientSecretKey},
 		{"signInDomain", args.SignInDomain},
+		{"ownerProxyLedgers", args.OwnerProxyLedgers},
 		{"publicOrigin", args.PublicOrigin},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName},
 		{"agentSecretsUrl", args.AgentSecretsUrl},
@@ -797,6 +803,7 @@ type dispatchSettings struct {
 	requireOutsideTaskArchitectSession          bool
 	forwardMergeManualResults                   bool
 	issueCreateOutageProjects                   []string
+	ownerProxyLedgers                           string
 	meaningGraphBuildMemory                     *string
 	meaningGraphBuildCPUs                       *int
 	meaningGraphBuildWorkers                    *int
@@ -1258,6 +1265,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
 		{"forwardMergeManualResults", args.ForwardMergeManualResults},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
+		{"ownerProxyLedgers", args.OwnerProxyLedgers != ""},
 		{"meaningGraphBuildMemory", args.MeaningGraphBuildMemory != nil},
 		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
 		{"meaningGraphBuildWorkers", args.MeaningGraphBuildWorkers != nil},
@@ -2302,6 +2310,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}
+	if _, err := config.ParseOwnerProxyLedgers(args.OwnerProxyLedgers); err != nil {
+		return dispatchSettings{}, core.InputErrorf("ownerProxyLedgers", "ownerProxyLedgers: %w", err)
+	}
+	s.ownerProxyLedgers = args.OwnerProxyLedgers
 	if err := refuseDispatchMeaning(args); err != nil {
 		return dispatchSettings{}, err
 	}

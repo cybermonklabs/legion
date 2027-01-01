@@ -60,6 +60,8 @@ type Kit interface {
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// Viewer is what the caller may see.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
+	// VisibleSessions is the set of requested sessions that the caller may see in the roster.
+	VisibleSessions(ctx context.Context, viewer model.Viewer, ids []string) (map[string]bool, error)
 
 	// RequireRead says whether the caller may read the ask that the path names. Where they may not, it
 	// has refused the request, as it refuses with missing an ask that is not there.

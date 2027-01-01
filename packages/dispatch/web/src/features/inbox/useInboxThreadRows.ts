@@ -139,15 +139,25 @@ export function useInboxThreadRows({
   const answers = useInfiniteQuery({ ...myAnswersQuery(), enabled: readsDone });
   const pages = dismissed.data?.pages;
   const answerPages = answers.data?.pages;
+  const answered = useMemo(() => answerPages?.flatMap((page) => page.rows ?? []), [answerPages]);
+  const currentAnswerEvents = useMemo(
+    () =>
+      new Map(
+        answered
+          ?.filter((row) => row.kind === "answer" && row.current)
+          .map((row) => [row.ask_id, row.event_id] as const)
+      ),
+    [answered]
+  );
   const { marks, marksRetry } = useQueries({
     combine: marksByAnswer,
     queries: (readsDone ? (answerPages ?? []) : []).map((page) => {
       const askIds = [...new Set((page.rows ?? []).map((row) => row.ask_id))].sort();
-      return { ...myAgreementsQuery(askIds), enabled: askIds.length > 0 };
+      const events = askIds.map((id) => currentAnswerEvents.get(id) ?? null);
+      return { ...myAgreementsQuery(askIds, events), enabled: askIds.length > 0 };
     }),
   });
   const paged = useMemo(() => pages?.flatMap((page) => page.rows ?? []), [pages]);
-  const answered = useMemo(() => answerPages?.flatMap((page) => page.rows ?? []), [answerPages]);
   const doneRead = useMemo(() => {
     if (!readsDone) return undefined;
     if (paged === undefined && dismissedError === undefined) return undefined;

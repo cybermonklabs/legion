@@ -1064,7 +1064,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appReady.InitialDelaySeconds = pulumi.Int(5)
 		appStartup = answersProbe(8766, dispatchAppStartupPeriodSeconds, dispatchAppStartupFailures)
 	}
-	servingPod := func(container corev1.ContainerArgs) corev1.PodSpecArgs {
+	servingPod := func(container corev1.ContainerArgs, runsAPI bool) corev1.PodSpecArgs {
+		if runsAPI && s.ownerProxyLedgers != "" {
+			container.Env = append(slices.Clone(container.Env.(corev1.EnvVarArray)), valueEnv("DISPATCH_OWNER_PROXY_LEDGERS", s.ownerProxyLedgers))
+		}
 		if s.broker.serviceAccount != "" {
 			container.Env = append(slices.Clone(container.Env.(corev1.EnvVarArray)), valueEnv("DISPATCH_BROKER_SERVICE_ACCOUNT", s.broker.serviceAccount))
 		}
@@ -1081,7 +1084,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	appOpts = append(appOpts, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: appWait, Update: appWait}))
 	if len(s.roles) == 0 {
 		if _, err := deployment(s.hostname, s.replicas, dispatchDefaultMaxSurge, false, s.disruption.appPDBMinAvailable,
-			dispatchPodAnnotations(s.disruption.appPDBMinAvailable, appSecrets), servingPod(containers[0]), true, appOpts...); err != nil {
+			dispatchPodAnnotations(s.disruption.appPDBMinAvailable, appSecrets), servingPod(containers[0], true), true, appOpts...); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
 	}
@@ -1092,7 +1095,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			opts = append(opts, pulumi.DependsOn(others))
 		}
 		workload, err := deployment(entry.name, entry.strategyReplicas, entry.maxSurge, entry.autoscaler != nil, entry.pdbMinAvailable,
-			dispatchPodAnnotations(entry.pdbMinAvailable, appSecrets), servingPod(containers[i]), true, opts...)
+			dispatchPodAnnotations(entry.pdbMinAvailable, appSecrets), servingPod(containers[i], entry.hasAPI()), true, opts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}

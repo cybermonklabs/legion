@@ -498,6 +498,8 @@ var storedTextReads = map[string]storedTextRead{
 		why: "the drive names an issue that stands open and was created with no reason for its components"},
 	"GET /api/v1/asks/{id}": {also: []string{"/api/v1/asks/$resolvedAsk"}, why: "the drive names an answered ask, which carries no resolution"},
 	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
+	"GET /api/v2/asks/{id}/my-answers": {also: []string{"/api/v2/asks/$workflowAnswerTextAsk/my-answers"},
+		why: "the drive names an answer with a selected option and no text"},
 	"GET /api/v1/issues/{key}/references": {also: []string{"/api/v1/issues/$issue/references?direction=out", "/api/v1/issues/$issue/references?direction=in"},
 		why: "the drive reads the whole closure, and a page of one direction alone answers its rows as items"},
 	"GET /api/v2/artifacts/{id}/references": {also: []string{"/api/v2/artifacts/$spec/references"},

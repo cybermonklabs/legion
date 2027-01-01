@@ -478,7 +478,8 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		"frontDoorReplicas": "integer", "listenerReplicas": "integer",
 		"senderMessagesPerMinute": "integer", "senderMessageBurst": "integer",
 		"databaseAvailabilityType": "string", "frontDoorToolsImage": "string",
-		"preStopSeconds": "integer", "terminationGracePeriodSeconds": "integer",
+		"ownerProxyLedgers": "string",
+		"preStopSeconds":    "integer", "terminationGracePeriodSeconds": "integer",
 	} {
 		require.Equal(t, typ, dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)

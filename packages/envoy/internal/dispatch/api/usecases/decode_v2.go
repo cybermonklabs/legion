@@ -69,6 +69,9 @@ func buildV2Decoder(key requestkit.V2DecoderKey, body core.RequestBodyForAPI) (*
 	if err != nil {
 		return nil, fmt.Errorf("its Query: %w", err)
 	}
+	if _, sessionFilter := query.Field("session"); sessionFilter && !key.NoSession {
+		return nil, errors.New("session is declared once for every /api/v2 route: use NoSession when session is a result filter")
+	}
 	if _, pages := query.Field("limit"); pages && !key.List.Whole && key.List != (core.ListBoundsForAPI{}) &&
 		(key.List.Default < 1 || key.List.Max < key.List.Default) {
 		return nil, fmt.Errorf("its List bounds %+v: a list's default limit is 1 or more, and its largest limit no smaller", key.List)
@@ -137,17 +140,18 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 	if err != nil {
 		return r, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
 	}
+	_, sessionFilter := d.query.Field("session")
 	for _, key := range slices.Sorted(maps.Keys(given)) {
 		if _, declared := d.query.Field(key); !declared && (key != "session" || d.NoSession) {
 			keys := d.query.Declared()
-			if d.NoSession {
+			if d.NoSession && !sessionFilter {
 				keys = slices.DeleteFunc(keys, func(key string) bool { return key == "session" })
 			}
 			return r, &requestkit.QueryKeyUnknownError{Key: key, Declared: keys}
 		}
 	}
-	decoded := &core.V2Request{Values: map[string][]string{}}
-	if sessions := given["session"]; len(sessions) > 0 {
+	decoded := &core.V2Request{Values: map[string][]string{}, SessionIsFilter: sessionFilter}
+	if sessions := given["session"]; !d.NoSession && len(sessions) > 0 {
 		if len(sessions) > 1 {
 			return r, core.Errorf(apicode.InvalidQuery, "session is given %d times; it names one session", len(sessions))
 		}

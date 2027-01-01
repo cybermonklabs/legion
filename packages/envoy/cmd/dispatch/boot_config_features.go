@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -81,6 +82,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_SERVED_ORIGINS", err)
 	boot.FormerOrigins, err = parseOriginList("DISPATCH_FORMER_ORIGINS", env.get("DISPATCH_FORMER_ORIGINS"))
 	problems.invalid("DISPATCH_FORMER_ORIGINS", err)
+	boot.OwnerProxyLedgers, err = config.ParseOwnerProxyLedgers(env.get(config.OwnerProxyLedgersSetting))
+	problems.invalid(config.OwnerProxyLedgersSetting, err)
 	// Their hosts beside Dispatch's own addresses are checked with those (checkConversationFrameOrigins).
 	boot.ConversationFrameOrigins, err = parseConversationFrameOrigins(env.get(conversationFrameSetting))
 	problems.invalid(conversationFrameSetting, err)

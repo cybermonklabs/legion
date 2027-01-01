@@ -60,14 +60,15 @@ type UploadFile struct {
 }
 
 type V2Request struct {
-	Query     any                        `json:"-" dispatch:"private"`
-	Values    map[string][]string        `json:"-" dispatch:"private"`
-	Body      any                        `json:"-" dispatch:"private"`
-	BodyRead  bool                       `json:"-" dispatch:"private"`
-	Delegated bool                       `json:"-" dispatch:"private"`
-	Members   map[string]json.RawMessage `json:"-" dispatch:"private"`
-	Raw       []byte                     `json:"-" dispatch:"private"`
-	File      *UploadFile                `json:"-" dispatch:"private"`
+	Query           any                        `json:"-" dispatch:"private"`
+	Values          map[string][]string        `json:"-" dispatch:"private"`
+	Body            any                        `json:"-" dispatch:"private"`
+	SessionIsFilter bool                       `json:"-" dispatch:"private"`
+	BodyRead        bool                       `json:"-" dispatch:"private"`
+	Delegated       bool                       `json:"-" dispatch:"private"`
+	Members         map[string]json.RawMessage `json:"-" dispatch:"private"`
+	Raw             []byte                     `json:"-" dispatch:"private"`
+	File            *UploadFile                `json:"-" dispatch:"private"`
 }
 
 type V2RequestKey struct{}
@@ -125,6 +126,9 @@ func RequestSessionSent(r *http.Request) string {
 }
 
 func (request *V2Request) SessionSent() string {
+	if request.SessionIsFilter {
+		return ""
+	}
 	if values := request.Values["session"]; len(values) > 0 {
 		return values[0]
 	}
@@ -267,8 +271,6 @@ func compileQueryField(field reflect.StructField, tag string) (QueryField, error
 	switch {
 	case key == "" || key == "-":
 		return QueryField{}, errors.New("its query tag names no key")
-	case key == "session":
-		return QueryField{}, errors.New("session is declared once for every /api/v2 route the decoder reads, and the /api/v1 path of a row it reads, beside the row's own keys; a row's query does not declare it")
 	case option != "" && option != "comma":
 		return QueryField{}, fmt.Errorf("its query tag's option %q is none the decoder reads (comma)", option)
 	}
@@ -390,7 +392,10 @@ func queryScalar(typ reflect.Type) bool {
 }
 
 func (schema QuerySchema) Declared() []string {
-	keys := []string{"session"}
+	keys := make([]string, 0, len(schema.Fields)+1)
+	if _, explicit := schema.Field("session"); !explicit {
+		keys = append(keys, "session")
+	}
 	for _, field := range schema.Fields {
 		keys = append(keys, field.Key)
 	}

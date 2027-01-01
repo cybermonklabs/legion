@@ -6,9 +6,9 @@ export function mayChangeAnswer(
   viewer: string | undefined
 ): boolean {
   return (
-    ask.kind !== "approval" &&
     ask.state === "answered" &&
     ask.answer !== null &&
+    (ask.kind !== "approval" || ask.answer.act != null) &&
     isViewer({ id: ask.answer.user, kind: "user" }, viewer)
   );
 }

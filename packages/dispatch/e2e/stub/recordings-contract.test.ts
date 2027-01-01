@@ -162,6 +162,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "MessageReadV2.body",
   "MessageThreadLogItemV2.body",
   "MessageThreadV2.body",
+  "MyAskAnswerRow.question",
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",
   "ReferenceSummaryRowV2.name",

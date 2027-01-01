@@ -105,6 +105,10 @@ func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, e
 	return k.ViewerAt(ctx, caller)
 }
 
+func (k AskKit) VisibleSessions(ctx context.Context, viewer model.Viewer, ids []string) (map[string]bool, error) {
+	return k.ProjectVisibleSessions(ctx, k.Database(), ids, viewer)
+}
+
 func (k AskKit) RequireRead(w http.ResponseWriter, r *http.Request, missing error) bool {
 	return k.RequireCallerReads(w, r, missing, core.ProjectPathAskForAPI)
 }

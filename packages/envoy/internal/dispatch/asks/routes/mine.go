@@ -1,7 +1,9 @@
 package routes
 
 import (
+	"context"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -59,7 +61,7 @@ func (h *Routes) PutAgreement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Kit.Answer(w, http.StatusOK, AnswerAgreement{
-		AskID: id, AnswerEventID: *input.AnswerEventID, Agreed: agreement.Agreed, AgreedAt: apiform.TimestampPtr(agreement.At),
+		AskID: id, AnswerEventID: agreement.AnswerEventID, Agreed: agreement.Agreed, AgreedAt: apiform.TimestampPtr(agreement.At),
 		ThroughToken: agreement.Token,
 	})
 }
@@ -132,6 +134,18 @@ func namedAsks(r *http.Request) ([]string, error) {
 	return ids, nil
 }
 
+// MyAnswersV2Query pages a person's own answers and filters by the recorded act.
+type MyAnswersV2Query struct {
+	ownhistory.V2Query
+	Session *string `query:"session"`
+	TokenID *string `query:"token_id"`
+}
+
+func (query MyAnswersV2Query) filters() (ownhistory.Filters, error) {
+	filters, err := query.V2Query.Filters()
+	return filters.WithRecordedAct(query.Session, query.TokenID), err
+}
+
 // ListMyAnswers lists what the person who asks answered and replied, on /api/v1.
 func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 	person, viewer, ok := h.personAndViewer(w, r)
@@ -149,8 +163,12 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := asks.Page{Limit: limit, Offset: offset}
-	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, filters, page)
+	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, "", filters, page)
 	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	if err := h.hideUnseenAnswerSessions(r.Context(), viewer, said); err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
@@ -162,28 +180,102 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 }
 
 // ListMyAnswersV2 lists what the person who asks answered and replied, on /api/v2.
-func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query ownhistory.V2Query) {
+func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query MyAnswersV2Query) {
 	person, viewer, ok := h.personAndViewer(w, r)
 	if !ok {
 		return
 	}
-	filters, err := query.Filters()
+	filters, err := query.filters()
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
 	page := asks.Page(query.PageQuery)
-	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, filters, page)
+	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, "", filters, page)
 	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	if err := h.hideUnseenAnswerSessions(r.Context(), viewer, said); err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
 	answers := h.myAnswers(r, said, total, page)
 	items := make([]displaymodel.MyAnswerV2, len(answers.Rows))
 	for index, row := range answers.Rows {
-		items[index] = displaymodel.MyAnswerV2(row)
+		items[index] = displaymodel.MyAnswerV2{MyAnswerRow: row, AnswerEventID: row.EventID}
 	}
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, answers.Total, query.PageQuery))
+}
+
+// MyAskAnswerRow is an own-history row for a single ask, with its issue placement.
+type MyAskAnswerRow displaymodel.MyAnswerRow
+
+// MyAskAnswersV2Query pages the history of one ask and filters by the recorded act.
+type MyAskAnswersV2Query struct {
+	routing.PageQuery
+	Session *string `query:"session"`
+	TokenID *string `query:"token_id"`
+}
+
+// ListMyAskAnswersV2 lists what the caller answered and replied on the ask that the path names.
+func (h *Routes) ListMyAskAnswersV2(w http.ResponseWriter, r *http.Request, query MyAskAnswersV2Query) {
+	person, viewer, ok := h.personAndViewer(w, r)
+	id := r.PathValue("id")
+	if !ok || !h.Kit.RequireRead(w, r, NoAsk(id)) {
+		return
+	}
+	if _, err := uuid.Parse(id); err != nil {
+		h.Kit.Refuse(w, r, NoAsk(id))
+		return
+	}
+	filters := (ownhistory.Filters{}).WithRecordedAct(query.Session, query.TokenID)
+	page := asks.Page(query.PageQuery)
+	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, id, filters, page)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	if err := h.hideUnseenAnswerSessions(r.Context(), viewer, said); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	answers := h.myAnswers(r, said, total, page)
+	items := make([]MyAskAnswerRow, len(answers.Rows))
+	for index, row := range answers.Rows {
+		items[index] = MyAskAnswerRow(row)
+	}
+	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, answers.Total, query.PageQuery))
+}
+
+func (h *Routes) hideUnseenAnswerSessions(ctx context.Context, viewer model.Viewer, said []asks.Said) error {
+	var ids []string
+	for _, one := range said {
+		if one.Answer != nil && one.Answer.Act != nil && one.Answer.Act.Session != "" {
+			ids = append(ids, one.Answer.Act.Session)
+		}
+		if one.Token != nil && one.Token.Session != "" {
+			ids = append(ids, one.Token.Session)
+		}
+	}
+	slices.Sort(ids)
+	seen, err := h.Kit.VisibleSessions(ctx, viewer, slices.Compact(ids))
+	if err != nil {
+		return err
+	}
+	for _, one := range said {
+		if one.Answer != nil && one.Answer.Act != nil {
+			act := one.Answer.Act
+			if act.Session != "" && !seen[act.Session] {
+				act.Session = ""
+				act.SessionProven = false
+			}
+		}
+		if one.Token != nil && !seen[one.Token.Session] {
+			one.Token.Session = ""
+		}
+	}
+	return nil
 }
 
 func (h *Routes) myAnswers(r *http.Request, said []asks.Said, total int, page asks.Page) displaymodel.MyAnswersResponse {

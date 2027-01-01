@@ -16,8 +16,10 @@ import {
   artifactReviewsQuery,
   inboxKey,
   inboxThreadsKey,
+  isProxyLedgerName,
   myAsksKey,
   myInboxKey,
+  myProxyReceiptsKey,
   myRepliesKey,
   projectAccessQuery,
   projectArchitectureSourcesQuery,
@@ -1249,6 +1251,38 @@ function changesSteps(event: DispatchEvent): boolean {
   }
 }
 
+function proxyReceiptTargets(event: DispatchEvent): RefreshTarget[] {
+  let names: (string | undefined)[];
+  switch (event.type) {
+    case "artifact.version":
+      names = [event.payload.name];
+      break;
+    case "artifact.renamed":
+      names = [event.payload.previous_name, event.payload.artifact.name];
+      break;
+    case "artifact.created":
+    case "artifact.removed":
+    case "artifact.restored":
+      names = [event.payload.artifact?.name];
+      break;
+    default:
+      return [];
+  }
+  const key = event.issue_key ?? event.project;
+  if (key === undefined) return [];
+  const address = `dispatch://${key}`;
+  const projectLedger =
+    event.issue_key === null && names.some((name) => name !== undefined && isProxyLedgerName(name));
+  return [
+    {
+      queryKey: myProxyReceiptsKey,
+      when: (_data, { queryKey: [, , , ref] }) =>
+        typeof ref === "string" &&
+        (ref.startsWith(`${address}/`) || (projectLedger && ref === address)),
+    },
+  ];
+}
+
 function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.artifact_id === null || event.artifact_id === undefined) {
     throw new Error("document event is missing its artifact id");
@@ -1260,6 +1294,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   const targets: RefreshTarget[] = [
     { queryKey: ["artifact", id] },
     { queryKey: ["project", event.project, "artifacts"] },
+    ...proxyReceiptTargets(event),
     {
       queryKey: ["artifact-ref"],
       when: (data) => data === undefined || (data as Artifact).id === id,
@@ -1524,6 +1559,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     { exact: true, queryKey: ["issue", key, "full"] },
     { queryKey: ["events", key] },
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
+    ...proxyReceiptTargets(event),
     {
       ...documentIssueQueries,
       when: (data) => rowsOf<Pick<IssueSummary, "key">>(data).some((row) => row.key === key),

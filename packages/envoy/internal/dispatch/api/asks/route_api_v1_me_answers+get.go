@@ -35,7 +35,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"root being the topmost issue above it before the first one that the caller may not read, and the issue itself " +
 		"where it has no parent that they may read, even when the filter starts at an intermediate issue. " +
 		"GET /api/v2/me/answers takes the same filters as project, root, through_token (true or false), token_name (the " +
-		"token's name), from, and to, which is exclusive.",
+		"token's name), from, and to, which is exclusive. The v2 route also accepts session and token_id filters.",
 	Handler:   askRoute((*askroutes.Routes).ListMyAnswers),
 	Successor: core.SuccessorIs(http.MethodGet, "/me/answers"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

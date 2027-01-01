@@ -126,18 +126,21 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 		if err := json.Unmarshal(answer, &given); err != nil {
 			return err
 		}
-		listed.EventID, listed.Answer = row.EventID, texttrees.NewAskAnswer(given, reader)
-		listed.Current = given != nil && ask.State == asks.StateAnswered && ask.Answer != nil && ask.Answer.At.Equal(given.At)
+		var recorded *model.ActorAct
 		if len(act) != 0 {
-			var recorded model.ActorAct
 			if err := json.Unmarshal(act, &recorded); err != nil {
 				return err
 			}
-			if recorded.TokenID != "" {
-				listed.ThroughToken = &model.MyAnswerToken{Session: recorded.Session, TokenName: recorded.TokenName, Scopes: recorded.Scopes}
-				if len(recorded.Scopes) == 0 {
-					tokens[len(response.Rows)] = recorded.TokenID
-				}
+		}
+		if given != nil {
+			given.Act = recorded
+		}
+		listed.EventID, listed.Answer = row.EventID, texttrees.NewAskAnswer(given, reader)
+		listed.Current = given != nil && ask.State == asks.StateAnswered && ask.Answer != nil && ask.Answer.At.Equal(given.At)
+		if recorded != nil && recorded.TokenID != "" {
+			listed.ThroughToken = &model.MyAnswerToken{Session: recorded.Session, TokenName: recorded.TokenName, Scopes: recorded.Scopes}
+			if len(recorded.Scopes) == 0 {
+				tokens[len(response.Rows)] = recorded.TokenID
 			}
 		}
 		response.Rows = append(response.Rows, listed)
@@ -184,7 +187,7 @@ func requireReplacedMyAnswers(t *testing.T, handler http.Handler, served *api.Se
 		}
 		items := make([]displaymodel.MyAnswerV2, len(replaced.Rows))
 		for index, row := range replaced.Rows {
-			items[index] = displaymodel.MyAnswerV2(row)
+			items[index] = displaymodel.MyAnswerV2{MyAnswerRow: row, AnswerEventID: row.EventID}
 		}
 		want = httptest.NewRecorder()
 		core.WriteJSON(want, http.StatusOK, routing.NewPage(items, total, routing.PageQuery{Limit: page[0], Offset: page[1]}))

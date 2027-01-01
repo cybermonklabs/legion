@@ -360,6 +360,10 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	apitest.SeedPeople(t, raw, apitest.DrivePerson)
 	drive.MintTokens(t)
 	drive.Seed(t)
+	ask := apitest.CreateAskForEventRead(t, drive.Rig.Handler, drive.Values["issue"], "What does the caller answer?", "alice")
+	drive.As(t, "alice", http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+		map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK)
+	drive.Values["answeredAsk"] = ask.ID
 	sent := apitest.PostBroadcast(t, drive.Rig.Handler, map[string]any{
 		"body": "Report your state.", "delivery": "btw", "session_ids": []string{callerSentSession},
 	}, apitest.DrivePerson)

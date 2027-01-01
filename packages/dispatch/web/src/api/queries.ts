@@ -833,12 +833,21 @@ export const myAnswersQuery = () =>
     queryKey: ["me", "answers"],
   });
 
+export const myProxyReceiptsKey = ["me", "proxy-receipts"] as const;
+
+export function isProxyLedgerName(name: string): boolean {
+  return /^owner-proxy-record-\d{4}-\d\d-\d\d\.md$/.test(name);
+}
+
 export const myAgreementsKey = ["me", "agreements"] as const;
 
 export const MY_AGREEMENTS_PAGE = 200;
-export const myAgreementsQuery = (askIds: readonly string[]) =>
+export const myAgreementsQuery = (
+  askIds: readonly string[],
+  currentAnswerEvents: readonly (number | null)[] = []
+) =>
   queryOptions({
-    queryKey: [...myAgreementsKey, askIds],
+    queryKey: [...myAgreementsKey, askIds, currentAnswerEvents],
     queryFn: async (): Promise<MyAgreementsResponse> => {
       const same = sameRead();
       const ask = askIds.join(",");

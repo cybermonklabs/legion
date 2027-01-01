@@ -189,6 +189,35 @@ test("Agree marks the current answer by its event id, reads the mark back, and a
   expect(agree().textContent).toBe("Agree");
 });
 
+test("Agree takes off the original mark after another client sends the same answer", async () => {
+  const user = userEvent.setup();
+  const original = answerEntry({ current: false, event_id: 101 });
+  const repeated = answerEntry({ event_id: 102, at: "2026-10-08T05:00:00Z" });
+  const mark: MyAgreementRow = {
+    agreed_at: "2026-10-08T04:00:00Z",
+    answer_at: original.at,
+    answer_event_id: 101,
+    ask_id: original.ask_id,
+    current: true,
+  };
+  const agreements = answerAgreements().mockResolvedValue({
+    agreed: false,
+    agreed_at: null,
+    answer_event_id: 101,
+    ask_id: original.ask_id,
+  });
+  renderLine(answeredAsk([repeated, original]), view(new Map([[101, mark]])).done);
+
+  const control = screen.getByRole("button", { name: /^Agreed$/ });
+  expect(control).toHaveAttribute("aria-pressed", "true");
+  await user.click(control);
+  await waitFor(() => expect(agreements).toHaveBeenCalledTimes(1));
+  expect(agreements.mock.calls[0]?.slice(0, 2)).toEqual([
+    original.ask_id,
+    { agreed: false, answer_event_id: 101 },
+  ]);
+});
+
 test("Agree holds its press while the reads of the marks have not answered", async () => {
   const user = userEvent.setup();
   const agreements = answerAgreements();
@@ -670,6 +699,18 @@ test.each<[string, Partial<MyAnswerRow>]>([
 test.each<[string, Partial<MyAnswerRow>, string | undefined, boolean]>([
   ["a current answer to an answered question", {}, undefined, true],
   ["an approval", { ask_kind: "approval" }, "An approval can't be changed", true],
+  [
+    "a current delegated approval",
+    { ask_kind: "approval", through_token: throughToken(["person", "approve"]) },
+    undefined,
+    true,
+  ],
+  [
+    "a superseded delegated approval",
+    { ask_kind: "approval", current: false, through_token: throughToken(["person", "approve"]) },
+    "Changed since",
+    false,
+  ],
   ["a closed question", { ask_state: "resolved" }, "Closed, so it can't be changed", true],
   ["a question open again", { ask_state: "open" }, "Open again: answer it from the Inbox", true],
   ["an answer replaced since", { current: false }, "Changed since", false],
@@ -748,12 +789,12 @@ test("an approve token's answer whose act names no session is named by the token
   expect(handledParts()).toEqual(["nightly", "answered through your token"]);
 });
 
-test("an answer through a token without approve reads Answered and names no agent", () => {
-  renderLine(answeredAsk([answerEntry({ through_token: throughToken(["person"]) })]));
+test("a person-only token supplies its name and marker on a legacy answer", () => {
+  const token = { ...throughToken(["person"]), token_name: "person-only token" };
+  renderLine(answeredAsk([answerEntry({ through_token: token })]));
   const handled = document.querySelector("[data-done-handled]");
-  expect(handled).not.toHaveAttribute("data-done-token");
-  expect(handled?.textContent).toBe("Answered");
-  expect(document.body.textContent).not.toContain("through your token");
+  expect(handled).toHaveAttribute("data-done-token", "");
+  expect(handled).toHaveTextContent(token.token_name);
 });
 
 test("Done's view keeps one value while its state holds, and its presses call the newest render's", () => {

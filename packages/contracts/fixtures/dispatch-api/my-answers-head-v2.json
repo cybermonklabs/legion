@@ -51,6 +51,7 @@
       "at": "2026-01-01T00:00:02Z",
       "current": true,
       "edited_at": null,
+      "event_id": 2,
       "kind": "answer",
       "owner": {
         "issue": {
@@ -89,6 +90,7 @@
       "at": "2026-01-01T00:00:01Z",
       "current": true,
       "edited_at": null,
+      "event_id": 1,
       "kind": "answer",
       "owner": {
         "issue": {
