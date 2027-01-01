@@ -573,13 +573,14 @@ type LimitEnds interface {
 // the App holds keep a process's App calls one at a time: so a process's first App call past an end
 // that may have come early goes alone, and no call waits for an end that has long passed. A process
 // whose first App call comes later goes as main's did, with no wait for a slot. The limit this
-// leaves: at most 1 extra refused request per process per App hold that ends early by more than the
-// 1 h horizon, on Dispatch's App JWT, where the process sends one App call at a time. Exactly: past
-// the horizon, GitHub can refuse each App call a Dispatch process sends before GitHub's first
-// refusal of one of them is recorded in the shared limits, so as many as the process sends at once
-// then; every later call reads that record and is held. Main's Dispatch held the App for GitHub's
-// whole wait and sent none of them. Dispatch's App JWT signs every call the App holds admit (the
-// installation lookups and the mints of installation tokens); no installation token does.
+// leaves, past an end that came early by more than the horizon: each App-JWT call a process has in
+// flight before GitHub's first refusal is recorded in the shared limits may be refused; on
+// Dispatch's App JWT. Every later call reads that record and is held. No code bounds how many App
+// calls a process has in flight: each request to the API's App installation route makes one
+// (Installed, which shares no lookup between callers), and callers that miss the token cache each
+// mint (token). Main's Dispatch held the App for GitHub's whole wait and sent none of them.
+// Dispatch's App JWT signs every call the App holds admit (the installation lookups and the mints
+// of installation tokens); no installation token does.
 const AppEndHorizon = time.Hour
 
 // AppCallEnd is how an App call that held a slot of the App holds ended, which the client hands
@@ -600,9 +601,10 @@ const AppHoldsTimeout = 2 * time.Second
 
 // ErrAppCallNotAdmitted is the error of an App call that waited for another App call's slot of the
 // App holds until its wait ended: AppHolds wraps it where the wait's context ended first. The client
-// answers it only where the call's caller ended that wait; the call then sends GitHub nothing,
-// spends no budget, and answers the error, as main's call ended with its caller. Where the call's
-// admission deadline ended the wait (appSlotWait), the client sends the call without the slot.
+// answers it only where the call's caller ended that wait: a call whose caller cancels while it
+// waits for the slot, at most half its deadline, is not sent. It spends no budget and answers the
+// error, as main's call ended with its caller. Where the call's admission deadline ended the wait
+// (appSlotWait), the client sends the call without the slot.
 var ErrAppCallNotAdmitted = errors.New("the App call's caller ended while it waited for the slot of the App call in flight")
 
 // WithAppHolds makes the client read holds before each call its App's JWT signs under AppScope,

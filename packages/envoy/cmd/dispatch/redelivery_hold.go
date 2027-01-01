@@ -136,16 +136,16 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 // before it has ended, every trip of it answered and any limit GitHub gave recorded in the rate
 // limits, before it reads them (githubapp.AppHolds). A call waits at most until its admission
 // deadline, half the time its own deadline and its caller leave it, and then goes out without the
-// slot, as main's call went at once; only a call whose caller ends while it waits sends nothing
-// (githubapp.ErrAppCallNotAdmitted), and main's call ended with its caller too. A call that hangs
-// frees its slot by its own deadline and the record's. It also keeps the end of each App limit the
-// process met or carried (held), and holds every App call of the process until then, whether or
-// not the limit's record in the rate limits landed. So while the bucket cannot be read, each
-// refusal holds this process's App calls for GitHub's stated wait, and GitHub refuses at most one
-// App-JWT request of this process per such wait, and one more for each call that reached its
-// admission deadline while the call before it had no answer; calls GitHub accepts go out as on
-// main, one after another. It answers nothing from memory past those ends, so no call goes out past
-// a limit the bucket owes that it read.
+// slot, as main's call went at once. A call whose caller cancels while it waits for the slot, at
+// most half its deadline, is not sent (githubapp.ErrAppCallNotAdmitted); main's call ended with its
+// caller too. A call that hangs frees its slot by its own deadline and the record's. It also keeps
+// the end of each App limit the process met or carried (held), and holds every App call of the
+// process until then, whether or not the limit's record in the rate limits landed. So while the
+// bucket cannot be read, each refusal holds this process's App calls for GitHub's stated wait:
+// at most 1 refused App-JWT request per such wait per process, plus 1 for each queued App-JWT call
+// that reaches half its deadline while the call before it has no answer; on Dispatch's App JWT.
+// Calls GitHub accepts go out as on main, one after another. It answers nothing from memory past
+// those ends, so no call goes out past a limit the bucket owes that it read.
 //
 // A carried limit's end can come early: the carry measures GitHub's wait on the sweep's clock,
 // which may be more than redeliver's clock allowance apart from Dispatch's. So from the end of each
@@ -159,19 +159,20 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 // held: its first App call past the end goes alone, once for each end. A carry writes the end of a
 // limit that has already ended there too (recordAppHold). A process whose first App call comes
 // later than the horizon goes as main's did, with no wait. The limit that leaves is
-// githubapp.AppEndHorizon's: at most 1 extra refused request per process per App hold that ends
-// early by more than the 1 h horizon, on Dispatch's App JWT, where the process sends one App call at
-// a time; exactly, each App call the process sends past the horizon before GitHub's first refusal
-// of one is recorded in the rate limits.
+// githubapp.AppEndHorizon's: past an end that came early by more than the horizon, each App-JWT
+// call a process has in flight before GitHub's first refusal is recorded may be refused; on
+// Dispatch's App JWT. No code bounds how many App calls a process has in flight.
 // A call that took no slot checks again after its last read of a hold, just before it goes out
 // (sending), and takes the slot where such an end is set, come or not: so a call that read the
 // bucket just before the end and the rate limits just past it still goes one at a time. The answer
 // that lets them go freely again also wakes every call that waits for the slot only because they
 // went one at a time (free), and those go at once. That costs at most one App call's round trip of
-// waiting after each such end, and lets GitHub refuse at most one App-JWT request of this process
-// per early end, and one more for each call that reached its admission deadline while the first had
-// no answer. Each hold a refusal gives ends at GitHub's end, its wait from when the answer came
-// (githubapp.AppCallEnd), not from when the call released its slot.
+// waiting after each such end, and leaves this limit: at most 1 refused App-JWT request per early
+// end per process, plus 1 for each queued App-JWT call that reaches half its deadline while the
+// first call has no answer; on Dispatch's App JWT. With default timeouts, the extra refusals need
+// GitHub to take more than about 10 s to answer the first call. Each hold a refusal gives ends at
+// GitHub's end, its wait from when the answer came (githubapp.AppCallEnd), not from when the call
+// released its slot.
 type listenerAppHolds struct {
 	open   func(context.Context) (bus.KeyValue, error)
 	limits *ratelimit.Store
