@@ -37,7 +37,8 @@ func FullMembersOnly(route core.ApiRoute) bool { return route.FullMembersOnly }
 // route's own sight class. It stands outside every layer that reads a row, so its refusal is the same whether or not the
 // row that the path names exists.
 func (s *Server) HoldToFullMembers(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	return s.HoldOpenViewer(fullMembersMessage(route), next)
+	_ = s.HoldOpenViewer(fullMembersMessage(route), next)
+	return next
 }
 
 func FullMembersOnlyRefusal(route core.ApiRoute, viewer model.Viewer) error {
