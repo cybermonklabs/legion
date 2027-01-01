@@ -74,7 +74,7 @@ func TestACallAPlannedRenewalCutsIsMadeOnceMoreAndACallCutOtherwiseIsNot(t *test
 			go func() {
 				reply, err := OnceMoreAfterRenewal(ctx, client, func() (string, error) {
 					calls.Add(1)
-					msg, err := client.requestRead(ctx, subject, nil, 0)
+					msg, err := client.requestRead(ctx, subject, nil, readTry{})
 					if err != nil {
 						return "", err
 					}

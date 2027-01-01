@@ -4,15 +4,15 @@
 # must fail: TestTheVerifierRefuses/same-name-reset-into-js-account
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -799,12 +799,6 @@
- 					j.refuse(RuleDoubleDelivery, a.Name, x.LocalSubject(), "a subject reaches both it and %s", y.LocalSubject())
+@@ -787,12 +787,6 @@
+ 					j.refuse(RuleDoubleDelivery, a.Name, x.Subject, "a subject reaches both it and %s", y.Subject)
  				}
  			}
 -			if a.JetStream == nil {
 -				continue
 -			}
--			if m, ok := natsgrant.SubjectsMeet(x.LocalSubject(), jsAPI+">"); ok && !subjectUnder(m, jsAPI+"DIRECT.GET.>") && !subjectUnder(m, jsAPI+"CONSUMER.MSG.NEXT.>") {
--				j.refuse(RuleDoubleDelivery, a.Name, x.LocalSubject(), "the server's own $JS.API.> import of a store account also takes %s", m)
+-			if m, ok := natsgrant.SubjectsMeet(x.Subject, jsAPI+">"); ok && !subjectUnder(m, jsAPI+"DIRECT.GET.>") && !subjectUnder(m, jsAPI+"CONSUMER.MSG.NEXT.>") {
+-				j.refuse(RuleDoubleDelivery, a.Name, x.Subject, "the server's own $JS.API.> import of a store account also takes %s", m)
 -			}
  		}
  	}

@@ -14,37 +14,37 @@ type resultsTestHooks struct {
 	ResultsLearningWait    func(ctx context.Context, issue string)                     `json:"-" dispatch:"private"`
 }
 
-func (h *resultsTestHooks) afterResultsPrefetch() {
+func (h *resultsTestHooks) AfterResultsPrefetch() {
 	if h.ResultsPrefetched != nil {
 		h.ResultsPrefetched()
 	}
 }
 
-func (h *resultsTestHooks) beforeResultsReadThrough(ctx context.Context, repo, sha string) {
+func (h *resultsTestHooks) BeforeResultsReadThrough(ctx context.Context, repo, sha string) {
 	if h.ResultsReadingThrough != nil {
 		h.ResultsReadingThrough(ctx, repo, sha)
 	}
 }
 
-func (h *resultsTestHooks) beforeResultsClaim(ctx context.Context, repo, sha string) {
+func (h *resultsTestHooks) BeforeResultsClaim(ctx context.Context, repo, sha string) {
 	if h.ResultsClaiming != nil {
 		h.ResultsClaiming(ctx, repo, sha)
 	}
 }
 
-func (h *resultsTestHooks) afterResultsClaim(ctx context.Context, repo, sha string) {
+func (h *resultsTestHooks) AfterResultsClaim(ctx context.Context, repo, sha string) {
 	if h.ResultsClaimed != nil {
 		h.ResultsClaimed(ctx, repo, sha)
 	}
 }
 
-func (h *resultsTestHooks) afterResultsStore(ctx context.Context, repo, sha string, err error) {
+func (h *resultsTestHooks) AfterResultsStore(ctx context.Context, repo, sha string, err error) {
 	if err == nil && h.ResultsStored != nil {
 		h.ResultsStored(ctx, repo, sha)
 	}
 }
 
-func (h *resultsTestHooks) beforeStoredHeadsRead(ctx context.Context, repo, sha string) context.Context {
+func (h *resultsTestHooks) BeforeStoredHeadsRead(ctx context.Context, repo, sha string) context.Context {
 	if h.StoredHeadsReadContext == nil {
 		return ctx
 	}

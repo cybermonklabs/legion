@@ -20,9 +20,7 @@ func TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	conn := bustest.Connect(t, uri)
-	if err := bustest.Provision(conn, 1); err != nil {
-		t.Fatalf("provision: %v", err)
-	}
+	bustest.ProvisionURL(t, uri, 1)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)

@@ -122,16 +122,19 @@ func keptTypesSQL(ctx context.Context, excluded []string, arguments []any) (stri
 var childEventIssueKeyPattern = "^(" + keyshape.ProjectKeyShape + ")-" + keyshape.IssueNumberShape + "$"
 
 // ShownEventTypeSQL is the type that an issue's event list shows the reader of ctx for the event e: contracts.DispatchWithheldEvent for
-// a child event whose child they may not see, and else the event's own.
+// a child event whose child they may not see and for one that tells what became of a delivery that they may not hear of
+// (access.ReadsDelivery), and else the event's own.
 func ShownEventTypeSQL(ctx context.Context, arguments []any) (string, []any) {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) {
 		return "e.type", arguments
 	}
-	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
+	arguments = append(arguments, contracts.DispatchReceiptEventTypes(), contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
 	childProject := `substring(e.payload->>'` + contracts.DispatchChildKeyField + `' from $` + strconv.Itoa(len(arguments)-1) + `::text)`
 	return `(case when e.type = any($` + strconv.Itoa(len(arguments)-2) + `::text[]) and not coalesce(` +
-		access.ProjectClause(childProject, "$"+strconv.Itoa(len(arguments))) + `, false) then '` + contracts.DispatchWithheldEvent + `' else e.type end)`, arguments
+		access.ProjectClause(childProject, "$"+strconv.Itoa(len(arguments))) + `, false)
+		or e.type = any($` + strconv.Itoa(len(arguments)-3) + `::text[]) and not ` + receiptSightSQL("$"+strconv.Itoa(len(arguments))) + `
+		then '` + contracts.DispatchWithheldEvent + `' else e.type end)`, arguments
 }
 
 func EventPage(ctx context.Context, owner Owner, options EventListOptions) (string, []any, error) {
@@ -178,7 +181,7 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+page, arguments...))
+	return AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+page, arguments...))
 }
 
 func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {
@@ -231,25 +234,24 @@ func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, af
 }
 
 func (s *Server) readEventsAhead(ctx, lifetime context.Context, after int64, ids []int64, limit int) (found []model.Event, log string, err error) {
-	conn, err := s.Deps.Store.Pool.Acquire(ctx)
+	conn, err := s.Deps.Store.Pool.AcquireJudged(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 	ctx, unmark := poolguard.HoldsConnection(ctx)
 	defer unmark()
-	driver := conn.Conn().PgConn()
 	defer func() {
-		closed := driver.IsClosed()
+		closing := conn.Closing()
 		conn.Release()
-		if !closed {
+		if closing == nil {
 			return
 		}
 		select {
-		case <-driver.CleanupDone():
+		case <-closing:
 		case <-lifetime.Done():
 		}
 	}()
-	found, _, err = readStoredEvents(ctx, conn, plainEventRows, &log, events.OnLog(`with picked as materialized (
+	found, _, err = readStoredEvents(ctx, conn, PlainEventRows, &log, events.OnLog(`with picked as materialized (
 		(select e.id from events e where e.id > $1 order by e.id limit $2)
 		union all
 		select e.id from events e where e.id = any($3::bigint[])
@@ -259,20 +261,16 @@ func (s *Server) readEventsAhead(ctx, lifetime context.Context, after int64, ids
 	return found, log, err
 }
 
-func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventPage(ctx, who, plainEventRows, query, arguments...)
-}
-
 // ReadEventLog is ReadEventRows for a statement that selects EventLogSelect. The access that chose
 // the page's recorded plans also decides what their reader sees of them.
 func (s *Server) ReadEventLog(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventPage(ctx, who, eventLogRows, query, arguments...)
+	return s.ReadEventPage(ctx, who, eventLogRows, query, arguments...)
 }
 
 type eventRows int
 
 const (
-	plainEventRows eventRows = iota
+	PlainEventRows eventRows = iota
 	scopedEventRows
 	eventLogRows
 )
@@ -353,7 +351,7 @@ func readStoredEvents(ctx context.Context, q store.Queryer, kind eventRows, log 
 	return events, planViewer, nil
 }
 
-func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
+func (s *Server) ReadEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
 	events, planViewer, err := readStoredEvents(ctx, s.Deps.Store.Pool, kind, nil, query, arguments...)
 	if err != nil {
 		return nil, err

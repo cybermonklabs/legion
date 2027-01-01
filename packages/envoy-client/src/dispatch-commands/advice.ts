@@ -1,5 +1,6 @@
 import type { DocumentWriteAdvice, WriteAdvice } from "@legion/contracts";
 import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
+import { cutText } from "@legion/contracts/text-cut";
 import type { DispatchClient } from "../dispatch-http";
 import { messageFor } from "../errors";
 
@@ -127,7 +128,7 @@ export function renderAdvice(
       const ask = openAsks[index];
       if (ask === undefined) break;
       lines.push(
-        `You still have an open ask on ${key}: "${ask.question.slice(0, 80)}" (${ask.id}). Still needed? See the \`using-dispatch\` skill.`
+        `You still have an open ask on ${key}: "${cutText(ask.question, 80)}" (${ask.id}). Still needed? See the \`using-dispatch\` skill.`
       );
     }
   }
@@ -171,7 +172,7 @@ export function renderAdvice(
 
   for (const ask of advice.answered_asks_reverting ?? []) {
     lines.push(
-      `This edit changed what the answered ask ${ask.id} asks: "${ask.question.slice(0, 80)}". ` +
+      `This edit changed what the answered ask ${ask.id} asks: "${cutText(ask.question, 80)}". ` +
         "Dispatch writes back what the person answered when the document next settles, so this change does not last. A different question needs a new ask."
     );
   }
@@ -199,7 +200,7 @@ export function renderAdvice(
   if (cadence !== undefined && opts.legionRunsIssue !== true) {
     const middle =
       cadence >= 6
-        ? "Stop posting here until a human replies. Their reply ends this: post then what you held back."
+        ? "Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back."
         : "Progress ledger or scratchpad? If so, stop.";
     const sent = cadence === SESSION_WRITES_SINCE_HUMAN_MAX ? `${cadence} or more` : `${cadence}`;
     lines.push(

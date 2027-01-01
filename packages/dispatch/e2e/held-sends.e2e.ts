@@ -3,7 +3,7 @@ import { agentRow, openAgents, plannerSession, seedAgents, setLiveSessions } fro
 import { createComment, createIssue, createProject } from "./api";
 import { pressFaults } from "./design-audits";
 import { openFromSidebar } from "./editor";
-import { readPresses } from "./press-areas";
+import { expectClearPresses } from "./press-areas";
 import { refuseLabelSave } from "./refused-label-write";
 import {
   answeredPost,
@@ -179,7 +179,11 @@ test("a thread's own reply refused after the reader left it past the deadline is
     await refused;
 
     await openThread();
-    await expect(form.getByText(refusedText)).toBeVisible();
+    await expect(
+      form.getByText(
+        `Dispatch has not confirmed your comment: it may have been posted. Dispatch's last answer: "${WRITE_REFUSED.error}".`
+      )
+    ).toBeVisible();
     await expect(field).toHaveValue("Reply past the deadline");
     await expect(field).toBeEnabled();
   } finally {
@@ -263,10 +267,7 @@ test("on a touch screen each Discard on the sign-in page takes a whole 44 px pre
       .getByRole("region", { name: "Kept changes" })
       .getByRole("button", { exact: true, name: "Discard" });
     await expect(discards).toHaveCount(issues.length);
-    for (const { faults, press } of await readPresses(discards)) {
-      expect.soft(Math.min(press.height, press.width)).toBeGreaterThanOrEqual(44);
-      expect.soft(faults).toEqual([]);
-    }
+    await expectClearPresses(discards, "on the sign-in page");
   } finally {
     await context.close();
   }

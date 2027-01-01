@@ -114,7 +114,8 @@ test("issue header closes an issue and reopens it into Backlog", async ({ browse
     await page.getByRole("button", { name: "Board" }).click();
     await expect(page.getByRole("region", { name: "Done (collapsed)" })).toContainText("1");
     await page.getByRole("button", { name: "Show Icebox and Done" }).click();
-    const done = page.getByRole("region", { name: "Done" });
+    const done = page.getByRole("region", { name: "Done", exact: true });
+    await done.scrollIntoViewIfNeeded();
     await expect(
       done.getByRole("article", { name: `${issue.key} Close from the header` })
     ).toBeVisible();
@@ -616,7 +617,7 @@ test("Back keeps a pending question visible while the previous document's ask re
     await expect(answeredCard).toHaveCount(0);
 
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationAsk = viewPanel(page, "All").getByTestId(`ask-${answer.id}`);
+    const conversationAsk = viewPanel(page, "Conversation").getByTestId(`ask-${answer.id}`);
     await expect(conversationAsk).toHaveCount(1);
     await expect(conversationAsk).toContainText("Answered by");
     await expect(pendingCard).toBeVisible();
@@ -970,7 +971,7 @@ test("a quote-anchored ask identifies its document in the margin and Conversatio
     await expect(marginCard).toContainText("quoted passage");
 
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationCard = viewPanel(page, "All").getByTestId(`ask-${ask.id}`);
+    const conversationCard = viewPanel(page, "Conversation").getByTestId(`ask-${ask.id}`);
     await expect(conversationCard.getByRole("link", { name: "spec.md" })).toHaveAttribute(
       "href",
       documentHref
@@ -1009,14 +1010,14 @@ test("closing an issue removes its asks from the inbox and pinning stays private
     await page.getByRole("button", { name: "Pin issue" }).click();
     await expect(page.getByRole("button", { name: "Unpin issue" })).toBeEnabled();
     await page.reload();
-    await expect(page.getByRole("heading", { name: "Pinned" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toBeVisible();
     const bob = await asUser(browser, "bob");
     const bobPage = await bob.newPage();
     try {
       await bobPage.goto("/?assignee=everyone");
       await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(1);
       await expect(bobPage.getByText("First ask", { exact: true })).toHaveCount(0);
-      await expect(bobPage.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+      await expect(bobPage.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
     } finally {
       await bob.close();
     }
@@ -1268,7 +1269,7 @@ test("issue header keeps each group whole, its properties in Details, and the wh
 });
 
 // SLOW(>=2s): a cold load of the spec, and a tap that opens the picker before one that leaves it
-test("on a touch screen 1280 px wide, the version picker takes a tap just over it, and the tab or view button above keeps its own edge", async ({
+test("on a touch screen 1280 px wide, the version picker takes a tap just over it, and the tab above keeps its own edge", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1289,22 +1290,13 @@ test("on a touch screen 1280 px wide, the version picker takes a tap just over i
     await page.keyboard.press("Escape");
     await expect(picker).toHaveAttribute("aria-expanded", "false");
 
-    const controls = [
-      ...(await page.getByTestId("issue-tabs").getByRole("tab").all()).map((control) => ({
-        control,
-        state: "aria-selected",
-      })),
-      ...(
-        await page.getByRole("group", { exact: true, name: "View" }).getByRole("button").all()
-      ).map((control) => ({ control, state: "aria-pressed" })),
-    ];
-    let over: (typeof controls)[number] | undefined;
+    let over: Locator | undefined;
     let tab: { height: number; width: number; x: number; y: number } | null = null;
-    for (const candidate of controls) {
-      const edge = await candidate.control.boundingBox();
+    for (const candidate of await page.getByTestId("issue-tabs").getByRole("tab").all()) {
+      const edge = await candidate.boundingBox();
       if (
         edge === null ||
-        (await candidate.control.getAttribute(candidate.state)) === "true" ||
+        (await candidate.getAttribute("aria-selected")) === "true" ||
         edge.y + edge.height > box.y ||
         Math.min(edge.x + edge.width, box.x + box.width) <= Math.max(edge.x, box.x) ||
         (tab !== null && edge.y + edge.height <= tab.y + tab.height)
@@ -1315,12 +1307,12 @@ test("on a touch screen 1280 px wide, the version picker takes a tap just over i
       tab = edge;
     }
     if (over === undefined || tab === null) {
-      throw new Error("no tab or view button stands over the picker");
+      throw new Error("no tab stands over the picker");
     }
     const left = Math.max(tab.x, box.x);
     const right = Math.min(tab.x + tab.width, box.x + box.width);
     await page.touchscreen.tap((left + right) / 2, tab.y + tab.height - 1);
-    await expect(over.control).toHaveAttribute(over.state, "true");
+    await expect(over).toHaveAttribute("aria-selected", "true");
   } finally {
     await context.close();
   }
@@ -1520,7 +1512,7 @@ test("Enter in the title's editor, and a click outside it, close it and leave th
     await page.keyboard.press("t");
     await expect(page.getByTestId("chord-indicator")).toHaveText(/t/);
     await page.keyboard.press("c");
-    await expectView(page, "All");
+    await expectView(page, "Conversation");
 
     await typeTitle("Saved by a click outside");
     await header.getByText(issue.key, { exact: true }).click();
@@ -1611,17 +1603,17 @@ test("by touch, the box of a one-line title is 44 px high and its words stay whe
         });
         const opener =
           kind === "issue" ? header.getByRole("button", { name: "Edit title" }) : heading;
-        const heightAt = async (width: number) => {
-          await page.setViewportSize({ height: 900, width });
+        const heightAt = async (width: number, height = 900) => {
+          await page.setViewportSize({ height, width });
           await expect(heading).toBeVisible();
           const closed = await place(heading);
           await opener.click();
           await expect(editor).toBeFocused();
-          const height = hasTouch ? Math.max(44, closed.height) : closed.height;
+          const boxHeight = hasTouch ? Math.max(44, closed.height) : closed.height;
           expect(
             await place(editor),
             `the box of the ${kind}'s title at ${width} px, touch ${hasTouch}`
-          ).toEqual({ ...closed, height });
+          ).toEqual({ ...closed, height: boxHeight });
           await page.keyboard.press("Enter");
           await expect(editor).toHaveCount(0);
           return closed.height;
@@ -1629,7 +1621,7 @@ test("by touch, the box of a one-line title is 44 px high and its words stay whe
         expect(await heightAt(390)).toBe(38);
         expect(await heightAt(1024)).toBe(30);
         await setDefaultFont(page, 32);
-        expect(await heightAt(280)).toBeGreaterThan(44);
+        expect(await heightAt(280, 1200)).toBeGreaterThan(44);
         await page.close();
       }
     } finally {

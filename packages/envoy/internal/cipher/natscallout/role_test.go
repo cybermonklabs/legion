@@ -117,12 +117,8 @@ func startChangedRoleHub(t *testing.T, change func(natsgrant.Permissions) natsgr
 	settings := serviceSettings(t, url, keys).withReplica(replicaBudget(patientTimeout(t)))
 	settings.Services = roleServices(t)
 	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken}
-	if at := slices.IndexFunc(sessions, func(s *session) bool { return s.answer.Path.Path == string(sessionpath.Native) }); at >= 0 {
-		contextID := roleContextID(t, sessions[at])
-		deps.Paths, deps.Lists = onPath(sessionpath.Native), listAnswer("a-list", nil, nil)
-		deps.NativeGrant = func(session string) (natsgrant.Permissions, error) {
-			return natsgrant.NativeSession(session, contextID)
-		}
+	if slices.ContainsFunc(sessions, func(s *session) bool { return s.answer.Path.Path == string(sessionpath.Native) }) {
+		deps.Paths, deps.Lists, deps.NativeGrant = onPath(sessionpath.Native), listAnswer("a-list", nil, nil), natsgrant.NativeSession
 	}
 	startServiceWith(t, settings, deps,
 		func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
@@ -250,6 +246,31 @@ func TestASessionPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {
 		moved.answer.Path.Path = string(sessionpath.Native)
 		publishesItsOwnSendAlone(t, &moved, func(t *testing.T, hub roleHub) *nats.Conn { return hub.session(t, &moved) }, own, targets)
 	})
+}
+
+func TestASessionGetsInWithTheRoleSendOfItsOwnWord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		by   func(testing.TB) *session
+	}{
+		{"person", func(t testing.TB) *session { return newSession(t, "ses_a", 15*time.Minute) }},
+		{"program", func(t testing.TB) *session { return newJobSession(t, "ses_a", 15*time.Minute, "named", "INFRA") }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sends := map[string]string{}
+			for _, word := range []string{native.TokenMemberFull, native.TokenMemberLimited, ""} {
+				s := row.by(t).saysMember(t, word)
+				decision, err := Decide(t.Context(), Deps{Introspect: introspector(s)}, nil, s.request(t, "nonce"))
+				require.NoError(t, err, "the word %q", word)
+				require.Equal(t, sessionAnswer(t, s), decision.Grant, "the word %q", word)
+				own, _ := roleSubjects(t, s)
+				require.NotContains(t, sends, own, "two words have one role send")
+				sends[own] = word
+			}
+		})
+	}
 }
 
 func TestDispatchPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {

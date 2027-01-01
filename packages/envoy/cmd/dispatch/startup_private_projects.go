@@ -35,7 +35,7 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	state.runner.startJob(jobPrivateProjects, func() {
 		state.privateProjects.Run(state.ctx)
 	})
-	return func() { closeNATSOnExit(clock.Real(), "private-projects", bucket.Close) }
+	return func() { closeNATSOnExit(clock.Real(), natsExitClient{"private-projects", bucket.Close}) }
 }
 
 func (state *startupState) awaitPrivateListed(ctx context.Context, project string) (visibility string, err error) {
@@ -46,7 +46,7 @@ func (state *startupState) awaitPrivateListed(ctx context.Context, project strin
 }
 
 func (state *startupState) connectPrivateProjects() (*envoybus.PrivateProjects, error) {
-	return envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsTries.After(state.natsClient))
+	return envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsLogger(), state.natsTries.After(state.natsClient))
 }
 
 func (state *startupState) awaitPrivateProjects() {

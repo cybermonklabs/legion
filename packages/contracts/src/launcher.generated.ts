@@ -42,8 +42,8 @@ export const LAUNCHER_REPEAT_AFTER_MS = 30000;
 export const LAUNCHER_STOP_TIMEOUT_MS = 3500;
 
 /**
- * How long the launcher waits for the daemon, before it answers start-task with wait, and
- * declare-wait with saved. The dispatch command waits a little longer than this.
+ * How long the launcher waits for the daemon, before it answers start-task with wait. The dispatch
+ * command waits a little longer than this.
  */
 export const LAUNCHER_DAEMON_TIMEOUT_MS = 30000;
 
@@ -505,26 +505,9 @@ export type LauncherNoTask = z.infer<typeof LauncherNoTaskSchema>;
 
 /** An answer to declare-wait. */
 export const LauncherDeclareWaitAnswerSchema = /* @__PURE__ */ lazySchema("LauncherDeclareWaitAnswerSchema", () =>
-  z.union([LauncherWaitAnsweredSchema, LauncherWaitSavedSchema, LauncherWaitRefusedSchema, LauncherVersionRefusedSchema])
+  z.union([LauncherWaitSavedSchema, LauncherWaitRefusedSchema, LauncherVersionRefusedSchema])
 );
 export type LauncherDeclareWaitAnswer = z.infer<typeof LauncherDeclareWaitAnswerSchema>;
-
-/**
- * Dispatch's final answer to the wait, from a launcher that still passes the wait on itself before
- * it answers. It goes away when the launcher answers saved at once. No command may rely on it.
- */
-export const LauncherWaitAnsweredSchema = /* @__PURE__ */ lazySchema("LauncherWaitAnsweredSchema", () =>
-  z.object({
-    /** The request that this answers. */
-    id: z.string(),
-    state: z.literal("answered"),
-    /** The HTTP status of the answer. */
-    status: z.number().int(),
-    /** The exact text of the answer. */
-    body: z.string(),
-  })
-);
-export type LauncherWaitAnswered = z.infer<typeof LauncherWaitAnsweredSchema>;
 
 /**
  * The launcher has read the file. It says so at once, because it asks nobody. That does not mean
@@ -625,10 +608,18 @@ export const LauncherSavedReportSchema = /* @__PURE__ */ lazySchema("LauncherSav
     /** The session of that launch. */
     session: z.string(),
     /**
-     * The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. The launcher
-     * sends the requests of one launch in the order of this time.
+     * The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. It gives the
+     * order only between two files without a number or with the same one.
      */
     saved_at: z.iso.datetime({ offset: true }).regex(/T\d{2}:\d{2}:\d{2}/),
+    /**
+     * The place of this request in the order of the saves: one more than the greatest number in the
+     * directory at the save, and 1 in an empty one. A later request of a launch ends the waits before
+     * it, and the launcher sends requests in this order, which no step of the clock changes. Two
+     * commands that save at the same moment can take the same number. A file without one comes before
+     * each file that has one.
+     */
+    number: z.number().int().min(1).optional(),
   })
 );
 export type LauncherSavedReport = z.infer<typeof LauncherSavedReportSchema>;
@@ -641,7 +632,9 @@ export type LauncherSavedReport = z.infer<typeof LauncherSavedReportSchema>;
  *
  * Only a wait of the launch that declared it holds, and no later launch sends it. The launcher does
  * not send a wait when a later wait or report of the same launch is saved, or when its wake_at is
- * over.
+ * over. It does not send a wait with own_job after the run has ended. The next start of the agent
+ * waits for the answer to a report and for none to a wait, so when the launcher itself dies before
+ * that answer, a new launch can begin before Dispatch has the wait.
  */
 export const LauncherSavedWaitSchema = /* @__PURE__ */ lazySchema("LauncherSavedWaitSchema", () =>
   z.object({
@@ -666,9 +659,8 @@ export const LauncherSavedWaitSchema = /* @__PURE__ */ lazySchema("LauncherSaved
      */
     body: z.string(),
     /**
-     * Whether the agent waits for a job of its own in this pod. The launcher reads it, and Dispatch
-     * does not get it. Such a wait keeps the pod awake, holds a planned replacement of the pod back for
-     * a limited time, and ends when the pod is replaced.
+     * Whether the agent waits for a job of its own in this pod. The launcher reads it here and not in
+     * the body. Such a wait is over when the program of the agent ends, because the job ends with it.
      */
     own_job: z.boolean(),
     /** The key of the issue of the task, as task_issue in the answer to agent. */
@@ -685,10 +677,18 @@ export const LauncherSavedWaitSchema = /* @__PURE__ */ lazySchema("LauncherSaved
      */
     session: z.string(),
     /**
-     * The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. The launcher
-     * sends the requests of one launch in the order of this time.
+     * The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. It gives the
+     * order only between two files without a number or with the same one.
      */
     saved_at: z.iso.datetime({ offset: true }).regex(/T\d{2}:\d{2}:\d{2}/),
+    /**
+     * The place of this request in the order of the saves: one more than the greatest number in the
+     * directory at the save, and 1 in an empty one. A later request of a launch ends the waits before
+     * it, and the launcher sends requests in this order, which no step of the clock changes. Two
+     * commands that save at the same moment can take the same number. A file without one comes before
+     * each file that has one.
+     */
+    number: z.number().int().min(1).optional(),
   })
 );
 export type LauncherSavedWait = z.infer<typeof LauncherSavedWaitSchema>;

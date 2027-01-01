@@ -2,204 +2,19 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/testexec"
 )
-
-const (
-	nextOther = "20261209000000_baseline.up.sql"
-	nextNewer = "20261211000000_baseline.up.sql"
-	newer     = "20261203000000_newer.up.sql"
-	own       = "20261212000000_own.up.sql"
-)
-
-var covered = crafted{nextA: "select 1;\n", nextB: "select 2;\n"}
-
-type baselinedCheckout struct {
-	*cutCheckout
-	others *scratchRepo
-}
-
-func newBaselinedCheckout(t *testing.T) *baselinedCheckout {
-	t.Helper()
-	repo := newScratchRepo(t)
-	c := &baselinedCheckout{cutCheckout: &cutCheckout{scratchRepo: repo}}
-	repo.commit(covered)
-	c.set = covered.with(crafted{nextOlder: c.baseline()})
-	repo.hold(pinsPath, "{}\n")
-	repo.hold(calibration.Path, string(recordOf(nextOlder, 1, 1_000_000).Text()))
-	repo.hold(workflowPath, nextWorkflow)
-	repo.hold(storeBuildPath, nextStoreBuild)
-	repo.hold("bazel/postgres/extensions.bzl", "18.7\n")
-	repo.setMain(repo.commit(c.set))
-	c.others = repo.clone()
-	return c
-}
-
-func (c *baselinedCheckout) baseline() string {
-	return c.baselineFrom(c.git("rev-list", "--max-parents=0", "HEAD"), covered)
-}
-
-func (c *baselinedCheckout) baselineFrom(source string, set crafted) string {
-	text := baselineOver(c.t, set, slices.Collect(maps.Keys(set))...)
-	return strings.NewReplacer(strings.Repeat("a", 40), source, strings.Repeat("b", 40), c.git("rev-list", "--max-parents=0", "HEAD")).Replace(text)
-}
-
-func (c *baselinedCheckout) rightPins() string {
-	c.t.Helper()
-	set, err := store.LoadMigrations(os.DirFS(filepath.Join(c.dir, filepath.FromSlash(migrationsPath))))
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	pins, err := pinsText(context.Background(), c.dir, set)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	return string(pins)
-}
-
-func (c *baselinedCheckout) read(name string) string {
-	c.t.Helper()
-	text, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(name)))
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	return string(text)
-}
-
-func (c *baselinedCheckout) lose(name string) {
-	c.t.Helper()
-	if err := os.Remove(filepath.Join(c.dir, filepath.FromSlash(name))); err != nil {
-		c.t.Fatal(err)
-	}
-}
-
-func (c *baselinedCheckout) onBranch() {
-	c.t.Helper()
-	c.git("switch", "-q", "--create", "next-baseline")
-}
-
-func (c *baselinedCheckout) begin(name string) {
-	c.t.Helper()
-	c.hold(migrationsPath+"/"+name, c.baseline())
-	c.hold(pinsPath, c.rightPins())
-}
-
-func (c *baselinedCheckout) calibrated(name string) {
-	c.t.Helper()
-	c.hold(calibration.Path, string(recordOf(name, 1, 500_000).Text()))
-}
-
-func (c *baselinedCheckout) committed() {
-	c.t.Helper()
-	c.git("add", "-A")
-	c.git("commit", "-q", "-m", "the work so far")
-}
-
-func (c *baselinedCheckout) mainGets(more crafted) {
-	c.t.Helper()
-	c.set = c.set.with(more)
-	c.others.setMain(c.others.commit(c.set))
-}
-
-func (c *baselinedCheckout) mainGetsBaseline(name string) {
-	c.t.Helper()
-	c.others.hold(pinsPath, "{\"main\": \""+name+"\", \"of\": \"another cut\"}\n")
-	c.others.hold(calibration.Path, string(recordOf(name, 7, 600_000).Text()))
-	c.mainGets(crafted{name: c.baselineFrom(c.others.git("rev-parse", "HEAD"), covered)})
-}
-
-func (c *baselinedCheckout) merges(args ...string) {
-	c.t.Helper()
-	c.git("fetch", "-q", "origin", "main")
-	merge := exec.Command("git", append([]string{"-c", "user.name=ACME", "-c", "user.email=ci@example.com", "merge", "--quiet"}, append(args, "FETCH_HEAD")...)...)
-	merge.Dir = c.dir
-	if out, err := merge.CombinedOutput(); err != nil && !strings.Contains(string(out), "CONFLICT") {
-		c.t.Fatalf("git merge %q: %v\n%s", args, err, out)
-	}
-}
-
-func (c *baselinedCheckout) inNewCheckout() *cutCheckout {
-	c.t.Helper()
-	trees := strings.Split(c.git("worktree", "list", "--porcelain"), "\n\n")
-	dir, _, _ := strings.Cut(strings.TrimPrefix(trees[len(trees)-1], "worktree "), "\n")
-	if len(trees) != 2 || filepath.Dir(dir) != filepath.Dir(c.dir) {
-		c.t.Fatalf("the printed lines left the checkouts %q; want one more beside the first", trees)
-	}
-	return &cutCheckout{scratchRepo: &scratchRepo{t: c.t, dir: dir, origin: c.origin}}
-}
-
-const nextReads = "production: the list of the deployment, read at 2026-12-10T00:00:00Z"
-
-func (r *scratchRepo) runLines(text string, commands ...string) (printed string) {
-	r.t.Helper()
-	tmp := r.t.TempDir()
-	for name, text := range map[string]string{"next-baseline-rows/reads.txt": nextReads, "next-baseline-server/data/PG_VERSION": "18\n"} {
-		file := filepath.Join(tmp, filepath.FromSlash(name))
-		if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, []byte(text), 0o644)); err != nil {
-			r.t.Fatal(err)
-		}
-	}
-	for _, command := range commands {
-		command, fails := strings.CutPrefix(command, "!")
-		_, after, found := strings.Cut(text, "\n     "+command)
-		if !found {
-			r.t.Fatalf("the output prints no line that starts with %q", command)
-		}
-		lines := command
-		for line := range strings.Lines(after) {
-			if lines += line; !strings.HasSuffix(line, "&&\n") {
-				break
-			}
-		}
-		shell := exec.Command("sh", "-ec", lines)
-		shell.Dir = r.dir
-		shell.Env = append(os.Environ(), "TMPDIR="+tmp, "GIT_AUTHOR_NAME=ACME", "GIT_AUTHOR_EMAIL=ci@example.com", "GIT_COMMITTER_NAME=ACME", "GIT_COMMITTER_EMAIL=ci@example.com")
-		out, err := shell.CombinedOutput()
-		if (err != nil) != fails {
-			r.t.Fatalf("the printed lines %q ended with %v\n%s", lines, err, out)
-		}
-		printed = string(out)
-	}
-	return printed
-}
-
-var stepNumber = regexp.MustCompile(`(?m)^\d+\. `)
-
-func firstStepLeft(text string) string {
-	for _, step := range stepNumber.Split(text, -1)[1:] {
-		if !strings.HasPrefix(step, "This step is done") {
-			return step
-		}
-	}
-	return ""
-}
-
-func (c *baselinedCheckout) calibratedCut() {
-	c.t.Helper()
-	c.onBranch()
-	c.begin(nextName)
-	c.calibrated(nextName)
-	c.committed()
-}
-
-func edited(name, text string) crafted {
-	return crafted{name: "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(covered[name])) + "\n" + text}
-}
 
 func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 	t.Parallel()
@@ -330,7 +145,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 				c.others.hold(workflowPath, strings.Replace(nextWorkflow, nextRunner, "faster-runner", 1))
 				c.mainGets(crafted{newer: "select 3;\n"})
 			},
-			first: mergeMain, says: []string{"main has no change to a statement", "     " + workflowPath, "--calibrate", "gh pr edit", "in the calibration of main: 1000000"},
+			first: mergeMain, says: []string{"main has no change to a statement", "     " + workflowPath, "measure the ratio ciOverReference again", "gh pr edit", "in the calibration of main: 1000000"},
 			not:  []string{"this step does not use", "The calibration stays valid", "bazel/postgres/extensions.bzl", "only comments in"},
 			runs: []string{"git merge"}, then: addEntry,
 		},
@@ -366,16 +181,6 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			},
 			first: mergeMain, not: []string{"The calibration of main is of", "the calibration of main: "},
 			runs: []string{"!git merge", "git checkout --ours", "git commit --no-edit"}, then: addEntry,
-		},
-		{
-			name: "a calibrated cut that merged the change of the machine class",
-			state: func(c *baselinedCheckout) {
-				c.calibratedCut()
-				c.others.hold(workflowPath, strings.Replace(nextWorkflow, nextRunner, "faster-runner", 1))
-				c.mainGets(crafted{newer: "select 4;\n"})
-				c.git("pull", "-q", "--no-rebase", "origin", "main")
-			},
-			first: addEntry, says: []string{"     " + workflowPath, "--calibrate"}, not: []string{"     git merge "},
 		},
 		{
 			name: "a cut that began after main changed the machine class, and no commit holds its calibration",
@@ -528,6 +333,108 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			runs: []string{"git -c core.editor=true rebase"}, then: addEntry,
 		},
 		{
+			name: "a rebase that stops in a merge, and a migration of the branch",
+			state: func(c *baselinedCheckout) {
+				const file = storeDir + "/store.go"
+				c.git("switch", "-q", "--force-create", "a-side")
+				c.hold(file, "// of the side\n")
+				c.committed()
+				c.git("switch", "-q", "--force-create", "a-branch", "main")
+				c.hold(file, "// of the branch\n")
+				c.hold(migrationsPath+"/"+own, "select 5;\n")
+				c.committed()
+				merge := exec.Command("git", "-c", "user.name=ACME", "-c", "user.email=ci@example.com", "merge", "-q", "--strategy-option=ours", "--no-edit", "a-side")
+				merge.Dir = c.dir
+				if out, err := merge.CombinedOutput(); err != nil {
+					c.t.Fatalf("merge the side: %v\n%s", err, out)
+				}
+				c.mainGets(crafted{newer: "select 3;\n"})
+				c.git("fetch", "-q", "origin", "main")
+				rebase := exec.Command("git", "-c", "user.name=ACME", "-c", "user.email=ci@example.com", "rebase", "-q", "--rebase-merges", "FETCH_HEAD")
+				rebase.Dir = c.dir
+				if out, err := rebase.CombinedOutput(); err == nil {
+					c.t.Fatalf("the rebase has no conflict\n%s", out)
+				}
+				if _, err := os.Stat(filepath.Join(c.dir, ".git", "MERGE_HEAD")); err != nil {
+					c.t.Fatalf("the rebase does not stop in a merge: %v", err)
+				}
+				c.hold(file, "// of both\n")
+				c.git("add", file)
+			},
+			code: exitNoAnswer, first: noRebase, says: []string{"2. --database-url", "3. --recorded"}, not: []string{"     git merge ", noMerge},
+			runs: []string{"git -c core.editor=true rebase"}, then: "A cut starts from the migrations of main", thenCode: exitNoAnswer,
+		},
+		{
+			name: "a calibrated cut, and main gave a file that it covers another name",
+			state: func(c *baselinedCheckout) {
+				later := crafted{newer: "select 3;\n"}
+				c.onBranch()
+				c.mainGets(later)
+				c.merges()
+				c.hold(migrationsPath+"/"+nextName, c.baselineFrom(c.git("rev-parse", "HEAD"), covered.with(later)))
+				c.hold(pinsPath, c.rightPins())
+				c.calibrated(nextName)
+				c.committed()
+				delete(c.set, newer)
+				c.mainGets(crafted{strings.Replace(newer, "newer", "renamed", 1): "select 3;\n"})
+			},
+			first: mergeMain, says: []string{"main changed a statement in these files", "     " + migrationsPath + "/" + newer + "\n"},
+		},
+		{
+			name: "a calibrated cut, and main deleted the files that it covers",
+			state: func(c *baselinedCheckout) {
+				c.calibratedCut()
+				c.set = c.set.without(nextA, nextB)
+				c.mainGets(nil)
+			},
+			first: mergeMain, not: []string{"main changed a statement", nextA, nextB},
+			runs: []string{"git merge"}, then: addEntry,
+		},
+		{
+			name: "a calibrated cut, and main deleted a migration that no baseline covers",
+			state: func(c *baselinedCheckout) {
+				c.calibratedCut()
+				c.mainGets(crafted{newer: "select 3;\n"})
+				c.set = c.set.without(newer)
+				c.mainGets(nil)
+			},
+			code: exitNoAnswer, says: []string{migrationsPath + "/" + newer, "main must get"}, not: []string{nextA, nextB},
+		},
+		{
+			name: "a cut over a file whose older name its replaces line gives, and main changed a statement of that file",
+			state: func(c *baselinedCheckout) {
+				renamed := strings.Replace(newer, "newer", "renamed", 1)
+				replaces := func(name, text string) string {
+					return "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(text)) + "\n"
+				}
+				first := replaces(newer, "select 3;\n")
+				later := crafted{renamed: first + "select 3;\n"}
+				c.onBranch()
+				c.mainGets(later)
+				c.merges()
+				c.hold(migrationsPath+"/"+nextName, c.baselineFrom(c.git("rev-parse", "HEAD"), covered.with(later)))
+				c.hold(pinsPath, c.rightPins())
+				c.calibrated(nextName)
+				c.committed()
+				c.mainGets(crafted{renamed: first + replaces(renamed, later[renamed]) + "select 4;\n"})
+			},
+			first: mergeMain, says: []string{"main changed a statement in these files", "     " + migrationsPath + "/" + strings.Replace(newer, "newer", "renamed", 1) + "\n"},
+		},
+		{
+			name: "a cut with no calibration, and main changed a statement that it covers",
+			state: func(c *baselinedCheckout) {
+				c.onBranch()
+				c.begin(nextName)
+				c.mainGets(edited(nextA, "select 3;\n").with(edited(nextB, "select /* a comment */ 2;\n")))
+			},
+			first: commitCut, says: []string{"before the calibration", "     " + migrationsPath + "/" + nextA + "\n", "undo this cut"}, not: []string{nextB},
+		},
+		{
+			name:  "a file among the migrations that is no SQL",
+			state: func(c *baselinedCheckout) { c.hold(migrationsPath+"/.DS_Store", "of a file manager\n") },
+			code:  exitNoAnswer, first: noServer, not: []string{".DS_Store", "has others"},
+		},
+		{
 			name: "a cut has begun, and origin does not answer",
 			state: func(c *baselinedCheckout) {
 				c.onBranch()
@@ -540,7 +447,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			name:  "origin does not answer a new cut",
 			state: unreachable,
 			code:  exitNoAnswer, first: noAnswer,
-			says: []string{"GIT_TERMINAL_PROMPT=0 git fetch origin +refs/heads/main:refs/remotes/origin/main '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'", "do only this step", "2. --database-url", "3. --recorded"},
+			says: []string{"Run the fetch by hand, and correct what it reports:\n     GIT_TERMINAL_PROMPT=0 git fetch origin +refs/heads/main:refs/remotes/origin/main '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'", "do only this step", "2. --database-url", "3. --recorded", "Then run this command from the root of the checkout, with one --recorded for each database:\n     " + calibration.CutCommand + " --database-url <URL> --recorded <name>=<file>\n"},
 			not:  []string{"canary-word", "127.0.0.1:1/", "begins a new cut"},
 		},
 
@@ -593,6 +500,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			}
 			if row.mergeFirst {
 				requireWords(t, stdout, "A merge is not complete")
+				requireNoWords(t, stdout, "undo", "git rm")
 			}
 			if first := firstStepLeft(stdout + stderr); !strings.HasPrefix(first, row.then) || row.then == "" && first != "" {
 				t.Errorf("after the printed lines, the first step is %q; want %q", first, row.then)
@@ -673,6 +581,18 @@ func TestTheChangesOfTheMachineAreThoseSinceTheCalibration(t *testing.T) {
 			faster(c)
 			c.merges()
 		}, nil},
+		{"a rebase after the calibration brought the change", func(c *baselinedCheckout) {
+			c.calibratedCut()
+			c.others.hold(workflowPath, strings.Replace(nextWorkflow, nextRunner, "faster-runner", 1))
+			later := exec.Command("git", "-c", "user.name=ACME", "-c", "user.email=ci@example.com", "commit", "-q", "--all", "-m", "the class of another machine")
+			later.Dir, later.Env = c.others.dir, append(os.Environ(), "GIT_COMMITTER_DATE=2037-01-01T00:00:00Z")
+			if out, err := later.CombinedOutput(); err != nil {
+				c.t.Fatalf("commit the class of another machine: %v\n%s", err, out)
+			}
+			c.others.setMain(c.others.git("rev-parse", "HEAD"))
+			c.git("fetch", "-q", "origin", "main")
+			c.git("rebase", "-q", "FETCH_HEAD")
+		}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -730,7 +650,7 @@ func TestThePrintedCommitsLeaveOtherStagedWork(t *testing.T) {
 	_, stdout, _ := c.run()
 	_, entry, _ := strings.Cut(stdout, "     issue=<issue>\n")
 	entry, _, _ = strings.Cut(entry, "\n\n")
-	lines := exec.Command("sh", "-ec", "issue=EXAMPLE-1\n"+entry)
+	lines := exec.Command("sh", "-euc", "issue=EXAMPLE-1\n"+entry)
 	lines.Dir = c.dir
 	lines.Env = append(os.Environ(), "GIT_AUTHOR_NAME=ACME", "GIT_AUTHOR_EMAIL=ci@example.com", "GIT_COMMITTER_NAME=ACME", "GIT_COMMITTER_EMAIL=ci@example.com")
 	if out, err := lines.CombinedOutput(); err != nil {
@@ -771,6 +691,11 @@ func TestTheUndoOfACutLeavesTheFilesOfMain(t *testing.T) {
 			c.begin(nextName)
 		}, []string{"git rm ", "rm -f ", "git checkout "}},
 		{"a commit holds the cut and its calibration", (*baselinedCheckout).calibratedCut, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo"}},
+		{"another commit holds its changelog entry", func(c *baselinedCheckout) {
+			c.calibratedCut()
+			c.hold(entriesPath+"/EXAMPLE-1-Changed-20261210-000000.yaml", "kind: Changed\nbody: 'An empty database starts from a newer baseline.'\n")
+			c.committed()
+		}, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -805,16 +730,25 @@ func TestOnlyTheSessionsOwnCommentGivesTheResultOfTheTests(t *testing.T) {
 		ViewerDidAuthor bool   `json:"viewerDidAuthor"`
 	}
 	const failed, passed = "The tests of the new baseline failed at 1111111 in example-run: //example:a_test", "The tests of the new baseline passed at 2222222: example-run"
-	for _, row := range []struct {
+	type reading struct {
 		name     string
 		comments []comment
 		want     string
-	}{
+	}
+	var printed []reading
+	for _, line := range strings.Split(stdout, "gh pr comment --body \"")[1:] {
+		body, _, _ := strings.Cut(line, "\"\n")
+		printed = append(printed, reading{"the comment " + body, []comment{{"The tests of an older baseline.", true}, {body, true}}, body})
+	}
+	if len(printed) != 5 {
+		t.Errorf("the run prints %d comments; want one for each result of the tests", len(printed))
+	}
+	for _, row := range append(printed, []reading{
 		{"no comment", nil, ""},
 		{"the session's own results", []comment{{failed, true}, {passed, true}, {"Another matter.", true}}, passed},
 		{"a result of another login after the session's own", []comment{{failed, true}, {passed, false}}, failed},
 		{"a result of another login alone", []comment{{passed, false}}, ""},
-	} {
+	}...) {
 		text, err := json.Marshal(map[string][]comment{"comments": append([]comment{}, row.comments...)})
 		if err != nil {
 			t.Fatal(err)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Path is the way a session takes its mail.
@@ -57,9 +58,10 @@ type Rules struct {
 	NewSessions Path
 }
 
-// Offers reports whether the stack offers Native to session.
+// Offers reports whether the stack offers Native to session. It never does to a session whose id no
+// subject of Native can name: the hub could give it no rights there.
 func (r Rules) Offers(session string) bool {
-	return r.Offer == Offered && (len(r.OfferedTo) == 0 || slices.Contains(r.OfferedTo, session))
+	return r.Offer == Offered && native.ValidNativeSessionID(session) && (len(r.OfferedTo) == 0 || slices.Contains(r.OfferedTo, session))
 }
 
 // Told is what a token names of its session's path: neither where the request gets no field, and no
@@ -121,7 +123,6 @@ func LoginOf(answer oauthwire.Introspection) Login {
 		Session: answer.Session,
 		Holder:  HolderOf(answer.Person, answer.Service),
 		Told:    Told{Path: Path(answer.Path.Path), Problem: Problem(answer.Path.Problem)},
-		Actor:   answer.ActorUID != "",
 	}
 	for _, program := range answer.Path.Programs {
 		login.Programs = append(login.Programs, Path(program))

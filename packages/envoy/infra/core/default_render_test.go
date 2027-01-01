@@ -17,6 +17,8 @@ func rendered(t *testing.T, kind core.UserKind, machineID string, githubWebhook 
 	return grant
 }
 
+var fanoutDenies = []string{"$JS.API.CONSUMER.>", "$JS.ACK.>"}
+
 func defaultRenderInput(t *testing.T) core.Authorization {
 	t.Helper()
 	edge, err := core.EdgePermissions("example-edge", []string{"PRIV"})

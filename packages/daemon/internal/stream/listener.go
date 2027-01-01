@@ -45,7 +45,8 @@ type Options struct {
 	Listen       func(network, address string) (net.Listener, error)
 	Modes        paneuser.Modes
 
-	RecordTaskScopeEnd func(context.Context, claim.Token, uint64, int) error
+	RecordTaskScopeEnd            func(context.Context, claim.Token, uint64, int) error
+	NegotiateModelTotalsOnConnect bool
 }
 
 type Listener struct {
@@ -61,6 +62,7 @@ type Listener struct {
 	accepted          map[net.Conn]struct{}
 	registered        chan struct{}
 	closed            bool
+	shut              chan struct{}
 	launcherInstalled chan struct{}
 	launcherWait      time.Duration
 	launcherWaits     uint64
@@ -68,7 +70,8 @@ type Listener struct {
 	narrowed          bool
 	registrations     uint64
 
-	recordTaskScopeEnd func(context.Context, claim.Token, uint64, int) error
+	recordTaskScopeEnd            func(context.Context, claim.Token, uint64, int) error
+	negotiateModelTotalsOnConnect bool
 
 	wg sync.WaitGroup
 }
@@ -118,11 +121,13 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		conns:             map[claim.Token]*Conn{},
 		accepted:          map[net.Conn]struct{}{},
 		registered:        make(chan struct{}),
+		shut:              make(chan struct{}),
 		launcherInstalled: make(chan struct{}),
 		launcherWait:      launcherWait,
 		started:           time.Now(),
 
-		recordTaskScopeEnd: opts.RecordTaskScopeEnd,
+		recordTaskScopeEnd:            opts.RecordTaskScopeEnd,
+		negotiateModelTotalsOnConnect: opts.NegotiateModelTotalsOnConnect,
 	}
 	if ln != nil {
 		l.wg.Add(1)
@@ -133,6 +138,9 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 }
 
 func (l *Listener) Addr() string { return l.addr }
+
+// Closed is closed once the listener has shut down: from then on no worker and no launcher can connect through it.
+func (l *Listener) Closed() <-chan struct{} { return l.shut }
 
 func (l *Listener) Events() <-chan Event { return l.events.out }
 
@@ -310,6 +318,15 @@ func (l *Listener) serve(nc net.Conn) {
 	if launcher != nil {
 		launcher.ServeLauncher(nc, src, shimwire.NewWriter(nc))
 		return
+	}
+	if l.negotiateModelTotalsOnConnect && conn.modelTotals {
+		l.wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), l.timeout)
+			defer cancel()
+			if err := conn.Negotiate(ctx); err != nil {
+				l.log.Debug("worker-stream: initial model totals negotiation did not finish", "claim", conn.claim, "error", err)
+			}
+		})
 	}
 	conn.read(src)
 	conn.finish()
@@ -499,6 +516,7 @@ func (l *Listener) shutdown() {
 	for nc := range l.accepted {
 		nc.Close()
 	}
+	close(l.shut)
 	l.mu.Unlock()
 	l.wg.Wait()
 	l.events.close()

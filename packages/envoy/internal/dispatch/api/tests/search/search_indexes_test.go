@@ -22,7 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,6 +52,7 @@ type searchIndexWorld struct {
 	*searchAtCutWorld
 	project, comment string
 	cut              asof.Cut
+	lists            searchkit.SearchKeywordListsForTest
 }
 
 func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
@@ -60,6 +62,11 @@ func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	return searchIndexWorld{searchAtCutWorld: w, project: project, comment: comment, cut: cut}
+}
+
+func (w searchIndexWorld) onLists(lists searchkit.SearchKeywordListsForTest) searchIndexWorld {
+	w.lists, w.served.Deps.SearchOneKeywordList, w.served.Deps.SearchOneListRestricted = lists, lists == oneList, lists == oneList
+	return w
 }
 
 func (w searchIndexWorld) query(q, keywordsOnly string) string {
@@ -77,7 +84,8 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 		mark = ""
 	}
 	names := built["search_items_name_bm25"] && built["search_items_name_bm25_issue"] && built["search_items_name_bm25_document"]
-	wantIssue, wantComment := built["search_items_bm25_issue"] || names, built["search_items_bm25_comment"]
+	shared := w.lists == oneList && built[searchkit.SearchBM25IndexForTest]
+	wantIssue, wantComment := built["search_items_bm25_issue"] || names || shared, built["search_items_bm25_comment"] || shared
 	for _, path := range searchIndexPaths {
 		for _, kind := range []string{"", "comment", "issue"} {
 			for _, keywordsOnly := range []string{"true", "false"} {
@@ -102,7 +110,7 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 		}
 	}
 	conditions := apitest.DecodeBody[searchIndexAnswer](t, apitest.SearchRequestOn(t, w.handler, "/api/v1/search", w.query("the -ferry", "true")))
-	if want := built[core.SearchBM25NewestIndexForTest]; conditions.has("issue", w.issue) != want || conditions.Degraded != mark {
+	if want := built[searchkit.SearchBM25NewestIndexForTest]; conditions.has("issue", w.issue) != want || conditions.Degraded != mark {
 		t.Fatalf("%s: a query of conditions alone answered %+v, degraded %q; want the issue %s %t, degraded %q",
 			state, conditions.Results, conditions.Degraded, w.issue, want, mark)
 	}
@@ -151,7 +159,19 @@ func buildSearchIndex(t *testing.T, database *store.Store, index store.SearchInd
 // and answers 200 throughout.
 func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 	t.Parallel()
-	w := newSearchIndexWorld(t, "RIDXB")
+	aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t, kindLists)
+}
+
+// TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuiltOnTheOneKeywordList builds the same indexes with
+// DISPATCH_SEARCH_KEYWORD_LIST=one, where the index over every kind finds the issue and the comment too.
+func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuiltOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t, oneList)
+}
+
+func aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+	t.Helper()
+	w := newSearchIndexWorld(t, "RIDXB").onLists(lists)
 	indexes := store.SearchIndexes()
 	for _, index := range indexes {
 		dropSearchIndex(t, w.database, index.Name)
@@ -175,7 +195,19 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 // there, and the comment once its own index is.
 func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	t.Parallel()
-	w := newSearchIndexWorld(t, "RIDXO")
+	aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t, kindLists)
+}
+
+// TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissingOnTheOneKeywordList drops the same indexes with
+// DISPATCH_SEARCH_KEYWORD_LIST=one, where the index over every kind finds the issue and the comment too.
+func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissingOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t, oneList)
+}
+
+func aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+	t.Helper()
+	w := newSearchIndexWorld(t, "RIDXO").onLists(lists)
 	for _, missing := range store.SearchIndexes() {
 		dropSearchIndex(t, w.database, missing.Name)
 		built := map[string]bool{store.SearchAuthorIndex: true}
@@ -193,11 +225,23 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 // one more match than its candidate depth makes a full-table count distinguishable.
 func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 	t.Parallel()
-	w := newSearchIndexWorld(t, "RIDXL")
+	missingGINCountsOnlyReachableHits(t, kindLists)
+}
+
+// TestMissingGINCountsOnlyReachableHitsOnTheOneKeywordList counts the same hits with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestMissingGINCountsOnlyReachableHitsOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	missingGINCountsOnlyReachableHits(t, oneList)
+}
+
+func missingGINCountsOnlyReachableHits(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+	t.Helper()
+	w := newSearchIndexWorld(t, "RIDXL").onLists(lists)
 	for range contracts.SearchKindDepth {
 		w.searchAtCutWorld.Comment(t, "Orrery calibration")
 	}
-	dropSearchIndex(t, w.database, core.SearchBM25CountIndexForTest)
+	dropSearchIndex(t, w.database, searchkit.SearchBM25CountIndexForTest)
 	query := w.query("orrery", "true") + "&kind=comment&limit=1"
 	answer := apitest.SearchResponseOn(t, w.handler, "/api/v1/search", query)
 	if answer.Total != contracts.SearchKindDepth || answer.Reachable != contracts.SearchKindDepth || answer.TotalCapped {
@@ -209,8 +253,20 @@ func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 // whose text fails an excluded-word condition. The unpaginated count must equal reachable hits.
 func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	t.Parallel()
-	w := newSearchIndexWorld(t, "RIDXC")
-	dropSearchIndex(t, w.database, core.SearchBM25CountIndexForTest)
+	missingGINCountsFusedHitsOnce(t, kindLists)
+}
+
+// TestMissingGINCountsFusedHitsOnceOnTheOneKeywordList counts the same hits with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestMissingGINCountsFusedHitsOnceOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	missingGINCountsFusedHitsOnce(t, oneList)
+}
+
+func missingGINCountsFusedHitsOnce(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+	t.Helper()
+	w := newSearchIndexWorld(t, "RIDXC").onLists(lists)
+	dropSearchIndex(t, w.database, searchkit.SearchBM25CountIndexForTest)
 	ctx := context.Background()
 	if err := api.ServerDrainSearchItemsBeforeSearchForTest(w.served, ctx); err != nil {
 		t.Fatal(err)
@@ -219,10 +275,10 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, err := api.ServerRunKeywordSearchForTest(w.served, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
+	answer, err := api.ServerRunKeywordSearchForTest(w.served, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{
 		Text: w.issue + " -calibration", Project: "RIDXC", OwnKeys: []string{w.issue},
-		Limit: 20, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing,
-	}), core.SearchStatementBoundForTest)
+		Limit: 20, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing, Lists: lists,
+	}), searchkit.SearchStatementBoundForTest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,18 +286,33 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 		answer.Total != 1 || answer.Reachable != 1 || answer.TotalCapped {
 		t.Fatalf("named issue with excluded word: %+v; want one reachable hit counted once", answer)
 	}
+
+	since, until := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	for name, fields := range map[string]searchkit.SearchParametersFieldsForTest{
+		"several projects":            {Projects: []string{"RIDXC", "ELSE"}},
+		"an author and a date window": {Project: "RIDXC", Author: "alice", Since: &since, Until: &until},
+	} {
+		fields.Text, fields.Limit, fields.Viewer, fields.MissingIndexes = "orrery", 20, apitest.EveryProjectViewer, missing
+		answer, err := api.ServerRunKeywordSearchForTest(w.served, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *searchkit.NewSearchParametersForTest(fields), searchkit.SearchStatementBoundForTest)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(answer.Results) == 0 || answer.Total != len(answer.Results) || answer.Reachable != len(answer.Results) {
+			t.Errorf("%s: %+v; want each reachable hit counted once", name, answer)
+		}
+	}
 }
 
 // The persisted search record identifies partial results while an index is missing.
 func TestMissingIndexIsRecorded(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXR")
-	dropSearchIndex(t, w.database, core.SearchBM25CountIndexForTest)
+	dropSearchIndex(t, w.database, searchkit.SearchBM25CountIndexForTest)
 	response := apitest.SearchRequestOn(t, w.handler, "/api/v1/search", w.query("orrery", "true"))
 	id := apitest.SearchIDOf(t, "search with missing index", response)
 	testserver.AwaitBackgroundWrites(t, w.served)
 	record := oneSearchRecord(t, w.database, "id = $1::uuid", id)
-	if !slices.ContainsFunc(record.Steps, func(step core.SearchStepForTest) bool {
+	if !slices.ContainsFunc(record.Steps, func(step searchkit.SearchStepForTest) bool {
 		return step.Name == "search_indexes" && step.Outcome == contracts.SearchDegradedIndexesBuilding
 	}) {
 		t.Fatalf("search record steps %+v do not identify the missing index", record.Steps)
@@ -284,7 +355,7 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		apiMoveSearch.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
+		apisearch.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
 	}()
 	query := url.Values{"q": {"orrery"}, "project": {"RIDXT"}, "keywords_only": {"true"}}.Encode()
 	for try := 1; try <= 2; try++ {
@@ -347,7 +418,7 @@ func TestTheSearchIndexTaskRetriesAtInfoWhileGraphsBuild(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		apiMoveSearch.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
+		apisearch.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
 	}()
 	fake.AwaitArmed(t, "the background build's wait after the try that graph builds stopped", 1)
 	if missing, err := database.MissingSearchIndexes(ctx); err != nil || missing == 0 {
@@ -386,16 +457,16 @@ func TestTheSearchIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		apiMoveSearch.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(records), database, retry)
+		apisearch.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(records), database, retry)
 	}()
 	fake.AwaitArmed(t, "the background build's wait after the round beside S", 1)
 	if found, _ := apitest.IndexStands(t, database, "search_items_kind_written_at"); found {
 		t.Fatal("search_items_kind_written_at stands after the round beside S; want no build started")
 	}
-	if waits := apitest.LinesOf(records, slog.LevelInfo, apiMoveSearch.SearchIndexBuildDeferredLineForTest); len(waits) != 1 {
+	if waits := apitest.LinesOf(records, slog.LevelInfo, apisearch.SearchIndexBuildDeferredLineForTest); len(waits) != 1 {
 		t.Fatalf("the round beside S wrote %d wait lines at INFO; want 1", len(waits))
 	}
-	for _, line := range []string{apiMoveSearch.SearchIndexBuildFailedLineForTest, apiMoveSearch.SearchIndexReadyFailedLineForTest} {
+	for _, line := range []string{apisearch.SearchIndexBuildFailedLineForTest, apisearch.SearchIndexReadyFailedLineForTest} {
 		if failed := apitest.LinesOf(records, slog.LevelError, line); len(failed) != 0 {
 			t.Fatalf("the round beside S wrote %q at ERROR; want no failure", line)
 		}
@@ -406,7 +477,7 @@ func TestTheSearchIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
 	if ready, err := database.SearchIndexesReady(ctx); err != nil || !ready {
 		t.Fatalf("after the background build ended, SearchIndexesReady answered %t, %v; want true", ready, err)
 	}
-	if built := apitest.LinesOf(records, slog.LevelInfo, apiMoveSearch.SearchIndexesBuiltLineForTest); len(built) != 1 {
+	if built := apitest.LinesOf(records, slog.LevelInfo, apisearch.SearchIndexesBuiltLineForTest); len(built) != 1 {
 		t.Fatalf("the task wrote %d built lines; want 1", len(built))
 	}
 }
@@ -449,18 +520,18 @@ func TestTheSearchIndexBuildGetsItsTurnBeforeTheMeaningGraphs(t *testing.T) {
 	}()
 	go func() {
 		defer close(graphsDone)
-		apiMoveSearch.RunMeaningVectorIndexBuildOnForTest(loops, graphs, database, store.GraphBuildBudget{})
+		apisearch.RunMeaningVectorIndexBuildOnForTest(loops, graphs, database, store.GraphBuildBudget{})
 	}()
 	graphs.AwaitArmed(t, "the graph loop's wait after its first pass", 1)
 	if names := standing(); len(names) != 0 {
 		t.Fatalf("after the graph loop's first pass %q stand, want no graph beside a missing search index", names)
 	}
-	if lines := apitest.LinesOf(records, slog.LevelInfo, apiMoveSearch.MeaningVectorIndexBuildDeferredLineForTest); len(lines) != 1 {
+	if lines := apitest.LinesOf(records, slog.LevelInfo, apisearch.MeaningVectorIndexBuildDeferredLineForTest); len(lines) != 1 {
 		t.Errorf("the graph loop's first pass wrote %d lines that it waits, want 1", len(lines))
 	}
 	go func() {
 		defer close(searchDone)
-		apiMoveSearch.RunSearchIndexBuildOnForTest(loops, search, slog.New(records), database, time.Minute)
+		apisearch.RunSearchIndexBuildOnForTest(loops, search, slog.New(records), database, time.Minute)
 	}()
 	testwait.Receive(t, "the search build to end with every index built", searchDone)
 	if names := standing(); !slices.Equal(names, []string{"search_items_kind_written_at"}) {
@@ -517,7 +588,7 @@ func TestAFinishedSearchIndexChangeKeepsNoFirstTry(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				apiMoveSearch.RunSearchIndexBuildOnForTest(ctx, fake, slog.New(&logtest.Recorder{}), second, time.Minute)
+				apisearch.RunSearchIndexBuildOnForTest(ctx, fake, slog.New(&logtest.Recorder{}), second, time.Minute)
 			}()
 			testwait.Receive(t, "the second worker's insert, after its read of the names", arrived)
 			if built, err := database.BuildSearchIndexes(ctx); err != nil || len(built) != 1 {
@@ -573,7 +644,7 @@ func TestTheSearchIndexBuildLoopLogsNoFailureForAGiveWay(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		apiMoveSearch.RunSearchIndexBuildOnForTest(loop, fake, slog.New(records), database, time.Minute)
+		apisearch.RunSearchIndexBuildOnForTest(loop, fake, slog.New(records), database, time.Minute)
 	}()
 	testcleanup.Add(t, func() {
 		stop()

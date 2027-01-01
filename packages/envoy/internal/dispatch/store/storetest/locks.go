@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -180,12 +183,87 @@ func QueuedBehindBackend(ctx context.Context, database *store.Store, holderPID, 
 	return queued, nil
 }
 
-func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answered <-chan T) (T, bool) {
+// CurrentPID answers the backend of a pool's one connection, as it is when it is called (OpenFollowed).
+type CurrentPID func() uint32
+
+// BackendPID is the backend that a wait looks at: one whose connection stays, or the one that CurrentPID
+// answers at each look.
+type BackendPID interface{ uint32 | CurrentPID }
+
+func pidOf[B BackendPID](backend B) uint32 {
+	if current, moves := any(backend).(CurrentPID); moves {
+		return current()
+	}
+	return any(backend).(uint32)
+}
+
+type lentConnection struct {
+	pool atomic.Pointer[pgxpool.Pool]
+	pid  atomic.Uint32
+}
+
+func (l *lentConnection) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	return ctx
+}
+
+func (l *lentConnection) TraceAcquireEnd(_ context.Context, pool *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	if data.Conn != nil && pool == l.pool.Load() {
+		l.pid.Store(data.Conn.PgConn().PID())
+	}
+}
+
+// OpenFollowed opens a pool from config, and answers the backend of the connection that the pool lent last.
+// A pool of one connection opens another, on another backend, after a limit of a call has closed the one
+// the call had: the use of a session has such a limit, and a request writes that use before its own work.
+// So a pid read before the call can be a backend that is gone. The pools that a store opens beside it from
+// a copy of config do not count, such as the one of its listener, whose connection starts under the same
+// application_name.
+func OpenFollowed(ctx context.Context, config *pgxpool.Config) (*pgxpool.Pool, CurrentPID, error) {
+	lent, traced := &lentConnection{}, multitracer.New(config.ConnConfig.Tracer)
+	traced.PoolAcquireTracers = append(traced.PoolAcquireTracers, lent)
+	config.ConnConfig.Tracer = traced
+	opened, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, nil, err
+	}
+	lent.pool.Store(opened)
+	return opened, lent.pid.Load, nil
+}
+
+func WaitForQueuedBehind[T any, B BackendPID](t testing.TB, holder pgx.Tx, backend B, answered <-chan T) (T, bool) {
 	t.Helper()
 	ctx := context.Background()
-	return waitForQueued(t, fmt.Sprintf("backend %d to queue behind the lock, or its call to answer", pid), "the holder", pid, answered,
-		func() (bool, error) { return QueuedBehind(ctx, holder, pid) },
-		func() (string, error) { return LockWaitsOf(ctx, holder, pid) })
+	return waitForQueued(t, fmt.Sprintf("backend %d to queue behind the lock, or its call to answer", pidOf(backend)), backend, answered,
+		func() string { return "the holder" },
+		func(pid uint32) (bool, error) { return QueuedBehind(ctx, holder, pid) },
+		func(pid uint32) (string, error) { return LockWaitsOf(ctx, holder, pid) })
+}
+
+// LockWaitingBackend is the backend on which a call over the pool named application waits for a lock, or 0
+// once answered, which must be buffered, holds the call's answer. A call that borrows a raw connection on
+// its way runs its later statements on another backend, so none can be named before it waits.
+func LockWaitingBackend[T any](t testing.TB, database *store.Store, application string, answered <-chan T) (pid uint32) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("a session of %q to wait for a lock, or its call to answer", application), func() (uint32, bool) {
+		if len(answered) > 0 {
+			return 0, true
+		}
+		if err := database.Pool.QueryRow(context.Background(), `select coalesce(min(pid), 0) from pg_stat_activity
+			where datname = current_database() and application_name = $1 and `+lockwaittest.Waiting, application).Scan(&pid); err != nil {
+			t.Fatalf("read the sessions of %q: %v", application, err)
+		}
+		return pid, pid != 0
+	})
+	return pid
+}
+
+// SingleConnectionNamed is SingleConnection whose sessions are named application.
+func SingleConnectionNamed(t testing.TB, database *store.Store, application string) *store.Store {
+	t.Helper()
+	return Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.RuntimeParams["application_name"] = application
+	})
 }
 
 func WaitForEachQueuedBehind(t testing.TB, holder pgx.Tx, pid uint32, more ...uint32) {
@@ -212,12 +290,13 @@ func WaitForEachQueuedBehind(t testing.TB, holder pgx.Tx, pid uint32, more ...ui
 	})
 }
 
-func WaitForQueuedBehindBackend[T any](t testing.TB, database *store.Store, holderPID, pid uint32, answered <-chan T) (T, bool) {
+func WaitForQueuedBehindBackend[T any, H, B BackendPID](t testing.TB, database *store.Store, holder H, backend B, answered <-chan T) (T, bool) {
 	t.Helper()
 	ctx := context.Background()
-	return waitForQueued(t, fmt.Sprintf("backend %d to queue behind backend %d, or its call to answer", pid, holderPID), fmt.Sprintf("backend %d", holderPID), pid, answered,
-		func() (bool, error) { return QueuedBehindBackend(ctx, database, holderPID, pid) },
-		func() (string, error) {
+	return waitForQueued(t, fmt.Sprintf("backend %d to queue behind backend %d, or its call to answer", pidOf(backend), pidOf(holder)), backend, answered,
+		func() string { return fmt.Sprintf("backend %d", pidOf(holder)) },
+		func(pid uint32) (bool, error) { return QueuedBehindBackend(ctx, database, pidOf(holder), pid) },
+		func(pid uint32) (string, error) {
 			var waits string
 			if err := database.Pool.QueryRow(ctx, lockWaitsOf, pid).Scan(&waits); err != nil {
 				return "", fmt.Errorf("inspect database locks: %w", err)
@@ -226,7 +305,10 @@ func WaitForQueuedBehindBackend[T any](t testing.TB, database *store.Store, hold
 		})
 }
 
-func waitForQueued[T any](t testing.TB, what, holder string, pid uint32, answered <-chan T, queued func() (bool, error), waits func() (string, error)) (T, bool) {
+func waitForQueued[T any, B BackendPID](
+	t testing.TB, what string, backend B, answered <-chan T,
+	holder func() string, queued func(pid uint32) (bool, error), waits func(pid uint32) (string, error),
+) (T, bool) {
 	t.Helper()
 	var answer T
 	var early bool
@@ -237,18 +319,19 @@ func waitForQueued[T any](t testing.TB, what, holder string, pid uint32, answere
 			return "answered", true
 		default:
 		}
-		behind, err := queued()
+		pid := pidOf(backend)
+		behind, err := queued(pid)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if behind {
 			return "queued", true
 		}
-		locks, err := waits()
+		locks, err := waits(pid)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return fmt.Sprintf("not queued behind %s and not answered; backend %d waits for: %s", holder, pid, locks), false
+		return fmt.Sprintf("not queued behind %s and not answered; backend %d waits for: %s", holder(), pid, locks), false
 	})
 	return answer, early
 }

@@ -334,7 +334,7 @@ test("a read of the document asked before a version is named does not take the v
   const user = userEvent.setup();
   const queryClient = createQueryClient();
   const before = Promise.withResolvers<Artifact>();
-  const getArtifact = spyOn(api, "getArtifact")
+  const getArtifact = spyOn(api, "getArtifactWithVersions")
     .mockResolvedValueOnce(artifact)
     .mockReturnValueOnce(before.promise);
   const named: Version = {
@@ -641,7 +641,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
         stored: true,
       })
     );
-    await waiting;
+    await act(() => waiting);
     expect(answered).toBe(true);
 
     act(() =>
@@ -652,7 +652,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
         stored: true,
       })
     );
-    await bridge.whenSent(0);
+    await act(() => bridge.whenSent(0));
   } finally {
     view.unmount();
   }
@@ -943,8 +943,8 @@ test("a selection-bar action opens the margin composer for the mark and settles 
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   const openCompose = () => {
     const compose = margin.current?.composes.get(artifact.id);
-    if (compose?.open === undefined) throw new Error("expected an open compose");
-    return { ...compose.open, seq: compose.seq };
+    if (compose?.open?.anchor === undefined) throw new Error("expected an open anchored compose");
+    return { anchor: compose.open.anchor, kind: compose.open.kind, seq: compose.seq };
   };
   const sendOpenCompose = () => {
     const { anchor, kind } = openCompose();
@@ -1028,8 +1028,8 @@ test("a selection-bar action opens the margin composer for the mark and settles 
           from: 11,
           kind: "ask",
           markId: "m-11",
-          placement: null,
-          quote: "brown",
+          placement: "apart",
+          quote: "brown\nfox",
           to: 16,
         })
       );
@@ -1038,12 +1038,44 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     if (ask === undefined) {
       throw new Error("The ask action did not return a promise.");
     }
-    expect(margin.current?.composes.get(artifact.id)?.open?.kind).toBe("ask");
+    const asked = margin.current?.composes.get(artifact.id)?.open;
+    expect(asked?.kind).toBe("ask");
+    expect(asked?.anchor).toEqual({
+      apart: true,
+      artifact: artifact.id,
+      mark_id: "m-11",
+      quote: "brown\nfox",
+    });
     act(() => margin.current?.cancelCompose(artifact.id, openCompose().seq));
     await expect(ask).rejects.toThrow("composer closed");
   } finally {
     view.unmount();
     createComment.mockRestore();
+  }
+});
+
+test("the caret of a comment on several cells goes back by its mark alone, and that of another comment by its place", async () => {
+  const fake = fakeDocumentRuntime({ text: "brown fox" });
+  const createEditor = fake.runtime.createEditor;
+  const placements: unknown[] = [];
+  fake.runtime.createEditor = async (root, options) => {
+    const handle = await createEditor(root, options);
+    handle.focusComment = ({ placement }) => void placements.push(placement);
+    return handle;
+  };
+  const { editors, margin, sync, view } = renderProofDocument({ fake });
+  const placement = { blockId: "b-1", prefix: "", readings: 1, suffix: " fox" };
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const bridge = margin.current?.documentBridge;
+    const at = { artifact: artifact.id, mark_id: "m-9", quote: "brown" };
+    bridge?.focusComment?.({ ...at, apart: true });
+    bridge?.focusComment?.({ ...at, placement });
+    expect(placements).toEqual(["apart", placement]);
+  } finally {
+    view.unmount();
   }
 });
 
@@ -1095,7 +1127,9 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
       anchor: { artifact: artifact.id, occurrence: 1, quote: "brown" },
       kind: "comment",
     });
-    expect(compose?.open?.anchor.mark_id).toBeUndefined();
+    const cancelledAnchor = compose?.open?.anchor;
+    if (cancelledAnchor === undefined) throw new Error("expected an open anchored compose");
+    expect(cancelledAnchor.mark_id).toBeUndefined();
     act(() => margin.current?.cancelCompose(artifact.id, compose?.seq ?? -1));
     await expect(cancelled).rejects.toThrow("composer closed");
     expect(removed).toEqual([]);

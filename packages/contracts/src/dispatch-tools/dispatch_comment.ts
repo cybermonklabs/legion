@@ -64,7 +64,7 @@ export function dispatch_comment() {
         .string()
         .describe(
           `Write the comment. ${BODY_BLOCK_RULE} The lines images appends count toward it. ` +
-            "Links to agents and roles notify them. Put a link in code formatting to cite it without notifying."
+            "Links to agents and roles in authored prose notify those targets. Links in quotes, code and footnote definitions remain citations."
         ),
       reply_to: z
         .string()
@@ -101,11 +101,11 @@ export function dispatch_comment() {
         .describe(
           "Add role:<name>, session:<id> or person:<login> targets. Use lowercase letters, digits or hyphens in role names. " +
             "Session IDs may use letters, digits, underscores or hyphens. For a person who has signed in, use a lowercase email with a dotted domain, such as bob@example.com. " +
-            "List each target once. Outside code formatting, body links dispatch://agent/<id> and dispatch://role/<name> also send the comment. " +
+            "List each target once. Body links dispatch://agent/<id> and dispatch://role/<name> in authored prose also send the comment. Links in quotes, code and footnote definitions remain citations. " +
             "The limit is 10 distinct role or session targets across the list and body. Person mentions put the thread in the person's Inbox and do not count toward the limit. " +
             "Dispatch uses steer to deliver comment cards, not typed input. " +
             "Dispatch can retry temporary delivery failures. Read each attempt's state and role holder in the result. " +
-            "Kept means Envoy queued the attempt. Correct a refused target, or put the reference in code."
+            "Kept means Envoy queued the attempt. Correct a refused target, or put the reference in a quote or code."
         )
         .optional(),
       images: imagesArgument(
