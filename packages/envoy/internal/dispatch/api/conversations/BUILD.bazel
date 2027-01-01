@@ -45,6 +45,7 @@ go_library(
         "post_as_of.go",
         "post_history.go",
         "project_scope.go",
+        "read_bounds.go",
         "read_classes.go",
         "reference_graph_reads.go",
         "relay_comment_intent.go",

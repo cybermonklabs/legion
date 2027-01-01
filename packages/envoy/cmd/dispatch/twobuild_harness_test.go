@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -208,7 +207,7 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 		var commit string
 		if step.step == "migrate" {
 			page := lanePage(t)
-			p := startLaneMigrate(t, step.binary, dsn, page)
+			p := startLaneMigrate(t, step.binary, dsn, page, nil)
 			commit = requireLaneMigrate(t, db, page, p)
 		} else {
 			_, nats := multiprocessNATS(t)
@@ -279,18 +278,16 @@ type laneMigrate struct { //nolint:unused,nolintlint // used by the twobuild row
 	file   *twoBuildFile
 }
 
-func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string, fixtureEnv ...string) *laneMigrate { //nolint:unused,nolintlint // used by the twobuild rows
+func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string, fixtureEnv map[string]string) *laneMigrate { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t), binary.path, "migrate")
-	cmd.Dir = t.TempDir()
-	cmd.Env = []string{
-		"HOME=" + cmd.Dir, "XDG_CONFIG_HOME=" + cmd.Dir, "XDG_DATA_HOME=" + cmd.Dir,
-		"DATABASE_URL=" + dsn, "DISPATCH_WEB_DIST=" + webDist,
-		"DISPATCH_AGENT_TOKEN=" + dispatchTestAgentToken, "DISPATCH_IDENTITY=header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED=1", "DISPATCH_NATS_DISABLED=1",
-		"GOMAXPROCS=2",
+	environment := map[string]string{
+		"DATABASE_URL": dsn, "DISPATCH_WEB_DIST": webDist,
+		"DISPATCH_AGENT_TOKEN": dispatchTestAgentToken, "DISPATCH_IDENTITY": "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1", "DISPATCH_NATS_DISABLED": "1",
+		"GOMAXPROCS": "2",
 	}
-	cmd.Env = append(cmd.Env, fixtureEnv...)
+	maps.Copy(environment, fixtureEnv)
+	cmd := dispatchCommand(t, binary.path, environment, "migrate")
 	step := &laneMigrate{binary: binary}
 	if binary.input != (twoBuildInput{}) {
 		step.file = openTwoBuildCommand(t, binary, cmd)
@@ -444,7 +441,7 @@ func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]strin
 func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild and twobuild_release_one rows
 	t.Helper()
 	page := lanePage(t)
-	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page))
+	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page, nil))
 }
 
 func waitTwoBuildReady(t *testing.T, process *dispatchProcess) { //nolint:unused,nolintlint // used by the twobuild rows

@@ -4,7 +4,7 @@
  *  @stack real seeds enough live rows to fill and scroll the lists and their pickers, then checks
  *  focus and layout as writes, held reads, and live updates change the rows and controls the
  *  reader can reach */
-import { IDEMPOTENCY_KEY_COMMITTED, ISSUE_STATUSES } from "@legion/contracts";
+import { ISSUE_STATUSES } from "@legion/contracts";
 import type { JSHandle, Locator, Request, Route } from "@playwright/test";
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -42,6 +42,7 @@ import {
   rowControls,
 } from "./filters";
 import { focusHolder } from "./focus";
+import { discardPending, refuseChanges, seedQueued } from "./foot-floats";
 import { nextFrames, resizeTo, settledScrollTop } from "./frames";
 import { functionInPage } from "./function-in-page";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
@@ -937,29 +938,29 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
       await expect(button, `${where}: ${step} on page ${last} is still pressable`).toBeDisabled();
     }
 
-    const first = await page.locator("[data-issue-row]").first().getAttribute("data-issue-row");
-    const box = page.getByRole("checkbox", { exact: true, name: `Select ${first}` });
+    const second = await page.locator("[data-issue-row]").nth(1).getAttribute("data-issue-row");
+    const box = page.getByRole("checkbox", { exact: true, name: `Select ${second}` });
     await box.focus();
     await page.keyboard.press("Space");
-    await expect(box, `${where}: Space did not mark ${first}`).toBeChecked();
+    await expect(box, `${where}: Space did not mark ${second}`).toBeChecked();
     const bar = page.getByRole("toolbar", { name: "Selected issues" });
-    const takeOut = bar.getByRole("button", { exact: true, name: "Take out of epic" });
+    const startMarked = bar.getByRole("button", { exact: true, name: "Start next" });
     const writes = await holdIssueWrites();
-    await takeOut.focus();
+    await startMarked.focus();
     await page.keyboard.press("Enter");
     await expect(
-      takeOut,
-      `${where}: Take out of epic is pressable while its write is out`
+      startMarked,
+      `${where}: the bar's Start next is pressable while its write is out`
     ).toBeDisabled();
     await focusOn(
       where,
-      "Enter on Take out of epic, while its write is out",
-      takeOut,
-      `"Take out of epic"`
+      "Enter on the bar's Start next, while its write is out",
+      startMarked,
+      `the bar's "Start next"`
     );
     writes.release();
     await expect(bar, `${where}: the write landed and left the bar up`).toHaveCount(0);
-    await focusOn(where, "Take out of epic's write landed", box, `"Select ${first}"`);
+    await focusOn(where, "the write of the bar's Start next landed", box, `"Select ${second}"`);
     await writes.stop();
 
     const offering = page
@@ -1051,8 +1052,9 @@ test("no page-own press on the project List, the Artifacts tab or the Inbox's re
     content: "# plan.md\n\nThe rollout plan.\n",
     name: "plan.md",
   });
-  const listFirst = await createIssue({ project: "CORE", title: "Epic member one" });
-  const listSecond = await createIssue({ project: "CORE", title: "Epic member two" });
+  await seedQueued("CORE", "First in the queue");
+  const refused = await seedQueued("CORE", "Second in the queue");
+  await refuseChanges(page, refused.key);
   const main = page.getByTestId("main-content");
   const lost: string[] = [];
   const after = async (where: string, press: string) => {
@@ -1096,30 +1098,19 @@ test("no page-own press on the project List, the Artifacts tab or the Inbox's re
     }
 
     let where = `project List at ${at}`;
-    const keyCommitted = async (route: Route) => {
-      if (route.request().method() !== "POST") return route.fallback();
-      return route.fulfill({
-        json: { code: IDEMPOTENCY_KEY_COMMITTED, error: "the key's write was made" },
-        status: 409,
-      });
-    };
-    await page.route("**/api/v1/issues", keyCommitted);
     await openIssuesTab(page, "CORE", "List");
-    await main.getByRole("checkbox", { exact: true, name: `Select ${listFirst.key}` }).check();
-    await main.getByRole("checkbox", { exact: true, name: `Select ${listSecond.key}` }).check();
-    await page.getByRole("button", { exact: true, name: "New epic from these" }).click();
+    await main.getByRole("checkbox", { exact: true, name: `Select ${refused.key}` }).check();
     await page
-      .getByRole("dialog", { name: "Name the new epic" })
-      .getByRole("textbox", { name: "Name" })
-      .fill(`The unanswered epic at ${at}`);
-    await page.getByRole("button", { exact: true, name: "Create epic" }).click();
-    const epicNotice = main.getByText(/The selected issues have not been moved/);
-    await expect(epicNotice, `${where}: no unanswered-epic notice`).toBeVisible();
-    await epicNotice.getByRole("button", { exact: true, name: "Dismiss" }).focus();
+      .getByRole("toolbar", { name: "Selected issues" })
+      .getByRole("button", { exact: true, name: "Start next" })
+      .click();
+    const interrupted = main.getByRole("region", { exact: true, name: "Interrupted table action" });
+    await expect(interrupted, `${where}: no interrupted Start next`).toBeVisible();
+    await interrupted.getByRole("button", { exact: true, name: "Dismiss" }).focus();
     await page.keyboard.press("Enter");
-    await expect(epicNotice).toHaveCount(0);
-    await after(where, "Enter on the unanswered epic's Dismiss");
-    await page.unroute("**/api/v1/issues", keyCommitted);
+    await expect(interrupted).toHaveCount(0);
+    await after(where, "Enter on the interrupted Start next's Dismiss");
+    await discardPending(page);
 
     where = `Artifacts tab at ${at}`;
     await page.goto(`/issues/${issue}/artifacts`);
@@ -1333,14 +1324,13 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): an epic seeded, and a panel of the project List and one of the search bar opened
+// SLOW(>=2s): a column's filter on the List and the search bar's, each opened in a window cut low.
 // If this test fails because it is brittle, delete it.
 test("a panel with no room under its trigger opens over it, and one with room on neither side is cut to the roomier side, never laid on its trigger @firefox @webkit", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ labels: ["epic"], project: "CORE", title: "Table epic" });
-  await createIssue({ parent: epic.key, project: "CORE", title: "Row of the epic" });
+  await createIssue({ project: "CORE", title: "Row of the table" });
   const shortenUnder = async (trigger: Locator) => {
     const at = await trigger.boundingBox();
     if (at === null) throw new Error("the trigger is not on screen");
@@ -1356,14 +1346,14 @@ test("a panel with no room under its trigger opens over it, and one with room on
   };
 
   await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto("/projects/CORE/issues?group=epic");
-  const actions = page.getByRole("button", { name: "Epic actions" }).first();
-  await shortenUnder(actions);
-  await actions.click();
-  const actionsPanel = page.getByRole("dialog", { name: "Epic actions" });
-  await expect.poll(place(actions, actionsPanel)).toBe("over its trigger, whole, in the window");
-  await actions.click();
-  await expect(actionsPanel, "a press on the open panel's trigger left it open").toHaveCount(0);
+  await page.goto("/projects/CORE/issues");
+  const funnel = page.getByRole("button", { exact: true, name: "Filter Title" });
+  await shortenUnder(funnel);
+  await funnel.click();
+  const words = page.getByRole("dialog", { exact: true, name: "Filter Title" });
+  await expect.poll(place(funnel, words)).toBe("over its trigger, whole, in the window");
+  await funnel.click();
+  await expect(words, "a press on the open panel's trigger left it open").toHaveCount(0);
 
   await resizeTo(page, { height: 900, width: 1440 });
   await page.keyboard.press(`${await modKey(page)}+k`);
@@ -1834,7 +1824,7 @@ const TEXT_BOXES = [
 
 const PICK_LIST_GROUPS = [
   ["Search", 3, false],
-  ["Issues and Inbox", 8, false],
+  ["Issues and Inbox", 6, false],
   ["Agents", 2, false],
   ["Documents", 4, false],
   ["Issue properties and Settings", 6, true],
@@ -1856,7 +1846,6 @@ interface PickList {
 }
 
 interface PickListSeed {
-  readonly member: string;
   readonly documented: string;
   readonly header: string;
   readonly snoozes: readonly {
@@ -1871,7 +1860,6 @@ async function seedPickLists(group: (typeof PICK_LIST_GROUPS)[number][0]): Promi
   const seed: PickListSeed = {
     documented: "",
     header: "",
-    member: "",
     priorities: [],
     snoozes: [],
   };
@@ -1922,17 +1910,6 @@ async function seedPickLists(group: (typeof PICK_LIST_GROUPS)[number][0]): Promi
     }
     case "Issues and Inbox": {
       await createProject({ key: "CORE", name: "Core" });
-      const epics: string[] = [];
-      for (const title of ["Lease epic", "Mirror epic", "Ledger epic"]) {
-        const epic = await createIssue({ project: "CORE", title });
-        await patchIssue(epic.key, { labels: ["epic"] });
-        epics.push(epic.key);
-      }
-      const member = await createIssue({
-        project: "CORE",
-        parent: epics[0],
-        title: "Handover step",
-      });
       const priorities: { ask: string; issue: string }[] = [];
       for (const width of [1440, 390]) {
         const owner = await createIssue({
@@ -1958,7 +1935,7 @@ async function seedPickLists(group: (typeof PICK_LIST_GROUPS)[number][0]): Promi
         const [after = "", bulk = "", row = ""] = ids;
         snoozes.push({ after, bulk, row });
       }
-      return { ...seed, member: member.key, priorities, snoozes };
+      return { ...seed, priorities, snoozes };
     }
   }
 }
@@ -1980,8 +1957,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const project = listTrigger(filters, "Project");
   const status = listTrigger(filters, "Status");
   const author = listTrigger(filters, "Author");
-  const moveTo = listTrigger(page, "Move to epic");
-  const mergeInto = listTrigger(page, "Merge into another epic");
   const agent = agentRow(page, plannerSession.session_id);
   const issue = listTrigger(agent, "Choose issue");
   const version = listTrigger(page, "Version");
@@ -2081,36 +2056,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
         exact: true,
         name: `Remove Author ${person} filter`,
       }),
-    },
-    {
-      group: "Issues and Inbox",
-      name: "the List's Move to epic",
-      reach: async () => {
-        await openIssuesTab(page, "CORE", "List");
-        await main.getByRole("checkbox", { exact: true, name: `Select ${seed.member}` }).check();
-      },
-      trigger: moveTo,
-      value: shown(moveTo),
-      word: "mirr",
-      left: ["Mirror epic"],
-      picked: /^Mirror epic$/,
-    },
-    {
-      group: "Issues and Inbox",
-      name: "an epic's Merge into another epic",
-      reach: async () => {
-        await navigateInApp(page, "/projects/CORE/issues?group=epic");
-        await page
-          .getByRole("row")
-          .filter({ has: page.getByRole("button", { name: /Lease epic/ }) })
-          .getByRole("button", { name: "Epic actions" })
-          .click();
-      },
-      trigger: mergeInto,
-      value: shown(mergeInto),
-      word: "ledg",
-      left: ["Ledger epic"],
-      picked: /^Ledger epic$/,
     },
     {
       group: "Issues and Inbox",
@@ -2973,33 +2918,32 @@ function nearestEdgeTop(top: number, height: number, viewTop: number, viewBottom
   return top < viewTop === fits ? viewTop : viewBottom - height;
 }
 
-// SLOW(>=2s): at each of two widths, an epic of 32 issues and an epic of two seeded, each merged
+// SLOW(>=2s): seventy-five issues seeded, and a group that continues on page 2 folded at two widths.
 // If this test fails because it is brittle, delete it.
-test("an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit", async ({
+test("folding a group that continues from the page before hands the focus from its fold toggle to the fold toggle of the heading line now at its place, never the column head or the body, at 1440 and 390 @webkit", async ({
   page,
 }) => {
-  test.setTimeout(240_000);
-  let holding = "";
-  const held: Route[] = [];
-  await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
-    const request = route.request();
-    if (
-      request.method() !== "PATCH" ||
-      holding === "" ||
-      new URL(request.url()).pathname !== `/api/v1/issues/${holding}`
-    ) {
-      return route.fallback();
-    }
-    held.push(route);
-  });
+  await createProject({ key: "CORE", name: "Core" });
+  const seeds = [
+    ...Array.from({ length: 45 }, () => 1 as const),
+    ...Array.from({ length: 30 }, () => 2 as const),
+  ];
+  for (let batch = 0; batch < seeds.length; batch += 10) {
+    await Promise.all(
+      seeds
+        .slice(batch, batch + 10)
+        .map((priority, offset) =>
+          createIssue({ priority, project: "CORE", title: `Row ${batch + offset}` })
+        )
+    );
+  }
   const headings = page.getByTestId("issues-table-scroll").locator("[data-hand-off-container]");
-  const lineOf = (name: string) =>
-    page.locator("tr", { has: page.getByRole("link", { exact: true, name }) });
+  const toggle = (name: string) => headings.getByRole("button", { exact: true, name });
   const landing = () =>
     page.evaluate(() => {
       const focused = document.activeElement;
       if (!(focused instanceof HTMLElement) || focused === document.body) {
-        return { inHead: false, line: null, name: "the body", whole: false };
+        return { inHead: false, name: "the body", onToggle: false, whole: false };
       }
       const scroller = document.querySelector('[data-testid="issues-table-scroll"]');
       const frame = scroller?.getBoundingClientRect();
@@ -3011,15 +2955,11 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
       const right = Math.min(window.innerWidth, frame?.right ?? window.innerWidth);
       return {
         inHead: focused.closest("thead") !== null,
-        line:
-          focused
-            .closest("[data-hand-off-container]")
-            ?.querySelector("a[href]")
-            ?.textContent?.trim() ?? null,
         name:
           focused.getAttribute("aria-label") ||
           focused.textContent?.trim().slice(0, 40) ||
           focused.tagName.toLowerCase(),
+        onToggle: focused.hasAttribute("data-list-group-toggle"),
         whole:
           own.top >= top - 1 &&
           own.bottom <= bottom + 1 &&
@@ -3028,89 +2968,34 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
       };
     });
   const wrong: string[] = [];
-  for (const [step, size] of [
+  for (const size of [
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
-  ].entries()) {
-    for (const merge of [
-      { drawn: "first", issues: 32, prefix: "MF" },
-      { drawn: "last", issues: 2, prefix: "ML" },
-    ] as const) {
-      const where = `project List at ${size.width}x${size.height}, the source drawn ${merge.drawn}`;
-      const key = `${merge.prefix}${step === 0 ? "A" : "B"}`;
-      await createProject({ key, name: `Merge ${merge.drawn} ${size.width}` });
-      const keys: Record<string, string> = {};
-      for (const title of merge.drawn === "first"
-        ? ["Table epic", "Other epic"]
-        : ["Other epic", "Table epic"]) {
-        const epic = await createIssue({ labels: ["epic"], project: key, title });
-        keys[title] = epic.key;
-      }
-      const source = keys["Table epic"] ?? "";
-      const target = keys["Other epic"] ?? "";
-      for (let batch = 0; batch < merge.issues; batch += 10) {
-        await Promise.all(
-          Array.from({ length: Math.min(10, merge.issues - batch) }, (_, offset) =>
-            createIssue({ parent: source, project: key, title: `Merged row ${batch + offset}` })
-          )
-        );
-      }
-      const sourceName = `${source} · Table epic`;
-      const targetName = `${target} · Other epic`;
-      const sourceLine = lineOf(sourceName);
-      const sourceActions = sourceLine.getByRole("button", { name: "Epic actions" });
-      await page.setViewportSize(size);
-      await page.goto(`/projects/${key}/issues?group=epic`);
-      if (merge.drawn === "first") {
-        await expect(sourceActions).toBeVisible();
-        const startsBelow = await page
-          .getByTestId("issues-table-scroll")
-          .evaluate((table, title) => {
-            const targetHeading = Array.from(
-              table.querySelectorAll("[data-hand-off-container]")
-            ).find((line) => line.querySelector("a[href]")?.textContent?.trim() === title);
-            const bottom = Math.min(window.innerHeight, table.getBoundingClientRect().bottom);
-            return targetHeading === undefined
-              ? table.scrollHeight > table.clientHeight && table.clientHeight > 0
-              : targetHeading.getBoundingClientRect().top >= bottom;
-          }, targetName);
-        expect(startsBelow, `${where}: the target starts within the reader's sight`).toBe(true);
-      }
-      await sourceActions.click();
-      await pickFromList(listTrigger(page, "Merge into another epic"), "Other epic");
-      await page.getByRole("button", { name: "Merge…" }).click();
-      holding = source;
-      await page
-        .getByRole("dialog", { name: "Merge this epic?" })
-        .getByRole("button", { exact: true, name: "Merge" })
-        .click();
-      await expect(sourceActions, `${where}: the confirm kept no focus there`).toBeFocused();
-      await expect(page.locator(`[data-issue-row="${source}"]`)).toBeAttached({ timeout: 60_000 });
-      await expect(headings).toHaveCount(2);
-      await expect(headings.nth(merge.drawn === "first" ? 0 : 1)).toContainText(sourceName);
-      await expect(headings.nth(merge.drawn === "first" ? 1 : 0)).toContainText(targetName);
-      await expect(sourceActions, `${where}: the focus left before the close`).toBeFocused();
-      await expect
-        .poll(() => held.length, { message: `${where}: the source's close was never sent` })
-        .toBeGreaterThan(0);
-      holding = "";
-      for (const route of held.splice(0)) await route.continue().catch(() => undefined);
-      await expect(sourceLine).toHaveCount(0, { timeout: 30_000 });
-      await expect(
-        page.getByRole("region", { name: "Project issues" }).getByRole("status")
-      ).toContainText("Merged “Table epic” into “Other epic”.");
-      await expect(
-        lineOf(targetName).getByRole("button", { name: "Epic actions" })
-      ).not.toHaveAttribute("aria-disabled", "true");
-      await nextFrames(page);
-      await nextFrames(page);
-      const now = await landing();
-      const said = `the focus is on ${now.name}${now.line === null ? "" : ` in the heading line of ${now.line}`}`;
-      if (now.inHead || now.name !== "Epic actions" || now.line !== targetName) {
-        wrong.push(`${where}: ${said}, not on the Epic actions of ${targetName}`);
-      } else if (!now.whole) {
-        wrong.push(`${where}: ${said}, not wholly in sight`);
-      }
+  ]) {
+    const where = `project List at ${size.width}x${size.height}`;
+    await page.setViewportSize(size);
+    await page.goto("/projects/CORE/issues?group=priority&size=25&page=2");
+    const folded = toggle("Collapse P1, 21 of 45 issues, continued");
+    await expect(folded).toBeVisible();
+    const startsBelow = await page.getByTestId("issues-table-scroll").evaluate((table) => {
+      const next = table.querySelectorAll("[data-hand-off-container]")[1];
+      const bottom = Math.min(window.innerHeight, table.getBoundingClientRect().bottom);
+      return next === undefined
+        ? table.scrollHeight > table.clientHeight && table.clientHeight > 0
+        : next.getBoundingClientRect().top >= bottom;
+    });
+    expect(startsBelow, `${where}: the next group starts within the reader's sight`).toBe(true);
+    await folded.press("Enter");
+    await expect(folded).toHaveCount(0);
+    const next = "Collapse P2, 7 of 30 issues, continued";
+    await expect(toggle(next)).toBeVisible();
+    await nextFrames(page);
+    await nextFrames(page);
+    const now = await landing();
+    if (now.inHead || !now.onToggle || now.name !== next) {
+      wrong.push(`${where}: the focus is on ${now.name}, not on ${next}`);
+    } else if (!now.whole) {
+      wrong.push(`${where}: the focus is on ${now.name}, not wholly in sight`);
     }
   }
   expect(wrong, wrong.join("; ")).toEqual([]);

@@ -42,7 +42,6 @@ go_library(
         "capability_judge.go",
         "capability_judges_comments.go",
         "capability_judges_issues.go",
-        "capability_judges_records.go",
         "capability_steps.go",
         "comment_actions.go",
         "conditional_reads.go",

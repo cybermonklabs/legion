@@ -238,7 +238,8 @@ const SearchKindDepth = 100
 // those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
 // no word (the -ferry), those that meet its conditions; a query with neither counts none. Past it
 // total_capped is true, and total is the cap and the reachable hits that count leaves out, so it
-// may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
+// may exceed the cap. A count that runs out of the search's time also sets total_capped, and total is
+// then the reachable hits. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
 // and the `dispatch search` command's account of it cannot drift apart.
 const SearchTotalCap = 1000
 
@@ -917,6 +918,21 @@ const LiveSocketBuildRetiredClose = 4002
 const DashboardEntryChunkPattern = "^\\/assets\\/index-[^/]+\\.js$"
 const DispatchWebBuildHeader = "Dispatch-Web-Build"
 const LiveSocketWebBuildParam = "web_build"
+
+// DispatchWebBrowserHeader, DispatchWebTabHeader and DispatchWebReadHeader are the request headers
+// a dashboard page names its browser, its tab and the purpose of the request in, and
+// SocketWebBrowserParam and SocketWebTabParam the query parameters its live and document sockets
+// name the browser and the tab in. DispatchWebReads are the purposes. The access log writes them
+// and nothing grants by them. Generated from DISPATCH_WEB_BROWSER_HEADER, DISPATCH_WEB_TAB_HEADER,
+// DISPATCH_WEB_READ_HEADER, SOCKET_WEB_BROWSER_PARAM, SOCKET_WEB_TAB_PARAM and DISPATCH_WEB_READS in
+// packages/contracts.
+const DispatchWebBrowserHeader = "Dispatch-Web-Browser"
+const DispatchWebTabHeader = "Dispatch-Web-Tab"
+const DispatchWebReadHeader = "Dispatch-Web-Read"
+const SocketWebBrowserParam = "web_browser"
+const SocketWebTabParam = "web_tab"
+
+var DispatchWebReads = []string{"initial", "interactive", "background", "write"}
 
 // DispatchWebCapabilitiesHeader is the request header a page names what its code can do in on
 // every request, and WebCapabilitiesParam the query parameter its document socket names it in:

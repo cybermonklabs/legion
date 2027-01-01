@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -218,6 +219,133 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 		if answer.Code != http.StatusNotFound && answer.Code != http.StatusForbidden {
 			t.Fatalf("unaddressed session %s read the cancellation notice: %d %s", other.Token, answer.Code, answer.Body.String())
 		}
+	}
+}
+
+func TestRestoredTaskKeepsItsCancellationReason(t *testing.T) {
+	t.Parallel()
+	for _, branch := range []string{"finish and close", "cancel again"} {
+		t.Run(branch, func(t *testing.T) {
+			t.Parallel()
+			keep := apitest.CloseTask("notes", map[string]any{"merges": false})
+			work := apitest.CloseTask("work", map[string]any{"merges": true})
+			tasks := []map[string]any{keep, work}
+			rig := testserver.NewTaskWorkflowRig(t)
+			rig.HoldSettlementRepository(t)
+			rig.SetPlan(t, tasks...)
+			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+			worker := f.Worker(t, "session-original-work")
+			old := f.Take(t, "work", f.Team)
+			binding := f.Confirm(t, old, f.Team, worker)
+			selectPlan := func(generation int, tasks []map[string]any, reason string) {
+				t.Helper()
+				body := map[string]any{"source": "default", "generation": generation, "tasks": tasks}
+				if reason != "" {
+					body["cancellations"] = []report.PlanTaskCancellation{{Task: "work", Reason: reason}}
+				}
+				apitest.WantStatus(t, "select the next plan", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, body), http.StatusOK)
+			}
+			checkSlot := func(step string, cancelled bool, reason string) workflowstore.TaskSlot {
+				t.Helper()
+				slot := apitest.TaskSlotIn(t, f.Workflow(t), "work")
+				if got := slot.CancelReason; slot.Key != "default/work" || slot.Cancelled != cancelled || got == nil || *got != reason {
+					t.Fatalf("%s: slot %q cancelled=%t cancel_reason=%v, want default/work cancelled=%t cancel_reason=%q",
+						step, slot.Key, slot.Cancelled, got, cancelled, reason)
+				}
+				return slot
+			}
+			const reasonA = "The work has moved to another change."
+			const reasonB = "The new work is no longer needed."
+			noticeIDs := func() []string {
+				t.Helper()
+				var ids []string
+				if err := f.Database.Pool.QueryRow(t.Context(), `select array(
+					select id::text from messages where strpos(body, $1) > 0 or strpos(body, $2) > 0)`, reasonA, reasonB).Scan(&ids); err != nil {
+					t.Fatal(err)
+				}
+				return ids
+			}
+			readNotice := func(id string, recipient testserver.TourCaller, reason string) {
+				t.Helper()
+				route := f.RequireMounted(t, http.MethodGet, "/messages/{id}")
+				response := f.Serve(f.Request(t, route, testserver.TourRequest{
+					Path: map[string]string{"id": id}, Query: url.Values{"session": {recipient.Token}}, As: recipient,
+				}, ""))
+				message := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "read the notice as its recipient", response, http.StatusOK))
+				if message.Target == nil || *message.Target != "session:"+recipient.Token ||
+					message.Body != "Task `work` was cancelled. Reason: "+reason {
+					t.Fatalf("cancellation notice = %+v, want %q sent to %s", message, reason, recipient.Token)
+				}
+			}
+			selectPlan(2, tasks[:1], reasonA)
+			checkSlot("first cancellation", true, reasonA)
+			first := noticeIDs()
+			if len(first) != 1 {
+				t.Fatalf("first cancellation wrote %d notices, want one", len(first))
+			}
+			readNotice(first[0], worker, reasonA)
+
+			apitest.WantStatus(t, "record the original launch's end", f.Call(t, http.MethodPut, "/runs/"+old+"/launches/1/execution", f.Daemon,
+				report.LaunchExecution{BindingID: binding, TeamRun: f.Team, EndedAt: new(time.Now().UTC())}), http.StatusOK)
+			selectPlan(3, tasks, "")
+			restored := checkSlot("restored task", false, reasonA)
+			if !restored.Ready || restored.Attempt != "" {
+				t.Fatalf("restored task = %+v, want ready for fresh custody", restored)
+			}
+			fresh := f.Take(t, "work", f.Team)
+			if fresh == old {
+				t.Fatalf("restored task reused attempt %s", old)
+			}
+			nextWorker := f.Worker(t, "session-restored-work")
+			nextBinding := f.Confirm(t, fresh, f.Team, nextWorker)
+			if ids := noticeIDs(); !slices.Equal(ids, first) {
+				t.Fatalf("restoring and launching the task left notices %v, want %v", ids, first)
+			}
+
+			if branch == "cancel again" {
+				selectPlan(4, tasks[:1], reasonB)
+				checkSlot("second cancellation", true, reasonB)
+				ids := noticeIDs()
+				if len(ids) != 2 || !slices.Contains(ids, first[0]) {
+					t.Fatalf("second cancellation left notices %v, want %s and one more", ids, first[0])
+				}
+				for _, id := range ids {
+					if id != first[0] {
+						readNotice(id, nextWorker, reasonB)
+					}
+				}
+				return
+			}
+
+			close := testserver.CloseRig{RouteTour: f.RouteTour, Issue: f.Issue.Key, Daemon: f.Daemon}
+			testserver.WantCloseRefused(t, close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseDeliveryMissing)
+			if blockers := close.CloseState(t, f.Daemon).Blockers; len(blockers) != 1 ||
+				blockers[0].Rule != apicode.CloseDeliveryMissing.Name() || !slices.Equal(blockers[0].Keys, []string{"work"}) {
+				t.Fatalf("before delivery the close has blockers %+v, want the restored task to hold it", blockers)
+			}
+			apitest.SeedExec(t, f.Database, "record the default branch", `insert into merge_window_repositories
+				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+				apitest.SettlementRepo, apitest.TaskWorkflowHead)
+			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+			apitest.SeedExec(t, f.Database, "complete the pull request's attribution", `update pull_request_heads
+				set attribution_complete = true where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+			f.ReportFor(t, fresh, nextBinding, nextWorker, report.Facts{
+				Summary: "Finished the restored work", Body: "{}", Commit: apitest.TaskWorkflowHead,
+				PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
+			})
+			apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead,
+				f.Issue.Key, "main", apitest.MergeCommit)
+			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+			testserver.WantClosed(t, close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
+			if state := close.CloseState(t, f.Daemon); state.Disposition == nil || *state.Disposition != model.IssueCloseVerified {
+				t.Fatalf("restored task's issue closed with %+v, want verified delivery", state)
+			}
+			checkSlot("verified close", false, reasonA)
+			if ids := noticeIDs(); !slices.Equal(ids, first) {
+				t.Fatalf("completing and closing left notices %v, want %v", ids, first)
+			}
+		})
 	}
 }
 

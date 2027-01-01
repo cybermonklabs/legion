@@ -528,8 +528,12 @@ const undeliveredNotice = `t.author ->> 'kind' = 'system' and t.author ->> 'id' 
 
 const askedForRewrite = `t.author ->> 'kind' = 'system' and t.author ->> 'id' = 'dispatch-reviewer'`
 
-var rewrittenAsk = requiredRowOf("asks", askedForRewrite+
-	` and p.id = substring(t.body from '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) again, so that')::uuid`, askedForRewrite)
+var rewrittenAsk = requiredRowOf("asks", askedForRewrite+" and p.id = "+RewrittenAskSQL("t.body"), askedForRewrite)
+
+// RewrittenAskSQL is the id of the ask that body names, where body is Dispatch's question to an ask's author about writing it again.
+func RewrittenAskSQL(body string) string {
+	return "substring(" + body + " from '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) again, so that')::uuid"
+}
 
 func commentOf(column string) RowSecurityParent {
 	return requiredRowOf("comments", "p.id = t."+column, "t."+column+" is not null")
@@ -828,7 +832,7 @@ var RowSecurityClasses = RowSecurityList{
 	"artifact_retirements":           {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"artifact_reviews":               {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: actorOwner("actor"), Writer: true, WriterActor: "t.actor"},
 	"artifact_version_counts":        {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
-	"artifact_version_forms":         {Class: RowSecurityOwned, Parents: from{lateOf(requiredRowOf("artifact_versions", `p.id = t.version_id`, "true"))}, Unkeyed: true},
+	"artifact_version_forms":         {Class: RowSecurityOwned, Parents: from{lateOf(requiredRowOf("artifact_versions", `p.id = t.version_id`, "true"))}, Unkeyed: true, MeetsInOneRow: "a deadlock with the fill of the task run starts is accepted: the loser's whole transaction rolls back, the fill runs its batch again, and a document's move that lost can be sent again"},
 	"artifact_versions":              {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: `(select 'session:' || file.session_id from public.artifacts file where file.id = t.artifact_id)`, Writer: true, WriterActor: "t.authors -> -1", KeyOrder: []string{"id"}, LockOrder: 200},
 	"artifacts":                      {Class: RowSecurityOwned, Unfound: "its versions are its own, and a foreign key holds its project", Key: "subject_project", Parents: from{rowOf("projects", `p.key = t.project_key`), lateRowOf("artifact_versions", `t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)`)}, Owner: `'session:' || t.session_id`, Writer: true, WriterActor: "t.created_by", KeyOrder: []string{"id"}, LockOrder: 300},
 	"ask_block_state":                {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
@@ -995,6 +999,8 @@ var RowSecurityClasses = RowSecurityList{
 	"ci_lane_head_holds":                   {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true},
 	"ci_receipt_debts":                     {Class: RowSecurityServer, Holds: "a repository, a commit and a check", Requests: true},
 	"ci_reconcile_passes":                  {Class: RowSecurityServer, Holds: "the repository that a pass reached", Requests: true},
+	"ci_repair_looks":                      {Class: RowSecurityServer, Holds: "a repository and a commit"},
+	"ci_repair_outbox":                     {Class: RowSecurityServer, Holds: "GitHub's answer about a check, with its repository and commit"},
 	"delivery_changes_pending":             {Class: RowSecurityServer, Holds: "a repository and a ref", Requests: true},
 	"delivery_owed_envelopes":              {Class: RowSecurityServer, Holds: "a GitHub event, with its text"},
 	"delivery_rank_issue_revisions":        {Class: RowSecurityServer, Holds: "an issue", Requests: true},
@@ -1132,6 +1138,8 @@ var RowSecurityClasses = RowSecurityList{
 	"ci_lane_controls":                         {Class: RowSecurityNone},
 	"ci_loss_interior_scan":                    {Class: RowSecurityNone},
 	"ci_loss_recovery":                         {Class: RowSecurityNone},
+	"ci_repair_passes":                         {Class: RowSecurityNone},
+	"ci_repair_turns":                          {Class: RowSecurityNone},
 	"dashboard_assets":                         {Class: RowSecurityNone},
 	"dashboard_build_assets":                   {Class: RowSecurityNone},
 	"dashboard_builds":                         {Class: RowSecurityNone},

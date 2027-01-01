@@ -475,7 +475,6 @@
 ["TestTheChangeSetNamesAnAddedAndARemovedRequirement"]	300
 ["TestTheChangeSetNamesEachRunOutsideTheSectionsWhereItStands"]	300
 ["TestTheChangeSetRefusesFromNotBelowTo"]	300
-["TestTheConversionCarriesTheApprovalAcrossTheShapedPointersItGivesAnAsk"]	300
 ["TestTheCoverageReadCarriesARequirementsContentWhole"]	300
 ["TestTheCoverageReadCarriesTheFootnoteReferencesTheDocumentHolds"]	300
 ["TestTheCredentialRelayRefusesANulBeforeTheBroker"]	300

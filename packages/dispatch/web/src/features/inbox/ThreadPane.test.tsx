@@ -4,9 +4,8 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { agentRow as agentCommentRow } from "../../__tests__/comment-fixture";
 import { disarm } from "../../__tests__/armed-press";
+import { agentRow as agentCommentRow } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";

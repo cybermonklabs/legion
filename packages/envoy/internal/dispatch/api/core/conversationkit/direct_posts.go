@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type DirectPost struct {
@@ -38,7 +39,7 @@ func (direct *DirectPost) mentions(input core.CommentInput) (string, threads.Par
 	delivery := "steer"
 	if input.Delivery != nil {
 		delivery = *input.Delivery
-		if !ValidDelivery(delivery) {
+		if !listenerwire.IsDeliveryMode(delivery) {
 			return "", threads.Parties{}, core.Errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		}
 	}

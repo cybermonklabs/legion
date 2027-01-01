@@ -575,13 +575,15 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           <span className="block">
             {item === undefined ? "Version" : "Revision"} {pin.version}
           </span>
-          <span className="block">
-            {pin.state === "changed"
-              ? `Changed in ${unit} ${node.changed_version}`
-              : pin.state === "removed"
-                ? `Removed in ${unit} ${pin.removed_version}`
-                : `Unchanged since ${unit} ${pin.version}`}
-          </span>
+          {pin.state === "saved" ? null : (
+            <span className="block">
+              {pin.state === "changed"
+                ? `Changed in ${unit} ${node.changed_version}`
+                : pin.state === "removed"
+                  ? `Removed in ${unit} ${pin.removed_version}`
+                  : `Unchanged since ${unit} ${pin.version}`}
+            </span>
+          )}
         </span>
       )}
       {blockDeletion !== null ? (

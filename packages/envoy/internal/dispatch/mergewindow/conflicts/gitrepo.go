@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -854,7 +855,7 @@ func (r *repository) landOne(ctx context.Context, token string, key landingKey) 
 	_, _ = r.land(ctx, g, key.base, key.below, key.head)
 }
 
-func (r *repository) judgeBatch(ctx context.Context, token, base string, questions []Question, finish func(i int, res judgeResult)) {
+func (r *repository) judgeBatch(ctx context.Context, token, base string, questions []Question, batchCompare bool, finish func(i int, res judgeResult)) {
 	defer r.workedN(ctx, int64(len(questions)))
 	r.objects.RLock()
 	defer r.objects.RUnlock()
@@ -979,13 +980,28 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			step3Stdin.WriteByte('\n')
 		}
 		appliedList, step3OK := g.mergeTreeFullBatch(ctx, step3Stdin.Bytes())
+		var batched []compareOutcome
+		if step3OK && batchCompare {
+			var toCompare []step3Compare
+			for i, s := range step3Items {
+				if !appliedList[i].conflicted {
+					toCompare = append(toCompare, step3Compare{parent: s.item.parent, change: s.item.change, ours: s.ours, before: s.before.before, applied: appliedList[i]})
+				}
+			}
+			batched = r.compareAll(ctx, g, toCompare)
+		}
 		for i, s := range step3Items {
 			if !step3OK || appliedList[i].conflicted {
 				fallbacks = append(fallbacks, s.item)
 				continue
 			}
-			caused, err := (&comparison{g: g}).compare(ctx, s.item.parent, s.item.change, s.ours, s.before.before, appliedList[i])
-			if err == nil && len(caused) == 0 {
+			var o compareOutcome
+			if batchCompare {
+				o, batched = batched[0], batched[1:]
+			} else {
+				o.caused, o.err = (&comparison{g: g}).compare(ctx, s.item.parent, s.item.change, s.ours, s.before.before, appliedList[i])
+			}
+			if o.err == nil && len(o.caused) == 0 {
 				finish(s.item.index, judgeResult{verdict: VerdictClean, files: []string{}})
 				continue
 			}
@@ -1310,6 +1326,10 @@ func discardPackFile(path, trash string) error {
 }
 
 func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, args ...string) ([]byte, error) {
+	return g.executeTo(ctx, stdin, nil, withRemote, args...)
+}
+
+func (g *gitRunner) executeTo(ctx context.Context, stdin []byte, stdout io.Writer, withRemote bool, args ...string) ([]byte, error) {
 	config := []string{"-c", "core.hooksPath=/dev/null", "-c", "merge.renormalize=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "-c", "credential.helper=", "-c", "core.attributesFile=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 	if withRemote {
 		config = append(config, "-c", "protocol.https.allow=always", "-c", "remote.origin.url="+g.repo.url, "-c", "remote.origin.promisor=true", "-c", "remote.origin.partialclonefilter=blob:none")
@@ -1344,7 +1364,7 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 		env = append(env, "HTTPS_PROXY="+g.repo.relay)
 	}
 	started := time.Now()
-	out, err := GitCommand{Dir: g.dir, Env: env, Config: config, Stdin: stdin}.Run(ctx, args...)
+	out, err := GitCommand{Dir: g.dir, Env: env, Config: config, Stdin: stdin, Stdout: stdout}.Run(ctx, args...)
 	g.repo.recordGit(gitSubcommand(args), time.Since(started))
 	if failed, ok := errors.AsType[*GitError](err); ok {
 		message := failed.Message
@@ -1363,6 +1383,11 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 
 func (g *gitRunner) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
 	return g.execute(ctx, stdin, true, args...)
+}
+
+func (g *gitRunner) runTo(ctx context.Context, stdin []byte, stdout io.Writer, args ...string) error {
+	_, err := g.executeTo(ctx, stdin, stdout, true, args...)
+	return err
 }
 
 func (g *gitRunner) local(ctx context.Context, args ...string) ([]byte, error) {

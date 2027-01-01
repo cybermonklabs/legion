@@ -133,6 +133,7 @@ contains it, whenever that pull request merged and whatever the query.
 `GET /ws/live` is the one websocket each browser tab keeps open for all of its live views.
 A signed-in person's upgrade must carry a nonempty `web_build` query parameter; otherwise Dispatch refuses it before upgrading with HTTP 400 `WEB_BUILD_REQUIRED`.
 The browser supplies its build; a signed-in probe may use `web_build=dev`.
+The browser also names itself and its tab in `web_browser` and `web_tab`, which the access log shows and no rule reads.
 The shared agent bearer, personal `dsp_` tokens, broker-issued DPoP session tokens and Kubernetes service tokens do not need that parameter.
 Browser cookies are not exempt.
 Only a person may subscribe to an agent conversation.

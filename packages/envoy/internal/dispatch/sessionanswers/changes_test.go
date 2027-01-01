@@ -65,7 +65,7 @@ func (f *answersFixture) position(t *testing.T) Position {
 // read renders.
 func (f *answersFixture) changesSince(t *testing.T, session string, after Position) Change {
 	t.Helper()
-	change, err := Changes(context.Background(), f.database.Pool, *model.ServerViewer, session, after, f.newest(t), time.Now().Add(-7*24*time.Hour), false, false)
+	change, err := Changes(context.Background(), f.database.Pool, *model.ServerViewer, session, false, after, f.newest(t), time.Now().Add(-7*24*time.Hour), false, false)
 	if err != nil {
 		t.Fatalf("read %s's answers after %+v: %v", session, after, err)
 	}
@@ -1462,7 +1462,7 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 	f.editComment(f.items.onIssue, "The queue needs two indexes.", time.Now(), agentTopic(answersReader))
 	f.send()
 	for read := range 2 {
-		change, err := Changes(ctx, single.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), false, false)
+		change, err := Changes(ctx, single.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), false, false)
 		if err != nil {
 			t.Fatalf("after read %d: %v", read+1, err)
 		}
@@ -1504,11 +1504,11 @@ func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 		f.send()
 	}
 	sparse(cursor.ID+100, maxAfterEvents)
-	if _, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), since, false, false); err != nil {
+	if _, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), since, false, false); err != nil {
 		t.Fatalf("an after read with %d events after its cursor: %v, want it read", maxAfterEvents, err)
 	}
 	sparse(f.newest(t)+100, 1)
-	_, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), since, false, false)
+	_, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), since, false, false)
 	if !errors.Is(err, ErrCursorStale) {
 		t.Fatalf("an after read with %d events after its cursor answers %v, want ErrCursorStale", maxAfterEvents+1, err)
 	}
@@ -1564,7 +1564,7 @@ func TestAnAfterReadDecidesAMessageByReceiptsThatNameNoTarget(t *testing.T) {
 				t.Errorf("with targeted_comments=%t, the list as of the cursor lacks %s %s, which the session had taken", targetedComments, ref.Kind, ref.ID)
 			}
 		}
-		change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), floor, false, targetedComments)
+		change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), floor, false, targetedComments)
 		if err != nil {
 			t.Fatalf("read the after read: %v", err)
 		}

@@ -250,8 +250,6 @@ func matrixTargetHiddenAtTheGate(each capabilityMatrixCase) bool {
 	return false
 }
 
-var matrixUnseenTarget = wantTargetNotReadable()
-
 const matrixRestrictedPerson = "matrix-restricted@example.com"
 
 func restrictedCredentialClass(t *testing.T, project string, rigs ...*testserver.BrokerTokenRig) apitest.CredentialClass {

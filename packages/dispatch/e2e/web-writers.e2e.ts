@@ -24,11 +24,9 @@ import {
   createProject,
   editComment,
   getComment,
-  getIssue,
   listAgentComments,
   listComments,
   mintAgentToken,
-  patchIssue,
   publishAgentStreamFrame,
   replyToCommentDelivery,
   replyToDirectPost,
@@ -55,7 +53,7 @@ import {
   threadsList,
   threadsPath,
 } from "./issue-page-threads";
-import { firstWritePerKey, keptWrites, watchWrites } from "./keyed-writes";
+import { keptWrites } from "./keyed-writes";
 import { isMessageRoute, messageRouteRequests } from "./message-routes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -102,98 +100,6 @@ async function attemptsOf(
     ({ attempt, delivery, state, target }) => ({ attempt, delivery, state, target })
   );
 }
-
-async function seedEpics(): Promise<{ source: string; target: { key: string; title: string } }> {
-  await createProject({ key: "CORE", name: "Core" });
-  const source = await createIssue({ project: "CORE", title: "Source epic" });
-  const target = await createIssue({ project: "CORE", title: "Target epic" });
-  await patchIssue(source.key, { labels: ["epic"] });
-  await patchIssue(target.key, { labels: ["epic"] });
-  await createIssue({ project: "CORE", parent: source.key, title: "Open child" });
-  return { source: source.key, target: { key: target.key, title: target.title } };
-}
-
-async function mergeEpic(page: Page, source: string, target: string): Promise<void> {
-  await page.goto("/projects/CORE/issues?group=epic");
-  await page
-    .getByRole("row")
-    .filter({ has: page.getByRole("button", { name: new RegExp(source) }) })
-    .getByRole("button", { name: "Epic actions" })
-    .click();
-  await page.getByRole("button", { name: "Merge into another epic" }).click();
-  await page.getByRole("option", { exact: true, name: target }).click();
-  await page.getByRole("button", { name: "Merge…" }).click();
-  await page
-    .getByRole("dialog", { name: "Merge this epic?" })
-    .getByRole("button", { exact: true, name: "Merge" })
-    .click();
-}
-
-test("the epic merge records its reason on the merged-from issue as a comment", async ({
-  browser,
-}) => {
-  const { source, target } = await seedEpics();
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 1000, width: 1600 });
-    const messageRoutes = messageRouteRequests(page);
-    const reasons = watchWrites(page, "POST", `/api/v1/issues/${source}/comments`);
-    await mergeEpic(page, "Source epic", target.title);
-    await expect.poll(async () => (await getIssue(source)).status).toBe("done");
-    const reason = `Merged into ${target.key} (“${target.title}”) from the issues table.`;
-    expect(firstWritePerKey(reasons).map(({ input }) => input)).toEqual([{ body: reason }]);
-    expect((await listComments(source)).map(({ body }) => body)).toEqual([reason]);
-    expect(messageRoutes, "the requests the page sent to a message route").toEqual([]);
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): a merge held at its close, a reload, and Finish, which reads the source's comments.
-test("an epic merge that resumes finds its reason among the merged-from issue's comments and posts no second one", async ({
-  browser,
-}) => {
-  const { source, target } = await seedEpics();
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 1000, width: 1600 });
-    const messageRoutes = messageRouteRequests(page);
-    const reasons = watchWrites(page, "POST", `/api/v1/issues/${source}/comments`);
-    let close: "hold" | "refuse" | "through" = "hold";
-    await page.route(`**/api/v1/issues/${source}`, async (route) => {
-      if (route.request().method() !== "PATCH" || close === "through") return route.fallback();
-      if (close === "hold") return;
-      await route.fulfill({ json: { error: "Close refused during reload" }, status: 403 });
-    });
-    await mergeEpic(page, "Source epic", target.title);
-    const reason = `Merged into ${target.key} (“${target.title}”) from the issues table.`;
-    await expect
-      .poll(async () => (await listComments(source)).map(({ body }) => body))
-      .toEqual([reason]);
-    close = "refuse";
-    await page.reload();
-    const interrupted = page.getByRole("region", { name: "Interrupted table action" });
-    await expect(interrupted).toContainText(`Merge ${source} into ${target.key}`);
-    expect((await getIssue(source)).status).not.toBe("done");
-
-    close = "through";
-    const read = page.waitForResponse(
-      (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${source}/comments`
-    );
-    await interrupted.getByRole("button", { exact: true, name: "Finish" }).click();
-    expect((await read).ok(), "Finish read the source's comments").toBe(true);
-    await expect.poll(async () => (await getIssue(source)).status).toBe("done");
-    expect(firstWritePerKey(reasons), "the reasons the page posted").toHaveLength(1);
-    expect((await listComments(source)).map(({ body }) => body)).toEqual([reason]);
-    expect(messageRoutes, "the requests the page sent to a message route").toEqual([]);
-  } finally {
-    await alice.close();
-  }
-});
 
 async function typeIntoBar(page: Page, path: string, ready: Locator, words: string) {
   await page.goto(path);

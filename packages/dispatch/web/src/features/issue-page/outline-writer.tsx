@@ -14,13 +14,21 @@ import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Comment, IssueDetails } from "../../api/types";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
 import { commentReplyMentions } from "../conversation/composer-draft";
-import { agentThreadOf, type ReplyTarget, replyTargets } from "../conversation/composer-model";
+import {
+  agentThreadOf,
+  issueComposerKey,
+  type ReplyTarget,
+  replyTargets,
+} from "../conversation/composer-model";
+import { composerNameOf } from "../conversation/composer-names";
 import { redirectedReplyTarget, useHeldReplyTo, useHeldSends } from "../conversation/held-sends";
 import {
   type SentRequest,
   type StatementAnchor,
   sameStatement,
 } from "../conversation/send-request";
+import { useUnsentDrafts } from "../conversation/unsent-drafts";
+import { type IssueDocumentQuote, useIssueDocumentQuote } from "../conversation/useQuoteIntake";
 import { type AgentText, useCachedAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
@@ -40,6 +48,7 @@ export interface OutlineWriter {
   readonly answerNode: (node: TreeNode) => void;
   readonly changeAnswer: (node: TreeNode) => void;
   readonly clear: () => void;
+  readonly documentQuote: IssueDocumentQuote;
   readonly land: (landing: Landing) => void;
   readonly landed: () => void;
   readonly landing: HeldLanding | undefined;
@@ -150,12 +159,21 @@ export function OutlineWriterProvider({
   issueKey: string;
   openAsks: IssueDetails["open_asks"];
 }): ReactNode {
-  const sendKey = useMemo<MutationKey>(() => ["issue-composer", issueKey], [issueKey]);
+  const sendKey = useMemo(() => issueComposerKey(issueKey, true), [issueKey]);
   const store = useHeldSends();
+  const documentQuote = useIssueDocumentQuote(issueKey, true);
+  const openOtherDraft = useCallback(() => {
+    if (store.sendingNow(sendKey) || store.sendingNow(documentQuote.key)) return false;
+    documentQuote.end();
+    return true;
+  }, [documentQuote, sendKey, store]);
   const [reply, setReply, replyKept] = useHeldReplyTo(sendKey);
-  const [kind, setKind] = useState<WriterKind>(() =>
-    store.get(sendKey)?.request.kind === "ask" ? "ask" : "comment"
-  );
+  const unsent = useUnsentDrafts();
+  const [kind, setKind] = useState<WriterKind>(() => {
+    const keptKind =
+      store.get(sendKey)?.request.kind ?? unsent.readAway(composerNameOf(sendKey), null)?.kind;
+    return keptKind === "ask" ? "ask" : "comment";
+  });
   const [answer, setAnswer] = useState<AnswerTarget | undefined>(undefined);
   const [landing, setLanding] = useState<HeldLanding | undefined>(undefined);
   const landed = useCallback(() => setLanding(undefined), []);
@@ -235,7 +253,7 @@ export function OutlineWriterProvider({
   }, [watchFocus]);
   const replyTo = useCallback(
     (item: ReplyItem | StatementItem) => {
-      if (store.sendingNow(sendKey)) return;
+      if (!openOtherDraft()) return;
       const line = { setAnswer, setEditing, setReply, setStatement };
       if (item.kind === "statement") {
         const target = statementTargetOf(item);
@@ -261,7 +279,7 @@ export function OutlineWriterProvider({
       setReply(redirectedReplyTarget(store, sendKey, target));
       focus();
     },
-    [agentText, comments.data, focus, issueKey, sendKey, setReply, store]
+    [agentText, comments.data, focus, issueKey, openOtherDraft, sendKey, setReply, store]
   );
   const answering = useCallback((node: TreeNode): AnswerTarget | undefined => {
     const item = conversationItem(node);
@@ -270,9 +288,8 @@ export function OutlineWriterProvider({
   }, []);
   const answerNode = useCallback(
     (node: TreeNode) => {
-      if (store.sendingNow(sendKey)) return;
       const target = takesAnswer(node) ? answering(node) : undefined;
-      if (target === undefined) return;
+      if (target === undefined || !openOtherDraft()) return;
       const line = { setAnswer, setEditing, setReply, setStatement };
       if (keptOnTarget(store.get(sendKey)?.request, line)) return;
       setReply(null);
@@ -280,14 +297,13 @@ export function OutlineWriterProvider({
       setStatement(undefined);
       setAnswer((held) => (held?.askId === target.askId ? held : target));
     },
-    [answering, sendKey, setReply, store]
+    [answering, openOtherDraft, sendKey, setReply, store]
   );
   const changeAnswer = useCallback(
     (node: TreeNode) => {
-      if (store.sendingNow(sendKey)) return;
       const target = answering(node);
       const recorded = (asks.data ?? []).find((ask) => ask.id === target?.askId)?.answer;
-      if (target === undefined || recorded === null || recorded === undefined) return;
+      if (target === undefined || recorded == null || !openOtherDraft()) return;
       const line = { setAnswer, setEditing, setReply, setStatement };
       if (keptOnTarget(store.get(sendKey)?.request, line)) return;
       const offered = new Set((node.options ?? []).map((option) => option.label));
@@ -300,13 +316,12 @@ export function OutlineWriterProvider({
         selected: (recorded.selected ?? []).filter((label) => offered.has(label)),
       });
     },
-    [answering, asks.data, sendKey, setReply, store]
+    [answering, asks.data, openOtherDraft, sendKey, setReply, store]
   );
   const pick = useCallback(
     (node: TreeNode, label: string) => {
-      if (store.sendingNow(sendKey)) return;
       const target = takesAnswer(node) ? answering(node) : undefined;
-      if (target === undefined) return;
+      if (target === undefined || !openOtherDraft()) return;
       const line = { setAnswer, setEditing, setReply, setStatement };
       if (keptOnTarget(store.get(sendKey)?.request, line)) return;
       setReply(null);
@@ -314,17 +329,25 @@ export function OutlineWriterProvider({
       setStatement(undefined);
       setAnswer((held) => picked(held?.askId === target.askId ? held : target, label));
     },
-    [answering, sendKey, setReply, store]
+    [answering, openOtherDraft, sendKey, setReply, store]
   );
   const clear = useCallback(() => {
     if (store.sendingNow(sendKey)) return;
+    if (documentQuote.active) {
+      if (!store.sendingNow(documentQuote.key)) documentQuote.end();
+      return;
+    }
     setReply(null);
     setAnswer(undefined);
     setEditing(undefined);
     setStatement(undefined);
-  }, [sendKey, setReply, store]);
+  }, [documentQuote, sendKey, setReply, store]);
   const writeOnIssue = useCallback(() => {
     if (store.sendingNow(sendKey)) return;
+    if (documentQuote.active) {
+      focus();
+      return;
+    }
     const line = { setAnswer, setEditing, setReply, setStatement };
     if (keptOnTarget(store.get(sendKey)?.request, line)) {
       focus();
@@ -332,10 +355,10 @@ export function OutlineWriterProvider({
     }
     clear();
     focus();
-  }, [clear, focus, sendKey, setReply, store]);
+  }, [clear, documentQuote.active, focus, sendKey, setReply, store]);
   const edit = useCallback(
     (id: string, body: string) => {
-      if (store.sendingNow(sendKey)) return;
+      if (!openOtherDraft()) return;
       const line = { setAnswer, setEditing, setReply, setStatement };
       if (keptOnTarget(store.get(sendKey)?.request, line)) {
         focus();
@@ -347,7 +370,7 @@ export function OutlineWriterProvider({
       setEditing({ body, id });
       focus();
     },
-    [focus, sendKey, setReply, store]
+    [focus, openOtherDraft, sendKey, setReply, store]
   );
   const writer = useMemo<OutlineWriter>(
     () => ({
@@ -355,6 +378,7 @@ export function OutlineWriterProvider({
       answerNode,
       changeAnswer,
       clear,
+      documentQuote,
       edit,
       editing,
       focus,
@@ -377,6 +401,7 @@ export function OutlineWriterProvider({
       answerNode,
       changeAnswer,
       clear,
+      documentQuote,
       edit,
       editing,
       focus,

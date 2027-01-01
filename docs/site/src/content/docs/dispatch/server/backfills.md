@@ -131,18 +131,6 @@ The document backfill locks the owner and rechecks the row's UUID before writing
 A lens records its document's row id, so that no read answers a removed document's lenses, whatever reused its address.
 The block scope fill takes the document revision fence before node locks to keep the same order as other block writers.
 The comment backfill locks the owner and rereads the row, so that a cached batch skips a comment that another write has marked since it was listed.
-The catch-up rereads later events under the owner's and ask's locks so an older answer cannot overwrite a newer one.
-
-The answered-ask restore excludes the answerer's credit from the version that straddles the answer time, because that credit can come from copying the answer into the document rather than removing the ask.
-
-Run `envoy-dispatch restore-answered-asks --project <KEY> [--dry-run]` for the decisions step's first two phases, which cover every project (a dry run is refused while the first owes rows, and skips the second), and the restore alone, or `envoy-dispatch convert-decisions --project <KEY> [--dry-run]` for restoration and conversion.
-Run either from the image that the servers run, once no process of another build is live, and a dry run only once every migration is applied: beside another build the command exits 1.
-Give either the server's `DISPATCH_SERVER_URL`, `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS`, or the versions that it writes lose each reference written as a dashboard URL.
-On each issue's line, `declined` counts only the asks that this run declined because a person removed them, so 0 does not show that none was left out, and `removed` the sections deleted because they cite an ask that a person removed.
-Exit 1 can mean an issue is waiting for its block index, not that its committed work was lost.
-A dry run must disable the document service's compaction queue, since compaction commits in a separate transaction that the dry run cannot roll back.
-The restore joins a rowless ask copy to the spec's existing block rather than inserting it again, because settlement would otherwise open a second ask.
-The conversion refuses an issue when a section's reading reached no ask block, so removing the section cannot lose that reading.
 
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
@@ -153,7 +141,8 @@ That tick runs in a process whose roles include `worker`, on the lease connectio
 Its lease is its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back.
 A tick that marked any logs `dispatch: moved posts` with `windows_owed`, the copied posts it marked.
 The block-index tick's window arm and the embedding queue then window and embed an old post as they do any comment.
-It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and the old posts, which nobody waits for, are done at about one group a minute, some 15 hours for 30,000.
+It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and nobody waits for the old posts.
+They are done at about one group a minute at best, some 25 hours for 49,000, and on a server whose writes keep the queue filled they can take days.
 A group is 32 since a post holds about two windows, so a group's fit in one call of the embedder (96 texts).
 A comment whose windows fail each time stays owed, and 32 of those hold the old posts back until they are repaired.
 A post whose windows were written since the copy, a deleted post and a post with no issue are passed over.

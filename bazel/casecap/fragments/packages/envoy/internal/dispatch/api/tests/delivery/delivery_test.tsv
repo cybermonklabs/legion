@@ -100,7 +100,6 @@
 ["TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents"]	300
 ["TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain"]	300
 ["TestAnIssueTitleChangeReachesPagesThatNameTheIssue"]	300
-["TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError"]	300
 ["TestAnUnboundPersonalDeployNamesItsProvedAccount"]	300
 ["TestAnUnfetchablePullRequestSendsAFreshnessFrame"]	300
 ["TestAnUnnamedLiveCheckReadsTheOnlyProgram"]	300

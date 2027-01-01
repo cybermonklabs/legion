@@ -149,6 +149,7 @@ type droppedSchemaSide struct {
 	database *store.Store
 	process  *dispatchProcess
 	project  string
+	hidden   string
 	issue    string
 	shapes   storetest.MessageShapes
 	sessions [3]string
@@ -160,6 +161,8 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 	side.process.waitHealthy(t)
 	side.project = uniqueProjectKey(t, "DRP")
 	side.process.createProject(t, side.project, "Dropped schema")
+	side.hidden = uniqueProjectKey(t, "HID")
+	side.process.createProject(t, side.hidden, "A private project")
 	side.issue, _ = side.process.createIssueIn(t, side.project, "The dropped schema's issue", "# Spec\n\nThe moved posts' issue.\n")
 	side.sessions = [3]string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	side.shapes = storetest.SeedMessageShapes(t, side.database, storetest.MessageShapesOn{
@@ -174,6 +177,8 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 	if err := copyMovedPosts(testwait.Context(t), side.database); err != nil {
 		t.Fatalf("%s: the copy's release pass: %v", side.name, err)
 	}
+	releaseOneExecDropped(t, side.database, "make the other project private",
+		`update projects set visibility = 'private', owner = $2 where key = $1`, side.hidden, dispatchTestLogin)
 	if releaseOneCountDropped(t, side.database, `select count(*) from moved_posts_copy where done`) != 1 {
 		t.Fatalf("%s: the copy's release pass ended and the copy is not done", side.name)
 	}
@@ -194,6 +199,7 @@ const (
 	droppedSchemaDelegatedAnswer = "an answer at the v2 message reply route"
 	droppedSchemaSearch          = "a search"
 	droppedSchemaSteps           = "the issue's steps"
+	droppedSchemaMovedRetry      = "a Retry of a moved message"
 )
 
 func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegated http.Header) []droppedSchemaRequest {
@@ -222,6 +228,7 @@ func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegat
 		{"a message edit", http.MethodPatch, "/api/v1/messages/" + moved, map[string]any{"body": "Edited on the dropped schema."}, asUser(dispatchTestLogin)},
 		{"a broadcast", http.MethodPost, "/api/v1/broadcasts", map[string]any{"body": "A broadcast on the dropped schema.", "delivery": "steer", "session_ids": []string{s}}, keyedAs("dropped-broadcast")},
 		{"a message Retry", http.MethodPost, "/api/v1/messages/" + direct + "/deliveries", map[string]any{"delivery": "steer"}, asUser(dispatchTestLogin)},
+		{droppedSchemaMovedRetry, http.MethodPost, "/api/v1/messages/" + side.shapes[storetest.ShapePendingDirect][0] + "/deliveries", map[string]any{"delivery": "steer"}, asUser(dispatchTestLogin)},
 		{"a take at the comment take route", http.MethodPut, "/api/v2/comments/" + take + "/deliveries/1/state",
 			map[string]any{"state": "accepted", "actor": map[string]string{"kind": "session", "id": s}}, agentBearer()},
 		{"an answer at direct-replies", http.MethodPost, "/api/v1/comments/" + direct + "/direct-replies", answer, agentBearer()},
@@ -265,7 +272,7 @@ func droppedSchemaName(shape storetest.MessageShape, index int) string {
 
 func droppedSchemaContent(t *testing.T, side *droppedSchemaSide, direct, take string, request droppedSchemaRequest, answer httpAnswer) any {
 	t.Helper()
-	names := []string{side.project, "[project]", direct, "[direct post]", take, "[taken post]"}
+	names := []string{side.project, "[project]", side.hidden, "[private project]", direct, "[direct post]", take, "[taken post]"}
 	for index, session := range side.sessions {
 		names = append(names, session, fmt.Sprintf("[session %d]", index+1))
 	}
@@ -465,7 +472,8 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // status and the content it answers on the full one, its search finding the moved issue message,
 // the issue's steps naming the conversation of the session whose direct posts are comments, and
 // the session's answer at the v2 message reply route under its broker-delegated token stored on
-// both; each delivery intent ends with the receipt it ends with on the full schema; the
+// both; each delivery intent ends with the receipt it ends with on the full schema, a Retry of a moved message's among
+// them, while another project is private; the
 // forms-index settle, the path of refs_result_forms_relay, runs with no error; the head
 // holds the block-index lease and the moved posts' (docs.MovedPostsLease) for a tick each, which log
 // no error; the only errors the head logs are the failed builds of the indexes that its set still
@@ -511,6 +519,8 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 		for _, post := range []string{direct, take} {
 			listener.awaitSends(t, post, 1, releaseOneRelayWait, side.name+": the direct post's send")
 		}
+		awaitDroppedSchemaNone(t, side, "end the attempt of the moved message it retries",
+			`select count(*) from comment_deliveries where state = 'pending' and comment_id = '`+side.shapes[storetest.ShapePendingDirect][0]+`'::uuid`)
 		ask := func(requests []droppedSchemaRequest) {
 			awaitDroppedSchemaNone(t, side, "send or fail each delivery it owes", `select count(*) from delivery_intents where state = 'pending'`)
 			for _, request := range requests {
@@ -535,6 +545,9 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 		if request.what == droppedSchemaDelegatedAnswer && want.status != http.StatusCreated {
 			t.Errorf("%s: the full schema answered the session's delegated answer %s, want 201", request.what, want)
 		}
+		if request.what == droppedSchemaMovedRetry && want.status != http.StatusCreated {
+			t.Errorf("%s: the full schema answered %s, want 201", request.what, want)
+		}
 		if request.what == droppedSchemaSteps && !strings.Contains(droppedSchemaText(contents[full.name][index]), `"conversation_sessions":["[session 1]"]`) {
 			t.Errorf("%s on the full schema do not name the conversation of the session's direct posts: %s", request.what, want)
 		}
@@ -550,6 +563,14 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	}
 	if got, want := receipts(dropped), receipts(full); !slices.Equal(got, want) {
 		t.Errorf("the receipts of the delivery intents: the dropped schema %q, the full schema %q", got, want)
+	}
+	for _, side := range sides {
+		moved := side.shapes[storetest.ShapePendingDirect][0]
+		sent := releaseOneStrings(t, side.database, side.name+": read how the Retry of the moved message ended",
+			`select state from comment_deliveries where comment_id = $1::uuid order by attempt desc limit 1`, moved)
+		if !slices.Equal(sent, []string{"sent"}) {
+			t.Errorf("%s: the Retry of a moved message ended %q, want sent", side.name, sent)
+		}
 	}
 
 	settled := dropped.shapes[storetest.ShapeIssueMessage][0]

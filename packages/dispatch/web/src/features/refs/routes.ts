@@ -1,17 +1,21 @@
 import { shortSessionId } from "@legion/contracts/actor-label";
-import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
+import { decodeBlockId, ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import {
   isPendingPictureAddress,
   isSessionId,
   SESSION_ID_PATTERN,
 } from "@legion/contracts/dispatch-text-rules";
-import { ASK_URGENCIES, ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
+import {
+  ASK_URGENCIES,
+  ISSUE_STATUSES,
+  PROJECT_KEY_PATTERN,
+} from "@legion/contracts/dispatch-tools-constants";
 import type { DOMOutputSpec } from "@legion/proof-editor/display";
 
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
-import type { Artifact, InboxThreadType } from "../../api/types";
+import type { Anchor, Artifact, Ask, InboxThreadType } from "../../api/types";
 import { addressPath, addressWithParam } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { artifactSlugPattern } from "./artifact-slug";
@@ -27,7 +31,6 @@ import {
   type InboxFilterField,
   type IssueRoute,
   isPlainIssueRoute,
-  issueKeyPattern,
   PROJECT_TABS,
   type ProjectDocumentRoute,
   type ProjectRoute,
@@ -35,7 +38,6 @@ import {
   parseProjectPath,
   plainIssueTab,
   projectDocumentRoute,
-  projectKeyPattern,
 } from "./page-routes";
 import { partyReference, roleTokenOnlyPattern } from "./party-mention";
 import { pageInBound, routeInBound } from "./target-id";
@@ -106,8 +108,6 @@ export const INBOX_FILTER_VOCABULARY: Readonly<
   urgency: INBOX_URGENCY_VALUES,
 };
 
-const issueKeyOnlyPattern = new RegExp(`^${issueKeyPattern}$`);
-const projectKeyOnlyPattern = new RegExp(`^${projectKeyPattern}$`);
 const artifactSlugOnlyPattern = new RegExp(`^${artifactSlugPattern}$`);
 const issueArtifactReferencePattern = new RegExp(
   `^artifact/(${artifactSlugPattern})(?:@v([1-9]\\d*))?$`
@@ -148,7 +148,7 @@ export function parseIssueListReference(source: string): IssueListQuery | undefi
   const priorities = new Set<string>();
   for (const [name, value] of new URLSearchParams(source.slice(issueQueryPrefix.length - 1))) {
     if (value === "" || hasControlCharacter(value)) return undefined;
-    if (name === "project" && projectKeyOnlyPattern.test(value)) projects.add(value);
+    if (name === "project" && PROJECT_KEY_PATTERN.test(value)) projects.add(value);
     else if (name === "status" && (ISSUE_STATUSES as readonly string[]).includes(value)) {
       statuses.add(value);
     } else if (name === "label" && /\P{White_Space}/u.test(value)) labels.add(value);
@@ -255,7 +255,7 @@ export function parseNodeReference(value: string): DispatchReferenceRoute | unde
   if (key === undefined) {
     return undefined;
   }
-  if (issueKeyOnlyPattern.test(key)) {
+  if (ISSUE_KEY_PATTERN.test(key)) {
     return parseIssueReference(key, target);
   }
   if (key === "agent") {
@@ -282,7 +282,7 @@ export function parseNodeReference(value: string): DispatchReferenceRoute | unde
       ? { kind: "person", login: target }
       : undefined;
   }
-  if (!projectKeyOnlyPattern.test(key) || target === undefined) {
+  if (!PROJECT_KEY_PATTERN.test(key) || target === undefined) {
     return undefined;
   }
   const component = target.match(componentReferencePattern);
@@ -340,32 +340,34 @@ export function referenceRouteFromHref(
 
 export function nodeRouteFromHref(
   href: string,
-  appOrigins: readonly string[] = dispatchOrigins()
+  appOrigins: readonly string[] = dispatchOrigins(),
+  sourceBase?: string
 ): DispatchReferenceRoute | undefined {
   if (href.startsWith("dispatch://")) {
     return parseNodeReference(href);
   }
-  const routes = pageRoutes(href, appOrigins);
+  const routes = pageRoutes(href, appOrigins, sourceBase);
   return routes?.block ?? routes?.page;
 }
 
 function pageRoutes(
   href: string,
-  appOrigins: readonly string[]
+  appOrigins: readonly string[],
+  sourceBase?: string
 ): { page: DispatchReferenceRoute; block: DispatchReferenceRoute | undefined } | undefined {
   if (hasControlCharacter(href)) {
     return undefined;
   }
   let url: URL;
   try {
-    url = new URL(href, appOrigins[0]);
+    url = new URL(href, sourceBase ?? appOrigins[0]);
   } catch {
     return undefined;
   }
   if (!appOrigins.includes(url.origin)) {
     return undefined;
   }
-  const route =
+  let route =
     parseIssuePath(url.pathname, url.search) ??
     parseProjectPath(url.pathname, url.search) ??
     parseAgentArtifactPath(url.pathname, url.search);
@@ -397,11 +399,26 @@ function pageRoutes(
       return { block: undefined, page: { id: item.id, key: route.key, kind: item.kind } };
     }
     if (route.kind === "spec" && version !== "") {
-      return { block: undefined, page: artifactRoute(route.key, "spec", version) ?? route };
+      const saved = artifactRoute(route.key, "spec", version);
+      if (saved === undefined || sourceBase === undefined) {
+        return { block: undefined, page: saved ?? route };
+      }
+      route = saved;
     }
   }
   const id = url.hash.startsWith("#b-") ? decodeBlockId(url.hash.slice(3)) : undefined;
-  return { block: id === undefined ? undefined : withBlock(route, id), page: route };
+  if (id === undefined) return { block: undefined, page: route };
+  if (
+    sourceBase !== undefined &&
+    (route.kind === "artifact" || route.kind === "document") &&
+    route.version !== undefined
+  ) {
+    return {
+      block: withBlock({ ...route, version: undefined }, id, String(route.version)),
+      page: route,
+    };
+  }
+  return { block: withBlock(route, id), page: route };
 }
 
 export function buildDispatchReference(route: DispatchReferenceRoute): string {
@@ -592,6 +609,42 @@ export function documentItemPath(
   return addressWithParam({ hash: "", pathname, search }, item.kind, item.id);
 }
 
+export type ItemInDocument = DocumentItem & {
+  readonly artifactID: string;
+  readonly blockID?: string | undefined;
+};
+
+export function askInDocument(
+  ask: Pick<Ask, "anchor" | "approval" | "block_artifact" | "block_id" | "id"> | undefined
+): ItemInDocument | undefined {
+  const artifactID =
+    ask?.anchor?.artifact_id ?? ask?.block_artifact?.id ?? ask?.approval?.artifact_id;
+  return ask === undefined || artifactID === undefined
+    ? undefined
+    : { artifactID, blockID: ask.block_id ?? undefined, id: ask.id, kind: "ask" };
+}
+
+export function commentInDocument(
+  comment:
+    | { readonly anchor?: Pick<Anchor, "artifact_id"> | null | undefined; readonly id: string }
+    | undefined
+): ItemInDocument | undefined {
+  const artifactID = comment?.anchor?.artifact_id;
+  return comment === undefined || artifactID === undefined
+    ? undefined
+    : { artifactID, id: comment.id, kind: "comment" };
+}
+
+export function documentAddress(
+  item: ItemInDocument,
+  artifacts: readonly Artifact[] | null | undefined
+): string | undefined {
+  const artifact = artifacts?.find((candidate) => candidate.id === item.artifactID);
+  return artifact === undefined || artifact.kind !== "doc"
+    ? undefined
+    : documentItemPath(artifact, { blockID: item.blockID, id: item.id, kind: item.kind });
+}
+
 export function issueArtifactItemPath(
   key: string,
   slug: string,
@@ -730,13 +783,18 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
       project: route.project,
       slug: route.slug,
     });
-    return addressPath(document, new URLSearchParams({ version: target.pin }));
+    return addressPath(
+      document,
+      new URLSearchParams({ version: target.pin }),
+      blockFragment(target.id)
+    );
   }
   const slug = route.kind === "artifact" ? route.slug : specSlug;
   return slug === undefined
     ? live
     : addressPath(
         buildIssuePath({ key: route.key, kind: "artifact", slug }),
-        new URLSearchParams({ v: target.pin })
+        new URLSearchParams({ v: target.pin }),
+        blockFragment(target.id)
       );
 }

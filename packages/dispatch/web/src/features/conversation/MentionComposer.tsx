@@ -77,8 +77,17 @@ import {
   useAgentRows,
   useAgentStates,
 } from "../refs/agent-registry";
+import type { DraftParties } from "../refs/draft-party-markdown";
+import {
+  type DraftPartyReader,
+  loadDraftParties,
+  loadedDraftPartyReader,
+  NO_DRAFT_PARTIES,
+  readDraftParties,
+  useDraftPartyReader,
+} from "../refs/draft-party-reader";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
-import { type DraftParties, draftParties } from "../refs/party-references";
+import { partyReferenceCandidates } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
@@ -159,6 +168,7 @@ import {
   type ComposerOwner,
   commentListKey,
   type DraftIntake,
+  isIssueDocumentCommentKey,
   type ListedReplies,
   type ReplyListing,
   type ReplyParent,
@@ -184,7 +194,7 @@ import {
 } from "./composer-words";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { sendOnEnter } from "./held-composer";
-import { heldText } from "./held-sends";
+import { type HeldSend, heldText } from "./held-sends";
 import type { GoneReplyWords, KeptReplyWords } from "./KeptReply";
 import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
 import { OutlineKindChips } from "./OutlineKindChips";
@@ -213,7 +223,7 @@ import { useUnsentDrafts } from "./unsent-drafts";
 import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
 import { createDiscard, type DraftHost, useComposerMoves } from "./useComposerMoves";
-import { useComposerSend } from "./useComposerSend";
+import { type PreparedSend, useComposerSend } from "./useComposerSend";
 import { askOptionRows, useAppendToField, useDraftFields } from "./useDraftFields";
 import { type DraftHomes, useDraftHomes } from "./useDraftHomes";
 import { useEditBlocks } from "./useEditBlocks";
@@ -531,14 +541,23 @@ function OutlineRefusal({
   );
 }
 
+interface PreparedComment {
+  readonly body: string;
+  readonly parties: DraftParties;
+  readonly refusal: string | null;
+}
+
+interface AddressedSend {
+  readonly addressed: DraftParties;
+  readonly prepared: PreparedComment | undefined;
+  readonly visibleBody: string;
+  readonly sentBody: string;
+}
+
 export interface HostDraft extends DraftHost {
   readonly starting: string;
   readonly onChange: (body: string) => void;
-  readonly prepareComment?: (body: string) => {
-    body: string;
-    parties: DraftParties;
-    refusal: string | null;
-  };
+  readonly prepareComment?: (body: string, reader: DraftPartyReader) => PreparedComment;
 }
 
 interface MentionComposerProps {
@@ -570,6 +589,7 @@ interface MentionComposerProps {
   readonly owner: ComposerOwner;
   readonly ownMoves?: number;
   readonly palette?: keyof typeof TONES;
+  readonly quoteVisible?: boolean;
   readonly readPending?: boolean;
   readonly replyKept?: boolean;
   readonly replyTo?: ReplyTarget | null;
@@ -611,6 +631,7 @@ export function MentionComposer({
   owner,
   ownMoves = 0,
   palette = "main",
+  quoteVisible = true,
   readPending = false,
   replyKept = false,
   replyParent,
@@ -622,6 +643,7 @@ export function MentionComposer({
 }: MentionComposerProps): ReactNode {
   const queryClient = useQueryClient();
   const statement = outline?.anchor;
+  const seedKey = [owner.kind, ...seedMentions.map((mention) => mention.target)].join("\n");
   const hosted = hostDraft !== undefined;
   const [readComment, setReadComment] = useState<{
     readonly against: string;
@@ -662,31 +684,36 @@ export function MentionComposer({
   const registerComposer = useComposerRegistry();
   const { composerName, keptName } = composerNamesOf(mutationKey, hosted);
   const unsent = useUnsentDrafts();
-  const [initial] = useState<MountDraft & { readonly seeds: readonly SeededMention[] }>(() => {
-    const mounted = mountDraft({
-      anchor,
-      composerName: keptName,
-      edit,
-      held: outgoing.held,
-      inline,
-      kind,
-      owner,
-      replyTo,
-      seedMentions,
-      standing,
-      statement,
-      unsent,
-    });
-    return hostDraft === undefined
-      ? { ...mounted, seeds: [] }
-      : {
-          ...mounted,
-          ask: undefined,
-          ...seedHostedDraft(hostDraft.starting, seedMentions[0]),
-          replacement: "",
-          taken: false,
-        };
-  });
+  const [initial] = useState(
+    (): MountDraft & {
+      readonly seeds: readonly SeededMention[];
+      readonly seedPending?: true;
+    } => {
+      const mounted = mountDraft({
+        anchor,
+        composerName: keptName,
+        edit,
+        held: outgoing.held,
+        inline,
+        kind,
+        owner,
+        replyTo,
+        seedMentions,
+        standing,
+        statement,
+        unsent,
+      });
+      if (hostDraft === undefined) return { ...mounted, seeds: [] };
+      const seeded = seedHostedDraft(hostDraft.starting, seedMentions[0], loadedDraftPartyReader());
+      return {
+        ...mounted,
+        ...(seeded ?? { body: hostDraft.starting, seedPending: true, seeds: [] }),
+        ask: undefined,
+        replacement: "",
+        taken: false,
+      };
+    }
+  );
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
   const [formRef, trackForm] = useSendFormRef();
@@ -701,7 +728,12 @@ export function MentionComposer({
   const mountedHeld = useRef(initial.taken);
   const replySeeds = useRef<readonly SeededMention[]>(heldSeeds(outgoing.held?.request));
   const hostSeeds = useRef<readonly SeededMention[]>(initial.seeds);
+  const seededFor = useRef(initial.seedPending ? undefined : seedKey);
   const [body, setBody] = useState(initial.body);
+  const candidates = useMemo(() => partyReferenceCandidates(body), [body]);
+  const reader = useDraftPartyReader(
+    candidates.length > 0 || hostDraft?.prepareComment !== undefined
+  );
   const inHeldFoot = useInHeldFoot();
   const replySent = useReplySent(body, reply.at, inHeldFoot);
   const unsentReply = useUnsentReply(reply.answer);
@@ -710,7 +742,7 @@ export function MentionComposer({
   useEffect(() => reportBody.current?.(withoutOpeningSeeds(body, hostSeeds.current)), [body]);
   const [replacement, setReplacement] = useState(initial.replacement);
   const followedBlocks = useRef<FollowedBlocks | undefined>(undefined);
-  const replaceDraft = useCallback((draft: Draft) => {
+  const writeDraft = useCallback((draft: Draft) => {
     resetTextareaHistory(field.current?.textarea() ?? null, draft.body);
     resetTextareaHistory(replacementField.current?.textarea() ?? null, draft.replacement ?? "");
     setBody(draft.body);
@@ -718,6 +750,13 @@ export function MentionComposer({
     followedBlocks.current = followEdit(followedBlocks.current, draft.body, undefined, undefined);
     setReplacement(draft.replacement ?? "");
   }, []);
+  const replaceDraft = useCallback(
+    (draft: Draft) => {
+      seededFor.current = seedKey;
+      writeDraft(draft);
+    },
+    [seedKey, writeDraft]
+  );
   const placeQuote = useQuotePlacement(useFieldTextarea(field), body);
   const insertQuote = useCallback(
     (blocks: readonly string[]) =>
@@ -756,7 +795,6 @@ export function MentionComposer({
     followedBlocksRef: followedBlocks,
     host: hostDraft,
     hostSeedsRef: hostSeeds,
-    owner,
     previousBodyRef: previousBody,
     replaceDraft,
     replacement,
@@ -778,25 +816,34 @@ export function MentionComposer({
   );
   const pillsHold = useRef<((press: HeldPress) => void) | undefined>(undefined);
 
-  const seedKey = useMemo(
-    () => [owner.kind, ...seedMentions.map((mention) => mention.target)].join("\n"),
-    [owner.kind, seedMentions]
-  );
-  const seededFor = useRef(seedKey);
-  const takeSeed = useEffectEvent(() => {
-    if (hostDraft === undefined) {
-      replaceDraft({ body: seededDraft(seedMentions, body, owner) });
-    } else {
-      const seed = seedHostedDraft(withoutOpeningSeeds(body, hostSeeds.current), seedMentions[0]);
-      hostSeeds.current = seed.seeds;
-      replaceDraft({ body: seed.body });
+  const reseed = (
+    draft: string,
+    withReader: DraftPartyReader | undefined,
+    seeds: readonly SeededMention[]
+  ) => {
+    if (hosted) {
+      return seedHostedDraft(withoutOpeningSeeds(draft, seeds), seedMentions[0], withReader);
     }
+    const seeded = seededDraft(seedMentions, draft, owner, withReader);
+    return seeded === undefined ? undefined : { body: seeded, seeds };
+  };
+  const takeSeededDraft = (draft: SentDraft) => {
+    const seeded = reseed(draft.body, reader, hostSeeds.current);
+    seededFor.current = seeded === undefined ? undefined : seedKey;
+    writeDraft({ ...draft, body: seeded?.body ?? draft.body });
+  };
+  const takeSeed = useEffectEvent(() => {
+    if (seededFor.current === seedKey) return;
+    const written = previousBody.current;
+    const seeded = reseed(written, reader, hostSeeds.current);
+    if (seeded === undefined) return;
+    seededFor.current = seedKey;
+    hostSeeds.current = seeded.seeds;
+    if (seeded.body !== written) writeDraft({ body: seeded.body, replacement });
   });
   useLayoutEffect(() => {
-    if (seededFor.current === seedKey) return;
-    seededFor.current = seedKey;
     takeSeed();
-  }, [seedKey]);
+  });
   const changedSave =
     edit !== undefined &&
     outgoing.held?.status === "refused" &&
@@ -872,7 +919,11 @@ export function MentionComposer({
     replyTo,
     standing,
   });
-  useQuoteIntake(composerName, insertQuote);
+  useQuoteIntake(
+    composerName,
+    insertQuote,
+    () => quoteVisible && !outgoing.sending && !outgoing.sendingNow()
+  );
 
   const { refusal } = outgoing;
   const inboxReadHeld = inInbox && outgoing.readHeld;
@@ -959,6 +1010,7 @@ export function MentionComposer({
     standing,
     statement,
     stoppedAside,
+    takeSeededDraft,
     unsent,
   });
   const dormant = isComposerDormant(refusedKind, finishing, sending, refusal, offered);
@@ -967,6 +1019,7 @@ export function MentionComposer({
     dormant,
     outlined,
     replyTo,
+    standing,
     endTargetNow,
     cancelReplyNow,
     closeOrAskNow,
@@ -982,18 +1035,25 @@ export function MentionComposer({
     return registerComposer({ keepDraft, mutationKey });
   }, [composerName, registerComposer]);
 
-  const prepareComment = (draft: string) => {
-    if (hostDraft?.prepareComment === undefined) return undefined;
-    const [seed] = openingSeeds(draft, hostSeeds.current);
+  const prepareComment = (
+    draft: string,
+    withReader: DraftPartyReader | undefined,
+    seeds: readonly SeededMention[]
+  ) => {
+    if (hostDraft?.prepareComment === undefined || withReader === undefined) return undefined;
+    const [seed] = openingSeeds(draft, seeds);
     if (seed !== undefined) {
-      const prose = withoutOpeningSeeds(draft, hostSeeds.current);
+      const prose = withoutOpeningSeeds(draft, seeds);
       draft = prose === "" ? seed.text : `${seed.text}\n\n${prose}`;
     }
-    return hostDraft.prepareComment(draft);
+    return hostDraft.prepareComment(draft, withReader);
   };
-  const preparedComment = prepareComment(body);
-  const preparedParties = preparedComment?.parties;
-  const sendParties = useMemo(() => preparedParties ?? draftParties(body), [body, preparedParties]);
+  const preparedComment = prepareComment(body, reader, hostSeeds.current);
+  const sendParties = useMemo(
+    () =>
+      preparedComment?.parties ?? readDraftParties(body, reader, candidates) ?? NO_DRAFT_PARTIES,
+    [body, reader, candidates, preparedComment?.parties]
+  );
   const preparedBody = preparedComment?.body ?? body;
   const readsAgents = composerReadsAgents(suppliedAgents, owner);
   useAgentRows(readsAgents && pickerOpen);
@@ -1006,7 +1066,13 @@ export function MentionComposer({
   const options = useMemo(() => mentionOptions(agents, labels), [agents, labels]);
   const modes = resolvePlainDelivery(owner, replyTo, sendParties, options);
   const { targetOptions, plainMode, threadMode } = modes;
-  const composedRequest = (sentBody = body, sentReplacement = replacement, sentModes = modes) =>
+  const composedRequest = (
+    sentBody = body,
+    sentReplacement = replacement,
+    sentModes = modes,
+    blocks = followedBlocks.current,
+    seeds = replySeeds.current
+  ) =>
     composeRequest(
       {
         anchor,
@@ -1022,8 +1088,8 @@ export function MentionComposer({
         urgency,
       },
       { body: sentBody, replacement: sentReplacement },
-      followedBlocks.current,
-      replySeeds.current,
+      blocks,
+      seeds,
       saveSnapshot
     );
   const held = outgoing.held?.request;
@@ -1037,7 +1103,7 @@ export function MentionComposer({
     resolveOutboundDelivery(outbound, { ...delivery, body, replyTo, targetOptions });
   const deletedReply = resolveDeletedReply(replyTo, replyParent, answers?.deletedReply, standing);
   const elsewhereReason = elsewhereReasonOf(elsewhere, held, listingOf, answers?.elsewhere);
-  const submitReason = resolveSubmitReason(outbound, {
+  const submitInput = {
     refusedKind,
     deletedReply,
     elsewhereReason,
@@ -1049,6 +1115,10 @@ export function MentionComposer({
     preparedRefusal: preparedComment?.refusal,
     refusalWords,
     readPending,
+  };
+  const submitReason = resolveSubmitReason(outbound, {
+    ...submitInput,
+    awaitingSeed: reader === undefined && seededFor.current !== seedKey,
   });
   const footId = useId();
   const canSubmit = canSubmitComposer(
@@ -1057,7 +1127,7 @@ export function MentionComposer({
     upload.pending
   );
   const outlineReason = resolveOutlineReason(outlined, deletedReply, elsewhereReason);
-  const { pressedReason, pressedReasonId, refusedPress } = usePressedReason(
+  const { pressedReason, pressedReasonId, pressRefusal, refusedPress } = usePressedReason(
     { anchor, edit: edit ?? outline?.editing, kind, owner, replyTo, statement },
     outlined,
     submitReason,
@@ -1076,6 +1146,7 @@ export function MentionComposer({
     finishingRetry,
     formRef,
     inline,
+    keepNothing: isIssueDocumentCommentKey(mutationKey) ? keepNothing : undefined,
     onClose,
     onSent,
     outgoing,
@@ -1091,70 +1162,121 @@ export function MentionComposer({
       editRead.retry();
       return;
     }
-    const visible = readBody();
-    const prepared = visible === body ? preparedComment : prepareComment(visible);
-    if (prepared !== undefined && prepared.refusal !== null) return;
-    const sentBody = prepared?.body ?? visible;
-    const sentParties = prepared?.parties ?? draftParties(sentBody);
-    const sentTargets = effectiveTargetsOf(owner, replyTo, sentParties);
-    const waitsForStates =
-      readsAgents &&
-      edit === undefined &&
-      kind !== "ask" &&
-      (replyTo?.thread === undefined || replyTo.thread.delivery === "steer") &&
-      heldPicked === undefined &&
-      sentTargets.length > 0 &&
-      resolveOutbound(sentBody, { ...delivery, parties: sentParties }).body === sentBody &&
-      (sentTargets.join("\n") !== namedTargets || !parties.current);
-    const sentModes = resolvePlainDelivery(owner, replyTo, sentParties, options);
-    outgoing.send(
-      (refused) => {
-        dismissDiscardPrompt();
-        closePicker();
-        if (!waitsForStates) forgetUnsent();
-        const request = sentRequestOf(
-          hosted,
-          refused,
-          composedRequest(sentBody, readReplacement(), sentModes)
-        );
-        if (
-          isIssueComment(request.owner, request.kind, request.edit, request.replyTo) &&
-          request.sendKey !== refused?.request.sendKey
-        ) {
-          registerNamedWrite(
-            request.sendKey,
-            beginNamedPress(TIMING_MARK.issueComment, press, request.owner.issueKey)
+    const visible = { body: readBody(), replacement: readReplacement() };
+    const seedPending = seededFor.current !== seedKey;
+    const timingPress =
+      owner.kind === "issue" && commentAction !== undefined
+        ? beginNamedPress(TIMING_MARK.issueComment, press, owner.issueKey)
+        : undefined;
+    const opening = hostSeeds.current;
+    const seeds = replySeeds.current;
+    const blocks = followedBlocks.current;
+
+    const readSend = (withReader: DraftPartyReader | undefined): AddressedSend | undefined => {
+      const seeded = seedPending
+        ? reseed(visible.body, withReader, opening)
+        : { body: visible.body, seeds: opening };
+      if (
+        seeded === undefined ||
+        (hostDraft?.prepareComment !== undefined && withReader === undefined)
+      ) {
+        return undefined;
+      }
+      const prepared = prepareComment(seeded.body, withReader, seeded.seeds);
+      const sentBody = prepared?.body ?? seeded.body;
+      const addressed = prepared?.parties ?? readDraftParties(sentBody, withReader);
+      return addressed === undefined
+        ? undefined
+        : { addressed, prepared, sentBody, visibleBody: seeded.body };
+    };
+    const planSend = (
+      { addressed, prepared, sentBody, visibleBody }: AddressedSend,
+      refused: HeldSend | undefined
+    ): PreparedSend | (() => Promise<PreparedSend>) | undefined => {
+      const sentModes = resolvePlainDelivery(owner, replyTo, addressed, options);
+      const composed = composedRequest(sentBody, visible.replacement, sentModes, blocks, seeds);
+      const prior = refused?.request;
+      const picked =
+        prior?.pickedDelivery !== undefined && unedited(prior, composed)
+          ? prior.pickedDelivery
+          : undefined;
+      const plan = resolveOutbound(sentBody, {
+        ...delivery,
+        heldPicked: picked,
+        parties: addressed,
+        plainMode: sentModes.plainMode,
+        threadMode: sentModes.threadMode,
+      });
+      const reason = resolveSubmitReason(plan, {
+        ...submitInput,
+        body: visibleBody,
+        preparedRefusal: prepared?.refusal,
+        replacement: visible.replacement,
+      });
+      if (reason !== undefined) {
+        pressRefusal(reason);
+        return undefined;
+      }
+      dismissDiscardPrompt();
+      closePicker();
+      const request = sentRequestOf(hosted, refused, composed);
+      if (
+        isIssueComment(request.owner, request.kind, request.edit, request.replyTo) &&
+        request.sendKey !== prior?.sendKey
+      ) {
+        registerNamedWrite(request.sendKey, timingPress);
+      }
+      const next = {
+        request,
+        visibleDraft: prepared === undefined ? undefined : { ...visible, body: visibleBody },
+      };
+      const sentTargets = effectiveTargetsOf(owner, replyTo, addressed);
+      const waitsForStates =
+        request !== prior &&
+        readsAgents &&
+        edit === undefined &&
+        kind !== "ask" &&
+        (replyTo?.thread === undefined || replyTo.thread.delivery === "steer") &&
+        picked === undefined &&
+        sentTargets.length > 0 &&
+        plan.body === sentBody &&
+        (sentTargets.join("\n") !== namedTargets || !parties.current);
+      if (waitsForStates) {
+        return async () => {
+          const rows = await readAgentStates(
+            queryClient,
+            addressNames(modeTargetsOf(owner, replyTo, addressed))
           );
-        }
-        return request;
-      },
-      prepared === undefined ? undefined : { body: visible, replacement },
-      waitsForStates
-        ? async (request) => {
-            if (request === outgoing.held?.request) {
-              forgetUnsent();
-              return request;
-            }
-            const addressed = draftParties(request.draft.body);
-            const rows = await readAgentStates(
-              queryClient,
-              addressNames(modeTargetsOf(request.owner, request.replyTo, addressed))
-            );
-            const { plainMode, threadMode } = resolvePlainDelivery(
-              request.owner,
-              replyTo,
-              addressed,
-              mentionOptions(rows, labels)
-            );
-            forgetUnsent();
-            return {
+          const { plainMode, threadMode } = resolvePlainDelivery(
+            owner,
+            replyTo,
+            addressed,
+            mentionOptions(rows, labels)
+          );
+          forgetUnsent();
+          return {
+            ...next,
+            request: {
               ...request,
               plainDelivery: plainMode,
               replyTo: replyInMode(replyTo, threadMode),
-            };
-          }
-        : undefined
-    );
+            },
+          };
+        };
+      }
+      forgetUnsent();
+      return next;
+    };
+    outgoing.send((refused) => {
+      const ready = readSend(loadedDraftPartyReader());
+      if (ready !== undefined) return planSend(ready, refused);
+      return async () => {
+        const resolved = readSend(await loadDraftParties());
+        if (resolved === undefined) return undefined;
+        const planned = planSend(resolved, refused);
+        return typeof planned === "function" ? planned() : planned;
+      };
+    });
   };
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     const press = submitPress.take(event);
@@ -1307,6 +1429,7 @@ export function MentionComposer({
     changed,
     deliveryNotices,
     discardPrompt,
+    draftTargets: sendParties.targets,
     field,
     footId,
     heldFieldset,
@@ -1619,6 +1742,7 @@ interface SharedControls {
   readonly changed: SentDraft | undefined;
   readonly deliveryNotices: ReactNode;
   readonly discardPrompt: ReactNode;
+  readonly draftTargets: readonly string[];
   readonly field: RefObject<MentionFieldHandle | null>;
   readonly footId: string;
   readonly heldFieldset: ComponentProps<"fieldset">;
@@ -1713,6 +1837,7 @@ function OutlineControls({
       <div className={`${pageComposer.line} flex-wrap`}>
         <MentionField
           body={body}
+          draftTargets={controls.draftTargets}
           fieldRef={field}
           held={sending}
           issueKey={pickerIssue}
@@ -2026,6 +2151,7 @@ function ComposerControls({
       <MentionField
         body={body}
         className={docked && !compact ? "mb-2" : undefined}
+        draftTargets={controls.draftTargets}
         fieldRef={field}
         held={sending}
         issueKey={pickerIssue}

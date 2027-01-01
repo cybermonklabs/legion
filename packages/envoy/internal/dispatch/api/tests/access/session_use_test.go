@@ -73,11 +73,11 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 		answer.Session, answer.Projects, answer.IssuedProjects = "ses_loses", token.projects, token.issued
 		rig.Broker.Says(token.name, answer)
 		testserver.PresentWhoami(t, rig, caller, token.name)
-		testserver.WantSessionUse(t, rig.Database, "ses_loses", "", "", apitest.BrokerTestPerson, "SOLO")
+		testserver.WantSessionUse(t, rig.Database, "ses_loses", "", "", apitest.BrokerTestPerson, apitest.BrokerTestProject, "SOLO")
 		withoutList("ses_loses", token.name, token.without)
 	}
 	if err := core.ServerRecordNamedSessionForTest(rig.Served.Server, t.Context(), model.Actor{
-		Owner: new(apitest.BrokerTestPerson), Credential: &model.Credential{LostProjects: true},
+		Owner: new(apitest.BrokerTestPerson), Credential: &model.Credential{LostProjects: []string{"SOLO"}},
 	}, "ses_named"); err != nil {
 		t.Fatal(err)
 	}

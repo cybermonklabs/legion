@@ -29,7 +29,6 @@ go_library(
         "task_merge_evidence.go",
         "task_merger_return.go",
         "task_plan.go",
-        "task_production_key.go",
         "task_pull_evidence.go",
         "task_rounds.go",
         "task_snapshot.go",

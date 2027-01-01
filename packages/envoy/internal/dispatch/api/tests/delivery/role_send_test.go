@@ -4,6 +4,7 @@ package delivery_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -218,6 +219,36 @@ func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestEachCopyOfAPostForARoleNamesTheHiddenProjectsOfThePost(t *testing.T) {
+	t.Parallel()
+	rig := newRoleSendRig(t)
+	rig.exec(t, `update projects set visibility = 'private', owner = 'alice' where key = 'TEST'`)
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		t.Run(kind, func(t *testing.T) {
+			post := rig.seed(t, kind)
+			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}, rolesend.Answer{Outcome: rolesend.Stored})
+			requireRelayed(t, rig.server, post.ID)
+			requests := rig.sender.requests()
+			if len(requests) != 2 {
+				t.Fatalf("the relay made %d sends, want the whole copy and the small one: %+v", len(requests), requests)
+			}
+			for index, request := range requests {
+				var frame struct {
+					Event struct {
+						Protected []string `json:"protected_projects"`
+					} `json:"event"`
+				}
+				if err := json.Unmarshal([]byte(request.Envelope.Payload), &frame); err != nil {
+					t.Fatalf("decode copy %d: %v", index+1, err)
+				}
+				if !slices.Equal(frame.Event.Protected, []string{"TEST"}) {
+					t.Errorf("copy %d names the hidden projects %q, want the post's project TEST: %s", index+1, frame.Event.Protected, request.Envelope.Payload)
+				}
+			}
+		})
 	}
 }
 

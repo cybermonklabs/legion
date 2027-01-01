@@ -337,7 +337,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	settings := maps.Clone(app)
 	maps.Copy(settings, bootReadsBackfillTestSettings())
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: settings,
-		Binary: cmdtest.Build(t, "envoy-dispatch", serverTag), Without: append(hookSettingNames(), "DISPATCH_TEST_HOOKS")})
+		Binary: cmdtest.Build(t, "envoy-dispatch", serverTag), Without: hookSettingNames()})
 	if process.budget > 0 {
 		t.Fatalf("this Postgres cannot serve production's pool sizes (the harness's budget is %d); run it on a full-size server", process.budget)
 	}
@@ -443,10 +443,7 @@ func bootReadsBackfillStep(t *testing.T) {
 		t.Helper()
 		cmd := dispatchCommand(t, binary, backfillEnv, append([]string{"ci-backfill"}, args...)...)
 		output, err := cmd.CombinedOutput()
-		if cmd.ProcessState == nil {
-			t.Fatalf("run envoy-dispatch ci-backfill %s: %v", strings.Join(args, " "), err)
-		}
-		return string(output), cmd.ProcessState.ExitCode()
+		return string(output), exitCode(t, cmd, err, string(output))
 	}
 	unpaced := func(args ...string) (string, int) {
 		t.Helper()

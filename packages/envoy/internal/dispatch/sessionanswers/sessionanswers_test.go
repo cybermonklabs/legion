@@ -1051,7 +1051,7 @@ func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 			}
 		}
 	}
-	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), f.now.Add(-7*24*time.Hour), false, false)
+	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), f.now.Add(-7*24*time.Hour), false, false)
 	if err != nil {
 		t.Fatalf("read the after read: %v", err)
 	}
@@ -1142,7 +1142,7 @@ func TestAnOutcomeALaterReplyRecordsIsNotHeldAsOfAnEarlierFailure(t *testing.T) 
 		t.Errorf("once a reply after the cursor records the outcome of %s, the list as of the cursor lists %v, want %v as the read at the cursor did",
 			laterOutcome.ID, got, want)
 	}
-	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), true, true)
+	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), true, true)
 	if err != nil {
 		t.Fatalf("read the after read: %v", err)
 	}

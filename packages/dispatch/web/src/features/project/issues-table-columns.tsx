@@ -216,13 +216,6 @@ const renderings = (
       );
     },
   },
-  epic: {
-    header: "Epic",
-    accessorFn: (item) => item.epic,
-    cell: ({ getValue }) => (
-      <span className={`line-clamp-2 ${textSecondaryOnCanvas}`}>{getValue<string>()}</span>
-    ),
-  },
   assignee: {
     header: "Assignee",
     accessorFn: (item) => item.issue.assignee ?? "Unassigned",

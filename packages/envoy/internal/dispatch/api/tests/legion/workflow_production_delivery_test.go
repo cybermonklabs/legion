@@ -12,23 +12,14 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// TestGeneratedProductionChecksTheVerifiedProtectedDelivery drives a generated production check
-// through its real routes, from take and launch confirmation through report and standing to the
-// verified close. The check's one subject is the verified protected delivery of its input's pull
-// request (workflowstore.TaskWorkflow.ProductionMerge): the pull request's own protected merge, or
-// the merge of the pull request it merged through when that one delivers it. An intermediate merge
-// is refused at launch and at report, and an input whose delivery is not yet proven holds the close
-// with no check to run.
-func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
+func TestVerifiedCloseUsesTheProtectedDeliveryForAfterMergeChecks(t *testing.T) {
 	const joiner = apitest.SettlementPull + 100
 	own, intermediate, joined := strings.Repeat("a", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
 	for _, tc := range []struct {
@@ -36,11 +27,9 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 		joins, joinerMerged   bool
 		subject, refusedMerge string
 		offDefault, renamed   bool
-		legacyLaunch          bool
 	}{
 		{name: "a direct delivery checks its own protected merge", subject: own},
 		{name: "the original repository was renamed", subject: own, renamed: true},
-		{name: "an existing launch without numeric identity can replay and restart", subject: own, legacyLaunch: true},
 		{name: "a merged-through input checks the joiner's delivered merge", joins: true, joinerMerged: true, subject: joined},
 		{name: "an intermediate merge is refused", joins: true, joinerMerged: true, subject: joined, refusedMerge: intermediate},
 		{name: "an unproven delivery holds the close", joins: true},
@@ -50,12 +39,11 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
 			rig.HoldSettlementRepository(t)
-			const projectRole = "tester"
-			apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "register the plan with production verification",
+			apitest.WantStatus(t, "register the merging task",
 				f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
-					"source": "default", "generation": 1, "production_check_role": projectRole,
+					"source": "default", "generation": 1,
 					"tasks": []map[string]any{{"id": "input", "role": "implementer", "merges": true}},
-				}), http.StatusOK))
+				}), http.StatusOK)
 			if _, err := f.Database.Pool.Exec(t.Context(), `
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
@@ -97,14 +85,12 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 					(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`, repository, strings.Repeat("b", 40))
 			}
 			apitest.VerifyFixturePullRepository(t, f.Database, repository, apitest.SettlementPull)
-			// The Verification configures work after the merge, so a production duty that is not offered
-			// for an unproven delivery is the store's answer, not the Verification's.
 			apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", ownCheckAfterMerge)
 
 			productionSlots := func() []workflowstore.TaskSlot {
 				var slots []workflowstore.TaskSlot
 				for _, slot := range f.Workflow(t).Tasks {
-					if slot.Role == projectRole && slot.Serves != nil {
+					if strings.HasPrefix(slot.Key, "generated/production/") {
 						slots = append(slots, slot)
 					}
 				}
@@ -113,7 +99,7 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 			close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 			if tc.subject == "" {
 				if slots := productionSlots(); len(slots) != 0 {
-					t.Fatalf("an input with no proven protected delivery yielded production duties %+v", slots)
+					t.Fatalf("an undelivered input exposed an automatic tester: %+v", slots)
 				}
 				if row := apitest.TaskAttemptIn(t, f.Workflow(t), input); row.Delivered {
 					t.Fatalf("an input whose joiner is still open counts as delivered: %+v", row)
@@ -129,112 +115,36 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 				}
 				return
 			}
-			slots := productionSlots()
-			if len(slots) != 1 || !slots[0].Ready {
-				t.Fatalf("the protected delivery yielded production duties %+v, want one ready duty", slots)
+			if row := apitest.TaskAttemptIn(t, f.Workflow(t), input); !row.Delivered {
+				t.Fatalf("the protected merge did not deliver the input: %+v", row)
 			}
-			check := testserver.TakeGeneratedRolesTask(t, f, slots[0])
-			worker := f.Worker(t, "session-production-tester")
-			binding := uuid.NewString()
-			launch := map[string]any{
-				"team_run": f.Team, "session": worker.Token, "binding_id": binding,
-				"repository": repository, "pull_request": apitest.SettlementPull, "readiness_revision": f.LaunchRevision(t, check),
+			if slots := productionSlots(); len(slots) != 0 {
+				t.Fatalf("a delivered input exposed an automatic tester: %+v", slots)
 			}
-			path := "/runs/" + check + "/launches/1" + apitest.DurableReportBind
-			apitest.WantStatus(t, "refuse production confirmation on the pull request head",
-				f.Call(t, http.MethodPut, path, f.Daemon, apitest.WithFields(launch, map[string]any{"revision": apitest.TaskWorkflowHead})), http.StatusConflict)
-			if tc.refusedMerge != "" {
-				apitest.WantStatus(t, "refuse production confirmation on the intermediate merge",
-					f.Call(t, http.MethodPut, path, f.Daemon, apitest.WithFields(launch, map[string]any{"revision": tc.refusedMerge})), http.StatusConflict)
-			}
-			proposal := apitest.WithFields(launch, map[string]any{"revision": tc.subject})
-			if tc.renamed || tc.joins {
-				delete(proposal, "repository")
-				delete(proposal, "pull_request")
-				delete(proposal, "revision")
-			}
-			confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm on the verified protected delivery",
-				f.Call(t, http.MethodPut, path, f.Daemon, proposal), http.StatusOK))
-			if pin := confirmed.Placement; pin == nil || pin.Repository != repository || pin.PullRequest != apitest.SettlementPull || pin.Revision != tc.subject {
-				t.Fatalf("production launch placement %+v does not pin the verified protected delivery %s", confirmed.Placement, tc.subject)
-			}
-			wantRepositoryID, wantPullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
-			if pin := confirmed.Placement; pin.RepositoryID != wantRepositoryID || pin.PullID != wantPullID {
-				t.Fatalf("production launch lost its protected pull identity: got %d/%d, want %d/%d",
-					pin.RepositoryID, pin.PullID, wantRepositoryID, wantPullID)
-			}
-			if tc.legacyLaunch {
-				apitest.SeedExec(t, f.Database, "load the placement format stored by an older daemon",
-					`update workflow_run_launches set placement = placement - 'repository_id' - 'pull_id'
-					where issue_key = $1 and run_id = $2 and launch = 1`, f.Issue.Key, check)
-				replayed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "replay the existing launch",
-					f.Call(t, http.MethodPut, path, f.Daemon, proposal), http.StatusOK))
-				legacy := *confirmed.Placement
-				legacy.RepositoryID, legacy.PullID = 0, 0
-				if replayed.Placement == nil || *replayed.Placement != legacy {
-					t.Fatalf("the existing launch changed on replay: %+v, want %+v", replayed.Placement, legacy)
-				}
-				firstLaunch := strings.TrimSuffix(path, apitest.DurableReportBind)
-				apitest.WantStatus(t, "end the existing launch", f.Call(t, http.MethodDelete, firstLaunch, f.Daemon, nil), http.StatusOK)
-				replacement := f.Worker(t, "session-replacement-production-tester")
-				proposal["binding_id"] = uuid.NewString()
-				proposal["session"] = replacement.Token
-				proposal["readiness_revision"] = f.LaunchRevision(t, check)
-				restarted := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm a new launch of the same attempt",
-					f.Call(t, http.MethodPut, strings.TrimSuffix(firstLaunch, "/1")+"/2"+apitest.DurableReportBind, f.Daemon, proposal), http.StatusOK))
-				if restarted.Placement == nil || *restarted.Placement != *confirmed.Placement {
-					t.Fatalf("the new launch did not restore the original protected pull identity: %+v", restarted.Placement)
-				}
-				return
-			}
-			facts := report.Facts{Summary: "Check of the protected delivery", Body: "{}", Commit: apitest.TaskWorkflowHead, Verdict: "pass"}
-			apitest.WantStatus(t, "refuse a production report on the pull request head", f.Submit(t, check, binding, worker, facts), http.StatusBadRequest)
-			if tc.refusedMerge != "" {
-				facts.Commit = tc.refusedMerge
-				apitest.WantStatus(t, "refuse a production report on the intermediate merge", f.Submit(t, check, binding, worker, facts), http.StatusBadRequest)
-				if row := apitest.TaskAttemptIn(t, f.Workflow(t), check); row.Report != nil || row.PassStands {
-					t.Fatalf("a refused intermediate report left a result: %+v", row)
-				}
-				testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, slots[0].Key)
-				return
-			}
-			if tc.renamed {
-				if state := close.CloseState(t, close.Daemon); !slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
-					return blocker.Rule == apicode.CloseCheckPending.Name() && slices.Contains(blocker.Keys, slots[0].Key)
-				}) {
-					t.Fatalf("the production task with no report does not hold the close: %+v", state.Blockers)
-				}
-			}
-			facts.Commit = tc.subject
-			f.ReportFor(t, check, binding, worker, facts)
-			if row := apitest.TaskAttemptIn(t, f.Workflow(t), check); !row.PassStands || row.Decision != "pass" || row.Report == nil || row.Report.Commit != tc.subject {
-				t.Fatalf("the pass at the verified protected delivery did not stand: %+v", row)
-			}
-			// The production report is bound to the protected merge; the Verification check k1 is not, and
-			// it needs its own standing pass at that merge. With no result, and with a pass at a head that
-			// is not on the branch, k1 holds the close.
 			testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, "k1")
 			if tc.renamed {
-				// Dispatch does not yet place an after_merge result whose merge is in a renamed repository,
-				// so k1 cannot pass here. The exact-merge production report released its task's hold: k1
-				// is the only blocker left.
-				if state := close.CloseState(t, close.Daemon); len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseCheckPending.Name() ||
+				state := close.CloseState(t, close.Daemon)
+				if len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseCheckPending.Name() ||
 					!slices.Equal(state.Blockers[0].Keys, []string{"k1"}) {
-					t.Fatalf("after the exact-merge production report the close has blockers %+v, want only k1 pending", state.Blockers)
+					t.Fatalf("the renamed repository's verified delivery has blockers %+v, want only k1 pending", state.Blockers)
 				}
 				return
+			}
+			if tc.refusedMerge != "" {
+				apitest.SeedExec(t, f.Database, "confirm the intermediate merge does not contain the terminal merge", `insert into commit_holds
+					(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, false, now())`,
+					repository, tc.refusedMerge, tc.subject)
+				recordPassAt(t, f, "k1", tc.refusedMerge, func(w http.ResponseWriter, _ *http.Request) {
+					core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+				})
+				testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, "k1")
 			}
 			recordPassAt(t, f, "k1", apitest.TaskWorkflowHead, func(w http.ResponseWriter, _ *http.Request) {
 				core.WriteJSON(w, http.StatusOK, map[string]any{"status": "diverged"})
 			})
 			testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, "k1")
 			passAfterMerge(t, f, "k1", tc.subject)
-			testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
-			close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t))
-			if state := close.CloseState(t, close.Daemon); state.State != "closed" || state.Disposition == nil || *state.Disposition != "verified" ||
-				close.Events(t, "issue.closed") != 1 {
-				t.Fatalf("the standing production pass did not verify close: %+v", state)
-			}
+			requireVerifiedCloseOnce(t, close)
 		})
 	}
 }

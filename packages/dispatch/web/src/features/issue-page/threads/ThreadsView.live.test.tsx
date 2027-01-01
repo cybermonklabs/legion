@@ -711,10 +711,9 @@ describe("live updates (R14)", () => {
     try {
       await waitFor(() =>
         expect(
-          [
-            commentThreadsQuery(KEY, "in").queryKey,
-            askThreadsQuery(KEY).queryKey,
-          ].map((queryKey) => client.getQueryState(queryKey)?.status),
+          [commentThreadsQuery(KEY, "in").queryKey, askThreadsQuery(KEY).queryKey].map(
+            (queryKey) => client.getQueryState(queryKey)?.status
+          ),
           "the threads themselves are not read"
         ).toEqual(["success", "success"])
       );

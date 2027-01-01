@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -129,22 +128,6 @@ func (s *excerptSide) startIndexDrain(t *testing.T, release func(), sameSource b
 	}
 	release()
 	s.launch(t)
-}
-
-func (s *excerptSide) rebuildRefs(t *testing.T) string {
-	t.Helper()
-	home := t.TempDir()
-	cmd := exec.CommandContext(testwait.Context(t), s.binary.path, "rebuild-refs")
-	cmd.Dir = home
-	cmd.Env = []string{
-		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
-		"DATABASE_URL=" + s.databaseURL, "DISPATCH_SERVER_URL=" + referenceServerURL,
-	}
-	output, err := runTwoBuildCommand(t, s.binary, cmd)
-	if err != nil {
-		t.Fatalf("%s: rebuild-refs: %v\n%s", s.name, err, output)
-	}
-	return string(output)
 }
 
 func hasTable(t *testing.T, database *store.Store, table string) bool {
@@ -1210,8 +1193,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	if createdFuture != futureKey {
 		t.Fatalf("created future target key = %q, want %q", createdFuture, futureKey)
 	}
-	t.Logf("previous rebuild-refs: %s", strings.TrimSpace(prev.rebuildRefs(t)))
-	t.Logf("current rebuild-refs: %s", strings.TrimSpace(curr.rebuildRefs(t)))
+	t.Logf("previous rebuild-refs: %s", strings.TrimSpace(runRebuildRefs(t, prev.binary, prev.databaseURL)))
+	t.Logf("current rebuild-refs: %s", strings.TrimSpace(runRebuildRefs(t, curr.binary, curr.databaseURL)))
 	for _, s := range []struct {
 		side *excerptSide
 		doc  uploadedExcerptDoc

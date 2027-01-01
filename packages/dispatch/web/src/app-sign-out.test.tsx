@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: the bare pointer press below has no user-event form - `click` would also send the click this row proves the page has not had.
@@ -40,6 +40,7 @@ import { ReferencedBy } from "./features/refs/ReferencedBy";
 import { comments, ISSUE, REFERENCE } from "./features/refs/referenced-by-list-fixture";
 import type { ReferencedByCount, ReferencedByPage } from "./features/refs/referenced-by-pages";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
+import { quoteInto, quoteWaiting, useQuoteIntake } from "./features/threads/quote-reply";
 import { SEND_DEADLINE_MS } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { writesOf } from "./features/writes/write-store";
@@ -444,6 +445,41 @@ test("another person signed in from another tab with no 401 draws none of the re
     for (const read of reads) read.mockRestore();
   }
 });
+
+for (const transition of ["login replacement", "confirmed sign-out"] as const) {
+  test(`a waiting quote cannot reach the next composer after ${transition}`, async () => {
+    let login = "alice";
+    const app = renderApp({ whoAmI: async () => ({ event_head: "0", kind: "user", login }) });
+    const key = ["conversation-composer", "CORE-1"];
+    const name = hashKey(key);
+    const received: string[] = [];
+    try {
+      await screen.findByText(wholeText("Signed in as alice"));
+      quoteInto(key, ["Alice's private selection"]);
+      await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+      act(() => writesOf(app.queryClient).dropLogin("bob"));
+      expect(quoteWaiting(name)).toBe(true);
+
+      if (transition === "login replacement") {
+        login = "bob";
+        await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+        await screen.findByText(wholeText("Signed in as bob"));
+      } else {
+        act(() => writesOf(app.queryClient).dropLogin("alice"));
+      }
+
+      const next = renderHook(() => useQuoteIntake(name, (blocks) => received.push(...blocks)));
+      try {
+        act(() => quoteInto(key, ["New selection"]));
+        expect(received).toEqual(["New selection"]);
+      } finally {
+        next.unmount();
+      }
+    } finally {
+      app.teardown();
+    }
+  });
+}
 
 function keptDrafts(): string[] {
   return entryNames(window.sessionStorage, "dispatch.draft:").sort();

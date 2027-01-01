@@ -768,7 +768,9 @@ the page underneath never moves. The **Search asks** box is the drawer's own: th
 you type there, and it narrows the drawer alone. The thread order and the bands you folded are
 shared with the page as well, since they belong to your browser.
 
-`Escape` closes the drawer before it closes anything else behind it, and returns focus to the
+With the focus inside a card, such as in a thread's reply box or on its **Send**, `Escape` goes
+back to the card's row, and the words stay in the box. From the row, `Escape` leaves the row. The
+next `Escape` closes the drawer before it closes anything else behind it, and returns focus to the
 button that opened it. Clicking outside the drawer closes it too. The button isn't offered on the
 Inbox page itself, since the page already shows everything the drawer would.
 

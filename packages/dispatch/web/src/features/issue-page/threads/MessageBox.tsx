@@ -30,8 +30,13 @@ import { resetTextareaHistory, useTextareaHistory } from "../../conversation/tex
 import { textareaListNewline } from "../../conversation/textarea-list-keys";
 import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
+import {
+  NO_DRAFT_PARTIES,
+  readDraftParties,
+  useDraftPartyReader,
+} from "../../refs/draft-party-reader";
 import type { MentionOption } from "../../refs/party-options";
-import { draftParties } from "../../refs/party-references";
+import { partyReferenceCandidates } from "../../refs/party-references";
 import { ownWords, useQuoteIntake, useQuotePlacement } from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
@@ -113,7 +118,12 @@ export function MessageBox({
   const empty =
     ownWords(body).trim() === "" ||
     commandWithoutTextRefusal(plan, COMPOSER_WORDS.refusals.afterCommand) !== undefined;
-  const named = useMemo(() => draftParties(plan.body), [plan.body]);
+  const candidates = useMemo(() => partyReferenceCandidates(plan.body), [plan.body]);
+  const reader = useDraftPartyReader(candidates.length > 0);
+  const named = useMemo(
+    () => readDraftParties(plan.body, reader, candidates) ?? NO_DRAFT_PARTIES,
+    [candidates, plan.body, reader]
+  );
   const owner = { issueKey, kind: "issue" } as const;
   const receivers =
     party === undefined

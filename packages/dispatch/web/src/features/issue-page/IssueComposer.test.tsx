@@ -27,6 +27,7 @@ import type {
   IssueCollaboratorAgent,
   IssueDetails,
 } from "../../api/types";
+import { issueDocumentCommentKey } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -34,6 +35,7 @@ import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picker-fixture";
+import { quoteInto } from "../threads/quote-reply";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import {
   ALICE,
@@ -1281,6 +1283,54 @@ test("the writer's answer, its change and an option's press open nothing in the 
     frames.release();
   }
 });
+
+test.each([
+  [
+    "a reply",
+    (writer: OutlineWriter) => writer.replyTo(BOBS_COMMENT),
+    undefined,
+    replyingTo("bob", "comment"),
+  ],
+  [
+    "an edit",
+    (writer: OutlineWriter) => writer.edit("comment-2", "My own words"),
+    undefined,
+    targetNamed(CONTROL_LABELS.editing, READER, "comment"),
+  ],
+  [
+    "an answer",
+    (writer: OutlineWriter) => writer.answerNode(askNode("ask-1", "open")),
+    "ask-1",
+    null,
+  ],
+  [
+    "a change of answer",
+    (writer: OutlineWriter) => writer.changeAnswer(askNode("ask-2", "answered")),
+    "ask-2",
+    null,
+  ],
+  [
+    "an option",
+    (writer: OutlineWriter) => writer.pick(askNode("ask-1", "open"), "Yes"),
+    "ask-1",
+    null,
+  ],
+] as const)(
+  "%s started while a quote of a document is open takes the quote's place in the box",
+  async (_start, press, askId, target) => {
+    const page = renderPage();
+    act(() => quoteInto(issueDocumentCommentKey(KEY, true), ["Quoted words"]));
+    await waitFor(() => expect(writeField().value).toBe("> Quoted words\n\n"));
+    expect(page.writer().documentQuote.active).toBe(true);
+
+    await act(async () => press(page.writer()));
+
+    expect(page.writer().documentQuote.active).toBe(false);
+    expect(page.writer().answer?.askId).toBe(askId);
+    await waitFor(() => expect(targetWords()).toBe(target));
+    expect(writeField().value).toBe("");
+  }
+);
 
 test("an edit saves the comment's words", async () => {
   const user = userEvent.setup();

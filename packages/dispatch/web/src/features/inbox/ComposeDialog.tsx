@@ -1,6 +1,6 @@
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
 import { Button, innermostModal } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -64,8 +64,14 @@ import {
 } from "../conversation/send-request";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
+import type { DraftParties } from "../refs/draft-party-markdown";
+import {
+  type DraftPartyReader,
+  loadDraftParties,
+  loadedDraftPartyReader,
+  useDraftPartyReader,
+} from "../refs/draft-party-reader";
 import { partyMention } from "../refs/party-mention";
-import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { AppDialog } from "../shell/AppDialog";
 import {
@@ -75,7 +81,7 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
-import { useWriteSelection, useWrites } from "../writes/write-store";
+import { signedInLogin, useWriteSelection, useWrites } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
   SAME_ADDRESS_SEND_WORDS,
@@ -87,11 +93,12 @@ import { composeBroadcast } from "./compose-broadcast-kind";
 function issueCommentDraft(
   body: string,
   recipients: readonly string[],
-  agents: ReadonlyMap<string, Agent>
+  agents: ReadonlyMap<string, Agent>,
+  reader: DraftPartyReader
 ): { body: string; parties: DraftParties; refusal: string | null } {
   const plan = deliveryPlan(body, "steer");
   const prose = plan.body;
-  const written = draftParties(prose);
+  const written = reader.draftParties(prose);
   const refusal = commandWithoutTextRefusal(plan, COMPOSER_WORDS.refusals.afterCommand);
   if (refusal !== undefined) return { body, parties: written, refusal };
   const missing: string[] = [];
@@ -110,7 +117,7 @@ function issueCommentDraft(
   }
   const prefix = missing.join(" ");
   const comment = prefix === "" ? prose : prose === "" ? prefix : `${prefix}\n\n${prose}`;
-  const parties = comment === prose ? written : draftParties(comment);
+  const parties = comment === prose ? written : reader.draftParties(comment);
   return {
     body: comment === prose ? body : body.slice(0, body.length - prose.length) + comment,
     parties,
@@ -122,6 +129,14 @@ function mentionLimitRefusal(count: number): string | null {
   return count > MAX_COMMENT_MENTIONS
     ? `At most ${MAX_COMMENT_MENTIONS} recipients per issue comment; this one would reach ${count}.`
     : null;
+}
+
+function recipientsRefusal(
+  body: string,
+  recipients: readonly string[],
+  reader: DraftPartyReader
+): string | null {
+  return mentionLimitRefusal(new Set([...reader.draftParties(body).targets, ...recipients]).size);
 }
 
 function refusalWords(
@@ -311,6 +326,7 @@ export function ComposeDialog({
   onClose: () => void;
   restoreFocusTo?: () => HTMLElement | null | undefined;
 }): ReactNode {
+  const client = useQueryClient();
   const writes = useWrites();
   const heldSends = useHeldSends();
   const { agents, current, refilling } = useAgentRows();
@@ -326,6 +342,7 @@ export function ComposeDialog({
   const broadcastBox = useRef<HTMLDivElement>(null);
   const refusedComment = useRef<{ request: SentRequest; error: Error } | undefined>(undefined);
   const [out, setOut] = useState<string | null>(null);
+  const [checkingComment, setCheckingComment] = useState(false);
   const outNow = useRef(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [sent, setSent] = useState<Sent | null>(null);
@@ -338,7 +355,7 @@ export function ComposeDialog({
   const one = recipients.length === 1 ? recipients[0] : undefined;
   const oneSendKey = composeSendKey(dialogId, one ?? "");
   const oneHold = useSending(oneSendKey);
-  const sending = out !== null || oneHold.sending;
+  const sending = out !== null || checkingComment || oneHold.sending;
   const sendingNow = () => outNow.current || oneHold.sendingNow();
   useEffect(
     () => () => heldSends.closeCompose(composeSendKey(dialogId), "close"),
@@ -370,7 +387,7 @@ export function ComposeDialog({
     (rows) => (out === null ? undefined : rows.find((row) => row.key === out))
   );
   const pastDeadline = out !== null && outWrite?.status === "late";
-  useHeldThroughAnswer(out !== null && !pastDeadline);
+  useHeldThroughAnswer(checkingComment || (out !== null && !pastDeadline));
   const formFocus = useRef<Element | null>(null);
   const doneRef = useRef<HTMLButtonElement>(null);
   const recipientsRef = useRef<HTMLButtonElement>(null);
@@ -386,10 +403,11 @@ export function ComposeDialog({
   const delivery = compositionDelivery(composition, agents);
   const commentOwner = issueKey === "" ? undefined : { issueKey, kind: "issue" as const };
   const recipientMentions = recipients.map((sessionId) => `session:${sessionId}`);
+  const commentReader = useDraftPartyReader(commentOwner !== undefined && recipients.length > 1);
   const commentRefusal =
-    commentOwner !== undefined && recipients.length > 1
-      ? mentionLimitRefusal(new Set([...draftParties(body).targets, ...recipientMentions]).size)
-      : undefined;
+    commentReader !== undefined && commentOwner !== undefined && recipients.length > 1
+      ? recipientsRefusal(body, recipientMentions, commentReader)
+      : null;
 
   const stateOf = (sessionId: string): RecipientState => {
     if (!current) return "unknown";
@@ -437,22 +455,44 @@ export function ComposeDialog({
       );
   };
 
-  const sendIssueComment = () => {
-    if (
-      sendingNow() ||
-      commentOwner === undefined ||
-      commentRefusal === undefined ||
-      commentRefusal !== null ||
-      body.trim() === ""
-    ) {
+  const sendIssueComment = (
+    visible = composition.field.current?.textarea()?.value ?? body,
+    reader = loadedDraftPartyReader()
+  ): void => {
+    if (sendingNow() || commentOwner === undefined || visible.trim() === "") return;
+    if (reader === undefined) {
+      outNow.current = true;
+      setCheckingComment(true);
+      setRefusal(null);
+      const login = signedInLogin(client);
+      void loadDraftParties().then(
+        (loaded) => {
+          outNow.current = false;
+          setCheckingComment(false);
+          if (signedInLogin(client) !== login) {
+            setRefusal(
+              "Another account signed in before this comment was sent. Check who is signed in, then send it again."
+            );
+            return;
+          }
+          sendIssueComment(visible, loaded);
+        },
+        (error: unknown) => {
+          outNow.current = false;
+          setCheckingComment(false);
+          const refused = error instanceof Error ? error : new Error(String(error));
+          setRefusal(refusalWords(refused, "comment", "POST"));
+        }
+      );
       return;
     }
+    if (recipientsRefusal(visible, recipientMentions, reader) !== null) return;
     const prior = refusedComment.current;
     const unchangedMode = prior?.request.plainDelivery === delivery ? prior : undefined;
     const request = requestFor(unchangedMode?.request, unchangedMode?.error, {
       anchor: undefined,
       ask: { multiple: false, options: [], urgency: "med" },
-      draft: { body, replacement: "" },
+      draft: { body: visible, replacement: "" },
       edit: undefined,
       kind: "comment",
       mentions: recipientMentions,
@@ -465,7 +505,7 @@ export function ComposeDialog({
     writes
       .run({
         detail: {
-          draft: { ask: request.ask, draft: { body, replacement: "" } },
+          draft: { ask: request.ask, draft: { body: visible, replacement: "" } },
           mutationKey: INBOX_COMPOSE_COMMENT_KEY,
           request,
           rowKey: request.sendKey,
@@ -534,7 +574,7 @@ export function ComposeDialog({
       prepareComment:
         commentOwner === undefined
           ? undefined
-          : (draft) => issueCommentDraft(draft, recipients, seen.current),
+          : (draft, reader) => issueCommentDraft(draft, recipients, seen.current, reader),
       starting: body,
     };
     composer = (
@@ -568,9 +608,9 @@ export function ComposeDialog({
           body={body}
           delivery={delivery}
           fieldRef={composition.field}
-          held={out !== null}
+          held={out !== null || checkingComment}
           mode={
-            commentOwner === undefined || commentRefusal === undefined
+            commentOwner === undefined
               ? {
                   composed: composedBroadcast(
                     { ...composition, delivery },
@@ -596,7 +636,7 @@ export function ComposeDialog({
             box={broadcastBox}
             issueKey={issueKey}
             onPick={pickIssue}
-            sending={out !== null}
+            sending={out !== null || checkingComment}
             sendingNow={sendingNow}
           />
         </BroadcastComposer>
