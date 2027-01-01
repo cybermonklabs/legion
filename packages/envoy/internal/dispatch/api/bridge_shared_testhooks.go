@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 
 	"sync"
 	"sync/atomic"
@@ -44,7 +45,6 @@ import (
 	apimodel "github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -155,10 +155,15 @@ func RawFieldGoTypeForTest(owner reflect.Type, name string) (reflect.Type, bool)
 
 var ReadClassRefusalsForTest = readClassRefusals
 
-// RegisterForTest is register. The relay of a server with no Deps.Notices, whose hub wakes it in a
-// process, is woken by an events.LogWaker of its own while it runs.
+// RegisterForTest is register, over the routes that the package declares.
 func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *ServerForTest {
-	served := register(mux, lifetime, deps)
+	return RegisterWithForTest(mux, lifetime, deps, core.PackageRegistries())
+}
+
+// RegisterWithForTest is registerWith. The relay of a server with no Deps.Notices, whose hub wakes it
+// in a process, is woken by an events.LogWaker of its own while it runs.
+func RegisterWithForTest(mux RouteMux, lifetime context.Context, deps core.Deps, registries core.RouteRegistries) *ServerForTest {
+	served := registerWith(mux, lifetime, deps, registries)
 	if deps.Notices != nil {
 		return served
 	}
@@ -175,8 +180,6 @@ func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *Se
 	})
 	return served
 }
-
-var RegisterWithForTest = registerWith
 
 var RegistryRoutesForTest = registryRoutes
 
@@ -278,7 +281,7 @@ func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossPr
 
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
 
-func ServerDecodedWriteSteppedForTest(v *server) *func() { return &v.DecodedWriteStepped }
+func ServerDecodedWriteSteppedForTest(v *server) *func() { return &v.Hooks.DecodedWriteStepped }
 
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
 
@@ -442,8 +445,8 @@ var ServerReadGoingStreamForTest = func(s *server, arg0 apicontext.Context, arg1
 	return (&apigoing.Server{Server: s.Server}).ReadGoingStream(arg0, arg1, arg2)
 }
 
-var ServerReadIssueChecksForTest = func(s *server, ctx context.Context, issueKey string, at string, readOnly bool, gate *checkkit.CiGate, trees *texttrees.Reader) (checkkit.IssueCheckResults, *checkkit.ComparisonReader, error) {
-	return apidelivery.Of(s.Server).ReadIssueChecks(ctx, issueKey, at, readOnly, gate, trees)
+var ServerReadIssueChecksForTest = func(s *server, ctx context.Context, issueKey string, at string, gate *checkkit.CiGate) (checkkit.IssueCheckResults, *checkkit.ComparisonReader, error) {
+	return apidelivery.Of(s.Server).ReadIssueChecks(ctx, issueKey, at, gate)
 }
 
 var ServerReadIssueWorkflowForTest = func(s *server, arg0 apicontext.Context, arg1 string) (legionkit.IssueWorkflowSnapshot, error) {
@@ -454,7 +457,7 @@ var ServerReadPrioritiesForTest = func(s *server, arg0 apicontext.Context, arg1 
 	return (&apiissues.Server{Server: s.Server}).ReadPriorities(arg0, arg1, arg2, arg3)
 }
 
-func ServerReadWorkersForTest(v *server) *duty.Work { return &v.ReadWorkers }
+func ServerReadWorkersForTest(v *server) *duty.Work { return &v.Hooks.ReadWorkers }
 
 func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receiving }
 
@@ -510,7 +513,17 @@ func ServerRoomReadsStartedForTest(v *server) *atomic.Int64 { return &v.Hooks.Ro
 
 func ServerRostersForTest(v *server) *core.RosterCache { return &v.Rosters }
 
-var ServerRouteHandlerForTest = (*server).routeHandler
+// ServerRouteHandlerForTest is the chain of route. A handler that a test puts in the place of a
+// route's own runs in each case of a route with cases, which has none of its own.
+var ServerRouteHandlerForTest = func(s *server, route core.ApiRoute) http.HandlerFunc {
+	if route.HasCases() && route.Handler != nil {
+		route.Entries = slices.Clone(route.Entries)
+		for index := range route.Entries {
+			route.Entries[index].Route.Handler = route.Handler
+		}
+	}
+	return s.routeHandler(route)
+}
 
 func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteIndex }
 

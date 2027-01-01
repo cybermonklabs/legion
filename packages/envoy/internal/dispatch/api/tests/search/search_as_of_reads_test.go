@@ -486,11 +486,9 @@ func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 				if isPage(sent.Sql) {
 					break
 				}
-				if text, set := strings.CutPrefix(sent.Sql, "set local statement_timeout = "); set {
-					milliseconds, err := strconv.Atoi(text)
-					if err != nil {
-						t.Fatalf("read the timeout of %q: %v", sent.Sql, err)
-					}
+				if milliseconds, set, err := statementTimeoutOf(sent.Sql); err != nil {
+					t.Fatalf("read the timeout of %q: %v", sent.Sql, err)
+				} else if set {
 					left = time.Duration(milliseconds) * time.Millisecond
 				}
 			}
@@ -950,7 +948,7 @@ func TestASearchAtACutSendsEachOfItsReadsInOneTrip(t *testing.T) {
 			var ran []string
 			bound := false
 			for _, statement := range trip.Statements {
-				bound = bound || strings.HasPrefix(statement.SQL, "set local statement_timeout = ")
+				bound = bound || strings.HasPrefix(statement.SQL, statementTimeoutSet)
 				if atTheCut := strings.Contains(statement.SQL, "'"+cut.String()+"'"); atTheCut && !strings.HasPrefix(statement.SQL, projects) {
 					ran = append(ran, statement.SQL)
 				}

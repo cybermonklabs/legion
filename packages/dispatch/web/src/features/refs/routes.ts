@@ -13,7 +13,6 @@ import {
   PROJECT_KEY_PATTERN,
 } from "@legion/contracts/dispatch-tools-constants";
 import type { DOMOutputSpec } from "@legion/proof-editor/display";
-import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import { addressPath, addressWithParam } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
@@ -91,7 +90,7 @@ export const NO_FILTER_VALUE = "none";
 export const INBOX_PRIORITY_VALUES = ["P0", "P1", "P2", "P3", NO_FILTER_VALUE] as const;
 export const INBOX_URGENCY_VALUES = [...ASK_URGENCIES, NO_FILTER_VALUE] as const;
 
-export const INBOX_TYPE_VALUES = ["question", "decision", "approval", "reply"] as const;
+export const INBOX_TYPE_VALUES = ["question", "decision", "approval", "reply", "check-in"] as const;
 export type InboxFilterType = (typeof INBOX_TYPE_VALUES)[number];
 
 // The address and the Type field use the same value for all three non-ask thread types.
@@ -508,7 +507,6 @@ export function documentRoute(
 }
 
 export interface ReferencedArtifact {
-  readonly owner: ArtifactOwner;
   readonly slug: string;
   readonly version: number | undefined;
 }
@@ -519,13 +517,11 @@ export function referencedArtifact(route: DispatchReferenceRoute): ReferencedArt
   }
   switch (route.kind) {
     case "artifact":
-      return { owner: { issue: route.key }, slug: route.slug, version: route.version };
+      return { slug: route.slug, version: route.version };
     case "document":
-      return route.item === undefined
-        ? { owner: { project: route.project }, slug: route.slug, version: route.version }
-        : undefined;
+      return route.item === undefined ? { slug: route.slug, version: route.version } : undefined;
     case "agent-artifact":
-      return { owner: { session: route.session }, slug: route.slug, version: route.version };
+      return { slug: route.slug, version: route.version };
     default:
       return undefined;
   }

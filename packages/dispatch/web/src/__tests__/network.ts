@@ -65,6 +65,19 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
+  http.get("/api/v2/issues/:key", ({ request, params }) => {
+    const url = new URL(request.url);
+    const include = url.searchParams.getAll("include");
+    if (url.searchParams.get("exclude") !== "artifacts") return;
+    const readsCheckIn = include.includes("check_in");
+    const readsReminders = include.includes("check_in_reminders");
+    if (!readsCheckIn && !readsReminders) return;
+    return Response.json({
+      key: params.key,
+      ...(readsCheckIn ? { check_in: null } : {}),
+      ...(readsReminders ? { check_in_reminders: [] } : {}),
+    });
+  }),
   http.get(
     "/api/v2/asks/:id/rewrite",
     () =>
