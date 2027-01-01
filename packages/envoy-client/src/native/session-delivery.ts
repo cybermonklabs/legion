@@ -73,7 +73,7 @@ function gapsFirst(row: Row<Queued>): Row<Queued> {
 export function countAtHost(
   turn: Turn,
   copies: readonly {
-    readonly message_id?: string;
+    readonly message_id?: string | undefined;
     readonly session?: string;
     readonly seq: bigint;
   }[]
