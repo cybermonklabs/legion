@@ -64,6 +64,7 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
+  http.get("/api/v1/me/state", () => Response.json({})),
   http.get(
     "/api/v2/asks/:id/rewrites/stream",
     () =>
