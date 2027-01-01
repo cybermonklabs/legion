@@ -5,13 +5,13 @@ import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } fro
 import { bgTransparent, lineBoxFlush } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
+import { ROW_ATTRIBUTE } from "./row-name";
 import {
   BULLET,
   depthStyle,
   HERE_MARK,
   MARGIN_COLOUR,
   marginWord,
-  ROW_ATTRIBUTE,
   ROW_SPACE,
   rowDomId,
   SELECTED_FILL,
