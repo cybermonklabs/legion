@@ -20,28 +20,28 @@ import (
 	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
-type eventCut struct {
+type EventCut struct {
 	event   *model.Event
 	stored  json.RawMessage
 	payload map[string]json.RawMessage
 }
 
-func eventCutOf(event *model.Event) (cut eventCut, cuttable bool, err error) {
+func EventCutOf(event *model.Event) (cut EventCut, cuttable bool, err error) {
 	stored, ok := event.Payload.(json.RawMessage)
 	if !ok {
-		return eventCut{}, false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
+		return EventCut{}, false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
 	}
 	if !bytes.HasPrefix(bytes.TrimSpace(stored), []byte("{")) {
-		return eventCut{}, false, nil
+		return EventCut{}, false, nil
 	}
-	cut = eventCut{event: event, stored: stored}
+	cut = EventCut{event: event, stored: stored}
 	if err := json.Unmarshal(stored, &cut.payload); err != nil {
-		return eventCut{}, false, fmt.Errorf("decode event %d: %w", event.ID, err)
+		return EventCut{}, false, fmt.Errorf("decode event %d: %w", event.ID, err)
 	}
 	return cut, true, nil
 }
 
-func (cut eventCut) text(field string) (value string) {
+func (cut EventCut) text(field string) (value string) {
 	_ = json.Unmarshal(cut.payload[field], &value)
 	return value
 }
@@ -60,37 +60,19 @@ func (names EventNames) seesSession(session string) bool {
 	return names.SeesSession != nil && names.SeesSession(session)
 }
 
-// ReadEventNames lists the agents that the events of a page name beside their authors, for the caller to ask about, and reads which of
-// the check results, of the answered messages and of the cited items viewer may read. Where a part of that cannot be read, it answers
-// the rest and the failure.
-func (s *Server) ReadEventNames(ctx context.Context, viewer model.Viewer, events []model.Event) (sessions []string, names EventNames, err error) {
-	var failures []error
-	cuts := make([]eventCut, 0, len(events))
-	for index := range events {
-		cut, cuttable, err := eventCutOf(&events[index])
-		failures = append(failures, err)
-		if cuttable {
-			cuts = append(cuts, cut)
-		}
-	}
-	sessions, unnamed := sessionsBesideAuthors(cuts)
-	names, unread := s.readablePosts(ctx, viewer, cuts)
-	return sessions, names, errors.Join(append(failures, unnamed, unread)...)
-}
-
-func (s *Server) readablePosts(ctx context.Context, viewer model.Viewer, cuts []eventCut) (EventNames, error) {
+func (s *Server) ReadablePosts(ctx context.Context, viewer model.Viewer, cuts []EventCut) (EventNames, error) {
 	results, unread := s.readableResultRoles(ctx, viewer, cuts)
 	answered, unasked := s.readableAnsweredMessages(ctx, viewer, cuts)
 	cited, unplaced := s.readableCitedItems(ctx, viewer, cuts)
 	return EventNames{Results: results, Answered: answered, Cited: cited}, errors.Join(unread, unasked, unplaced)
 }
 
-func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []eventCut) error {
-	names, err := s.readablePosts(ctx, viewer, cuts)
+func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut) error {
+	names, err := s.ReadablePosts(ctx, viewer, cuts)
 	if err != nil {
 		return err
 	}
-	named, err := sessionsBesideAuthors(cuts)
+	named, err := SessionsBesideAuthors(cuts)
 	if err != nil {
 		return err
 	}
@@ -109,7 +91,7 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	return nil
 }
 
-func sessionsBesideAuthors(cuts []eventCut) ([]string, error) {
+func SessionsBesideAuthors(cuts []EventCut) ([]string, error) {
 	named := map[string]bool{}
 	for _, cut := range cuts {
 		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, func(session string) bool {
@@ -122,7 +104,7 @@ func sessionsBesideAuthors(cuts []eventCut) ([]string, error) {
 	return slices.Collect(maps.Keys(named)), nil
 }
 
-func (cut eventCut) apply(sees func(project string) bool, seesEveryProject func() bool, names EventNames) error {
+func (cut EventCut) apply(sees func(project string) bool, seesEveryProject func() bool, names EventNames) error {
 	kind := cut.event.Type
 	seesCited := func(reference contracts.DispatchReference) bool {
 		id, _ := citedItem(reference)
@@ -157,12 +139,12 @@ func (cut eventCut) apply(sees func(project string) bool, seesEveryProject func(
 	return nil
 }
 
-func (cut eventCut) hideResults(sees func(project string) bool, results map[string]string) (bool, error) {
+func (cut EventCut) hideResults(sees func(project string) bool, results map[string]string) (bool, error) {
 	kind := cut.event.Type
 	if kind == model.CheckStateChangedEventType {
 		return contracts.KeepDispatchCheckResults(cut.payload, func(_ int, id string) (string, bool) {
 			if strings.HasPrefix(id, CiResultIDPrefix) {
-				return ciResultRole, true
+				return CiResultRole, true
 			}
 			role, readable := results[id]
 			return role, readable
@@ -187,7 +169,7 @@ func DirectConversationEvent(event model.Event) bool {
 	return event.IssueKey == nil && (strings.HasPrefix(event.Type, "message.") || event.ArtifactID == nil && strings.HasPrefix(event.Type, "comment."))
 }
 
-func (cut eventCut) answered() (message string, repeated bool) {
+func (cut EventCut) answered() (message string, repeated bool) {
 	if !DirectConversationEvent(*cut.event) {
 		return "", false
 	}
@@ -196,7 +178,7 @@ func (cut eventCut) answered() (message string, repeated bool) {
 	return cut.text("in_reply_to"), body || block != nil && string(block) != "null"
 }
 
-func (cut eventCut) hideAnswered(readable map[string]bool) bool {
+func (cut EventCut) hideAnswered(readable map[string]bool) bool {
 	message, repeated := cut.answered()
 	if !repeated || readable[message] {
 		return false
@@ -206,7 +188,7 @@ func (cut eventCut) hideAnswered(readable map[string]bool) bool {
 	return true
 }
 
-func (s *Server) readableAnsweredMessages(ctx context.Context, viewer model.Viewer, cuts []eventCut) (map[string]bool, error) {
+func (s *Server) readableAnsweredMessages(ctx context.Context, viewer model.Viewer, cuts []EventCut) (map[string]bool, error) {
 	var ids []string
 	for _, cut := range cuts {
 		if message, repeated := cut.answered(); repeated && apiform.CanonicalUUID(message) {
@@ -236,7 +218,7 @@ func citedItem(reference contracts.DispatchReference) (id, table string) {
 	return "", ""
 }
 
-func (s *Server) readableCitedItems(ctx context.Context, viewer model.Viewer, cuts []eventCut) (map[string]bool, error) {
+func (s *Server) readableCitedItems(ctx context.Context, viewer model.Viewer, cuts []EventCut) (map[string]bool, error) {
 	cited := map[string][]string{}
 	for _, cut := range cuts {
 		raw := cut.payload["references_changed"]
@@ -284,7 +266,7 @@ func (s *Server) readableIDs(ctx context.Context, query string, arguments ...any
 	return readable, err
 }
 
-func (s *Server) readableResultRoles(ctx context.Context, viewer model.Viewer, cuts []eventCut) (map[string]string, error) {
+func (s *Server) readableResultRoles(ctx context.Context, viewer model.Viewer, cuts []EventCut) (map[string]string, error) {
 	var ids []string
 	for _, cut := range cuts {
 		var named []string

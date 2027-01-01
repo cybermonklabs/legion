@@ -291,7 +291,7 @@ func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, core.CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
+	core.WriteJSON(w, http.StatusCreated, CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
 }
 
 // updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
@@ -305,7 +305,7 @@ type updateAgentTokenScopesInput struct {
 // token's secret was shown once, at the mint — so its key keeps that answer, which is why its
 // declaration states no AnswerHoldsSecret. The update runs in a transaction of the shared
 // pool, as every keyed write does: the commit step marks the request's key committed with the
-// write itself (markRequestKeyCommitted).
+// write itself (MarkRequestKeyCommitted).
 //
 // No token changes to or from read only, so both are 400 TOKEN_SCOPES_INPUT: a set that holds
 // read, since a token that writes never gains it, and any set for a read-only token, whose scopes
@@ -583,11 +583,11 @@ func (s *Server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 }
 
 // revokeAgentTokenOf marks the token id names revoked, where rule lets by end it in the request's reach,
-// and reports whether that is so. A token revoked already keeps its first revoked_at and still counts as
-// held. The update runs in a transaction of the shared pool, so a keyed DELETE of /api/v2 marks its
-// key committed with it (markRequestKeyCommitted). Once the revoke commits it drops the token's
-// entry from the process's identity cache, so this process refuses the token at its next request;
-// another process refuses it once its own entry ends.
+// and reports whether that is so. A token revoked already keeps its first revoked_at and
+// revoked_by and still counts as held. The update runs in a transaction of the shared pool, so a keyed
+// DELETE of /api/v2 marks its key committed with it (MarkRequestKeyCommitted). Once the revoke commits
+// it drops the token's entry from the process's identity cache, so this process refuses the token at its
+// next request; another process refuses it once its own entry ends.
 func (s *Server) revokeAgentTokenOf(ctx context.Context, rule store.OwnerRule, id, by string, reach agentTokenReach) (bool, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -648,4 +648,9 @@ func scanAgentToken(row rowScanner) (model.AgentToken, error) {
 		return model.AgentToken{}, fmt.Errorf("scan agent token: %w", err)
 	}
 	return token, nil
+}
+
+type CreateAgentTokenResponse struct {
+	model.AgentToken
+	Token string `json:"token"`
 }
