@@ -61,6 +61,8 @@ type HeldLeases interface {
 // GroupRecords says who serves the roles. A record that is missing says SideMissing. Without the small group's
 // nobody knows which roles are in it, so the rest is SideMissing too.
 //
+// Read gives StoreTime beside an error too if a store said its time, so that a wrong clock is known then.
+//
 // The records can lie in more than one place, so that a loss of one stops no role. Each minute pass asks
 // MakeWhole to repair such a loss. It changes nothing that Read says, and writes no record that is nowhere left.
 type GroupRecords interface {
