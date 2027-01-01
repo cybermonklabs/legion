@@ -2,7 +2,6 @@ package routes
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -31,8 +30,14 @@ import (
 
 //carry:part signin.go
 
+type routeMux interface {
+	api.RouteMux
+	Handler(*http.Request) (http.Handler, string)
+}
+
 type router struct {
 	ctx           *AppContext
+	served        routeMux
 	noRooms       bool
 	retainedHeld  *semaphore.Weighted
 	assets        *assetCache
@@ -101,8 +106,9 @@ func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Back
 	return r.resolveClientAddress(handler), background
 }
 
-func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (*router, api.Background) {
+func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*router, api.Background) {
 	r := newRouter(ctx)
+	r.served = mux
 	r.noRooms = !set.Has(roles.Rooms)
 	deps := ctx.apiDeps
 	deps.ProcessRoles = set
@@ -202,7 +208,7 @@ func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	case form.Names() == apirefusal.V2:
 		code = apicode.NoRoute
 	case endedV1:
-		code, message, hint = apicode.APIV1Ended, fmt.Sprintf(apiV1EndedMessage, call), "GET /api/v2"
+		code, message, hint = apicode.APIV1Ended, apiV1EndedRefusal(call, r.successorOfV1(req)), "GET /api/v2"
 	}
 	if (endedV1 || endedV2) && webcaps.RequestNamesPageBuild(req) {
 		message, hint = endedPageMessage, message

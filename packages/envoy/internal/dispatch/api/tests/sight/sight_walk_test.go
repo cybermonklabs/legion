@@ -230,6 +230,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	}
 	openSightWindow(tour)
 	w.f, w.judge = f, newSightJudge(t, f, world)
+	w.judge.gets = newSightGets(w.openWords(), w.hiddenNames(), w.routes)
 	w.admit()
 	w.listSessions()
 	logRowSecurity(t, tour)
@@ -419,6 +420,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w.ended = true
 	w.judge.words(part, mine)
 	w.judge.passed(w.routes, mine)
+	w.judge.gets.report(t, world, mine, w.judge.strict)
 	w.judge.report(w.routes)
 	for name, here := range reportsHere {
 		if _, unwalked := reportPaths[name]; here && unwalked {

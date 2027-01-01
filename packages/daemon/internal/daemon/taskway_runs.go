@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -64,11 +65,13 @@ type taskwayRuns struct {
 	registered    func(claim.Token)
 	reread        func(issue string)
 	readIssues    func(claim.Token)
+	dateWork      func(claim.Token)
 	waiting       map[claim.Token]agentStateOfPod
 	started       map[claim.Token]startedTask
 	endsAtExit    map[claim.Token]string
 	unsaved       map[claim.Token]unsavedOfRun
-	tellUnsaved   func(claim.Token, shimwire.LauncherUnsaved)
+	tellUnsaved   func(claim.Token, taskway.Run, shimwire.LauncherUnsaved)
+	clearUnsaved  func(claim.Token, taskway.Run, *shimwire.LauncherUnsaved)
 	tellCancelled func(context.Context, claim.Token, shimwire.LauncherTurnEnd) error
 	limits        shimwire.LauncherCallLimits
 	refusals      *taskCustodyRefusals
@@ -309,7 +312,8 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	state := taskway.AgentState{Connection: connection, Generation: child.Generation}
 	if child.Agent != nil {
 		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
-		state.EndsUnsent, state.Compacting = child.Agent.EndsUnsent, child.Agent.Compacting
+		state.EndsUnsent = child.Agent.EndsUnsent
+		state.Compacting, state.Unasked = child.Agent.Compacting, child.Agent.Unasked
 	}
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
@@ -323,7 +327,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	if child.Generation == 0 {
 		return
 	}
-	t.unsavedConversation(token, taskway.Run{Generation: child.Generation, PodUID: podUID}, child.Agent)
+	t.unsavedConversation(token, taskway.Run{Generation: child.Generation, PodUID: podUID}, connection, child.Agent)
 	t.telling.Lock()
 	defer t.telling.Unlock()
 	t.told(token, podUID, state)
@@ -348,7 +352,9 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 	if !ordered || run.Generation != state.Generation || run.PodUID != podUID {
 		return
 	}
+	before, _ := agents.State(token)
 	events := agents.Took(token, state)
+	after, _ := agents.State(token)
 	t.forget(token)
 	for _, ev := range events {
 		if post(token, opening.of(ev)) {
@@ -358,7 +364,11 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 		t.keep(token, podUID, state)
 		return
 	}
-	if slices.ContainsFunc(events, func(ev supervise.Event) bool {
+	asks := before.Unasked && after.Turn == before.Turn && !after.Unasked && !after.Compacting
+	if asks {
+		t.works(token)
+	}
+	if asks || slices.ContainsFunc(events, func(ev supervise.Event) bool {
 		start, began := ev.(supervise.StreamTurnStart)
 		return began && !start.Again
 	}) {
@@ -376,8 +386,17 @@ func (t *taskwayRuns) readsIssuesOf(token claim.Token) {
 	}
 }
 
-// turnOf is the turn that the agent of a session runs now. It is empty for an agent that rests or is compacted, and for one
-// whose launcher has not said its state to this daemon.
+func (t *taskwayRuns) works(token claim.Token) {
+	t.mu.RLock()
+	date := t.dateWork
+	t.mu.RUnlock()
+	if date != nil {
+		date(token)
+	}
+}
+
+// turnOf is the turn that the agent of a session runs now. It is empty for an agent that rests or is compacted, for one whose
+// turn has not asked the model yet, and for one whose launcher has not said its state to this daemon.
 func (t *taskwayRuns) turnOf(token claim.Token, session string) string {
 	if t == nil {
 		return ""
@@ -387,7 +406,7 @@ func (t *taskwayRuns) turnOf(token claim.Token, session string) string {
 		return ""
 	}
 	state, _ := agents.State(token)
-	if state.Session != session || state.Compacting {
+	if state.Session != session || state.Compacting || state.Unasked {
 		return ""
 	}
 	return state.Turn
@@ -440,7 +459,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 		t.began(token, ended.Generation, worked[0].TaskLaunch)
 	}
 	if agents, _, _ := t.held(); agents != nil {
-		agents.Ended(token, ended.Generation, ended.End.Turn)
+		if unasked := agents.Ended(token, ended.Generation, ended.End.Turn); unasked && !ended.End.Unasked && !ended.End.Compaction {
+			t.works(token)
+		}
 	}
 	if !ordered {
 		t.toldEndAfterExit(token, podUID)
@@ -536,6 +557,7 @@ func (t *taskwayRuns) Forgot(token claim.Token, goesOn bool) {
 		}
 	}
 	t.mu.Lock()
+	delete(t.unsaved, token)
 	if pod != "" {
 		if t.endsAtExit == nil {
 			t.endsAtExit = map[claim.Token]string{}
@@ -544,10 +566,10 @@ func (t *taskwayRuns) Forgot(token claim.Token, goesOn bool) {
 	} else if !goesOn {
 		delete(t.endsAtExit, token)
 	}
-	t.mu.Unlock()
 	if runs != nil {
 		runs.Forget(token)
 	}
+	t.mu.Unlock()
 	if agents != nil {
 		agents.Forget(token)
 	}
@@ -772,6 +794,14 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 			go w.wakeTaskClaimSlot(ctx, c)
 		}
 	}
+	p.agentRuns.dateWork = func(token claim.Token) {
+		at := time.Now()
+		go func() {
+			if _, err := st.PutClaimStep(pg.Worker(ctx, pg.ClassSupervise), token, supervise.StepRecord{TurnStartedAt: at}); err != nil && ctx.Err() == nil {
+				w.log.Warn("the daemon did not save when an agent began to work, so its issue looks quiet for longer than it is", "claim", token, "error", err)
+			}
+		}()
+	}
 	p.agentRuns.refusals = &w.custodyRefusals
 	p.agentRuns.mu.Unlock()
 	p.agentRuns.decide(st)
@@ -789,7 +819,8 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
-	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
+	unsaved := w.unsavedConversations(st)
+	p.agentRuns.tellsUnsaved(unsaved.tell, unsaved.recovered)
 	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))
 	p.agentRuns.registers(notices.registered)
 	if w.taskIssues != nil {
