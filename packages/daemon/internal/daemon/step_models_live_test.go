@@ -749,6 +749,7 @@ func TestStepModelsLive(t *testing.T) {
 	r.run("omp-stopped-recorded", func() { r.recordHolds("A", claim.RoleImplementer, 3, stepModelsEndedByStop) })
 	r.run("claude-stopped-recorded", func() { r.recordHolds("B", claim.RoleTester, 2, stepModelsEndedByStop) })
 	r.run("claude-capture", r.claudeCapture)
+	stepModelsMark("body end")
 	if !t.Failed() {
 		r.writeEvidence("passed.txt", []byte("TestStepModelsLive passed every check at "+time.Now().UTC().Format(time.RFC3339)+"\n"))
 	}
@@ -770,6 +771,7 @@ func (r *stepModelsLive) run(name string, body func()) {
 			}
 		}()
 		fmt.Printf("== %s\n", name)
+		stepModelsMark("subtest " + name)
 		body()
 		fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
 	})
@@ -850,10 +852,31 @@ func (r *stepModelsLive) writeEvidenceJSON(name string, value any) {
 	r.writeEvidence(name, append(encoded, '\n'))
 }
 
+var stepModelsTimingStart time.Time
+
+var stepModelsTimingLast time.Time
+
+func stepModelsMark(what string) {
+	now := time.Now()
+	if stepModelsTimingLast.IsZero() {
+		stepModelsTimingLast = now
+	}
+	fmt.Printf("TIMING %s: +%.2fs (%.2fs since the last mark) at %s\n", what, now.Sub(stepModelsTimingStart).Seconds(), now.Sub(stepModelsTimingLast).Seconds(), now.UTC().Format("15:04:05.000"))
+	stepModelsTimingLast = now
+}
+
+func stepModelsCleanupMark(t *testing.T, what string) {
+	t.Cleanup(func() { stepModelsMark("cleanup reached " + what) })
+}
+
 func newStepModelsLive(t *testing.T) *stepModelsLive {
 	started := time.Now()
+	stepModelsTimingStart, stepModelsTimingLast = started, started
+	t.Cleanup(func() { stepModelsMark("cleanup ended") })
 	t.Helper()
 	omp, claudeCode := testbin.OMP(t), testbin.Claude(t)
+	stepModelsMark("binaries")
+	stepModelsCleanupMark(t, "binaries")
 	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatalf("the chain builds the claude-envoy plugin and reads each record with bun: %v", err)
@@ -864,7 +887,11 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		}
 	}
 	nats := workflowNATS(t)
+	stepModelsMark("nats")
+	stepModelsCleanupMark(t, "nats")
 	proof := newLiveProofOn(t, nats)
+	stepModelsMark("liveproof")
+	stepModelsCleanupMark(t, "liveproof")
 	proof.cfg.Project = "SM" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 4
@@ -903,6 +930,8 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		t.Fatal(err)
 	}
 	r.personsPath = personsDispatchPATH(t, r.root, r.cliHome)
+	stepModelsMark("personsPATH")
+	stepModelsCleanupMark(t, "personsPATH")
 	r.evidence = os.Getenv(stepModelsEvidenceEnv)
 	if r.evidence == "" {
 		r.evidence = filepath.Join(r.work, "step-models-evidence")
@@ -921,6 +950,7 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		}
 		r.note("%s at %s", strings.TrimSpace(string(version)), binary)
 	}
+	stepModelsMark("versions")
 
 	r.dispatch = &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, scratchDispatchOptions{
 		root: r.root, natsURL: nats, log: evidenceFile(t, r.evidenceFileAt("dispatch.log")),
@@ -930,31 +960,55 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	r.cfg.DispatchURL = r.dispatch.base
+	stepModelsMark("scratch dispatch")
+	stepModelsCleanupMark(t, "scratch dispatch")
 
 	r.legion = buildProofLegion(t, r.root, r.work)
+	stepModelsMark("legion binary")
+	stepModelsCleanupMark(t, "legion binary")
 	r.home = filepath.Join(r.work, "omp-home")
 	r.profile = "legion-step-models-" + strings.ToLower(r.cfg.Project)
 	installProofPlugins(t, r.root, r.work, r.home, r.profile, omp)
+	stepModelsMark("omp plugins")
+	stepModelsCleanupMark(t, "omp plugins")
 	r.pluginDir = buildClaudeEnvoy(t, r.root, r.work, r.bun)
+	stepModelsMark("claude envoy")
+	stepModelsCleanupMark(t, "claude envoy")
 	r.note("built the claude-envoy plugin this checkout ships into %s", r.pluginDir)
 
 	r.setUpDispatch()
+	stepModelsMark("setUpDispatch")
+	stepModelsCleanupMark(t, "setUpDispatch")
 	r.mintReader()
+	stepModelsMark("mintReader")
+	stepModelsCleanupMark(t, "mintReader")
 	r.serveStandins()
+	stepModelsMark("serveStandins")
+	stepModelsCleanupMark(t, "serveStandins")
 	r.writeOmpProfile()
 	r.writeOverlays()
 	r.startRuntime()
+	stepModelsMark("startRuntime")
+	stepModelsCleanupMark(t, "startRuntime")
 	r.gitRunner = fixturegit.Isolated(t, r.home)
 	seed := r.initOrigin()
+	stepModelsMark("initOrigin")
+	stepModelsCleanupMark(t, "initOrigin")
 	for _, issue := range r.issues {
 		r.initWorkspace(issue, seed)
 	}
+	stepModelsMark("workspaces")
 	r.serveGitHub()
+	stepModelsMark("serveGitHub")
+	stepModelsCleanupMark(t, "serveGitHub")
 	laidOut := time.Now()
 	r.boot()
+	stepModelsMark("boot")
+	stepModelsCleanupMark(t, "boot")
 	booted := time.Now()
 	for _, issue := range r.issues {
 		r.architects[issue.architect] = r.meetArchitect(issue)
+		stepModelsMark("architect " + issue.name)
 	}
 	fmt.Printf("setup took %s of the test's budget of %s: the layout %s, the daemon's boot %s, the two architects %s\n",
 		time.Since(started).Round(100*time.Millisecond), stepModelsBudget, laidOut.Sub(started).Round(100*time.Millisecond),
@@ -1506,19 +1560,28 @@ func (r *stepModelsLive) architectGrant(issue *stepModelsIssue) string {
 }
 
 func (r *stepModelsLive) driveChain() {
+	stepModelsMark("chain start")
+	defer func() { stepModelsMark("chain end (keepEvidence done)") }()
 	defer r.keepEvidence()
 	for _, issue := range r.issues {
 		r.givePlan(issue)
 	}
+	stepModelsMark("plans")
 	for _, issue := range r.issues {
 		r.openGate(issue)
+		stepModelsMark("gate " + issue.name)
 	}
 	r.driveTurns()
+	stepModelsMark("turns")
 	r.checkLocalEnds()
+	stepModelsMark("checkLocalEnds")
 	r.awaitStopRecorded()
+	stepModelsMark("awaitStopRecorded")
 	r.stopLeftNoLaunch()
+	stepModelsMark("stopLeftNoLaunch")
 	for _, issue := range r.issues {
 		r.readSteps(issue)
+		stepModelsMark("readSteps " + issue.name)
 	}
 	r.chained = true
 }
@@ -1612,12 +1675,15 @@ func (r *stepModelsLive) driveTurns() {
 		case event := <-r.events:
 			stall.Reset(stepModelsStall)
 			issue := r.issueOf(event.token)
+			stepModelsMark(fmt.Sprintf("event %s step %d report %t", event.token, event.step+1, event.report != nil))
 			if event.refused != "" {
 				r.fails("the step's report", "the Legion tool refused the handoff_complete of %s's step %d: %s", event.token, event.step+1, event.refused)
 			}
 			if event.report != nil {
 				r.settleIssue(issue, event.token)
+				stepModelsMark("  settled")
 				report := r.stepReport(issue, event)
+				stepModelsMark("  stepReport")
 				if event.token == issue.tester {
 					shell := r.personsShell()
 					shell.session, shell.token = r.seen[event.token].Session, r.dispatch.token
@@ -1626,12 +1692,14 @@ func (r *stepModelsLive) driveTurns() {
 						verdict = "pass"
 					}
 					shell.recordTesterCheck(r.root, issue.key, stepModelsVerification, issue.head, verdict)
+					stepModelsMark("  recordTesterCheck")
 				}
 				r.reported[event.token] = append(r.reported[event.token], time.Now())
 				event.report <- report
 				continue
 			}
 			r.stopTask(issue, event)
+			stepModelsMark("  stopTask")
 			stopped[issue.name] = true
 		case <-stall.C:
 			ended(fmt.Sprintf("no stand-in told the driver anything for %s", stepModelsStall))
