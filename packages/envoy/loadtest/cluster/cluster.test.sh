@@ -1091,6 +1091,13 @@ case $verb in
           echo "Error from server (NotFound): jobs.batch \"$name\" not found" >&2
           exit 1
         fi
+        # FAKE_SCRATCH_DELETES_HELD=N: no delete ends before N are asked for, or in 40 reads.
+        if [ -n "${FAKE_SCRATCH_DELETES_HELD:-}" ] && [ "$(scratch_args "$name" | head -n1)" = delete ] &&
+          (($(grep -c '^[0-9]* delete ' "$FAKE_DIR/scratch-sql-calls") < FAKE_SCRATCH_DELETES_HELD)) && (($(cat "$FAKE_DIR/deletes-held" 2>/dev/null | wc -l) < 40)); then
+          echo held >>"$FAKE_DIR/deletes-held"
+          jq -n --arg n "$name" '{metadata: {name: $n}, status: {active: 1}}'
+          exit 0
+        fi
         if scratch_failed "$name"; then end=Failed; else end=Complete; fi
         jq -n --arg n "$name" --arg e "$end" '{metadata: {name: $n}, status: {conditions: [{type: $e, status: "True"}]}}'
         ;;
@@ -1368,8 +1375,8 @@ case $verb in
           spec: {nodeName: "node-3", containers: [{name: "restore", image: "example.io/x@sha256:00", resources: {}}]},
           status: {phase: "Running", containerStatuses: [{name: "restore", restartCount: 0, lastState: {}}]}}]}' >"$FAKE_DIR/pods.role.restore.json"
       printf 'create %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/restore-job.log"
-    elif grep -q '^kind: Job$' <<<"$input" && grep -qE '^ +dispatch-loadtest/role: (graph-reads|row-reach|row-reach-m1)$' <<<"$input"; then
-      # The pods of prepare --graph-reads and of row-reach.sql, beside the restore's: the login's host and Secret are
+    elif grep -q '^kind: Job$' <<<"$input" && grep -qE '^ +dispatch-loadtest/role: (graph-reads|row-reach|row-reach-m1|limit-reads)$' <<<"$input"; then
+      # The pods of prepare --graph-reads, of row-reach.sql and of a step at its limit, beside the restore's: the login's host and Secret are
       # those of the pod's manifest.
       role=$(sed -n 's/^ *dispatch-loadtest\/role: //p' <<<"$input" | sort -u)
       printf '%s\n---\n' "$input" >>"$FAKE_DIR/created.yaml"
@@ -1503,7 +1510,7 @@ case $verb in
       printf 'delete %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/drive-job.log"
       exit 0
     fi
-    if [[ $sel == *,dispatch-loadtest/role=graph-reads || $sel == *,dispatch-loadtest/role=row-reach || $sel == *,dispatch-loadtest/role=row-reach-m1 ]]; then
+    if [[ $sel == *,dispatch-loadtest/role=limit-reads || $sel == *,dispatch-loadtest/role=graph-reads || $sel == *,dispatch-loadtest/role=row-reach || $sel == *,dispatch-loadtest/role=row-reach-m1 ]]; then
       rm -f "$FAKE_DIR/pods.role.${sel##*=}.json"
       exit 0
     fi
@@ -1606,7 +1613,7 @@ case $verb in
     # database outside the pod and the SQL pod's, runs here as that pod runs it, with each /work of
     # its arguments mapped to FAKE_DIR/restore/work, its loadgen the run's fake one and its psql the
     # fake below.
-    if [[ " $* " =~ \ exec\ (-i\ )?(graph-reads|row-reach|row-reach-m1)-x5k1d\ -c\ restore\  ]] && [ -f "$FAKE_DIR/pods.role.${BASH_REMATCH[2]}.json" ]; then
+    if [[ " $* " =~ \ exec\ (-i\ )?(graph-reads|row-reach|row-reach-m1|limit-reads)-x5k1d\ -c\ restore\  ]] && [ -f "$FAKE_DIR/pods.role.${BASH_REMATCH[2]}.json" ]; then
       role=${BASH_REMATCH[2]}
       DSN_HOST=$(grep -A1 -- '- name: DSN_HOST' "$FAKE_DIR/$role.yaml" | sed -n 's/.*value: "\(.*\)"/\1/p') \
         "${cmd[@]//\/work/$FAKE_DIR/$role/work}"
@@ -1768,6 +1775,7 @@ case $verb in
       # FAKE_COPY_MULTIPLE, 10 unless set, FAKE_COPY_SOURCE, a dump's copy unless set, and its file_search
       # FAKE_COPY_FILE_SEARCH, absent unless set. The real loadgen
       # plans on the whole record, so FAKE_REAL_PLAN gives it the one that the run staged.
+      *"ls -t copy-*.log"*) echo copy-multiply ;;
       "cat /work/copy/copy.json") [ -z "${FAKE_REAL_PLAN:-}" ] || exec cat -- "$FAKE_DIR/runner/work/copy/copy.json"
         jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" --arg k "${FAKE_COPY_SOURCE:-dump}" --arg f "${FAKE_COPY_FILE_SEARCH:-}" \
           '{schema: 1, multiple: $m, source: {kind: $k}} + (if $f == "" then {} else {file_search: $f} end)' ;;
@@ -2699,6 +2707,15 @@ case $verb in
           if [ "$polls" -lt 2000 ]; then
             echo $((polls + 1)) >"$FAKE_DIR/rc-kill-polls"
             echo 'cat: /work/logs: No such file or directory' >&2
+            exit 1
+          fi
+        fi
+        # FAKE_RC_HOLD='JOBS|FILE|TEXT': no runner job whose name matches JOBS has an exit status before FILE holds TEXT, or in 300 reads.
+        if [ -n "${FAKE_RC_HOLD:-}" ]; then
+          IFS='|' read -r hold_jobs hold_file hold_text <<<"$FAKE_RC_HOLD"
+          # shellcheck disable=SC2053 # a pattern
+          if [[ $rc_job == $hold_jobs ]] && ! grep -qF -- "$hold_text" "$hold_file" && (($(cat "$FAKE_DIR/rc-held" 2>/dev/null | wc -l) < 300)); then
+            echo "$rc_job" >>"$FAKE_DIR/rc-held"
             exit 1
           fi
         fi
@@ -3991,6 +4008,9 @@ case $sql in
     : >"$FAKE_DIR/cloudsql-dispatch-db"
     ;;
   "select record::text from loadtest_restore.source") cat -- "$FAKE_DIR/restore-source" || exit 1 ;;
+  "select json_build_object('waits', "*)
+    echo '{"waits": "CPU", "index_phase": null, "index_blocks": null, "index_rows": null, "vacuum_blocks": null, "copied_rows": null, "filled_rows": null, "database_bytes": 10737418240, "temp_bytes": 0, "wal_bytes": 7}'
+    ;;
   "select pg_database_size('dispatch')") echo "${FAKE_RESTORED_BYTES:-10737418240}" ;;
   "select to_char(now() at time zone 'UTC', "*) date -u +%Y-%m-%dT%H:%M:%S.%3NZ ;;
   "select (select coalesce(sum(write_bytes), 0)::bigint from pg_stat_io "*)
@@ -4391,7 +4411,7 @@ export POD_UID=00000000-1111-2222-3333-444444444444 LEGION_ISSUE=TEST-1
 export PATH="$argument_checks:$bin:$PATH"
 unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_FAST_SLEEP FAKE_TYPING_RC FAKE_DECISIONS_STEP \
-  FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
+  FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_HOLD FAKE_SCRATCH_DELETES_HELD FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD FAKE_SAMPLER_LOOKUP_GATE FAKE_DRIVING_SAMPLED \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
@@ -4520,6 +4540,7 @@ reset_fake() {
     "$fake/guard-runs" "$fake/rank-clone-runs" "$fake/rank-clone-done" "$fake/copy-full-failed" "$fake/reuse-checks" \
     "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" "$fake/drive-lost" "$fake/drive-end" \
     "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
+    "$fake/pods.role.limit-reads.json" "$fake/limit-reads.yaml" "$fake/rc-held" "$fake/deletes-held" \
     "$fake/pods.role.restore.json" "$fake/pods.role.graph-reads.json" "$fake/graph-reads.yaml" "$fake/graph-reads-calls" "$fake"/pods.role.row-reach*.json "$fake"/row-reach*.yaml "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/followlog.* "$fake"/livelog.* \
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/request-roles" "$fake/runner-running" \
@@ -4834,7 +4855,7 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals campaign-end-start campaign-end-kept campaign-end-ends campaign-end-waits campaign-end-clock campaign-end-deletes campaign-end-nodes campaign-end-instances campaign-end-names campaign-end-unknown start-tables-search-read-kept "
+readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals prepare-money-forecast replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals campaign-end-start campaign-end-kept campaign-end-ends campaign-end-waits campaign-end-clock campaign-end-deletes campaign-end-nodes campaign-end-instances campaign-end-names campaign-end-unknown start-tables-search-read-kept "
 
 # check_part_end gives the part's processes a time of their own after the TERM, and not wait_for's: a
 # part may pass the deadline of its waits before it ends, and wait_for then looks once and gives up.
@@ -12167,6 +12188,9 @@ jq -e --arg i "$inst" --arg ms "$(sha256sum <"$mark" | cut -d' ' -f1)" --arg gs 
 pass "prepare runs the tool's create from PART, up on the name and login Secret of its instance line (opening nothing there) with --dispatch-env set on every Dispatch it starts before it serves, the restore's guarded steps, the restored size held to the instance's disk (the largest multiple it holds the multiply's -max-multiple), the mark after the target guard and before anything else connects (the guard, given both prefixes, refused before it and passed after it; prepare.json's mark, guard_sha256, guard_before and guard_after), the head's migrate Job on dispatch, each --before-multiply-sql in the order given with whether it blocks writes, the database's settings and extensions, the meaning_vectors fill by dispatch-fill (a Dispatch with no NATS) until its row reads done and then until no search index build runs on dispatch (none in the database and the background build's end line in dispatch-fill's log after its start, through a gap between two builds and two failures, each posted; prepare.json's search_index_build built, with that line and the two failures), the drop of each meaning graph (in prepare.json), the 1x clone; then, at once, on the clone its guard, dispatch-m1 with no NATS and seed-finish -only meaning_vectors, the 1x HNSW count and the clone's delete, and on the instance copy with its ranking, multiply and probe and its seed-finish timed as fills-after-multiply and by its parts, joined before the 10x count with -compare; the largest meaning graph's build time from the pods' log, the instance's databases, dispatch's search_items_search and whether search_items_search_next and search_items_search_old are left (prepare.json's and the output's), loadgen neighbour-seed with the profile and the schemas, VACUUM (FREEZE, ANALYZE) and CHECKPOINT, then the copy server's now() as frozen_at, which copy.json's ready_at takes once (its ranking leaving it unwritten), job-files of instance.json, copy.json, the counts, prepare.json and neighbour-seed.json, then down, keeping the instance; the restore and copy take --run-start as their run start, and prepare refuses --maintenance-work-mem, --graph-wait-estimate, --graph-wait-measured, --graph-start-bound, either neighbour file without the other and a missing --mark-sql, --guard-sql or --neighbour-prefix"
 }
 
+# both_deleted: the instance tool deleted the copy and its 1x clone, each once, in any order.
+both_deleted() { [ "$(scratch_verbs | grep '^delete ' | sort)" = "$(printf 'delete %s\n' "$inst" "$m1inst" | sort)" ]; }
+
 prepare_stop_setup() {
   prepare_setup
   reset_fake
@@ -12191,9 +12215,9 @@ grep -qF 'index meaning_vectors_p0_hnsw holds 81234567 bytes' "$tmp/out" || fail
 [ ! -f "$fake/lock.json" ] || fail "the refused prepare did not run down"
 grep -qF -- "instance --namespace $ns --instance-prefix $cloudsql_prefix --tool-configmap $tool_configmap --tool-key $tool_key delete $inst" "$tmp/out" ||
   fail "the refused prepare does not name the instance's delete command: $(cat "$tmp/out")"
-[ "$(scratch_verbs | grep -v '^set ' | cut -d' ' -f1 | paste -sd' ')" = "create clone delete" ] && grep -qx "delete $m1inst" <(scratch_verbs) ||
-  fail "the refused prepare deleted the instance a person reads, or not its 1x clone: $(scratch_verbs)"
-pass "prepare's seed-finishes take --graph-build-timeout's default, 20h; a refused compare stops prepare before the freeze naming the index, and leaves the instance with its delete command"
+[ "$(scratch_verbs | grep -v '^set ' | cut -d' ' -f1 | paste -sd' ')" = "create clone delete delete" ] && grep -qx "delete $m1inst" <(scratch_verbs) && grep -qx "delete $inst" <(scratch_verbs) ||
+  fail "the refused prepare did not delete its 1x clone and its copy: $(scratch_verbs)"
+pass "prepare's seed-finishes take --graph-build-timeout's default, 20h; a refused compare stops prepare before the freeze naming the index, and deletes the clone and the copy"
 }
 
 part_prepare_fill_paused() {
@@ -12236,7 +12260,7 @@ grep -qF "prepare: dispatch-fill's search index build was not done within 120 s 
 [ "$(grep -c '^psql dispatch select (select count(\*) from pg_locks ' "$fake/pod-calls")" = 5 ] &&
   [ "$(grep -c -- ' exec deployment/dispatch-fill -c envoy-dispatch -- /opt/loadgen/loadgen server-log-read -dir /var/run/server-log$' "$fake/kubectl.log")" = 5 ] ||
   fail "prepare did not read the search index build every 30 s from the fill's end to its bound, 120 s on: $(grep -c 'pg_stat_progress_create_index' "$fake/pod-calls") database reads, $(grep -c 'logs deployment/dispatch-fill' "$fake/kubectl.log") log reads"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = create ] && ! grep -qF 'drop index public."meaning_vectors_' "$fake/pod-calls" &&
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] && ! grep -qF 'drop index public."meaning_vectors_' "$fake/pod-calls" &&
   ! grep -qF 'copy-rank-make' "$fake/kubectl.log" && ! grep -qF 'scale deployment dispatch-fill --replicas 0' "$fake/kubectl.log" ||
   fail "prepare made something past the search index build's bound, or stopped dispatch-fill itself: $(scratch_verbs) $(grep -E 'scale deployment dispatch-fill|drop index|copy-rank-make' "$fake/kubectl.log")"
 grep -qF -- "delete $inst" "$tmp/out" || fail "prepare whose search index build never ends does not name the instance's delete command: $(cat "$tmp/out")"
@@ -12281,13 +12305,12 @@ FAKE_HNSW=fail-m1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit
 ((RC == 1)) || fail "prepare whose 1x reading failed exited $RC, not 1: $(cat "$tmp/out")"
 grep -qF "the 1x reading on the clone $m1inst failed" "$tmp/out" && grep -qF 'canceling statement due to statement timeout' "$tmp/out" ||
   fail "prepare's stop does not name the failed 1x reading and its error: $(cat "$tmp/out")"
-[ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] && ! grep -qx "delete $inst" <(scratch_verbs) ||
-  fail "the failed 1x reading did not delete its clone once, alone: $(scratch_verbs)"
+both_deleted || fail "the failed 1x reading did not delete its clone and the copy, each once: $(scratch_verbs)"
 ! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls" && ! grep -qF -- '-out /work/copy/hnsw-m10.json' "$fake/kubectl.log" ||
   fail "prepare went on to the 10x count or the freeze after a failed 1x reading"
 [ ! -f "$fake/lock.json" ] || fail "prepare whose 1x reading failed did not run down"
 grep -qF -- "delete $inst" "$tmp/out" || fail "prepare whose 1x reading failed does not name the instance's delete command: $(cat "$tmp/out")"
-pass "a failed 1x reading deletes the clone once, stops prepare before the 10x count and the freeze, and leaves the instance with its delete command"
+pass "a failed 1x reading deletes the clone once, stops prepare before the 10x count and the freeze, and deletes the copy too"
 }
 
 part_prepare_m1_log() {
@@ -12298,6 +12321,149 @@ FAKE_LOG_FLAG_GONE=clone:log_statement run_cluster prepare "${up_args[@]}" --dis
   fail "prepare started a server on a 1x clone whose log can hold statements, or did not name the flag: exit $RC: $(cat "$tmp/out")"
 [ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] || fail "the refused 1x clone was not deleted once: $(scratch_verbs)"
 pass "a 1x clone whose log can hold statements gets no server and is deleted"
+}
+
+prepare_money_args=(--money-rate 10 --money-hours before-sets=6/8,sets=12/14/20,after-sets=4/6/10,fill=4/6/10,indexes=9/17/18,after-indexes=3/11/17,clone=6/11,runs=14/23
+  --first-runs-by 2027-01-14T07:00:00Z)
+
+part_prepare_money() {
+
+local bad limited
+prepare_stop_setup "$tmp/root-prepare-money"
+for bad in "--money-stop 250|go together" "--money-stop 250,280 ${prepare_money_args[*]}|--money-stop '250,280' is not an amount in dollars" \
+  "--money-stop 250 ${prepare_money_args[*]/indexes=9/index=9}|is not before-sets=EXPECTED/SLOW,sets=EXPECTED/SLOW/LIMIT,after-sets=" \
+  "--money-stop 250 ${prepare_money_args[*]/indexes=9\/17\/18/indexes=9\/17}|is not before-sets=EXPECTED/SLOW,sets=EXPECTED/SLOW/LIMIT,after-sets="; do
+  read -ra flags <<<"${bad%|*}"
+  run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" "${flags[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad##*|}" "$tmp/out" && no_create; } || fail "prepare took '${bad%|*}', or made something before it refused it (exit $RC): $(tail -n 3 "$tmp/out")"
+done
+
+run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --money-stop 250 "${prepare_money_args[@]}"
+((RC == 1)) && [ "$(grep -cE "prepare: STOPS FOR MONEY after the first replica: [0-9]\.[0-9] hours and \\\$[0-9] so far, forecast \\\$26[0-9] for the whole preparation, limit \\\$250; now the copy $inst, its 1x clone $m1inst and the run's pods go\$" "$tmp/out")" = 1 ] ||
+  fail "prepare did not stop for a forecast above its bound, or did not say so in one line: exit $RC: $(grep 'MONEY' "$tmp/out")"
+grep -q '^copy-multiply ' "$fake/runner-starts" && ! grep -q '^copy-fills ' "$fake/runner-starts" || fail "prepare did not stop between its first replica and the fill of search_items"
+both_deleted && [ ! -f "$fake/lock.json" ] || fail "a prepare that stopped for money left something that costs money: $(scratch_verbs)"
+grep -qF 'the steps that ended: [{"step":"create","started_at":"' "$tmp/out" || fail "a prepare that stopped for money kept no record of its steps: $(grep 'exiting' "$tmp/out")"
+
+prepare_stop_setup "$tmp/root-prepare-money-limit"
+limited=("${prepare_money_args[@]/sets=12\/14\/20/sets=0.0001\/0.0001\/0.0001}")
+FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 15 25 50" FAKE_RC_HOLD="copy-multiply|$tmp/out|STEP AT ITS LIMIT: " \
+  run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --money-stop 300 "${limited[@]}"
+((RC == 0)) && [ "$(grep -cE 'prepare: STEP AT ITS LIMIT: sets, job copy-multiply, 0\.0 h of 0\.0001 h, waits for CPU, done database bytes 10737418240 \(\+0 in 25 s\); temp bytes 0 \(\+0 in 25 s\); wal bytes 7 \(\+0 in 25 s\), CPU or writes seen: yes, forecast of the whole \$[0-9]+ if it ended now$' "$tmp/out")" = 1 ] ||
+  fail "a step over its limit did not go on, or prepare did not say once what it does: exit $RC: $(grep 'LIMIT' "$tmp/out"); $(tail -n 3 "$tmp/out")"
+[ "$(scratch_verbs | grep '^delete ')" = "delete $m1inst" ] && [ ! -f "$fake/pods.role.limit-reads.json" ] && [ -f "$fake/runner/work/copy/prepare.json" ] ||
+  fail "a step over its limit cost the copy, or left the pod that read it: $(scratch_verbs)"
+grep -qE 'prepare: MONEY before the fill of search_items: .*; nothing stops here$' "$tmp/out" || fail "prepare does not say its forecast before the fill of search_items: $(grep 'MONEY' "$tmp/out")"
+pass "prepare stops for money after the first replica, in one line, keeps the steps that ended in its log and deletes the copy and its clone; a step over its limit goes on to a ready copy, and the log says what it does"
+}
+
+part_prepare_stopped() {
+
+local asked
+prepare_stop_setup "$tmp/root-prepare-stopped"
+FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 15" FAKE_RC_HOLD="*|$tmp/out|no such line" FAKE_TERM_ON='cat /work/logs/copy-rank-make.rc' FAKE_SCRATCH_DELETES_HELD=2 \
+  run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 143)) && (($(wc -l <"$fake/rc-held") < 150)) ||
+  fail "a stop of prepare's first process alone, as a Job's deadline sends it, did not end its wait for a step that never ends: exit $RC after $(wc -l <"$fake/rc-held") reads: $(tail -n 5 "$tmp/out")"
+both_deleted && ! grep -qF 'STILL COSTS MONEY' "$tmp/out" || fail "a stopped prepare did not delete its copy and its clone, each once: $(scratch_verbs)"
+[ "$(tail -n 4 "$fake/scratch-sql-events" | cut -d' ' -f1 | paste -sd' ')" = "create create delete delete" ] ||
+  fail "a stopped prepare waited for one delete before it asked for the other: $(cat "$fake/scratch-sql-events")"
+asked=$(awk '$2 == "delete" { print $1 }' "$fake/scratch-sql-calls" | tail -n 1)
+in_order "deletes=$asked" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
+[ ! -f "$fake/lock.json" ] || fail "a stopped prepare did not run down"
+
+prepare_stop_setup "$tmp/root-prepare-stopped-late"
+FAKE_HNSW=fail-m1 FAKE_TERM_ON='delete jobs -l dispatch-loadtest/run=' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && [ -e "$fake/term-sent" ] && both_deleted && [ ! -f "$fake/lock.json" ] ||
+  fail "a stop broke off what prepare does at its end: exit $RC: $(scratch_verbs); $(tail -n 5 "$tmp/out")"
+pass "a stop of prepare's first process alone, in a step that never ends, asks for the deletes of the copy and its clone side by side, before the run goes down; a stop that comes while prepare ends breaks nothing off"
+}
+
+# money_prepare STOP [FIRST_RUNS_BY]: the state of a prepare that made its copy on 10 January at 07:00 and its clone at 13:00, for a caller that has cluster.sh's functions.
+money_prepare() {
+  # shellcheck disable=SC2034 # prepare_money reads them
+  CMD=prepare SCRATCH_KEPT=the-copy PREPARE_M1=the-clone SCRATCH_STEPS='[{"step": "create", "started_at": "2027-01-10T07:00:00.000Z"}, {"step": "clone-m1", "started_at": "2027-01-10T13:00:00.000Z"}]'
+  # shellcheck disable=SC2034
+  OPT=([money-stop]=$1 [money-rate]=${prepare_money_args[1]} [money-hours]=${prepare_money_args[3]} [first-runs-by]=${2:-${prepare_money_args[5]}})
+  prepare_money_opts
+}
+
+# money_forecast STOP [FIRST_RUNS_BY]: what prepare says before the fill of search_items, 28 hours after its create.
+money_forecast() (
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  money_prepare "$@"
+  RUN_DIR=$tmp
+  # shellcheck disable=SC2317 # prepare_money calls it
+  now() { date -u -d 2027-01-11T11:00:00Z +%s; }
+  prepare_money after-sets 2>&1
+)
+
+# limit_looks WAITS HOURS...: what the watch of the limits says where it looks HOURS after the first index build began. The database waits for WAITS; a
+# build's blocks and the database's bytes move only where that is CPU. WAITS fail: the database can't be read.
+limit_looks() (
+  # shellcheck disable=SC2034 # prepare_limits_look and what it calls read and write them
+  local waits=$1 clock hour part="" began=0 limit=0 hours="" due=0 said="" seen=null
+  shift
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  money_prepare 900
+  # shellcheck disable=SC2034
+  RUN_DIR=$tmp/limits RUNNER_POD=the-runner
+  mkdir -p "$RUN_DIR/logs"
+  touch -d 2027-01-10T19:00:00Z "$RUN_DIR/prepare-m1.deleted"
+  echo 0 >"$RUN_DIR/reads"
+  # shellcheck disable=SC2317 # the watch calls each of these
+  {
+    now() { echo "$clock"; }
+    sleep() { :; }
+    sql_pod_up() { :; }
+    restore_delete() { :; }
+    kube_for() {
+      printf '%s\n' copy-fills 'building the index search_items_kind of public.search_items from 2027-01-11T11:00:00Z' 'built the index search_items_kind' \
+        'building the index search_items_search of public.search_items from 2027-01-11T12:00:00Z' 'building the index search_items_bm25 of public.search_items from 2027-01-11T12:00:00Z'
+    }
+    sql_pod_psql() {
+      local n
+      [ "$waits" != fail ] || { echo 'psql: error: connection to server failed: timeout expired' >&2; return 2; }
+      n=$(($(<"$RUN_DIR/reads") + 1))
+      echo "$n" >"$RUN_DIR/reads"
+      [ "$waits" = CPU ] || n=0
+      jq -nc --arg w "$waits" --argjson n "$n" '{waits: $w, index_phase: "building index", index_blocks: (1000 + 100 * $n), index_rows: null, database_bytes: (5000000000 + 8388608 * $n), wal_bytes: 7}'
+    }
+  }
+  clock=$(date -u -d 2027-01-11T10:00:00Z +%s)
+  prepare_part fill
+  for hour in "$@"; do
+    clock=$(awk -v h="$hour" -v b="$(date -u -d 2027-01-11T11:00:00Z +%s)" 'BEGIN { printf "%d", b + 3600 * h }')
+    prepare_limits_look
+  done 2>&1
+)
+
+part_prepare_money_forecast() {
+
+local said step='STEP AT ITS LIMIT: indexes, job copy-fills, index search_items_search+search_items_bm25'
+said=$(money_forecast 300) ||
+  fail "a copy that has passed its bound after the first replica does not go on to its fill: $said"
+grep -qF 'MONEY before the fill of search_items: 28.0 hours and $500 so far; forecast $679 for the whole preparation and $179 for what is left ($840 and $340 if each part left is slow); nothing stops here' <<<"$said" ||
+  fail "the forecast before the fill of search_items is another: $said"
+grep -qF 'DAYS before the fill of search_items: the copy is ready at about 2027-01-12T04:54:32Z (slow: 2027-01-12T21:00:00Z) and the first runs end at about 2027-01-12T18:54:32Z (slow: 2027-01-13T20:00:00Z), 36.0 hours before --first-runs-by 2027-01-14T07:00:00Z' <<<"$said" ||
+  fail "prepare does not say when the first runs end, or not how far that is from --first-runs-by: $said"
+said=$(money_forecast 300 2027-01-12T06:54:32Z) && grep -qF '12.0 hours AFTER --first-runs-by 2027-01-12T06:54:32Z' <<<"$said" ||
+  fail "prepare stops for days that don't fit, or does not say that they don't: $said"
+
+said=$(limit_looks CPU 1 17.9 18.1 18.5 18.7 27.6 27.8) || fail "the watch of the limits ended: $said"
+[ "$(grep -o "$step, [0-9.]* h of 18 h" <<<"$said" | grep -o '[0-9.]* h of')" = "18.1 h of
+18.7 h of
+27.8 h of" ] || fail "the watch does not say a step at its limit, half an hour later and half of the limit after that: $said"
+[ "$(sed -n 1p <<<"$said")" = "${said%%STEP AT*}$step, 18.1 h of 18 h, waits for CPU, done index phase building index; index blocks 1200 (+100 in 25 s); database bytes 5016777216 (+8388608 in 25 s); wal bytes 7 (+0 in 25 s), CPU or writes seen: yes, forecast of the whole \$561 if it ended now" ] ||
+  fail "the line of a step at its limit is another: $(sed -n 1p <<<"$said")"
+sed -n 2p <<<"$said" | grep -qF 'index blocks 1400 (+100 in 25 s, +200 since the last such line)' || fail "the second line does not say what moved since the first: $said"
+said=$(limit_looks Lock:relation 18.1) && grep -qF 'waits for Lock:relation, done index phase building index; index blocks 1000 (+0 in 25 s)' <<<"$said" && grep -qF 'CPU or writes seen: no,' <<<"$said" ||
+  fail "a step that waits for a lock is said to work: $said"
+said=$(limit_looks fail 18.1 18.7) && [ "$(grep -cF 'done unknown, CPU or writes seen: unknown, since the reading of the database failed (exit 2, error: connection to server failed: timeout expired)' <<<"$said")" = 2 ] ||
+  fail "a reading that fails ends the watch, or is not said: $said"
+pass "before the fill of search_items prepare says its forecast and the days and stops for neither; a part over its limit is said with its index, what it waits for, what moves and whether the database works, at the limit, half an hour later and half of the limit after that"
 }
 
 part_prepare_ready_tier() {
@@ -12518,6 +12684,9 @@ prepare_stop_setup "$tmp/root-prepare-copy-failed"
 FAKE_COPY_FULL_FAIL_ONCE=beside-count run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 ((RC == 1)) || fail "prepare whose multiply failed exited $RC, not 1: $(cat "$tmp/out")"
 [ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] || fail "the failed multiply did not delete the 1x clone once: $(scratch_verbs)"
+grep -qx "delete $inst" <(scratch_verbs) && grep -A5 -F 'prepare: the end of copy-multiply.log, which goes with this pod: ' "$tmp/out" | grep -qF 'replica 3 took 2h3m0s' &&
+  [ "$(grep -nF 'the end of copy-multiply.log' "$tmp/out" | cut -d: -f1)" -lt "$(grep -nF "no run can use the instance $inst" "$tmp/out" | cut -d: -f1)" ] ||
+  fail "the failed multiply did not delete the copy, or not only once the end of its log was in prepare's: $(scratch_verbs); $(tail -n 12 "$tmp/out")"
 ! grep -qF -- '-out /work/copy/hnsw-m10.json' "$fake/kubectl.log" || fail "prepare counted at ten times after a failed multiply"
 [ ! -f "$fake/lock.json" ] || fail "prepare whose multiply failed did not run down"
 [ -s "$fake/hnsw-m1-pids" ] || fail "the 1x clone's count did not run when the multiply failed, so this case shows nothing about its end"
@@ -12535,7 +12704,7 @@ FAKE_PRIVATE_PROJECT=THIRD run_cluster prepare "${up_args[@]}" --dispatch-commit
 [ -n "$(kline '-out /work/copy/hnsw-m10.json')" ] && ! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls" && [ ! -s "$fake/mark-ready-runs" ] ||
   fail "prepare froze a copy that holds a private project, or marked it ready: $(cat "$fake/pod-calls" "$fake/mark-ready-runs" 2>/dev/null)"
 [ ! -f "$fake/lock.json" ] && grep -qF -- "delete $inst" "$tmp/out" || fail "the refused prepare did not run down, or does not name the instance's delete command: $(cat "$tmp/out")"
-pass "prepare freezes no copy that holds a private project: it names the project, writes no ready time, runs down and leaves the instance with its delete command"
+pass "prepare freezes no copy that holds a private project: it names the project, writes no ready time, runs down and deletes the instance"
 }
 
 part_prepare_mark_stops() {
@@ -12553,7 +12722,7 @@ FAKE_GUARD_REFUSE_MARKED=1 run_cluster prepare "${up_args[@]}" --dispatch-commit
 { ((RC == 1)) && grep -qF 'the guard (--guard-sql) ended with 3 on the marked copy' "$tmp/out"; } ||
   fail "prepare whose guard refused the marked copy exited $RC or does not say so: $(cat "$tmp/out")"
 ! grep -q 'migrate-dispatch\|dispatch-fill\|before-multiply-1' "$fake/kubectl.log" || fail "prepare went on after its guard refused the marked copy"
-pass "a refused mark stops prepare naming psql's error and a guard that refuses the marked copy stops it, each before the migrate step; the refused mark leaves the instance with its delete command"
+pass "a refused mark stops prepare naming psql's error and a guard that refuses the marked copy stops it, each before the migrate step; the refused mark deletes the instance"
 }
 
 part_prepare_sql_stops() {
@@ -12565,7 +12734,7 @@ grep -qF 'embeddings_missing' "$tmp/out" || fail "prepare's stop does not say wh
 ! grep -q 'copy-rank-make\|copy-multiply' "$fake/kubectl.log" || fail "prepare went on to copy after a failed SQL"
 [ ! -f "$fake/lock.json" ] || fail "the failed prepare did not run down"
 grep -qF -- "delete $inst" "$tmp/out" || fail "the failed prepare does not name the instance's delete command: $(cat "$tmp/out")"
-pass "a failed SQL before the multiply stops prepare before the copy, and leaves the instance with its delete command"
+pass "a failed SQL before the multiply stops prepare before the copy, and deletes the instance"
 
 prepare_stop_setup "$tmp/root-prepare-search-items-unfilled"
 FAKE_SEARCH_ITEMS_UNFILLED=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
@@ -12592,8 +12761,8 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-flag-stuck
 FAKE_SCRATCH_TRACK_IO=stuck run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 ((RC == 1)) && grep -qF "the tool answers $inst's track_io_timing flag off after its set of --flag track_io_timing=on, not on" "$tmp/out" ||
   fail "prepare went on with a track_io_timing flag the tool's set left off: exit $RC: $(cat "$tmp/out")"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create set" ] && [ ! -f "$fake/lock.json" ] ||
-  fail "prepare with the flag left off did not stop after the set, before up: $(scratch_verbs)"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create set delete" ] && [ ! -f "$fake/lock.json" ] ||
+  fail "prepare with the flag left off did not stop after the set, before up, or left its copy: $(scratch_verbs)"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-flag-apart
@@ -12621,7 +12790,7 @@ grep -qF -- "delete $inst" "$tmp/out" || fail "prepare on track_io_timing off do
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-log-flag
 FAKE_LOG_FLAG_GONE=create:log_duration run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
-((RC == 1)) && grep -qF "nothing connects to $inst" "$tmp/out" && grep -qF 'log_duration not set, not off' "$tmp/out" && [ "$(scratch_verbs | cut -d' ' -f1)" = create ] && [ ! -s "$fake/applied.yaml" ] ||
+((RC == 1)) && grep -qF "nothing connects to $inst" "$tmp/out" && grep -qF 'log_duration not set, not off' "$tmp/out" && [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] && [ ! -s "$fake/applied.yaml" ] ||
   fail "prepare went on with an instance that lacks one of the flags that close its log, or did not name it: exit $RC, $(scratch_verbs): $(cat "$tmp/out")"
 
 reset_fake
@@ -12643,7 +12812,7 @@ FAKE_LOG_SETTINGS='{"log_min_error_statement": "error"}' FAKE_LOG_SETTINGS_DB=di
 ((RC == 1)) && grep -qF 'database dispatch does not run with the log settings it must have' "$tmp/out" && grep -qF 'log_min_error_statement error, not panic' "$tmp/out" &&
   grep -qx restore "$fake/pod-calls" && ! grep -qF 'meaning_vectors_fill' "$fake/kubectl.log" ||
   fail "prepare went on to the fill with a log setting that the database dispatch or the role overrides: exit $RC: $(cat "$tmp/out")"
-pass "track_io_timing off stops prepare naming it before the fill, and leaves the instance with its delete command; an instance made without a flag that closes its log, or with Query Insights on, stops it before up, a setting that is not in force before the restore, and one that dispatch overrides before the fill"
+pass "track_io_timing off stops prepare naming it before the fill, and deletes the instance; an instance made without a flag that closes its log, or with Query Insights on, stops it before up, a setting that is not in force before the restore, and one that dispatch overrides before the fill"
 }
 
 part_prepare_no_build() {
