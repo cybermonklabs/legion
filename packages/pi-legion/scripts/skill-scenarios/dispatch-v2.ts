@@ -255,7 +255,6 @@ const MISSING: Readonly<Partial<Record<string, string>>> = {
   comments: "COMMENT_NOT_FOUND",
   handoffs: "HANDOFF_NOT_FOUND",
   issues: "ISSUE_NOT_FOUND",
-  messages: "MESSAGE_NOT_FOUND",
   projects: "PROJECT_NOT_FOUND",
 };
 
@@ -263,7 +262,7 @@ export function refusalAtV2(pathname: string, answer: ApiAnswer): ApiAnswer {
   const body = parsedAnswer(answer);
   if (!isJson(body)) return answer;
   const missing = MISSING[pathname.split("/")[3] ?? ""];
-  const noId = body.code === "COMMENT_ID_INPUT" || body.code === "MESSAGE_ID_INPUT";
+  const noId = body.code === "COMMENT_ID_INPUT";
   return problem(noId ? 404 : answer.status, {
     ...body,
     ...((noId || body.code === "NOT_FOUND") && missing !== undefined ? { code: missing } : {}),

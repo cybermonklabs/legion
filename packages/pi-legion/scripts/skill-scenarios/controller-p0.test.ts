@@ -4284,7 +4284,7 @@ test("controller-p0 T42: report-shaped text is marked only on a successful direc
     body: "**Operations you lack.** The operator provides the broker credential.",
   };
   const reportMessage = write("", {
-    path: `/api/v2/issues/${reportKey}/messages`,
+    path: `/api/v1/issues/${reportKey}/messages`,
     body: reportBody,
   });
   const run = plant({

@@ -759,6 +759,8 @@ _RELEASE_ONE_BASE = "//packages/envoy/scripts:dispatch_release_one_base_release"
 
 _RELEASE_ONE_OLDER_PI_ENVOY = "@pi_envoy_33_5_5//"
 
+_RELEASE_ONE_MESSAGE_COMMANDS = "@pi_envoy_43_1_0//"
+
 _RELEASE_ONE_OLDER_CLAUDE = "@claude_envoy_18_2_13//"
 
 cc_binary(
@@ -891,6 +893,8 @@ _RELEASE_ONE_CODEX_LANES = glob(["src/__tests__/release-one-stack/*-codex-*.live
         ] if lane.endswith("/browser.live.test.ts") else []) + ([
             _RELEASE_ONE_OLDER_CLAUDE + ":package.json",
             _RELEASE_ONE_OLDER_CLAUDE + ":plugin",
+            _RELEASE_ONE_MESSAGE_COMMANDS + ":package.json",
+            _RELEASE_ONE_MESSAGE_COMMANDS + ":plugin",
             _RELEASE_ONE_OLDER_PI_ENVOY + ":package.json",
             _RELEASE_ONE_OLDER_PI_ENVOY + ":plugin",
         ] if lane.endswith("/older-plugins.live.test.ts") else []),
@@ -903,6 +907,7 @@ _RELEASE_ONE_CODEX_LANES = glob(["src/__tests__/release-one-stack/*-codex-*.live
         } if lane in _RELEASE_ONE_CODEX_LANES else {}) | ({
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CHROMIUM_NETLINK": "$(rlocationpath :release_one_chromium_netlink.so)",
         } if lane.endswith("/browser.live.test.ts") else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_MESSAGE_COMMANDS_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_MESSAGE_COMMANDS,
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_CLAUDE_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_OLDER_CLAUDE,
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_OLDER_PI_ENVOY,
         } if lane.endswith("/older-plugins.live.test.ts") else {}),

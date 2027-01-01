@@ -110,8 +110,17 @@ func callerWrites() map[string]callerRequest {
 			body: map[string]any{"attempt": 1, "body": "The tour can ship.", "actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}}}
 	})
 
+	targeted := func(t *testing.T, tour *testserver.RouteTour) string { return tour.TargetedMessage(t, tour.Issue(t)) }
+	add("PATCH /api/v1/messages/{id}", byID("/api/v1/messages/", "", targeted, map[string]any{"body": "Is the tour green yet?"}))
+	add("POST /api/v1/messages/{id}/deliveries", byID("/api/v1/messages/", "/deliveries", targeted, map[string]any{"delivery": "btw"}))
+	add("POST /api/v1/issues/{key}/messages", issue("/messages", func(*testing.T, *testserver.RouteTour, apitest.TourIssue) any {
+		return map[string]any{"body": "A message the tour posts.", "target": "session:" + apitest.TourRecipient, "delivery": "btw"}
+	}))
+	add("POST /api/v1/agents/{session_id}/messages", func(*testing.T, *testserver.RouteTour) callerSend {
+		return callerSend{target: "/api/v1/agents/" + apitest.TourRecipient + "/messages", body: map[string]any{"body": "A BTW the tour sends.", "delivery": "btw"}}
+	})
 	add("POST /api/v1/messages/{id}/reply", func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		return callerSend{target: "/api/v1/messages/" + tour.TargetedMessage(t, tour.Issue(t)) + "/reply",
+		return callerSend{target: "/api/v1/messages/" + targeted(t, tour) + "/reply",
 			body: map[string]any{"attempt": 1, "body": "Green.", "actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}}}
 	})
 	add("POST /api/v1/messages/{id}/deliveries/{attempt}/accept", func(t *testing.T, tour *testserver.RouteTour) callerSend {

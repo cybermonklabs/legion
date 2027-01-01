@@ -39,8 +39,6 @@ var limitedTokenGrantsV2 = map[string]limitedTokenGrant{
 	"POST /api/v2/comments/{id}/direct-replies": {delegation: core.DelegationDirectReply},
 	"POST /api/v2/comments/{id}/replies":        {delegation: core.DelegationCommentReply},
 	"POST /api/v2/issues/{key}/comments":        {delegation: core.DelegationIssueComment},
-	"POST /api/v2/issues/{key}/messages":        {delegation: core.DelegationIssueMessage},
-	"POST /api/v2/messages/{id}/replies":        {delegation: core.DelegationMessageReply},
 	"PUT /api/v2/comments/{id}/state":           {delegation: core.DelegationResolve, delegationState: "resolved"},
 
 	"POST /api/v2/delivery-rank":                   {delegationRead: true},

@@ -21,7 +21,7 @@ var RoutePostV1MessagesIdReply = core.DeclareRoute(core.RouteDecl{
 	Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 		(&Server{Server: s}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
 	},
-	Successor:  core.SuccessorIs(http.MethodPost, "/messages/{id}/replies"),
+	Successor:  core.SuccessorIs(http.MethodPost, "/comments/{id}/replies"),
 	WriteClass: core.ScopeSessionForAPI,
 	Delegation: core.DelegationMessageReplyForAPI,
 	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.MessageNotFound},

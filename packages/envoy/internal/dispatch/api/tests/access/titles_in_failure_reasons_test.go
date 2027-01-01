@@ -259,7 +259,7 @@ type reasonsOf func(told bool) []string
 // answered is an agent's answer to a message. It mentions nobody, so that only the attempt that it answers names its recipient.
 func (w *reasonWorld) answered(t *testing.T) string {
 	t.Helper()
-	return w.posted(t, w.own, "/api/v2/messages/"+w.addressed(t, w.own.session)+"/replies", map[string]any{"attempt": 1, "body": "It can."}, "")
+	return w.posted(t, w.own, "/api/v2/comments/"+w.addressed(t, w.own.session)+"/replies", map[string]any{"target": "session:" + w.own.session, "attempt": 1, "body": "It can."}, "")
 }
 
 func (w *reasonWorld) failedRoleMessage(t *testing.T) string {
@@ -497,53 +497,62 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 		return id
 	}
 
-	r.read(at+"/agents/{session_id}/messages", people, at+"/agents/"+reasonOpenAgent+"/messages", reasonsOnMessagesOfAnAgent)
+	if version == "v1" {
+		r.read(at+"/agents/{session_id}/messages", people, at+"/agents/"+reasonOpenAgent+"/messages", reasonsOnMessagesOfAnAgent)
+		r.read(at+"/issues/{key}/messages", everyone, at+"/issues/"+w.Seen.Issue+"/messages", reasonsOnRoleMessage)
+		r.read(at+"/messages/{id}", everyone, at+"/messages/"+w.Seen.Message, reasonsOnRoleMessage)
+	}
 	r.read(at+"/artifacts/{id}/comments", everyone, at+"/artifacts/"+w.Seen.Document+"/comments", reasonsOnComment)
 	r.read(at+"/comments/{id}", everyone, at+"/comments/"+w.Seen.Comment, reasonsOnComment)
 	r.read(at+"/issues/{key}/comments", everyone, at+"/issues/"+w.Seen.Issue+"/comments", reasonsOnIssueComments)
 	r.read(at+"/issues/{key}/decisions", everyone, at+"/issues/"+w.Seen.Issue+"/decisions", func(bool) []string { return nil })
-	r.read(at+"/issues/{key}/messages", everyone, at+"/issues/"+w.Seen.Issue+"/messages", reasonsOnRoleMessage)
-	r.read(at+"/messages/{id}", everyone, at+"/messages/"+w.Seen.Message, reasonsOnRoleMessage)
 	r.write("GET "+at+"/broadcasts/{id}", people, func(t *testing.T, reader reasonReader) string {
 		id := w.posted(t, reader, at+"/broadcasts", reasonBroadcast, "")
 		w.plantOnBroadcast(t, id)
 		return id
 	}, nil, reasonsOnMessage)
 
-	r.create("POST "+at+"/agents/{session_id}/messages", people, to("/agents/"+reasonOpenAgent+"/messages"),
-		map[string]any{"body": "And after that?", "delivery": "btw"}, w.plantOnMessage, reasonsOnMessage)
 	r.create("POST "+at+"/artifacts/{id}/comments", everyone, to("/artifacts/"+w.Seen.Document+"/comments"), note, w.plantOnComment, reasonsOnComment)
 	r.create("POST "+at+"/broadcasts", people, to("/broadcasts"), reasonBroadcast, w.plantOnBroadcast, reasonsOnMessage)
 	r.create("POST "+at+"/issues/{key}/comments", everyone, to("/issues/"+w.SeenWaiting+"/comments"), note, w.plantOnComment, reasonsOnComment)
-	r.create("POST "+at+"/issues/{key}/messages", everyone, to("/issues/"+w.SeenWaiting+"/messages"), note, w.plantOnRoleMessage, reasonsOnRoleMessage)
 
 	r.write("PATCH "+at+"/comments/{id}", everyone, w.failedComment, map[string]any{"body": "A note, edited."}, reasonsOnComment)
 	r.write("DELETE "+at+"/comments/{id}", everyone, w.failedComment, map[string]any{}, reasonsOnComment)
-	r.write("PATCH "+at+"/messages/{id}", everyone, message, map[string]any{"body": "A note, edited."}, reasonsOnRoleMessage)
-	r.write("DELETE "+at+"/messages/{id}", everyone, message, map[string]any{}, reasonsOnRoleMessage)
 	r.retry("POST "+at+"/comments/{id}/deliveries", retriedComment, apitest.SightHiddenSession, reasonsOnRetriedComment, everyone...)
-	r.retry("POST "+at+"/messages/{id}/deliveries", retriedMessage, apitest.SightHiddenSession, reasonsOnRetriedMessage, everyone...)
-	r.retry("POST "+at+"/messages/{id}/deliveries", retriedRole, "", reasonsOnRetriedRoleMessage, everyone...)
-	r.retry("POST "+at+"/messages/{id}/deliveries", retriedAnswer, apitest.SightHiddenSession, reasonsOnRetriedMessage, everyone...)
-	r.retry("POST "+at+"/messages/{id}/deliveries", retriedRoleAnswer, "", reasonsOnRetriedRoleMessage, everyone...)
+
+	if version == "v1" {
+		r.create("POST "+at+"/agents/{session_id}/messages", people, to("/agents/"+reasonOpenAgent+"/messages"),
+			map[string]any{"body": "And after that?", "delivery": "btw"}, w.plantOnMessage, reasonsOnMessage)
+		r.create("POST "+at+"/issues/{key}/messages", everyone, to("/issues/"+w.SeenWaiting+"/messages"), note, w.plantOnRoleMessage, reasonsOnRoleMessage)
+		r.write("PATCH "+at+"/messages/{id}", everyone, message, map[string]any{"body": "A note, edited."}, reasonsOnRoleMessage)
+		r.write("DELETE "+at+"/messages/{id}", everyone, message, map[string]any{}, reasonsOnRoleMessage)
+		r.retry("POST "+at+"/messages/{id}/deliveries", retriedMessage, apitest.SightHiddenSession, reasonsOnRetriedMessage, everyone...)
+		r.retry("POST "+at+"/messages/{id}/deliveries", retriedRole, "", reasonsOnRetriedRoleMessage, everyone...)
+		r.retry("POST "+at+"/messages/{id}/deliveries", retriedAnswer, apitest.SightHiddenSession, reasonsOnRetriedMessage, everyone...)
+		r.retry("POST "+at+"/messages/{id}/deliveries", retriedRoleAnswer, "", reasonsOnRetriedRoleMessage, everyone...)
+	}
 
 	replies, own := map[string]string{"v1": "/reply", "v2": "/replies"}[version], []reasonReader{w.own}
 	itself := func(target any) reasonsOf {
 		return func(bool) []string { return []string{reasonLine(target, w.own.session, "failed", reasonText, nil)} }
 	}
-	for _, reply := range []struct {
+	type replyRow struct {
 		pattern string
 		post    func(*testing.T, string) string
 		plant   func(*testing.T, string)
 		itself  reasonsOf
 		reasons reasonsOf
-	}{
+	}
+	replyRows := []replyRow{
 		{at + "/comments/{id}" + replies, w.mentioned, w.plantOnComment, itself("session:" + w.own.session), reasonsOnComment},
-		{at + "/messages/{id}" + replies, w.addressed, w.plantOnRoleMessage, itself(nil), reasonsOnRoleMessage},
 		{at + "/comments/{id}/direct-replies", func(t *testing.T, session string) string {
 			return w.posted(t, w.member, "/api/v2/agents/"+session+"/comments", map[string]any{"body": "Can this ship?", "delivery": "btw"}, "")
 		}, w.plantOnComment, itself("session:" + w.own.session), reasonsOnComment},
-	} {
+	}
+	if version == "v1" {
+		replyRows = append(replyRows, replyRow{at + "/messages/{id}" + replies, w.addressed, w.plantOnRoleMessage, itself(nil), reasonsOnRoleMessage})
+	}
+	for _, reply := range replyRows {
 		r.write("POST "+reply.pattern, own, func(t *testing.T, _ reasonReader) string { return reply.post(t, w.own.session) },
 			map[string]any{"attempt": 1, "error": reasonText}, reply.itself)
 		r.create("POST "+reply.pattern, own, func(t *testing.T) string {
@@ -556,10 +565,7 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 	}
 	accepts, accepted := []acceptRoute{{"POST /api/v1/messages/{id}/deliveries/{attempt}/accept", nil}}, map[string]any{}
 	if version == "v2" {
-		accepts = []acceptRoute{
-			{"PUT /api/v2/messages/{id}/deliveries/{attempt}/state", nil},
-			{"PUT /api/v2/comments/{id}/deliveries/{attempt}/state", "session:" + w.own.session},
-		}
+		accepts = []acceptRoute{{"PUT /api/v2/comments/{id}/deliveries/{attempt}/state", "session:" + w.own.session}}
 		accepted["state"] = "accepted"
 	}
 	for _, accept := range accepts {
@@ -668,7 +674,6 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		})
 		r.create("POST /api/v2/agents/{session_id}/comments", people, func(*testing.T) string { return "/api/v2/agents/" + reasonOpenAgent + "/comments" },
 			map[string]any{"body": "And then?", "delivery": "btw"}, r.plantOnMessage, reasonsOnDirectPost)
-		r.read("/api/v2/issues/{key}/message-threads", everyone, issue+"/message-threads", reasonsOnRoleMessage)
 		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
 		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnFailedMentions)
 		r.read("/api/v2/me/inbox", people, "/api/v2/me/inbox", reasonsOnComment)

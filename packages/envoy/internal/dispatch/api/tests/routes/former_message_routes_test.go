@@ -3,14 +3,27 @@
 package routes_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -182,5 +195,50 @@ func TestEachFormerMessageRouteNamesTheRouteThatServes(t *testing.T) {
 				t.Errorf("%s on the post %s: status=%d body=%s, want %d and the act of %s", route.serves, post, answer.Code, answer.Body.String(), route.status, route.former)
 			}
 		})
+	}
+}
+
+func formerRouteRouter(t *testing.T) http.Handler {
+	t.Helper()
+	database, broker := storetest.Open(t), events.NewBroker()
+	caller := apitest.HeaderIdentity(database)
+	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: caller})
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
+			t.Errorf("shut the document service down: %v", err)
+		}
+	})
+	appCtx, err := routes.BuildAppContext(routes.AppContextOptions{
+		SigningKey: apitest.TestSigningKey, People: peoplestore.NewPgPeopleStore(database.Pool, apitest.TestSigningKey, nil),
+		Identity: caller, Store: database, Docs: documents, Events: broker, Lifetime: t.Context(),
+	})
+	if err != nil {
+		t.Fatalf("build the router: %v", err)
+	}
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
+	testcleanup.Add(t, background.Wait)
+	return handler
+}
+
+// TestEachFormerMessageRouteAnswersThatItEnded: Dispatch answers the call of each former message
+// route of /api/v2 with 410 and the address that its row names, and each message route that
+// routes/v2/ended names has a row.
+func TestEachFormerMessageRouteAnswersThatItEnded(t *testing.T) {
+	t.Parallel()
+	handler, post := formerRouteRouter(t), uuid.NewString()
+	successors := map[string]string{}
+	for _, route := range formerMessageRoutes {
+		successors[route.former] = route.serves
+		answer := formerRouteCall(t, handler, route.former, "FORMER-1", post, route.asSession, route.body)
+		refused := apitest.DecodeBody[struct{ Code, Error, Hint string }](t, answer)
+		if answer.Code != http.StatusGone || refused.Code != apicode.APIRouteEnded.Name() || refused.Hint != route.serves ||
+			!strings.HasPrefix(refused.Error, "Dispatch no longer serves ") || !strings.Contains(refused.Error, ". Use "+route.serves+" in its place. ") {
+			t.Errorf("%s: status=%d body=%s, want 410 %s that names %s", route.former, answer.Code, answer.Body.String(), apicode.APIRouteEnded.Name(), route.serves)
+		}
+	}
+	for ended, successor := range routes.EndedV2Routes {
+		if strings.Contains(ended, "/message") && successors[ended] != successor {
+			t.Errorf("routes/v2/ended says %q for %s, want a row of formerMessageRoutes that says the same (it says %q)", successor, ended, successors[ended])
+		}
 	}
 }

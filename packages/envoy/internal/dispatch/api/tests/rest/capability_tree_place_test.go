@@ -74,7 +74,11 @@ func treePlacesFixture(t *testing.T) storetest.Filled {
 				words = "A reply under the post that its author deletes."
 			}
 			body[member] = words
-			response := fill.AsPerson(t, http.MethodPost, "/api/v2/issues/"+node.issue+"/"+node.kind+"s", body)
+			version := "v2"
+			if node.kind == graphstore.KindMessage {
+				version = "v1"
+			}
+			response := fill.AsPerson(t, http.MethodPost, "/api/"+version+"/issues/"+node.issue+"/"+node.kind+"s", body)
 			apitest.RequireTaken(t, "write "+name, response, http.StatusCreated)
 			return node.address(apitest.DecodeBody[struct {
 				ID string `json:"id"`

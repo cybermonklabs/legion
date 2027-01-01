@@ -28,7 +28,7 @@ var RoutePostV1IssuesKeyMessages = core.DeclareRoute(core.RouteDecl{
 	Replay: func(s *core.Server) core.KeyedReplay {
 		return issueMessageReplay((&Server{Server: s}).Server)
 	},
-	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/messages"),
+	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/comments"),
 	WriteClass: core.ScopeProjectForAPI,
 	Delegation: core.DelegationIssueMessageForAPI,
 	Shape: core.RouteShape{

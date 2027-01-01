@@ -144,7 +144,7 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 		"references", "issues/{key}/references", "issues/{key}/reference-summary", "reference-targets":
 		return scopedReadGroupSearchAndRefs, true
 	case "asks", "asks/{id}", "issues/{key}/asks", "issues/{key}/ask-threads", "artifacts/{id}/asks",
-		"messages/{id}", "issues/{key}/messages", "issues/{key}/message-threads", "issues/{key}/messages/{id}":
+		"messages/{id}", "issues/{key}/messages", "issues/{key}/messages/{id}":
 		return scopedReadGroupAsksAndMessages, true
 	case "comments/{id}", "issues/{key}/comments", "issues/{key}/comment-threads", "artifacts/{id}/comments",
 		"issues/{key}/events", "artifacts/{id}/events":
@@ -212,11 +212,6 @@ var (
 		{path: "threads[].message.reply_block", id: scopedReadHolder}, {path: "threads[].replies[].reply_block", id: scopedReadHolder}}
 	scopedMessageThread = []scopedTextAt{{path: "message", kind: "message"}, {path: "replies[]", kind: "message"},
 		{path: "message.reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}
-	scopedMessageThreadV2 = []scopedTextAt{{path: "", kind: "message"}, {path: "replies[]", kind: "message"},
-		{path: "reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder},
-		{path: "blocks.item"}, {path: "blocks.item.parent"}}
-	scopedMessageItems = []scopedTextAt{{path: "items[]", kind: "message"}, {path: "items[].replies[]", kind: "message"},
-		{path: "items[].reply_block", id: scopedReadHolder}, {path: "items[].replies[].reply_block", id: scopedReadHolder}}
 	scopedRecipients = []scopedTextAt{{path: "recipients[].message", kind: "message"}, {path: "recipients[].replies[]", kind: "message"},
 		{path: "recipients[].message.reply_block", id: scopedReadHolder}, {path: "recipients[].replies[].reply_block", id: scopedReadHolder}}
 	scopedReplyBlocks        = []scopedTextAt{{path: "comment.reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}
@@ -503,27 +498,6 @@ func scopedReadInventory() []scopedRead {
 			target: fixed("/api/v1/messages/" + scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 		{route: "/api/v1/messages/{id}", form: "a reply to a block", kinds: comment,
 			target: item("/api/v1/messages/", "mSb", ""), texts: scopedMessageBlocks, expect: scopedNames("mS")},
-		{route: "/api/v2/issues/{key}/messages", kinds: message, target: issueV2("/messages?limit=200"),
-			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
-		{route: "/api/v2/issues/{key}/messages", form: "an issue whose spec is reserved", kinds: message,
-			target: reserved("/api/v2/issues/", "/messages"), texts: scopedMessageItems, expect: scopedNames("mR", "mRr")},
-		{route: "/api/v2/issues/{key}/message-threads", kinds: message, target: issueV2("/message-threads"),
-			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
-		{route: "/api/v2/issues/{key}/message-threads", form: "of people", kinds: message, target: issueV2("/message-threads?person=in"),
-			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
-		{route: "/api/v2/issues/{key}/message-threads", form: "of agents", kinds: message, target: issueV2("/message-threads?person=none"),
-			texts: scopedMessageItems, expect: scopedNames("mN", "mNr")},
-		{route: "/api/v2/messages/{id}", form: "a thread on the spec", kinds: message,
-			target: item("/api/v2/messages/", "mS", ""), texts: scopedMessageThreadV2, expect: scopedNames("mS", "mSr")},
-		{route: "/api/v2/messages/{id}", form: "a thread on a reserved spec", kinds: message,
-			target: item("/api/v2/messages/", "mR", ""), texts: scopedMessageThreadV2, expect: scopedNames("mR", "mRr")},
-		{route: "/api/v2/messages/{id}", form: "with its blocks", kinds: message,
-			target: item("/api/v2/messages/", "mS", "?include=blocks"), texts: scopedMessageThreadV2, expect: scopedNames("mS", "mSr")},
-		{route: "/api/v2/messages/{id}", form: "a reply with its blocks", kinds: comment,
-			target: item("/api/v2/messages/", "mSr", "?include=blocks"),
-			texts:  []scopedTextAt{{path: "blocks.item"}, {path: "blocks.item.parent"}}, expect: scopedNames("mSr", "mS")},
-		{route: "/api/v2/messages/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
-			target: fixed("/api/v2/messages/" + scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 
 		{route: "/api/v1/inbox", kinds: askAndComment, target: fixed("/api/v1/inbox"), texts: scopedAskRows,
 			expect: scopedNames("aS", "aSr", "aD2", "aD2r", "aD3", "bq1", "bn1", "bn1a", "aP", "aPr", "bp1")},
@@ -613,8 +587,6 @@ func scopedReadInventory() []scopedRead {
 			target: fixed("/api/v2/agents/" + scopedReadSession + "/comments?limit=200"), texts: scopedConversationItems, expect: agentConversations},
 		{route: "/api/v1/agents/{session_id}/messages", kinds: message,
 			target: fixed("/api/v1/agents/" + scopedReadSession + "/messages"), texts: scopedMessageRows, expect: agentConversations},
-		{route: "/api/v2/agents/{session_id}/messages", kinds: message,
-			target: fixed("/api/v2/agents/" + scopedReadSession + "/messages?limit=200"), texts: scopedMessageItems, expect: agentConversations},
 		{route: "/api/v1/broadcasts/{id}", kinds: message,
 			target: func(f *scopedReadFixture) string { return "/api/v1/broadcasts/" + f.broadcast }, texts: scopedRecipients, expect: broadcastCopies},
 		{route: "/api/v2/broadcasts/{id}", kinds: message,

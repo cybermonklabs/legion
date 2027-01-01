@@ -19,10 +19,6 @@ type AgentConversationMessageForTest = agentConversationMessage
 
 type AgentInterruptNoAnswerResponseForTest = agentInterruptNoAnswerResponse
 
-func AgentMessageV2AgentConversationMessageForTest(v *agentMessageV2) agentConversationMessage {
-	return v.agentConversationMessage
-}
-
 func AgentPublishRecorderStoredForTest(v *AgentPublishRecorder) []RecordedCopyForTest {
 	stored := v.stored()
 	copies := make([]RecordedCopyForTest, len(stored))

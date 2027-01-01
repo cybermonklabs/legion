@@ -371,7 +371,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 							testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
 							before := delegationEffectSnapshot(t, rig)
 							refused := rig.Send(t, operation.Method, operation.Path, operation.Body, "foreign-project-key")
-							if foreign.Key == private.Key && operation.Name == "message delivery reply" {
+							if prefix == "/api/v1" && foreign.Key == private.Key && operation.Name == "message delivery reply" {
 								const nobodysMessage = "2b7f4e1a-9c3d-4e8f-a1b2-c3d4e5f6a7b8"
 								missing := rig.Send(t, operation.Method, strings.Replace(operation.Path, foreignScene.Delivered, nobodysMessage, 1),
 									operation.Body, "foreign-project-key")

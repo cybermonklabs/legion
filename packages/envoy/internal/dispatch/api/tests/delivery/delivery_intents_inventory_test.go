@@ -86,7 +86,7 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 
 var deliveryRetryRoutes = []string{
 	"POST /api/v1/comments/{id}/deliveries", "POST /api/v2/comments/{id}/deliveries",
-	"POST /api/v1/messages/{id}/deliveries", "POST /api/v2/messages/{id}/deliveries",
+	"POST /api/v1/messages/{id}/deliveries",
 }
 
 func deliveryWriteRoutes() map[string]string {

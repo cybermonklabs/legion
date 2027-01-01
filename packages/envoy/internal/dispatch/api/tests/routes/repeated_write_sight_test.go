@@ -84,8 +84,6 @@ var stepsSentByAToken = []string{
 	"POST /api/v2/issues/{key}/role-failures",
 	"POST /api/v2/issues/{key}/role-failures: a failure the issue holds",
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open",
-	"POST /api/v2/messages/{id}/replies",
-	"POST /api/v2/messages/{id}/replies: a follow-up",
 	"POST /api/v2/projects/{key}/legion-outages",
 	"POST /api/v2/projects/{key}/spec-check-results",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
@@ -109,7 +107,6 @@ var stepsSentByAToken = []string{
 	"PUT /api/v2/issues/{key}/workflow/import/continuation",
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}",
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
-	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
 	"PUT /api/v2/projects/{key}/legion/fence",
 }
 

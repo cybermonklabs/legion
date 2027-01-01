@@ -149,14 +149,6 @@ func (rig *InventoryRig) Rows() []apitest.InventoryRow {
 				Prepare: rig.commentEdit(version), Status: http.StatusOK,
 			},
 			apitest.InventoryRow{
-				Name: "a message to a session on the agents route (" + version + ")", Routes: []string{"POST /api/" + version + "/agents/{session_id}/messages"},
-				Prepare: rig.sessionPost("/api/" + version + "/agents/s-alpha/messages"), Status: http.StatusCreated,
-			},
-			apitest.InventoryRow{
-				Name: "a message to a role on the issue route (" + version + ")", Routes: []string{"POST /api/" + version + "/issues/{key}/messages"},
-				Prepare: rig.roleMessage(version), Status: http.StatusCreated,
-			},
-			apitest.InventoryRow{
 				Name: "a broadcast to two sessions (" + version + ")", Routes: []string{"POST /api/" + version + "/broadcasts"},
 				Prepare: rig.broadcast(version), Status: http.StatusCreated, Broadcast: true,
 			},
@@ -164,12 +156,22 @@ func (rig *InventoryRig) Rows() []apitest.InventoryRow {
 				Name: "a Retry of a mention (" + version + ")", Routes: []string{"POST /api/" + version + "/comments/{id}/deliveries"},
 				Prepare: rig.mentionRetry(version), Status: http.StatusCreated,
 			},
-			apitest.InventoryRow{
-				Name: "a Retry of a message (" + version + ")", Routes: []string{"POST /api/" + version + "/messages/{id}/deliveries"},
-				Prepare: rig.messageRetry(version), Status: http.StatusCreated,
-			},
 		)
 	}
+	rows = append(rows,
+		apitest.InventoryRow{
+			Name: "a message to a session on the agents route (v1)", Routes: []string{"POST /api/v1/agents/{session_id}/messages"},
+			Prepare: rig.sessionPost("/api/v1/agents/s-alpha/messages"), Status: http.StatusCreated,
+		},
+		apitest.InventoryRow{
+			Name: "a message to a role on the issue route (v1)", Routes: []string{"POST /api/v1/issues/{key}/messages"},
+			Prepare: rig.roleMessage, Status: http.StatusCreated,
+		},
+		apitest.InventoryRow{
+			Name: "a Retry of a message (v1)", Routes: []string{"POST /api/v1/messages/{id}/deliveries"},
+			Prepare: rig.messageRetry, Status: http.StatusCreated,
+		},
+	)
 	return append(rows, apitest.InventoryRow{
 		Name: "a direct post to a session", Routes: []string{"POST /api/v2/agents/{session_id}/comments"},
 		Prepare: rig.sessionPost("/api/v2/agents/s-alpha/comments"), Status: http.StatusCreated,
@@ -246,21 +248,19 @@ func (rig *InventoryRig) sessionPost(path string) func(*testing.T) apitest.Inven
 	}
 }
 
-func (rig *InventoryRig) roleMessage(version string) func(*testing.T) apitest.InventoryWrite {
-	return func(t *testing.T) apitest.InventoryWrite {
-		body := apitest.InventoryBody("An inventory message to a role")
-		return apitest.InventoryWrite{
-			Send: func() *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/"+version+"/issues/"+rig.Issue+"/messages",
-					map[string]any{"body": body, "target": "role:r-alpha", "delivery": "steer"}, "alice")
-			},
-			Expect: func(t *testing.T, response *httptest.ResponseRecorder) apitest.InventoryExpectation {
-				message := writtenPostID(t, "the message's create", response, http.StatusCreated)
-				return apitest.InventoryExpectation{PostKind: model.IntentPostComment, PostID: message, Intents: []apitest.WantIntent{
-					apitest.MentionIntent(message, "role:r-alpha", 1, "comment.created", "issue:"+rig.Issue),
-				}}
-			},
-		}
+func (rig *InventoryRig) roleMessage(t *testing.T) apitest.InventoryWrite {
+	body := apitest.InventoryBody("An inventory message to a role")
+	return apitest.InventoryWrite{
+		Send: func() *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/messages",
+				map[string]any{"body": body, "target": "role:r-alpha", "delivery": "steer"}, "alice")
+		},
+		Expect: func(t *testing.T, response *httptest.ResponseRecorder) apitest.InventoryExpectation {
+			message := writtenPostID(t, "the message's create", response, http.StatusCreated)
+			return apitest.InventoryExpectation{PostKind: model.IntentPostComment, PostID: message, Intents: []apitest.WantIntent{
+				apitest.MentionIntent(message, "role:r-alpha", 1, "comment.created", "issue:"+rig.Issue),
+			}}
+		},
 	}
 }
 
@@ -311,25 +311,23 @@ func (rig *InventoryRig) mentionRetry(version string) func(*testing.T) apitest.I
 	}
 }
 
-func (rig *InventoryRig) messageRetry(version string) func(*testing.T) apitest.InventoryWrite {
-	return func(t *testing.T) apitest.InventoryWrite {
-		message := writtenPostID(t, "set up the message to retry", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/s-alpha/messages",
-			map[string]any{"body": apitest.InventoryBody("An inventory message that is retried"), "delivery": "steer"}, "alice"), http.StatusCreated)
-		return apitest.InventoryWrite{
-			Send: func() *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/"+version+"/messages/"+message+"/deliveries",
-					map[string]any{"delivery": "steer"}, "alice")
-			},
-			Expect: func(t *testing.T, response *httptest.ResponseRecorder) apitest.InventoryExpectation {
-				if response.Code != http.StatusCreated {
-					t.Fatalf("the message's Retry: status=%d body=%s, want 201", response.Code, response.Body.String())
-				}
-				attempt := apitest.DecodeBody[model.MessageDelivery](t, response).Attempt
-				return apitest.InventoryExpectation{PostKind: model.IntentPostComment, PostID: message, Intents: []apitest.WantIntent{
-					apitest.MentionIntent(message, "session:s-alpha", attempt, "comment.created", "agent:s-alpha"),
-				}}
-			},
-		}
+func (rig *InventoryRig) messageRetry(t *testing.T) apitest.InventoryWrite {
+	message := writtenPostID(t, "set up the message to retry", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/s-alpha/messages",
+		map[string]any{"body": apitest.InventoryBody("An inventory message that is retried"), "delivery": "steer"}, "alice"), http.StatusCreated)
+	return apitest.InventoryWrite{
+		Send: func() *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+message+"/deliveries",
+				map[string]any{"delivery": "steer"}, "alice")
+		},
+		Expect: func(t *testing.T, response *httptest.ResponseRecorder) apitest.InventoryExpectation {
+			if response.Code != http.StatusCreated {
+				t.Fatalf("the message's Retry: status=%d body=%s, want 201", response.Code, response.Body.String())
+			}
+			attempt := apitest.DecodeBody[model.MessageDelivery](t, response).Attempt
+			return apitest.InventoryExpectation{PostKind: model.IntentPostComment, PostID: message, Intents: []apitest.WantIntent{
+				apitest.MentionIntent(message, "session:s-alpha", attempt, "comment.created", "agent:s-alpha"),
+			}}
+		},
 	}
 }
 

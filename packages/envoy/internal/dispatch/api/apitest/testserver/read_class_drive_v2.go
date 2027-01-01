@@ -20,7 +20,7 @@ func init() {
 		ReadRowDrives["GET /api/v2"+v2] = drive
 	}
 	for _, path := range []string{
-		"", "/agents", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
+		"", "/agents", "/agents/states", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/spec-form", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
@@ -49,7 +49,6 @@ func init() {
 	copyRead("/issues/{key}", "/issues/{key}", "/issues/$issue?include=design_gates,reach,legion")
 	copyRead("/issues/{key}/asks", "/issues/{key}/asks", "/issues/$issue/asks?include=thread&limit=10")
 	copyRead("/issues/{key}/events", "/issues/{key}/events", "")
-	copyRead("/issues/{key}/messages", "/issues/{key}/messages", "")
 	copyRead("/issues/{key}/nodes", "/issues/{key}/proposed", "/issues/$issue/nodes?state=proposed")
 	copyRead("/issues/{key}/checks", "/issues/{key}/results", "/issues/$issue/checks")
 	checks := ReadRowDrives["GET /api/v2/issues/{key}/checks"]
@@ -67,8 +66,6 @@ func init() {
 	copyRead("/me", "/whoami", "/me")
 	copyRead("/me/signins", "/signins", "/me/signins")
 	copyRead("/me/threads", "/me/replies", "/me/threads?state=inbox")
-	copyRead("/messages/{id}", "/messages/{id}", "/messages/$message?include=blocks")
-	copyRead("/messages/{id}/corrections", "/messages/{id}/history", "/messages/$correctedMessage/corrections")
 	copyRead("/nodes", "/people/{login}/nodes", "/nodes?person=$person")
 	copyRead("/priorities/{id}/acts", "/priorities/{id}/history", "/priorities/$priority/acts")
 	copyRead("/search-coverage", "/search/coverage", "/search-coverage")
@@ -120,7 +117,6 @@ func init() {
 	copyRead("/projects/{key}/spec-check-results", "/projects/{key}/results", "/projects/$project/spec-check-results?commit=0123456789abcdef0123456789abcdef01234567")
 	read("/projects/{key}/spec-check-run-reads", "/projects/$project/spec-check-run-reads?commit=0123456789abcdef0123456789abcdef01234567", `\bfrom\s+spec_check_run_reads\s+where\s+project_key\b`)
 	copyRead("/merge-window/tail", "/merge-window/repos/{owner}/{name}/tail", "/merge-window/tail?repo=$windowOwner/$windowRepo")
-	read("/issues/{key}/message-threads", "/issues/$issue/message-threads", `\bfrom\s+unnest\(\$1::uuid\[\]\)\s+with\s+ordinality\s+picked\(thread_id,\s+pos\)\s+join\s+comments\b`)
 	read("/issues/{key}/pull-requests", "/issues/$pullRequestIssue/pull-requests", `\bfrom\s+pull_request_heads\s+h\b`)
 	read("/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`)
 	read("/me/marks", "/me/marks?kind=issue", `\bfrom\s+user_issue_state\b`)

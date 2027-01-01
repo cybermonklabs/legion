@@ -298,7 +298,6 @@ func (w *sightWalk) direct() {
 	} {
 		for _, one := range []struct{ version, pattern, item, step string }{
 			{"/api/v1", messages, "/messages/", "a direct message to the hidden agent"},
-			{"/api/v2", messages, "/messages/", "a direct message to the hidden agent"},
 			{"/api/v2", comments, "/comments/", "a direct comment to the hidden agent"},
 		} {
 			pattern, on := one.version+one.pattern, one.version+strings.Replace(one.pattern, "{session_id}", hidden, 1)
@@ -334,18 +333,21 @@ func (w *sightWalk) onHidden() {
 	defer func() { w.judge.place = "" }()
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		on := version + "/issues/" + hidden.Issue
-		for _, write := range []sightWrite{
+		writes := []sightWrite{
 			{method: http.MethodPost, pattern: "/issues/{key}/comments", path: on + "/comments", body: map[string]any{"body": "A word."}},
 			{method: http.MethodPost, pattern: "/issues/{key}/comments", path: on + "/comments", body: map[string]any{"body": "A word.", "reply_to": hidden.Comment}},
 			{method: http.MethodPost, pattern: "/issues/{key}/asks", path: on + "/asks", body: map[string]any{"question": "Which way?"}},
-			{method: http.MethodPost, pattern: "/issues/{key}/messages", path: on + "/messages", body: map[string]any{"body": "A note."}},
 			{method: http.MethodPost, pattern: "/issues/{key}/artifacts", path: on + "/artifacts", body: map[string]any{"name": "note.md", "content": "# Note\n\nA word.\n"}},
 			{method: http.MethodPatch, pattern: "/issues/{key}", path: on, body: map[string]any{"title": "Renamed"}},
 			{method: http.MethodPatch, pattern: "/comments/{id}", path: version + "/comments/" + hidden.Comment, body: map[string]any{"body": "Another word."}},
 			{method: http.MethodPost, pattern: "/artifacts/{id}/comments", path: version + "/artifacts/" + hidden.Document + "/comments", body: map[string]any{"body": "A word."}},
 			{method: http.MethodPost, pattern: "/issues", path: version + "/issues", body: map[string]any{"project": hidden.Key, "title": "A new step", "force": true}},
 			{method: http.MethodPost, pattern: "/projects/{key}/artifacts", path: version + "/projects/" + hidden.Key + "/artifacts", body: map[string]any{"name": "note.md", "content": "# Note\n\nA word.\n"}},
-		} {
+		}
+		if version == "/api/v1" {
+			writes = append(writes, sightWrite{method: http.MethodPost, pattern: "/issues/{key}/messages", path: on + "/messages", body: map[string]any{"body": "A note."}})
+		}
+		for _, write := range writes {
 			name := write.method + " " + version + write.pattern
 			route, mounted := w.routes[name]
 			if !mounted {

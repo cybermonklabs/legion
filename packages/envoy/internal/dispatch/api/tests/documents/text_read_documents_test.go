@@ -758,7 +758,6 @@ func requireReservedQuotedMessage(t *testing.T, rig *testserver.LiveSocketRig, f
 	}
 	requireReaderPlaces(t, rig, scopes, reads, map[string]map[string]map[string][]string{
 		"GET /api/v1/messages/{id} [a thread on a reserved spec]": {"replies[].reply_block": scopedNamesOfBoth("kMq")},
-		"GET /api/v2/messages/{id} [a thread on a reserved spec]": {"replies[].reply_block": scopedNamesOfBoth("kMq")},
 	})
 }
 
@@ -777,10 +776,7 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 			"GET /api/v1/broadcasts/{id} recipients[].message.reply_block",
 			"GET /api/v1/issues/{key}/messages [].message.reply_block",
 			"GET /api/v1/issues/{key}/messages threads[].message.reply_block",
-			"GET /api/v2/agents/{session_id}/messages items[].reply_block",
 			"GET /api/v2/broadcasts/{id} recipients[].message.reply_block",
-			"GET /api/v2/issues/{key}/messages items[].reply_block",
-			"GET /api/v2/issues/{key}/message-threads items[].reply_block",
 		},
 		firstComment: {
 			"GET /api/v1/issues/{key}/comments threads[].comment.reply_block",
@@ -788,7 +784,6 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 		},
 		threadRoot: {
 			"GET /api/v1/messages/{id} message.reply_block",
-			"GET /api/v2/messages/{id} reply_block",
 		},
 		noThread: {
 			"GET /api/v1/issues/{key}/decisions open_questions[].thread.replies[]",
@@ -855,7 +850,6 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 		{"GET /api/v1/messages/{id} [a thread on the spec]", "/api/v1/messages/" + f.id("mSb")},
 		{"GET /api/v1/references [a comment]", "/api/v1/references?to=" + f.ref("cD2r")},
 		{"GET /api/v2/comments/{id} [a thread on the spec]", "/api/v2/comments/" + f.id("cBr")},
-		{"GET /api/v2/messages/{id} [a thread on the spec]", "/api/v2/messages/" + f.id("mSb")},
 		{"GET /api/v2/references [a comment]", "/api/v2/references?to=" + f.ref("cD2r")},
 	} {
 		name, target := read[0], read[1]

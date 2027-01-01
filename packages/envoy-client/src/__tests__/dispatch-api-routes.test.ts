@@ -50,14 +50,10 @@ const OLDER_FORMS: ReadonlySet<string> = new Set([
   "POST /api/v1/markdown/round-trip",
   "POST /api/v1/markdown/file-round-trip",
   "POST /api/v1/issues/{key}/messages",
-  "POST /api/v2/issues/{key}/messages",
   "POST /api/v1/agents/{session}/messages",
-  "POST /api/v2/agents/{session}/messages",
   "POST /api/v1/messages/{id}/reply",
   "PATCH /api/v1/messages/{id}",
-  "PATCH /api/v2/messages/{id}",
   "DELETE /api/v1/messages/{id}",
-  "DELETE /api/v2/messages/{id}",
 ]);
 
 const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
@@ -187,9 +183,9 @@ test.each(UNSENT_V1_PROJECT_WRITES)(
 test("a write at a message's address names the command of comments that does it", () => {
   for (const [method, path, commands] of [
     ["POST", "/api/v1/issues/CORE-1/messages", ["comment"]],
-    ["POST", "/api/v2/agents/session-1/messages", ["comment"]],
+    ["POST", "/api/v1/agents/session-1/messages", ["comment"]],
     ["PATCH", "/api/v1/messages/m-1", ["edit-comment"]],
-    ["DELETE", "/api/v2/messages/m-1", ["delete-comment"]],
+    ["DELETE", "/api/v1/messages/m-1", ["delete-comment"]],
   ] as const) {
     const named = writeRoute(method, path)?.commands;
     expect({ method, path, commands: named }).toEqual({ method, path, commands: [...commands] });

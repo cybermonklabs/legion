@@ -431,17 +431,6 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 		}
 		apitest.RequireStepAsCall(t, row.name, step, call, row.want)
 	}
-	// No command sends the target of an issue's message, so no check judges it.
-	for _, target := range []struct {
-		length, status int
-		code           string
-	}{{2400, http.StatusCreated, ""}, {6000, http.StatusBadRequest, "MESSAGE_INPUT"}, {20_000, http.StatusBadRequest, "MESSAGE_INPUT"}} {
-		call := commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + apitest.CapabilityTitled + "/messages",
-			body: map[string]any{"body": "To a session with a long name.", "target": "session:" + noise(target.length), "delivery": "btw"}}.Serve(t, rig.Call, person)
-		if call.Status != target.status || call.Code != target.code {
-			t.Errorf("an issue's message to a target of %d bytes answered %d %s, want %d %s", target.length, call.Status, call.Body, target.status, target.code)
-		}
-	}
 }
 
 // lower() makes five bytes of an Ì of two under Lithuanian rules, so an index by them refuses a link

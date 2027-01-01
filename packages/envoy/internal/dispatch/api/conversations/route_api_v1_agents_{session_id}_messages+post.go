@@ -18,7 +18,7 @@ var RoutePostV1AgentsSessionIdMessages = core.DeclareRoute(core.RouteDecl{
 	Replay: func(s *core.Server) core.KeyedReplay {
 		return agentMessageReplay((&Server{Server: s}).Server)
 	},
-	Successor:  core.SuccessorIs(http.MethodPost, "/agents/{session_id}/messages"),
+	Successor:  core.SuccessorIs(http.MethodPost, "/agents/{session_id}/comments"),
 	WriteClass: core.ScopeSessionForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: core.ShapedMessage{}, Request: CreateAgentMessageInput{},
