@@ -1533,6 +1533,29 @@ rig_docker ps 2>&-`
   });
 });
 
+// A stream the caller closed is one it asked to discard: a call that writes to it and exits 0 has
+// delivered all it was asked to deliver.
+test("a stream the caller closed is discarded, and a successful call stays complete", () => {
+  const dir = scene("printf 'payload\\n'; printf 'warning\\n' >&2");
+  const ran = run(
+    dir,
+    `${rigFunctions("rig_docker")}
+rig_backend=docker rig_docker_wait=5
+for closed in stdout stderr; do
+  status=0
+  case $closed in
+    stdout) rig_docker ps 1>&- 2>/dev/null || status=$? ;;
+    stderr) rig_docker ps 2>&- >/dev/null || status=$? ;;
+  esac
+  printf '%s closed: %s %s %s\\n' "$closed" "$status" "$docker_call_output" "$rig_docker_complete" >>"$LOG"
+done`
+  );
+  expect({ code: ran.code, lines: ran.lines }).toEqual({
+    code: 0,
+    lines: ["docker ps", "stdout closed: 0 complete yes", "docker ps", "stderr closed: 0 complete yes"],
+  });
+});
+
 for (const mode of ["only logs", "calls Docker"] as const) {
   test(`a returning TERM trap that ${mode} preserves the interrupted result`, () => {
     const dir = scene(`case "$1" in

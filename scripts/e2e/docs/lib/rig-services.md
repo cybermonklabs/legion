@@ -23,6 +23,7 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   Docker inherits the caller's stdin unchanged.
   The runner isolates only stdout and stderr.
   It reports lost output and returns nonzero if delivery fails, even when the Docker client exits successfully.
+  A stream the caller closed (`2>&-`) is not lost: the runner writes that stream to `/dev/null`, as the caller asked, and the call keeps the client's status.
   It relays HUP, INT and TERM to the client group before the calling shell runs its own signal trap.
   A signal to the outer shell alone can wait for a short command substitution.
   It reports a client it could not reap without waiting past the bound.
