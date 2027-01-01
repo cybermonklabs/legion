@@ -2,7 +2,12 @@ import { issueRing } from "@legion/design/forms";
 import type { CSSProperties, ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import type { TimelineOutput, TimelineRole, TimelineTask } from "../../../api/types";
+import type {
+  TimelineOutput,
+  TimelinePullRequest,
+  TimelineRole,
+  TimelineTask,
+} from "../../../api/types";
 import { safeExternalHref } from "../../../lib/external-href";
 import { pageGanttNow, pageGanttPlanned } from "../../../theme/classes";
 import { focusVisibleRing } from "../../../theme/shell-classes";
@@ -129,19 +134,17 @@ function outputName(output: TimelineOutput, frame: Frame): string {
     const at = instant(output.at);
     return TIMELINE_WORDS.document(output.name, at === undefined ? undefined : frame.day(at));
   }
+  return `#${output.number} ${output.title}, ${pullRequestState(output, frame)}`;
+}
+
+function pullRequestState(output: TimelinePullRequest, frame: Frame): string {
   const words = TIMELINE_WORDS.pull_request;
   const merged = instant(output.merged_at);
-  const state =
-    merged !== undefined
-      ? words.merged(frame.day(merged))
-      : output.state !== "open"
-        ? words.closed
-        : output.draft
-          ? words.draft
-          : output.awaits_first_review
-            ? words.waits
-            : words.reviewed;
-  return `#${output.number} ${output.title}, ${state}`;
+  if (merged !== undefined) return words.merged(frame.day(merged));
+  if (output.state !== "open") return words.closed;
+  if (output.draft) return words.draft;
+  if (output.awaits_first_review) return words.waits;
+  return output.first_review_at === null ? words.open : words.reviewed;
 }
 
 function OutputMark({

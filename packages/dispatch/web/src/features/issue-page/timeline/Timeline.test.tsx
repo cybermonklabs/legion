@@ -221,7 +221,7 @@ test("a pull request mark is a link named by its number, title and state, and a 
     ).toEqual([
       ["#7 Change 7, reviewed", "https://github.com/example/repo/pull/7"],
       ["#8 Change 8, draft", "https://github.com/example/repo/pull/8"],
-      ["#10 Change 10, reviewed", "https://github.com/example/repo/pull/10"],
+      ["#10 Change 10, open", "https://github.com/example/repo/pull/10"],
       ["#11 Change 11, waits for a first review", "https://github.com/example/repo/pull/11"],
       [`#9 Change 9, merged ${day(TIMELINE_NOW - HOUR)}`, "https://github.com/example/repo/pull/9"],
       [
