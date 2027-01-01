@@ -167,6 +167,7 @@ type budgetGitHub struct {
 	mismatched     map[string]bool
 	serverError    map[string]bool
 	stalled        string
+	stallOver      chan struct{}
 	onRedirect     func()
 	limited        map[string]bool
 	altRepo        string
@@ -234,12 +235,12 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.mu.Lock()
-		stalled := parts[1] == g.stalled || parts[1]+"/"+parts[2] == g.stalled
+		stalled, over := parts[1] == g.stalled || parts[1]+"/"+parts[2] == g.stalled, g.stallOver
 		g.mu.Unlock()
 		if stalled {
 			select {
 			case <-r.Context().Done():
-			case <-time.After(time.Minute):
+			case <-over:
 			}
 			http.Error(w, `{"message":"Service Unavailable"}`, http.StatusServiceUnavailable)
 			return
@@ -866,8 +867,13 @@ func answersAfter(t *testing.T, js natsgo.JetStreamContext, after uint64) (last 
 	return info.State.LastSeq, answers
 }
 
-func (rig *budgetRig) passUntilAnswered(account string, answers int) {
+func (rig *budgetRig) passBehindAStalledLookup(stalled, account string, answers int) {
 	rig.t.Helper()
+	over := make(chan struct{})
+	defer close(over)
+	rig.github.mu.Lock()
+	rig.github.stalled, rig.github.stallOver = stalled, over
+	rig.github.mu.Unlock()
 	ctx, cancel := context.WithCancel(rig.t.Context())
 	defer cancel()
 	ended := make(chan struct{})
@@ -2179,11 +2185,8 @@ func TestReadyReadsDoNotWaitForALaterLookup(t *testing.T) {
 	acme := &budgetAccount{name: "acme", id: 101, objects: 5, late: 5, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
 	rig := newBudgetRig(t, budgetSetup{}, acme)
 	rig.seen(acme)
-	rig.github.mu.Lock()
-	rig.github.stalled = acme.name + "/" + lateRepo
-	rig.github.mu.Unlock()
 	rig.step.ReadPace = time.Millisecond
-	rig.passUntilAnswered(acme.name, acme.objects)
+	rig.passBehindAStalledLookup(acme.name+"/"+lateRepo, acme.name, acme.objects)
 	if got := rig.github.taken()[acme.name].reads; got != acme.objects {
 		t.Errorf("with the later lookup stalled the pass read %d of the %d ready objects, want all", got, acme.objects)
 	}
@@ -2776,11 +2779,8 @@ func TestAStalledLookupDoesNotHoldUpAnotherInstallationsReads(t *testing.T) {
 	widgets := &budgetAccount{name: "widgets", id: 202, objects: 20, used: 1, reset: reset}
 	rig := newBudgetRig(t, budgetSetup{}, aardvark, widgets)
 	rig.seen(widgets)
-	rig.github.mu.Lock()
-	rig.github.stalled = aardvark.name
-	rig.github.mu.Unlock()
 	rig.step.ReadPace = time.Millisecond
-	rig.passUntilAnswered(widgets.name, widgets.objects)
+	rig.passBehindAStalledLookup(aardvark.name, widgets.name, widgets.objects)
 	if got := rig.github.taken()[widgets.name].reads; got != widgets.objects {
 		t.Errorf("with aardvark's lookup stalled, widgets read %d of its %d objects, want all", got, widgets.objects)
 	}
