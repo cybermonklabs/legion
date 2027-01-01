@@ -263,9 +263,15 @@ func (r *Reader) inLog(ctx context.Context, session, logID string) ([]stored, er
 	return []stored{{StoredList: list, logID: logID}}, nil
 }
 
+// upTo gives the session's entries down to the one that counts at the place. A record that no try can read comes as the
+// error beside what the log itself holds, so that the session gets its mail and hears that its record is unreadable.
 func (r *Reader) upTo(ctx context.Context, session string, log look.Ancestry, place uint64) (lists []slice.StoredList, err error) {
 	entries, err := r.recorded(ctx, session)
-	if errors.Is(err, ErrNotCompared) {
+	var unread error
+	if errors.Is(err, ErrNotCompared) || errors.Is(err, oldlog.ErrListUnreadable) {
+		if errors.Is(err, oldlog.ErrListUnreadable) {
+			unread = err
+		}
 		entries, err = r.inLog(ctx, session, log.Now.String())
 	}
 	if err != nil {
@@ -295,7 +301,7 @@ func (r *Reader) upTo(ctx context.Context, session string, log look.Ancestry, pl
 			entries = append(entries, before)
 		}
 	}
-	return lists, nil
+	return lists, unread
 }
 
 type onceRead struct {

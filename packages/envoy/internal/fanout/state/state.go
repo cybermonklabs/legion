@@ -274,10 +274,11 @@ func (s *State) ReadRow(ctx context.Context, slice int, session string) (native.
 	return readKey(ctx, s.listed, key, err, native.DecodeFanoutRow)
 }
 
-// ReadPlace reads the slice's place from the bucket leader and returns its revision.
+// ReadPlace reads the slice's place from the bucket leader and returns its revision. A place that the leader lists and does
+// not return is bus.ErrUnreadableSubject.
 func (s *State) ReadPlace(ctx context.Context, slice int) (native.FanoutPlace, uint64, error) {
 	key, err := native.FanoutPlaceKey(slice)
-	return readKey(ctx, s.entry, key, err, native.DecodeFanoutPlace)
+	return readKey(ctx, s.listed, key, err, native.DecodeFanoutPlace)
 }
 
 // PlaceWritten is when the bucket stored the slice's place, and the zero time where the bucket leader says that
