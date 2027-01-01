@@ -357,34 +357,30 @@ function reading({ schedule, log }: Observation) {
     const second = lives.get(other) ?? forever;
     return one !== other && first.from < second.until && second.from < first.until;
   };
-  const mayBeEnded = (follow: Placed & Act, topic: string): boolean =>
+  const mayBeEnded = (kept: Placed & Act, topic: string): boolean =>
     acts.some(
       (act) =>
         act.kind === "removal" &&
         act.message !== undefined &&
-        follow.taken?.includes(act.message.eventId) !== true &&
-        act.position < follow.position &&
+        kept.taken?.includes(act.message.eventId) !== true &&
         holds(act.message.topics, topic) &&
-        follow.at <= act.message.storedAt + CLOCK_ALLOWANCE_MS &&
+        kept.at <= act.message.storedAt + CLOCK_ALLOWANCE_MS &&
         log.some(
           (arrival) =>
-            appliedRemoval(arrival) &&
-            arrival.process === act.process &&
-            arrival.index >= follow.calls &&
-            names(arrival, topic)
+            appliedRemoval(arrival) && arrival.index >= kept.calls && names(arrival, topic)
         )
     );
   const settledAs = (act: Placed, topic: string): Settled => {
     if (act.kind === "removal") return "removed";
     if (changedNothing(act)) return undefined;
-    if (act.outcome !== "pending") {
-      if (act.kind !== "follow") return "removed";
-      return mayBeEnded(act, topic) ? "pending" : "followed";
-    }
-    const life = lives.get(act.process);
-    if (life?.end === undefined || isPending(life.end)) return "pending";
-    if (holds((life.savedAtNextStart ?? life.end.saved)?.topics, topic)) return "followed";
-    return act.kind === "unfollow" ? "removed" : undefined;
+    if (act.outcome === "pending") {
+      const life = lives.get(act.process);
+      if (life?.end === undefined || isPending(life.end)) return "pending";
+      if (!holds((life.savedAtNextStart ?? life.end.saved)?.topics, topic)) {
+        return act.kind === "unfollow" ? "removed" : undefined;
+      }
+    } else if (act.kind !== "follow") return "removed";
+    return mayBeEnded(act, topic) ? "pending" : "followed";
   };
   return {
     acts,
@@ -412,12 +408,10 @@ function reading({ schedule, log }: Observation) {
     askedOffSince: (follow: Placed, topic: string): boolean =>
       acts.some(
         (act) =>
-          act.kind !== "follow" &&
+          act.kind === "unfollow" &&
           act.process !== follow.process &&
           holds(act.topics, topic) &&
-          (act.kind === "removal" ||
-            act.entriesAtEnd === undefined ||
-            act.entriesAtEnd > follow.position)
+          (act.entriesAtEnd === undefined || act.entriesAtEnd > follow.position)
       ),
   };
 }

@@ -440,6 +440,38 @@ describe("a follow made while the message of an older removal still waits", () =
     });
   });
 
+  test("may be ended where only the next process took the message and sent the call, also as that process shows it", () => {
+    const restarted = (taken: readonly string[]) =>
+      found({
+        schedule: [
+          start("p1"),
+          {
+            kind: "removal",
+            process: "p1",
+            session: SESSION,
+            topics: [],
+            message: { eventId: "removal-1", topics: [T], storedAt: STORED_AT },
+            at: STORED_AT,
+            calls: 0,
+          },
+          act("follow", "p1", 0, [T], { at: STORED_AT, taken }),
+          crash("p1", { topics: [T] }),
+          start("p2", "done", { topics: [T] }),
+        ],
+        log: [
+          call(0, "p1", "subscribe", [T]),
+          call(1, "p2", "subscribe", [T]),
+          call(2, "p2", "unsubscribe", [T]),
+        ],
+        row: { topics: [AGENT] },
+        hosts: [{ process: "p2", followed: [AGENT] }],
+      });
+    expect({ waiting: restarted([]), taken: restarted(["removal-1"]) }).toEqual({
+      waiting: [],
+      taken: [["restart-follows-user", T], ...LOST],
+    });
+  });
+
   test("is a violation past the allowance, and where a later follow was made past it", () => {
     const late = STORED_AT + ALLOWANCE_MS + 1;
     expect({ late: played({ followedAt: late }), again: played({ again: late }) }).toEqual({

@@ -543,6 +543,11 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     }).toEqual({ bare: "left-out", error: "failed", registration: "failed", refused: "failed" });
   });
 
+  test("a follow made while an older removal still waits may be ended by the next process, which takes the message", async () => {
+    const steps = ["p1:reconnect", "p1:dispatch-removal", "p1:follow:issue", "kill:p1", "start"];
+    expect(await playSteps(await opening(1), steps)).toEqual([]);
+  });
+
   test("a topic followed again in a second process stays followed after a third one starts and both have ended", async () => {
     expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([]);
   });
