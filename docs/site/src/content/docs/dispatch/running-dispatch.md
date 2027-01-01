@@ -156,7 +156,7 @@ Before you set `envoy`:
 - Update the listener beside Dispatch, which serves the endpoints, to the release of this Dispatch or a later one.
 - Make sure that the listener release that you would go back to also reads `notifications.dispatch.agent.<project>.<session>`. An older one leaves the messages there unread.
 - Make sure that the bucket `envoy_known_sessions` exists. A listener serves without it, but only its records name a session that runs with no registration, so without them Dispatch cannot list every session.
-- At `DISPATCH_ROLE_DELIVERY=service`, update the role service and every listener to the release of this Dispatch or a later one. A stack that runs both settings already updates them before this Dispatch. An older one of either does not say who holds a role that a listener serves. Dispatch then keeps every event for such a role waiting, and answers a reply that needs the role's holder with `503`.
+- At `DISPATCH_ROLE_DELIVERY=service`, update the role service and every listener to `legion-envoy` 95.0.0 or later. A stack that runs both settings already does so before this Dispatch. An older one of either does not say who holds a role that a listener serves. Dispatch then keeps every event for such a role waiting, and answers a reply that needs the role's holder with `503`.
 - Set `ENVOY_DISPATCH_ENDPOINTS=on` on the listener beside Dispatch, and wait until `dispatch_endpoints` on its `/healthz` says that it serves them.
 - Give Dispatch its machine id, and let NATS grant the three rights that go with it: the presence records, the answers of the endpoints and the acknowledgements of the stream.
 

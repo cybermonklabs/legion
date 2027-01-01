@@ -6,8 +6,8 @@ body: |-
   and title, and a reply of the holder is taken as the holder's. Set both before a role moves to the role
   service. A process with the `api` role alone then opens the role service's connection too, and its
   `/readyz` names `role_service_replies` while NATS has not given it that right since its start. Update the
-  role service and every listener to this release before Dispatch: with an older one of either, events for a
-  role that a listener serves wait, and a reply that needs its holder gets a 503.
+  role service and every listener to `legion-envoy` 95.0.0 or later before Dispatch: with an older one of
+  either, events for a role that a listener serves wait, and a reply that needs its holder gets a 503.
 
   When nobody can say who holds a role, the 503 `ENVOY_UNAVAILABLE` says "Envoy did not say who holds
   <role>", where it said "the Envoy listener did not say who holds <role>".
