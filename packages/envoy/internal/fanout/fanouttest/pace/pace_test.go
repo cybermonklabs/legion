@@ -28,7 +28,6 @@ import (
 const (
 	collect = 15 * time.Second
 
-	dockerBridge    = "bridge"
 	serverPort      = "4000"
 	containerServer = "/nats-server"
 
@@ -90,6 +89,12 @@ func required(t *testing.T, name, why string) string {
 	return value
 }
 
+func bounded(cpus, bytes int64) testcontainers.CustomizeRequestOption {
+	return testcontainers.WithHostConfigModifier(func(host *container.HostConfig) {
+		host.NanoCPUs, host.Memory, host.MemorySwap = cpus*1_000_000_000, bytes, bytes
+	})
+}
+
 func serverContainers(ctx context.Context, t *testing.T, image, server, word string) ([]string, error) {
 	addresses, errs := make([]string, 3), make([]error, 3)
 	var wg sync.WaitGroup
@@ -101,6 +106,7 @@ func serverContainers(ctx context.Context, t *testing.T, image, server, word str
 				testcontainers.WithEnv(map[string]string{"PACE_WORD": word}),
 				testcontainers.WithFiles(testcontainers.ContainerFile{HostFilePath: server, ContainerFilePath: containerServer, FileMode: 0o755}),
 				testcontainers.WithWaitStrategy(wait.ForLog("pace server: answers at")),
+				bounded(1, 1<<30),
 				testbridge.NoPublish(),
 			)
 			testcontainers.CleanupContainer(t, ctr)
@@ -108,7 +114,7 @@ func serverContainers(ctx context.Context, t *testing.T, image, server, word str
 				errs[i] = fmt.Errorf("start the container of server %d: %w", i+1, err)
 				return
 			}
-			address, err := testbridge.Address(ctx, ctr, dockerBridge)
+			address, err := testbridge.Address(ctx, ctr, testbridge.DefaultBridge)
 			addresses[i], errs[i] = net.JoinHostPort(address, serverPort), err
 		})
 	}
@@ -135,11 +141,7 @@ func (c containerReplica) start(ctx context.Context, plan fanouttest.ReplicaConf
 	replica, err := testcontainers.Run(ctx, c.r.Replica.Image,
 		testcontainers.WithCmd("-plan", containerPlan, "-out", containerRun, "-limits", containerLimits),
 		testcontainers.WithFiles(testcontainers.ContainerFile{HostFilePath: planPath, ContainerFilePath: containerPlan, FileMode: 0o644}),
-		testcontainers.WithHostConfigModifier(func(host *container.HostConfig) {
-			host.NanoCPUs = BoundCPUs * 1_000_000_000
-			host.Memory = BoundBytes
-			host.MemorySwap = BoundBytes
-		}),
+		bounded(BoundCPUs, BoundBytes),
 		testbridge.NoPublish(),
 	)
 	testcontainers.CleanupContainer(c.t, replica)
