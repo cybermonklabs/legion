@@ -1,4 +1,7 @@
 -- replaces: 20261230080000_search_items_unwritten.up.sql sha256:1af389aec8c233972fba23dc157218eba0856b0cb5f36d4164937b49ddf2d45a
+-- No release held that first text, which wrote the indexes out itself. A database that ran it keeps
+-- search_items_moved where it starts, and needs nothing more.
+--
 -- Rows whose text a bm25 index of search_items may still hold in its memory. pg_textsearch 1.5.1
 -- scores such a row by its exact length and a written one by its rounded length, so the one keyword
 -- list scores these rows by their text. A save notes its rows in its own transaction. The notes come
