@@ -234,7 +234,7 @@ func startActorProcess(t *testing.T, env ...string) *actorProcess {
 			t.Fatal(err)
 		}
 	}
-	for name, value := range map[string]string{"actor-name": sigtermActorName, "atespace": "legion-acme", "actor-uid": sigtermActorUID, "activation-uid": "activation-1"} {
+	for name, value := range map[string]string{"actor-name": sigtermActorName, "actor-uid": sigtermActorUID} {
 		if err := os.WriteFile(filepath.Join(metadata, name), []byte(value+"\n"), 0o400); err != nil {
 			t.Fatal(err)
 		}

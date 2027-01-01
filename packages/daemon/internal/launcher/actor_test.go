@@ -39,9 +39,7 @@ const (
 func actorMetadataDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for name, value := range map[string]string{
-		actorNameFile: testActorName, actorAtespaceFile: "legion-acme", actorUIDFile: testActorUID, actorActivationUIDFile: "activation-1",
-	} {
+	for name, value := range map[string]string{actorNameFile: testActorName, actorUIDFile: testActorUID} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(value+"\n"), 0o400); err != nil {
 			t.Fatal(err)
 		}
@@ -353,14 +351,19 @@ func TestTheActorTokenSourceRefusesAnAnswerItCannotRenew(t *testing.T) {
 	}
 }
 
-func TestReadActorInfoReadsTheFourSystemInfoFiles(t *testing.T) {
+// The launcher reads only the actor's name and UID from the SystemInfo directory, so a directory
+// that holds those two files alone is enough; a missing actor-uid is still refused.
+func TestReadActorInfoReadsTheActorsNameAndUID(t *testing.T) {
 	t.Parallel()
 	dir := actorMetadataDir(t)
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Fatalf("the SystemInfo directory holds %d files (%v), want actor-name and actor-uid alone", len(entries), err)
+	}
 	info, err := ReadActorInfo(dir)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ReadActorInfo of a directory with actor-name and actor-uid alone = %v, want them read", err)
 	}
-	if want := (ActorInfo{Name: testActorName, Atespace: "legion-acme", UID: testActorUID, ActivationUID: "activation-1"}); info != want {
+	if want := (ActorInfo{Name: testActorName, UID: testActorUID}); info != want {
 		t.Errorf("ReadActorInfo = %+v, want %+v", info, want)
 	}
 	for _, tc := range []struct{ name, file, value, want string }{

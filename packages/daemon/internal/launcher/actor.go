@@ -38,10 +38,8 @@ const (
 )
 
 const (
-	actorNameFile          = "actor-name"
-	actorAtespaceFile      = "atespace"
-	actorUIDFile           = "actor-uid"
-	actorActivationUIDFile = "activation-uid"
+	actorNameFile = "actor-name"
+	actorUIDFile  = "actor-uid"
 )
 
 const (
@@ -50,22 +48,21 @@ const (
 )
 
 // ActorInfo is what Agent Substrate tells PID 1 of an actor about the actor: its name, which the
-// launcher says hello with in place of a Sandbox's, its atespace, its UID, which it says hello with
-// in place of a pod's UID, and the UID of its present activation.
+// launcher says hello with in place of a Sandbox's, and its UID, which it says hello with in place
+// of a pod's UID.
 type ActorInfo struct {
-	Name, Atespace, UID, ActivationUID string
+	Name, UID string
 }
 
-// ReadActorInfo reads the four SystemInfo files from dir. Each must hold one path name, which the
-// launcher's logs and directories may carry.
+// ReadActorInfo reads the actor-name and actor-uid SystemInfo files from dir. Each must hold one
+// path name, which the launcher's logs and directories may carry.
 func ReadActorInfo(dir string) (ActorInfo, error) {
 	var info ActorInfo
 	for _, file := range []struct {
 		name   string
 		target *string
 	}{
-		{actorNameFile, &info.Name}, {actorAtespaceFile, &info.Atespace},
-		{actorUIDFile, &info.UID}, {actorActivationUIDFile, &info.ActivationUID},
+		{actorNameFile, &info.Name}, {actorUIDFile, &info.UID},
 	} {
 		body, err := os.ReadFile(filepath.Join(dir, file.name))
 		if err != nil {
