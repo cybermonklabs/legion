@@ -41,7 +41,6 @@ import {
   type ListAddress,
   ListPane,
   type ListPaneState,
-  type OwnSendHold,
   PHONE_READING_STRIP,
   type PlacedRow,
   type Placement,
@@ -933,6 +932,22 @@ export function Inbox({
  * The page's Inbox and the drawer's hold their own. The writes' own steps re-render this
  * component alone: what it draws re-renders only when the writes it provides change.
  */
+export function useAskWritesOut() {
+  const assigns = useInboxWrites(AskAssignWritesContext);
+  const handOns = useInboxWrites(AskHandOnWritesContext);
+  const answers = useInboxWrites(AskAnswerWritesContext);
+  const declines = useInboxWrites(AskDeclineWritesContext);
+  const questionsBack = useInboxWrites(AskClarificationWritesContext);
+  const replies = useInboxWrites(AskReplyWritesContext);
+  const askWriteOut = (id: string, own: { readonly leaving: (id: string) => boolean }) =>
+    assigns.out.has(id) ||
+    handOns.out.has(id) ||
+    (answers.out.has(id) && !own.leaving(id)) ||
+    declines.out.has(id) ||
+    questionsBack.out.has(id);
+  return { answers, askWriteOut, assigns, declines, handOns, questionsBack, replies };
+}
+
 export function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
   useNotedPresses();
   const handOns = useAskHandOnWrites();
@@ -1299,23 +1314,12 @@ function InboxBody({
   // reader's filters hide, and every ask block of a document open in the column, not only the
   // selected one. Keeping one of those would pull a question the filters hide into the list. So
   // a write keeps its ask's row only among `presented`, the rows this list last drew.
-  const {
-    live: assignsLive,
-    out: assignsOut,
-    pressOf: assignPress,
-  } = useInboxWrites(AskAssignWritesContext);
-  const {
-    live: handOnsLive,
-    out: handOnsOut,
-    pressOf: handOnPress,
-  } = useInboxWrites(AskHandOnWritesContext);
-  const answers = useInboxWrites(AskAnswerWritesContext);
-  const answersOut = answers.out;
-  const declines = useInboxWrites(AskDeclineWritesContext);
-  const declinesOut = declines.out;
-  const questionsBack = useInboxWrites(AskClarificationWritesContext);
+  const askWrites = useAskWritesOut();
+  const { live: assignsLive, out: assignsOut, pressOf: assignPress } = askWrites.assigns;
+  const { live: handOnsLive, out: handOnsOut, pressOf: handOnPress } = askWrites.handOns;
+  const { answers, declines, questionsBack } = askWrites;
   const clarificationsOut = questionsBack.out;
-  const repliesOut = useInboxWrites(AskReplyWritesContext).out;
+  const repliesOut = askWrites.replies.out;
   /** The asks whose Assign to me was out at the last commit. */
   const assignsOutBefore = useRef<ReadonlySet<string>>(assignsOut);
   /** The asks whose hand-on was out at the last commit. */
@@ -1335,12 +1339,7 @@ function InboxBody({
   /** Whether an ask write keeps its row where the reader saw it (`heldRow`) and names that row
    *  to the list's anchor as leaving. An Inbox Send follows the live read during its write only
    *  while the reading pane or view keeps that row's form (`ownSend`). */
-  const askWriteOut = (id: string, own: OwnSendHold<InboxListRow>) =>
-    assignsOut.has(id) ||
-    handOnsOut.has(id) ||
-    (answersOut.has(id) && !own.leaving(id)) ||
-    declinesOut.has(id) ||
-    clarificationsOut.has(id);
+  const askWriteOut = askWrites.askWriteOut;
   /** Whether the reader's Assign to me or hand-on landed, rather than failed or stopped. Each
    *  kind is read against its own writes, so a refusal of one hides no landing of the other. */
   const takeLanded = (id: string): boolean =>

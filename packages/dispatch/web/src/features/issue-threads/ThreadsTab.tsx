@@ -49,7 +49,7 @@ import { InAskRowContext } from "../inbox/ask-writes";
 import { type InboxEntryState, inboxEntryState } from "../inbox/entry-state";
 import { ALL_GROUP_KEY } from "../inbox/grouping";
 import { HeadActsContext } from "../inbox/head-acts";
-import { InboxAskWrites, inboxRowFacts } from "../inbox/Inbox";
+import { InboxAskWrites, inboxRowFacts, useAskWritesOut } from "../inbox/Inbox";
 import { type InboxListRow, rowDocumentAddress, rowId, rowLastActivityAt } from "../inbox/list-row";
 import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
 import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../inbox/second-press";
@@ -384,8 +384,6 @@ function emptyWords(view: ThreadsView, more: boolean): string {
 
 const NEW_THREAD = "new-thread";
 
-const NO_REPLIES: ReadonlySet<string> = new Set();
-
 const NO_FACTS: RowFacts = { answers: false, copyOpens: false, options: 0, replies: false };
 
 function threadsRowFacts(row: ThreadsRow): RowFacts {
@@ -456,17 +454,27 @@ function threadsAddress({
   };
 }
 
-export default function ThreadsTab({
-  issueKey,
-  priorities: { priority, priority_from, resolved_priority },
-  record: named,
-  title,
-}: {
+interface ThreadsTabProps {
   issueKey: string;
   priorities: IssuePriorities;
   record: string | undefined;
   title: string;
-}): ReactNode {
+}
+
+export default function ThreadsTab(props: ThreadsTabProps): ReactNode {
+  return (
+    <InboxAskWrites>
+      <ThreadsOfIssue {...props} />
+    </InboxAskWrites>
+  );
+}
+
+function ThreadsOfIssue({
+  issueKey,
+  priorities: { priority, priority_from, resolved_priority },
+  record: named,
+  title,
+}: ThreadsTabProps): ReactNode {
   const issue = useMemo<IssueOfThreads>(
     () => ({ key: issueKey, priority, priority_from, resolved_priority, title }),
     [issueKey, priority, priority_from, resolved_priority, title]
@@ -677,6 +685,7 @@ export default function ThreadsTab({
   };
   const clock = Date.now();
   const handle = useRef<ListPaneState<ThreadsRow>>(null);
+  const askWrites = useAskWritesOut();
   const heldUnder = useRef<{ readonly id: string; readonly words: string } | undefined>(undefined);
   const presentedBands = useRef<{
     readonly layout: string | undefined;
@@ -887,94 +896,92 @@ export default function ThreadsTab({
               owner: { issue: { key: issueKey, title } },
             };
   return (
-    <InboxAskWrites>
-      <PaintMark value="issue-panel-content">
-        <div
-          className={`flex min-w-0 flex-col ${phone ? "h-dvh" : "min-h-0 flex-1"} ${phone && (record !== undefined || composing) ? "" : "pt-3"}`}
-          data-issue-threads={columns ? "columns" : "single"}
-          ref={boxRef}
-        >
-          <ListPane<ThreadsRow>
-            active={tabShown}
-            address={threadsAddress({
-              composing,
-              entry: mark,
-              here: `${location.pathname}${location.search}`,
-              issueKey,
-              named,
-              navigate,
-              recordOf,
-              rowIdOf,
-              search: location.search,
-              setComposing,
-              viewer,
-            })}
-            answerKeysReach="list"
-            backLabel="Back to the issue's threads"
-            candidates={shown}
-            composing={composing}
-            documentAddress={(row) => {
-              const focused = handle.current?.focusedRow()?.dataset.inboxRow;
-              const entry = entryOf.get(focused ?? (row === undefined ? "" : threadsRowId(row)));
-              if (entry !== undefined) {
-                return isHandoffEntry(entry)
-                  ? undefined
-                  : rowDocumentAddress(entry.facts ?? entry.row, artifacts);
-              }
-              return focused === undefined && reading && opened?.kind === "row"
-                ? rowDocumentAddress(opened.facts, artifacts)
-                : undefined;
-            }}
-            facts={threadsRowFacts}
-            handle={handle}
-            hold={{
-              askWriteOut: () => false,
-              bands: [{ key: ALL_GROUP_KEY, rows: shown }],
-              heldUnder,
-              layoutKey: "threads",
-              leavingNow: () => false,
-              listKey: `${view.section}${JSON.stringify(view.filters)}`,
-              presentedBands,
-              repliesOut: NO_REPLIES,
-              takeLanded: () => false,
-              words: view.q.trim() === "" ? [] : view.q.trim().split(/\s+/),
-              writtenHere,
-            }}
-            head={(listPane) =>
-              listPane.mode === "reading" && listPane.paneId !== undefined ? null : (
-                <div
-                  className={
-                    listPane.columns ? "col-span-full row-start-1 mb-4 min-w-0" : "mb-4 min-w-0"
-                  }
-                  data-issue-threads-head=""
-                >
-                  {controls}
-                </div>
-              )
+    <PaintMark value="issue-panel-content">
+      <div
+        className={`flex min-w-0 flex-col ${phone ? "h-dvh" : "min-h-0 flex-1"} ${phone && (record !== undefined || composing) ? "" : "pt-3"}`}
+        data-issue-threads={columns ? "columns" : "single"}
+        ref={boxRef}
+      >
+        <ListPane<ThreadsRow>
+          active={tabShown}
+          address={threadsAddress({
+            composing,
+            entry: mark,
+            here: `${location.pathname}${location.search}`,
+            issueKey,
+            named,
+            navigate,
+            recordOf,
+            rowIdOf,
+            search: location.search,
+            setComposing,
+            viewer,
+          })}
+          answerKeysReach="list"
+          backLabel="Back to the issue's threads"
+          candidates={shown}
+          composing={composing}
+          documentAddress={(row) => {
+            const focused = handle.current?.focusedRow()?.dataset.inboxRow;
+            const entry = entryOf.get(focused ?? (row === undefined ? "" : threadsRowId(row)));
+            if (entry !== undefined) {
+              return isHandoffEntry(entry)
+                ? undefined
+                : rowDocumentAddress(entry.facts ?? entry.row, artifacts);
             }
-            idOf={threadsRowId}
-            keymapScope="threads"
-            keys={(listPane) => [...listPane.keys.all, snoozeOf(listPane)]}
-            label="Issue threads"
-            list={(listPane, placed) => (
+            return focused === undefined && reading && opened?.kind === "row"
+              ? rowDocumentAddress(opened.facts, artifacts)
+              : undefined;
+          }}
+          facts={threadsRowFacts}
+          handle={handle}
+          hold={{
+            askWriteOut: askWrites.askWriteOut,
+            bands: [{ key: ALL_GROUP_KEY, rows: shown }],
+            heldUnder,
+            layoutKey: "threads",
+            leavingNow: () => false,
+            listKey: `${view.section}${JSON.stringify(view.filters)}`,
+            presentedBands,
+            repliesOut: askWrites.replies.out,
+            takeLanded: () => false,
+            words: view.q.trim() === "" ? [] : view.q.trim().split(/\s+/),
+            writtenHere,
+          }}
+          head={(listPane) =>
+            listPane.mode === "reading" && listPane.paneId !== undefined ? null : (
               <div
-                className="min-h-0 min-w-0 flex-1 overflow-y-auto"
-                data-issue-threads-scroller=""
-                ref={holdScroller}
+                className={
+                  listPane.columns ? "col-span-full row-start-1 mb-4 min-w-0" : "mb-4 min-w-0"
+                }
+                data-issue-threads-head=""
               >
-                {listPane.viewportAnchor(listBodyOf(placed.drawn.map(({ row }) => row)))}
+                {controls}
               </div>
-            )}
-            opensUnlisted
-            pane={() => pane}
-            ready={!list.pending}
-            refs={{ list: paneList, listScroller }}
-            search={{ field: searchField, label: "Search threads" }}
-            stillListed={(id) => entryOf.has(id)}
-            subject={() => readingRow}
-          />
-        </div>
-      </PaintMark>
-    </InboxAskWrites>
+            )
+          }
+          idOf={threadsRowId}
+          keymapScope="threads"
+          keys={(listPane) => [...listPane.keys.all, snoozeOf(listPane)]}
+          label="Issue threads"
+          list={(listPane, placed) => (
+            <div
+              className="min-h-0 min-w-0 flex-1 overflow-y-auto"
+              data-issue-threads-scroller=""
+              ref={holdScroller}
+            >
+              {listPane.viewportAnchor(listBodyOf(placed.drawn.map(({ row }) => row)))}
+            </div>
+          )}
+          opensUnlisted
+          pane={() => pane}
+          ready={!list.pending}
+          refs={{ list: paneList, listScroller }}
+          search={{ field: searchField, label: "Search threads" }}
+          stillListed={(id) => entryOf.has(id)}
+          subject={() => readingRow}
+        />
+      </div>
+    </PaintMark>
   );
 }

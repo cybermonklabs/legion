@@ -231,7 +231,19 @@ function drawThreadsTab({
     },
   });
   const withdrawn = new Map<string, Promise<CommentRead>>();
+  const client = seededClient(asks);
   const reads = [
+    spyOn(api, "listAskThreads").mockImplementation(async () => {
+      const listed = client.getQueryData(issueAskThreadsQuery(ISSUE.key).queryKey)?.pages[0];
+      if (listed === undefined) throw absent();
+      return listed;
+    }),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    spyOn(api, "getIssue").mockImplementation(async () => {
+      const issue = client.getQueryData(issueQuery(ISSUE.key).queryKey);
+      if (issue === undefined) throw absent();
+      return issue;
+    }),
     spyOn(api, "getComment").mockImplementation(async (id) => withdrawn.get(id) ?? commentRead(id)),
     spyOn(api, "getAsk").mockImplementation(async (id) => {
       const ask = asks.find((each) => each.id === id);
@@ -244,7 +256,6 @@ function drawThreadsTab({
   undo.push(() => {
     for (const read of reads) read.mockRestore();
   });
-  const client = seededClient(asks);
   const priorities: string[] = [];
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
@@ -417,6 +428,42 @@ test("an answer sent in the pane keeps the question's row in place and holds its
     await act(async () => out.resolve({ ...question, state: "answered" } as unknown as Ask));
     await afterFrameAndTasks();
     expect(document.activeElement, "the focus after the write answers").not.toBe(document.body);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    out.resolve({ ...question, state: "answered" } as unknown as Ask);
+  }
+});
+
+test("an answer out keeps its question's row in place after the reader opens another row, and the row goes once the write lands", async () => {
+  const out = Promise.withResolvers<Ask>();
+  const answerAsk = answerAskAnswers().mockImplementation(() => out.promise);
+  const question = askWithOptions("ask-1", 6);
+  const tab = drawThreadsTab({ asks: [question] });
+  try {
+    await waitFor(() => expect(opened()).toBe("ask-1"));
+    await tab.user.click(await waitFor(() => option(/Keep them/)));
+    await tab.user.click(screen.getByRole<HTMLButtonElement>("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    tab.listAgain(["c-5", "c-4", "c-3"]);
+    await afterFrameAndTasks();
+
+    await tab.user.click(await rowDrawn("reply:c-4"));
+    await waitFor(() => expect(opened()).toBe("c-4"));
+    await afterFrameAndTasks();
+    expect(rowIds(), "the rows while the answer is out and another row is open").toEqual([
+      "ask-1",
+      "reply:c-5",
+      "reply:c-4",
+      "reply:c-3",
+    ]);
+
+    await act(async () => out.resolve({ ...question, state: "answered" } as unknown as Ask));
+    await afterFrameAndTasks();
+    expect(rowIds(), "the rows once the answer lands").toEqual([
+      "reply:c-5",
+      "reply:c-4",
+      "reply:c-3",
+    ]);
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
     out.resolve({ ...question, state: "answered" } as unknown as Ask);

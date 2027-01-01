@@ -630,6 +630,10 @@ function usePagedEntries(
   };
 }
 
+function steadyId(entry: IssueThreadsEntry): string {
+  return `${entry.row.kind} ${entryRecord(entry)}`;
+}
+
 function useSteadyEntries(
   rows: readonly IssueThreadsEntry[] | undefined,
   holding: boolean,
@@ -649,18 +653,24 @@ function useSteadyEntries(
     }
     const kept = new Map<string, IssueThreadsEntry>();
     const steady = rows.map((entry) => {
-      const id = `${entry.row.kind} ${entryRecord(entry)}`;
+      const id = steadyId(entry);
       const same = replaceEqualDeep(held.current.get(id), entry);
       kept.set(id, same);
       return same;
     });
     const was = drawn.current.view === view ? drawn.current.entries : NO_ENTRIES;
-    for (const entry of was) {
-      const id = `${entry.row.kind} ${entryRecord(entry)}`;
+    for (const [index, entry] of was.entries()) {
+      const id = steadyId(entry);
       if (kept.has(id) || (!holding && entryRecord(entry) !== open)) continue;
       if (handoffsUnread && isHandoffEntry(entry)) continue;
       kept.set(id, entry);
-      steady.push(entry);
+      const ids = steady.map(steadyId);
+      let at = -1;
+      for (let before = index - 1; before >= 0 && at === -1; before -= 1) {
+        const above = was[before];
+        at = above === undefined ? -1 : ids.indexOf(steadyId(above));
+      }
+      steady.splice(at + 1, 0, entry);
     }
     held.current = kept;
     drawn.current = { entries: steady, view };
