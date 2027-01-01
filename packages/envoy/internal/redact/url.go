@@ -256,10 +256,6 @@ func printableAt(err error, raw string, accepted func(named string) bool) (ue *u
 	if raw == "" || !clean(raw) {
 		return ue, nil, false
 	}
-	var worded *classified
-	if errors.As(err, &worded) {
-		return ue, nil, false
-	}
 	inner := err
 	if ue != nil {
 		if !accepted(ue.URL) || ue.Err == nil {
