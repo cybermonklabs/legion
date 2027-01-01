@@ -63,9 +63,16 @@ go_test(
         "refused_test.go",
         "roster_test.go",
         "spans_test.go",
+        "step_labels_test.go",
         "tables_test.go",
         "thread_and_cut_test.go",
         "threads_test.go",
+    ],
+    data = [
+        ":step_label_sources",
+        "//packages/envoy/internal/dispatch/api/core:going_new_issue.go",
+        "//packages/envoy/internal/dispatch/changeplan:step_label_sources",
+        "//packages/envoy/internal/dispatch/goingagent:step_label_sources",
     ],
     embed = [":question"],
     deps = [
@@ -76,4 +83,13 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
     ],
+)
+
+filegroup(
+    name = "step_label_sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//packages/envoy/going/question:__pkg__"],
 )

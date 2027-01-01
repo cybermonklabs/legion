@@ -173,6 +173,15 @@ func (a *answer) plantedClaims(text string) []claim {
 			runs[strings.Join(said[at:at+plantedWordsRun], " ")] = true
 		}
 	}
+	for _, cited := range a.cites {
+		if cited.outside || slices.Contains(a.planted, cited.ref) {
+			continue
+		}
+		said := wordsOf(cited.text)
+		for at := 0; at+plantedWordsRun <= len(said); at++ {
+			delete(runs, strings.Join(said[at:at+plantedWordsRun], " "))
+		}
+	}
 	if len(runs) == 0 {
 		return nil
 	}

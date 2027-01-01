@@ -21,9 +21,10 @@ import (
 )
 
 const (
-	recordsRead = 50
-	recordRunes = 160
-	numbersRead = 20
+	recordsRead     = 50
+	recordRunes     = 160
+	recordTextRunes = 800
+	numbersRead     = 20
 )
 
 type fillKind int
@@ -49,7 +50,8 @@ var (
 const (
 	severalOf = "several:"
 	several   = "several"
-	unnamed   = "unnamed"
+	saidOf    = "said:"
+	fitsOf    = "fits:"
 )
 
 const fillRules = `You write the words of one write that a person asked for in the command bar of Dispatch, an issue tracker. The input is JSON: "request", what the person asked; "page", the page they asked it on; "write", what the write does, in the words of its route; "values", what the write holds already; and "members", the members for you to write, each with what its route says of it.
@@ -60,6 +62,7 @@ type slot struct {
 	id, name, noun, list, item      string
 	member, query, required, wanted bool
 	options                         map[string]string
+	records                         map[string]string
 	unfound                         []string
 }
 
@@ -115,7 +118,7 @@ func fillOperations(ctx context.Context, source Source, catalogue goingapi.Catal
 	words, said, _ := request.whole()
 	latest := issueKeys(request.Words)
 	request.Words = words
-	page := going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session}
+	page := request.Page
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words(), "write": operation.Description})
 	if err != nil {
 		return nil, "", err
@@ -327,12 +330,16 @@ func (f *filler) bodyFields(schema map[string]any) []field {
 }
 
 func (f *filler) resolved(schema map[string]any) map[string]any {
-	schema = f.catalogue.Schema(schema)
+	return resolvedSchema(f.catalogue, schema)
+}
+
+func resolvedSchema(catalogue goingapi.Catalogue, schema map[string]any) map[string]any {
+	schema = catalogue.Schema(schema)
 	for _, key := range []string{"anyOf", "oneOf"} {
 		options, _ := schema[key].([]any)
 		for _, option := range options {
-			if sub, isSchema := option.(map[string]any); isSchema && !onlyNull(f.catalogue.Schema(sub)) {
-				return f.resolved(sub)
+			if sub, isSchema := option.(map[string]any); isSchema && !onlyNull(catalogue.Schema(sub)) {
+				return resolvedSchema(catalogue, sub)
 			}
 		}
 	}
@@ -729,9 +736,23 @@ func (f *filler) slotQuestion(s slot) agentloop.Question {
 	return f.askSlot(s, false)
 }
 
-func (f *filler) recordQuestion(s slot, open []string) agentloop.Question {
-	_, only := f.onlyRecord(s.options, open)
-	return f.askSlot(s, only)
+func (f *filler) recordQuestions(s slot, open []string, questions map[string]agentloop.Question) {
+	only, fallback := f.onlyRecord(s.options, open)
+	questions[s.id] = f.askSlot(s, fallback)
+	if !fallback {
+		return
+	}
+	call := summary(f.operation)
+	questions[saidOf+s.id] = noul("%sThe assistant is to make this call: %s Does `request` describe the %s it means in any way beyond "+
+		"the word “%s”: by its subject, its words, its kind, who wrote, asked or sent it, whom it is for, or when it was made? Answer no "+
+		"when it only says “the %s”, “it”, “this” or “that one”.", askedOn, call, s.noun, s.noun, s.noun)
+	questions[fitsOf+s.id] = noul("%sThe assistant is to make this call: %s This is the only %s there is: %s. Does everything `request` "+
+		"says about the %s it means hold for this one? Answer no when `request` names a subject, words, a kind, a person or session who "+
+		"wrote, asked or sent it, a recipient or a time that this one does not show.", askedOn, call, s.noun, cmp.Or(s.records[only], s.options[only]), s.noun)
+}
+
+func takesOnly(said, fits agentloop.Decision) bool {
+	return fits.Noul > clearly || said.Noul < perhaps && fits.Noul > perhaps
 }
 
 func (f *filler) askSlot(s slot, fallback bool) agentloop.Question {
@@ -739,7 +760,6 @@ func (f *filler) askSlot(s slot, fallback bool) agentloop.Question {
 	switch {
 	case fallback:
 		options[none] = "None of these: `request` means another " + s.noun + ", one that is not among these."
-		options[unnamed] = fmt.Sprintf("`request` names none of these in particular, as in “the %s” or “it”.", s.noun)
 	case s.member && s.required:
 		options[none] = "None of these: `request` names none of them: not by its id, its title, a word of its title or its role, nor as the one who works on the issue that `request` or `page` names."
 	}
@@ -919,20 +939,20 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 				continue
 			}
 			s.options = found.options()
-			questions[s.id] = f.recordQuestion(s, nil)
+			f.recordQuestions(s, nil, questions)
 			f.askSeveral(s, questions)
 			listed[s.id] = s
 			continue
 		}
-		options, open, err := f.records(s)
+		options, records, open, err := f.records(s)
 		if err != nil {
 			return err
 		}
 		if len(options) == 0 {
 			continue
 		}
-		s.options = options
-		questions[s.id] = f.recordQuestion(s, open)
+		s.options, s.records = options, records
+		f.recordQuestions(s, open, questions)
 		f.askSeveral(s, questions)
 		listed[s.id] = s
 		opens[s.id] = open
@@ -946,12 +966,13 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 			f.several = append(f.several, s.id)
 			continue
 		}
-		if answer := found[s.id]; answer.Choice == none && chosenLikelihood(answer) > likely {
+		only, fallback := f.onlyRecord(s.options, opens[s.id])
+		if answer := found[s.id]; !fallback && answer.Choice == none && chosenLikelihood(answer) > likely {
 			continue
 		}
 		f.settle(s, found)
-		if value, only := f.onlyRecord(s.options, opens[s.id]); only && !f.settled(s) {
-			f.take(s, value)
+		if fallback && !f.settled(s) && takesOnly(found[saidOf+s.id], found[fitsOf+s.id]) {
+			f.take(s, only)
 		}
 		if chosen, held := f.found[s.id].entryOf(f.path[s.name]); held && !s.member {
 			f.showAs(s.name, chosen.shown())
@@ -970,16 +991,16 @@ func (f *filler) askSeveral(s slot, questions map[string]agentloop.Question) {
 	}, "%sThe assistant is to make this call: %s To how many agent sessions does `request` ask for it to go?", askedOn, summary(f.operation))
 }
 
-func (f *filler) records(s slot) (map[string]string, []string, error) {
+func (f *filler) records(s slot) (map[string]string, map[string]string, []string, error) {
 	path, err := goingapi.Path(s.list, f.escapedPath())
 	if err != nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	at := slices.IndexFunc(f.catalogue.Operations(), func(operation goingapi.Operation) bool {
 		return !operation.Writes() && operation.Pattern == s.list
 	})
 	if at < 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	list := f.catalogue.Operations()[at]
 	var query url.Values
@@ -988,7 +1009,7 @@ func (f *filler) records(s slot) (map[string]string, []string, error) {
 	}
 	raw, found, err := f.source.Read(f.ctx, path, query)
 	if err != nil || !found {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	record := f.itemSchema(list.Answer)
 	keys := []string{s.item, f.requiredText(record, func(name string, _ map[string]any) bool { return idMember(name) })}
@@ -1002,7 +1023,7 @@ func (f *filler) records(s slot) (map[string]string, []string, error) {
 	if f.read {
 		labels = append(labels, "title", "name", "label", "slug", "question", "body")
 	}
-	options := map[string]string{}
+	options, records := map[string]string{}, map[string]string{}
 	var open []string
 	for _, item := range recordsOf(raw) {
 		value := firstText(item, keys)
@@ -1014,6 +1035,9 @@ func (f *filler) records(s slot) (map[string]string, []string, error) {
 		}
 		label := goingapi.Cut(firstText(item, labels), recordRunes)
 		options[value] = strings.TrimSuffix(value+": "+label, ": ")
+		if whole, err := json.Marshal(item); err == nil {
+			records[value] = goingapi.Cut(string(whole), recordTextRunes)
+		}
 		if state, _ := item["state"].(string); state == "open" {
 			open = append(open, value)
 		}
@@ -1022,12 +1046,12 @@ func (f *filler) records(s slot) (map[string]string, []string, error) {
 		}
 	}
 	if err := f.note("Read " + path); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if s.noun == pageNouns["agents"] {
-		return options, open, f.markHolder(options)
+		return options, records, open, f.markHolder(options)
 	}
-	return options, open, nil
+	return options, records, open, nil
 }
 
 func (f *filler) markHolder(options map[string]string) error {

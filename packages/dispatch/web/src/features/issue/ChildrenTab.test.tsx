@@ -213,6 +213,7 @@ test("the Children tab draws a child's planned change at that child, and the pla
   try {
     act(() => {
       setPagePlan({
+        edits: {},
         plan: changePlan([
           planRow(0, { issue: "CORE-3", item: "CORE-3" }),
           planRow(1, {
@@ -224,6 +225,7 @@ test("the Children tab draws a child's planned change at that child, and the pla
         ]),
         runId: "run-1",
         ticks: {},
+        values: {},
       });
     });
     const items = screen.getByRole("list").children;

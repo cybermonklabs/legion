@@ -8,16 +8,38 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
+import { LEVEL_WORDS } from "./run-states";
 
 export type RunLevel = "deep" | "fast" | "standard";
 
 export type ApprovalMode = "ask" | "auto_review";
 
+// The approval mode a control shows, and the one each start of its conversation sends: "reading"
+// while the person's saved mode is still read and "unread" when it could not be read. A start then
+// sends no mode, the server takes the saved one, and the control shows the mode of the run.
+export interface ModeNow {
+  readonly sent: ApprovalMode | undefined;
+  readonly shown: ApprovalMode | "reading" | "unread";
+}
+
+export interface SavedModeRead {
+  readonly data?: { readonly mode: ApprovalMode } | undefined;
+  readonly status: "error" | "pending" | "success";
+}
+
+export function modeNow(own: ApprovalMode | undefined, saved: SavedModeRead): ModeNow {
+  if (own !== undefined) return { sent: own, shown: own };
+  if (saved.status === "success" && saved.data !== undefined) {
+    return { sent: saved.data.mode, shown: saved.data.mode };
+  }
+  return { sent: undefined, shown: saved.status === "error" ? "unread" : "reading" };
+}
+
 export interface RunControlsModel {
   readonly level: RunLevel;
-  readonly mode: ApprovalMode;
+  readonly mode: ModeNow;
   readonly setLevel: (level: RunLevel) => void;
-  readonly setMode: (mode: ApprovalMode) => void;
+  readonly setMode: (mode: ApprovalMode | undefined) => void;
 }
 
 interface LevelBound {
@@ -27,9 +49,9 @@ interface LevelBound {
 }
 
 export const LEVEL_BOUNDS: readonly [LevelBound, LevelBound, LevelBound] = [
-  { label: "Fast", level: "fast", says: "quick lookups" },
-  { label: "Standard", level: "standard", says: "most questions" },
-  { label: "Deep", level: "deep", says: "big changes and reports; can take minutes" },
+  { label: LEVEL_WORDS.fast, level: "fast", says: "quick lookups" },
+  { label: LEVEL_WORDS.standard, level: "standard", says: "most questions" },
+  { label: LEVEL_WORDS.deep, level: "deep", says: "big changes and reports; can take minutes" },
 ];
 
 function boundOf(level: RunLevel): LevelBound {
@@ -44,6 +66,12 @@ export function levelLine(level: RunLevel): string {
 export const MODE_LABELS: Readonly<Record<ApprovalMode, string>> = {
   ask: "Ask",
   auto_review: "Auto-review",
+};
+
+const SHOWN_LABELS: Readonly<Record<ModeNow["shown"], string>> = {
+  ...MODE_LABELS,
+  reading: "reading your setting…",
+  unread: "your setting could not be read",
 };
 
 const MODE_DETAILS: Readonly<Record<ApprovalMode, string>> = {
@@ -127,12 +155,12 @@ export function RunControls({
                   label: MODE_LABELS[mode],
                   value: mode,
                 })),
-                value: controls.mode,
+                value: controls.mode.shown,
               },
             ]}
             trigger={
               <>
-                Approvals: {MODE_LABELS[controls.mode]}
+                Approvals: {SHOWN_LABELS[controls.mode.shown]}
                 <Icon name="chevron-down" />
               </>
             }

@@ -1,7 +1,9 @@
+import type { GoingRunWithPlan } from "@legion/contracts/dispatch-api-v2";
 import { createIssue, getIssue } from "./api";
 import { pressOnceTheShellListens } from "./keyboard";
 import { modKey } from "./keyboard-palette";
-import { expect, type Locator, type Page, test } from "./test";
+import { standingValue } from "./settled";
+import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 
 export const TITLES_ASKED = 'Answer with JSON alone: {"issues"';
 
@@ -11,8 +13,8 @@ export function titlesReply(...titles: readonly string[]): string {
 
 export function needsStandIns(): void {
   test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
+    process.env.DISPATCH_E2E_MODELS !== "fake" || process.env.DISPATCH_E2E_DECISIONS !== "fake",
+    "the server plans and names a line only with its two models: DISPATCH_E2E_MODELS=fake and DISPATCH_E2E_DECISIONS=fake"
   );
 }
 
@@ -32,6 +34,20 @@ export function hintOf(page: Page): Locator {
 
 export function planRow(plan: Locator, key: string): Locator {
   return plan.locator("[data-plan-row]").filter({ hasText: key });
+}
+
+export function newIssueRow(plan: Locator, title: string): Promise<Locator> {
+  return standingValue(`the row of the plan that files a new issue titled “${title}”`, async () => {
+    const rows = plan.locator("[data-plan-row]");
+    const count = await rows.count();
+    for (let at = 0; at < count; at += 1) {
+      const titleBox = rows.nth(at).getByRole("textbox");
+      if ((await titleBox.count()) === 1 && (await titleBox.inputValue()) === title) {
+        return rows.nth(at);
+      }
+    }
+    return null;
+  });
 }
 
 export async function priorityOf(key: string): Promise<number | null | undefined> {
@@ -139,4 +155,40 @@ export function planReviews(page: Page): string[] {
     }
   });
   return sent;
+}
+
+export function storedRun(
+  shape: Partial<GoingRunWithPlan> & Pick<GoingRunWithPlan, "id">
+): GoingRunWithPlan {
+  return {
+    continues: null,
+    conversation: "conversation-1",
+    created_at: new Date().toISOString(),
+    finished_at: null,
+    first_step_at: null,
+    first_text_at: null,
+    issues: [],
+    level: "standard",
+    line: "ask",
+    mode: "ask",
+    state: "working",
+    stop_reason: null,
+    undoable: false,
+    used: { calls: 0, tokens: 0, working_ms: 0 },
+    words: "",
+    ...shape,
+  };
+}
+
+export async function shots(page: Page, info: TestInfo, name: string): Promise<void> {
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    const path = info.outputPath(`${name}-${info.project.name}-${colorScheme}.png`);
+    await page.screenshot({ fullPage: true, path });
+    await info.attach(`${name} (${info.project.name}, ${colorScheme})`, {
+      contentType: "image/png",
+      path,
+    });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
 }

@@ -20,7 +20,7 @@ func (p *planner) target(asked intent) error {
 		add(key)
 	}
 	if asked.this {
-		add(p.request.Issue)
+		add(p.request.Page.Issue)
 	}
 	if asked.selected {
 		if len(p.selected) == 0 && len(p.targets) == 0 {
@@ -40,8 +40,8 @@ func (p *planner) target(asked intent) error {
 		return nil
 	}
 	settling := p.targets
-	if len(settling) == 0 && asked.children && p.issues[p.request.Issue] != nil {
-		settling = []string{p.request.Issue}
+	if len(settling) == 0 && asked.children && p.issues[p.request.Page.Issue] != nil {
+		settling = []string{p.request.Page.Issue}
 	}
 	settled := (asked.perhapsDescribed || asked.children) && len(settling) != 0
 	if settled {
@@ -52,12 +52,12 @@ func (p *planner) target(asked intent) error {
 		asked.described, asked.children = others, asked.children || parent
 	}
 	pointed := len(p.targets) != 0
-	if len(p.named) == 0 && p.request.Issue == "" && !asked.selected {
+	if len(p.named) == 0 && p.request.Page.Issue == "" && !asked.selected {
 		asked.children = false
 	}
 	if !pointed && !asked.children && !asked.described {
-		if p.request.Issue != "" && !settled {
-			add(p.request.Issue)
+		if p.request.Page.Issue != "" && !settled {
+			add(p.request.Page.Issue)
 			return nil
 		}
 		if asked.this && !settled {
@@ -67,7 +67,7 @@ func (p *planner) target(asked intent) error {
 				return err
 			}
 		}
-		if asked.this && p.request.Project != "" && !settled {
+		if asked.this && p.request.Page.Project != "" && !settled {
 			return ask("Which issue do you mean? Give its key, or ask from its page.")
 		}
 		asked.described = !asked.create
@@ -77,7 +77,7 @@ func (p *planner) target(asked intent) error {
 		if asked.selected {
 			parents = slices.Concat(parents, slices.DeleteFunc(slices.Clone(p.selected), func(key string) bool { return slices.Contains(parents, key) }))
 		}
-		if page := p.request.Issue; page != "" && (asked.this || len(parents) == 0) && !slices.Contains(parents, page) {
+		if page := p.request.Page.Issue; page != "" && (asked.this || len(parents) == 0) && !slices.Contains(parents, page) {
 			parents = append(slices.Clone(parents), page)
 		}
 		for _, parent := range parents {
@@ -218,6 +218,8 @@ func (p *planner) candidates(filter Filter, assignee string) (kept []Issue, all 
 	return kept, all, p.source.Note(p.ctx, fmt.Sprintf("Checked only the %d of %d issues in %s closest to your words, so others may fit too", len(kept), all, filter.Project))
 }
 
+const picksByLabel = "picks"
+
 func (p *planner) filter() (Filter, string, error) {
 	projects := p.projectOptions()
 	if len(projects) == 0 {
@@ -246,7 +248,11 @@ func (p *planner) filter() (Filter, string, error) {
 	for _, label := range labels {
 		if nearWord(p.said, label) {
 			near = append(near, label)
-			questions["label:"+label] = noul("Does `request` pick the issues to change by the label `%s` that they already carry? Answer no when it asks to add or remove that label, or only uses the word for a kind or subject of issue.", label)
+			questions["label:"+label] = choice(map[string]string{
+				picksByLabel: fmt.Sprintf("It picks the issues to change by it: the issues that carry the label `%s`, or issues it calls %s issues, of the kind or subject that the label marks.", label, label),
+				"changes":    fmt.Sprintf("It asks to add the label `%s` to issues or to take it off.", label),
+				"other":      "It uses the word in another sense: not to pick which issues change, nor to add or remove the label.",
+			}, "How does `request` use the word `%s`, which is also a label of the project?", label)
 		}
 	}
 	found, err := p.decide(map[string]any{}, questions)
@@ -270,7 +276,7 @@ func (p *planner) filter() (Filter, string, error) {
 		filter.Statuses = []string{status}
 	}
 	for _, label := range near {
-		if found["label:"+label].Noul > 0.9 {
+		if answer := found["label:"+label]; answer.Choice == picksByLabel && chosenLikelihood(answer) > 0.9 {
 			filter.Labels = append(filter.Labels, label)
 		}
 	}
@@ -284,7 +290,7 @@ func (p *planner) keepMatching(candidates []Issue, add func(string)) error {
 func (p *planner) mention(asked intent) error {
 	ties := asked.fields["block"] || asked.fields["unblock"] || asked.fields["parent"]
 	given := len(p.named)
-	if asked.this && p.request.Issue != "" && !slices.Contains(p.named, p.request.Issue) {
+	if asked.this && p.request.Page.Issue != "" && !slices.Contains(p.named, p.request.Page.Issue) {
 		given++
 	}
 	if !(asked.titled && (ties || asked.create) || ties && !asked.create && given < 2) {
@@ -348,7 +354,7 @@ func (p *planner) projectOptions() map[string]string {
 	options := map[string]string{}
 	for _, project := range p.projects {
 		key, name, _ := strings.Cut(project, " ")
-		if key == p.request.Project || nearWord(p.said, key) || (name != "" && strings.Contains(strings.ToLower(p.said), strings.ToLower(name))) {
+		if key == p.request.Page.Project || nearWord(p.said, key) || (name != "" && strings.Contains(strings.ToLower(p.said), strings.ToLower(name))) {
 			options[key] = strings.TrimSpace("The project " + key + " " + name)
 		}
 	}

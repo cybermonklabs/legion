@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 )
 
 func TestAValueForANamedIssueIsNoNewIssue(t *testing.T) {
@@ -87,7 +88,7 @@ func TestAValueForANamedIssueIsNoNewIssue(t *testing.T) {
 				yes[id] = true
 			}
 			source := scripted{issues: issues, yes: yes, choices: tc.choices, titles: tc.titles}
-			if got := planned(t, source, Request{Words: tc.words, Issue: tc.page, Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			if got := planned(t, source, Request{Words: tc.words, Page: going.Page{Issue: tc.page, Project: "DEMO"}}); !slices.Equal(got, tc.want) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
 		})
@@ -229,9 +230,15 @@ func TestAnIssueNamedByItsTitleTakesItsRole(t *testing.T) {
 		},
 		"a parent without the label of the issues it takes": {
 			words:   "put all open bug issues under the Navigation light test issue",
-			yes:     []string{"op:parent", "described", "titled", "titled:DEMO-7", "label:bug", "others", "DEMO-8", "DEMO-9"},
-			choices: map[string]string{"parent:*": "DEMO-7"},
+			yes:     []string{"op:parent", "described", "titled", "titled:DEMO-7", "others", "DEMO-8", "DEMO-9"},
+			choices: map[string]string{"parent:*": "DEMO-7", "label:bug": picksByLabel},
 			want:    []string{`PATCH DEMO-8 {"parent":"DEMO-7"}`, `PATCH DEMO-9 {"parent":"DEMO-7"}`},
+		},
+		"issues of the kind a label names, which the words call by that kind": {
+			words:   "every open bug goes to ben",
+			yes:     []string{"op:assignee", "described", "others", "DEMO-2", "DEMO-8", "DEMO-9"},
+			choices: map[string]string{"assignee:*": "ben@example.com", "label:bug": picksByLabel},
+			want:    []string{`PATCH DEMO-8 {"assignee":"ben@example.com"}`, `PATCH DEMO-9 {"assignee":"ben@example.com"}`},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -242,7 +249,7 @@ func TestAnIssueNamedByItsTitleTakesItsRole(t *testing.T) {
 			}
 			source := filtering{scripted{issues: issues, listed: listed, yes: yes, choices: tc.choices, titles: tc.titles,
 				labels: []string{"bug", "hardware"}, people: []Person{{Email: "ben@example.com", Name: "Ben"}}}}
-			if got := planned(t, source, Request{Words: tc.words, Issue: tc.page, Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			if got := planned(t, source, Request{Words: tc.words, Page: going.Page{Issue: tc.page, Project: "DEMO"}}); !slices.Equal(got, tc.want) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
 		})
@@ -271,7 +278,7 @@ func TestNoTitleIsSearchedWithoutAProjectToLookIn(t *testing.T) {
 		choices: map[string]string{"parent:DEMO-3": none},
 	}
 	want := []string{`PATCH DEMO-3 {"parent":null}`}
-	if got := planned(t, source, Request{Words: "take this out from under its parent", Issue: "DEMO-3"}); !slices.Equal(got, want) {
+	if got := planned(t, source, Request{Words: "take this out from under its parent", Page: going.Page{Issue: "DEMO-3"}}); !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
 }
@@ -304,7 +311,7 @@ func TestATitleIsSearchedAmongTheIssuesNearestItsWords(t *testing.T) {
 		yes:    map[string]bool{"op:block": true, "titled": true, "titled:DEMO-7": true, "wait:DEMO-2:DEMO-7": true},
 	}, asked: &asked}
 	want := []string{`PATCH DEMO-2 {"needs_add":["DEMO-7"]}`}
-	if got := planned(t, source, Request{Words: "the Navigation light test issue blocks DEMO-2", Project: "DEMO"}); !slices.Equal(got, want) || asked != batchSize {
+	if got := planned(t, source, Request{Words: "the Navigation light test issue blocks DEMO-2", Page: going.Page{Project: "DEMO"}}); !slices.Equal(got, want) || asked != batchSize {
 		t.Fatalf("plan = %s after %d title questions, want %s after %d", got, asked, want, batchSize)
 	}
 }

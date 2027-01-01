@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/question"
 )
 
@@ -31,7 +32,7 @@ func TestReadWantsReadsTheWordsWithThePlansOwnOperationQuestions(t *testing.T) {
 			}
 			return source.Decide(ctx, state, questions)
 		}
-		got, err := ReadWants(t.Context(), decide, Request{Words: row.words, Project: "DEMO"})
+		got, err := ReadWants(t.Context(), decide, Request{Words: row.words, Page: going.Page{Project: "DEMO"}})
 		if err != nil {
 			t.Fatal(err)
 		}

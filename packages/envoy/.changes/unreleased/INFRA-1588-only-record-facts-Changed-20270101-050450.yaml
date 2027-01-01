@@ -1,0 +1,5 @@
+kind: Changed
+body: "When an issue has one comment, ask, document or message and the command bar's words describe another one, such as \"delete the comment about exports\" where the only comment is about the spec, the bar asks which one is meant instead of planning the change on the one that exists."
+time: 2027-01-01T05:04:50Z
+custom:
+  Issue: INFRA-1588

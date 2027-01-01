@@ -48,8 +48,8 @@ func TestAQuestionsReadIsOneDispatchCallOfItsPath(t *testing.T) {
 		t.Fatalf("the read did\n%s\nwant\n%s", got, want)
 	}
 	seen := wire.seen()
-	if started := seen[1].frames.Frames[0].Data; string(started) != `{"label":"`+label+`","step":6,"call":1,"state":"running"}` {
-		t.Errorf("the read showed %s as it started, want its label as step 6, call 1, running", started)
+	if started := seen[1].frames.Frames[0].Data; string(started) != `{"label":"Reading the comments on DEMO-1","step":6,"call":1,"state":"running"}` {
+		t.Errorf("the read showed %s as it started, want its label in the present tense as step 6, call 1, running", started)
 	}
 	tool := seen[len(seen)-1].step
 	if tool.Step != 7 || read.Step != 7 || read.Status != 200 || string(read.Body) != comments {
@@ -407,8 +407,8 @@ func TestAnOutsideReadIsSavedAsAToolStepThatShowsOnlyItsLabel(t *testing.T) {
 	if got, want := strings.Join(wire.said(), "\n"), strings.Join([]string{"step model: " + savedNote, "frames " + question.FrameStep, "call " + agentwire.KindWebSearch, "step tool: " + label}, "\n"); got != want {
 		t.Fatalf("the search did\n%s\nwant\n%s", got, want)
 	}
-	if started := wire.seen()[1].frames.Frames[0].Data; string(started) != `{"label":"`+label+`","step":4,"call":1,"state":"running"}` {
-		t.Errorf("the search showed %s as it started, want its label as step 4, call 1, running", started)
+	if started := wire.seen()[1].frames.Frames[0].Data; string(started) != `{"label":"Searching the web for “ferry timetables”","step":4,"call":1,"state":"running"}` {
+		t.Errorf("the search showed %s as it started, want its label in the present tense as step 4, call 1, running", started)
 	}
 	tool := wire.seen()[3].step
 	if tool.Kind != agentwire.StepTool || tool.Step != 4 || len(tool.Frames) != 1 || string(tool.Frames[0].Data) != `{"label":"`+label+`","step":4,"call":1,"state":"done"}` {
@@ -715,7 +715,7 @@ func TestReadsOfEachRecordGoSideBySideAndAreSavedInTheirOrder(t *testing.T) {
 	}
 	var wantRunning, wantSaved []string
 	for at, label := range labels {
-		wantRunning = append(wantRunning, fmt.Sprintf(`{"label":%q,"step":%d,"call":1,"state":"running"}`, label, first+at))
+		wantRunning = append(wantRunning, fmt.Sprintf(`{"label":%q,"step":%d,"call":1,"state":"running"}`, "Reading"+strings.TrimPrefix(label, "Read"), first+at))
 		wantSaved = append(wantSaved, fmt.Sprintf(`%d %s {"label":%q,"step":%d,"call":1,"state":"done"}`, first+at, label, label, first+at))
 	}
 	if !slices.Equal(running, wantRunning) || !slices.Equal(saved, wantSaved) {

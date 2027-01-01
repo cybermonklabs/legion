@@ -144,7 +144,7 @@ func (a *aligner) contentKey(key []byte, node *Node, term string, classes map[*N
 	typ, typed := typedBlock(node.Type)
 	ignored := func(name string) bool { return name == BlockIDAttr || typed && typ.Attributes.Get(name).Server }
 	a.entries = node.Attrs.appendCoreEntries(a.entries[:0], node.Type, appendAttrs, false)
-	key = a.entriesKey(key, a.entries, nil, true)
+	key = a.entriesKey(key, a.entries, editorNamed(node.Type), true)
 	a.entries = appendMapEntries(a.entries[:0], node.Attrs.Block)
 	key = a.entriesKey(key, a.entries, ignored, false)
 	if carried {
@@ -169,6 +169,13 @@ func (a *aligner) contentKey(key []byte, node *Node, term string, classes map[*N
 		key = binary.AppendUvarint(key, uint64(classes[child]))
 	}
 	return key
+}
+
+func editorNamed(nodeType string) func(string) bool {
+	if nodeType != "heading" {
+		return nil
+	}
+	return func(name string) bool { return name == "id" }
 }
 
 func (a *aligner) entriesKey(key []byte, entries []attrEntry, ignored func(string) bool, core bool) []byte {

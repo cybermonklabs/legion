@@ -12,6 +12,7 @@ import {
   openBar,
   runOf,
   showPlan,
+  startKeys,
   typeWords,
 } from "../going/plan-card/plan-bar-fixture";
 import { changePlan, planRow } from "../going/plan-card/plan-fixture";
@@ -288,11 +289,32 @@ test("a refused start says the issue could not be made and leaves the row to pre
 
   try {
     await pressFile(bar);
-    expect(said()).toContain("Could not make the issue: too many runs at once");
+    expect(said()).toContain("Could not make the issue. Too many runs at once.");
     expect(screen.getByRole("option", { name: FILE_ROW })).toBeTruthy();
     if (start !== undefined) bar.answers.set("POST /api/v2/going-runs", start);
     await bar.user.click(screen.getByRole("button", { name: "Try again" }));
     await flush();
+    expect(screen.getByRole("option", { name: "Filing in DEMO…" })).toBeTruthy();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a start whose answer is lost says the issue may have been made, and Try again sends the same key", async () => {
+  const bar = openBar();
+  const start = bar.answers.get("POST /api/v2/going-runs");
+  bar.answers.set("POST /api/v2/going-runs", () => {
+    throw new TypeError("the connection was lost");
+  });
+  try {
+    await pressFile(bar);
+    expect(said()).toContain("The issue may have been made");
+    if (start !== undefined) bar.answers.set("POST /api/v2/going-runs", start);
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const [first, second] = startKeys(bar);
+    expect(first).toBeString();
+    expect(second).toBe(first);
     expect(screen.getByRole("option", { name: "Filing in DEMO…" })).toBeTruthy();
   } finally {
     bar.restore();

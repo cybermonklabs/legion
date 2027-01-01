@@ -35,10 +35,17 @@ export function subscribeOpenAsk(listener: () => void): () => void {
 
 let going: string | undefined;
 
+let handBack: (() => string | undefined) | undefined;
+
 export function runGoingOn(id: string | undefined): void {
   going = id;
 }
 
+export function panelHandsBack(give: (() => string | undefined) | undefined): void {
+  handBack = give;
+}
+
 export function openGoingRun(): void {
-  if (going !== undefined) askOpenRun(going, "bar");
+  const back = handBack?.() ?? going;
+  if (back !== undefined) askOpenRun(back, "bar");
 }

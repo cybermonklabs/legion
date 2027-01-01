@@ -151,7 +151,7 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
-	written, err := docs.WriteDocumentText(documentCtx, s.Deps.Docs, artifact.ID, rewrite.Markdown, actor, nil, false,
+	written, err := docs.WriteBlockRewrite(documentCtx, s.Deps.Docs, artifact.ID, rewrite, actor,
 		core.DocumentPrecondition(&model.EditPrecondition{Document: rewrite.Token}, input.DeleteCount))
 	var stale *docs.ErrPreconditionFailed
 	if errors.As(err, &stale) {

@@ -12,7 +12,7 @@ import { ApiError, api, type WriteRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
-import { changePlan, changeRun, planRow } from "../going/plan-card/plan-fixture";
+import { changePlan, changeRun, issueCall, planRow } from "../going/plan-card/plan-fixture";
 import { planTitle } from "../going/plan-card/plan-rows";
 import { resultWords } from "../going/plan-card/result-words";
 import type { ChangePlan, ChangeRun } from "../going/plan-card/run-api";
@@ -291,6 +291,36 @@ test("a waiting plan whose run is not read yet names the size of its plan in the
     expect(lineOf("run-1")).toStartWith(
       "Plan · 2 changes on 1 issue · from set DEMO-15 to P1 and assign it to me · "
     );
+  } finally {
+    page.restore();
+  }
+});
+
+test("an opened plan whose edited call value does not fit its type holds Approve with the reason and shows no Enter mark on it", async () => {
+  const page = openSection([waitingPlan("run-1")]);
+  page.runs.set(
+    "run-1",
+    changeRun({
+      id: "run-1",
+      plan: changePlan([issueCall], { run: "run-1", version: "v1" }),
+      state: "waiting",
+    })
+  );
+  const user = userOnFakeClock();
+  try {
+    await flush();
+    await user.click(within(item("run-1")).getByRole("button", { name: "Review" }));
+    await flush();
+    await planSeen();
+    const card = within(within(item("run-1")).getByTestId("plan-run"));
+    await user.clear(card.getByRole("spinbutton", { name: "Priority" }));
+    await planSeen();
+    const approve = card.getByRole("button", { name: /^Approve/u });
+    expect(approve).toHaveAccessibleDescription("Priority needs a whole number.");
+    expect(approve.querySelector("[data-enter-key]")).toBeNull();
+    await user.click(approve);
+    await flush();
+    expect(reviews(page, "run-1")).toEqual([]);
   } finally {
     page.restore();
   }

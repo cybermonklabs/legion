@@ -1,35 +1,30 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
-
-import { newSendKey } from "../../../lib/send-key";
+import { refusedOutright } from "../../../api/client";
 import { textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, surfaceBg, textMutedOnSurface } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import {
   filedIssue,
   filedTitle,
-  fileNewIssue,
   leftOut,
+  MAY_HAVE_BEEN_MADE,
+  notFiledYetWords,
   unfiledReason,
+  useFiling,
 } from "../../search/new-issue";
 import { keepAtSide } from "../panel/panel-store";
 import { Spinner } from "../plan-card/plan-parts";
+import { undoneWords, undoStateOf } from "../plan-card/result-words";
 import { useRun } from "../plan-card/useRun";
+import { errorWords } from "../run-states";
 import { type Filing, forgetFiling, keepFiling, keptFiling, subscribeFiling } from "./filing-store";
+import { useHeldNotice } from "./useHeldNotice";
 
 export const FILED_SHOWN_MS = 10_000;
 
 const CARD = `pointer-events-auto flex w-full max-w-[min(28rem,calc(100vw-2rem))] items-center gap-3 rounded-lg border px-3 py-2 text-sm shadow-lg ${surfaceBg} ${borderDefault} ${textPrimaryOnSurface}`;
-
-function useShownFor(active: boolean, held: boolean, restart: unknown, onEnd: () => void): void {
-  useEffect(() => {
-    void restart;
-    if (!active || held) return;
-    const timer = window.setTimeout(onEnd, FILED_SHOWN_MS);
-    return () => window.clearTimeout(timer);
-  }, [active, held, onEnd, restart]);
-}
 
 function filedWords(issue: string, title: string, notes: readonly string[]): string {
   const named = title === "" ? `Filed ${issue}.` : `Filed ${issue} “${title}”.`;
@@ -45,39 +40,51 @@ function Notice({
 }): ReactNode {
   const navigate = useNavigate();
   const live = useRun(filing.run, filing.login);
-  const [held, setHeld] = useState(false);
   const [refused, setRefused] = useState<string | undefined>(undefined);
+  const [unanswered, setUnanswered] = useState(false);
+  const filingAgain = useFiling();
   const run = live.run;
   const issue = filedIssue(run);
   const waiting = run?.state === "waiting" && run.plan?.state === "waiting";
   const ended = live.ended && run !== undefined;
   const filed = ended && issue !== "" && !waiting;
-  const undone = live.local.undo !== undefined;
+  const plan = run?.plan ?? undefined;
+  const reversed =
+    plan === undefined || live.undo === undefined
+      ? undefined
+      : {
+          all: undoStateOf(plan.rows ?? [], plan, live.undo) === "all",
+          said: undoneWords(plan.rows ?? [], plan, live.undo),
+        };
+  const undone = reversed?.all === true;
   const forget = () => forgetFiling(filing.run);
-  useShownFor(filed, held, undone, forget);
+  const hold = useHeldNotice(filed, FILED_SHOWN_MS, forget, reversed?.said);
   const reason = refused ?? unfiledReason(run);
   const said = waiting
-    ? "Nothing is filed yet: a plan waits for your approval."
+    ? notFiledYetWords((run.plan?.rows ?? []).length)
     : !ended
       ? ""
       : !filed
-        ? reason === undefined
-          ? "Dispatch filed no issue."
-          : `Dispatch filed no issue: ${reason}`
+        ? unanswered
+          ? MAY_HAVE_BEEN_MADE
+          : reason === undefined
+            ? "Dispatch filed no issue."
+            : `Dispatch filed no issue: ${reason}`
         : undone
           ? `Filed ${issue} and closed it again.`
-          : filedWords(issue, filedTitle(run), leftOut(live.local.steps.map((step) => step.label)));
+          : [
+              filedWords(
+                issue,
+                filedTitle(run),
+                leftOut(live.local.steps.map((step) => step.label))
+              ),
+              ...(reversed === undefined
+                ? []
+                : [reversed.said.endsWith(".") ? reversed.said : `${reversed.said}.`]),
+            ].join(" ");
   useEffect(() => {
     if (said !== "") speak(said);
   }, [said, speak]);
-  const hold = {
-    onBlur: (event: React.FocusEvent<HTMLElement>) => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHeld(false);
-    },
-    onFocus: () => setHeld(true),
-    onMouseEnter: () => setHeld(true),
-    onMouseLeave: () => setHeld(false),
-  };
   if (!ended && !waiting) {
     return (
       <div aria-busy="true" className={CARD} data-filing="working" data-testid="going-filing">
@@ -117,20 +124,24 @@ function Notice({
         <span className="min-w-0 flex-1">{said}</span>
         <Button
           onClick={() => {
-            setRefused(undefined);
-            fileNewIssue({
+            const sent = filingAgain.send({
               context: filing.context,
-              key: newSendKey(),
               login: filing.login,
+              mode: filing.mode,
               words: filing.words,
-            }).then(
+            });
+            if (sent === undefined) return;
+            setRefused(undefined);
+            setUnanswered(false);
+            sent.then(
               (started) => keepFiling({ ...filing, run: started.id }),
-              (error: unknown) =>
-                setRefused(
-                  error instanceof Error && error.message !== "" ? error.message : undefined
-                )
+              (error: unknown) => {
+                if (refusedOutright(error)) setRefused(errorWords(error, "") || undefined);
+                else setUnanswered(true);
+              }
             );
           }}
+          pending={filingAgain.busy}
           variant="secondary-compact"
         >
           Try again
@@ -160,7 +171,7 @@ function Notice({
           Open
         </Button>
       )}
-      {undone || run?.undoable !== true ? null : (
+      {reversed !== undefined || run?.undoable !== true ? null : (
         <Button onClick={live.undoRun} variant="secondary-compact">
           Undo
         </Button>

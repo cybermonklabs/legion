@@ -2,9 +2,11 @@ import { jest, type Mock, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { type ReactNode, useState } from "react";
+import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { tick } from "../../../__tests__/fake-clock";
 import { type HeldStream, holdStreams } from "../../../__tests__/held-streams";
+import { standInLine } from "../../../__tests__/line-stand-in";
 import { userOnFakeClock } from "../../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
@@ -13,9 +15,14 @@ import type { SearchResult } from "../../../api/types";
 import { SearchPalette } from "../../search/SearchPalette";
 import { searchAnswer } from "../../search/search-fixture";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import type { RunLevel } from "../RunControls";
-import { changePlan, changeRun, newIssueCall, planRow } from "./plan-fixture";
+import { GoingOnPage } from "../page/GoingOnPage";
+import { resetPanel } from "../panel/panel-store";
+import { SidePanel } from "../panel/SidePanel";
+import { usePanelOpen } from "../panel/side-panel-loader";
+import type { ApprovalMode, RunLevel } from "../RunControls";
+import { callRow, changePlan, changeRun, newIssueCall, planRow } from "./plan-fixture";
 import type { ChangePlan, ChangeRun, PlanRow } from "./run-api";
+import { resetKeptRun } from "./run-store";
 
 export const RUN_ROUTE = "/api/v2/going-runs/{id}";
 export const PAGE = "/projects/DEMO/issues";
@@ -62,20 +69,11 @@ export interface LineAsked {
   readonly words: string;
 }
 
-export interface Bar {
-  readonly answers: Map<string, Answer>;
-  readonly lineAnswer: { current: (words: string) => Promise<{ line: string }> };
-  readonly linesAsked: LineAsked[];
+export interface Bar extends StandIn {
   readonly onClose: Mock<() => void>;
   // The live feed starts again without its whole replay, as when the person loses a project:
   // the page reads each query again, a query read in the last second once that second is over.
   readonly readAll: () => Promise<void>;
-  readonly readFault: { current: unknown };
-  readonly readHold: { current: Promise<void> | undefined };
-  readonly reads: string[];
-  readonly runs: Map<string, ChangeRun>;
-  readonly sent: Sent[];
-  readonly streams: HeldStream[];
   readonly user: UserEvent;
   readonly reopen: (reopening?: Reopening) => void;
   readonly restore: () => void;
@@ -89,25 +87,59 @@ export function levelOf(body: unknown): RunLevel {
   return level === "fast" || level === "deep" ? level : "standard";
 }
 
+export function modeOf(body: unknown, saved: ApprovalMode = "ask"): ApprovalMode {
+  const mode = typeof body === "object" && body !== null ? Reflect.get(body, "mode") : undefined;
+  return mode === "ask" || mode === "auto_review" ? mode : saved;
+}
+
 export function wordsOf(body: unknown): string {
   const words = typeof body === "object" && body !== null ? Reflect.get(body, "words") : "";
   return typeof words === "string" ? words : "";
 }
 
-export function openBar({
-  asks = false,
-  canAnswer = asks,
-  canChange = true,
-  capabilityAfter,
-  hits = [],
-}: {
+export interface StandInOptions {
+  // The answer of the person's saved approval mode; by default the mode savedMode names.
+  readonly approvalMode?: () => Promise<{ readonly mode: ApprovalMode }>;
   readonly asks?: boolean;
   readonly canAnswer?: boolean;
   readonly canChange?: boolean;
   readonly capabilityAfter?: Promise<void>;
   readonly hits?: readonly SearchResult[];
-} = {}): Bar {
-  const runs = new Map<string, ChangeRun>();
+  // What each run that POST /api/v2/going-runs makes holds beside its level, mode and words.
+  readonly made?: Partial<ChangeRun>;
+  readonly saved?: readonly ChangeRun[];
+  // The approval mode the person saved: a run whose start names none takes it.
+  readonly savedMode?: ApprovalMode;
+}
+
+// The server that the bar's and the panel's tests talk to: it records each write with its send
+// key, makes a run for each start, answers a stop, and reads the runs it holds.
+export interface StandIn {
+  readonly answers: Map<string, Answer>;
+  readonly lineAnswer: { current: (words: string) => Promise<{ line: string }> };
+  readonly linesAsked: LineAsked[];
+  readonly readFault: { current: unknown };
+  readonly readHold: { current: Promise<void> | undefined };
+  readonly reads: string[];
+  readonly runs: Map<string, ChangeRun>;
+  readonly search: Mock<typeof api.search>;
+  readonly sent: Sent[];
+  readonly streams: HeldStream[];
+  readonly stopStandIn: () => void;
+}
+
+export function standInServer({
+  approvalMode,
+  asks = false,
+  canAnswer = asks,
+  canChange = true,
+  capabilityAfter,
+  hits = [],
+  made = {},
+  saved = [],
+  savedMode = "ask",
+}: StandInOptions = {}): StandIn {
+  const runs = new Map<string, ChangeRun>(saved.map((run) => [run.id, run]));
   const sent: Sent[] = [];
   const readFault: { current: unknown } = { current: undefined };
   const readHold: { current: Promise<void> | undefined } = { current: undefined };
@@ -117,9 +149,15 @@ export function openBar({
       "POST /api/v2/going-runs",
       (body) => {
         const id = `run-${runs.size + 1}`;
-        const made = changeRun({ id, level: levelOf(body), words: wordsOf(body) });
-        runs.set(id, made);
-        return made;
+        const run = changeRun({
+          id,
+          ...made,
+          level: levelOf(body),
+          mode: modeOf(body, savedMode),
+          words: wordsOf(body),
+        });
+        runs.set(id, run);
+        return run;
       },
     ],
   ]);
@@ -165,7 +203,7 @@ export function openBar({
   const lineAnswer: {
     current: (words: string) => Promise<{ line: string; decided: boolean; file_second?: boolean }>;
   } = {
-    current: () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such route" })),
+    current: (words) => Promise.resolve(standInLine(words)),
   };
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer([...hits]));
   const spies = [
@@ -176,6 +214,9 @@ export function openBar({
         : capabilityAfter.then(() => capability)
     ),
     spyOn(api, "getNewIssueSettings").mockResolvedValue({ label: "", session: "" }),
+    spyOn(api, "getApprovalMode").mockImplementation(
+      approvalMode ?? (() => Promise.resolve({ mode: savedMode }))
+    ),
     spyOn(api, "nameGoingLine").mockImplementation((async (input: {
       readonly context: unknown;
       readonly words: string;
@@ -206,13 +247,33 @@ export function openBar({
       const answerRead = () => {
         const run = runs.get(params.id ?? "");
         return run === undefined
-          ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
+          ? Promise.reject(new ApiError(404, { code: "GOING_RUN_NOT_FOUND", error: "no such run" }))
           : Promise.resolve(structuredClone(run));
       };
       return readHold.current === undefined ? answerRead() : readHold.current.then(answerRead);
     }) as typeof api.get),
   ];
   const held = holdStreams();
+  return {
+    answers,
+    lineAnswer,
+    linesAsked,
+    readFault,
+    readHold,
+    reads,
+    runs,
+    search,
+    sent,
+    stopStandIn: () => {
+      for (const spy of spies) spy.mockRestore();
+      held.readStream.mockRestore();
+    },
+    streams: held.reads,
+  };
+}
+
+export function openBar(options: StandInOptions = {}): Bar {
+  const server = standInServer(options);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
   const signIn = (login: string) =>
@@ -231,17 +292,12 @@ export function openBar({
     );
   let view = palette();
   return {
-    answers,
-    lineAnswer,
-    linesAsked,
+    ...server,
     onClose,
     readAll: async () => {
       await act(async () => refreshQueries(queryClient));
       await tick(MIN_REFETCH_INTERVAL_MS + 200, 50);
     },
-    readFault,
-    readHold,
-    reads,
     reopen: ({ forgetReads = false, login, path }: Reopening = {}) => {
       view.unmount();
       if (forgetReads) queryClient.removeQueries({ queryKey: ["going-run"] });
@@ -249,21 +305,17 @@ export function openBar({
       view = palette(path);
     },
     restore: () => {
-      for (const spy of spies) spy.mockRestore();
-      held.readStream.mockRestore();
+      server.stopStandIn();
       view.unmount();
       queryClient.clear();
     },
-    runs,
     searchAgain: async (found) => {
-      search.mockResolvedValue(searchAnswer([...found]));
+      server.search.mockResolvedValue(searchAnswer([...found]));
       await act(async () => {
         await queryClient.invalidateQueries({ queryKey: ["search"] });
       });
       await flush();
     },
-    sent,
-    streams: held.reads,
     user: userOnFakeClock(),
   };
 }
@@ -292,13 +344,13 @@ export function statusNow(): HTMLElement {
   return found;
 }
 
-export function writes(bar: Bar, method: string, path: string): readonly unknown[] {
+export function writes(bar: StandIn, method: string, path: string): readonly unknown[] {
   return bar.sent
     .filter((one) => one.method === method && one.path === path)
     .map((one) => one.body);
 }
 
-export function runOf(bar: Bar, id: string): ChangeRun {
+export function runOf(bar: StandIn, id: string): ChangeRun {
   const run = bar.runs.get(id);
   if (run === undefined) throw new Error(`no run ${id}`);
   return run;
@@ -306,15 +358,25 @@ export function runOf(bar: Bar, id: string): ChangeRun {
 
 let eventId = 0;
 
-export async function give(bar: Bar, run: string, name: string, data: unknown): Promise<void> {
-  const stream = bar.streams
-    .filter((one) => one.path === `/api/v2/going-runs/${run}/events`)
-    .at(-1);
-  if (stream === undefined) throw new Error(`no stream reads ${run}`);
+// Sends the event to each reader of the run's events that is still open, as the server does: a
+// reader that the page closed takes nothing.
+export async function give(bar: StandIn, run: string, name: string, data: unknown): Promise<void> {
+  const readers = bar.streams.filter((one) => one.path === `/api/v2/going-runs/${run}/events`);
+  if (readers.length === 0) throw new Error(`no stream reads ${run}`);
   eventId += 1;
-  await act(async () =>
-    stream.give(`id: ${eventId}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`)
-  );
+  const frame = `id: ${eventId}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+  let given = 0;
+  await act(async () => {
+    for (const reader of readers) {
+      try {
+        reader.give(frame);
+        given += 1;
+      } catch {
+        // The page closed this reader.
+      }
+    }
+  });
+  if (given === 0) throw new Error(`no open stream reads ${run}`);
   await flush();
 }
 
@@ -366,7 +428,7 @@ export async function pressRepeatedEnter(target: HTMLElement): Promise<void> {
   await flush();
 }
 
-export function runsStarted(bar: Bar): readonly unknown[] {
+export function runsStarted(bar: StandIn): readonly unknown[] {
   return bar.sent
     .filter((sent) => sent.method === "POST" && sent.path === "/api/v2/going-runs")
     .map((sent) =>
@@ -380,25 +442,221 @@ export function planFoot(): HTMLElement {
   return found;
 }
 
-export const comment = planRow(0, {
-  after: { body: "Keep the handle in view." },
-  before: {},
-  class: "text",
-  fields: ["comment"],
-  tool: "dispatch_comment",
-});
+export const comment = callRow(
+  0,
+  "POST",
+  "/api/v2/issues/DEMO-15/comments",
+  [
+    { editable: false, in: "path", label: "issue", name: "key", type: "string", value: "DEMO-15" },
+    {
+      editable: true,
+      in: "body",
+      label: "comment",
+      name: "body",
+      type: "string",
+      value: "Keep the handle in view.",
+    },
+  ],
+  { issue: "DEMO-15", says: "Comment on: issue DEMO-15; comment Keep the handle in view." }
+);
 
-export const message = planRow(1, {
-  after: {
-    body: "Put the back-link first.",
-    delivery: "aside",
-    session: "session-1",
-    to: "Architect of DEMO-15",
-  },
-  before: {},
-  class: "send",
-  fields: ["message"],
-  leaves: "sent",
-  tool: "dispatch_send_to_agent",
-  undoable: false,
-});
+export const message = callRow(
+  1,
+  "POST",
+  "/api/v2/issues/DEMO-15/messages",
+  [
+    { editable: false, in: "path", label: "issue", name: "key", type: "string", value: "DEMO-15" },
+    {
+      editable: true,
+      in: "body",
+      label: "message",
+      name: "body",
+      type: "string",
+      value: "Put the back-link first.",
+    },
+  ],
+  {
+    issue: "DEMO-15",
+    leaves: "sent",
+    says: "Message on: issue DEMO-15; message Put the back-link first.",
+    undoable: false,
+  }
+);
+
+// The page the panel's tests open, and another page to move to.
+export const SHELL_PAGE = "/issues/DEMO-1";
+
+export const OTHER_PAGE = "/issues/DEMO-7";
+
+export interface Shell extends StandIn {
+  readonly onBarClose: () => void;
+  readonly restore: () => void;
+  readonly signIn: () => void;
+  readonly user: UserEvent;
+}
+
+function ShellPage(): ReactNode {
+  const location = useLocation();
+  return (
+    <main data-testid="page" id="main-content">
+      <h1>{location.pathname}</h1>
+      <input aria-label="A field on the page" />
+    </main>
+  );
+}
+
+function ShellView({
+  bar,
+  onBarClose,
+}: {
+  readonly bar: boolean;
+  readonly onBarClose: () => void;
+}): ReactNode {
+  const [barOpen, setBarOpen] = useState(bar);
+  return (
+    <>
+      <Routes>
+        <Route element={<ShellPage />} path="*" />
+      </Routes>
+      <Link to={OTHER_PAGE}>Another page</Link>
+      <button onClick={() => setBarOpen(true)} type="button">
+        Open the bar
+      </button>
+      <SearchPalette
+        onClose={() => {
+          setBarOpen(false);
+          onBarClose();
+        }}
+        open={barOpen}
+      />
+      {usePanelOpen() ? <SidePanel /> : null}
+      <GoingOnPage barOpen={barOpen} onOpen={() => setBarOpen(true)} />
+    </>
+  );
+}
+
+// The page with the bar, the side panel and the page's own run parts, on the same stand-in server.
+export function openShell({
+  asks = true,
+  bar = true,
+  canChange = true,
+  path = SHELL_PAGE,
+  saved = [],
+  savedMode = "ask",
+  signedIn = true,
+  tab = new Map(),
+}: {
+  readonly asks?: boolean;
+  readonly bar?: boolean;
+  readonly canChange?: boolean;
+  readonly path?: string;
+  readonly saved?: readonly ChangeRun[];
+  readonly savedMode?: ApprovalMode;
+  readonly signedIn?: boolean;
+  readonly tab?: ReadonlyMap<string, string>;
+} = {}): Shell {
+  resetPanel();
+  for (const [key, value] of tab) window.sessionStorage.setItem(key, value);
+  const server = standInServer({
+    asks,
+    canChange,
+    made: { issues: ["DEMO-7", "DEMO-10"], line: "ask" },
+    saved,
+    savedMode,
+  });
+  const pageReads = [
+    spyOn(api, "getIssue").mockRejectedValue(
+      new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "no such issue" })
+    ),
+    spyOn(api, "getIssueSummary").mockImplementation((key: string) =>
+      Promise.resolve({
+        key,
+        project: "DEMO",
+        status: "in_progress",
+        title: `The issue ${key}`,
+      } as Awaited<ReturnType<typeof api.getIssueSummary>>)
+    ),
+  ];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  const signedInAs = { event_head: "0", kind: "user" as const, login: ASKER };
+  if (signedIn) queryClient.setQueryData(whoAmIQuery().queryKey, signedInAs);
+  const heldWho = signedIn
+    ? undefined
+    : spyOn(api, "whoAmI").mockImplementation(() => new Promise(() => undefined));
+  const onBarClose = jest.fn(() => {});
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <ShellView bar={bar} onBarClose={onBarClose} />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    ...server,
+    onBarClose,
+    restore: () => {
+      server.stopStandIn();
+      for (const spy of pageReads) spy.mockRestore();
+      heldWho?.mockRestore();
+      view.unmount();
+      queryClient.clear();
+      resetPanel();
+      resetKeptRun();
+    },
+    signIn: () => act(() => void queryClient.setQueryData(whoAmIQuery().queryKey, signedInAs)),
+    user: userOnFakeClock(),
+  };
+}
+
+export function panel(): HTMLElement {
+  return screen.getByTestId("going-side-panel");
+}
+
+export function panelBox(): HTMLTextAreaElement {
+  const found = screen.getByRole("textbox", { name: "Ask the command bar" });
+  if (!(found instanceof HTMLTextAreaElement)) throw new Error("the panel box is not a textarea");
+  return found;
+}
+
+export function searchBox(): HTMLTextAreaElement {
+  const found = screen.getByRole("combobox", { name: "Search" });
+  if (!(found instanceof HTMLTextAreaElement)) throw new Error("the search box is not a textarea");
+  return found;
+}
+
+export async function typeInBar(shell: Shell, words: string): Promise<void> {
+  await shell.user.click(searchBox());
+  await shell.user.paste(words);
+  await tick(600, 50);
+}
+
+export async function answered(server: StandIn, run: string, text: string): Promise<void> {
+  await give(server, run, "reply", { text });
+  server.runs.set(run, {
+    ...runOf(server, run),
+    finished_at: "2026-12-28T20:00:10Z",
+    state: "done",
+  });
+  await give(server, run, "end", { reason: "", state: "done" });
+}
+
+export async function planned(server: StandIn, run: string, plan: ChangePlan): Promise<void> {
+  server.runs.set(run, { ...runOf(server, run), plan, state: "waiting" });
+  await give(server, run, "plan", { plan: plan.plan, state: plan.state });
+  await tick(700, 100);
+}
+
+// The body of each start the server was sent.
+export function startsSent(server: StandIn): readonly unknown[] {
+  return writes(server, "POST", "/api/v2/going-runs");
+}
+
+// The send key of each start the server was sent.
+export function startKeys(server: StandIn): readonly (string | undefined)[] {
+  return server.sent
+    .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")
+    .map((one) => one.key);
+}

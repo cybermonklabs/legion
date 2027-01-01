@@ -1,4 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { COMPACT_SECONDARY } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
@@ -27,7 +28,6 @@ import {
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
@@ -62,7 +62,7 @@ const TONES = {
     meta: textMutedOnSelectedCard,
     quote: textSecondaryOnSurface,
     reason: textSecondaryOnSurface,
-    secondary: secondaryButtonCompact,
+    secondary: COMPACT_SECONDARY,
   },
   page: {
     failed: pageFailedText,

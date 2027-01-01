@@ -118,6 +118,27 @@ func carryID(next, live *Node, named map[string]int) {
 	next.Attrs = next.Attrs.withID(id)
 }
 
+func keepBlockIDs(doc, live *Node, kept map[int]string) {
+	if doc == nil || live == nil || len(kept) == 0 {
+		return
+	}
+	holders := make(map[string]*Node, len(live.Children))
+	for _, block := range live.Children {
+		if id, stored := storedBlockID(block); stored {
+			holders[id] = block
+		}
+	}
+	taken := blockIDCounts(doc)
+	for index, id := range kept {
+		holder := holders[id]
+		if index < 0 || index >= len(doc.Children) || holder == nil || holder.Type != doc.Children[index].Type {
+			continue
+		}
+		carryID(doc.Children[index], holder, taken)
+		taken[id]++
+	}
+}
+
 func UnchangedUploadedBlock(next, live *Node) bool {
 	return equalNodeMarks(stripAnchorMarksShared(next), stripAnchorMarksShared(live), unchangedWrittenAttrs, sameWrittenMark)
 }
@@ -125,7 +146,16 @@ func UnchangedUploadedBlock(next, live *Node) bool {
 func unchangedWrittenAttrs(n, o *Node) bool {
 	nAttrs, oAttrs := n.Attrs, o.Attrs
 	nAttrs.carried, oAttrs.carried = nil, nil
+	nAttrs.Core, oAttrs.Core = withoutEditorName(nAttrs.Core), withoutEditorName(oAttrs.Core)
 	return unchangedAttrs(&Node{Type: n.Type, Attrs: nAttrs}, &Node{Type: o.Type, Attrs: oAttrs}, false)
+}
+
+func withoutEditorName(core CoreAttrs) CoreAttrs {
+	if heading, named := core.(HeadingAttrs); named {
+		heading.ID = Attr[string]{}
+		return heading
+	}
+	return core
 }
 
 func sameWrittenMark(a, b Mark) bool {

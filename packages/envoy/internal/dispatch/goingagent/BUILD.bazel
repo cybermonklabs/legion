@@ -58,3 +58,12 @@ go_test(
         "@org_uber_go_goleak//:goleak",
     ],
 )
+
+filegroup(
+    name = "step_label_sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//packages/envoy/going/question:__pkg__"],
+)

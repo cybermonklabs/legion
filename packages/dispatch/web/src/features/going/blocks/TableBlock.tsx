@@ -18,6 +18,7 @@ import {
 import { PriorityValue } from "../../going/PriorityValue";
 import { issuePriorityOf } from "../../issue/issue-priority";
 import { ItemChip } from "../../refs/ItemChip";
+import { issueKeyPattern } from "../../refs/page-routes";
 import { buildReferencePath } from "../../refs/routes";
 import { type BlockOf, cellText, columnText, columnWords } from "./block-cells";
 
@@ -27,7 +28,7 @@ const SHORT_CELL = 24;
 
 const COLUMN_ROOM = 128;
 
-const ISSUE_KEY = /^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$/u;
+const ISSUE_KEY = new RegExp(`^${issueKeyPattern}$`, "u");
 
 function issueKeyOf(value: unknown): string | undefined {
   return typeof value === "string" && ISSUE_KEY.test(value) ? value : undefined;

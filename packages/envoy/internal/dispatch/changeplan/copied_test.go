@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -82,7 +83,7 @@ func TestAnAnswerToAnAskTakesItsRevisionFromTheAskAndItsOptionFromTheWords(t *te
 				reads:   map[string]string{askPath: tc.record},
 				notes:   &[]string{},
 			}, tc.prose)
-			outcome, err := PlanChosen(t.Context(), source, Request{Words: "answer the ask " + askID + ": for each person", Project: "DEMO"}, askCatalogue(t, askCopied()))
+			outcome, err := PlanChosen(t.Context(), source, Request{Words: "answer the ask " + askID + ": for each person", Page: going.Page{Project: "DEMO"}}, askCatalogue(t, askCopied()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -199,7 +200,7 @@ func TestAnUpdateThatChangesNoMemberAsksWhatShouldChange(t *testing.T) {
 				yes:     map[string]bool{"touch:" + tc.member: tc.touched},
 				notes:   &[]string{},
 			}, tc.prose)
-			outcome, err := PlanChosen(t.Context(), source, Request{Words: "change " + tc.id, Project: "DEMO"}, catalogue)
+			outcome, err := PlanChosen(t.Context(), source, Request{Words: "change " + tc.id, Page: going.Page{Project: "DEMO"}}, catalogue)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -243,26 +244,26 @@ func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneUnlessTheWordsMeanAno
 	for _, tc := range []struct {
 		name string
 		asks string
-		sure bool
+		fits float64
 		want string
 	}{
-		{"the issue's only ask, the model not sure", `{"items":[` + cert + `]}`, false, threaded},
-		{"the issue's only open ask, the model not sure", `{"items":[` + answered + `,` + cert + `]}`, false, threaded},
-		{"two open asks the words do not tell apart", `{"items":[` + other + `,` + cert + `]}`, false, unthreaded},
-		{"the issue's only ask, which the model says the words do not mean", `{"items":[` + cert + `]}`, true, unthreaded},
-		{"the issue's only open ask, which the model says the words do not mean", `{"items":[` + answered + `,` + cert + `]}`, true, unthreaded},
+		{"the issue's only ask, which the words describe", `{"items":[` + cert + `]}`, 0.85, threaded},
+		{"the issue's only open ask, which the words describe", `{"items":[` + answered + `,` + cert + `]}`, 0.85, threaded},
+		{"two open asks the words do not tell apart", `{"items":[` + other + `,` + cert + `]}`, 0.85, unthreaded},
+		{"the issue's only ask, which does not fit what the words say", `{"items":[` + cert + `]}`, 0.05, unthreaded},
+		{"the issue's only open ask, which does not fit what the words say", `{"items":[` + answered + `,` + cert + `]}`, 0.05, unthreaded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			source := hearing(scripted{
 				issues:  map[string]Issue{"OPS-9": {Key: "OPS-9", Project: "OPS", Title: "Rotate the certificates"}},
 				choices: map[string]string{"route": reply, "path:key": "OPS-9", "value:ask_id": none},
-				unsure:  map[string]bool{"value:ask_id": !tc.sure},
+				scores:  map[string]float64{"said:value:ask_id": 0.9, "fits:value:ask_id": tc.fits},
 				yes:     map[string]bool{"touch:ask_id": true},
 				reads:   map[string]string{"/api/v2/issues/OPS-9/asks": tc.asks},
 				notes:   &[]string{},
 			}, `{"body":"`+said+`"}`)
-			request := Request{Words: "reply on the cert ask that production waits until the freeze ends on Nov 23", Project: "OPS", Issue: "OPS-9", Path: "/issues/OPS-9"}
+			request := Request{Words: "reply on the cert ask that production waits until the freeze ends on Nov 23", Page: going.Page{Project: "OPS", Issue: "OPS-9", Path: "/issues/OPS-9"}}
 			outcome, err := PlanChosen(t.Context(), source, request, catalogue)
 			if err != nil {
 				t.Fatal(err)

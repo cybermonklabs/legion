@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { changePlan, planRow } from "../plan-card/plan-fixture";
+import { callRow, changePlan, commentCall, planRow } from "../plan-card/plan-fixture";
 import { drawnRows, rowPlace } from "./plan-places";
 
 test("a field change is drawn at the issue it changes", () => {
@@ -19,11 +19,6 @@ test("a claim change is drawn at the issue it claims", () => {
     item: "DEMO-3",
   });
   expect(rowPlace(row)).toEqual({ item: "DEMO-3", kind: "item" });
-});
-
-test("a follow of an ask is drawn at its issue", () => {
-  const row = planRow(0, { after: { following: true }, class: "link", issue: "DEMO-9" });
-  expect(rowPlace(row)).toEqual({ item: "DEMO-9", kind: "item" });
 });
 
 test("a new issue under a parent is drawn under that parent", () => {
@@ -46,24 +41,42 @@ test("a new issue with no parent is drawn in its project", () => {
   expect(rowPlace(row)).toEqual({ kind: "project", project: "DEMO" });
 });
 
-test("a document change is drawn at the document it changes", () => {
-  const row = planRow(0, {
-    after: { diff: "@@", summary: "It renames the fields.", title: "spec.md" },
-    class: "document",
-    issue: "DEMO-15",
-    item: "artifact-7",
-  });
+test("a change to a document's text is drawn at the document it changes", () => {
+  const row = callRow(0, "POST", "/api/v2/artifacts/artifact-7/edits", [
+    { editable: false, in: "path", name: "id", type: "string", value: "artifact-7" },
+    { editable: false, in: "body", name: "ops", value: [{ find: "Old.", with: "New." }] },
+    {
+      editable: true,
+      in: "body",
+      name: "summary",
+      type: "string",
+      value: "It renames the fields.",
+    },
+  ]);
   expect(rowPlace(row)).toEqual({ artifact: "artifact-7", kind: "document" });
 });
 
+test("a comment on a document leaves its text alone, so it is drawn on no page", () => {
+  const row = callRow(0, "POST", "/api/v2/artifacts/artifact-7/comments", [
+    { editable: false, in: "path", name: "id", type: "string", value: "artifact-7" },
+    { editable: true, in: "body", name: "body", type: "string", value: "Looks right." },
+  ]);
+  expect(rowPlace(row)).toBeUndefined();
+});
+
 test("a message to an agent is drawn on no page, so the plan card alone holds it", () => {
-  const row = planRow(0, { class: "send", issue: "DEMO-15", item: "DEMO-15" });
+  const row = callRow(
+    0,
+    "POST",
+    "/api/v2/issues/DEMO-15/messages",
+    [{ editable: true, in: "body", name: "body", type: "string", value: "Look at the board." }],
+    { issue: "DEMO-15", undoable: false }
+  );
   expect(rowPlace(row)).toBeUndefined();
 });
 
 test("a comment is drawn on no page, so the plan card alone holds it", () => {
-  const row = planRow(0, { class: "text", fields: ["comment"], item: "DEMO-15" });
-  expect(rowPlace(row)).toBeUndefined();
+  expect(rowPlace(commentCall)).toBeUndefined();
 });
 
 test("every ticked row of a plan that waits is drawn", () => {

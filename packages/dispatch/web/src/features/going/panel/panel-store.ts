@@ -3,7 +3,7 @@ import { pageStorage, readEntry, removeEntry, shape } from "../../writes/tab-sto
 import type { RunPlace } from "../plan-card/run-api";
 import type { KeptRun } from "../plan-card/run-store";
 import type { RunLine } from "../plan-card/usePlanBar";
-import type { RunLevel } from "../RunControls";
+import type { ApprovalMode, RunLevel } from "../RunControls";
 
 export type PanelWidth = "side" | "wide";
 
@@ -12,6 +12,7 @@ export interface PanelAsk {
   readonly kind: "ask";
   readonly level: RunLevel;
   readonly line: RunLine;
+  readonly mode: ApprovalMode | undefined;
   readonly place: RunPlace;
   readonly words: string;
 }
@@ -139,11 +140,14 @@ export function panelOpen(): boolean {
 export function askInPanel({
   level = "standard",
   line,
+  mode,
   place,
   words,
 }: {
   readonly level?: RunLevel | undefined;
   readonly line: RunLine;
+  // The mode that the asking bar's control shows: its ModeNow's sent mode.
+  readonly mode: ApprovalMode | undefined;
   readonly place: RunPlace;
   readonly words: string;
 }): void {
@@ -151,7 +155,7 @@ export function askInPanel({
   told({
     ...state,
     open: true,
-    taking: { key: newSendKey(), kind: "ask", level, line, place, words },
+    taking: { key: newSendKey(), kind: "ask", level, line, mode, place, words },
   });
 }
 

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `POST /api/v2/artifacts/{id}/block-edits` keeps the id of each block that an edit replaces with
+  one block of the same type, as the command bar's direct edit of a document does. Before, each
+  edited block took a new id, so what hangs on the id, such as a comment or a link to the block,
+  lost it. A block that an edit splits, merges or replaces with a block of another type still takes
+  a new id, and a block that no edit names keeps its id as before.
+time: 2027-01-01T03:40:40Z
+custom:
+    Issue: INFRA-1588

@@ -25,6 +25,23 @@ func (p *planner) values(asked intent) error {
 	return p.fieldValues(asked)
 }
 
+func (p *planner) routedValue(field string) (string, bool) {
+	if p.grouped || len(p.targets) != 1 {
+		return "", false
+	}
+	for _, operation := range operations {
+		if operation.id != field {
+			continue
+		}
+		for _, member := range operation.rows {
+			if value, routed := p.request.Routed[member]; routed {
+				return value, true
+			}
+		}
+	}
+	return "", false
+}
+
 func (p *planner) answerID(field, key string) string {
 	if p.grouped {
 		key = group
@@ -34,18 +51,18 @@ func (p *planner) answerID(field, key string) string {
 
 func (p *planner) sharedQuestions(asked intent, key, subject string, named []string) map[string]agentloop.Question {
 	questions := map[string]agentloop.Question{}
-	if asked.fields["status"] {
+	if _, routed := p.routedValue("status"); asked.fields["status"] && !routed {
 		statuses := map[string]string{unchanged: "`request` does not ask to change the status."}
 		for _, status := range model.IssueStatuses {
 			statuses[status] = statusMeaning[status]
 		}
 		questions["status:"+key] = choice(statuses, "Which status does `request` ask %s to have after the change? To start it means in_progress, to close it means done, and to reopen it without a named status means todo.", subject)
 	}
-	if asked.fields["priority"] {
+	if _, routed := p.routedValue("priority"); asked.fields["priority"] && !routed {
 		questions["priority:"+key] = choice(with(priorityOptions(), unchanged, "`request` does not ask to change the priority."),
 			"Which priority does `request` ask %s to have after the change?", subject)
 	}
-	if asked.fields["assignee"] {
+	if _, routed := p.routedValue("assignee"); asked.fields["assignee"] && !routed {
 		questions["assignee:"+key] = choice(with(p.personOptions("Nobody: there is to be no assignee."), unchanged, "`request` does not ask to change the assignee."),
 			"Who does `request` ask to be the assignee of %s after the change?", subject)
 	}
@@ -56,7 +73,7 @@ func (p *planner) sharedQuestions(asked intent, key, subject string, named []str
 		}
 		questions["due:"+key] = choice(days, "Today is %s. Which due date does `request` ask %s to have?", p.request.Now.Format("Monday 2006-01-02"), subject)
 	}
-	if asked.fields["parent"] {
+	if _, routed := p.routedValue("parent"); asked.fields["parent"] && !routed {
 		parents := with(p.relatives(key), unchanged, "`request` does not ask to move it under another issue.")
 		parents[none] = "No parent: `request` asks to take it out from under its parent."
 		questions["parent:"+key] = choice(parents, "Under which issue does `request` ask to put %s?", subject)
@@ -193,10 +210,10 @@ func (p *planner) wordLabel(found answers, key string, named []string, decide fu
 	return wordLabelled(answer), nil
 }
 
-func (p *planner) labelsAdded(asked intent, found answers, written []string, named []string, state func([]string) map[string]any) (map[string][]string, error) {
+func (p *planner) labelsAdded(asked intent, found answers, written []string, named []string, state func([]string) map[string]any) (map[string][]string, []string, error) {
 	adding := map[string][]string{}
 	if !asked.fields["label_add"] {
-		return adding, nil
+		return adding, nil, nil
 	}
 	var keys []string
 	decides := map[string]func(map[string]agentloop.Question) (answers, error){}
@@ -215,20 +232,20 @@ func (p *planner) labelsAdded(asked intent, found answers, written []string, nam
 		keys = append(keys, key)
 		labels, err := p.namedLabels(found, key, named, decides[id])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		adding[id] = labels
 	}
 	for _, labels := range adding {
 		if len(labels) != 0 {
-			return adding, nil
+			return adding, nil, nil
 		}
 	}
 	for _, key := range keys {
 		id := p.answerID("add", key)
 		label, err := p.wordLabel(found, key, named, decides[id])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if label != "" {
 			adding[id] = []string{label}
@@ -236,16 +253,20 @@ func (p *planner) labelsAdded(asked intent, found answers, written []string, nam
 	}
 	for _, labels := range adding {
 		if len(labels) != 0 {
-			return adding, nil
+			return adding, nil, nil
 		}
 	}
-	if len(keys) == 0 {
-		return adding, nil
+	return adding, keys, nil
+}
+
+func (p *planner) askLabel(asked intent, unlabelled []string) error {
+	if len(unlabelled) == 0 || (len(p.changes) != 0 || p.beside) && asked.odds["label_add"] <= clearly {
+		return nil
 	}
 	if p.grouped {
-		return nil, ask("Which label should I add to these issues?")
+		return ask("Which label should I add to these issues?")
 	}
-	return nil, ask("Which label should I add to %s?", listed(keys))
+	return ask("Which label should I add to %s?", listed(unlabelled))
 }
 
 func (p *planner) ownQuestions(asked intent, key string) map[string]agentloop.Question {
@@ -330,8 +351,13 @@ func (p *planner) fieldValues(asked intent) error {
 			return err
 		}
 	}
+	for _, operation := range operations[1:] {
+		if value, routed := p.routedValue(operation.id); routed {
+			found[p.answerID(operation.id, p.targets[0])] = agentloop.Decision{Choice: value, Confidence: 1}
+		}
+	}
 	written := p.inWritingOrder(found)
-	adding, err := p.labelsAdded(asked, found, written, named, state)
+	adding, unlabelled, err := p.labelsAdded(asked, found, written, named, state)
 	if err != nil {
 		return err
 	}
@@ -353,7 +379,10 @@ func (p *planner) fieldValues(asked intent) error {
 			return err
 		}
 	}
-	return p.statusRows(found, written, func(_, to string) bool { return to == "done" })
+	if err := p.statusRows(found, written, func(_, to string) bool { return to == "done" }); err != nil {
+		return err
+	}
+	return p.askLabel(asked, unlabelled)
 }
 
 func (p *planner) rolesDiffer(asked intent) bool {

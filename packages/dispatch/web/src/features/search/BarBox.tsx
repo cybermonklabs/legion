@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, Kbd } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, type RefObject, useId, useRef } from "react";
 
 import { Chip } from "../../components/Chip";
@@ -24,10 +24,14 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import type { BarHint } from "../going/plan-card/usePlanBar";
+import { RunControls, type RunControlsModel } from "../going/RunControls";
 import { scopeWords } from "./bar-scope";
 import type { BarScopeChip } from "./useBarScope";
 
 const FILTER_WORD = "Filters";
+
+const NO_CHIPS: readonly FilterChip[] = [];
 
 const SIDE = "flex min-h-[30px] shrink-0 items-center gap-1 self-start touch-floor:min-h-11";
 
@@ -63,8 +67,8 @@ function ScopeChip({
 }): ReactNode {
   const words = (
     <span data-testid="search-scope" id={describes}>
-      <span className="sr-only">Acting on {chip.scope.lead}</span>
-      {chip.scope.name}
+      <span className="sr-only">Acting on </span>
+      {scopeWords(chip.scope)}
     </span>
   );
   if (chip.widen === undefined) {
@@ -95,13 +99,13 @@ function ScopeChip({
 }
 
 export interface BarBoxProps {
-  readonly chips: readonly FilterChip[];
-  readonly combobox: {
+  readonly chips?: readonly FilterChip[];
+  readonly combobox?: {
     readonly activeId: string | undefined;
     readonly controls: string;
     readonly expanded: boolean;
   };
-  readonly filter: FilterTriggerProps | undefined;
+  readonly filter?: FilterTriggerProps | undefined;
   readonly inputRef: RefObject<HTMLTextAreaElement | null>;
   readonly label: string;
   readonly onChange: (value: string) => void;
@@ -113,7 +117,7 @@ export interface BarBoxProps {
 }
 
 export function BarBox({
-  chips,
+  chips = NO_CHIPS,
   combobox,
   filter,
   inputRef,
@@ -158,18 +162,22 @@ export function BarBox({
       )}
       {/* biome-ignore lint/plugin/native-control: the command bar's box is a combobox whose text runs to several lines; the shared Textarea takes no combobox role, no active option and no class to sit in the bar's frame. */}
       <textarea
-        aria-activedescendant={combobox.activeId}
-        aria-controls={combobox.controls}
+        {...(combobox === undefined
+          ? {}
+          : {
+              "aria-activedescendant": combobox.activeId,
+              "aria-controls": combobox.controls,
+              "aria-expanded": combobox.expanded,
+              "data-control": CONTROL.searchBox,
+              role: "combobox",
+            })}
         aria-describedby={scope === undefined ? undefined : scopeId}
-        aria-expanded={combobox.expanded}
         aria-label={label}
         className={`max-h-[calc(6lh+8px)] min-h-[30px] min-w-0 flex-1 resize-none overflow-y-auto px-2 py-1 text-sm leading-prose outline-none field-sizing-content touch-floor:py-3 ${bgTransparent} ${textPrimaryOnSurface}`}
-        data-control={CONTROL.searchBox}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={onKeyDown}
         placeholder={placeholder}
         ref={inputRef}
-        role="combobox"
         rows={1}
         spellCheck={false}
         value={value}
@@ -191,6 +199,34 @@ export function BarBox({
       )}
     </div>
   );
+}
+
+const HINT = `text-xs ${textMutedOnSurface}`;
+
+function EnterHint({ hint }: { readonly hint: BarHint }): ReactNode {
+  if (hint.enter === false) return hint.words;
+  return (
+    <>
+      <Kbd>Enter</Kbd> {hint.words}
+    </>
+  );
+}
+
+export function BoxFoot({
+  controls,
+  hint,
+}: {
+  readonly controls: RunControlsModel | undefined;
+  readonly hint: BarHint | undefined;
+}): ReactNode {
+  const said =
+    hint === undefined ? undefined : (
+      <span className={HINT} data-bar-hint="">
+        <EnterHint hint={hint} />
+      </span>
+    );
+  if (controls !== undefined) return <RunControls controls={controls} end={said} />;
+  return said === undefined ? null : <p className="mt-1 min-h-4 text-right">{said}</p>;
 }
 
 function FilterButton({

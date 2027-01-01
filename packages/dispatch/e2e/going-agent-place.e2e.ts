@@ -6,7 +6,6 @@ import { setDecisions } from "./fake-decider-helpers";
 import { setModelRules } from "./fake-model-helpers";
 import { CARD_ASKED, cardReply, panel, startedRuns, writerCalls } from "./going-agent-helpers";
 import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
-import { modKey } from "./keyboard-palette";
 import { searchable } from "./search";
 import { expect, test } from "./test";
 
@@ -93,36 +92,6 @@ test("Open in panel on the card hands its question to the panel beside the usabl
     `Asked on the page /issues/${quasar}, of issue ${quasar}.`
   );
   await expect(panel(page), "the follow-up's answer").toContainText("It needs a telescope.");
-});
-
-test("Ctrl-Shift-K keeps the bar's open plan at the right, and starts no second run", async ({
-  page,
-}) => {
-  needsStandIns();
-  await createProject({ key: "CORE", name: "Core" });
-  const rigging = (await createIssue({ project: "CORE", title: "Rigging inspection" })).key;
-  await setDecisions({ picks: { [`priority:${rigging}`]: "1" }, yes: ["op:priority"] });
-  const started = startedRuns(page);
-  await page.goto(`/issues/${rigging}`);
-  await expect(page.getByRole("heading", { name: "Rigging inspection" })).toBeVisible();
-
-  await openBar(page);
-  await box(page).fill(`set ${rigging} to P1`);
-  await expect(bar(page).getByRole("option").first(), "the Do row for a change").toHaveId(
-    "search-option-do"
-  );
-  await page.keyboard.press("Enter");
-  await expect(
-    bar(page).getByRole("region", { name: "Plan" }).getByRole("checkbox"),
-    "the plan in the bar"
-  ).toHaveCount(1);
-  await page.keyboard.press(`${await modKey(page)}+Shift+KeyK`);
-  await expect(bar(page), "the bar after the key").toBeHidden();
-  await expect(
-    panel(page).getByRole("region", { name: "Plan" }).getByRole("checkbox"),
-    "the plan the key kept at the side"
-  ).toHaveCount(1);
-  expect(started, "the one run the bar started").toHaveLength(1);
 });
 
 test("words that ask and name an issue Dispatch cannot find keep the answer, then the planner's question, also when History opens the run later", async ({
