@@ -618,6 +618,7 @@ order:
   `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
+  `pass person-nodes-fill` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -1106,13 +1107,15 @@ A wait that grows on `requests` while `dispatch_db_pool_in_use_conns` stands at 
 
 `envoy_dispatch_live_delivery_seconds` is a histogram of the time from an event's commit to its live delivery, labelled `path`: `socket`, a new event written to the live socket of a page that was subscribed when it was committed, or `bus`, an event that Envoy's bus took.
 It compares the clock of the server that committed the event with the clock of the server that delivered it, so keep the servers' clocks in step.
-A delivery counts above every bucket when the event's commit time did not arrive within 60 seconds, and `envoy_dispatch_live_delivery_unstamped_total` counts it too.
+A delivery counts above every bucket when the event's commit time did not arrive within 60 seconds, or before the server stopped, and `envoy_dispatch_live_delivery_unstamped_total` counts it too.
+A server can count such a delivery up to two minutes after it was made, so read both counts two minutes after the last delivery that you want to judge.
 Commit times are lost while a server's Postgres listener reconnects, so when that counter grows, the slow deliveries can have been fast.
 The commands `project-owner`, `migrate`, `backfill-block-ids`, `backfill-anchor-blocks`, `restore-answered-asks` and `convert-decisions` send no commit times, so deliveries of the events that they write can raise that counter too.
 `envoy_dispatch_live_delivery_untimed_total` counts the deliveries that the histogram lacks, labelled `path` and `reason`: `replay`, an event that committed before its page subscribed; `no_bus_answer`, an event whose last acknowledgement by the bus has no known time, because the bus refused its sends, an earlier attempt had made them, one of its deliveries settled with nothing sent, another was made or still to be made apart from it, as a person's Retry is, or a copy of it went through Envoy's role service, which does not say when the bus acknowledged it; or `before_commit`, a delivery that the clocks put before its commit.
 No live-delivery series counts an event that a page got no frame for because its subscription ended too far behind.
 During a rolling update from a version without this series, the old servers send no commit times, so read the series after the last old server has stopped.
 `envoy_dispatch_live_delivery_before_start_total` counts the deliveries of events older than the server's start whose commit time did not arrive, which are timed from the event's creation.
+Such an event counts as a `replay` instead when it was created before its page subscribed, so the events that a page missed during a restart do not count as slow deliveries.
 `envoy_dispatch_live_delivery_commit_stamps_abandoned_total` counts the commit times that a server could not send, labelled `reason`: `backlog_full` or `shutdown`.
 A scrape can miss a `shutdown` count, because the server counts it just before it exits: the log line `dispatch: stopped with commit times unsent` always reports it.
 A server that exits because its database stopped answering reports nothing.
@@ -1620,7 +1623,7 @@ What a reader sees while two servers are serving:
 
 - A document that a server of the earlier version removes or makes again during the rollout can
   leave this version's record of it out of step: `envoy-dispatch census --store` then names it
-  `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone`.
+  `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone`.
 - Once the rollout is done, run `envoy-dispatch backfill-graph-store`. It gives each run of the
   command bar recorded before this version its interaction node, and it clears each `gone` line.
 - A comment that a server of the earlier version writes during the rollout, and a document block
@@ -1755,11 +1758,11 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 141 | 51 |
-| `api,worker` or `all` | 141 | 51 |
+| `worker` or `rooms,worker` | 142 | 52 |
+| `api,worker` or `all` | 142 | 52 |
 
-All 51 lease callers run in `worker`.
-They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, and one for the search coverage report.
+All 52 lease callers run in `worker`.
+They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, and one for the object pass.
 The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
 The CI intake's three holds and renewals use six callers.
 The two take-over intakes use four for their holds and renewals, and the standalone CI record watch uses two for its hold and renewal when the delivery intake has no GitHub reader.
@@ -1890,6 +1893,7 @@ files and configuration that its servers will use:
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the copy of what messages say about their writers,
    the workflow step order fill, the workflow task attempt keys fill,
+   the `person_nodes` fill,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
    are outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -2278,6 +2282,13 @@ What most of the release passes leave, and how some of them fail:
 
   Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
 
+- The `person_nodes` fill writes the row of each node that a person wrote or received before the
+  table's triggers, and counts each comment among them in its hour of the person's list.
+  `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` would leave such a node out
+  without its row. It commits 250 rows at a time, and a run that stops halfway goes on from what is
+  missing. It logs how many rows it wrote, if it wrote any, ends with a vacuum of the tables, and
+  records a receipt in `release_pass_receipts` for this build. Where an earlier build has a receipt,
+  the pass writes no row and records this build's receipt alone.
 - The [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) is no release pass, but a data-only restore with the triggers on needs it once more.
   Such a restore can store a row before the item whose project the row takes.
   Most such rows stay closed, and the fill repairs them.
@@ -2506,7 +2517,8 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the rollback floor: an earlier build can leave text without its vector
+Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the rollback floor.
+A build before `legion-envoy-v80.1.0` reads and writes tables and columns that this version removes
 ([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
 A server of a release before `legion-envoy-v66.1.0` stores words joined by a `/` in a name as one word, so a search by one of them can miss the item until the item next changes under this version.
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
