@@ -1225,6 +1225,16 @@ type campaign struct {
 	handsOver     bool
 }
 
+// reachCluster gives the campaign the client of its state's cluster. It is called again once a resume's flags
+// have changed that state.
+func (c *campaign) reachCluster(deps campaignDeps) {
+	if deps.kube != nil {
+		c.kube = deps.kube(c.st.Config)
+		return
+	}
+	c.kube = kubeCampaignCluster{cfg: c.st.Config, dir: c.dir}
+}
+
 func (c *campaign) path(parts ...string) string {
 	return filepath.Join(append([]string{c.dir}, parts...)...)
 }
@@ -8831,6 +8841,7 @@ A common defect stays held until -first-passed.`)
 			return err
 		}
 		if *googleLater {
+			c.reachCluster(deps)
 			if err := c.takeGivenFlags(ctx); err != nil {
 				return err
 			}
@@ -9171,11 +9182,7 @@ A common defect stays held until -first-passed.`)
 			return err
 		}
 	}
-	if deps.kube != nil {
-		c.kube = deps.kube(c.st.Config)
-	} else {
-		c.kube = kubeCampaignCluster{cfg: c.st.Config, dir: c.dir}
-	}
+	c.reachCluster(deps)
 	c.bindRecall(c.st.Jobs)
 	err = c.run(ctx)
 	if errors.Is(err, errCampaignGoogle) || errors.Is(err, errCampaignHandOver) {
