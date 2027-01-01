@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,9 +20,12 @@ const (
 	scopeQuestionsTable  = "document_scope_questions"
 	startUnwrittenMost   = 500
 
-	searchUnwrittenMigration = 20261230080000
+	searchUnwrittenMigration   = 20261230080000
+	searchUnwrittenFirstSHA256 = "1af389aec8c233972fba23dc157218eba0856b0cb5f36d4164937b49ddf2d45a"
+	searchUnwrittenSHA256      = "d09c8fc9e38e845740e94e42fba4bf1f6d2899560142e735950fa1f8601f25c1"
 
-	startTablesPoll = 5 * time.Second
+	startTablesPoll      = 5 * time.Second
+	startTablesReadLimit = 5 * time.Minute
 )
 
 var (
@@ -66,22 +72,138 @@ func tablePresent(ctx context.Context, conn *pgx.Conn, table string) (bool, erro
 	return present, nil
 }
 
-func readUnwrittenBeforeWorker(context.Context, *pgx.Conn, *unwrittenRows) error { return nil }
+func checkUnwrittenText(ctx context.Context, conn *pgx.Conn, u *unwrittenRows) error {
+	var moved bool
+	err := conn.QueryRow(ctx, `select coalesce((select applied_checksum from public.schema_migrations where version = $1), ''), (select is_called from public.search_items_moved)`,
+		searchUnwrittenMigration).Scan(&u.MigrationSHA256, &moved)
+	switch {
+	case err != nil:
+		return fmt.Errorf("read which text of migration %d the database ran: %w", searchUnwrittenMigration, err)
+	case u.MigrationSHA256 != searchUnwrittenFirstSHA256 && u.MigrationSHA256 != searchUnwrittenSHA256:
+		return fmt.Errorf("%w: migration %d is recorded with sha256 %q, which no release holds", errUnwrittenText, searchUnwrittenMigration, u.MigrationSHA256)
+	case !moved:
+		return fmt.Errorf("%w: search_items_moved stands where migration %d made it, so the text of legion-envoy-v79.2.0 to v79.5.0 ran and not that of v79.6.0, sha256 %s",
+			errUnwrittenText, searchUnwrittenMigration, searchUnwrittenSHA256)
+	}
+	return nil
+}
 
-func waitUnwritten(ctx context.Context, _ clock.Clock, conn *pgx.Conn, u *unwrittenRows, limit time.Duration) error {
+func countUnwritten(ctx context.Context, conn *pgx.Conn, u *unwrittenRows) error {
+	if err := conn.QueryRow(ctx, `select count(*), count(*) filter (where written >= pg_snapshot_xmax(pg_current_snapshot())) from public.`+searchUnwrittenTable).Scan(&u.Rows, &u.ForeignRows); err != nil {
+		return fmt.Errorf("count the rows of %s: %w", searchUnwrittenTable, err)
+	}
+	return nil
+}
+
+func readUnwrittenBeforeWorker(ctx context.Context, conn *pgx.Conn, u *unwrittenRows) error {
+	present, err := tablePresent(ctx, conn, searchUnwrittenTable)
+	if err != nil || !present {
+		return err
+	}
+	u.Table = true
+	if err := countUnwritten(ctx, conn, u); err != nil {
+		return err
+	}
+	u.FirstRows = u.Rows
+	if err := checkUnwrittenText(ctx, conn, u); err != nil {
+		return err
+	}
+	if u.ForeignRows > 0 {
+		return fmt.Errorf("%w: %d of its %d rows carry a transaction number that this server has not reached, so the search worker would never clear them; loadgen restore empties the table of the rows that came with a dump",
+			errUnwrittenForeign, u.ForeignRows, u.Rows)
+	}
+	return nil
+}
+
+func checkKeywordList(ctx context.Context, conn *pgx.Conn) error {
+	var filled, built bool
+	if err := conn.QueryRow(ctx, `select not owes or coalesce((select done from public.search_items_bm25_terms_fill), false),
+		not owes or coalesce((select indisvalid and indisready from pg_catalog.pg_index where indexrelid = to_regclass('public.search_items_bm25')), false)
+		from (select exists (select from public.search_items) as owes) items`).Scan(&filled, &built); err != nil {
+		return fmt.Errorf("read what the one keyword list reads: %w", err)
+	}
+	var lacks []string
+	if !filled {
+		lacks = append(lacks, "the fill of search_items_bm25_terms, the stored words of long texts, is not done (search_items_bm25_terms_fill)")
+	}
+	if !built {
+		lacks = append(lacks, "search_items_bm25, the index over every kind, is absent or not valid")
+	}
+	if len(lacks) > 0 {
+		return fmt.Errorf("%w: %s", errKeywordListLacks, strings.Join(lacks, "; "))
+	}
+	return nil
+}
+
+func emptyRestoredUnwritten(ctx context.Context, conn *pgx.Conn, logger *log.Logger) error {
+	present, err := tablePresent(ctx, conn, searchUnwrittenTable)
+	if err != nil || !present {
+		return err
+	}
+	tag, err := conn.Exec(ctx, `delete from public.`+searchUnwrittenTable)
+	if err != nil {
+		return fmt.Errorf("empty the restored %s: %w", searchUnwrittenTable, err)
+	}
+	logger.Printf("emptied %s of the %d rows that came with the dump: the restore built the keyword indexes after their rows", searchUnwrittenTable, tag.RowsAffected())
+	return nil
+}
+
+func waitUnwritten(ctx context.Context, clk clock.Clock, conn *pgx.Conn, u *unwrittenRows, limit time.Duration) error {
 	present, err := tablePresent(ctx, conn, searchUnwrittenTable)
 	if err != nil || !present {
 		return err
 	}
 	u.Table, u.Most, u.LimitS = true, startUnwrittenMost, limit.Seconds()
-	if err := conn.QueryRow(ctx, `select count(*) from public.`+searchUnwrittenTable).Scan(&u.Rows); err != nil {
-		return fmt.Errorf("count the rows of %s: %w", searchUnwrittenTable, err)
+	end := clk.Now().Add(limit)
+	for first := true; ; first = false {
+		if err := countUnwritten(ctx, conn, u); err != nil {
+			return err
+		}
+		if first {
+			u.FirstRows = u.Rows
+			if u.NotWaited == "" {
+				if err := checkUnwrittenText(ctx, conn, u); err != nil {
+					return err
+				}
+				if err := checkKeywordList(ctx, conn); err != nil {
+					return err
+				}
+			}
+		}
+		now := clk.Now().UTC()
+		switch {
+		case u.NotWaited != "":
+			return nil
+		case u.Rows <= startUnwrittenMost:
+			u.ReachedAt = &now
+			if u.WorkerStartedAt != nil {
+				u.SinceWorkerStartS = new(now.Sub(*u.WorkerStartedAt).Seconds())
+			}
+			return nil
+		case !now.Before(end):
+			return fmt.Errorf("%w: %s holds %d rows after %s, above the %d at which a load may start, so the search worker has not cleared them",
+				errSearchUnwritten, searchUnwrittenTable, u.Rows, limit, startUnwrittenMost)
+		}
+		if err := clk.Sleep(ctx, min(startTablesPoll, end.Sub(now))); err != nil {
+			return err
+		}
 	}
-	u.FirstRows = u.Rows
-	return nil
 }
 
-func readScopeQuestions(context.Context, *pgx.Conn) scopeQuestionsRows { return scopeQuestionsRows{} }
+func readScopeQuestions(ctx context.Context, conn *pgx.Conn) scopeQuestionsRows {
+	ctx, cancel := context.WithTimeout(ctx, startTablesReadLimit)
+	defer cancel()
+	var q scopeQuestionsRows
+	var err error
+	if q.Table, err = tablePresent(ctx, conn, scopeQuestionsTable); err == nil && q.Table {
+		err = conn.QueryRow(ctx, `select count(*), count(q.artifact_id) from public.artifacts a
+			left join public.`+scopeQuestionsTable+` q on q.artifact_id = a.id where a.kind = 'doc'`).Scan(&q.Documents, &q.WithRow)
+	}
+	if err != nil {
+		q.Unread = err.Error()
+	}
+	return q
+}
 
 func runStartTables(args []string) error { return startTablesCommand(args, clock.Real()) }
 
@@ -169,6 +291,68 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 	return errors.Join(held, writeIndentedJSON(*out, rec))
 }
 
-func (unwrittenRows) text() string { return "" }
+func (u unwrittenRows) text() string {
+	switch {
+	case !u.Table:
+		return "the database has no " + searchUnwrittenTable + ", so nothing was waited for"
+	case u.NotWaited != "":
+		return fmt.Sprintf("%s held %d rows and nothing was waited for: %s", searchUnwrittenTable, u.Rows, u.NotWaited)
+	case u.ReachedAt == nil:
+		return fmt.Sprintf("%s still held %d rows after %.0f s, above %d", searchUnwrittenTable, u.Rows, u.LimitS, u.Most)
+	}
+	s := fmt.Sprintf("%s held %d rows, of %d at most, at %s", searchUnwrittenTable, u.Rows, u.Most, stampUTC(*u.ReachedAt))
+	if u.SinceWorkerStartS == nil {
+		return s
+	}
+	s += fmt.Sprintf(", %.0f s after the search worker's start", *u.SinceWorkerStartS)
+	if u.RowsBeforeWorker != nil {
+		s += fmt.Sprintf(", before which it held %d", *u.RowsBeforeWorker)
+	}
+	if u.FirstRows <= u.Most {
+		return s + " (so at the first read: the worker may have needed less)"
+	}
+	return s + fmt.Sprintf(" (%d at the first read)", u.FirstRows)
+}
 
-func startTablesText(string) []string { return nil }
+func (q *scopeQuestionsRows) text() string {
+	switch {
+	case q == nil:
+		return scopeQuestionsTable + " was not read"
+	case q.Unread != "":
+		return scopeQuestionsTable + " was not read: " + q.Unread
+	case !q.Table:
+		return "the database has no " + scopeQuestionsTable
+	case q.WithRow < q.Documents:
+		return fmt.Sprintf("%s is NOT FILLED: %d of %d documents have a row, so the server settles the other %d during the run", scopeQuestionsTable, q.WithRow, q.Documents, q.Documents-q.WithRow)
+	}
+	return fmt.Sprintf("%s is filled: each of the %d documents has a row", scopeQuestionsTable, q.Documents)
+}
+
+func startTablesText(dir string) []string {
+	rec, found, err := readStepFile[startTables](filepath.Join(dir, startTablesFile), "tables before the load", "a start-tables output", true)
+	switch {
+	case err != nil:
+		return []string{"tables before the load lost: " + err.Error()}
+	case !found:
+		return []string{"tables before the load lost: the run shipped no " + startTablesFile}
+	case rec.At.IsZero():
+		return []string{"tables before the load lost: the run's " + startTablesFile + " holds no reading"}
+	}
+	var lines []string
+	if rec.WorkerStart != nil {
+		lines = append(lines, "at the search worker's start "+rec.WorkerStart.text())
+	}
+	return append(lines, "before the load "+rec.Unwritten.text(), "before the load "+rec.ScopeQuestions.text())
+}
+
+func writeShapeStartTables(b *strings.Builder, sum shapesSummary) {
+	fmt.Fprintf(b, "\n## Tables that a run's server starts from\n\nWhere a run's server clears %s, its load starts once the table holds at most %d rows. "+
+		"Documents without a row in %s hold no run back: the server settles their questions beside the load. Neither changes a verdict. "+
+		"A search that reads the lists of each kind without a reason is no pass.\n\n"+
+		"| Shape | Run | Reading |\n| --- | --- | --- |\n", searchUnwrittenTable, startUnwrittenMost, scopeQuestionsTable)
+	for _, r := range sum.everyRun() {
+		for _, line := range r.run.StartTables {
+			fmt.Fprintf(b, "| %s | %s | %s |\n", r.name, r.run.Dir, strings.ReplaceAll(line, "|", "\\|"))
+		}
+	}
+}

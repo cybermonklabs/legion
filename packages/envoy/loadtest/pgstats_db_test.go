@@ -232,7 +232,7 @@ func TestSearchRecordsOfAWindowHoldTimesAndOutcomesWithNoWordsOrCaller(t *testin
 	if err := (&pgxStatsDB{conn: conn.Conn()}).searchRecords(ctx, at, at.Add(time.Hour), func(r []string) error { got = append(got, r); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"2026-12-20T07:00:00Z", "/api/v1/search", "words", "ok", "200", "", "81001", "42000", "embed 42000 ok;bm25_read 9000 ok;statement_helpers 66678 ok asked=4 opened=3"}; len(got) != 1 || !slices.Equal(got[0], want) {
+	if want := []string{"2026-12-20T07:00:00Z", "/api/v1/search", "words", "ok", "200", "", "81001", "42000", "embed 42000 ok;bm25_read 9000 ok;statement_helpers 66678 ok asked=4 opened=3", "ok", "", "", "false"}; len(got) != 1 || !slices.Equal(got[0], want) {
 		t.Errorf("the window's search records are %q, want one, %q", got, want)
 	}
 }
