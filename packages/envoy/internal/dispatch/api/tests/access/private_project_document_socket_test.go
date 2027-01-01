@@ -141,6 +141,9 @@ func TestTheCheckOfAnOpenDocumentCarriesItsRuleInItsStatement(t *testing.T) {
 	check("a document of the limited member's own agent", admitted(limitedReader, own), true)
 	check("a document of another person's agent, for a limited member", admitted(limitedReader, others), false)
 	check("a document of another person's agent, for a full member", admitted(apitest.UnlistedPerson, others), true)
+	hidden := documentOfHiddenAgent(t, rig)
+	check("a document of an agent of the private project, for a full member who is not on its list", admitted(apitest.UnlistedPerson, hidden), false)
+	check("a document of an agent of the private project, for the listed person", admitted(apitest.ListedPerson, hidden), true)
 
 	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
 	apitest.AccessWrite(t, rig.Database, "exchange the two persons on the private project's list", func(tx pgx.Tx) error {
@@ -173,6 +176,14 @@ func documentOfAgent(t *testing.T, rig *testserver.PrivateDocumentRig, session, 
 	`, session).Scan(&document); err != nil {
 		t.Fatalf("store a document of %s: %v", session, err)
 	}
+	return document
+}
+
+func documentOfHiddenAgent(t *testing.T, rig *testserver.PrivateDocumentRig) string {
+	t.Helper()
+	const agent = "an-agent-of-the-private-project"
+	document := documentOfAgent(t, rig, agent, apitest.BrokerTestPerson)
+	apitest.SeedSession(t, rig.Database, agent, apitest.PrivateTestProject)
 	return document
 }
 
@@ -470,9 +481,9 @@ func TestALimitedMemberEditsADocumentOfTheirProject(t *testing.T) {
 // TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject: the document socket of the private
 // project's document answers the unlisted person exactly as it answers a room no document has, and
 // opens for the owner, for the listed person and, on the public project's document, for the
-// unlisted person. A personal token is held to what the API lets it read: the owner's, which lists
-// no project, opens the public project's document and is answered on the private one as on a room
-// no document has.
+// unlisted person. A document of an agent of the private project answers each of them as its GET
+// does. A personal token is held to what the API lets it read: the owner's, which lists no project,
+// opens the public project's document and is answered on the private one as on a room no document has.
 func TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true})
@@ -500,6 +511,20 @@ func TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject(t *testing.T) {
 	} {
 		if status, body, _ := open(t, reader.room, as(reader.login)); status != http.StatusSwitchingProtocols {
 			t.Errorf("%s opens the document socket %d %s, want 101", reader.who, status, body)
+		}
+	}
+	ofHiddenAgent := documentOfHiddenAgent(t, rig)
+	for login, opens := range map[string]bool{apitest.UnlistedPerson: false, apitest.ListedPerson: true} {
+		read := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/artifacts/"+ofHiddenAgent, nil)
+		read.Header = as(login)
+		got := httptest.NewRecorder()
+		rig.Handler.ServeHTTP(got, read)
+		status, body, _ := open(t, ofHiddenAgent, as(login))
+		if opens && (got.Code != http.StatusOK || status != http.StatusSwitchingProtocols) {
+			t.Errorf("a document of an agent of the private project answers %s %d and its socket %d %s, want 200 and 101", login, got.Code, status, body)
+		}
+		if !opens && (got.Code != http.StatusNotFound || status != missingStatus || body != missing) {
+			t.Errorf("a document of an agent of the private project answers %s %d and its socket %d %s, want 404 and %d %s", login, got.Code, status, body, missingStatus, missing)
 		}
 	}
 	token := http.Header{"Authorization": {"Bearer " + apitest.MintPersonalToken(t, rig.Handler, apitest.BrokerTestPerson, "socket", nil).Token}}

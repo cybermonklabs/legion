@@ -3717,7 +3717,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It closes on a refusal and on no answer, so it sends nothing more ten seconds after its reader lost the project, and a database that does not answer for three seconds closes documents that nobody lost; their pages connect again.
   One statement reads the credential's access and judges the document by it (`socketProjectAccessSQL`, `internal/dispatch/api/documents/document_socket.go`), because no row policy holds the pool that it runs on.
   A document of a project goes by that project.
-  A document of an agent's conversation goes, for a limited member, by the rule of its `GET` (`access.DocumentClause`), when the socket opens, at each check and at each stored edit.
+  A document of an agent's conversation goes by the rule of its `GET` (`access.DocumentClause`), when the socket opens, at each check and at each stored edit.
 
 - Four of the merge bot's pages judge each pull request by `core.PullRequestSights` and by the rank that the merge bot recorded for it (`internal/dispatch/api/delivery/merge_bot_sight.go`); the fifth, `tree-checks`, holds numbers and heads alone.
   A link to a comment, a review or the files of a pull request counts as a link to it, there as in the GitHub proxy.

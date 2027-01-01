@@ -5,6 +5,7 @@ import (
 
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -54,7 +55,7 @@ func (s *Server) callerReadsRoom(ctx context.Context, caller model.Actor, room s
 	if project != "" {
 		return viewer.Reads(project), nil
 	}
-	if viewer.Open {
+	if access.SeesEveryRow(viewer) {
 		return true, nil
 	}
 	_, reads, err := core.ReadSightRow(ctx, s.Deps.Store.Pool, core.ProjectPathArtifact, core.StepPath{"id": room}, viewer)

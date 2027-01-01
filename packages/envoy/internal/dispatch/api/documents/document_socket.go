@@ -163,7 +163,6 @@ func (credential socketProjectCredential) canWriteRoom(ctx context.Context, q st
 
 var socketProjectAccessSQL = `
 	with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
-	select (` + access.OpenClause("current_viewer.arg") + ` and a.project_key is null)
-		or ` + access.DocumentClause("a", "current_viewer.arg") + `
+	select ` + access.DocumentClause("a", "current_viewer.arg") + `
 	from public.artifacts a cross join current_viewer
 	where a.id = $1`
