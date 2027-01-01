@@ -139,8 +139,13 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	return bot
 }
 
-// mergeBotStagingLeases is pool as the merge bot's StagingLeases.
+// mergeBotStagingLeases is pool as the merge bot's StagingLeases, or none where pool is nil: a nil
+// *store.LeasePool held in duty.Leases is not nil, so the start's check
+// (mergebot.Bot.CheckStagingLeases) would take it for a lease.
 func mergeBotStagingLeases(pool *store.LeasePool) duty.Leases {
+	if pool == nil {
+		return nil
+	}
 	return pool
 }
 
