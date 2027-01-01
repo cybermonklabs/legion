@@ -631,12 +631,16 @@ def replayed_changes(base, merge, paths):
     try:
         selected = closure_changes(base, merge, paths)
     except (ClosureError, OSError, subprocess.SubprocessError, UnicodeError) as error:
-        # One line: a line of go's error text that starts with :: would be a command to GitHub Actions.
-        reason = f"the template replay's Go closure is unknown, so it runs: {error}"
-        return True, [reason.replace("\r", "\\r").replace("\n", "\\n")]
+        return True, [f"the template replay's Go closure is unknown, so it runs: {error}"]
     if not selected:
         return False, []
     return True, ["the template replay's Go closure changes: " + ", ".join(selected)]
+
+
+def one_line(reason):
+    """reason on one line: a line of go's error text, or of a path, that starts with :: would be a command
+    to GitHub Actions in the log that prints it."""
+    return reason.replace("\r", "\\r").replace("\n", "\\n")
 
 
 def closure_changes(base, merge, paths):
@@ -664,7 +668,7 @@ def closure_changes(base, merge, paths):
 
 
 def plan(base, merge):
-    """Return (migrations, templates, reasons): which checks the merge needs, and why.
+    """Return (migrations, templates, reasons): which checks the merge needs, and why, each reason on one line.
 
     The template replay runs with the migration jobs: a pull request that adds a migration usually adds
     a store test of it, which the next release's replay runs over one more migration. It also runs alone
@@ -696,7 +700,7 @@ def plan(base, merge):
         replayed, closure = replayed_changes(base, merge, paths)
         reasons += closure
     templates = needed or replayed
-    return needed, templates, reasons
+    return needed, templates, [one_line(reason) for reason in reasons]
 
 
 def list_faults(merge):

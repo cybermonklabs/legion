@@ -1671,6 +1671,20 @@ class ReplayClosureTest(unittest.TestCase):
         self.assertIn("\\n::error::planted", reasons[-1])
         self.assertNotIn("\n", "".join(reasons))
 
+    def test_a_path_with_a_line_break_stays_on_one_line(self):
+        # Reviewer19718's R2-n2 of round 2: git diff -z names a path with a line break whole, and each
+        # reason that names it is printed.
+        planted = "a\n::error::planted.txt"
+        reasons = self.assertSelects(self.base, {STORE + "testdata/" + planted: "golden\n"})
+        self.assertIn("changes: " + STORE + "testdata/a\\n::error::planted.txt", reasons[-1])
+        self.assertNotIn("\n", "".join(reasons))
+        # The reasons for a change to the check and to migrations too.
+        self.repo.git("checkout", "-q", "--detach", self.base)
+        merge = self.repo.commit({CLOSURE_CHECKER + planted: "x\n", rollback.MIGRATIONS + planted: "x\n"}, "later")
+        migrations, templates, reasons = rollback.plan(self.base, merge)
+        self.assertEqual((True, True, 2), (migrations, templates, len(reasons)), reasons)
+        self.assertNotIn("\n", "".join(reasons))
+
     # Controls: what the closure does not hold selects nothing, and an import brings a package in.
 
     def test_a_closure_that_outlasts_its_limit_runs_the_template_replay(self):
