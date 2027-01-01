@@ -372,7 +372,10 @@ html[data-issue-page-drawn] {
     transform: translate(-50%, -50%);
   }
 
-  .ds-press-below :is(.ds-control, [data-head-assign] button):not([role="menu"] *)::before {
+  .ds-press-below
+    :is(.ds-control, [data-head-assign] button, button[data-ask-more]):not(
+      [role="menu"] *
+    )::before {
     top: calc(50% + 4px);
     z-index: var(--layer-rail-overlap);
   }
