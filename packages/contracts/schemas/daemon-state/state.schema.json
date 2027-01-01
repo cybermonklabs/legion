@@ -4081,6 +4081,35 @@
       },
       "type": "object"
     },
+    "RuntimeActorLocator": {
+      "required": [
+        "atespace",
+        "name",
+        "uid",
+        "role",
+        "roleGeneration"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "atespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "roleGeneration": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uid": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "RuntimeLocator": {
       "required": [
         "runtime",
@@ -4089,6 +4118,9 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "actor": {
+          "$ref": "#/definitions/RuntimeActorLocator"
+        },
         "claim": {
           "type": "string"
         },
