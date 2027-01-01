@@ -732,6 +732,16 @@ BROWSER_REAL_GROUPS = [
             "e2e/inbox-ask-card.e2e.ts",
         ],
     },
+    {
+        "seconds": 300,
+        "size": "large",
+        "specs": ["e2e/zz-listpane-0.e2e.ts"],
+    },
+    {
+        "seconds": 300,
+        "size": "large",
+        "specs": ["e2e/zz-listpane-1.e2e.ts"],
+    },
 ]
 
 BROWSER_STUB_GROUPS = [
