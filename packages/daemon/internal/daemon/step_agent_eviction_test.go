@@ -40,12 +40,12 @@ func overStepAgent(t *testing.T, keep bool) (workflow.StepAgent, *store.Store, c
 	onTheClaimsStore(sup, st, keep)
 	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-209", phase.Implementing))
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
-	life, err := st.OpenTreeLifecycle(ctx, "legion", "LEGION-209", treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, "legion", "LEGION-209", treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	machine, release, created, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209",
-		Issue: "LEGION-209", Role: claim.RoleTester, TreeEpoch: life.Epoch, State: supervise.StateWorking, Session: "ses-fixed",
+		Issue: "LEGION-209", Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses-fixed",
 		SessionFile: "/sessions/fixed.jsonl", Generation: 3})
 	if err != nil || !created {
 		t.Fatalf("keep=%t: create the tester's claim: created=%t err=%v", keep, created, err)
