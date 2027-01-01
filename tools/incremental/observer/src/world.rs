@@ -5170,7 +5170,9 @@ mod tests {
         let dir = |to: &std::path::Path| std::fs::create_dir(to).unwrap();
         let link = |to: &std::path::Path| std::os::unix::fs::symlink("two", to).unwrap();
         type Makes = fn(&std::path::Path);
-        let all: [(&str, &'static [c_long], &'static str, Option<Makes>, &str, bool); 9] = [
+        /// The line, its calls, the path in them, who comes before, what the line says, and whether that is a gap.
+        type Line = (&'static str, &'static [c_long], &'static str, Option<Makes>, &'static str, bool);
+        let all: [Line; 9] = [
             ("echo w >> n; cat n", OPENS, "n", None, "w", false),
             ("echo w >> n; cat n", OPENS, "n", Some(text), "Bw", true),
             ("echo w >> n; cat n", OPENS, "n", Some(empty), "w", false),
