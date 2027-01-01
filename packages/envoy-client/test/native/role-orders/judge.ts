@@ -727,6 +727,7 @@ export class RoleJudge {
     const isSoftNow = word?.isByForce === true && word.kind === "want" && !word.isEnded;
     const isForcedAgain = isSoftNow && this.free?.at === now && freeEpoch === undefined;
     if (isFoundAgain || (isForcedAgain && this.newest.who === NOBODY)) this.#goesSoftly(word);
+    if (word !== undefined && this.free?.at === now && freeEpoch !== undefined) word.isForced = false;
     return {
       isRefusal,
       isOfWord,

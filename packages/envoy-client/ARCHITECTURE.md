@@ -571,7 +571,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   `no_lease` is also the answer about a holder whom the session may not see, and then the refusal of the soft claim has no name.
   Only that refusal brings a claim by force without an epoch, one, and at once, also where the next soft claim has a pause.
   Where that one cannot go at once, or its answer is lost, the wish begins again with the `read`, and each further round waits for the growing pauses of a claim after a loss.
-  An answer that names another session, or another process of this one, makes the wish a soft one.
+  An answer that names another session, or another process of this one, makes the wish a soft one, but for one to a question from before the host's word.
   A refusal in the session's own name answers nothing, so the next soft claim stands for the wish by force too.
   Where the claim has to wait at that moment, a new `read` goes once the wait is over.
   Where that `read` names another session that keeps the role, the wish is over and the host hears `lost`.
@@ -581,6 +581,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   Such a claim that has no answer does not go again by force: a `read` goes, and where it finds nobody the claim after it is a soft one.
   The wish stays one by force all the same: where a later `read` answers `no_lease`, the refusal without a name brings one claim by force again.
   Where that `read` gives an epoch, such a refusal ends the wish, since the holder took the role after it.
+  The same holds for a `read` that gives an epoch while the soft claim waits.
   So is the claim after a `read` that names somebody with an older epoch while the session holds the role.
   A host that wants to take the role from its holder names the epoch that `holder` gave it.
 
