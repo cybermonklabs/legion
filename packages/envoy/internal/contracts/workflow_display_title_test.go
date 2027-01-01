@@ -9,7 +9,9 @@ import (
 
 const relayDisplayTitle = "Test exact targets · 0123456789abcdef"
 
-const displayTitleMaxBytes = len(`,"display_title":""`) + len(`\u003c`)*maxEnvelopeDisplayTitleRunes + len("…")
+const displayTitleCap = 256
+
+const displayTitleMaxBytes = 1558
 
 func TestAWorkflowEnvelopeCarriesItsRunsDisplayTitle(t *testing.T) {
 	t.Parallel()
@@ -48,7 +50,7 @@ func TestAWorkflowEnvelopeCarriesItsRunsDisplayTitle(t *testing.T) {
 
 func TestAWorkflowDisplayTitleIsCutAtItsOwnCap(t *testing.T) {
 	t.Parallel()
-	whole := strings.Repeat("界", maxEnvelopeDisplayTitleRunes)
+	whole := strings.Repeat("界", displayTitleCap)
 	for _, tc := range []struct {
 		name    string
 		title   any
@@ -99,7 +101,7 @@ func TestADisplayTitleAddsAtMostItsBoundToAWorkflowEnvelope(t *testing.T) {
 		return len(items[0].Payload)
 	}
 	without := payloadBytes(t, "")
-	long := maxEnvelopeDisplayTitleRunes + 1
+	long := displayTitleCap + 1
 	for _, tc := range []struct {
 		name  string
 		title string
@@ -128,7 +130,8 @@ func TestTheEnvelopeContractTableNamesTheDisplayTitlesCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := fmt.Sprintf("| `display_title` | `workflow_run.display_title` | %d runes, then `…` | %d |", maxEnvelopeDisplayTitleRunes, displayTitleMaxBytes)
+	bound := len(`,"display_title":""`) + len(`\u003c`)*maxEnvelopeDisplayTitleRunes + len("…")
+	row := fmt.Sprintf("| `display_title` | `workflow_run.display_title` | %d runes, then `…` | %d |", maxEnvelopeDisplayTitleRunes, bound)
 	if !strings.Contains(string(table), row) {
 		t.Fatalf("envelope-contracts.md holds no row starting %q", row)
 	}
