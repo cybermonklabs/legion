@@ -182,8 +182,18 @@ const SearchKeywordListRowsReachedForTest = SearchKeywordListRowsReached
 
 const SearchKeywordListReadOrderForTest = SearchKeywordListReadOrder
 
+var SearchAsOfIssueOfForTest = SearchAsOfIssueOf
+
+const SearchAsOfTextsOfProjectForTest = SearchAsOfTextsOfProject
+
+const SearchStepSecondConnForTest = SearchStepSecondConn
+
+const SearchStepWordsReadForTest = SearchStepWordsRead
+
+var MeaningWalkBreakEvenVectorsForTest = MeaningWalkBreakEvenVectors
+
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), core.SearchQueryParts{Words: true})
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), SearchQueryParts{Words: true})
 }
 
 func keywordListDepthsForTest(depths SearchKeywordListDepthsForTest) SearchKeywordListDepths {
@@ -618,7 +628,7 @@ var SearchTraceStartStatementForTest = (*SearchTrace).startStatement
 // SearchAsOfHeldWordsForTest is what a page's statement gets of the words that sql ranks: sql is
 // SearchAsOfWordsQueryForTest's text.
 func SearchAsOfHeldWordsForTest(ctx context.Context, q store.Queryer, sql string, parameters SearchParameters) (json.RawMessage, error) {
-	var words core.RankedWords
+	var words RankedWords
 	err := q.QueryRow(ctx, sql, searchAsOfWordsArguments(parameters)...).Scan(&words.Standing, &words.Bounds, &words.Documents, &words.Others)
 	return words.Encoded(), err
 }
