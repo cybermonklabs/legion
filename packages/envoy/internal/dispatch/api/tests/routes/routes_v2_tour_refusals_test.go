@@ -29,12 +29,12 @@ import (
 )
 
 var tourRefusals = map[string][]testserver.TourRefusal{
-	"POST /api/v2/people/{email}/passkey-links": {
-		{Name: "an unlisted email", Change: refusalPath("email", "unlisted@example.com"), Code: apicode.PasskeyLinkNotInvited},
+	"PATCH /api/v2/people/{email}": {
+		{Name: "a link for an unlisted email", Change: refusalPath("email", "unlisted@example.com"), Code: apicode.PasskeyLinkNotInvited},
 		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
-	},
-	"DELETE /api/v2/people/{email}/passkey-set": {
-		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
+		{Name: "no change named", Change: refusalBody("passkey_link", nil), Code: apicode.MemberInput},
+		{Name: "both changes named", Change: refusalBody("passkeys", nil), Code: apicode.MemberInput},
+		{Name: "passkeys that is not null", Change: refusalBody("passkeys", []any{}), Code: apicode.MemberInput},
 	},
 	"POST /api/v2/going-runs": {
 		{Name: "a personal token naming a session a broker token proved for another person", Change: refusalSessionOfAnotherPerson, Code: apicode.ActorSessionMismatch},

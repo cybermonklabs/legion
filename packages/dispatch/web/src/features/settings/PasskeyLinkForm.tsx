@@ -21,7 +21,7 @@ export function PasskeyLinkForm(): ReactNode {
     inline: true,
     mutationKey,
     label: (recipient: string) => `Passkey link for ${recipient}`,
-    method: "POST",
+    method: "PATCH",
     write: (recipient, bounds) => api.createPasskeyLink(recipient, bounds),
     onSettled: () => guard.release(),
   });

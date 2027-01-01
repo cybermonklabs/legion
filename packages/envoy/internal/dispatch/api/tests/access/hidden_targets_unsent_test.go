@@ -110,6 +110,7 @@ var sendsNothing = []string{
 	"PATCH /api/v2/me/marks: the narrowing dismissed",
 	"PATCH /api/v2/me/marks: the narrowing put back",
 	"PATCH /api/v2/me/marks: the narrowing read",
+	"PATCH /api/v2/people/{email}",
 	"PATCH /api/v2/priorities/{id}",
 	"POST /api/v2/agents/{session_id}/interrupts",
 	"POST /api/v2/agents/{session_id}/messages",

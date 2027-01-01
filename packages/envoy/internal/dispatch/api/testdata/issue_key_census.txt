@@ -1354,6 +1354,7 @@ issues.patchPriorityInput owner none
 issues.patchPriorityInput rank.after none
 issues.patchPriorityInput rank.before none
 issues.patchPriorityInput title none
+access.PatchPersonInput passkeys none decoded as null alone, else refused with 400 MEMBER_INPUT; holds no issue key
 access.PatchProjectV2Input actor.act.agent none
 access.PatchProjectV2Input actor.act.run none
 access.PatchProjectV2Input actor.act.scopes[] none
@@ -2134,6 +2135,7 @@ path marks/{kind} none
 path members/{email} none
 path messages/{id} none
 path nodes/{id} issue
+path people/{email} none
 path persons/{email} none
 path plans/{id} none
 path priorities/{id} none

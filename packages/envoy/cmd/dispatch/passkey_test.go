@@ -136,7 +136,7 @@ func TestAPasskeyLinkEnrollsTheInvitedEmail(t *testing.T) {
 		h := newPasskeyHarness(t)
 		const email = "known@outside.example"
 		h.exec(t, `insert into people (email) values ($1)`, email)
-		answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, "", uuid.NewString())
+		answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPatch, personPath(email), passkeyLinkBody, h.admin, "", uuid.NewString())
 		requirePasskeyStatus(t, answer, http.StatusConflict, "PASSKEY_LINK_NOT_INVITED")
 	})
 
@@ -396,7 +396,7 @@ func TestOnlyAnAdminMakesAPasskeyLink(t *testing.T) {
 	})
 	for _, caller := range refused {
 		t.Run(caller.name, func(t *testing.T) {
-			answer := caller.send(t, http.MethodPost, passkeyLinkPath(email))
+			answer := caller.send(t, http.MethodPatch, personPath(email))
 			if answer.status != caller.status || (caller.code != "" && answer.code() != caller.code) {
 				t.Fatalf("answered %s, want %d %s", answer, caller.status, caller.code)
 			}
@@ -420,11 +420,11 @@ func TestAPasskeyLinkIsNotYetAvailable(t *testing.T) {
 	const email = "listed@outside.example"
 	h.createProject(t, "INVITED", passkeyAdmin)
 	h.invite(t, "INVITED", email)
-	malformed := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, "", "not a key")
+	malformed := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPatch, personPath(email), passkeyLinkBody, h.admin, "", "not a key")
 	requirePasskeyStatus(t, malformed, http.StatusBadRequest, "KEY_INVALID")
 	before := h.count(t, "events", "")
 	key := uuid.NewString()
-	answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, "", key)
+	answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPatch, personPath(email), passkeyLinkBody, h.admin, "", key)
 	links, events := h.count(t, "passkey_links", email), h.count(t, "events", "")
 	var claimed int
 	if err := h.database.Pool.QueryRow(t.Context(), `select count(*) from request_keys where idempotency_key = $1`, key).Scan(&claimed); err != nil {
@@ -441,7 +441,7 @@ func TestAPasskeyLinkIsNotYetAvailable(t *testing.T) {
 	header.Set("Idempotency-Key", uuid.NewString())
 	header.Set("Dispatch-Invocation-Id", invocation)
 	header.Set("Dispatch-Invocation-Digest", strings.Repeat("7", 64))
-	stepped := passkeyRequestWith(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, header)
+	stepped := passkeyRequestWith(t, h.process, passkeyOrigin, http.MethodPatch, personPath(email), passkeyLinkBody, h.admin, header)
 	var bound int
 	if err := h.database.Pool.QueryRow(t.Context(), `select count(*) from request_invocations where invocation_id = $1`, invocation).Scan(&bound); err != nil {
 		t.Fatal(err)
@@ -450,6 +450,17 @@ func TestAPasskeyLinkIsNotYetAvailable(t *testing.T) {
 		t.Fatalf("the mint as an invocation's step answered %d %s and left %d invocations and %d new request keys; want 409 RESTRICTED_MEMBER_UNAVAILABLE and none",
 			stepped.status, stepped.code(), bound, keys-keysBefore)
 	}
+	// passkeys null is no link, so it runs while links are not yet available, under its request key.
+	deleteKey := uuid.NewString()
+	deleted := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPatch, personPath(email), passkeysEndBody, h.admin, "", deleteKey)
+	if err := h.database.Pool.QueryRow(t.Context(), `select count(*) from request_keys where idempotency_key = $1`, deleteKey).Scan(&claimed); err != nil {
+		t.Fatal(err)
+	}
+	if deleted.status != http.StatusOK || claimed != 1 {
+		t.Fatalf("passkeys null while links are not yet available answered %s and kept %d request keys; want 200 and its key", deleted, claimed)
+	}
+	repeated := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPatch, personPath(email), passkeysEndBody, h.admin, "", deleteKey)
+	requirePasskeyStatus(t, repeated, http.StatusConflict, "KEY_COMMITTED")
 }
 
 func TestNoPasskeyLinkForAnUninvitedEmail(t *testing.T) {
@@ -465,7 +476,7 @@ func TestNoPasskeyLinkForAnUninvitedEmail(t *testing.T) {
 	} {
 		email := row.email
 		t.Run(row.name, func(t *testing.T) {
-			answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, "", uuid.NewString())
+			answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPatch, personPath(email), passkeyLinkBody, h.admin, "", uuid.NewString())
 			requirePasskeyStatus(t, answer, http.StatusConflict, "PASSKEY_LINK_NOT_INVITED")
 			if links := h.count(t, "passkey_links", email); links != 0 || strings.Contains(string(answer.body), "/enroll") {
 				t.Fatalf("the refusal %s wrote %d links, want no link", answer, links)
@@ -748,9 +759,16 @@ func TestAPasskeyWithoutUserVerificationIsRefused(t *testing.T) {
 	})
 }
 
-func passkeyLinkPath(email string) string {
-	return "/api/v2/people/" + url.PathEscape(email) + "/passkey-links"
+// personPath is PATCH /api/v2/people/{email}, which takes one change in each request:
+// passkeyLinkBody makes the email's enrollment link, and passkeysEndBody deletes its passkeys.
+func personPath(email string) string {
+	return "/api/v2/people/" + url.PathEscape(email)
 }
+
+const (
+	passkeyLinkBody = `{"passkey_link":{}}`
+	passkeysEndBody = `{"passkeys":null}`
+)
 
 func (h *passkeyHarness) credentials(t *testing.T, email string) [][]byte {
 	t.Helper()

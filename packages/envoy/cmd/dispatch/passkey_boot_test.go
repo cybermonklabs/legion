@@ -166,15 +166,12 @@ func TestPasskeyRoutesAnswerWithNoSetting(t *testing.T) {
 					}
 				}
 			}
-			for _, route := range []struct{ method, path string }{
-				{http.MethodPost, "/api/v2/people/" + email + "/passkey-links"},
-				{http.MethodDelete, "/api/v2/people/" + email + "/passkey-set"},
-			} {
-				answer := passkeyRequest(t, process, origin, route.method, route.path, "{}", nil, "", uuid.NewString())
+			for _, body := range []string{passkeyLinkBody, passkeysEndBody} {
+				answer := passkeyRequest(t, process, origin, http.MethodPatch, personPath(email), body, nil, "", uuid.NewString())
 				media, _, err := mime.ParseMediaType(answer.header.Get("Content-Type"))
 				if answer.status != http.StatusUnauthorized || answer.code() != "NO_IDENTITY" || err != nil || media != "application/problem+json" {
-					t.Errorf("no credential: %s %s answered %s as %q (%v), want 401 NO_IDENTITY as application/problem+json, the refusal media its OpenAPI path declares",
-						route.method, route.path, answer, answer.header.Get("Content-Type"), err)
+					t.Errorf("no credential: PATCH %s %s answered %s as %q (%v), want 401 NO_IDENTITY as application/problem+json, the refusal media its OpenAPI path declares",
+						personPath(email), body, answer, answer.header.Get("Content-Type"), err)
 				}
 			}
 			if mode == "dev_sign_in" {
