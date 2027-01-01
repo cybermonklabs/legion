@@ -1,4 +1,4 @@
-"""held2.py <rows> <out dir> start|stop db=<database> table=<public table> [hands=4]: holds a table in the shared buffers (its rows, its outside part, all their indexes) while a lane runs.
+"""held3.py <rows> <out dir> start|stop db=<database> table=<public table, partitioned or not> [hands=4] [outside=no]: holds a table in the shared buffers (its rows, its outside part, all their indexes; with outside=no the rows and their indexes alone) while a lane runs.
 start: reads the whole table in, then leaves as many processes as it has hands. Each touches all of its pages again and again with no pause, so that the server puts out other pages first. One more process counts every 15 s how much is held. It prints how many blocks the table has and how many of them are held.
 stop: prints what the shared buffers hold now, for the table and for all the rest, and how many rounds the process made; then ends it. It fails if at any count under 99 in 100 of the table's blocks were held."""
 import os, re, signal, subprocess, sys, time, urllib.parse as u
@@ -8,8 +8,8 @@ def psql(s, **k):
     r = subprocess.run(['psql', dsn, '-XAtq', '-F', ' ', '-v', 'ON_ERROR_STOP=1'], input=s, capture_output=True, text=True, **k)
     if r.returncode: sys.exit('PROVES NOTHING: ' + r.stderr.strip()[-300:])
     return r.stdout.strip()
-PARTS = f"""with t as (select oid, reltoastrelid as o from pg_class where oid = 'public.{table}'::regclass),
-parts as (select oid, 'rows' as part from t union all select o, 'outside' from t where o <> 0 union all select indexrelid, case when indrelid = t.oid then 'indexes' else 'index of outside' end from pg_index, t where indrelid in (t.oid, t.o))"""
+PARTS = f"""with t as (select c.oid, {'0::oid' if a.get('outside') == 'no' else 'c.reltoastrelid'} as o from pg_class c where c.oid in (select relid from pg_partition_tree('public.{table}'::regclass) where isleaf union select oid from pg_class where oid = 'public.{table}'::regclass and relkind = 'r')),
+parts as (select oid, 'rows' as part from t union all select o, 'outside' from t where o <> 0 union all select indexrelid, case when indrelid = t.oid then 'indexes' else 'index of outside' end from pg_index, t where indrelid = t.oid or (indrelid = t.o and t.o <> 0))"""
 HELD = PARTS + """, h as (select relfilenode, count(*) as n from pg_buffercache where reldatabase = (select oid from pg_database where datname = current_database()) and relforknumber = 0 group by 1)
 select p.part, sum(pg_relation_size(p.oid) / 8192)::bigint, coalesce(sum(h.n), 0)::bigint from parts p left join h on h.relfilenode = pg_relation_filenode(p.oid) group by 1 order by 1;"""
 def held():
