@@ -43,6 +43,11 @@ const experiment = (await import("./surfaces/experiment/index")).default;
 const overview = (await import("./surfaces/overview/index")).default;
 const timeline = (await import("./surfaces/timeline/index")).default;
 const { App } = await import("./app");
+// The Overview's work card loads its chart when it first draws, and that load reads about 800
+// ECharts files. It loads here, after the DOM registration as the surfaces do (a static import
+// would load it first, and ZRender reads the browser globals as it loads), so the first row that
+// draws the Overview does not read them in its time.
+await import("./surfaces/overview/completions");
 const registry = createSurfaceRegistry([experiment, overview, timeline]);
 const fixture = await overviewFixture();
 afterAll(() => fixture.close());
