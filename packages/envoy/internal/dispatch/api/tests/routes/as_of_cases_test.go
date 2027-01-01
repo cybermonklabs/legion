@@ -150,6 +150,7 @@ func TestACaseIsReadInTheVariantsOfItsOwnParameters(t *testing.T) {
 	row := testserver.MadeUpRows(&api.ServerForTest{Server: &core.Server{}})[0]
 	ofIssue := row.Cases["issue"]
 	ofIssue.Entry.Query = struct {
+		AsOf  string `query:"as_of"`
 		Order string `query:"order" enum:"newest,oldest"`
 	}{}
 	row.Cases["issue"] = ofIssue
