@@ -159,7 +159,7 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now(), StopRow: StopRow}
+	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now()}
 	var (
 		pause store.Pause
 		asked []store.PauseStopClaim

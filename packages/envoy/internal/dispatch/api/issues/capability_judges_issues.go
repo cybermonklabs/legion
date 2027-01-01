@@ -30,7 +30,60 @@ var (
 	_ = core.DeclareCapabilityJudge("POST /api/v2/issues", func(s *core.Server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 		return Of(s).judgeIssueCreate(ctx, q, caller, step)
 	}, apiaccess.JudgeReadsTargets)
+	_ = core.DeclareCapabilityJudge("POST /api/v2/issues/{key}/close", func(s *core.Server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+		return Of(s).judgeIssueClose(ctx, q, caller, step)
+	})
 )
+
+func issueCloseWriterOf(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (core.IssueWriter, error) {
+	if !core.ClosesAsItsPerson(caller.Human, caller.Actor) {
+		return issuekit.IssueWriterOf(ctx, q, caller, nil)
+	}
+	person, err := core.ActingPersonOf(ctx, q, caller.Actor, step.Decoded.SessionSent())
+	if err != nil {
+		return core.IssueWriter{}, err
+	}
+	return caller.Writing(person.Recorded()), nil
+}
+
+func (s *Server) judgeIssueClose(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	key := step.Path.PathValue("key")
+	writer, err := issueCloseWriterOf(ctx, q, caller, step)
+	if err != nil {
+		return nil, err
+	}
+	request, err := core.AdmitIssueClose(ctx, q, key, step.Decoded.Body.(core.IssueCloseInput), writer)
+	if err != nil {
+		return nil, err
+	}
+	if request.Record != nil {
+		return core.RuleAtCallOf(apicode.CloseRequestReused, "a repeated request_id answers the record of its first close, which the call returns"), nil
+	}
+	before, err := issuekit.Of(s.Server).LoadIssue(ctx, q, key)
+	if err != nil {
+		return nil, err
+	}
+	if request.AlreadyClosed(before) {
+		return nil, nil
+	}
+	if request.Expected != int64(before.LastSeq) {
+		return nil, core.Errorf(apicode.CloseRevisionStale, "%s", core.CloseRevisionStaleReason(before, request.Expected))
+	}
+	children, err := issuekit.OpenChildren(ctx, q, key)
+	if err != nil {
+		return nil, err
+	}
+	if len(children) > 0 {
+		reason, _ := core.CloseChildReason(key, children, request.Sees)
+		return nil, core.Errorf(apicode.CloseChildOpen, "%s", reason)
+	}
+	if request.Reason != "" {
+		return core.RuleAtCallOf(apicode.ParentStatusConflict, "a close with a reason cancels what verification finds unfinished, and writes the issue's "+
+			"status through the shared status write, which checks the parent-status rule under the issue's lock"), nil
+	}
+	return core.RuleAtCallOf(apicode.CloseCheckPending, "the close reads the issue's pull requests, delivery, checks, defects and asks under its lock, "+
+		"on GitHub-derived state that only the call reads"), nil
+}
 
 func originalIssueReferencesReadable(ctx context.Context, q core.Queryer, caller core.RuleCaller, parent string, waits core.IssueWaitsInput) error {
 	if parent != "" {
