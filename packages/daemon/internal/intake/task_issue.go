@@ -1233,11 +1233,8 @@ func walkTaskIssueRawRange(ctx context.Context, read func(context.Context, strin
 			if err := json.Unmarshal(raw, &event); err != nil {
 				return err
 			}
-			if event.ID <= 0 || event.IssueKey != issue || event.Seq <= after {
+			if event.ID <= 0 || event.IssueKey != issue || event.Seq != after+1 {
 				return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
-			}
-			if event.Seq > after+1 {
-				return taskIssueHistoryGap{issue: issue, revision: after + 1}
 			}
 			after = event.Seq
 			if err := observe(raw, event); err != nil {
@@ -1245,7 +1242,7 @@ func walkTaskIssueRawRange(ctx context.Context, read func(context.Context, strin
 			}
 		}
 		if after < through && (!page.More || page.Last != after || after == start) {
-			return taskIssueHistoryGap{issue: issue, revision: after + 1}
+			return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
 		}
 	}
 	return nil
