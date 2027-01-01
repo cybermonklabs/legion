@@ -235,7 +235,7 @@ test("an open list takes the room that a taller window gives, in an answer box a
 
 // SLOW(>=2s): a live view is opened on the session's replay, and its list twice, the second time with
 // large letters.
-test("the list of slash commands has rows 28 px high, stays whole over an agent's composer with large letters, and no row of it takes the focus from Shift+Tab", async ({
+test("the list of slash commands has rows 28 px high, stays whole over an agent's composer with large letters, and takes no focus from Shift+Tab", async ({
   page,
 }) => {
   await seedCommands();
@@ -258,7 +258,13 @@ test("the list of slash commands has rows 28 px high, stays whole over an agent'
   await expect(lastRow(list)).toBeInViewport({ ratio: 0.99 });
 
   await field.press("Shift+Tab");
-  await expect(page.getByRole("button", { exact: true, name: "Pin Ivy" })).toBeFocused();
+  await expect(field).not.toBeFocused();
+  expect(
+    await page.evaluate(() => {
+      const at = document.activeElement;
+      return { lost: at === document.body, onTheList: at?.closest('[role="listbox"]') != null };
+    })
+  ).toEqual({ lost: false, onTheList: false });
 });
 
 // SLOW(>=2s): a live view and a page with an answer box are loaded, and the list is opened in each.

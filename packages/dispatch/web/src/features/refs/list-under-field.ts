@@ -2,6 +2,7 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 
 
 import { caretLine } from "../conversation/textarea-edit";
 import {
+  changeTheBoxRange,
   moveTheScroll,
   placeInView,
   placingRoom,
@@ -24,8 +25,10 @@ export function showInList(option: HTMLElement): void {
   const at = option.getBoundingClientRect();
   const top = list.getBoundingClientRect().top + list.clientTop;
   const bottom = top + list.clientHeight;
-  if (at.top < top) list.scrollTop -= top - at.top;
-  else if (at.bottom > bottom) list.scrollTop += at.bottom - bottom;
+  changeTheBoxRange(list, () => {
+    if (at.top < top) list.scrollTop -= top - at.top;
+    else if (at.bottom > bottom) list.scrollTop += at.bottom - bottom;
+  });
 }
 
 function isWhole(list: HTMLElement): boolean {

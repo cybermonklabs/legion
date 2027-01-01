@@ -110,6 +110,7 @@ export function readPresses(
           above[x] = hit !== null && control.contains(hit) ? (above[x] ?? 0) + 1 : 0;
         }
         for (let from = 0; from < across; from += 1) {
+          if ((above[from - 1] ?? 0) >= (above[from] ?? 0)) continue;
           let height = Number.POSITIVE_INFINITY;
           for (let to = from; to < across && height > 0; to += 1) {
             height = Math.min(height, above[to] ?? 0);
