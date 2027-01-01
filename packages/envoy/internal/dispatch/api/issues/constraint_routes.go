@@ -150,7 +150,7 @@ func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, inp
 		s.WriteHandlerError(w, r, constraintIssueMissing(r, err))
 		return
 	}
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginReasoningWrite(ctx, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
