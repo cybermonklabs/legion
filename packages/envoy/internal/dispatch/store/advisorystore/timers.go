@@ -582,10 +582,8 @@ func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 		for _, a := range p.attempts {
 			a.traced = true
 		}
-		for q, k := range p.keys {
-			if slices.Contains(data.Batch.QueuedQueries, q) {
-				k.attempt.traced = true
-			}
+		for _, k := range p.keys {
+			k.attempt.traced = true
 		}
 	}
 	return ctx
