@@ -774,7 +774,7 @@ _LEGION_CLI_RELEASE_TOOL = "//tools/legion-cli-release/cmd/legion-cli-release"
 # keep
 harness_test(
     name = "release_paths_test",
-    size = "medium",
+    size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         ".github/scripts",
