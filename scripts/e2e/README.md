@@ -29,6 +29,14 @@ each reads `kind_sandbox_captured`, `kind_sandbox_image` and `kind_broker_regist
 The one call that runs outside the script's shell is the token loop of `lib/kind-broker.sh`, a background shell of its own that waits for each of its calls the same way.
 `kind_sandbox_capture` sets that one variable, `kind_sandbox_captured`, not one its caller names, so the source scan of `lib/start-settings.test.ts` still knows which names each call binds; the caller copies the output before its next capture.
 
+## `answers-cursor.sh`
+
+A static recipient row is readable from its event's commit.
+Until the recipients' catch-up pass has passed a publication, an older outbox can still have added a recipient that the event's at-commit rows did not name.
+A cursor taken before that pass keeps the event unsettled and can name its item again on the next read.
+Before each read after a write, the driver therefore waits, 60 s at most, until the outbox has published every person's event of the five types and the catch-up cursor has passed each publication.
+It then reads with the same cursor until the change shows, 30 s at most, and only then requires the answer to be exactly that change.
+
 ## `approved-version-news.sh`
 
   one request names both documents, a root under `root-issues` gates `criteria` beside `spec`, one approval opens both rows, and a new Verification version closes one;
