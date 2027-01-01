@@ -342,16 +342,30 @@ func TestRocqSideNotRead(t *testing.T) {
 }
 
 func TestLeanReadRefusedShapes(t *testing.T) {
-	for _, name := range []string{"HashNumeralDef", "DotNumeralSuffix", "RefusedNumeral"} {
+	shapes := []string{"HashNumeralDef", "DotNumeralSuffix", "RefusedNumeral"}
+	refused := make(map[string]string, len(shapes))
+	for _, name := range shapes {
+		refused["Quartz/"+name+".lean"] = task3Task2File(t, name, "Witness.lean")
+	}
+	h := task3History(t, nil)
+	shapesSHA := h.remote.commitOn(h.base, factsAt(1), "Add the refused shapes", refused)
+	controlSHA := h.remote.commitOn(h.base, factsAt(2), "Add the accepted control", map[string]string{task3Witness: "def t := 1\n"})
+	rows := task3ReadRows(t, h, task3CLIConfig{}, task3Pair{h.base, shapesSHA}, task3Pair{h.base, controlSHA})
+	if len(rows[0].files) != len(shapes) {
+		t.Fatalf("want one file per shape, got %s", rows[0].Files)
+	}
+	for _, name := range shapes {
 		t.Run(name, func(t *testing.T) {
-			text := task3Task2File(t, name, "Witness.lean")
-			task3RefusedAddition(t, text, "lean_does_not_compile", task3CLIConfig{})
+			path := "Quartz/" + name + ".lean"
+			got := task3FindFile(t, rows[0], path)
+			if got.OldPath != "" || got.Status != "added" || got.Before != nil {
+				t.Fatalf("want %s added with a null before count, got %s", path, rows[0].Files)
+			}
+			task3RequireUncertain(t, rows[0], got, "after", "lean_does_not_compile")
 		})
 	}
 	t.Run("AcceptedControl", func(t *testing.T) {
-		h := task3History(t, nil)
-		row := task3Land(t, h, map[string]string{task3Witness: "def t := 1\n"}, task3CLIConfig{})
-		task3RequireAddedDecl(t, row, task3Witness, "def", "t", 0)
+		task3RequireAddedDecl(t, rows[1], task3Witness, "def", "t", 0)
 	})
 }
 
