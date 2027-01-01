@@ -494,8 +494,9 @@ type newsModel struct {
 	readsMu                     sync.Mutex
 	reads                       map[string]int
 	relaunches                  int64
-	// launchOwed says that the last read of the child's tasks started no launch, as for a worker holding the
-	// task of its entry, so the read once it holds nothing starts one.
+	// launchOwed says that the last read of the child's tasks left the reviewer's claim without the launch's
+	// delivery: it held the task of its entry, or the claim store refused the delivery's write after Dispatch
+	// confirmed the launch. The daemon's read of the tasks once the reviewer holds nothing starts it again.
 	launchOwed bool
 }
 

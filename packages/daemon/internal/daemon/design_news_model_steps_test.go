@@ -600,7 +600,7 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 	m.settle(worker)
 	after := worker.machine.Claim()
 	confirmed := board.confirmed.Load()
-	m.launchOwed = confirmed == 0
+	m.launchOwed = after.Pending == nil || after.Pending.TaskLaunch == nil || *after.Pending.TaskLaunch != launch.TaskLaunch
 	switch held := before.Pending; {
 	case err != nil:
 	case before.State == supervise.StateWorking || held != nil && held.TaskLaunch == nil && !held.Relaunch():
