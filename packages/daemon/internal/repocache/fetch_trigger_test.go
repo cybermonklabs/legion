@@ -306,7 +306,7 @@ func TestAReaderStillWaitingAtTipWaitIsToldTheCacheFetchesItsTip(t *testing.T) {
 		t.Fatalf("/healthz?tip= while the fetch of the tip runs past tipWait answered %d %+v, want 503, ready and fetching %s", status, health, moved)
 	}
 	release()
-	testwait.Eventually(t, "the check of what the fetch brought to end", func() bool { return checkedLine(c.log.all(), c.dir(), "since ") })
+	testwait.Eventually(t, "the check of what the fetch brought to end", func() bool { return checkedLines(c.log.all(), c.dir()) == 2 })
 	if status, health := c.askTip(t, moved); status != http.StatusOK || health.Head != moved || health.Fetching != "" {
 		t.Errorf("/healthz?tip= once the fetch and its history check ended answered %d %+v, want 200 at %s", status, health, moved)
 	}
