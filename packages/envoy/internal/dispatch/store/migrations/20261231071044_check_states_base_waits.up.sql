@@ -20,13 +20,14 @@
 -- (check_states_pull_base_moved, which 20270101031803_check_states_pull_base_moved binds), and a
 -- push that the merge window records to a branch other than the default one that an open pull
 -- request of the issue is on (check_states_wake_pushed_branch, delivery/window_facts.go).
+-- check_states_issue_moves counts these changes for each issue; the wake raises the count before
+-- it wakes the marks. It has no foreign key: a count takes no lock on the issue's row.
 --
 -- The wake passes over a mark that another transaction holds, so a write of the base never waits
--- for a settle. A settle that holds the mark is deleting it, and if it waits again, it compares the
--- base it read with the stored one after its commit; another wake that holds it drops its rows.
--- That comparison covers the base alone, so check_states_wake_issue also owes the issue again
--- (check_states_owe) while a mark of it is due: a settle of that mark may have read the pull
--- requests before the change and not yet stored its wait, and the new mark makes it settle again.
+-- for a settle. A settle that holds the mark is deleting it, and if it waits again, it compares
+-- after its commit what it read before it read the pull requests with what is stored: the base,
+-- and the issue's count of changes, which it reads for share so that it waits for a transaction
+-- that raised the count and has not committed. Another wake that holds the mark drops its rows.
 create table check_states_base_waits (
   mark bigint not null references check_states_owed (id) on delete cascade,
   repo text not null,
@@ -37,6 +38,13 @@ create table check_states_base_waits (
 create index check_states_base_waits_repo on check_states_base_waits (repo);
 
 grant select (mark, repo, chain) on check_states_base_waits to dispatch_reader;
+
+create table check_states_issue_moves (
+  issue_key text primary key,
+  moves bigint not null
+);
+
+grant select (issue_key, moves) on check_states_issue_moves to dispatch_reader;
 
 create function check_states_wake_base_wait(p_mark bigint) returns void
   language plpgsql set search_path = pg_catalog, public, pg_temp as $$
@@ -81,13 +89,12 @@ create function check_states_wake_issue(p_issue text) returns void
 declare
   parked bigint;
 begin
+  insert into check_states_issue_moves as counted (issue_key, moves) values (p_issue, 1)
+  on conflict (issue_key) do update set moves = counted.moves + 1;
   for parked in select distinct w.mark from check_states_base_waits w join check_states_owed o on o.id = w.mark
       where o.issue_key = p_issue order by w.mark loop
     perform check_states_wake_base_wait(parked);
   end loop;
-  if exists (select from check_states_owed where issue_key = p_issue and due_at <= clock_timestamp()) then
-    perform check_states_owe(p_issue);
-  end if;
 end $$;
 
 create function check_states_pull_base_moved() returns trigger

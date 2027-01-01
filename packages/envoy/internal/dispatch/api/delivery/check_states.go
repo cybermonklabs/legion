@@ -507,6 +507,9 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 			if err := c.wakeMovedBases(ctx, settled.parked, computed.baseWaits); err != nil {
 				return false, err
 			}
+			if err := c.wakeMovedPullRequests(ctx, settled.parked, issue, computed.baseWaits[0].moves); err != nil {
+				return false, err
+			}
 		}
 	}
 	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "events", settled.events, "heads", heads,
@@ -1594,6 +1597,20 @@ func (c *checkStatesSettler) wakeMovedBases(ctx context.Context, mark int64, wai
 				where stored.repo = seen.repo and stored.default_branch = seen.branch and stored.base_sha = seen.base))`,
 		mark, repos, branches, bases); err != nil {
 		return fmt.Errorf("wake the mark %d whose base moved before it was stored: %w", mark, err)
+	}
+	return nil
+}
+
+func (c *checkStatesSettler) wakeMovedPullRequests(ctx context.Context, mark int64, issue string, moves int64) error {
+	if _, err := duty.ExecFenced(ctx, c.pool, `
+		insert into check_states_issue_moves (issue_key, moves) values ($1, 0) on conflict (issue_key) do nothing`, issue); err != nil {
+		return fmt.Errorf("hold the count of moves of %s: %w", issue, err)
+	}
+	if _, err := duty.ExecFenced(ctx, c.pool, `
+		with counted as materialized (select moves from check_states_issue_moves where issue_key = $2 for share)
+		select check_states_wake_base_wait($1) where (select moves from counted) <> $3`,
+		mark, issue, moves); err != nil {
+		return fmt.Errorf("wake the mark %d whose pull requests moved before it was stored: %w", mark, err)
 	}
 	return nil
 }

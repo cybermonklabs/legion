@@ -4,4 +4,5 @@ drop function check_states_pull_base_moved();
 drop function check_states_wake_issue(text);
 drop function check_states_base_moved();
 drop function check_states_wake_base_wait(bigint);
+drop table check_states_issue_moves;
 drop table check_states_base_waits;

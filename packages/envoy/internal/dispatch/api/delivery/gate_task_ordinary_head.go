@@ -55,17 +55,21 @@ import (
 // Under the lock (returnTaskHead) only stored rows are compared with what those reads were made
 // from. retry is true when a stored row moved between the reads and the lock, and the caller then
 // leaves a retry mark. waits holds each repository whose head of the default branch GitHub
-// answered other than the recorded base, with the branch and the base that were read.
+// answered other than the recorded base, with the branch and the base that were read, and the
+// issue's count of moves (check_states_issue_moves) read with the pull requests, before any read
+// of GitHub.
 func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string) (retry bool, waits []checkStateBaseWait, err error) {
 	type candidate struct {
 		repo, window, head, base, branch string
 		number                           int
 		waiting                          bool
+		moves                            int64
 	}
 	rows, err := g.S.Deps.Store.Pool.Query(ctx, `
 		select h.repo, b.repo, h.head_sha, case when b.default_branch = h.base_ref then b.base_sha else '' end, h.base_ref, h.number,
 		       b.default_branch = h.base_ref and exists (select from check_states_base_waits w join check_states_owed o on o.id = w.mark
-		               where w.repo = b.repo and o.issue_key = h.issue_key and o.due_at > now())
+		               where w.repo = b.repo and o.issue_key = h.issue_key and o.due_at > now()),
+		       coalesce((select m.moves from check_states_issue_moves m where m.issue_key = h.issue_key), 0)
 		from pull_request_heads h
 		join merge_window_repositories b on b.repo = lower(h.repo)
 		where h.issue_key = $1 and h.state = 'open' and h.attribution_complete and h.base_ref <> ''
@@ -75,7 +79,7 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 	}
 	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
 		var c candidate
-		err := row.Scan(&c.repo, &c.window, &c.head, &c.base, &c.branch, &c.number, &c.waiting)
+		err := row.Scan(&c.repo, &c.window, &c.head, &c.base, &c.branch, &c.number, &c.waiting, &c.moves)
 		return c, err
 	})
 	if err != nil || len(candidates) == 0 {
@@ -99,7 +103,7 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 			return retry, waits, err
 		}
 		if unknown && !slices.ContainsFunc(waits, func(held checkStateBaseWait) bool { return held.repo == c.window }) {
-			waits = append(waits, checkStateBaseWait{repo: c.window, branch: c.branch, base: c.base})
+			waits = append(waits, checkStateBaseWait{repo: c.window, branch: c.branch, base: c.base, moves: c.moves})
 		}
 		if !ordinary {
 			continue
@@ -115,6 +119,7 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 
 type checkStateBaseWait struct {
 	repo, branch, base string
+	moves              int64
 }
 
 // uncarriedTaskProducer returns the attempt whose standing pass delivers the open pull request at

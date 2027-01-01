@@ -108,14 +108,18 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //     join's delivery is sent back by twelve minutes, as on main.
 //   - moved_while_the_wait_is_stored: the pull request moves to release, with no own commit, after
 //     the settle that holds the return read it and before it stored its wait
-//     (CheckStatesHooks.AfterCompute), so the change finds no mark that waits. It owes the issue
-//     again while that settle's mark is due, and join's delivery is sent back by 35 seconds (main's
-//     first backoff step is 30 seconds).
+//     (CheckStatesHooks.AfterCompute), so the change finds no mark that waits. The settler's own
+//     check after its commit finds the issue's count of moves changed (check_states_issue_moves),
+//     and join's delivery is sent back by 35 seconds (main's first backoff step is 30 seconds).
 //   - pushed_to_another_base: while the return waits, another open pull request of the issue is on
 //     release. The merge window's record of a push to a branch that no pull request of the issue is
 //     on, at three minutes, leaves the branch head of main unread; its record of a push to release,
 //     at five minutes (check_states_wake_pushed_branch), makes the settler read it again by main's
 //     backoff step, and join's receipt still passes, as on main.
+//   - pushed_while_the_wait_is_stored: another open pull request of the issue is on release from
+//     the start, and the merge window records a push to release after the settle that holds the
+//     return read the branch head of main and before it stored its wait. The settler's own check
+//     after its commit makes it read that head again by 35 seconds.
 func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("nothing_moves", func(t *testing.T) {
@@ -231,6 +235,20 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 			t.Fatalf("join's receipt is %q at 10m0s; want pass", decision)
 		}
 	})
+	t.Run("pushed_while_the_wait_is_stored", func(t *testing.T) {
+		t.Parallel()
+		run := newHeldRun(t, heldPath{name: "pushed_while_the_wait_is_stored",
+			events: []heldEvent{{0, func(t *testing.T, run *heldRun) {
+				apitest.WriteHeadOnBase(t, run.r.f.Database, mergewindowtest.Repo, apitest.SettlementPull+1, run.r.base, "open", run.r.f.Issue.Key, "release")
+			}}},
+			whileHeld: heldPush("release")})
+		run.until(t, time.Minute)
+		reads := run.github.branchReads()
+		if !run.wroteWhileHeld || len(reads) < 2 || reads[1] > 35*time.Second {
+			t.Fatalf("the branch head was read at %v, and the push to release while the return was held made: %t; want a second read by 35s",
+				reads, run.wroteWhileHeld)
+		}
+	})
 	for _, held := range []struct {
 		path               heldPath
 		horizon, after, by time.Duration
@@ -274,6 +292,140 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAChangeWhileASettleRunsAddsNoSettle puts the rig's pull request on release, at a merge of
+// release into the reported commit, so every pass stands and no return is held: no mark waits, and
+// each settle with a mark reads release's head. After the first settle that read it and before
+// that settle commits (CheckStatesHooks.AfterCompute), one change comes:
+//
+//   - quiet: none.
+//   - push_to_release: the merge window records a push to release.
+//   - moved_to_main: the pull request's base branch changes to main, with its head unchanged.
+//
+// Main owes the issue nothing for either change. Each change must cost no more return rounds,
+// GitHub requests (total and charged) or conflict-worker calls than quiet, and end with quiet's
+// decision.
+func TestAChangeWhileASettleRunsAddsNoSettle(t *testing.T) {
+	t.Parallel()
+	quiet := measureChangeWhileSettling(t, "quiet")
+	t.Logf("quiet: %+v", quiet)
+	for _, change := range []string{"push_to_release", "moved_to_main"} {
+		got := measureChangeWhileSettling(t, change)
+		t.Logf("%s: %+v", change, got)
+		if got.rounds > quiet.rounds || got.total > quiet.total || got.charged > quiet.charged || got.worker > quiet.worker ||
+			got.decision != quiet.decision {
+			t.Errorf("%s while a settle runs costs %+v; with no change the settles cost %+v", change, got, quiet)
+		}
+	}
+}
+
+type settlingCount struct {
+	rounds, release, main, total, charged, worker int
+	decision                                      string
+}
+
+type settlingGitHub struct {
+	next                          http.RoundTripper
+	mu                            sync.Mutex
+	release, main, total, charged int
+}
+
+func (g *settlingGitHub) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := g.next.RoundTrip(request)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.total++
+	switch {
+	case strings.HasSuffix(request.URL.Path, "/git/ref/heads/release"):
+		g.release++
+	case strings.HasSuffix(request.URL.Path, "/git/ref/heads/main"):
+		g.main++
+	}
+	if err == nil && response.StatusCode != http.StatusNotModified {
+		g.charged++
+	}
+	return response, err
+}
+
+func (g *settlingGitHub) reset() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.release, g.main, g.total, g.charged = 0, 0, 0, 0
+}
+
+func (g *settlingGitHub) releaseReads() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.release
+}
+
+func measureChangeWhileSettling(t *testing.T, change string) settlingCount {
+	t.Helper()
+	r := newApprovalCommitRig(t)
+	r.onRelease(t)
+	head := r.mergeInto(t, r.release, "Merge release")
+	r.readHead(t, head, "release")
+	joined := &apitest.JoinedContentGitTransport{Dir: r.worktree, Env: r.h.Origin.Environment(), Compared: make(map[[2]string]int)}
+	counted := &settlingGitHub{next: approvalBranchTransport{next: joined, tip: func(branch string) (string, bool) {
+		switch branch {
+		case "release":
+			return r.release, true
+		case "main":
+			return r.base, true
+		}
+		return "", false
+	}}}
+	deps := (*api.ServerDepsForTest(r.f.Served))
+	deps.GitHub = r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: counted}))
+	owner, name, _ := strings.Cut(mergewindowtest.Repo, "/")
+	token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), owner, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined.ContentsToken = token
+	worker := &heldWorker{next: conflicts.NewHandler(t.TempDir(), r.h.Origin.URL(), 4)}
+	server := httptest.NewServer(worker)
+	t.Cleanup(server.Close)
+	deps.ConflictWorker = conflicts.NewClient(server.URL, server.Client())
+	var rounds int
+	changed := false
+	hooks := core.CheckStatesHooksForTest{}
+	(*core.CheckStatesHooksAfterJoinedForTest(&hooks)) = func(_ string, err error) error {
+		rounds++
+		return err
+	}
+	(*core.CheckStatesHooksAfterComputeForTest(&hooks)) = func(string) {
+		if changed || counted.releaseReads() == 0 {
+			return
+		}
+		changed = true
+		switch change {
+		case "push_to_release":
+			before := r.release
+			r.release = r.h.Origin.Commit(t, r.worktree, before, "release moves again", map[string]string{"release_2.txt": "moved\n"})
+			payload := fmt.Sprintf(`{"kind":"push","repo":%q,"ref":"refs/heads/release","before":%q,"after":%q,"forced":"false"}`,
+				mergewindowtest.Repo, before, r.release)
+			if _, err := windowdelivery.RecordWindowEnvelope(t.Context(), r.f.Database.Pool, []string{mergewindowtest.Repo}, payload); err != nil {
+				t.Fatal(err)
+			}
+		case "moved_to_main":
+			r.readHead(t, head, "main")
+		}
+	}
+	settler := delivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, hooks)
+	counted.reset()
+	worker.reset()
+	settleRounds(t, settler, r.f.Issue.Key)
+	if !changed {
+		t.Fatalf("%s: no settle read release's head, so the change did not come while a settle ran", change)
+	}
+	counted.mu.Lock()
+	got := settlingCount{rounds: rounds, release: counted.release, main: counted.main, total: counted.total, charged: counted.charged}
+	counted.mu.Unlock()
+	got.worker = worker.count()
+	got.decision = r.Decision(t)
+	return got
 }
 
 type heldPath struct {
