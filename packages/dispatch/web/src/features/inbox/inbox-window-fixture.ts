@@ -1,6 +1,6 @@
 import { spyOn } from "bun:test";
 
-import type { MyReplyRow } from "../../api/types";
+import type { MyReplyRow } from "@legion/contracts";
 import { whereTheReaderIs } from "../doc/readers-place";
 import { replyRow } from "../threads/replies-fixture";
 
