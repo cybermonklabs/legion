@@ -23,7 +23,6 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 	t.Parallel()
 	left := leftInReviewing
 	left.leftUncounted = true
-	left.toldDesign = true
 	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
 	pool := r.st.Pool()
 	for _, statement := range []string{
