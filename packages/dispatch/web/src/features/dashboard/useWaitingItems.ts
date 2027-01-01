@@ -160,23 +160,29 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
       ? new Map<string, ChangeComment>()
       : decisionChanges(reads.decisions, reads.changes, issue, undefined);
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
+  const drawnBlocks = new Set<string>();
   const decisions: WaitingItem[] = changesRead
     ? (reads.decisions?.entries ?? []).flatMap((decision) => {
         const block = decisionBlockId(decision) ?? decision.node.id;
-        return inReviewList(decision, isStatement, changed.has(decision.ref)) &&
-          !overtaken.has(block)
-          ? [
-              {
-                at: newest([
-                  decision.changed_at,
-                  ...(decision.shaped ?? []).map((link) => link.created_at),
-                ]),
-                decision,
-                id: block,
-                kind: "decision" as const,
-              },
-            ]
-          : [];
+        if (
+          !inReviewList(decision, isStatement, changed.has(decision.ref)) ||
+          overtaken.has(block) ||
+          drawnBlocks.has(block)
+        ) {
+          return [];
+        }
+        drawnBlocks.add(block);
+        return [
+          {
+            at: newest([
+              decision.changed_at,
+              ...(decision.shaped ?? []).map((link) => link.created_at),
+            ]),
+            decision,
+            id: block,
+            kind: "decision" as const,
+          },
+        ];
       })
     : [];
 

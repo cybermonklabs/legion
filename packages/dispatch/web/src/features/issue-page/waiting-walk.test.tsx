@@ -602,3 +602,23 @@ test("the header's count is the length of Dashboard's list at every state", asyn
     view.unmount();
   }
 });
+
+test("a decision that two documents hold: both counts and the walk meet it once", async () => {
+  const user = userEvent.setup();
+  const store = six();
+  const keys = keysOf(store);
+  const held = itemsOf(store).find((item) => item.kind === "decision");
+  if (held?.kind !== "decision") throw new Error("the seed holds no decision");
+  const again = { ...held.decision, ref: held.decision.ref.replace("/spec#", "/amendment#") };
+  expect(again.ref).not.toBe(held.decision.ref);
+  expect(decisionBlockId(again)).toBe(held.id);
+  store.decisions = { ...store.decisions, entries: [...(store.decisions.entries ?? []), again] };
+  const view = drawPage(CONVERSATION, store);
+  try {
+    await expectCounts(keys.length, { list: false });
+    await walk(user, keys, keys.length + 1);
+    await expectCounts(keys.length);
+  } finally {
+    view.unmount();
+  }
+});
