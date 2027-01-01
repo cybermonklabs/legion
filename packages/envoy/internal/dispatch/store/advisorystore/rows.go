@@ -171,8 +171,8 @@ const (
 )
 
 // TestReportsKey is the key of the test reports of the repository $1, whose name it spells in lower
-// case. A report's write takes it through store.LockAdvisory as its turn opens, where it only
-// tries, so the registry does not time it; the registry's take of it is LockTestReports.
+// case. A report's write takes it through store.LockAdvisory, which only tries it as the write's
+// turn opens, and which the registry does not time; the registry's take of it is LockTestReports.
 const TestReportsKey = `hashtextextended('test-report:' || lower($1), 0)`
 
 const (
