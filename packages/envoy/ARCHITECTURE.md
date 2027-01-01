@@ -2411,6 +2411,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
+- No log line of Dispatch's server holds a name that a person or an agent gave to a document.
+  The access log forms the path of its own lines after their route.
+  The handler of every other logger (`serverlog.NewHandler`) puts a placeholder for the slug in each topic, address and error of a line.
+  A slug without its address reaches no handler's rule, so a line names a document by its id.
+  A component's id is its note's file name: an error of an import names one only for the source's page, and the log gives such a failure by its cause.
+
 - The listener's log holds no text of a message: no summary, no payload and no value that a decoder could not read.
   The names of topics, roles, repositories, checks and statuses stay, and so do the ids of messages and sessions.
   A log line gives the error of a JSON decode through `contracts.DecodeFault`, which says what is wrong and, where the decoder names it, at which byte, because Go's own error quotes the number, the character or the time it stopped at.
@@ -3616,6 +3622,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Every line of the log of Dispatch's server and its subcommands is one JSON object on standard error, in the form of `logging.NewCloudHandler`, so that Cloud Logging reads its severity and its message.
   That handler masks each credential whose form `internal/credentialform` lists, in every string of the line.
+  Where a text also gets another form (`serverlog.NewHandler`), its credentials are masked first, since a placeholder in the middle of one would leave a rest that no mask knows.
   It cannot mask a secret that no form names, such as a password or a signing key, or a token that a cut left shorter than its form.
   So the fields that a caller writes are masked before they are cut (`accesslog.ClipShown`, and `clipCallerField` for the lines on a shared token).
   An id that tells callers apart is cut and never masked (`accesslog.ClipID`): the share that a request is charged to, whose line shows it masked, and the caller and the session of a search's record, which decide whose search it is.
