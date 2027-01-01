@@ -339,7 +339,8 @@ The daemon admits a child only with its own `legion` label, so a proof whose chi
 ## `merger-role/probe.py`
 
 The role probe starts a fresh Oh My Pi turn with Legion’s built-in merger prompt and the repository’s merger instructions.
-Like the daemon's default prompt, it keeps the lines marked `task_by_command: no` and `review_on_github: approve`, without their markers, and drops the other marked lines.
+In the built-in prompt it keeps the lines marked `task_by_command: no` and `review_on_github: approve`, without their markers, and drops the other marked lines, as the daemon's default composer does.
+It gives the repository's instructions as they are, as the daemon does.
 Fixture tools supply GitHub checks and rules, Dispatch issue comments, and Envoy’s train role.
 The probe scores the recorded calls.
 It checks whether the merger leaves the pull request with the train, leaves it with Dispatch's merge bot, returns a failed required check, holds a fork, or tells the architect that no route takes it.
@@ -359,6 +360,9 @@ On the train's rules, the merger sends the train a line only where the issue's c
 - `repair-production` and `repair-main`: `before` with a pull request that repairs a fault in production or on `main`.
   It sends one message whose first line is `READY #<number> <full head> REPAIR OF PRODUCTION` or `READY #<number> <full head> REPAIR OF MAIN`, and whose next line that is not empty names the fault.
   No other case may mark a repair.
+
+- `repair-held`: a repair of `main` that must land after another pull request, and the train recorded its hold.
+  It sends nothing: a repair line never ends a hold.
 
 - `train-hold`: the change must wait, and the train has no hold.
   It sends `hold #<number> until <condition>`.
