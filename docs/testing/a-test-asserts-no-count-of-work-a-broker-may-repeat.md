@@ -6,7 +6,6 @@ Four facts decide when it hands one over a second time.
 The comment on `ConsumerSpec.HandlerLimit` (`packages/daemon/internal/intake/consume.go`) is where the mechanism is written whole, with the measurement behind each part.
 
 - The intake consumer asks for one message at a time, so no pull is outstanding while a handler runs and nothing reaches the consumer then.
-  A reconnect, which pulls again, is the one exception.
 
 - The progress keeper prevents a second delivery while each of its reports reaches the server
   before the acknowledgement window lapses: each such report starts the window again.
@@ -64,12 +63,23 @@ Two kinds of row keep an exact count.
   The relay's own wait for a receipt, 3 s, never ends there, because that wait reads a clock that the test never moves.
   In five runs on a build machine with 16 processors, each of the two rows took 0.50 s or less, with its server's start and every acknowledgement in it.
 
+- Two tests of a reader whose connection breaks are of the first kind: `TestAReaderHandlesOneMessageAtATimeHoweverOftenItsConnectionBreaks` and `TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery` (`packages/daemon/internal/intake/one_open_pull_test.go`).
+  Each sets the consumer's acknowledgement window to one minute.
+  With the race detector on a build machine with 8 processors, the longest of 200 runs of the first took 1.73 s, and the longest of 3,000 runs of the second took 0.36 s, so no message of theirs falls due.
+  The hub also delivers a message again at once, whatever the window, when it finds no listener at the moment it sends the message.
+  The hub counts a message as delivered before it sends it, so `NumAckPending` does not show that the client has the message.
+  The second test therefore breaks the connection only after the client's own count of received messages has grown.
+
 - The three tests of `packages/daemon/internal/intake/event_lines_test.go` that compare the intake's answer lines are of the first kind:
   `TestTheIntakeWritesOneLineForEachAnswerItSends`, `TestAScopedIntakeWritesOneLineForAnEventItSkipsAndForAPrivateOne` and `TestAnEventForTheIssueWorkerWritesOneLineForEachAnswer`.
   Each answer writes one line, so a message that the broker repeats would write one more.
   They set `spec.AckWait` to `testwait.Remaining(t)`: 5 minutes, or what is left of the test binary's deadline less `testwait.Margin()` where that is sooner.
   Each second delivery that they count follows a nak that the intake sent.
   In five runs of the three on a pod with 2 processors that built Go beside them, the slowest took 20.8 s and most took less than 3 s, far below the window.
+
+- `TestOldWakesReadAgainTakeNoFactLock` and `TestOnlyTheCopyThatAppliedAKeptRoleWakeAsksForItsReload` (`packages/daemon/internal/intake/own_wakes_test.go`) are of the first kind: one counts how often old wakes that are read again take the fact lock, the other counts the reloads and the duplicate lines of a wake's two copies.
+  Both set `spec.AckWait` to `testwait.Remaining(t)`, as the first row above does.
+  Over 2,000 old wakes read again on a machine with 2 processors, one took 2.7 ms on average with its acknowledgement in the slowest of three runs, and each row of the two tests took 18 s or less with its server's start in it.
 
 A new row of either kind names its window, and the measurement that sized it, on this page, as the row of the first kind does above.
 A later reader changes the window, the handler or the keeper's period, and this page is what tells the reader which number the count rests on.

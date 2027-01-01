@@ -9,7 +9,6 @@ import (
 	"mime"
 
 	"net/http"
-	"net/url"
 
 	"reflect"
 	"slices"
@@ -33,13 +32,11 @@ const (
 	MaxListLimit     = 200
 )
 
-type QueryFilter[T any] = routing.QueryFilter[T]
-
 const QueryNone = "none"
 
 // ClosedSets holds the values of each set that a field's closedset tag names. The /api/v2 decoder
 // takes these values alone in a query key with the tag. The /api/v2 OpenAPI document lists them for
-// each tagged field, without null for a field that is required, and the /api/v1 document lists them
+// each tagged field, without null for a field tagged `required:"true"`, and the /api/v1 document lists them
 // where the tag ends in ",v1".
 var ClosedSets = map[string][]string{
 	"issue_status":     model.IssueStatuses,
@@ -92,14 +89,6 @@ func V2Query[T any](r *http.Request) T {
 	return query
 }
 
-func V2QueryValues(r *http.Request) url.Values {
-	decoded, ok := DecodedV2(r)
-	if !ok {
-		panic(fmt.Sprintf("v2QueryValues: the decoder read no query of %s %s: only the handler of a route it reads reads one", r.Method, r.Pattern))
-	}
-	return decoded.Values
-}
-
 func V2Body[T any](r *http.Request) T {
 	body, ok := V2BodyArm(r).(T)
 	if !ok {
@@ -124,14 +113,6 @@ func V2BodyBytes(r *http.Request) []byte {
 	return decoded.Raw
 }
 
-func v2Upload(r *http.Request) *UploadFile {
-	decoded, ok := DecodedV2(r)
-	if !ok || !decoded.BodyRead {
-		panic(fmt.Sprintf("v2Upload: the decoder read no upload of %s %s", r.Method, r.Pattern))
-	}
-	return decoded.File
-}
-
 func RequestSession(r *http.Request) string {
 	return strings.TrimSpace(RequestSessionSent(r))
 }
@@ -150,7 +131,7 @@ func (request *V2Request) SessionSent() string {
 	return ""
 }
 
-func (route ApiRoute) v2Bound() bool {
+func (route ApiRoute) V2Bound() bool {
 	return route.Version == ApiV2 && route.Decoded()
 }
 
@@ -428,7 +409,7 @@ func (schema QuerySchema) Field(key string) (QueryField, bool) {
 }
 
 // QueryRefusal is a query the query model refuses: the code and the message the decoder answers
-// it with (readQuery), the refusal errorf makes of them.
+// it with (ReadQuery), the refusal errorf makes of them.
 type QueryRefusal struct {
 	Code    apicode.Code
 	Message string
@@ -623,7 +604,7 @@ func ReadBounded(r *http.Request, limit RouteBodyLimit) ([]byte, error) {
 	case errors.As(err, &tooLarge):
 		return nil, BodyLimitRefusal(limit)
 	case err != nil:
-		return nil, Errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
+		return nil, UnreadableBody(r, err)
 	}
 	return data, nil
 }

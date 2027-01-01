@@ -36,7 +36,7 @@ func oneRecordedConnection(t *testing.T, database *store.Store, parameters map[s
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 		maps.Copy(config.ConnConfig.RuntimeParams, parameters)
 	}).Pool
-	conn, err := pool.Acquire(t.Context())
+	conn, err := pool.AcquireJudged(t.Context())
 	if err != nil {
 		t.Fatalf("open the recorded connection: %v", err)
 	}
@@ -277,8 +277,8 @@ func TestALensNamesItsParentAsTheParentsLoaderAnswersItInItsOneRoundTrip(t *test
 		lens := fmt.Sprintf("acce5500-0000-4000-8000-%012x", 0x1000+index)
 		places[lens], covered[place.loads] = place, true
 		lenses = append(lenses, edgeRow{otherKind: graphstore.KindLens, otherID: lens})
-		execFixture(t, tx, "store a lens", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('lens', $1, 'lens', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, lens)
+		execFixture(t, tx, "store a lens", `insert into graph_nodes (kind, id, supertag, project_key, visibility, state, made_at, made_by, source_event)
+			values ('lens', $1, 'lens', 'PUB', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, lens)
 		execFixture(t, tx, "place the lens", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('lens', $1, 'part_of', $2, $3, now(), '{"kind":"user","id":"alice"}', 0, true)`, lens, place.kind, place.id)
 	}

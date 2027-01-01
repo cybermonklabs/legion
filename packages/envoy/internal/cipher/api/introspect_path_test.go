@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -37,11 +38,11 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 	expires := time.Now().Add(time.Hour).Truncate(time.Second)
 	mint := func(session string) string {
 		t.Helper()
-		token, err := ts.deps.OAuth.MintGrantToken(testwait.Context(t), oauthstore.MintedGrant{
+		token, err := ts.deps.OAuth.MintGrantToken(testwait.Context(t), storetest.Grant(t, ts.sessions, oauthstore.MintedGrant{
 			ID: session, Session: session, Principal: "ada@example.com", Subject: "ada@example.com", ExpiresAt: expires,
 			Claims: oauthwire.Claims{Session: session, Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{"ACME"},
 				Path: "native", PathProblem: "program_too_old", Programs: []string{"legacy"}},
-		}, "path-test-key")
+		}), "path-test-key")
 		if err != nil {
 			t.Fatalf("mint a token of %s: %v", session, err)
 		}
@@ -70,6 +71,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		return fmt.Sprintf(`{"active":true,"session":%q,"person":"ada@example.com","project_scope":"person","projects":["ACME"],"exp":%d,"valid_for":6,"client_id":"dispatch-token-exchange","jkt":"path-test-key"`,
 			session, expires.Unix())
 	}
+	const authority = `,"authority":{"scope":"person","read_only":false,"approve_only":false,"projects":["ACME"],"binding_generation":0,"on_behalf_of":"person:ada@example.com"}`
 	for _, row := range []struct {
 		name, session, asks string
 		path                string
@@ -88,7 +90,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		}
 		asked.Store(0)
 		status, body := post("/v1/oauth/introspect", "application/x-www-form-urlencoded", form.Encode())
-		if want := plain(row.session) + row.path + "}\n"; status != http.StatusOK || body != want {
+		if want := plain(row.session) + row.path + authority + "}\n"; status != http.StatusOK || body != want {
 			t.Errorf("the introspection %s = %d %s, want 200 %s", row.name, status, body, want)
 		}
 		if got := asked.Load(); got != row.questions {
@@ -99,7 +101,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 	asked.Store(0)
 	token := mint("session-batch")
 	if status, body := post(introspectionBatchPath, "application/json", fmt.Sprintf(`{"tokens":[%q]}`, token)); status != http.StatusOK ||
-		body != `{"results":[{"answer":`+plain("session-batch")+"}}]}\n" || asked.Load() != 0 {
+		body != `{"results":[{"answer":`+plain("session-batch")+authority+"}}]}\n" || asked.Load() != 0 {
 		t.Errorf("the batch route = %d %s after %d questions, want the answer without a path and no question", status, body, asked.Load())
 	}
 	if status, body := post(introspectionBatchPath, "application/json", fmt.Sprintf(`{"tokens":[%q],"envoy_path":"stored"}`, token)); status != http.StatusBadRequest ||
@@ -126,10 +128,10 @@ func TestOnlyAListenerSaysThatItServesASession(t *testing.T) {
 		d.APIAccounts[inCluster(listenerAccount)] = ciphertest.Caller(t, listenerCaller)
 		d.APIAccounts[inCluster(readerAccount)] = ciphertest.Caller(t, "token-reader")
 	})
-	token, err := ts.deps.OAuth.MintGrantToken(testwait.Context(t), oauthstore.MintedGrant{
+	token, err := ts.deps.OAuth.MintGrantToken(testwait.Context(t), storetest.Grant(t, ts.sessions, oauthstore.MintedGrant{
 		ID: "session-served", Session: "session-served", Principal: "ada@example.com", Subject: "ada@example.com", ExpiresAt: time.Now().Add(time.Hour),
 		Claims: oauthwire.Claims{Session: "session-served", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{"ACME"}},
-	}, "serves-test-key")
+	}), "serves-test-key")
 	if err != nil {
 		t.Fatalf("mint a token: %v", err)
 	}

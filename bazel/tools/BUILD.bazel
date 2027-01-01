@@ -57,12 +57,20 @@ go_stdlib_cache(
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
     visibility = [
         "//bazel/go:__pkg__",
+        "//packages/daemon/cmd/migration-rollback-check:__pkg__",
         "//packages/envoy/loadtest:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",
         "//tools/moves:__subpackages__",
     ],
+)
+
+go_stdlib_cache(
+    name = "go_stdlib_cache_trimpath",
+    packages = ["std"],
+    trimpath = True,
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 go_cgo_stdlib_cache(
@@ -273,6 +281,12 @@ linux_tool(
     name = "crane",
     repository = "crane",
     target = "crane",
+)
+
+linux_tool(
+    name = "oras",
+    repository = "oras",
+    target = "oras",
 )
 
 linux_tool(

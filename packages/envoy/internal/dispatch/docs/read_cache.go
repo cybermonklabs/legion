@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"runtime/debug"
 	"strconv"
@@ -47,12 +46,12 @@ func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
 	return stamp, err
 }
 
-func (s *Service) stampedText(ctx context.Context, artifactID string) (read DocumentStamp, markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
-	if read, err = readDocumentStamp(ctx, s.store.Pool, artifactID); err != nil {
-		return read, "", nil, false, err
+func (s *Service) stampedText(ctx context.Context, q store.Queryer, artifactID string) (read DocumentStamp, rendered renderedDocument, hasState bool, err error) {
+	if read, err = readDocumentStamp(ctx, q, artifactID); err != nil {
+		return read, renderedDocument{}, false, err
 	}
-	markdown, blocks, hasState, err = s.indexedRead(ctx, artifactID)
-	return read, markdown, blocks, hasState, err
+	rendered, hasState, err = s.indexedDocument(ctx, artifactID)
+	return read, rendered, hasState, err
 }
 
 func documentReplaced(ctx context.Context, tx pgx.Tx, artifactID string, read DocumentStamp) (bool, error) {
@@ -90,10 +89,6 @@ func loadTimedOut(err error) error {
 		return fmt.Errorf("%w: %v", errLoadTimedOut, err)
 	}
 	return err
-}
-
-func withinLoadLimit(ctx context.Context, logger *slog.Logger, what string, load func(context.Context) error) error {
-	return loadTimedOut(store.Within(ctx, logger, coldReadTimeout, what, load))
 }
 
 // blamesDocument is whether the error of a load says something against the document, so that its room has to fail. The end
@@ -144,6 +139,7 @@ type documentRead struct {
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
 	tree       *pmdoc.Node
+	unnamed    bool
 	holdsAsk   bool
 	weight     int64
 }
@@ -333,7 +329,7 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 		return nil, content.tokenErr
 	}
 	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
-	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, holdsAsk: holdsAsk}, nil
+	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, unnamed: content.unnamed, holdsAsk: holdsAsk}, nil
 }
 
 type coldFold struct {
@@ -345,10 +341,10 @@ type coldFold struct {
 func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
 	var stamp DocumentStamp
 	err := whileLoading(ctx, func() error {
-		return withinLoadLimit(ctx, s.log(), "a stored document's head", func(ctx context.Context) (err error) {
+		return loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "a stored document's head", func(ctx context.Context) (err error) {
 			stamp, err = s.persistence.DocumentStamp(ctx, artifactID)
 			return err
-		})
+		}))
 	})
 	return s.coldReadAt(ctx, artifactID, stamp, err)
 }

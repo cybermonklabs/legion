@@ -1,0 +1,15 @@
+# nats-session-path-restore-of-an-id-that-native-cannot-name: a restore stores native for a session whose id no subject of native can name.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestASessionThatNativeCannotNameStaysOnLegacy/a-restore
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -260,9 +260,6 @@
+ 			return `"from": "none" takes "to": "legacy", and no "transfer", no "place" and no "after"`
+ 		}
+ 	case FromAny:
+-		if Path(r.To) == Native && !native.ValidNativeSessionID(r.Session) {
+-			return `"to": "native" takes a session whose id is letters, digits, "-", "_", "=" and "/"`
+-		}
+ 		if linked && (move || placed) {
+ 			return `"from": "any" with an "after" takes no "transfer" and no "place"`
+ 		}

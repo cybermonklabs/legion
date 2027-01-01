@@ -117,7 +117,9 @@ function keyOf(frame: RowFrame): string {
 }
 
 function shown(frame: RowFrame): unknown {
-  return frame.kind === "message" ? frame.message : frame.result
+  if (frame.kind === "message") return frame.message
+  const { view, ...withoutJoinedChildren } = frame.result
+  return view?.kind === "subagent" ? withoutJoinedChildren : frame.result
 }
 
 function older(pages: readonly AgentStreamHistoryPage[]): RowFrame[] {
@@ -128,7 +130,8 @@ function host(where: Where) {
   const nats = new FakeNats()
   const warnings: string[] = []
   const warn = (text: string): void => void warnings.push(text)
-  const found: string[] = []
+  let found = false
+  let holds = 0
   const stream = startCodexAgentStream({
     connection: nats,
     followChild: (id, options) =>
@@ -136,7 +139,15 @@ function host(where: Where) {
         ...options,
         found: (path) => {
           options.found?.(path)
-          found.push(path)
+          found = true
+        },
+        hold: () => {
+          const release = options.hold()
+          holds += 1
+          return () => {
+            release()
+            holds -= 1
+          }
         },
         pollMs: 20,
       }),
@@ -186,7 +197,7 @@ function host(where: Where) {
   return {
     nats,
     warnings,
-    found,
+    subagentRead: () => found && holds === 0,
     frames,
     subagents,
     send,
@@ -374,7 +385,7 @@ describe("a Codex subagent's own pages", () => {
     try {
       await session.follow()
       await writeFile(childFile(where, CHILD), body(lines(`${NESTED}/${CHILD}.jsonl`)))
-      await until("the host finds the subagent's rollout", () => session.found.at(0))
+      await until("the host has read the subagent's rollout", session.subagentRead)
       expect(session.frames()).toEqual([])
       await session.view()
       const first = session.frames().find((frame) => frame.kind === "subagents")

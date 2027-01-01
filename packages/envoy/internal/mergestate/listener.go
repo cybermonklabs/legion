@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -44,16 +45,21 @@ type FormPublisher interface {
 // Listener records what each subscribed pull request's merge state owes and publishes one copy of
 // each confirmed conflict to each subscribed session. With Forms, it stores each copy on the
 // merge-state form for its session (native.MergeStateSubject). Without it, Publisher publishes the
-// copy on the session's agent subject.
+// copy on the session's agent subject. With Client, the client that Bucket reads and writes on, Run
+// makes a scan that a planned renewal of Client's login cut once more on the new connection, where
+// that connection is back within the scan's interval (bus.OnceMoreAfterRenewal); the second scan
+// keeps the scan's own bounds.
 type Listener struct {
 	Bucket      Bucket
 	Subscribers Subscribers
 	Publisher   Publisher
 	Forms       FormPublisher
+	Client      *bus.Client
 	Log         *slog.Logger
 	Now         func() time.Time
 	scanned     sync.Map
 	retired     map[PullRequest]bool
+	pushes      atomic.Pointer[pushIndex]
 }
 
 const (
@@ -140,7 +146,12 @@ func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 }
 
 func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) error {
-	recs, err := records(ctx, l.Bucket, RepositoryKeys(owner, repo), l.log())
+	filter := RepositoryKeys(owner, repo)
+	index := l.pushes.Load()
+	if pulls, caughtUp := index.pulls(ctx, filter, branch); caughtUp && l.pushes.Load() == index {
+		return l.oweEach(pulls)
+	}
+	recs, err := records(ctx, l.Bucket, filter, l.log())
 	if err != nil {
 		return err
 	}
@@ -437,17 +448,18 @@ func (l *Listener) publishQueued(r Record) error {
 			}
 		}
 		removed := false
-		if _, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
+		_, changed, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
 			removed = current.queues(event.Head, session)
 			if !removed && slices.Contains(current.Delivered[event.Head], session) {
 				return ErrUnchanged
 			}
 			current.recordDelivery(event.Head, session)
 			return nil
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
-		if unnamed != nil && removed {
+		if unnamed != nil && removed && changed {
 			l.log().Error("merge state copy not stored: its session's merge-state form cannot name it",
 				slog.String("pull_request", r.Owner+"/"+r.Repo+"#"+r.Number), slog.String("session_id", session),
 				slog.String("head", event.Head), slog.String("error", unnamed.Error()))
@@ -485,11 +497,18 @@ func (l *Listener) Run(ctx context.Context) {
 				l.log().Warn("merge state publish pass failed", slog.String("error", err.Error()))
 			}
 		case <-scan.C:
-			if err := l.Scan(); err != nil {
+			if err := l.scanAcrossRenewal(ctx); err != nil {
 				l.log().Warn("merge state subscriber scan failed", slog.String("error", err.Error()))
 			}
 		}
 	}
+}
+
+func (l *Listener) scanAcrossRenewal(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, ScanInterval)
+	defer cancel()
+	_, err := bus.OnceMoreAfterRenewal(ctx, l.Client, func() (struct{}, error) { return struct{}{}, l.Scan() })
+	return err
 }
 
 func (l *Listener) log() *slog.Logger {

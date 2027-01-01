@@ -4,8 +4,16 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+type acquireCounts struct{ acquired, empty, canceled int64 }
+
+func acquireCountsOf(pool store.SeparatePool) acquireCounts {
+	stat := pool.Stat()
+	return acquireCounts{acquired: stat.AcquireCount(), empty: stat.EmptyAcquireCount(), canceled: stat.CanceledAcquireCount()}
+}
 
 func TestALoadTakesNoDocumentChecksConnection(t *testing.T) {
 	t.Parallel()

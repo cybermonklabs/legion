@@ -10,16 +10,24 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
+const unreadCodeOwnersPrefix = "changed files or CODEOWNERS data for #"
+
 // QueuePlaceUnread is whether pr's queue place was not read at Head: it may be in the merge queue
 // though no read says so. The loader marks UnreadQueue while a queued row's queue_head differs
 // from Head; a QueueHead that is not "" and differs from Head is unread on its own too, so a
 // snapshot that carries it without that mark is still unread.
 func QueuePlaceUnread(pr PullRequest) bool {
+	return queuePlaceUnread(&pr)
+}
+
+// queuePlaceUnread is QueuePlaceUnread read through a pointer, so the window's predicates, which
+// run for each pair of pull requests, copy no PullRequest to ask it.
+func queuePlaceUnread(pr *PullRequest) bool {
 	return slices.Contains(pr.Unread, UnreadQueue) || pr.QueueHead != "" && pr.QueueHead != pr.Head
 }
 
-func queuedAndRead(pr PullRequest) bool {
-	return pr.Queued && !QueuePlaceUnread(pr)
+func queuedAndRead(pr *PullRequest) bool {
+	return pr.Queued && !queuePlaceUnread(pr)
 }
 
 // Ready applies the spec's rule of a ready pull request with required, the repository's required
@@ -66,7 +74,7 @@ func Ready(pr PullRequest, required []string, approval ApprovalCheck) Readiness 
 // ReadyWithChecks uses the ruleset to select the approval source and checks for head readiness,
 // with apps, the Apps the rules take each required check from alone (BranchRules.CheckApps).
 func ReadyWithChecks(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
-	if queuedAndRead(pr) {
+	if queuedAndRead(&pr) {
 		return Readiness{Ready: true, Basis: "queued"}
 	}
 	var readiness Readiness
@@ -171,7 +179,7 @@ func reviewApproval(pr PullRequest) Readiness {
 		return Readiness{}
 	}
 	if slices.Contains(pr.Unread, UnreadCodeOwners) {
-		return Readiness{Unread: fmt.Sprintf("the code owners of #%d", pr.Number), Fact: UnreadCodeOwners}
+		return Readiness{Unread: fmt.Sprintf("%s%d", unreadCodeOwnersPrefix, pr.Number), Fact: UnreadCodeOwners}
 	}
 	for _, set := range pr.CodeOwners {
 		met, at, refusal := ownersStand(pr, set, short)
@@ -196,7 +204,7 @@ func ownersStand(pr PullRequest, set CodeOwnerSet, short string) (met bool, at t
 	case set.Team && pr.ReviewDecision == "":
 		return false, time.Time{}, Readiness{Unread: fmt.Sprintf("GitHub's review decision of #%d at %s", pr.Number, short), Fact: UnreadCodeOwners}
 	case slices.ContainsFunc(set.Owners, func(owner string) bool { return !strings.HasPrefix(owner, "@") }):
-		return false, time.Time{}, Readiness{Unread: fmt.Sprintf("the owners of %s in #%d", set.Path, pr.Number), Fact: UnreadCodeOwners, Copied: true}
+		return false, time.Time{}, Readiness{Unread: ownersFact(set.Path, pr.Number), Fact: UnreadCodeOwners, Copied: true}
 	}
 	reason := fmt.Sprintf("no approval by an owner of %s (%s) stands at %s", set.Path, strings.Join(set.Owners, " "), short)
 	if set.Team {

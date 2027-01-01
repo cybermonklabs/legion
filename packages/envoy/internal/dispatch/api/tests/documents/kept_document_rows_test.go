@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -354,12 +354,7 @@ func TestAKeptDocumentNeverHoldsAFailedEdit(t *testing.T) {
 		document.awaitParked(t, docs.PauseAfterFirstAppend)
 		second := document.startEdit(t, next, "the first edit", "the first edit and the second", map[string]string{"document": token})
 		testwait.Eventually(t, "the second edit to wait for its turn", func() bool {
-			var queued int
-			if err := document.database.Pool.QueryRow(context.Background(),
-				`select coalesce(sum(queued), 0) from doc_conditional_edit_queue where artifact_id = $1`, document.artifactID).Scan(&queued); err != nil {
-				t.Fatalf("count the edits that wait for their turn: %v", err)
-			}
-			return queued == 1
+			return document.database.Pool.WritersInMemoryForTest() == 1
 		})
 		document.release(t, docs.PauseAfterFirstAppend)
 		if response := testwait.Receive(t, "the first edit to answer", first); response.Code < http.StatusInternalServerError {
@@ -407,23 +402,30 @@ func TestACommentAndTwoEditsOfAKeptDocumentAreAllStored(t *testing.T) {
 	t.Parallel()
 	const agent, next = "session-0123456789abcdef", "session-fedcba9876543210"
 	document := newAgentDocument(t)
+	there := document.onAnotherServer(t)
 	document.mustEdit(t, agent, "One place is open.", "One place holds the first edit.")
 	testserver.AwaitSettledDocuments(t, document.database)
 	document.parkEditAt(t, docs.PauseAfterCommit)
 	first := document.startEdit(t, agent, "the first edit", "the first edit and the second", nil)
 	document.awaitParked(t, docs.PauseAfterCommit)
 	second := document.startEdit(t, next, "Paragraph 1 holds", "Paragraph 1 now holds", nil)
+	testwait.Eventually(t, "the second edit to wait for its turn", func() bool {
+		return document.database.Pool.WritersInMemoryForTest() == 1
+	})
+	there.parkEditAt(t, docs.PauseAfterFirstAppend)
 	commented := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		commented <- apitest.DispatchRequest(t, document.handler, http.MethodPost, "/api/v1/issues/"+document.issueKey(t)+"/comments", map[string]any{
+		commented <- apitest.DispatchRequest(t, there.handler, http.MethodPost, "/api/v1/issues/"+document.issueKey(t)+"/comments", map[string]any{
 			"body": "Why does nobody edit it?", "anchor": map[string]any{"artifact": "spec", "quote": "Paragraph 2 holds the place"},
 		}, "alice")
 	}()
-	testwait.Eventually(t, "the comment to take the lock of the issue while the first edit is unpublished", func() bool {
-		return document.issueIsLocked(t)
-	})
+	there.awaitParked(t, docs.PauseAfterFirstAppend)
+	if !document.issueIsLocked(t) {
+		t.Fatal("the comment on the other server does not hold the issue's lock, so nothing here is tested")
+	}
 	document.release(t, docs.PauseAfterCommit)
-	requireAnswered(t, "the first edit", first)
+	requireAnswered(t, "the first edit, while the comment holds the lock,", first)
+	there.release(t, docs.PauseAfterFirstAppend)
 	requireAnswered(t, "the second edit", second)
 	requireAnswered(t, "the comment", commented)
 	testserver.AwaitSettledDocuments(t, document.database)
@@ -463,10 +465,15 @@ func TestAPageAndAnAgentEditAKeptDocument(t *testing.T) {
 	testserver.AwaitSettledDocuments(t, document.database)
 	page := apitest.ConnectBrowserPeer(t, document.documents, document.artifactID)
 	testcleanup.Add(t, page.Close)
-	if err := document.documents.HoldRoomPersistenceUntilFlush(document.artifactID, time.Hour); err != nil {
+	if err := document.documents.HoldRoomPersistence(document.artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the page's text from the store: %v", err)
 	}
-	testcleanup.Add(t, func() { document.documents.ReleaseRoomPersistence(document.artifactID) })
+	release := func() {
+		if err := document.documents.ReleaseRoomPersistenceHold(document.artifactID); err != nil {
+			t.Errorf("let the page's text into the store: %v", err)
+		}
+	}
+	testcleanup.Add(t, release)
 	page.AppendParagraph(t, typed+"\n")
 	testwait.Eventually(t, "the page's text to reach the open document", func() bool {
 		return strings.Contains(readDocumentText(t, document.handler, document.artifactID), typed)
@@ -476,7 +483,7 @@ func TestAPageAndAnAgentEditAKeptDocument(t *testing.T) {
 	}
 
 	edited := requireAnswered(t, "the agent's edit beside the page", document.startEdit(t, next, "the first edit", "the first edit and the second", nil))
-	version := apitest.DecodeBody[core.EditArtifactResponse](t, edited).Version
+	version := apitest.DecodeBody[apidocuments.EditArtifactResponse](t, edited).Version
 	if version == nil {
 		t.Fatalf("the agent's edit stored no version: %s", edited.Body.String())
 	}
@@ -493,7 +500,7 @@ func TestAPageAndAnAgentEditAKeptDocument(t *testing.T) {
 	if shown := apitest.RenderDocument(t, page.Doc); !strings.Contains(shown, typed) || !strings.Contains(shown, agents) {
 		t.Errorf("the page ends in %q, want its own text and the agent's", shown[max(0, len(shown)-200):])
 	}
-	document.documents.ReleaseRoomPersistence(document.artifactID)
+	release()
 	testserver.AwaitSettledDocuments(t, document.database)
 	requireReadsWhatIsStored(t, document.handler, document.database, document.artifactID, typed, agents)
 }

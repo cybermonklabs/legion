@@ -209,15 +209,17 @@ func TestTheRolesAnAnswerNamesAreRolesItsEventAddresses(t *testing.T) {
 	t.Parallel()
 	event := model.Event{
 		ID: 41, IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"id":            "ask-1",
-			"named_targets": []any{"session:session-named", "role:answer-reviewer"},
-		},
+		Payload: answeredPayload(model.Ask{ID: "ask-1"}, "session:session-named", "role:answer-reviewer"),
 	}
 	if roles := addressedRoles(event); !slices.Equal(roles, []string{"answer-reviewer"}) {
 		t.Fatalf("the answer addresses the roles %#v, want answer-reviewer alone", roles)
 	}
-	write := deliveredGraph([]*batchEvent{{pendingEvent: pendingEvent{event: event}}}, nil, time.Now())
+	answered := []*batchEvent{{pendingEvent: pendingEvent{event: event}}}
+	reads, err := readGraphFacts(t.Context(), Deps{lanes: newLanes(func() {})}, answered)
+	if err != nil {
+		t.Fatalf("read the graph facts of the answer: %v", err)
+	}
+	write := deliveredGraph(answered, reads, time.Now())
 	for _, node := range []graphstore.Node{
 		{Kind: graphstore.KindRole, ID: "answer-reviewer"},
 		{Kind: graphstore.KindPage, ID: graphstore.RolePageID("answer-reviewer")},

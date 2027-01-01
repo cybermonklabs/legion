@@ -54,7 +54,7 @@ func OutboxPublishKey(id int64, createdAt time.Time) string {
 	return outboxKeyPrefix + rowAt(id, createdAt)
 }
 
-// LegacyNoticeCopySource records physical notice-copy rows whose copied key has no timestamp.
+// LegacyNoticeCopySource marks each notice copy that an earlier release queued under a key with no timestamp, by the copy's row id.
 const LegacyNoticeCopySource = "outbox-notice-legacy-copy"
 
 // SendKey names an attempt, preserving an id-only copied key until its first recorded refusal.

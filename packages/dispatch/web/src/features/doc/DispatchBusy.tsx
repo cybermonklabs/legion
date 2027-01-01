@@ -11,7 +11,7 @@ export function DispatchBusy(): ReactNode {
   const tooltips = useTooltips();
   return (
     <p
-      className={`sticky top-[var(--document-line-top,max(var(--issue-identity-height,0px),var(--issue-view-row-height,0px)))] z-[14] py-2 text-sm ${tooltips ? `${surfaceBg} ${textPrimaryOnSurface}` : `${pagePaperBg} ${pageInkText}`}`}
+      className={`sticky top-[var(--document-line-top,max(var(--issue-identity-height,0px),var(--issue-view-row-height,0px)))] z-(--layer-document-line) py-2 text-sm ${tooltips ? `${surfaceBg} ${textPrimaryOnSurface}` : `${pagePaperBg} ${pageInkText}`}`}
       role="status"
     >
       {DISPATCH_BUSY}

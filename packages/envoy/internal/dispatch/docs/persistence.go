@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,39 +23,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 const misreadWarning = "dispatch: a document's stored updates do not fold into a state that reads back as them"
 
 type PgVersioned struct {
-	store                   *store.Store
-	locksMu                 sync.Mutex
-	locks                   map[string]*roomLock
-	afterAppendCommit       func(room string, version persistence.Version)
-	afterAppendCommitFailed func(room string, cause error)
-	beforeAppendRollback    func(room string, conn *pgxpool.Conn)
-	afterAppendRelease      func(room string)
-	storedHistoryHeld       func(room string)
-	processID               string
-	owners                  *roomowner.Owners
-	roomBus                 *roombus.Bus
-	openHere                func(room string) bool
-	beforePruneLock         func(room string)
-	unfoldableMu            sync.Mutex
-	unfoldable              map[string]rowVersion
-	duringCompactionFold    func(room string)
-	duringHistoryMerge      func(readBack *crdt.Doc) *crdt.Doc
-	beforeFold              func(room string)
-	foldBufferLimit         int64
-	foldSlots               chan struct{}
-	pruneSlots              chan struct{}
-	maxPendingItems         int
-	closeMargin             time.Duration
-	logger                  *slog.Logger
-	noteStored              atomic.Pointer[func(room string, head int64)]
-	roomSyncSends           atomic.Pointer[metrics.Counter]
+	persistenceSeams
+	store           *store.Store
+	locksMu         sync.Mutex
+	locks           map[string]*roomLock
+	processID       string
+	owners          *roomowner.Owners
+	roomBus         *roombus.Bus
+	openHere        func(room string) bool
+	unfoldableMu    sync.Mutex
+	unfoldable      map[string]rowVersion
+	foldBufferLimit int64
+	foldSlots       chan struct{}
+	pruneSlots      chan struct{}
+	maxPendingItems int
+	closeMargin     time.Duration
+	logger          *slog.Logger
+	noteStored      atomic.Pointer[func(room string, head int64)]
+	headCommitted   func(room string, generation, head int64)
 }
 
 func (p *PgVersioned) pgVersioned() *PgVersioned {
@@ -125,12 +118,12 @@ func (loaded StoredLoad) loadResult() persistence.LoadResult {
 // returns once more, in the room's load hook (onLoadDocument).
 func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	var update []byte
-	stored, err := p.loadStored(ctx, room, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stored, err := p.loadStored(ctx, room, nil, refuseUncutRows, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		update, err = stateThrough(ctx, p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil {
 			return err
 		}
-		guarded, err := cuts.guarded()
+		guarded, err := cuts.guarded(ctx)
 		if err != nil {
 			return err
 		}
@@ -166,54 +159,62 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 	return loaded.loadResult(), nil
 }
 
-func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
+// loadStored folds the stored edits up to the version that end reads in the same snapshot, or up to the head
+// where end is nil. The stamp and the generation are those of the whole history in both cases, and the rows and
+// bytes those of the edits it folds.
+func (p *PgVersioned) loadStored(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), uncut uncutRows, use func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
 	if err := ctx.Err(); err != nil {
 		return storedLog{}, err
 	}
 	var stored storedLog
-	err := withinLoadLimit(ctx, p.log(), "a stored document's load", func(ctx context.Context) (err error) {
-		stored, err = p.loadStoredWithin(ctx, room, use)
+	err := store.Within(ctx, p.log(), coldReadTimeout, "a stored document's load", func(ctx context.Context) (err error) {
+		stored, err = p.loadStoredWithin(ctx, room, end, uncut, use)
 		return err
 	})
-	return stored, err
+	return stored, loadTimedOut(err)
 }
 
-const beginStoredRead = "begin isolation level repeatable read read only; "
-
-func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
+func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), uncut uncutRows, use func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
 		return storedLog{}, err
 	}
-	tx, err := rooms.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, BeginQuery: beginStoredRead + store.AllowIdleSetting(coldReadTimeout)})
+	tx, err := rooms.Snapshot(ctx, coldReadTimeout)
 	if err != nil {
 		return storedLog{}, fmt.Errorf("begin document load: %w", err)
 	}
 	defer store.Rollback(ctx, tx)
-	stored, err := readStoredLog(ctx, tx, room)
+	bound := int64(math.MaxInt64)
+	if end != nil {
+		if bound, err = end(ctx, tx); err != nil {
+			return storedLog{}, err
+		}
+	}
+	stored, err := readStoredLogThrough(ctx, tx, room, bound)
 	if err != nil {
 		return storedLog{}, err
 	}
-	head := persistence.Version(stored.stamp.Version)
-	if head == 0 {
-		if err := store.Commit(ctx, tx); err != nil {
+	if stored.through == 0 {
+		if err := tx.Commit(ctx); err != nil {
 			return storedLog{}, fmt.Errorf("commit document load: %w", err)
 		}
 		return stored, nil
 	}
 	var cuts *guardedCuts
 	if stored.marked {
-		if cuts, err = readGuardedCuts(ctx, tx, room, int64(head)); err != nil {
+		if cuts, err = readGuardedCuts(ctx, tx, room, stored.through); err != nil {
 			return storedLog{}, err
 		}
+		cuts.uncut = uncut
 	}
-	if err := p.foldRead(ctx, tx, room, head, stored.rows, stored.bytes, "document load", cuts, func(updates updateSource) error {
-		return use(ctx, head, updates, cuts)
+	through := persistence.Version(stored.through)
+	if err := p.foldRead(ctx, tx, room, through, stored.rows, stored.bytes, "document load", cuts, func(updates updateSource) error {
+		return use(ctx, through, updates, cuts)
 	}); err != nil {
 		return storedLog{}, err
 	}
 	if stored.rows > 1 {
-		p.noted(room, int64(head))
+		p.noted(room, stored.through)
 	}
 	return stored, nil
 }
@@ -253,7 +254,7 @@ func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]Doc
 			return err
 		})
 	}
-	tx, err := checks.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := checks.Snapshot(ctx, 0)
 	if err != nil {
 		return nil, fmt.Errorf("read document stamp: %w", err)
 	}
@@ -271,35 +272,26 @@ func (p *PgVersioned) AppendUpdate(ctx context.Context, room string, update []by
 	return p.AppendUpdatesWithCredit(ctx, room, []BrowserUpdate{{Update: update, ContentChanged: true}})
 }
 
-// integrate, since it waits for an edit the room has not received (storeParkedEntry) - as one
-// update with no class, no credit and no pending authors, and without marking the document owing a
-// as any append does. It stores nothing, and answers version 0, when that cursor's instance holds
-// an update the store never will (roomCursor.refusalDropped), which the gate reads under the
-// document's lock (gateAppend, appendRoomTx).
+// AppendParkedUpdate stores an update that waits for an edit its room has not received
+// (storeParkedEntry). The update counts as a change, with its author and a settlement owed, only
+// where the document holds another process's update that the entry was not measured on: one that is
+// stored and that the room has not taken in, or one that the room took in since (countUnmeasured).
+// The gate bounds it as any append. It stores nothing, and answers version 0, when the room's
+// instance holds an update that the store never will (roomCursor.refusalDropped), which the gate
+// reads under the document's lock (gateAppend, appendRoomTx).
 func (p *PgVersioned) AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
-	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update}}, false)
+	return p.appendUpdates(ctx, room, []BrowserUpdate{unplacedUpdate(ctx, update)}, false)
 }
 
 func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error) {
 	if err := refuseUpdateItemCap(update); err != nil {
 		return 0, err
 	}
-	return p.appendUpdateTxClass(ctx, tx, room, update, contentChanged, appendDerived, !isUnowedAppend(ctx))
-}
-
-type unowedAppendContextKey struct{}
-
-func withUnowedAppend(ctx context.Context) context.Context {
-	return context.WithValue(ctx, unowedAppendContextKey{}, true)
-}
-
-func isUnowedAppend(ctx context.Context) bool {
-	unowed, _ := ctx.Value(unowedAppendContextKey{}).(bool)
-	return unowed
+	return p.appendUpdateTxClass(ctx, tx, room, update, contentChanged, appendDerived)
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
+	if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	return nil
@@ -307,6 +299,13 @@ func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
 
 func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return lockDocumentRoom(ctx, tx, artifactID)
+}
+
+// TryLockDocumentRoom tries the room lock of document artifactID for tx's transaction without
+// waiting, through the registry's document-room row, and answers whether it was granted; the lock
+// ends with the transaction. It is the room try that versions.Pass takes.
+func TryLockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
+	return advisorystore.LockDocumentRoom(artifactID, advisorystore.Tried, advisorystore.Transaction).Try(ctx, tx)
 }
 
 func historyHeadUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (historyHead, int64, error) {
@@ -493,7 +492,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 		return nil, nil
 	}
 	ctx = poolguard.WithTransactionTracking(ctx)
-	tx, err := p.pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := p.pool().Snapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin materialize document: %w", err)
 	}
@@ -516,7 +515,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if err != nil {
 		return nil, err
 	}
-	guarded, err := cuts.guarded()
+	guarded, err := cuts.guarded(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -587,12 +586,12 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 	return state, persistence.Version(version), true, nil
 }
 
-func (p *PgVersioned) takeRoom(ctx context.Context, room string) (roomowner.Held, error) {
-	claim, err := p.owners.Judge(ctx, p.pool(), room)
+func (p *PgVersioned) takeRoom(ctx context.Context, q store.Queryer, room string) (roomowner.Held, error) {
+	claim, err := p.owners.Judge(ctx, q, room)
 	if err != nil {
 		return roomowner.Held{}, err
 	}
-	return p.owners.Take(ctx, p.pool(), claim)
+	return p.owners.Take(ctx, q, claim)
 }
 
 func (p *PgVersioned) giveUpUnlessOpen(q store.Queryer, room string) {
@@ -607,20 +606,19 @@ func (p *PgVersioned) giveUpUnlessOpen(q store.Queryer, room string) {
 }
 
 func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persistence.Version, rolledBack []byte) error {
-	held, err := p.takeRoom(ctx, room)
+	held, err := p.takeRoom(ctx, p.pool(), room)
 	if err != nil {
 		return fmt.Errorf("take the document to prune: %w", err)
 	}
 	defer p.giveUpUnlessOpen(p.pool(), room)
-	if p.beforePruneLock != nil {
-		p.beforePruneLock(room)
-	}
+	p.persistenceSeams.onPruneLock(room)
 	conn, release, err := p.holdPruneRoom(ctx, room)
 	if err != nil {
 		return err
 	}
 	defer release()
-	if err := store.ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
+	lock := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session)
+	if _, err := lock.Exec(ctx, conn); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	if err := p.pruneTransactions(ctx, conn, room, held, target, rolledBack); err != nil {
@@ -628,7 +626,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 	}
 	unlockCtx, cancel := duty.LeaseCall()
 	defer cancel()
-	if _, err := conn.Exec(unlockCtx, unlockRoomSessionStatement, room); err != nil {
+	if _, err := lock.Unlock().Try(unlockCtx, conn); err != nil {
 		p.log().Warn("dispatch: free the document prune's room lock; the close of its connection frees it instead", "room", room, "error", err)
 	}
 	return nil
@@ -664,7 +662,7 @@ func (p *PgVersioned) pruneTransactions(ctx context.Context, conn *pgx.Conn, roo
 	`, room, head, rolledBack); err != nil {
 		return fmt.Errorf("checkpoint document prune: %w", err)
 	}
-	generation, err := announceDocumentReplacement(ctx, tx, room, head, p.processID)
+	generation, err := announceDocumentReplacement(ctx, tx, room, head)
 	if err != nil {
 		return err
 	}
@@ -691,9 +689,6 @@ func (p *PgVersioned) pruneTransactions(ctx context.Context, conn *pgx.Conn, roo
 	if _, err := tx.Exec(ctx, `delete from doc_checkpoints where artifact_id = $1`, room); err != nil {
 		return fmt.Errorf("clear document prune checkpoint: %w", err)
 	}
-	if err := announceRoomState(ctx, tx, room, p.processID); err != nil {
-		return err
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit document prune: %w", err)
 	}
@@ -717,8 +712,13 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 			loaded, generation, current.head, current.generation)
 		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, cause, readAgainFirst)
 	}
-	if _, err := p.owners.Take(ctx, tx, claim); errors.Is(err, roomowner.ErrFenced) {
-		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, "could not be taken for rebuild because its ownership changed or another transaction locked its ownership row", readAgainFirst)
+	held, err := p.owners.Take(ctx, tx, claim)
+	if errors.Is(err, roomowner.ErrFenced) && (p.roomBus.Connected() || p.roomBus.Alone()) {
+		held, err = p.owners.TakeAgain(ctx, tx, claim)
+	}
+	ledgerFrom(ctx).tookOwnership(tx, held)
+	if errors.Is(err, roomowner.ErrFenced) {
+		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, "could not be taken for rebuild because its ownership changed or another transaction locked its ownership row, or because this process was still giving it up", readAgainFirst)
 	} else if err != nil {
 		return RebuildReport{}, err
 	}
@@ -745,7 +745,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 			insert into doc_updates (artifact_id, version, update, content_changed)
 			values ($1, $2, $3, true)
 		`, room, report.Head, seed)
-		queueAnnounceDocumentReplacement(b, room, report.Head, p.processID)
+		queueAnnounceDocumentReplacement(b, room, report.Head)
 		return nil
 	}); err != nil {
 		return RebuildReport{}, err
@@ -793,7 +793,7 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 				return fmt.Errorf("delete document data: %w", err)
 			}
 		}
-		generation, err := announceDocumentReplacement(ctx, tx, room, 0, p.processID)
+		generation, err := announceDocumentReplacement(ctx, tx, room, 0)
 		if err != nil {
 			return err
 		}
@@ -890,14 +890,6 @@ func (p *PgVersioned) recoverPruneTx(ctx context.Context, tx pgx.Tx, room string
 
 var errRoomLockBusy = errors.New("document room lock is held")
 
-const tryLockRoomTxStatement = `select pg_try_advisory_xact_lock(hashtext($1))`
-
-const unlockRoomSessionStatement = `select pg_advisory_unlock(hashtext($1))`
-
-func queueRoomLock(opening *store.LockBatch, room string) {
-	store.QueueLockWait(opening, "", `select pg_advisory_xact_lock(hashtext($1))`, room)
-}
-
 type connectionSource interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
@@ -914,16 +906,21 @@ func (p *PgVersioned) withRoomTx(ctx context.Context, room string, wait bool, so
 		return err
 	}
 	defer release()
-	opening := &store.LockBatch{}
+	opening := &pgx.Batch{}
 	opening.Queue(`begin`)
+	var locks advisorystore.Batch
 	locked := true
 	if wait {
-		queueRoomLock(opening, room)
+		locks.Queue(opening, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
 	} else {
-		opening.Queue(tryLockRoomTxStatement, room).QueryRow(func(row pgx.Row) error { return row.Scan(&locked) })
+		try := advisorystore.LockDocumentRoom(room, advisorystore.Tried, advisorystore.Transaction)
+		sql, args := try.SQL()
+		queued := opening.Queue(sql, args...)
+		queued.QueryRow(func(row pgx.Row) error { return row.Scan(&locked) })
+		locks.Track(queued, try)
 	}
 	tx := &roomTx{roomConn: conn.Conn()}
-	if err := store.SendBatch(ctx, tx, opening); err != nil {
+	if err := locks.Send(ctx, conn, opening).Close(); err != nil {
 		tx.end()
 		return fmt.Errorf("lock document room: %w", err)
 	}
@@ -953,8 +950,8 @@ func (tx *roomTx) Begin(context.Context) (pgx.Tx, error) {
 // Commit ends the transaction, as pgx's own does: a COMMIT the database answers with ROLLBACK -
 // a transaction already aborted - is reported as pgx.ErrTxCommitRollback rather than taken for a
 // commit. A COMMIT that the database answers with COMMIT is stored, whatever error follows that
-// answer (store.Commit). A COMMIT pgx never sent, since ctx had ended, leaves the transaction open with the
-// document's lock, for its writer's rollback to end (end); any other failure ended the
+// answer (store.AnsweredCommit). A COMMIT pgx never sent, since ctx had ended, leaves the transaction
+// open with the document's lock, for its writer's rollback to end (end); any other failure ended the
 // transaction or the connection.
 func (tx *roomTx) Commit(ctx context.Context) error {
 	if tx.closed {
@@ -1032,6 +1029,7 @@ func (p *PgVersioned) holdPruneRoom(ctx context.Context, room string) (*pgx.Conn
 		if err := conn.Close(closeCtx); err != nil {
 			logTo(p.logger).Error("dispatch: close the document prune's connection", "room", room, "error", err)
 		}
+		advisorystore.ReportClosed(conn)
 		<-p.pruneSlots
 		unhold()
 	}, nil

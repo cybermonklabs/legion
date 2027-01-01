@@ -32,7 +32,7 @@ func protectedTestNames() []protectedTestName {
 	pair := func(name, family, key string) {
 		names = append(names, protectedTestName{name: name, family: family, key: key}, protectedTestName{name: name + "%2", family: family, key: key})
 	}
-	for _, name := range []string{"delivery-events", "delivery-jobs", "legion-state-events"} {
+	for _, name := range []string{"delivery-events", "delivery-jobs", "legion-state-events", "delivery-pull-requests"} {
 		pair(name, "dispatch", "")
 	}
 	names = append(names,
@@ -45,7 +45,13 @@ func protectedTestNames() []protectedTestName {
 		protectedTestName{name: "clickhouse-notifications", family: "clickhouse"},
 		protectedTestName{name: "ossv-find-builder", family: "ossv-find"},
 		protectedTestName{name: "catchup-retirements", family: "catchup"},
+	)
+	for topic := 1; topic <= 12; topic++ {
+		names = append(names, protectedTestName{name: fmt.Sprintf("catchup-topic-%d", topic), family: "catchup"})
+	}
+	names = append(names,
 		protectedTestName{name: "envoy-catchup", family: "catchup", stream: "ENVOY_CATCHUP_REQUESTS"},
+		protectedTestName{name: "catchup-old-mail", family: "catchup", stream: "ENVOY_MAILBOXES"},
 	)
 	for generation := 1; generation <= 32; generation++ {
 		names = append(names, protectedTestName{name: fmt.Sprintf("keep-to-max-age-g%d", generation), family: "retention", generation: generation})
@@ -61,6 +67,15 @@ func protectedTestNames() []protectedTestName {
 	}
 	for _, project := range []string{"INFRA", "AB2"} {
 		names = append(names, protectedTestName{name: "proof-frontier-dispatch-" + project, family: "proof-frontier", key: project})
+	}
+	for slice := range 8 {
+		names = append(names, protectedTestName{name: fmt.Sprintf("fanout-rows-%d", slice), family: "fanout", stream: "KV_envoy_fanout"})
+	}
+	for slice := range 8 {
+		names = append(names,
+			protectedTestName{name: fmt.Sprintf("fanout-log-%d", slice), family: "fanout"},
+			protectedTestName{name: fmt.Sprintf("fanout-oldlog-%d", slice), family: "fanout"},
+		)
 	}
 	return names
 }
@@ -134,7 +149,9 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 	case "ossv-find-consumers":
 		return name.family == "ossv-find" && call == "create"
 	case "topology":
-		return name.family == "provisioned" && call == "create"
+		return (name.family == "provisioned" || name.family == "fanout") && call == "create"
+	case "fanout":
+		return name.family == "fanout" && (call == "reset" || call == "pull")
 	}
 	return false
 }
@@ -193,8 +210,6 @@ func protectedTestCheck(want, got []string) []string {
 	return problems
 }
 
-// requireNothingDenied judges the whole grant, a builder's own denies included: of the subjects that
-// its publish allow admits under forms, its publish deny refuses none.
 func requireNothingDenied(t *testing.T, grant natsgrant.Permissions, forms []string) {
 	t.Helper()
 	for _, allow := range grant.Publish {
@@ -214,7 +229,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 	projects, machines := []string{"INFRA", "AB2"}, []string{"hub-a", "host.example"}
 	pc, err := natsgrant.NewProtectedConsumers(projects, machines)
 	require.NoError(t, err)
-	grants, err := natsgrant.Grants("ses_a", machines, []string{"AB2", "INFRA"}, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", machines, []string{"AB2", "INFRA"}, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	current := protectedTestGeneration(t, bus.RetentionDurable)
 	for label, grant := range grants {
@@ -232,16 +247,18 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 				owner, kind = natsgrant.OSSVFindConsumersOwner(), "ossv-find-consumers"
 			case "Topology()":
 				owner, kind = natsgrant.TopologyOwner(), "topology"
+			case "Fanout()":
+				owner, kind = natsgrant.FanoutOwner(), "fanout"
 			case "ProofFrontier(AB2, INFRA)":
 				owner, kind, key = natsgrant.ProofFrontierOwner([]string{"AB2", "INFRA"}), "proof-frontier", "AB2,INFRA"
 			case "Operator(held)", "OperatorHeldIn(ENVOY_NOTIFICATIONS)":
 				owner, kind = natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld), "held"
-			case "Operator(prepare)":
+			case "Operator(prepare)", "HeldClientsOperator()":
 				owner = natsgrant.OperatorOwner(natsgrant.OperatorPhasePrepare)
 			case "Operator(released)":
 				owner = natsgrant.OperatorOwner(natsgrant.OperatorPhaseReleased)
 			default:
-				if strings.HasPrefix(label, "WithinProjects(Daemon(), ") || strings.HasPrefix(label, "DaemonGenerationGrant(") {
+				if strings.HasPrefix(label, "WithinProjects(Daemon(), ") {
 					owner, kind = natsgrant.DaemonOwner(), "daemon"
 				}
 				for _, machine := range machines {
@@ -323,6 +340,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 		{"ossv-find", "", natsgrant.OSSVFindOwner()},
 		{"ossv-find-consumers", "", natsgrant.OSSVFindConsumersOwner()},
 		{"topology", "", natsgrant.TopologyOwner()},
+		{"fanout", "", natsgrant.FanoutOwner()},
 	} {
 		require.Equal(t, protectedTestExpected(all, row.kind, row.key, current), pc.Deny(all, row.owner).PublishDeny, "%s %s", row.kind, row.key)
 	}
@@ -340,7 +358,7 @@ func TestProtectedConsumerGrantsCoverTheNextRetentionGeneration(t *testing.T) {
 func TestProtectedConsumerGrantsCheckNamesEachDroppedDeny(t *testing.T) {
 	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a", "host.example"})
 	require.NoError(t, err)
-	grant := natsgrant.Listener("hub-a")
+	grant := natsgrant.Listener("hub-a", storeWords)
 	got := pc.Deny(grant, natsgrant.SessionListenerOwner("hub-a"))
 	added := got.PublishDeny[len(grant.PublishDeny):]
 	want := protectedTestExpected(grant, "session-listener", "hub-a", protectedTestGeneration(t, bus.RetentionDurable))
@@ -440,6 +458,13 @@ func TestProtectedConsumerGrantsRefuseAListTheyCannotName(t *testing.T) {
 	ownerProjects[0] = "AB2"
 	all := natsgrant.Permissions{Publish: []string{">"}}
 	require.Equal(t, protectedTestExpected(all, "proof-frontier", "INFRA", protectedTestGeneration(t, bus.RetentionDurable)), pc.Deny(all, owner).PublishDeny)
+}
+
+func TestThePrivateWakeFamilyTakesTheSubjectOfAPrivateProjectsWakes(t *testing.T) {
+	subject, err := listenerwire.ProjectWakeSubject("INFRA", true)
+	require.NoError(t, err)
+	require.True(t, bus.TokensContain(strings.Split(bus.PrivateLegionWakeSubjects(), "."), strings.Split(subject, ".")),
+		"%s does not take %s", bus.PrivateLegionWakeSubjects(), subject)
 }
 
 func TestHostWakeLaneGrantDeniesEachProjectsLane(t *testing.T) {

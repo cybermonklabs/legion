@@ -26,6 +26,20 @@ BUN_REPORT = ('<testsuites name="bun test"><testsuite name="a.test.ts" time="61"
               '<testcase name="slow" classname="group" time="61.5" /></testsuite></testsuite></testsuites>')
 
 
+def command_report(took, deadline=None, failed=False):
+    """A report as a command-result writer writes it, with the legion.command-deadline property where
+    deadline.sh gave the command a deadline."""
+    limit = f'<properties><property name="legion.command-deadline" value="{deadline}"/></properties>' if deadline is not None else ""
+    failure = '<failure message="command exited 124"/>' if failed else ""
+    return (f'<testsuites name="command" tests="1" failures="{int(failed)}" time="{took}">'
+            f'<testsuite name="command" tests="1" failures="{int(failed)}" time="{took}">'
+            f'<testcase name="command" time="{took}">{limit}{failure}</testcase></testsuite></testsuites>\n')
+
+
+COMMAND_XML = "logs/docs/site/build/test.xml"
+COMMAND_COUNTS = "(Go 0, Bun 0, command 1, other runners' 0;"
+
+
 ROWS_FILE = "bazel/slow-tests.tsv"  # the path the step must read, written here, not imported
 LAST_EVENT = {"id": {"buildMetrics": {}}, "buildMetrics": {}, "lastMessage": True}
 
@@ -250,6 +264,215 @@ class CaseTimes(unittest.TestCase):
         status, output = self.judge({"logs/pkg/e2e_test/test.xml": report}, bep=[result("//pkg:e2e_test", status="PASSED")])
         self.assertEqual(status, 1)
         self.assertIn("//pkg:e2e_test a.spec.ts > slow step took 70.5 s", output)
+
+    def test_a_command_case_may_take_up_to_the_deadline_its_report_records(self):
+        status, output = self.judge({COMMAND_XML: command_report(101.8, 800)}, bep=[result("//docs/site:build")])
+        self.assertEqual(status, 0, output)
+        self.assertIn("//docs/site:build command > command took 101.8 s, within the 800 s deadline its command "
+                      "report records", output)
+        self.assertIn(COMMAND_COUNTS, output)
+
+    def test_a_command_case_without_a_deadline_keeps_the_60_s_limit(self):
+        for took, expected in ((59.9, 0), (101.8, 1)):
+            with self.subTest(took=took):
+                status, output = self.judge({COMMAND_XML: command_report(took)})
+                self.assertEqual(status, expected, output)
+                self.assertIn(COMMAND_COUNTS, output)
+                if expected:
+                    self.assertIn("//docs/site:build command > command took 101.8 s, over 60 s, and "
+                                  "bazel/slow-tests.tsv does not name it", output)
+
+    def test_a_command_case_over_its_recorded_deadline_is_refused(self):
+        killed = [result("//docs/site:build", status="FAILED"), summary("//docs/site:build", "FAILED")]
+        status, output = self.judge({COMMAND_XML: command_report(801.5, 800, failed=True)}, bep=killed)
+        self.assertEqual(status, 1, output)
+        self.assertIn("//docs/site:build command > command took 801.5 s, over the 800 s deadline its command report "
+                      "records: cut it to 800 s or less", output)
+        self.assertIn("attempt (1, 1, 1) FAILED, failing command > command", output)
+        self.assertIn(COMMAND_COUNTS, output)
+
+    def test_a_passing_command_case_recorded_just_over_its_deadline_is_refused(self):
+        passed = [result("//docs/site:build", status="PASSED"), summary("//docs/site:build", "PASSED")]
+        status, output = self.judge({COMMAND_XML: command_report(61.68, 61)}, bep=passed)
+        self.assertEqual(status, 1, output)
+        self.assertIn("//docs/site:build command > command took 61.7 s, over the 61 s deadline its command report "
+                      "records: cut it to 61 s or less", output)
+        self.assertIn(COMMAND_COUNTS, output)
+
+    def test_a_command_deadline_of_60_s_or_less_keeps_the_60_s_limit(self):
+        for took, deadline, expected in ((45, 30, 0), (60, 60, 0), (61.5, 30, 1), (61.5, 60, 1)):
+            with self.subTest(took=took, deadline=deadline):
+                status, output = self.judge({COMMAND_XML: command_report(took, deadline)})
+                self.assertEqual(status, expected, output)
+                self.assertNotIn("deadline its command report records", output)
+                self.assertIn(COMMAND_COUNTS, output)
+                if expected:
+                    self.assertIn("//docs/site:build command > command took 61.5 s, over 60 s, and "
+                                  "bazel/slow-tests.tsv does not name it: cut it to 60 s or less", output)
+
+    def test_a_flaky_command_case_whose_first_attempt_reached_a_short_deadline_passes(self):
+        files = {"logs/pkg/command_test/run-1-shard-1-attempt-1/test.xml": command_report(30.4, 30, failed=True),
+                 "logs/pkg/command_test/run-1-shard-1-attempt-2/test.xml": command_report(5.2, 30)}
+        status, output = self.judge(files, bep=[result("//pkg:command_test", status="FAILED"),
+                                                result("//pkg:command_test", attempt=2, status="PASSED"),
+                                                summary("//pkg:command_test", "FLAKY")])
+        self.assertEqual(status, 0, output)
+        self.assertNotIn("slow test case:", output)
+        self.assertIn("(Go 0, Bun 0, command 2, other runners' 0;", output)
+
+    def test_the_command_report_furthest_over_its_own_limit_counts_and_on_a_tie_the_lower_limit(self):
+        first = "logs/pkg/command_test/run-1-shard-1-attempt-1/test.xml"
+        second = "logs/pkg/command_test/run-1-shard-1-attempt-2/test.xml"
+        flaky = [result("//pkg:command_test", status="FAILED"), result("//pkg:command_test", attempt=2, status="PASSED"),
+                 summary("//pkg:command_test", "FLAKY")]
+        for (took, deadline), (took2, deadline2), within in (((100, 800), (50, None), None),  # 50 s of 60 s: nearer its limit
+                                                             ((790, 800), (30, None), "took 790.0 s, within the 800 s"),
+                                                             ((800, 800), (60, None), None)):  # a tie: the lower limit's
+            with self.subTest(first=(took, deadline), second=(took2, deadline2)):
+                files = {first: command_report(took, deadline, failed=True), second: command_report(took2, deadline2)}
+                status, output = self.judge(files, bep=flaky)
+                self.assertEqual(status, 0, output)
+                if within:
+                    self.assertIn(f"//pkg:command_test command > command {within} deadline its command report records",
+                                  output)
+                else:
+                    self.assertNotIn("deadline its command report records", output)
+        for (took, deadline), (took2, deadline2), message in (((100, 800), (90, None), "took 90.0 s, over 60 s, and"),
+                                                              ((100, None), (100.5, 800), "took 100.0 s, over 60 s, and"),
+                                                              ((70, 61), (70.5, 800), "took 70.0 s, over the 61 s deadline"),
+                                                              ((59, 30), (61, None), "took 61.0 s, over 60 s, and"),
+                                                              ((810, 800), (70, None), "took 70.0 s, over 60 s, and"),
+                                                              ((100, 800), (100, None), "took 100.0 s, over 60 s, and"),
+                                                              ((100, None), (100, 800), "took 100.0 s, over 60 s, and")):
+            with self.subTest(first=(took, deadline), second=(took2, deadline2)):
+                files = {first: command_report(took, deadline, failed=True), second: command_report(took2, deadline2)}
+                status, output = self.judge(files, bep=flaky)
+                self.assertEqual(status, 1, output)
+                self.assertIn(f"//pkg:command_test command > command {message}", output)
+                self.assertNotIn("within the 800 s deadline", output)
+        files = {first: command_report(150, 800, failed=True), second: command_report(70)}
+        status, output = self.judge(files, rows="//pkg:command_test\tcommand > command\t100\tslow\n", bep=flaky)
+        self.assertEqual(status, 1, output)  # the row is each report's limit, so the 150 s report counts
+        self.assertIn("//pkg:command_test command > command took 150.0 s, over the 100 s its row", output)
+
+    def test_a_skipped_command_case_with_no_time_holds_no_case(self):
+        report = command_report(70, 800).replace('<testcase name="command" time="70">', '<testcase name="command"><skipped/>')
+        status, output = self.judge({COMMAND_XML: report})
+        self.assertEqual(status, 2, output)
+        self.assertIn("test.xml holds no case", output)
+        self.assertIn(COMMAND_COUNTS, output)
+
+    def test_a_malformed_command_deadline_is_unreadable(self):
+        duplicate = command_report(101.8, 800).replace("</properties>", '<property name="legion.command-deadline" '
+                                                         'value="900"/></properties>')
+        reports = {value: command_report(101.8, value)
+                   for value in ("0", "-1", "8.5", "", "800s", " 800", "\u0668\u0660\u0660", "8\u0660\u0660", "86401",
+                                 "1" + "0" * 309, "9" * 5000)}
+        reports["no value"] = command_report(101.8, 800).replace(' value="800"', "")
+        for value, report in (*reports.items(), ("twice", duplicate)):
+            with self.subTest(value=value):
+                status, output = self.judge({COMMAND_XML: report})
+                self.assertEqual(status, 2, output)
+                self.assertIn("slow tests UNREADABLE: //docs/site:build: <testcase name='command'> has", output)
+                self.assertIn("properties, not one" if value == "twice" else "no whole number of seconds above 0", output)
+                self.assertIn(COMMAND_COUNTS, output)
+        status, output = self.judge({COMMAND_XML: reports["8.5"]},
+                                    bep=[result("//docs/site:build", testAttemptDurationMillis="101800")])
+        self.assertEqual(status, 1, output)
+        self.assertIn("//docs/site:build took 101.8 s in one attempt (<testcase name='command'> has "
+                      "legion.command-deadline '8.5'", output)
+        for value in ("1" + "0" * 309, "9" * 5000):  # past a float's range, and past int()'s 4300 digits
+            with self.subTest(digits=len(value)):
+                status, output = self.judge({COMMAND_XML: reports[value]})
+                self.assertEqual(status, 2, output[:2000])
+                self.assertIn(f"legion.command-deadline {value[:40]!r}... ({len(value)} characters), no whole number "
+                              "of seconds above 0 and up to 86400", output)
+                self.assertNotIn(value[:100], output)
+                self.assertNotIn("Exceeds the limit", output)
+        status, output = self.judge({COMMAND_XML: command_report(101.8, 86400)})
+        self.assertEqual(status, 0, output)
+        self.assertIn("command > command took 101.8 s, within the 86400 s deadline its command report records", output)
+
+    def test_a_row_over_a_day_or_in_other_digits_is_malformed_with_the_readers_own_message(self):
+        for seconds, shown in (("86401", "'86401'"), ("1" + "0" * 400, f"{'1' + '0' * 39!r}... (401 characters)"),
+                               ("9" * 5000, f"{'9' * 40!r}... (5000 characters)"),
+                               ("1\u0660", "'1\u0660'")):  # an Arabic-Indic zero: int() reads it as 10
+            with self.subTest(seconds=seconds[:12]), tempfile.TemporaryDirectory() as top:
+                Path(top, "logs/pkg/go_test").mkdir(parents=True)
+                Path(top, "logs/pkg/go_test/test.xml").write_text(go_report(75, ("TestSlow", 75)))
+                Path(top, "rows.tsv").write_text(f"//pkg:go_test\tTestSlow\t{seconds}\tINFRA-0 cuts it\n")
+                argv = ["slow_tests.py", "cases", "--exceptions", f"{top}/rows.tsv", f"{top}/logs"]
+                output = io.StringIO()
+                with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
+                    status = slow_tests.main()
+                self.assertEqual(status, 2, output.getvalue()[:2000])
+                self.assertIn(f"slow tests UNREADABLE: {top}/rows.tsv:1: {shown} is no whole number of seconds above 0 "
+                              "and up to 86400", output.getvalue())
+                self.assertNotIn("Exceeds the limit", output.getvalue())
+        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(75, ("TestSlow", 75))},
+                                    "//pkg:go_test\tTestSlow\t86400\tINFRA-0 cuts it\n")
+        self.assertEqual(status, 0, output)
+
+    def test_only_the_cases_own_deadline_property_raises_its_limit(self):
+        deadline = '<properties><property name="legion.command-deadline" value="800"/></properties>'
+        on_suite = command_report(70).replace('<testcase name="command"', f'{deadline}<testcase name="command"')
+        renamed = command_report(70, 800).replace('name="legion.command-deadline"', 'name="legion.command-timeout"')
+        deeper = command_report(70).replace('time="70"></testcase>', f'time="70"><system-out>{deadline}</system-out></testcase>')
+        for place, report in (("on the testsuite", on_suite), ("another name", renamed), ("below the case's properties", deeper)):
+            with self.subTest(place=place):
+                self.assertIn("800", report)
+                status, output = self.judge({COMMAND_XML: report})
+                self.assertEqual(status, 1, output)
+                self.assertIn("//docs/site:build command > command took 70.0 s, over 60 s, and bazel/slow-tests.tsv "
+                              "does not name it", output)
+                self.assertNotIn("deadline its command report records", output)
+                self.assertIn(COMMAND_COUNTS, output)
+
+    def test_a_row_decides_a_command_case_whose_report_also_records_a_deadline(self):
+        for row, took, deadline, expected, message in (
+                (100, 101.8, 800, 1, "took 101.8 s, over the 100 s its row in bazel/slow-tests.tsv gives: cut it to 100 s"),
+                (900, 850.0, 800, 0, "took 850.0 s and is listed in bazel/slow-tests.tsv for 900 s"),
+                (100, 90.0, 30, 0, "took 90.0 s and is listed in bazel/slow-tests.tsv for 100 s"),
+                (900, 850.0, "8.5", 0, "took 850.0 s and is listed in bazel/slow-tests.tsv for 900 s")):
+            with self.subTest(row=row, deadline=deadline):
+                rows = f"//docs/site:build\tcommand > command\t{row}\tINFRA-0 cuts it\n"
+                status, output = self.judge({COMMAND_XML: command_report(took, deadline)}, rows)
+                self.assertEqual(status, expected, output)
+                self.assertIn(f"//docs/site:build command > command {message}", output)
+                self.assertNotIn("deadline its command report records", output)
+                self.assertNotIn("UNREADABLE", output)
+                self.assertIn(COMMAND_COUNTS, output)
+
+    def test_only_the_shape_command_result_sh_writes_is_a_command_report(self):
+        deadline = '<properties><property name="legion.command-deadline" value="800"/></properties>'
+        two_cases = command_report(70, 800).replace("</testsuite>", '<testcase name="other" time="1"/></testsuite>')
+        nested = command_report(70, 800).replace('<testsuite name="command"', '<testsuite name="outer"><testsuite name="command"')
+        nested = nested.replace("</testsuite>", "</testsuite></testsuite>")
+        renamed = command_report(70, 800).replace('<testsuites name="command"', '<testsuites name="other"')
+        beside = (f'<testsuites name="command"><testsuite name="command"/>'
+                  f'<testcase name="command" time="70">{deadline}</testcase></testsuites>')
+        wrapped = command_report(70, 800).replace('<testsuite name="command"', '<wrapper><testsuite name="command"')
+        wrapped = wrapped.replace("</testsuite>", "</testsuite></wrapper>")
+        sibling = command_report(70, 800).replace("</testsuites>", '<testsuite name="command"/></testsuites>')
+        suite_named = command_report(70, 800).replace('<testsuite name="command"', '<testsuite name="x"')
+        case_named = command_report(70, 800).replace('<testcase name="command"', '<testcase name="y"')
+        root_tag = command_report(70, 800).replace('<testsuites name="command"', '<report name="command"')
+        root_tag = root_tag.replace("</testsuites>", "</report>")
+        over = "took 70.0 s, over 60 s, and bazel/slow-tests.tsv does not name it"
+        for shape, report, expected, message in (("two cases", two_cases, 1, over), ("nested suite", nested, 1, over),
+                                                 ("another root name", renamed, 1, over),
+                                                 ("case beside the suite", beside, 1, f"//docs/site:build command {over}"),
+                                                 ("suite under another element", wrapped, 2, "test.xml holds no case"),
+                                                 ("a second, empty suite", sibling, 1, f"command > command {over}"),
+                                                 ("another suite name", suite_named, 1, f"x > command {over}"),
+                                                 ("another case name", case_named, 1, f"command > y {over}"),
+                                                 ("another root tag", root_tag, 1, f"command > command {over}")):
+            with self.subTest(shape=shape):
+                status, output = self.judge({COMMAND_XML: report})
+                self.assertEqual(status, expected, output)
+                self.assertIn(message, output)
+                self.assertNotIn("deadline its command report records", output)
+                self.assertIn("(Go 0, Bun 0, command 0, other runners' 1;", output)
 
     def test_a_timed_out_target_with_no_report_is_named_not_unreadable(self):
         timed_out = result("//pkg:go_test", status="TIMEOUT", testActionOutput=[], testAttemptDurationMillis="300000")
@@ -564,6 +787,25 @@ def rule(label, size=None, timeout=None, shards=None, tags=()):
     return json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": "sh_test", "attribute": attrs}})
 
 
+SHARDED = "//pkg:sharded_test"
+TAKER = "//pkg:taker_a_test"
+SECOND_TAKER = "//pkg:taker_b_test"
+
+
+def sharded(shards):
+    """The source of a shard move: medium, moderate and a 120 s deadline, in shards parts."""
+    return rule(SHARDED, "medium", "moderate", shards=shards, tags=("deadline:120",))
+
+
+def taker(label=TAKER, size="medium", timeout="moderate", shards=None, tags=("deadline:120",)):
+    return rule(label, size, timeout, shards, tags)
+
+
+def takes(label=TAKER):
+    """The row of a test that takes one shard of SHARDED."""
+    return f"{label}\t-\t-\tmoved from {SHARDED}\n"
+
+
 NATIVE_REFILL = "//packages/envoy/scripts:e2e_refill_native"
 
 
@@ -741,6 +983,134 @@ class Limits(unittest.TestCase):
         base = [rule("//pkg:old_test"), rule("//pkg:old_test_shard_2"), rule("//pkg:old_test_shard_3")]
         head = [rule("//pkg:new_test"), rule("//pkg:new_test_shard_2"), rule("//pkg:new_test_shard_3")]
         self.assertEqual(self.check(head, base, {ROWS_FILE: rows}), [])
+
+    def test_a_moved_target_keeps_the_shard_count_of_the_target_it_moves_from(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        base = [rule("//pkg:old_test", shards=4)]
+        self.assertEqual(self.check([rule("//pkg:new_test", shards=4)], base, {ROWS_FILE: rows}), [])
+        problems = self.check([rule("//pkg:new_test", shards=5)], base, {ROWS_FILE: rows})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:new_test: shard_count rose from 4 to 5", problems[0])
+        problems = self.check([rule("//pkg:new_test", shards=4)], base)
+        self.assertIn("//pkg:new_test: shard_count rose from 1 to 4; each shard gets the whole limit, so use no "
+                      "more shards than the change base", problems)
+
+    def test_a_historical_move_cannot_supply_shards_to_a_returning_target(self):
+        old_test = rule("//pkg:old_test", shards=4)
+        new_test = rule("//pkg:new_test", "small", shards=4)
+        replacement = rule("//pkg:replacement_test", shards=4)
+        historical_row = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        old_row = "//pkg:old_test\t-\t-\tmoved from //pkg:replacement_test\n"
+        replacement_row = "//pkg:replacement_test\t-\t-\tmoved from //pkg:other_test\n"
+        rc = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
+
+        first_base = {**rc, ROWS_FILE: replacement_row}
+        first_move = {**rc, ROWS_FILE: historical_row + replacement_row}
+        self.assertEqual(self.check([new_test, replacement], [old_test, replacement], first_move, first_base), [])
+
+        second_move = {**rc, ROWS_FILE: historical_row + old_row}
+        self.assertEqual(self.check([old_test], [new_test, replacement], second_move, first_move), [])
+
+        fresh_test = rule("//pkg:fresh_test", shards=4)
+        fresh_row = "//pkg:fresh_test\t-\t-\tmoved from //pkg:old_test\n"
+        for source, head, files in (
+            ("kept", [old_test, new_test], second_move),
+            ("moved again", [new_test, fresh_test], {**rc, ROWS_FILE: historical_row + fresh_row}),
+        ):
+            with self.subTest(source=source):
+                problems = self.check(head, [old_test], files, second_move)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("//pkg:new_test: shard_count rose from 1 to 4", problems[0])
+
+    def test_only_one_new_destination_can_keep_the_sources_shards(self):
+        rows = ("//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+                "//pkg:second_test\t-\t-\tmoved from //pkg:old_test\n")
+        head = [rule("//pkg:new_test", shards=4), rule("//pkg:second_test", shards=4)]
+        problems = self.check(head, [rule("//pkg:old_test", shards=4)], {ROWS_FILE: rows})
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(any("//pkg:second_test: shard_count rose from 1 to 4" in problem for problem in problems))
+        self.assertTrue(any("//pkg:second_test - is a row added after the change base" in problem for problem in problems))
+
+    def test_a_new_single_shard_target_takes_one_shard_its_source_gives_up(self):
+        self.assertEqual(self.check([sharded(23), taker()], [sharded(24)], {ROWS_FILE: LISTED + takes()}), [])
+
+    def test_a_new_test_above_60_s_that_names_no_source_fails_beside_a_dropped_shard(self):
+        for name, rows, expected in (
+                ("no row", LISTED, f"{TAKER}: a new test above 60 s (medium, moderate, 310 s)"),
+                ("no move", LISTED + f"{TAKER}\t-\t-\tslow\n", f"{TAKER} - is a row added after the change base")):
+            with self.subTest(name):
+                problems = self.check([sharded(23), taker()], [sharded(24)], {ROWS_FILE: rows})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(expected, problems[0])
+
+    def test_a_source_whose_shard_count_did_not_drop_gives_no_shard(self):
+        problems = self.check([sharded(24), taker()], [sharded(24)], {ROWS_FILE: LISTED + takes()})
+        self.assertEqual(problems, [(f"{ROWS_FILE}: {TAKER} moves from {SHARDED}, which this change keeps above 60 s "
+                                     "rather than removes or cuts, and its shard_count did not drop (24 at the change "
+                                     "base, 24 in this tree)")])
+
+    def test_a_source_gives_no_more_shards_than_its_shard_count_drops(self):
+        rows = {ROWS_FILE: LISTED + takes() + takes(SECOND_TAKER)}
+        takers = [taker(), taker(SECOND_TAKER)]
+        problems = self.check([sharded(23), *takers], [sharded(24)], rows)
+        self.assertEqual(problems, [(f"{ROWS_FILE}: {SECOND_TAKER} moves from {SHARDED}, which this change keeps "
+                                     f"above 60 s rather than removes or cuts, and it gave up 1 shard, which {TAKER} "
+                                     "takes")])
+        self.assertEqual(self.check([sharded(22), *takers], [sharded(24)], rows), [])
+
+    def test_a_taker_whose_budget_is_refused_leaves_the_shard_to_the_next(self):
+        rows = {ROWS_FILE: LISTED + takes() + takes(SECOND_TAKER)}
+        problems = self.check([sharded(23), taker(size="large"), taker(SECOND_TAKER)], [sharded(24)], rows)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{ROWS_FILE}: {TAKER} (large, 310 s) is above {SHARDED} (medium, 310 s), the target it moves "
+                      "from", problems[0])
+
+    def test_a_test_that_takes_a_shard_keeps_its_sources_size_timeout_and_deadline(self):
+        kept = f"{ROWS_FILE}: {TAKER}"
+        for name, head, expected in (
+                ("larger size", taker(size="large"),
+                 f"{kept} (large, 310 s) is above {SHARDED} (medium, 310 s), the target it moves from"),
+                ("longer timeout", taker(timeout="long"),
+                 f"{kept} (medium, 910 s) is above {SHARDED} (medium, 310 s), the target it moves from"),
+                ("higher deadline", taker(tags=("deadline:180",)),
+                 f"{kept}: its limit of 180 s is above the 120 s of {SHARDED}, the target it takes a shard of"),
+                ("no deadline", taker(tags=()),
+                 f"{kept}: its limit of 310 s is above the 120 s of {SHARDED}, the target it takes a shard of"),
+                ("smaller size", taker(size="small"),
+                 (f"{kept} (small, moderate) takes a shard of {SHARDED} (medium, moderate): a test that takes a "
+                  "shard keeps the size and timeout of its source")),
+                ("two shards", taker(shards=2), f"{TAKER}: shard_count rose from 1 to 2")):
+            with self.subTest(name):
+                problems = self.check([sharded(23), head], [sharded(24)], {ROWS_FILE: LISTED + takes()})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(expected, problems[0])
+
+    def test_only_a_new_test_takes_a_shard(self):
+        problems = self.check([sharded(23), taker()], [sharded(24), taker()], {ROWS_FILE: LISTED + takes()})
+        self.assertEqual(problems, [(f"{ROWS_FILE}: {TAKER} moves from {SHARDED}, which this change keeps above 60 s "
+                                     f"rather than removes or cuts, and {TAKER} runs at the change base: only a new "
+                                     "test takes a shard its source gives up")])
+
+    def test_a_shard_move_uses_none_of_the_removed_tests_that_pay_for_moved_parts(self):
+        rows = LISTED + "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n" + takes()
+        base = [rule("//pkg:old_test"), rule("//pkg:gone_test"), sharded(24)]
+        head = [rule("//pkg:new_test"), rule("//pkg:new_test_shard_2"), sharded(23), taker()]
+        self.assertEqual(self.check(head, base, {ROWS_FILE: rows}), [])
+
+    def test_a_test_that_takes_a_shard_keeps_one_where_its_source_drops_to_one(self):
+        problems = self.check([sharded(1), taker(shards=2)], [sharded(2)], {ROWS_FILE: LISTED + takes()})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{TAKER}: shard_count rose from 1 to 2", problems[0])
+
+    def test_a_shortened_source_can_transfer_shards_only_after_dropping_its_own(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        base = [rule("//pkg:old_test", shards=4)]
+        new_test = rule("//pkg:new_test", shards=4)
+        files = {**RC, ".bazelrc": "test:ci --test_timeout=60,310,910,4300\n", ROWS_FILE: rows}
+        self.assertEqual(self.check([rule("//pkg:old_test", "small"), new_test], base, files, files | {ROWS_FILE: ""}), [])
+        problems = self.check([rule("//pkg:old_test", "small", shards=4), new_test], base, files, files | {ROWS_FILE: ""})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:new_test: shard_count rose from 1 to 4", problems[0])
 
     def test_a_moved_target_row_covers_no_shard_beyond_what_the_change_removes(self):
         rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
@@ -1029,6 +1399,38 @@ class Limits(unittest.TestCase):
             findings = self.check([*base, json.dumps(native_rule(other))], base, defaults, defaults)
         self.assertEqual(len(findings), 1, findings)
         self.assertIn(f"{other}: a new test above 60 s", findings[0])
+
+
+class TargetlessRows(unittest.TestCase):
+    def refusals(self, rows, rules):
+        return slow_tests.targetless_rows(RuleGraph(rules), slow_tests.read_rows(rows, "rows"))
+
+    def test_a_row_whose_target_is_gone_is_refused(self):
+        rules = [rule("//pkg:go_test", "small")]
+        kept = "//pkg:go_test\t-\t-\tmoved from //pkg:old_test\n//pkg:go_test\tTestSlow\t75\tslow\n"
+        gone = "//pkg/search:access_plan_test\t-\t-\tmoved from //pkg:api_access_plan_test\n"
+        self.assertEqual(self.refusals(kept, rules), [])
+        self.assertEqual(self.refusals(kept + gone, rules), [
+            f"{ROWS_FILE}: //pkg/search:access_plan_test -: no test target is //pkg/search:access_plan_test "
+            "or one of its _shard_<n> parts; remove the row"])
+
+    def test_a_row_covers_the_shard_parts_its_target_splits_into(self):
+        parts = [rule("//pkg:split_test_shard_2", "small"), rule("//pkg:split_test_shard_3", "small")]
+        self.assertEqual(self.refusals("//pkg:split_test\tTestSlow\t75\tslow\n", parts), [])
+
+    def test_a_row_for_one_part_needs_that_part(self):
+        rules = [rule("//pkg:go_test", "small"), rule("//pkg:go_test_shard_2", "small")]
+        self.assertEqual(self.refusals("//pkg:go_test_shard_2\t-\t-\tmoved from //pkg:old_test\n", rules), [])
+        gone = "//pkg:go_test_shard_3"
+        for held, parts in (("go_test and go_test_shard_2", rules),
+                            ("go_test_shard_3_shard_2", [rule("//pkg:go_test_shard_3_shard_2", "small")])):
+            with self.subTest(held=held):
+                refusals = self.refusals(f"{gone}\t-\t-\tmoved from //pkg:old_test\n", parts)
+                self.assertEqual(refusals, [f"{ROWS_FILE}: {gone} -: no test target is {gone}; remove the row"])
+
+    def test_a_manual_test_keeps_its_row(self):
+        inner = rule("//pkg:inner_test", "small", tags=("manual", "ci-inner"))
+        self.assertEqual(self.refusals("//pkg:inner_test\tTestSlow\t75\tslow\n", [inner]), [])
 
 
 if __name__ == "__main__":

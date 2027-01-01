@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -89,7 +91,7 @@ func writeAsAgent(service *Service, id, text string, beforeCommit func() error) 
 
 func atOnce() error { return nil }
 
-func TestMoreASaveOwedByAnotherProcessOpensItsDocumentPastTheLimit(t *testing.T) {
+func TestASaveOwedByAnotherProcessOpensItsDocumentPastTheLimit(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
@@ -211,7 +213,7 @@ func TestADocumentLargerThanTheLimitClosesOnceItIsSaved(t *testing.T) {
 	})
 }
 
-func TestMoreAPageClosesAsManyUnusedDocumentsAsItNeeds(t *testing.T) {
+func TestAPageClosesAsManyUnusedDocumentsAsItNeeds(t *testing.T) {
 	t.Parallel()
 	service, server := newTestServiceInstance(t, storetest.Open(t))
 	service.srv.RoomIdleTimeout = time.Hour

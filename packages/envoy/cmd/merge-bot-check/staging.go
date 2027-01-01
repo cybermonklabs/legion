@@ -18,7 +18,7 @@ import (
 func stagingCommand() subcommand {
 	command := newSubcommand("staging", `Checks GitHub Actions evidence for a merge bot staging push of .github/workflows/ci.yaml at its expected SHA. This does not read the deployment's legion/full-suite status.
 The run and its ci-ok or ci job must pass. The ci job runs alone or with both prepare-packages and package-part skipped. The actor and triggering actor must be the bot user of App 5341240.
-Each build, test or run invocation must name a remote cache and enable native cache writes. It must not disable cache reads or test result reuse.
+Each build, test or run invocation must follow --shared-cache, whether the deployment's CI runs Bazel with a shared remote cache; a live read without the flag is judged under none. Under required, it must name a remote cache and enable native cache writes. Under none, it must name no remote cache. It must not disable cache reads or test result reuse. The record keeps the setting; a record without one was taken under required.
 Evidence: GitHub's run, jobs and attempt number, and the canonical cache options for each Bazel invocation. When both package jobs skip and ci succeeds, bazel-bep must contain a complete build in build.json and a complete test in bep.json. For ci alone, the single-run check reads only bep.json. For ci-ok, it reads ordinary/bep.json or the empty-part marker in each leg's artifact.`,
 		collectStaging, checkStaging)
 	command.flags = func(fs *flag.FlagSet, o *options) {
@@ -27,13 +27,29 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		fs.StringVar(&o.refPrefix, "ref-prefix", "", "read a window instead of one run: the pushes under refs/heads/<prefix> in GitHub's repository activity, such as automation/merge-bot/; refuses --run and --sha")
 		fs.StringVar(&o.since, "since", "", "with --ref-prefix, the window's start, RFC 3339")
 		fs.StringVar(&o.until, "until", "", "with --ref-prefix, the window's end, RFC 3339, after --since")
+		fs.Func("shared-cache", "required or none: whether the deployment's CI runs Bazel with a shared remote cache; a live read without it uses none", func(value string) error {
+			if err := checkSharedCacheFlag(value); err != nil {
+				return err
+			}
+			o.sharedCache = value
+			return nil
+		})
+	}
+	command.args = func(o *options) error {
+		if o.sharedCache != "" && o.fromFile != "" {
+			return errors.New("--shared-cache applies to a live run, not to --from-file: the record names its own shared cache setting")
+		}
+		return nil
 	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+		if o.sharedCache == "" {
+			o.sharedCache = sharedCacheNone
+		}
 		if o.refPrefix == "" {
 			if o.run <= 0 {
 				return errors.New("--run is required")
 			}
-			return nil
+			return checkSharedCacheFlag(o.sharedCache)
 		}
 		since, sinceErr := time.Parse(time.RFC3339, o.since)
 		until, untilErr := time.Parse(time.RFC3339, o.until)
@@ -46,7 +62,7 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		if !strings.HasSuffix(o.refPrefix, "/") {
 			return errors.New("--ref-prefix must end in /, so it names no ref of another prefix")
 		}
-		return nil
+		return checkSharedCacheFlag(o.sharedCache)
 	}
 	return command
 }
@@ -98,6 +114,7 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 		return collectStagingWindow(ctx, c, o, r.Window)
 	}
 	r.Repo = o.repo
+	r.SharedCache = o.sharedCache
 	r.ExpectedSHA = o.sha
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1", o.repo, o.run), &r.Run); err != nil {
 		return err
@@ -227,7 +244,7 @@ func checkStaging(r *stagingRecord, o options) result {
 		switch j.Name {
 		case mergebot.CICheck, "prepare-packages", "package-part":
 			nativeJob = j.Name
-		case "pr-title", "ci-ok (dispatch)", "private-names (dispatch)", "ci-ok (staging)", "private-names (staging)":
+		case "pr-title", "ci-ok (dispatch)", "ci-ok (staging)":
 			out.fail("job %s is not a job of the merge bot's push run", j.Name)
 		}
 	}
@@ -270,6 +287,7 @@ func checkStaging(r *stagingRecord, o options) result {
 	if r.LatestAttempt != 1 {
 		out.unread("run %d's latest attempt is %d, so its %s artifacts may be a later attempt's", r.Run.ID, r.LatestAttempt, artifactKind)
 	}
+	required, known := recordedSharedCache(&out, r.SharedCache)
 	sort.Strings(names)
 	tested := 0
 	for _, name := range names {
@@ -287,7 +305,9 @@ func checkStaging(r *stagingRecord, o options) result {
 			continue
 		}
 		tested++
-		checkNativeCache(name, evidence.Invocations, &out)
+		if known {
+			checkNativeCache(name, evidence.Invocations, required, &out)
+		}
 	}
 	if !nativeCI && len(names) > 0 && tested == 0 {
 		out.unread("run %d's %s artifacts are all empty legs, so its native cache use is unread", r.Run.ID, cacheArtifact)

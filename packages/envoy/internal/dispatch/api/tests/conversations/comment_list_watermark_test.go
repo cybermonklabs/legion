@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -24,47 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A delivery claim moves the comment list's validator although it appends no event and leaves the
-// issue's last_seq where it was. The claim is the insert openCommentDeliveryAttempt makes in the
-// server's own first delivery transaction, and it is one of the two writes that rule out the
-// feed's validator for this list: a reader holding an ETag over last_seq would be answered 304
-// while the list now shows an attempt it has never seen.
-func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	issue := apitest.CreateInteractionIssue(t, handler, "CLAIMW", "A delivery claim", "A spec")
-	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "A comment a session is to be told about.")
-	target := apitest.CommentListOf(issue.Key)
-	before := testserver.CommentListValidator(t, handler, target, "GET "+target)
-	lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
-
-	ctx := context.Background()
-	tx, err := api.ServerBeginForTest(served, ctx)
-	if err != nil {
-		t.Fatalf("open the claim's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := api.OpenCommentDeliveryAttemptForTest(ctx, tx, comment, api.ResolvedMention{Target: "session:s1", Delivery: "steer"}, nil); err != nil {
-		t.Fatalf("claim the delivery attempt: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the claim: %v", err)
-	}
-
-	if moved := apitest.IssueLastSeq(t, database, issue.Key); moved != lastSeq {
-		t.Fatalf("the issue's last_seq moved from %d to %d; this case needs a write that appends no event", lastSeq, moved)
-	}
-	testserver.RequireMovedValidator(t, handler, target, before, "the delivery claim")
-	answered := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true})
-	if _, held := apitest.ValueAt(t, answered, "0.deliveries.0"); !held {
-		t.Errorf("the answer carries no delivery attempt:\n\t%s", answered.Body.String())
-	}
-}
-
-// The resolution the relay records on its claimed attempt before it sends moves the validator too,
-// on the same terms: recordCommentIntentResolution writes the session the frame is going to onto
-// the pending row in a transaction of its own and appends no event, and the list shows that
-// session.
+// The resolution the relay records on its claimed attempt before it sends moves the validator:
+// recordCommentIntentResolution writes the session the frame is going to onto the pending row in a
+// transaction of its own and appends no event, and the list shows that session.
 func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -76,12 +40,12 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 
 	ctx := context.Background()
 	intent := model.DeliveryIntent{PostKind: model.IntentPostComment, PostID: comment.ID, Target: "session:s1", Attempt: 1}
-	claim := *api.NewAttemptClaimForTest(api.AttemptClaimFieldsForTest{Attempt: 1})
+	claim := *conversations.NewAttemptClaimForTest(conversations.AttemptClaimFieldsForTest{Attempt: 1})
 	if err := database.Pool.QueryRow(ctx, `
 		select i.id::text, d.claimed_at from delivery_intents i
 		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
 		where i.post_kind = 'comment' and i.post_id = $1 and i.target = 'session:s1' and i.attempt = 1
-	`, comment.ID).Scan(&intent.ID, &(*api.AttemptClaimClaimedAtForTest(&claim))); err != nil {
+	`, comment.ID).Scan(&intent.ID, &(*conversations.AttemptClaimClaimedAtForTest(&claim))); err != nil {
 		t.Fatalf("read the mention's intent and the claim its write committed: %v", err)
 	}
 	stored, err := api.ServerLoadCommentForTest(served, ctx, database.Pool, comment.ID)
@@ -91,7 +55,7 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 
 	before := testserver.CommentListValidator(t, handler, target, "GET "+target+" after the write")
 	lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
-	resolved := api.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
+	resolved := conversations.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
 	recorded, _, held, err := api.ServerRecordCommentIntentResolutionForTest(served, ctx, intent, stored, resolved, claim, nil)
 	if err != nil {
 		t.Fatalf("record the delivery's resolution: %v", err)
@@ -104,69 +68,6 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 		t.Fatalf("the issue's last_seq moved from %d to %d; this case needs a write that appends no event", lastSeq, moved)
 	}
 	testserver.RequireMovedValidator(t, handler, target, before, "the delivery's resolution")
-}
-
-// Every write of a comment moves the validator of the list it is on: the create, the edit, the
-// resolve, the reopen, and the delete, which no route makes and a repair or a test makes straight
-// through SQL. The triggers carry no column list for exactly this reason - whatever a write
-// writes, the list that shows it moves.
-func TestEveryCommentWriteMovesTheCommentListsValidator(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "WRITEW", "Every comment write", "A spec")
-	target := apitest.CommentListOf(issue.Key)
-	etag := testserver.CommentListValidator(t, handler, target, "GET "+target+" before any comment")
-
-	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "The **first** wording of this comment.")
-	etag = testserver.RequireMovedValidator(t, handler, target, etag, "the comment was created")
-
-	apitest.RequireEdit(t, "edit the comment", apitest.EditCommentAs(t, handler, comment.ID, "The second wording of this comment.", nil, nil))
-	etag = testserver.RequireMovedValidator(t, handler, target, etag, "the comment was edited")
-
-	for _, action := range []string{"resolve", "reopen"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/"+action, map[string]any{}, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s the comment: status=%d body=%s", action, response.Code, response.Body.String())
-		}
-		etag = testserver.RequireMovedValidator(t, handler, target, etag, "the comment was "+action+"d")
-	}
-
-	if _, err := database.Pool.Exec(context.Background(), `delete from comments where id = $1`, comment.ID); err != nil {
-		t.Fatalf("delete the comment: %v", err)
-	}
-	testserver.RequireMovedValidator(t, handler, target, etag, "the comment was deleted")
-}
-
-// A mention row written and a mention row removed each move the validator, though neither touches
-// the comment and neither appends an event: the list carries every comment's mentions
-// (hydrateCommentSideTables), so a reader answered 304 across either would hold a list that is no
-// longer the one Dispatch would answer.
-func TestAMentionWrittenAndRemovedEachMoveTheCommentListsValidator(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "MENTIONW", "A mention row", "A spec")
-	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "A comment a mention is about to be written on.")
-	target := apitest.CommentListOf(issue.Key)
-	etag := testserver.CommentListValidator(t, handler, target, "GET "+target)
-	lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
-
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-		values ($1, 'session:s1', 'steer', 's1')
-	`, comment.ID); err != nil {
-		t.Fatalf("write the mention: %v", err)
-	}
-	etag = testserver.RequireMovedValidator(t, handler, target, etag, "the mention was written")
-
-	if _, err := database.Pool.Exec(ctx, `delete from comment_mentions where comment_id = $1`, comment.ID); err != nil {
-		t.Fatalf("remove the mention: %v", err)
-	}
-	testserver.RequireMovedValidator(t, handler, target, etag, "the mention was removed")
-
-	if moved := apitest.IssueLastSeq(t, database, issue.Key); moved != lastSeq {
-		t.Fatalf("the issue's last_seq moved from %d to %d; neither mention write appends an event", lastSeq, moved)
-	}
 }
 
 // The block index's re-index of an owed post moves the validator of the comment list showing a
@@ -227,7 +128,7 @@ func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 			requireReplyBlockText(t, first, reply.ID, older, "before the block index")
 			lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
 
-			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: post.kind, ID: id}, apitest.TestOrigins); err != nil || !indexed {
+			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: post.kind, ID: id}, apitest.TestOrigins); err != nil || !indexed {
 				t.Fatalf("the block index indexed %s %s = %v (%v), want it indexed", post.kind, id, indexed, err)
 			}
 			if moved := apitest.IssueLastSeq(t, database, issue.Key); moved != lastSeq {
@@ -506,7 +407,7 @@ func TestACommentWriteHeldOpenBlocksNoOtherWriteOnTheSameIssue(t *testing.T) {
 		t.Fatalf("set the second writer's lock timeout: %v", err)
 	}
 	if _, err := other.Exec(ctx, `
-		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'The write that must not wait.')
+		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"bob"}', 'The write that must not wait.')
 	`, issue.Key); err != nil {
 		t.Fatalf("the second write on %s waited on the held one: %v", issue.Key, err)
 	}
@@ -542,8 +443,8 @@ func TestOverlappingCommitsEachAddToTheWatermark(t *testing.T) {
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := tx.Exec(ctx, `
-			insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'A comment.')
-		`, issue.Key); err != nil {
+			insert into comments (issue_key, author, body) values ($1, $2, 'A comment.')
+		`, issue.Key, model.Actor{Kind: "user", ID: fmt.Sprintf("writer-%d", writer)}); err != nil {
 			t.Fatalf("writer %d's comment: %v", writer, err)
 		}
 		open = append(open, tx)

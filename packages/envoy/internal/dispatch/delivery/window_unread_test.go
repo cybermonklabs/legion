@@ -584,7 +584,7 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 		spent := func(reset time.Time) error {
 			limited, _ := githubapp.GraphQLRateLimit(http.StatusOK, http.Header{
 				"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(reset.Unix(), 10)},
-			}, []byte(`{"data":{"repository":null}}`))
+			}, []byte(`{"data":{"repository":null}}`), time.Now())
 			return fmt.Errorf("window GraphQL: %w", limited)
 		}
 		reset := func(port int) error {

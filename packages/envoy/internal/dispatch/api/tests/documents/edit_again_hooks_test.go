@@ -1,0 +1,364 @@
+//go:build !race && testhooks
+
+package documents_test
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	editedAgain     = "The first place, changed."
+	againText       = "# Again\n\nThe first place.\n\nThe second place.\n\nThe third place.\n\nThe fourth place.\n"
+	rebuiltAgain    = "# Again\n\nThe first place.\n\nA line of the new history.\n"
+	typedBeforeEdit = "Typed before the edit."
+
+	writtenElsewhere = "Written by another server. "
+)
+
+type editAgainRig struct {
+	*editRig
+	logged *apitest.LogBuffer
+}
+
+func newEditAgainRig(t *testing.T, customize ...func(*testserver.TestServerOptions)) editAgainRig {
+	t.Helper()
+	database, tracer := storetest.Open(t), &editTracer{}
+	logged, logger := apitest.ServerLog()
+	server := newEditServer(t, database, tracer, append(customize, func(options *testserver.TestServerOptions) {
+		options.DocumentTestHooks, options.TestHooks, options.Logger = true, true, logger
+		options.Persistence = func(database *store.Store) docs.VersionedStore {
+			return timedLoadStore{VersionedStore: docs.NewPgVersioned(database), loading: func() error {
+				tracer.counts(workLoad, 0)
+				return nil
+			}}
+		}
+	})...)
+	tracer.countsWork(t)
+	return editAgainRig{editRig: newEditRigOn(server, newEditServer(t, database, nil), tracer), logged: logged}
+}
+
+func stopsTime(options *testserver.TestServerOptions) {
+	options.Settle, options.DocumentClock = 0, clocktest.New(time.Now())
+}
+
+func (r editAgainRig) document(t *testing.T) editedDocument {
+	t.Helper()
+	document := r.upload(t, "again.md", againText)
+	r.index(t)
+	return document
+}
+
+func (r editAgainRig) opens(t *testing.T, document editedDocument) {
+	t.Helper()
+	if err := openDocument(t.Context(), r.documents, document.id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r editAgainRig) storesWaitingUpdate(t *testing.T, document editedDocument) {
+	t.Helper()
+	peer := crdt.New()
+	array := peer.GetArray("gap")
+	peer.Transact(func(transaction *crdt.Transaction) { array.Insert(transaction, 0, []any{1}) })
+	missing := peer.StateVector()
+	peer.Transact(func(transaction *crdt.Transaction) { array.Insert(transaction, 1, []any{2}) })
+	if _, err := docs.NewPgVersioned(r.database).AppendUpdate(t.Context(), document.id, crdt.EncodeStateAsUpdateV1(peer, missing)); err != nil {
+		t.Fatalf("store an update that waits for a missing one: %v", err)
+	}
+}
+
+func (r editAgainRig) writesElsewhere(t *testing.T, document editedDocument) {
+	t.Helper()
+	if err := docs.AppendStoredChangeForTest(t.Context(), r.database, document.id, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+		textsOf(fragment)[0].Insert(transaction, 0, writtenElsewhere, nil)
+		return nil
+	}); err != nil {
+		t.Fatalf("store the write of another server: %v", err)
+	}
+}
+
+func (r editAgainRig) rebuilds(t *testing.T, document editedDocument) {
+	t.Helper()
+	if err := docs.RebuildStoredHistoryForTest(t.Context(), r.database, document.id, rebuiltAgain); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r editAgainRig) writesAndCompacts(t *testing.T, document editedDocument) {
+	t.Helper()
+	r.writes(t, document, replaces("The third place.", "The third place, written since.")...)()
+	r.writes(t, document, replaces("The fourth place.", "The fourth place, written since.")...)()
+	if folded, err := docs.NewPgVersioned(r.database).Compact(t.Context(), document.id, 1); err != nil || folded == 0 {
+		t.Fatalf("compact the history: %d rows, %v", folded, err)
+	}
+}
+
+func (r editAgainRig) staysBusyUntilTheCommit(t *testing.T, document editedDocument) {
+	t.Helper()
+	release, err := r.documents.HoldRoomReadForTest(t.Context(), document.id)
+	if err != nil {
+		t.Fatalf("keep the open document busy: %v", err)
+	}
+	if err := r.documents.ArmLiveWritePause(document.id, docs.PauseAfterCommit); err != nil {
+		t.Fatalf("arm the pause after the commit: %v", err)
+	}
+	waits, stop := context.WithCancel(testwait.Context(t))
+	var committed sync.WaitGroup
+	committed.Go(func() {
+		defer release()
+		if err := r.documents.AwaitLiveWriteParked(waits, document.id, docs.PauseAfterCommit); err != nil {
+			t.Errorf("await the commit of the edit while its document is busy: %v", err)
+			return
+		}
+		release()
+		if _, err := r.documents.ReleaseLiveWritePause(document.id, docs.PauseAfterCommit); err != nil {
+			t.Errorf("let the edit go on after its commit: %v", err)
+		}
+	})
+	testcleanup.Add(t, func() {
+		stop()
+		committed.Wait()
+	})
+}
+
+func (r editAgainRig) typesUnstored(t *testing.T, document editedDocument) {
+	t.Helper()
+	page := apitest.ConnectBrowserPeer(t, r.documents, document.id)
+	testcleanup.Add(t, func() { page.CloseAndWait(t) })
+	r.holdsTyping(t, document, page, "The second place.", typedBeforeEdit)
+}
+
+func (r editAgainRig) loses(t *testing.T, document editedDocument) {
+	t.Helper()
+	r.losesTyping(t, document)
+}
+
+func (r editAgainRig) installs(t *testing.T, _ editedDocument) {
+	t.Helper()
+	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+		t.Errorf("install a block schema: %v", err)
+	}
+}
+
+func (r editAgainRig) installsAtEachCheck(t *testing.T, schemas ...pmdoc.BlockSchema) {
+	t.Helper()
+	r.documents.OnWriteSchemaCheckForTest(func() {
+		if len(schemas) == 0 {
+			return
+		}
+		if err := pmdoc.Install(schemas[0]); err != nil {
+			t.Errorf("install a block schema while the edit runs: %v", err)
+		}
+		schemas = schemas[1:]
+	})
+	testcleanup.Add(t, func() { r.documents.OnWriteSchemaCheckForTest(nil) })
+}
+
+func (r editAgainRig) installsAtCommit(t *testing.T, _ editedDocument) {
+	t.Helper()
+	r.installsAtEachCheck(t, pmdoctest.CalloutKindCreatableSince(t, 1))
+}
+
+func (r editAgainRig) installsTwiceAtCommit(t *testing.T, _ editedDocument) {
+	t.Helper()
+	r.installsAtEachCheck(t, pmdoctest.CalloutKindDefault(t, 1, "note"), pmdoctest.CalloutKindDefault(t, 1, "warning"))
+}
+
+type workUnderLock struct {
+	loads, renders int
+	again          accesslog.EditCase
+	loadedTwice    bool
+}
+
+func (r editAgainRig) worksUnderLock(t *testing.T, document editedDocument, meanwhile func()) (timedEdit, workUnderLock) {
+	t.Helper()
+	answer := r.answerAround(t, document, editRequest{ops: replaces("The first place.", editedAgain)}, meanwhile)
+	if answer.err != nil {
+		t.Fatal(answer.err)
+	}
+	lines := apitest.AccessLines(t, r.logged)
+	line := lines[len(lines)-1]
+	if route := accesslogtest.Field(line, "route"); !strings.HasSuffix(route, "/edits") {
+		t.Fatalf("the newest request line is one of %s, want the edit's:\n%s", route, line)
+	}
+	return answer.edit, workUnderLock{
+		loads: answer.edit.times(workLoad, underTheLock), renders: answer.edit.times(workRender, underTheLock),
+		again:       accesslog.EditCase(accesslogtest.Field(line, "edit_again_under_lock")),
+		loadedTwice: accesslogtest.Field(line, "edit_loaded_twice") == "true",
+	}
+}
+
+//nolint:paralleltest // it counts the loads and renders of the whole process, and swaps pmdoc's block schema for it.
+func TestAnEditThatWorksAgainUnderItsLockNamesItsCase(t *testing.T) {
+	type step = func(rig editAgainRig, t *testing.T, document editedDocument)
+	again := func(loads int, why accesslog.EditCase) workUnderLock {
+		return workUnderLock{loads: loads, renders: 1, again: why, loadedTwice: loads == 2}
+	}
+	rebuilt, compacted := []string{"A line of the new history."}, []string{"The third place, written since.", "The fourth place, written since."}
+	for _, test := range []struct {
+		name              string
+		timeStops         bool
+		installs          bool
+		before, meanwhile []step
+		want              workUnderLock
+		texts, gone       []string
+	}{
+		{name: "nothing happens"},
+		{name: "a closed document holds a waiting update", before: []step{editAgainRig.storesWaitingUpdate}},
+		{name: "an open document that is free holds a waiting update", before: []step{editAgainRig.storesWaitingUpdate, editAgainRig.opens}},
+		{name: "an install before the edit of an open document", installs: true, before: []step{editAgainRig.opens, editAgainRig.installs}},
+		{
+			name: "an open document that is busy and lacks no write holds a waiting update", timeStops: true,
+			before:    []step{editAgainRig.storesWaitingUpdate, editAgainRig.opens},
+			meanwhile: []step{editAgainRig.staysBusyUntilTheCommit},
+		},
+		{
+			name: "an open document that is busy holds a waiting update", timeStops: true,
+			before:    []step{editAgainRig.storesWaitingUpdate, editAgainRig.opens},
+			meanwhile: []step{editAgainRig.staysBusyUntilTheCommit, editAgainRig.writesElsewhere},
+			want:      again(1, accesslog.EditWaitingUpdate), texts: []string{writtenElsewhere},
+		},
+		{
+			name: "an install between the load and the lock", installs: true,
+			meanwhile: []step{editAgainRig.installs},
+			want:      again(0, accesslog.EditNewSchema),
+		},
+		{
+			name: "an install while the edit of a closed document runs", installs: true,
+			before: []step{editAgainRig.installsAtCommit},
+			want:   again(1, accesslog.EditNewSchema),
+		},
+		{
+			name: "two installs while the edit of a closed document runs", installs: true,
+			before: []step{editAgainRig.installsTwiceAtCommit},
+			want:   workUnderLock{loads: 2, renders: 2, again: accesslog.EditNewSchema, loadedTwice: true},
+		},
+		{
+			name: "an install while the edit of an open document runs", installs: true,
+			before: []step{editAgainRig.opens, editAgainRig.installsAtCommit},
+			want:   again(0, accesslog.EditNewSchema),
+		},
+		{
+			name:      "a replaced history",
+			meanwhile: []step{editAgainRig.rebuilds},
+			want:      again(1, accesslog.EditReplacedHistory), texts: rebuilt,
+		},
+		{
+			name:      "a replaced history that holds a waiting update",
+			meanwhile: []step{editAgainRig.rebuilds, editAgainRig.storesWaitingUpdate},
+			want:      again(2, accesslog.EditReplacedHistory), texts: rebuilt,
+		},
+		{
+			name:      "a compaction of what was stored since the load",
+			meanwhile: []step{editAgainRig.writesAndCompacts},
+			want:      again(1, accesslog.EditCompactedHistory), texts: compacted,
+		},
+		{
+			name:      "a compaction, and a waiting update after it",
+			meanwhile: []step{editAgainRig.writesAndCompacts, editAgainRig.storesWaitingUpdate},
+			want:      again(2, accesslog.EditCompactedHistory), texts: compacted,
+		},
+		{
+			name:      "a page's text that the store refused",
+			before:    []step{editAgainRig.typesUnstored},
+			meanwhile: []step{editAgainRig.loses},
+			want:      again(1, accesslog.EditUnstoredText), gone: []string{typedBeforeEdit},
+		},
+		{
+			name:      "a waiting update since the load",
+			meanwhile: []step{editAgainRig.storesWaitingUpdate},
+			want:      again(1, accesslog.EditUnfitUpdate),
+		},
+		{
+			name: "a waiting update since the copy of an open document that is busy", timeStops: true,
+			before:    []step{editAgainRig.opens},
+			meanwhile: []step{editAgainRig.staysBusyUntilTheCommit, editAgainRig.storesWaitingUpdate},
+			want:      again(1, accesslog.EditUnfitUpdate),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.installs {
+				pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			}
+			var customize []func(*testserver.TestServerOptions)
+			if test.timeStops {
+				customize = append(customize, stopsTime)
+			}
+			rig := newEditAgainRig(t, customize...)
+			document := rig.document(t)
+			for _, acts := range test.before {
+				acts(rig, t, document)
+			}
+
+			_, did := rig.worksUnderLock(t, document, func() {
+				for _, acts := range test.meanwhile {
+					acts(rig, t, document)
+				}
+			})
+
+			if did != test.want {
+				t.Errorf("under its lock the edit did %+v, want %+v", did, test.want)
+			}
+			rig.requireTexts(t, document, append(test.texts, editedAgain), append(test.gone, "The first place."))
+		})
+	}
+}
+
+//nolint:paralleltest // it counts the loads and renders of the whole process, which a test beside it would add to.
+func TestAnEditStoresThePagesTextOfADocumentThatIsBusy(t *testing.T) {
+	const typedLater = "Typed after the edit's copy."
+	rig := newEditAgainRig(t, stopsTime)
+	document := rig.document(t)
+	page := apitest.ConnectBrowserPeer(t, rig.documents, document.id)
+	testcleanup.Add(t, func() { page.CloseAndWait(t) })
+	rig.holdsTyping(t, document, page, "The second place.", typedBeforeEdit)
+
+	edit, did := rig.worksUnderLock(t, document, func() {
+		typesInPage(t, page, "The third place.", " "+typedLater)
+		rig.awaitRoomText(t, document, typedLater)
+		rig.staysBusyUntilTheCommit(t, document)
+		rig.writesElsewhere(t, document)
+	})
+
+	if before := edit.times(workLoad, beforeTheLock); before != 0 || did != (workUnderLock{}) {
+		t.Errorf("the edit loaded its document %d times before its lock and did %+v under it, want neither", before, did)
+	}
+	rig.requireTexts(t, document, []string{editedAgain, typedBeforeEdit, writtenElsewhere}, []string{"The first place.", typedLater})
+	versions := rig.versions(t, document)
+	if newest := versions[len(versions)-1]; !strings.Contains(newest.markdown, typedBeforeEdit) || !slices.Equal(newest.authors, []string{"session", "user"}) {
+		t.Errorf("the edit's version is %+v, want it with the page's text, by the agent and the person", newest)
+	}
+
+	rig.storesTyping(t, document)
+	testwait.Until(t, "the page's next save to store what it typed after the edit's copy", func() (string, bool) {
+		text := pmdoc.TextContent(treeOf(t, decodedState(t, rig.stored(t, document))))
+		return text, strings.Contains(text, typedLater)
+	})
+	rig.awaitRoomText(t, document, editedAgain)
+	stored := pmdoc.TextContent(treeOf(t, decodedState(t, rig.stored(t, document))))
+	for _, text := range []string{editedAgain, typedBeforeEdit, typedLater, writtenElsewhere} {
+		if times := strings.Count(stored, text); times != 1 {
+			t.Errorf("the stored document holds %q %d times, want once: %q", text, times, stored)
+		}
+	}
+}

@@ -49,8 +49,8 @@ func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 		broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID
 		testserver.AwaitBroadcastDeliveries(t, source, broadcast)
 		return []oldText{
-			{"a document version", "/api/v1/artifacts/" + versioned + "/versions/1", "markdown_tree", version, pmdoc.DisplayVersion},
-			{"a document's current text", "/api/v1/artifacts/" + current + "/text", "markdown_tree", text, pmdoc.DisplayLatest},
+			{"a document version", "/api/v2/artifacts/" + versioned + "/versions/1", "markdown_tree", version, pmdoc.DisplayVersion},
+			{"a document's current text", "/api/v2/artifacts/" + current + "?include=text", "markdown_tree", text, pmdoc.DisplayLatest},
 			{"a broadcast", "/api/v1/broadcasts/" + broadcast, "body_tree", body, pmdoc.DisplayBody},
 		}
 	}
@@ -82,7 +82,17 @@ func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 			if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
 				t.Errorf("%s, read from %s, built %d display trees, want 1: neither holds one", old.name, side.first, built)
 			}
-			if tree, _ := apitest.ValueAt(t, first, old.treePath); !bytes.Equal(tree, want) {
+			tree, _ := apitest.ValueAt(t, first, old.treePath)
+			if old.mode == pmdoc.DisplayVersion {
+				version := apitest.DecodeBody[versionTreeAnswer](t, first)
+				ids := requireStableVersionIDs(t, side.firstRead, old.name, old.target)
+				if version.Tree == nil {
+					t.Fatalf("%s, read from %s, has no markdown_tree", old.name, side.first)
+				}
+				requireSameIDs(t, old.name+" on a repeated read", blockIDsByPath(version.Tree), ids)
+				tree = apitest.WithoutBlockIDs(t, tree)
+			}
+			if !bytes.Equal(tree, want) {
 				t.Errorf("%s, read from %s, has the %s\n\t%s\nwant the tree of %q\n\t%s", old.name, side.first, old.treePath, tree, old.text, want)
 			}
 			if second := apitest.TreesRequest(t, side.secondRead, old.target, true); !bytes.Equal(second.Body.Bytes(), first.Body.Bytes()) {

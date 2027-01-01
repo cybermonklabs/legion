@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -69,9 +70,7 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 		if held.cold {
 			held.read, held.tree, held.err = s.coldRead(ctx, artifactID)
 		}
-		if s.afterAskedRead != nil {
-			s.afterAskedRead(artifactID)
-		}
+		s.serviceSeams.runAfterDocumentRead(artifactID)
 		return s.askedFrom(ctx, artifactID, withBlocks, kept, held)
 	})
 }
@@ -94,10 +93,10 @@ func (s *Service) askedTexts(ctx context.Context, artifactIDs []string, withBloc
 		var stampErr error
 		if len(cold) > 0 {
 			stampErr = whileLoading(ctx, func() error {
-				return withinLoadLimit(ctx, s.log(), "the heads of stored documents", func(ctx context.Context) (err error) {
+				return loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "the heads of stored documents", func(ctx context.Context) (err error) {
 					stamps, err = s.persistence.DocumentStamps(ctx, cold)
 					return err
-				})
+				}))
 			})
 		}
 		texts := make([]AskedText, 0, len(held))

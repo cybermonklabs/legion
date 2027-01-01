@@ -83,7 +83,13 @@ test("Waiting on me holds the issue's open asks that wait on the viewer, as the 
     reply("daemon", true, { id: "legion-daemon:CORE", kind: "session" }),
     reply("both", true, { id: "session-1", kind: "session" }, "ask"),
   ];
-  const issue = { key: "CORE-1", title: "Fix the thing" };
+  const issue = {
+    key: "CORE-1",
+    priority: null,
+    priority_from: null,
+    resolved_priority: null,
+    title: "Fix the thing",
+  };
 
   const entries = waitingEntries(issue, replies, asks, "alice");
 
@@ -93,4 +99,7 @@ test("Waiting on me holds the issue's open asks that wait on the viewer, as the 
     "thread",
     "thread",
   ]);
+
+  const raised = waitingEntries({ ...issue, priority: 1 }, replies, asks, "alice");
+  expect(raised.map((entry) => entry.thread.priority)).toEqual([1, 1, 1]);
 });

@@ -12,11 +12,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type treeOrderRig struct {
@@ -67,10 +68,8 @@ func (r treeOrderRig) held(address string) nodeOperationAnswer {
 
 func (r treeOrderRig) madeAt(address, at string, arg any) {
 	r.t.Helper()
-	if _, err := r.database.Pool.Exec(context.Background(), `update comments set created_at = `+at+` where id = $1::uuid`,
-		address[strings.LastIndex(address, "/")+1:], arg); err != nil {
-		r.t.Fatalf("set the time %s was made to %s: %v", address, at, err)
-	}
+	facts.ExecItems(r.t, r.database.Pool, `update comments set created_at = `+at+` where id = $1::uuid`,
+		address[strings.LastIndex(address, "/")+1:], arg)
 }
 
 func treeKeyOf(issue, address string) (kind, id string) {
@@ -344,7 +343,7 @@ func TestAnAfterNamesAConstraintOrADeletedCommentThatStandsUnderItsUnder(t *test
 	t.Parallel()
 	rig := newTreeOrderRig(t)
 	root := "dispatch://" + rig.issue
-	constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, apitest.WantStatus(t, "write a constraint under the issue",
+	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.WantStatus(t, "write a constraint under the issue",
 		apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/constraints",
 			map[string]any{"standard": "Every read answers in a second", "reference": "the service's own target"}, "alice"),
 		http.StatusCreated))

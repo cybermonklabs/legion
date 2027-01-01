@@ -9,6 +9,7 @@ import {
   createIssueArtifact,
   createProject,
   getArtifactText,
+  getAsk,
   getInbox,
   getIssue,
   holdRoomLimit,
@@ -105,7 +106,7 @@ test("an open editor that loses its socket to a busy server says so in view, kee
 });
 
 // SLOW(>=2s): five pages open against a full server, and four then wait out their own delays.
-test("a page whose document a busy server refuses says so and connects by itself, on the Spec tab, the Verification tab, a row opened for editing and the panel of unsent edits, and an Inbox question shows its answer box", async ({
+test("a page whose document a busy server refuses says so and connects by itself, on the Spec tab, the Verification tab, a row opened for editing and the panel of unsent edits, and an Inbox question says so and stores its answer", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -167,9 +168,16 @@ test("a page whose document a busy server refuses says so and connects by itself
     const inbox = await alice.newPage();
     await inbox.goto("/?assignee=everyone");
     await selectRow(inbox, askId);
-    await expect(inboxPane(inbox)).toContainText(question);
-    await expect(inboxPane(inbox).locator("[data-ask-answer]")).toBeEditable();
+    const pane = inboxPane(inbox);
+    await expect(pane).toContainText(question);
+    await expect(pane.getByRole("alert")).toContainText("Could not open");
+    await expect(pane.locator("[data-ask-answer]")).toBeEditable();
     await expect(busyWords(inbox)).toHaveCount(0);
+    await pane.getByRole("radio", { name: "The ledger" }).check();
+    await pane.getByRole("button", { exact: true, name: "Answer" }).click();
+    await expect
+      .poll(async () => (await getAsk(askId)).ask)
+      .toMatchObject({ answer: { selected: ["The ledger"] }, state: "answered" });
 
     await kept.goto(`/unsent-edits/${notes.artifact.id}`);
     const panel = keptEditsPanel(kept);

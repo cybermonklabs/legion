@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMoreUnstoredTextAloneKeepsADocumentOpen(t *testing.T) {
+func TestUnstoredTextAloneKeepsADocumentOpen(t *testing.T) {
 	t.Parallel()
 	deps := testServiceDeps(storetest.Open(t))
 	deps.Settle, deps.TestHooks = time.Hour, true
@@ -28,10 +28,10 @@ func TestMoreUnstoredTextAloneKeepsADocumentOpen(t *testing.T) {
 	service.srv.RoomIdleTimeout = time.Hour
 	ids := denseDocuments(t, service, 2, 1)
 	stored := storedBytes(t, service, ids[0])
-	if err := service.HoldRoomPersistenceUntilFlush(ids[0], time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(ids[0], time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(ids[0]) })
+	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(ids[0]) })
 	commitWithNoPage(t, service, ids[0], "Held.")
 	live := service.srv.GetDoc(ids[0])
 	testwait.Until(t, "the save of the commit to be due", func() (bool, bool) {
@@ -57,7 +57,7 @@ func TestMoreUnstoredTextAloneKeepsADocumentOpen(t *testing.T) {
 		t.Error("the document that holds unstored text closed for another page")
 	}
 	requireUnstoredTextAlone("after the page was refused")
-	service.hooks.releaseFlushHold(ids[0])
+	service.hooks.releasePersistenceHold(ids[0])
 	waitForLandedAppends(t, service, ids[0])
 	if text := storedMarkdownOf(t, service, ids[0]); !strings.Contains(text, "Held.") {
 		t.Error("the document lost its text")

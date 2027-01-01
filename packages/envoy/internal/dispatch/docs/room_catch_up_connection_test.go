@@ -70,16 +70,21 @@ func newLaggingRoom(t *testing.T) laggingRoom {
 	lagging.service, _ = newTestServiceInstanceOnClock(t, storetest.TracedStore(t, database, lagging.requests), logger, lagging.clock)
 	holdRoomsResident(t, lagging.service)
 	lagging.other, _ = newTestServiceInstance(t, database)
-	seedServiceText(t, lagging.service, lagging.room, "First.\n")
-	if err := lagging.service.warmLiveDocument(context.Background(), lagging.room); err != nil {
+	lagging.leaveBehind(t)
+	return lagging
+}
+
+func (l laggingRoom) leaveBehind(t *testing.T) {
+	t.Helper()
+	seedServiceText(t, l.service, l.room, "First.\n")
+	if err := l.service.warmLiveDocument(context.Background(), l.room); err != nil {
 		t.Fatalf("load the room: %v", err)
 	}
-	editAsBrowserPeer(t, lagging.other, lagging.room, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's paragraph.\n"))
-	waitForLandedAppends(t, lagging.other, lagging.room)
-	if !roomBehind(t, lagging.service, lagging.room) {
+	editAsBrowserPeer(t, l.other, l.room, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's paragraph.\n"))
+	waitForLandedAppends(t, l.other, l.room)
+	if !roomBehind(t, l.service, l.room) {
 		t.Fatal("the room already holds the other process's write, so nothing here is tested")
 	}
-	return lagging
 }
 
 func (l laggingRoom) roomsPool(t *testing.T) *pgxpool.Pool {
@@ -88,7 +93,7 @@ func (l laggingRoom) roomsPool(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatalf("open the rooms pool: %v", err)
 	}
-	return rooms
+	return rooms.PgxPoolForTest()
 }
 
 func (l laggingRoom) judgePublishedLoss() error {
@@ -294,7 +299,7 @@ func TestABusyRoomsCatchUpLeavesTheRoomsConnectionsToOtherDocuments(t *testing.T
 
 func TestAnEditAnswersWithinItsTimeWhileACatchUpHoldsItsRoom(t *testing.T) {
 	t.Parallel()
-	const beforeItsCommit, afterItsCommit = "docs.(*Service).readyOpenRoom(", "docs.(*Service).recordPublishedLoss("
+	const beforeItsCommit = "docs.(*Service).readyOpenRoom("
 	for name, test := range map[string]struct {
 		loadsFirst, turnTaken bool
 		waits                 string
@@ -320,12 +325,10 @@ func TestAnEditAnswersWithinItsTimeWhileACatchUpHoldsItsRoom(t *testing.T) {
 			edit := startCaller(t, &workers, "the edit", func() error {
 				loaded := context.Background()
 				if test.loadsFirst {
-					var done func()
 					var err error
-					if loaded, done, err = service.LoadBeforeLock(loaded, room, false); err != nil {
+					if loaded, err = loadEdit(loaded, service, room); err != nil {
 						return err
 					}
-					defer done()
 				}
 				return applyAfterLoad(loaded, service, room, replaceOp("First.", "First, edited."), nil)
 			})
@@ -338,20 +341,17 @@ func TestAnEditAnswersWithinItsTimeWhileACatchUpHoldsItsRoom(t *testing.T) {
 			requireDueAt(t, lagging.clock, "the edit's wait for the open document", lagging.clock.Now().Add(openRoomWait))
 			lagging.clock.Advance(time.Nanosecond)
 
-			edit.awaitIn(t, afterItsCommit, test.waits)
-			if stored := storedMarkdown(t, lagging.database, room); !strings.Contains(stored, "First, edited.") {
-				t.Errorf("the store holds %q while the edit judges its text, want the edit in it", stored)
-			}
-			requireDueAt(t, lagging.clock, "the edit's check for lost text", lagging.clock.Now().Add(publishedLossTimeout))
-			lagging.clock.Advance(time.Nanosecond)
 			if err := testwait.Receive(t, "the edit to answer while the catch-up holds the room", edit.answered); err != nil {
 				t.Fatalf("edit a document whose room is busy: %v", err)
 			}
-			if published.lostVerdict {
-				t.Errorf("the edit says that it lost %v, want no verdict from a room that it could not read", published.lost)
+			if stored := storedMarkdown(t, lagging.database, room); !strings.Contains(stored, "First, edited.") {
+				t.Errorf("the store holds %q, want the edit in it", stored)
+			}
+			if !published.lostVerdict || len(published.lost) != 0 {
+				t.Errorf("the edit's check = lost %v, verdict %t; want nothing lost, read from the stored document", published.lost, published.lostVerdict)
 			}
 			requireLogged(t, lagging.logs, "a write loads its document itself", room, where, "waited_ms=1000", waitsInTheLog[openRoomWaits])
-			requireLogged(t, lagging.logs, "read a published write's text back from the document", waitsInTheLog[test.waits])
+			requireLogged(t, lagging.logs, "a write looks for its text in the stored document", room, "waited_ms=1000", errCatchUpHeld.Error())
 
 			release()
 			testwait.Eventually(t, "the open document to take what the store holds past it, once it is free", func() bool {
@@ -359,6 +359,29 @@ func TestAnEditAnswersWithinItsTimeWhileACatchUpHoldsItsRoom(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestAPageOpensWithinItsTimeWhileACatchUpHoldsItsRoom(t *testing.T) {
+	t.Parallel()
+	lagging := newLaggingRoom(t)
+	service, room, fake := lagging.service, lagging.room, lagging.clock
+	server := newTestServer(t, service)
+	runCatchUpLane(t, service)
+	var workers sync.WaitGroup
+	release := lagging.holdCatchUp(t, &workers)
+	dialled := dialSocketAsync(t, server.URL, room)
+	requireDueAt(t, fake, "the page's wait for the open document", fake.Now().Add(openRoomWait))
+	fake.Advance(time.Nanosecond)
+	opened := testwait.Receive(t, "the page to open while the catch-up holds its document", dialled)
+	if opened.err != nil {
+		t.Fatalf("open a page of a busy document: %v", opened.err)
+	}
+	testcleanup.Add(t, func() { _ = opened.connection.Close() })
+	requireLogged(t, lagging.logs, "a page joins its document before the document took every stored update", room, waitsInTheLog[forTheLock])
+	release()
+	testwait.Eventually(t, "the open document to take what the store holds past it, once it is free", func() bool {
+		return !roomBehind(t, service, room)
+	})
 }
 
 func TestAnEditDoesNotWaitOutACatchUpThatWaitsInTheDatabase(t *testing.T) {
@@ -383,11 +406,10 @@ func TestAnEditDoesNotWaitOutACatchUpThatWaitsInTheDatabase(t *testing.T) {
 	storetest.WaitForLockWaiters(t, holder, 1)
 
 	edit := startCaller(t, &workers, "the edit", func() error {
-		loaded, done, err := service.LoadBeforeLock(context.Background(), room, false)
+		loaded, err := loadEdit(context.Background(), service, room)
 		if err != nil {
 			return err
 		}
-		defer done()
 		return applyAfterLoad(loaded, service, room, replaceOp("First.", "First, edited."), nil)
 	})
 	edit.awaitIn(t, "docs.(*Service).readyOpenRoom(", forATurn)
@@ -415,15 +437,11 @@ func TestAnEditWaitsOneSecondInAllForABusyOpenDocument(t *testing.T) {
 	lagging := newLaggingRoom(t)
 	service, room, fake := lagging.service, lagging.room, lagging.clock
 	var workers sync.WaitGroup
-	ctx, releaseEdit := context.Background(), func() {}
-	testcleanup.Add(t, func() { releaseEdit() })
+	var loaded context.Context
 
 	free := lagging.holdCatchUp(t, &workers)
-	load := startCaller(t, &workers, "the edit's step before its lock", func() error {
-		loaded, release, err := service.LoadBeforeLock(ctx, room, false)
-		if err == nil {
-			ctx, releaseEdit = loaded, release
-		}
+	load := startCaller(t, &workers, "the edit's step before its lock", func() (err error) {
+		loaded, err = loadEdit(context.Background(), service, room)
 		return err
 	})
 	load.awaitIn(t, "docs.(*Service).readyOpenRoom(", forTheLock)
@@ -432,7 +450,7 @@ func TestAnEditWaitsOneSecondInAllForABusyOpenDocument(t *testing.T) {
 	if err := testwait.Receive(t, "the edit's step before its lock to end once the document is free", load.answered); err != nil {
 		t.Fatalf("the edit's step before its lock: %v", err)
 	}
-	if carriesLoadedDocument(ctx, room) || roomBehind(t, service, room) {
+	if carriesLoadedDocument(loaded, room) || roomBehind(t, service, room) {
 		t.Fatal("the edit did not take the open document before its lock, so nothing here is tested")
 	}
 
@@ -440,19 +458,176 @@ func TestAnEditWaitsOneSecondInAllForABusyOpenDocument(t *testing.T) {
 	waitForLandedAppends(t, lagging.other, room)
 	lagging.holdCatchUp(t, &workers)
 	edit := startCaller(t, &workers, "the edit", func() error {
-		return applyAfterLoad(ctx, service, room, replaceOp("First.", "First, edited."), nil)
+		return applyAfterLoad(loaded, service, room, replaceOp("First.", "First, edited."), nil)
 	})
-	edit.awaitIn(t, "docs.(*Service).readyOpenRoom(", forTheLock)
+	edit.awaitIn(t, "", forTheLock)
+	if stored := storedMarkdown(t, lagging.database, room); !strings.Contains(stored, "First, edited.") || !strings.Contains(stored, "Carol's paragraph.") {
+		t.Fatalf("the store holds %q while the edit waits for the open document, want the edit beside the other server's text, so that it waits under no lock", stored)
+	}
 	requireDueAt(t, fake, "the rest of the edit's second", fake.Now().Add(openRoomWait-beforeItsLock))
 	fake.Advance(time.Nanosecond)
-	edit.awaitIn(t, "docs.(*Service).recordPublishedLoss(", forTheLock)
-	fake.Advance(publishedLossTimeout)
 	if err := testwait.Receive(t, "the edit to answer while the catch-up holds the document", edit.answered); err != nil {
 		t.Fatalf("edit a document that was busy twice: %v", err)
 	}
-	requireLogged(t, lagging.logs, "a write loads its document itself", room, "under the write's lock", "waited_ms=1000")
+	requireLogged(t, lagging.logs, "a write looks for its text in the stored document", room, "waited_ms=1000")
+	if logged := lagging.logs.String(); strings.Contains(logged, "a write loads its document itself") {
+		t.Errorf("the edit loaded its document under its lock, though it had made its copy before: %s", logged)
+	}
+}
+
+func TestAnEditThatCopiedARepairWhichIsNotStoredLoadsItsDocument(t *testing.T) {
+	t.Parallel()
+	lagging := newLaggingRoom(t)
+	service, room := lagging.service, lagging.room
+	var workers sync.WaitGroup
+	line := editRequestLine(t, lagging.clock, func(ctx context.Context) error {
+		loaded, err := loadEdit(ctx, service, room)
+		if err != nil {
+			return err
+		}
+		openRoomWaitedOf(loaded).spent = openRoomWait
+		copied, slot := *preloadedEditOf(loaded, room), &suppressSlot{}
+		if copied.room == nil {
+			return errors.New("the edit did not copy the open document, so nothing here is tested")
+		}
+		service.listRepair(copied.room, copied.seq, slot)
+		testcleanup.Add(t, func() { copied.room.unlistRepair(slot) })
+		editAsBrowserPeer(t, lagging.other, room, 2, model.Actor{Kind: "user", ID: "carol"}, appendBlocks(t, "Carol's paragraph.\n"))
+		waitForLandedAppends(t, lagging.other, room)
+		lagging.holdCatchUp(t, &workers)
+		return applyAfterLoad(loaded, service, room, replaceOp("First.", "First, edited."), nil)
+	})
+	if !slices.Contains(strings.Fields(line), "edit_again_under_lock=unstored_text") {
+		t.Errorf("the request line of an edit whose copy holds a repair that is not stored does not name the case unstored_text:\n%s", line)
+	}
 	if stored := storedMarkdown(t, lagging.database, room); !strings.Contains(stored, "First, edited.") || !strings.Contains(stored, "Carol's paragraph.") {
 		t.Errorf("the store holds %q, want the edit beside the other server's text", stored)
+	}
+}
+
+func TestAnIssuesCloseWaitsOneSecondInAllForItsBusyDocuments(t *testing.T) {
+	t.Parallel()
+	lagging := newLaggingRoom(t)
+	second := lagging
+	second.room = createDocument(t, lagging.database, "First.\n")
+	second.leaveBehind(t)
+	documents, fake := []laggingRoom{lagging, second}, lagging.clock
+	var workers sync.WaitGroup
+	for _, document := range documents {
+		document.holdCatchUp(t, &workers)
+	}
+
+	closed := startCaller(t, &workers, "the issue's close", func() error {
+		return joinedWrite(lagging.service, func(ctx context.Context) error {
+			return lagging.service.PrepareIssueClose(ctx, "DOC-1", nil)
+		})
+	})
+	closed.awaitIn(t, "docs.(*Service).readyOpenRoom(", forTheLock)
+	requireDueAt(t, fake, "the close's wait for its open documents", fake.Now().Add(openRoomWait))
+	fake.Advance(time.Nanosecond)
+	if err := testwait.Receive(t, "the close to end while catch-ups hold its documents", closed.answered); err != nil {
+		t.Fatalf("close an issue whose documents are busy: %v", err)
+	}
+	requireLogged(t, lagging.logs, "a write loads its document itself", "under the write's lock", "waited_ms=1000")
+	for _, document := range documents {
+		if markdown, _ := latestVersionOf(t, document.database, document.room); !strings.Contains(markdown, "Bob's paragraph.") {
+			t.Errorf("the version at the close = %q, want the other server's paragraph in it", markdown)
+		}
+	}
+}
+
+func TestAnEditsCheckForLostTextWaitsOnlyTheRestOfItsSecond(t *testing.T) {
+	t.Parallel()
+	const beforeItsCommit = 600 * time.Millisecond
+	for name, test := range map[string]struct {
+		spent time.Duration
+		held  bool
+	}{
+		"which has time left":                           {spent: beforeItsCommit, held: true},
+		"which has none left":                           {spent: openRoomWait, held: true},
+		"which has none left, and the document is free": {spent: openRoomWait},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lagging := newLaggingRoom(t)
+			service, room, fake := lagging.service, lagging.room, lagging.clock
+			var workers sync.WaitGroup
+			if test.held {
+				lagging.holdCatchUp(t, &workers)
+			}
+			write := &liveWrite{
+				artifactID: room,
+				generation: service.cursorOf(service.srv.GetDoc(room)).historyGeneration(),
+				loss:       &lossCheck{},
+				waited:     &openRoomWaited{spent: test.spent},
+			}
+			check := startCaller(t, &workers, "the check for lost text", func() error {
+				service.recordPublishedLoss(write, nil)
+				return nil
+			})
+			if test.held && test.spent < openRoomWait {
+				check.awaitIn(t, "docs.(*Service).openRoomForLossCheck(", forTheLock)
+				requireDueAt(t, fake, "the rest of the edit's second", fake.Now().Add(openRoomWait-test.spent))
+				fake.Advance(time.Nanosecond)
+			}
+			if err := testwait.Receive(t, "the check for lost text to end", check.answered); err != nil {
+				t.Fatal(err)
+			}
+			if !write.lostVerdict || len(write.lost) != 0 {
+				t.Errorf("the check = lost %v, verdict %t; want nothing lost", write.lost, write.lostVerdict)
+			}
+			if read := !roomBehind(t, service, room); read == test.held {
+				t.Errorf("the check read the open document: %t, want %t", read, !test.held)
+			}
+			if test.held {
+				requireLogged(t, lagging.logs, "a write looks for its text in the stored document", room, "waited_ms=1000")
+			}
+		})
+	}
+}
+
+func TestAReadWaitsForThePublishOfAWriteAndNotForItsCheck(t *testing.T) {
+	t.Parallel()
+	lagging := newLaggingRoom(t)
+	publishing, publish := make(chan *liveWrite, 1), make(chan struct{})
+	lagging.service.beforePublish = func(write *liveWrite) {
+		publishing <- write
+		<-publish
+	}
+	var workers sync.WaitGroup
+	let := sync.OnceFunc(func() { close(publish) })
+	testcleanup.Add(t, let)
+	answered, read := make(chan error, 1), make(chan error, 1)
+	workers.Go(func() {
+		_, err := joinedApplyOps(lagging.service, lagging.room, []model.EditOp{{Op: "replace", Find: "First.", With: "First, edited."}},
+			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+		answered <- err
+	})
+	write := testwait.Receive(t, "the edit to come to its publish", publishing)
+	release := lagging.holdCatchUp(t, &workers)
+	testcleanup.Add(t, let)
+	reading := make(chan uint64, 1)
+	workers.Go(func() {
+		reading <- goroutinetest.ID()
+		read <- lagging.service.awaitLiveWriter(testwait.Context(t), lagging.room)
+	})
+	reader := testwait.Receive(t, "the read to start", reading)
+	testwait.UntilBeforeAnswer(t, "the read to wait for the publish", "the read", read, func() (string, bool) {
+		trace, _ := goroutinetest.Trace(reader)
+		return trace, strings.Contains(trace, "awaitLiveWriter(") && strings.Contains(trace, "[select")
+	})
+	let()
+	if err := testwait.Receive(t, "the read to go on while the edit's text is checked", read); err != nil {
+		t.Fatalf("wait for the publish: %v", err)
+	}
+	select {
+	case <-write.done:
+		t.Fatal("the edit's check ended while another read holds the room, so nothing here is tested")
+	default:
+	}
+	release()
+	if err := testwait.Receive(t, "the edit to answer", answered); err != nil {
+		t.Fatal(err)
 	}
 }
 

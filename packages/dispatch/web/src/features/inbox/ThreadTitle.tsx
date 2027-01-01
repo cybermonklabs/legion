@@ -17,7 +17,8 @@ export function threadSubjectSource(thread: MyReplyRow): TextSource | undefined 
     textSourceKind(thread.kind),
     thread.thread_id,
     thread.issue?.key,
-    thread.question_document
+    thread.question_document,
+    thread.root_author?.kind
   );
 }
 
@@ -38,7 +39,7 @@ export function ThreadLine({
       surface="inbox-thread-title"
       tree={thread.subject_tree}
     >
-      {children}
+      {(_, label) => children(label)}
     </PlainText>
   ) : (
     children(deletedLineText(deleted, text))

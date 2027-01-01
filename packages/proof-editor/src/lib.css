@@ -66,6 +66,23 @@
   flex: 1 1 100%;
 }
 
+.proof-tab-stays {
+  position: fixed;
+  z-index: var(--layer-popup);
+  max-width: min(28rem, calc(100vw - 16px));
+  color: var(--color-text);
+  font-size: 0.875rem;
+  pointer-events: none;
+}
+
+.proof-tab-stays:not(:empty) {
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  box-shadow: 0 8px 32px var(--color-contents-shadow);
+}
+
 @media (any-pointer: coarse) and (min-width: 48rem) {
   .proof-link-box {
     row-gap: 16px;
@@ -338,6 +355,19 @@
   bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
   transform: translateX(-50%);
   max-width: calc(100vw - 24px);
+}
+
+.dispatch-action-bar > [role="status"] {
+  max-width: 40ch;
+  padding-inline: 4px 8px;
+}
+
+.milkdown .ProseMirror .selectedCell {
+  background-color: color-mix(in oklab, Highlight 40%, transparent);
+}
+
+.milkdown .ProseMirror .selectedCell *::selection {
+  background-color: transparent;
 }
 
 span[data-dispatch="ask"] {

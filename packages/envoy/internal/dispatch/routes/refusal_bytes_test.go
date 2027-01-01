@@ -17,9 +17,11 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -33,11 +35,22 @@ import (
 var updateRefusalGoldens = flag.Bool("update", false, "rewrite testdata/refusal-bytes.json")
 
 type routerRefusalBytes struct {
-	Status      int         `json:"status"`
-	ContentType string      `json:"content_type"`
-	Headers     http.Header `json:"headers"`
-	Body        string      `json:"body"`
+	Status        int           `json:"status"`
+	ContentType   string        `json:"content_type"`
+	Headers       http.Header   `json:"headers"`
+	Body          string        `json:"body"`
+	MessageChange messageChange `json:"message_change,omitzero"`
 }
+
+type messageChange struct {
+	Kind        string `json:"kind"`
+	PullRequest int    `json:"pull_request"`
+}
+
+var (
+	upstreamTextReplaced = messageChange{Kind: "fixed message in place of upstream error text", PullRequest: 16247}
+	gitHubTextReplaced   = messageChange{Kind: "fixed message in place of upstream error text", PullRequest: 16208}
+)
 
 type routerRefusalRows map[string]routerRefusalBytes
 
@@ -51,18 +64,26 @@ func (rows routerRefusalRows) record(t *testing.T, name, code string, status int
 	}
 	header := response.Result().Header
 	kept := make(http.Header)
-	for _, key := range []string{"Retry-After", "Allow", "Deprecation", "Link", "Sunset", "Idempotency-Replayed"} {
+	for _, key := range []string{"Retry-After", "Allow", "Deprecation", "Link", "Idempotency-Replayed"} {
 		if values, ok := header[http.CanonicalHeaderKey(key)]; ok {
 			kept[key] = values
 		}
 	}
-	rows[name] = routerRefusalBytes{response.Code, header.Get("Content-Type"), kept, response.Body.String()}
+	rows[name] = routerRefusalBytes{response.Code, header.Get("Content-Type"), kept, response.Body.String(), messageChange{}}
+}
+
+func (rows routerRefusalRows) recordChanged(t *testing.T, change messageChange, name, code string, status int, response *httptest.ResponseRecorder) {
+	t.Helper()
+	rows.record(t, name, code, status, response)
+	row := rows[name]
+	row.MessageChange = change
+	rows[name] = row
 }
 
 // TestEachRouterRefusalKeepsItsBytes holds the status, content type, kept headers and body of each
 // refusal the router and the handlers it serves outside package api answer to
-// testdata/refusal-bytes.json. Rewrite the file with -update only where an answer is meant to
-// change.
+// testdata/refusal-bytes.json. A row whose message was changed on purpose names the reason and the
+// pull request. Rewrite the file with -update only where an answer is meant to change.
 func TestEachRouterRefusalKeepsItsBytes(t *testing.T) {
 	t.Parallel()
 	rows := make(routerRefusalRows)
@@ -141,10 +162,8 @@ func routerAdmissionRefusalRows(t *testing.T, rows routerRefusalRows) {
 		rows.record(t, "no-route"+path, "NOT_FOUND", 404, get(handler, refusalOrigin+path))
 	}
 	rows.record(t, "no-route/api/v2/x", "NO_ROUTE", 404, get(handler, refusalOrigin+"/api/v2/x"))
-	before, after := testAPIV1End.Add(-time.Hour), testAPIV1End.Add(time.Hour)
-	rows.record(t, "no-route/api/v1/x", "NOT_FOUND", 404, get(apiV1EndRouter(t, nil, testAPIV1End, &before), refusalOrigin+"/api/v1/x"))
-	rows.record(t, "api-v1-ended", "API_V1_ENDED", 410, get(apiV1EndRouter(t, nil, testAPIV1End, &after), refusalOrigin+"/api/v1/x"))
-	rows.record(t, "api-v1-ended-member", "API_V1_ENDED", 410, endedMember(t, apiV1EndRouter(t, storetest.Open(t), testAPIV1End, &after)))
+	rows.record(t, "no-route/api/v1/x", "API_V1_ENDED", 410, get(handler, refusalOrigin+"/api/v1/x"))
+	rows.record(t, "no-route/api/v1/x from a page", "API_V1_ENDED", 410, serveAPage(handler, http.MethodGet, "/api/v1/x"))
 	rows.record(t, "no-route/auth/start-former-host", "NOT_FOUND", 404, get(handler, "http://former.dispatch.test/auth/start"))
 
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", 0, testSigningKey, false))
@@ -192,26 +211,6 @@ func routerAdmissionRefusalRows(t *testing.T, rows routerRefusalRows) {
 		routerRefusalRequest(devSignInRouterOn(t, unrecordedPeople{newMemoryPeople()}, &memorySessionStore{generations: map[string]int64{}}), signIn()))
 	rows.record(t, "dev-signin-session-failed", "SESSION_FAILED", 500,
 		routerRefusalRequest(devSignInRouterOn(t, newMemoryPeople(), failingSessions{&memorySessionStore{generations: map[string]int64{}}}), signIn()))
-}
-
-func endedMember(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
-	t.Helper()
-	several := httptest.NewRequest(http.MethodGet, refusalOrigin+"/api/v2/reference-reads?"+url.Values{"read": {"/api/v1/issues/NOPE-1/summary"}}.Encode(), nil)
-	several.Header.Set("X-Dispatch-User", "alice")
-	answer := routerRefusalRequest(handler, several)
-	var page struct {
-		Items []struct {
-			Status int             `json:"status"`
-			Body   json.RawMessage `json:"body"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(answer.Body.Bytes(), &page); answer.Code != http.StatusOK || err != nil || len(page.Items) != 1 {
-		t.Fatalf("a read of several naming an ended /api/v1 read: %d %s, want 200 and a page of one member", answer.Code, answer.Body.String())
-	}
-	member := httptest.NewRecorder()
-	member.Code = page.Items[0].Status
-	_, _ = member.Body.Write(page.Items[0].Body)
-	return member
 }
 
 type unrecordedPeople struct{ *memoryPeopleStore }
@@ -266,7 +265,7 @@ func routerSignInRefusalRows(t *testing.T, rows routerRefusalRows) {
 		name, code string
 		err        error
 	}{
-		{"whoami-event-head-unavailable", "EVENT_HEAD_UNAVAILABLE", api.ErrEventHeadUnproven},
+		{"whoami-event-head-unavailable", "EVENT_HEAD_UNAVAILABLE", access.ErrEventHeadUnproven},
 		{"whoami-event-head-read-failed", "EVENT_HEAD_READ_FAILED", errors.New("event head read failed")},
 	} {
 		copy := *ctx
@@ -282,14 +281,14 @@ func routerSignInRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "auth-params-missing-code", "AUTH_PARAMS_INVALID", 400, get(rig.handler, "/auth/callback?state=s"))
 	rows.record(t, "auth-params-code-too-long", "AUTH_PARAMS_INVALID", 400,
 		get(rig.handler, "/auth/callback?state=s&code="+strings.Repeat("c", oidc.MaxCallbackCode+1)))
-	rows.record(t, "auth-params-issuer-error", "AUTH_PARAMS_INVALID", 400, get(rig.handler, "/auth/callback?error=access_denied&error_description=fixed+issuer+refusal"))
+	rows.recordChanged(t, upstreamTextReplaced, "auth-params-issuer-error", "AUTH_PARAMS_INVALID", 400, get(rig.handler, "/auth/callback?error=access_denied&error_description=fixed+issuer+refusal"))
 	rows.record(t, "auth-state-no-cookie", "AUTH_STATE_INVALID", 400, callbackOn(rig.handler, "fixed-code", "fixed-state", nil))
 	badCookie := &http.Cookie{Name: oauthStateCookie, Value: "invalid-cookie"}
 	rows.record(t, "auth-state-bad-cookie", "AUTH_STATE_INVALID", 400, callbackOn(rig.handler, "fixed-code", "fixed-state", badCookie))
 
 	rig.issuer.SignInAs(personClaims(rigGroup))
 	authURL, stateCookie := rig.start(t, refusalOrigin+"/auth/start")
-	rows.record(t, "auth-signin-exchange-failed", "SIGNIN_FAILED", 502, callbackOn(rig.handler, "fixed-unissued-code", authURL.Query().Get("state"), stateCookie))
+	rows.recordChanged(t, upstreamTextReplaced, "auth-signin-exchange-failed", "SIGNIN_FAILED", 502, callbackOn(rig.handler, "fixed-unissued-code", authURL.Query().Get("state"), stateCookie))
 	for _, row := range []struct {
 		name, code string
 		change     func(*AppContextOptions)
@@ -402,15 +401,23 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ('outside@example.com', 'restricted')`); err != nil {
 		t.Fatalf("seed a restricted member: %v", err)
 	}
+	fault := commitfaulttest.New()
 	members, _ := newTestRouterWith(t, func(options *AppContextOptions) {
-		options.Store = database
+		options.Store = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			faultedDial(fault)(config)
+			config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
+		})
 	})
 	rows.record(t, "github-restricted-member", "RESTRICTED_MEMBER", 403, request(members, http.MethodGet, pull, "outside@example.com"))
+	fault.Arm(commitfaulttest.Unsent, "select member_kind from people")
+	rows.record(t, "github-member-kind-unread", "INTERNAL", 500, request(members, http.MethodGet, pull, person))
 
 	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /repos/a/b/installation":
 			_, _ = w.Write([]byte(`{"id":11,"permissions":{"pull_requests":"read","checks":"read"}}`))
+		case "GET /repos/a/mint/installation":
+			_, _ = w.Write([]byte(`{"id":12,"permissions":{"pull_requests":"read"}}`))
 		case "GET /repos/a/held/installation":
 			_, _ = w.Write([]byte(`{"id":13,"permissions":{"pull_requests":"read"}}`))
 		case "GET /repos/a/frozen/installation":
@@ -421,6 +428,8 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 		case "POST /app/installations/11/access_tokens":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"token":"fixed-installation-token","expires_at":"2099-01-01T00:00:00Z"}`))
+		case "POST /app/installations/12/access_tokens":
+			http.Error(w, `{"message":"fixed mint refusal"}`, http.StatusBadGateway)
 		case "POST /app/installations/13/access_tokens":
 			w.Header().Set("Retry-After", "45")
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -450,7 +459,8 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 	}
 	handler, ctx := newTestRouter(t)
 	ctx.apiDeps.GitHub = client
-	rows.record(t, "github-upstream-too-large", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, pull, person))
+	rows.recordChanged(t, gitHubTextReplaced, "github-upstream-token-mint", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, prefix+"mint/pulls/1", person))
+	rows.recordChanged(t, gitHubTextReplaced, "github-upstream-too-large", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, pull, person))
 	rows.record(t, "github-upstream-undecodable", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, prefix+"b/commits/0123456789abcdef0123456789abcdef01234567/check-runs", person))
 	rows.record(t, "github-upstream-status", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, prefix+"b/pulls/3", person))
 	rows.record(t, "github-upstream-read-failed", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, prefix+"b/pulls/4", person))
@@ -469,7 +479,7 @@ func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "github-link-start-unconfigured", "GITHUB_LINK_UNCONFIGURED", 503, startLink(handler, http.MethodPost, linkOrigin, cookies, nil))
 	rows.record(t, "github-link-complete-unconfigured", "GITHUB_LINK_UNCONFIGURED", 503,
 		linkCompletionRig{handler: handler}.complete(linkOrigin, cookies, "fixed-code", "fixed-state"))
-	rig := newLinkCompletionRig(t, &linkGitHub{})
+	rig := newLinkCompletionRig(t, &linkGitHub{refusal: "fixed GitHub refusal"})
 	rows.record(t, "github-link-start-machine-credential", "BROWSER_SIGN_IN_REQUIRED", 403,
 		startLink(rig.handler, http.MethodPost, linkOrigin, rig.cookies, map[string]string{"Authorization": "Bearer fixed-token"}))
 	flow := rig.startAt(t, linkOrigin, rig.cookies)
@@ -484,6 +494,7 @@ func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "github-link-complete-no-code", "GITHUB_LINK_PARAMS_INVALID", 400, rig.complete(linkOrigin, withFlow, "", flow.state))
 	rows.record(t, "github-link-complete-form-too-large", "GITHUB_LINK_PARAMS_INVALID", 400,
 		rig.complete(linkOrigin, withFlow, strings.Repeat("c", githubLinkMaxBody), flow.state))
+	rows.record(t, "github-link-complete-refused", "GITHUB_LINK_REFUSED", 400, rig.complete(linkOrigin, withFlow, "fixed-code", flow.state))
 
 	linked := newLinkCompletionRig(t, &linkGitHub{})
 	flow = linked.startAt(t, linkOrigin, linked.cookies)
@@ -498,6 +509,20 @@ func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 	}
 	rows.record(t, "github-link-complete-person-changed", "GITHUB_LINK_PERSON_CHANGED", 403,
 		linked.complete(linkOrigin, append([]*http.Cookie{stale.cookie}, signedInAt(t, linkGeneration+1)...), "fixed-code", stale.state))
+
+	for _, row := range []struct {
+		name, code string
+		status     int
+		answers    map[string]int
+	}{
+		{"github-link-complete-exchange-unanswered", "GITHUB_LINK_FAILED", 502, map[string]int{"/login/oauth/access_token": http.StatusBadGateway}},
+		{"github-link-complete-user-refused", "GITHUB_LINK_REFUSED", 400, map[string]int{"/user": http.StatusUnauthorized}},
+		{"github-link-complete-user-unanswered", "GITHUB_LINK_FAILED", 502, map[string]int{"/user": http.StatusBadGateway}},
+	} {
+		failing := newLinkCompletionRig(t, &linkGitHub{answers: row.answers})
+		flow := failing.startAt(t, linkOrigin, failing.cookies)
+		rows.record(t, row.name, row.code, row.status, failing.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, failing.cookies...), "fixed-code", flow.state))
+	}
 
 	held := &linkGitHub{arrived: make(chan struct{}, 1), release: make(chan struct{})}
 	ending := newLinkCompletionRig(t, held)
@@ -564,15 +589,23 @@ func routerCSPRefusalRows(t *testing.T, rows routerRefusalRows) {
 func routerRUMRefusalRows(t *testing.T, rows routerRefusalRows) {
 	t.Helper()
 	handler, _ := newTestRouter(t)
-	send := func(user string) *httptest.ResponseRecorder {
+	intake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "the intake's own words", http.StatusForbidden)
+	}))
+	t.Cleanup(intake.Close)
+	forwarding, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.RUM = rumFixtureConfig(t, intake)
+	})
+	send := func(handler http.Handler, user string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, refusalOrigin+rumForwardPath+"?ddforward=%2Fapi%2Fv2%2Frum", strings.NewReader("{}"))
 		if user != "" {
 			request.Header.Set("X-Dispatch-User", user)
 		}
 		return routerRefusalRequest(handler, request)
 	}
-	rows.record(t, "rum-no-identity"+rumForwardPath, "NO_IDENTITY", 401, send(""))
-	rows.record(t, "rum-disabled"+rumForwardPath, "RUM_DISABLED", 503, send("alice@d.example"))
+	rows.record(t, "rum-no-identity"+rumForwardPath, "NO_IDENTITY", 401, send(handler, ""))
+	rows.record(t, "rum-disabled"+rumForwardPath, "RUM_DISABLED", 503, send(handler, "alice@d.example"))
+	rows.record(t, "rum-intake-refused"+rumForwardPath, "RUM_INTAKE_REFUSED", 403, send(forwarding, "alice@d.example"))
 }
 
 func routerStartingRefusalRows(t *testing.T, rows routerRefusalRows) {

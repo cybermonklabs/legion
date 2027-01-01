@@ -6,6 +6,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -37,10 +38,10 @@ func readBehind(ctx context.Context, q store.Queryer, room string, from int64) (
 
 func (s *Service) treeBehindHead(ctx context.Context, room string, live *crdt.Doc) (tree *pmdoc.Node, err error) {
 	err = whileLoading(ctx, func() error {
-		return withinLoadLimit(ctx, s.log(), "the stored updates that a document's room lacks", func(ctx context.Context) (err error) {
+		return loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "the stored updates that a document's room lacks", func(ctx context.Context) (err error) {
 			tree, err = s.treeBehindHeadWithin(ctx, room, live)
 			return err
-		})
+		}))
 	})
 	return tree, err
 }
@@ -83,6 +84,7 @@ func (s *Service) mayHoldLostEdit(ctx context.Context, room string, live *crdt.D
 }
 
 func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt.Doc) (tree *pmdoc.Node, whole bool, err error) {
+	defer accesslog.EditOf(ctx).Load()()
 	select {
 	case s.readsBehind <- struct{}{}:
 		defer func() { <-s.readsBehind }()
@@ -91,13 +93,9 @@ func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt
 	}
 	cursor := s.cursorOf(live)
 	from := cursor.heldInDocument()
-	if s.beforeBehindCopy != nil {
-		s.beforeBehindCopy(room)
-	}
+	s.serviceSeams.runBeforeBehindCopy(room)
 	doc := copyOfRoom(live)
-	if s.beforeRowsBehindRead != nil {
-		s.beforeRowsBehindRead(room)
-	}
+	s.serviceSeams.runBeforeRowsBehindRead(room)
 	checks, err := s.store.Pool.DocumentChecks()
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
@@ -112,9 +110,7 @@ func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt
 	if storedHistoryReplaced(roomStand{through: from, generation: cursor.historyGeneration()}, bounds) {
 		return nil, true, nil
 	}
-	if s.beforeRowsBehindDecode != nil {
-		s.beforeRowsBehindDecode(room)
-	}
+	s.serviceSeams.runBeforeRowsBehindDecode(room)
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}

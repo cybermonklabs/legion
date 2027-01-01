@@ -57,7 +57,7 @@ func TestANoticeAuthenticatesTheStoredEventBeforeTheSocketsProjection(t *testing
 			} else {
 				payload["blocked_by"] = []string{"PUB-2", middle, private}
 			}
-			data := routed(t, issueEvent("PUB", "issue.updated", payload), subject, "")
+			data := dispatchEventFrame(t, "PUB", "issue.updated", payload, subject, "")
 			ack, err := client.JS().Publish(subject, data)
 			if err != nil {
 				t.Fatal(err)
@@ -92,7 +92,7 @@ func TestANoticeAuthenticatesTheStoredEventBeforeTheSocketsProjection(t *testing
 			} else {
 				safePayload = map[string]any{"title": row.title, "blocked_by": []string{"PUB-2"}}
 			}
-			want := routed(t, issueEvent("PUB", "issue.updated", safePayload), subject, "")
+			want := dispatchEventFrame(t, "PUB", "issue.updated", safePayload, subject, "")
 			if row.fits {
 				if relayNoticeClaimed(shown) || !bytes.Equal(shown, want) {
 					t.Fatalf("a projection that fits is not its event: got %s want %s", shown, want)
@@ -131,7 +131,7 @@ func TestANoticeAuthenticatesTheStoredEventBeforeTheSocketsProjection(t *testing
 					}
 				}
 			}
-			reads.Fail(bustest.NextRead, subject, -1)
+			reads.Fail(bustest.SequenceRead, "", -1)
 			unread, unreadErr := socket.noticeVerdict(msg, subject)
 			reads.Heal()
 			if unread.action != frameHold || unread.reason != withheldNoticeUnread || unreadErr == nil {
@@ -140,7 +140,7 @@ func TestANoticeAuthenticatesTheStoredEventBeforeTheSocketsProjection(t *testing
 		})
 	}
 	t.Run("an unchanged public notice is main's in every byte", func(t *testing.T) {
-		data := routed(t, issueEvent("PUB", "issue.updated", map[string]string{"title": strings.Repeat("t", limit)}), subject, "")
+		data := dispatchEventFrame(t, "PUB", "issue.updated", map[string]string{"title": strings.Repeat("t", limit)}, subject, "")
 		ack, err := client.JS().Publish(subject, data)
 		if err != nil {
 			t.Fatal(err)
@@ -170,7 +170,7 @@ func TestTheLastListenerFrameCutsEveryServerFieldAfterProjection(t *testing.T) {
 	t.Parallel()
 	const session = "ses_all_server_fields"
 	subject := contracts.DispatchIssueSubject("PUB", "PUB-1", "issue.updated")
-	data := routed(t, issueEvent("PUB", "issue.updated", json.RawMessage(`{"title":"Visible title","references_changed":[{"kind":"issue","id":"PUB-2","project":"PUB"}],"references_changed_truncated_projects":{"issue":{"PUB":101}},"result_sources":[{"project":"PUB","role":"tester"}],"event_projects":["PUB"]}`)), subject, "")
+	data := dispatchEventFrame(t, "PUB", "issue.updated", json.RawMessage(`{"title":"Visible title","references_changed":[{"kind":"issue","id":"PUB-2","project":"PUB"}],"references_changed_truncated_projects":{"issue":{"PUB":101}},"result_sources":[{"project":"PUB","role":"tester"}],"event_projects":["PUB"]}`), subject, "")
 	cut := edgeFrameVerdict(&edgeRepositories{}, []string{"PUB"}, storedScope(session, subject, data))
 	if cut.action != framePass {
 		t.Fatalf("the internal projection failed: %+v", cut)

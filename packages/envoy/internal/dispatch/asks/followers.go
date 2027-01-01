@@ -32,11 +32,11 @@ type Following struct {
 
 // Event returns the event of the change, for a caller that appends none which causes it.
 func (f Following) Event() *Event {
-	eventType := "ask.follower_added"
+	kind := model.AskFollowerAdded
 	if !f.follows {
-		eventType = "ask.follower_removed"
+		kind = model.AskFollowerRemoved
 	}
-	return f.unsent.handOut(f.ask, eventType, f.who, model.AskFollowerEventPayload{
+	return handOut(f.unsent, f.ask, kind, f.who, model.AskFollowerEventPayload{
 		AskID: f.ask.ID, SessionID: f.session, By: f.who, ScopeArtifactID: f.scope,
 	}, Event{facts: []*graphstore.Uncaused{f.facts}})
 }
@@ -322,20 +322,6 @@ func ScanFollower(row pgx.Row) (string, model.AskFollower, error) {
 		return "", model.AskFollower{}, fmt.Errorf("scan ask follower: %w", err)
 	}
 	return askID, follower, nil
-}
-
-// FollowersOfEachUnchecked are the sessions that follow each of the asks, the first to follow first.
-func FollowersOfEachUnchecked(ctx context.Context, q store.Queryer, ids []string) (map[string][]model.AskFollower, error) {
-	followers := make(map[string][]model.AskFollower, len(ids))
-	if len(ids) == 0 {
-		return followers, nil
-	}
-	found, err := q.Query(ctx, followersOfEachStatement, ids)
-	if err != nil {
-		return nil, fmt.Errorf("load ask followers: %w", err)
-	}
-	defer found.Close()
-	return followers, giveEach(found, "ask followers", ScanFollower, followers)
 }
 
 var followersOfEachStatement = rows.FollowersOfUnchecked(`$1::text[]::uuid[]`)

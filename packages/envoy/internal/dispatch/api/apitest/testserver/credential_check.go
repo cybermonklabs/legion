@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +14,8 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -30,7 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-type CheckProcess struct {
+type checkProcess struct {
 	Database  *store.Store
 	Counter   *apitest.StatementCounter
 	sessions  *peoplestore.PgSessionStore
@@ -39,10 +40,15 @@ type CheckProcess struct {
 	Clock     *clocktest.Fake
 	Reads     *apitest.VerifierClock
 	Documents *docs.Service
-	handler   http.Handler
+	Handler   http.Handler
 	server    *httptest.Server
 	sockets   *apitest.ServedSockets
 	Served    *api.ServerForTest
+}
+
+func NewCheckProcess(t *testing.T, database *store.Store, check time.Duration) *checkProcess {
+	t.Helper()
+	return NewCheckProcessOn(t, database, check, http.NewServeMux())
 }
 
 type checkMux interface {
@@ -50,10 +56,14 @@ type checkMux interface {
 	http.Handler
 }
 
-func NewCheckProcessOn(t *testing.T, database *store.Store, check time.Duration, mux checkMux) *CheckProcess {
+func NewCheckProcessOn(t *testing.T, database *store.Store, check time.Duration, mux checkMux, queryTracers ...pgx.QueryTracer) *checkProcess {
 	t.Helper()
 	counter := &apitest.StatementCounter{}
-	traced := storetest.TracedStore(t, database, counter)
+	var tracer pgx.QueryTracer = counter
+	if len(queryTracers) > 0 {
+		tracer = multitracer.New(append([]pgx.QueryTracer{counter}, queryTracers...)...)
+	}
+	traced := storetest.TracedStore(t, database, tracer)
 	fake := clocktest.New(time.Now())
 	reads := &apitest.VerifierClock{Fake: fake}
 	cache := identity.NewCache(apitest.CacheClock{Fake: fake, Reads: reads})
@@ -79,13 +89,13 @@ func NewCheckProcessOn(t *testing.T, database *store.Store, check time.Duration,
 	sockets := &apitest.ServedSockets{Finished: make(map[string]chan struct{})}
 	server := httptest.NewServer(sockets.Serve(mux.ServeHTTP))
 	testcleanup.Add(t, server.Close)
-	return &CheckProcess{
+	return &checkProcess{
 		Database: traced, Counter: counter, sessions: sessions, people: people, Cache: cache, Clock: fake, Reads: reads,
-		Documents: documents, handler: mux, server: server, sockets: sockets, Served: served,
+		Documents: documents, Handler: mux, server: server, sockets: sockets, Served: served,
 	}
 }
 
-func (p *CheckProcess) Serve(t *testing.T, method, target string, body any, credential http.Header) *httptest.ResponseRecorder {
+func (p *checkProcess) Serve(t *testing.T, method, target string, body any, credential http.Header) *httptest.ResponseRecorder {
 	t.Helper()
 	var reader io.Reader = http.NoBody
 	if body != nil {
@@ -103,20 +113,20 @@ func (p *CheckProcess) Serve(t *testing.T, method, target string, body any, cred
 		request.Header[name] = values
 	}
 	response := httptest.NewRecorder()
-	p.handler.ServeHTTP(response, request)
+	p.Handler.ServeHTTP(response, request)
 	return response
 }
 
-func (p *CheckProcess) WsURL(path string) string {
+func (p *checkProcess) WsURL(path string) string {
 	return "ws" + strings.TrimPrefix(p.server.URL, "http") + path
 }
 
-func (p *CheckProcess) OpenLive(t *testing.T, credential http.Header) *SocketClient {
+func (p *checkProcess) OpenLive(t *testing.T, credential http.Header) *SocketClient {
 	t.Helper()
 	return OpenLiveSocketAt(t, gws.DefaultDialer, p.WsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev"), credential).Read()
 }
 
-func (p *CheckProcess) OpenDocument(t *testing.T, artifactID string, credential http.Header) *apitest.SyncedPeer {
+func (p *checkProcess) OpenDocument(t *testing.T, artifactID string, credential http.Header) *apitest.SyncedPeer {
 	t.Helper()
 	peer := &apitest.SyncedPeer{WsURL: p.WsURL("/ws/doc/" + artifactID), Sockets: p.sockets, Headers: credential, ArtifactID: artifactID, Doc: crdt.New()}
 	peer.Connect(t)
@@ -124,7 +134,7 @@ func (p *CheckProcess) OpenDocument(t *testing.T, artifactID string, credential 
 	return peer
 }
 
-func (p *CheckProcess) SignOut(t *testing.T) {
+func (p *checkProcess) SignOut(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
 	if err := p.sessions.RevokeSessions(ctx, apitest.CheckPerson); err != nil {
@@ -136,11 +146,66 @@ func (p *CheckProcess) SignOut(t *testing.T) {
 	p.Cache.ForgetLogin(apitest.CheckPerson)
 }
 
-func LiveSocketOpen(client *SocketClient) func() (bool, string) {
-	return func() (bool, string) {
-		if client.Open() {
-			return true, ""
-		}
-		return false, fmt.Sprint(client.Err)
+type CheckPair struct {
+	A, B     *checkProcess
+	Database *store.Store
+	Cookie   http.Header
+}
+
+func NewCheckPair(t *testing.T, check time.Duration) *CheckPair {
+	t.Helper()
+	database := storetest.Open(t)
+	return NewCheckPairOn(t, database, database, check)
+}
+
+func NewCheckPairOn(t *testing.T, database, b *store.Store, check time.Duration, queryTracers ...pgx.QueryTracer) *CheckPair {
+	t.Helper()
+	return &CheckPair{
+		A: NewCheckProcess(t, database, check), B: NewCheckProcessOn(t, b, check, http.NewServeMux(), queryTracers...), Database: database,
+		Cookie: apitest.SeedCheckCookie(t, database),
+	}
+}
+
+func (p *CheckPair) Mint(t *testing.T, body map[string]any) (id, secret string) {
+	t.Helper()
+	response := p.A.Serve(t, http.MethodPost, "/api/v1/me/agent-tokens", body, p.Cookie)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("mint a token on A: status=%d body=%s", response.Code, response.Body.String())
+	}
+	minted := apitest.DecodeBody[apitest.AgentTokenResponse](t, response)
+	return minted.ID, minted.Token
+}
+
+func (p *CheckPair) CreateSpec(t *testing.T) string {
+	t.Helper()
+	if response := p.A.Serve(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}, p.Cookie); response.Code != http.StatusCreated {
+		t.Fatalf("create the project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	created := p.A.Serve(t, http.MethodPost, "/api/v2/issues", map[string]string{"project": "TEST", "title": "A document", "spec": "The spec."}, p.Cookie)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	return apitest.DecodeBody[struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, created).PrimaryArtifactID
+}
+
+func (p *CheckPair) EndSignInAsMembershipDoes(t *testing.T) {
+	t.Helper()
+	if _, err := p.Database.Pool.Exec(context.Background(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, apitest.CheckPerson); err != nil {
+		t.Fatalf("date the confirmation two hours back: %v", err)
+	}
+	p.A.Clock.Advance(identity.IdentityCacheTTL)
+	if response := p.A.Serve(t, http.MethodGet, "/api/v2/me", nil, p.Cookie); response.Code != http.StatusUnauthorized {
+		t.Fatalf("the request on A that finds the confirmation lapsed: status=%d body=%s, want 401 once the issuer refused the refresh", response.Code, response.Body.String())
+	}
+}
+
+func (rig *DocumentSocketTokenRig) LeaveAnswerKept(t *testing.T, caller *BrokerCaller, token string) {
+	t.Helper()
+	response := httptest.NewRecorder()
+	rig.Api.ServeHTTP(response, caller.Presenting(t, http.MethodGet, apitest.WhoamiTarget, token, nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("the request that leaves the verifier's answer kept: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
 }

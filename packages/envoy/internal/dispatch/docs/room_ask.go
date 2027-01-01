@@ -7,12 +7,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
-	roomQuestionWindow = 2 * time.Minute
+	roomQueryWait      = 500 * time.Millisecond
+	roomShareLimit     = 64 << 10
+	roomQuestionWindow = 2 * roombus.SealWindow
 	roomQuestionLimit  = 1024
 )
 
@@ -45,24 +51,34 @@ func (h *roomQuestionHistory) judge(id string, now time.Time) (first bool, err e
 	return true, nil
 }
 
-func (s *Service) askRoomOwner(ctx context.Context, standing roomowner.Standing, kind roombus.QueryKind) ([]roomAnswer, error) {
+func (h *roomQuestionHistory) knows(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, judged := h.judged[id]
+	return judged
+}
+
+func (s *Service) askRoomOwner(ctx context.Context, standing roomowner.Standing, kind roombus.QueryKind) ([]roombus.Answer, error) {
 	if standing.Owner == "" || standing.Owner == s.processID {
 		return nil, nil
 	}
-	asking, cancel := s.clock.WithTimeout(ctx, s.roomQueries.answerWait())
+	defer accesslog.EditOf(ctx).AskServers()()
+	asking, cancel := s.clock.WithTimeout(ctx, s.roomAnswerWait())
 	defer cancel()
-	var answers []roomAnswer
+	var answers []roombus.Answer
 	err := s.roomBus.Ask(asking, standing.Owner, roombus.Query{Room: standing.Room, Kind: kind, Fence: standing.Fence}, func(answer roombus.Answer) {
-		answers = append(answers, roomAnswer{
-			process: answer.Process, holds: answer.Holds, hearsRemote: answer.HearsRemote,
-			actors: answer.Actors, updates: answer.Updates, tooLarge: answer.TooLarge,
-		})
+		answers = append(answers, answer)
 		if answer.TooLarge {
 			s.log().Warn("dispatch: another process's room holds more not-yet-stored updates than one query shares; judging without them",
 				"room", standing.Room, "process", answer.Process, "limit_bytes", roomShareLimit)
 		}
 	})
 	return answers, err
+}
+
+func (s *Service) probeRoomOwner(ctx context.Context, process string) error {
+	defer accesslog.EditOf(ctx).AskServers()()
+	return s.roomBus.Probe(ctx, process)
 }
 
 const rebuildCloseLimit = 8
@@ -92,7 +108,7 @@ func (c *rebuildCloses) leave(room string) {
 }
 
 func (s *Service) closeThenAnswer(ctx context.Context, room string, answer func()) bool {
-	if !s.roomHeld(room) || s.refusesRebuild(room) || !s.rebuildCloses.enter(room) {
+	if !s.roomHeld(room) || !s.rebuildCloses.enter(room) {
 		return false
 	}
 	if !s.admit(&s.evictions) {
@@ -108,13 +124,19 @@ func (s *Service) closeThenAnswer(ctx context.Context, room string, answer func(
 	return true
 }
 
+// Queried closes the asked document first where a rebuild asks for it and only the time it stays open
+// after an agent's edit holds it. It gives up only the ownership fence the asker read, and only the
+// first time it judges a question, since the bus can bring a question late or again. It remembers
+// each one for twice the minute that a seal opens for, because an asker's clock can be ahead of this
+// process's. Past its bound it gives up nothing until it can tell a repeated question from a new one
+// again.
 func (s *Service) Queried(ctx context.Context, query roombus.Query, answer func(roombus.Answer)) {
 	reply := func() {
 		if judged, ok := s.judgeQuery(ctx, query); ok {
 			answer(judged)
 		}
 	}
-	if query.Kind == roombus.QueryHolds && s.closeThenAnswer(ctx, query.Room, reply) {
+	if query.Kind == roombus.QueryHolds && !s.roomQuestionHistory.knows(query.ID) && s.closeThenAnswer(ctx, query.Room, reply) {
 		return
 	}
 	reply()
@@ -163,4 +185,38 @@ func (s *Service) QueryRefused(query roombus.Query) {
 	if query.Kind == roombus.QueryHolds && query.Fence > 0 {
 		_, _ = s.roomQuestionHistory.judge(query.ID, s.clock.Now())
 	}
+}
+
+func (s *Service) connectedActors(room string) []model.Actor {
+	state := s.lockExistingState(room)
+	if state == nil {
+		return nil
+	}
+	distinct := make(map[string]model.Actor, len(state.connected))
+	for _, actor := range state.connected {
+		distinct[actorKey(actor)] = actor
+	}
+	s.unlockState(room, state)
+	return actorSlice(distinct)
+}
+
+func (s *Service) unstoredSnapshot(room string, live *crdt.Doc) []*queuedClass {
+	s.observeRoomDoc(room, live)
+	instance := s.instanceOf(live)
+	if instance == nil {
+		return nil
+	}
+	return instance.unstoredUpdates()
+}
+
+func (s *Service) unstoredShare(room string, live *crdt.Doc) ([]byte, error) {
+	classes := s.unstoredSnapshot(room, live)
+	if len(classes) == 0 {
+		return nil, nil
+	}
+	updates := make([][]byte, 0, len(classes))
+	for _, class := range classes {
+		updates = append(updates, class.update)
+	}
+	return mergeUpdates(updates)
 }

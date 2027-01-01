@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -5,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,13 +28,17 @@ const (
 	bigReadBound   = 10 * time.Second
 )
 
-type rowFetchGate struct{ reusableGate }
+type rowFetchGate struct {
+	reusableGate
+	waiting atomic.Int32
+}
 
 func (g *rowFetchGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if data.SQL != rowsBehindStatement {
 		return ctx
 	}
 	if release, held := g.closed(); held {
+		g.waiting.Add(1)
 		<-release
 	}
 	return ctx
@@ -46,19 +53,12 @@ type shortRead struct {
 type shortReadFixture struct {
 	reader *Service
 	writer *PgVersioned
-	rooms  *pgxpool.Pool
+	rooms  store.SeparatePool
 	gate   *rowFetchGate
 	reads  []shortRead
 	big    []shortRead
 	held   chan error
 	letGo  func()
-}
-
-type acquireCounts struct{ acquired, empty, canceled int64 }
-
-func acquireCountsOf(pool *pgxpool.Pool) acquireCounts {
-	stat := pool.Stat()
-	return acquireCounts{acquired: stat.AcquireCount(), empty: stat.EmptyAcquireCount(), canceled: stat.CanceledAcquireCount()}
 }
 
 func newShortReadFixture(t *testing.T, bigRooms int) *shortReadFixture {
@@ -245,7 +245,7 @@ func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
 	f.gate.hold()
 	beside := readBig()
 	testwait.Eventually(t, "reads of the big rooms to hold every document-checks connection", func() bool {
-		return checks.Stat().AcquiredConns() == store.DocumentChecksPoolSize
+		return f.gate.waiting.Load() == store.DocumentChecksPoolSize
 	})
 	full := checks.Stat().EmptyAcquireCount()
 	type started struct {

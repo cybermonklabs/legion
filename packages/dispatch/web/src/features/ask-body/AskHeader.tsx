@@ -1,4 +1,4 @@
-import { type ReactNode, useContext, useState } from "react";
+import { createContext, type ReactNode, useContext, useState } from "react";
 
 import type { Ask, AskResolution, AskUrgency } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -63,6 +63,8 @@ const ON_PAGE = {
   quiet: pageQuietText,
   state: pageLabelChip,
 } as const;
+
+export const FramedAskHeaderContext = createContext(false);
 
 export function useNotchRoom(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
@@ -401,9 +403,10 @@ function CardAskHeader({
               <AgentName
                 actor={session}
                 className={`flex min-h-(--copy-box) min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
-                control={(name) => control(askerName(name))}
                 kind="control"
-              />
+              >
+                {(name) => control(askerName(name))}
+              </AgentName>
             )
           : sessionName(
               control(
@@ -539,7 +542,11 @@ function CardAskHeader({
   );
 }
 
-export const RECORD_DOT = <span className="[-webkit-nbsp-mode:normal]">{"\u00a0·\u00a0"}</span>;
+export const RECORD_DOT = (
+  <span className="[-webkit-nbsp-mode:normal]" data-ask-record-dot="">
+    {"\u00a0·\u00a0"}
+  </span>
+);
 
 function RecordAskHeader({
   agentNames = "live",
@@ -554,13 +561,14 @@ function RecordAskHeader({
   place,
   trailing,
 }: PlaceProps): ReactNode {
+  const framed = useContext(FramedAskHeaderContext);
   const author = ask?.author;
   const firstScreen = useTurnFirstScreen();
   const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1");
   return (
     <div {...facts.attributes}>
-      {facts.notch}
-      {ask === undefined ? null : (
+      {framed ? null : facts.notch}
+      {framed || ask === undefined ? null : (
         <AskAnchorHeader
           ask={ask}
           inBlock={inBlock}
@@ -570,8 +578,12 @@ function RecordAskHeader({
       )}
       {children}
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
-        <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5" {...firstScreen}>
-          {facts.stateLabel === null ? null : (
+        <span
+          // biome-ignore lint/plugin/literal-style: the state label keeps main's 6 px; this line only gained the framed card's rule
+          className={`min-w-0 [&>[data-ask-state-label]]:mr-1.5 ${framed ? "[&>[data-ask-record-dot]:first-child]:hidden" : ""}`}
+          {...firstScreen}
+        >
+          {framed || facts.stateLabel === null ? null : (
             <span
               className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${labelTone}`}
               {...facts.stateLabel.attributes}
@@ -579,7 +591,7 @@ function RecordAskHeader({
               {facts.stateLabel.words}
             </span>
           )}
-          {!facts.provenance || author === undefined ? null : (
+          {framed || !facts.provenance || author === undefined ? null : (
             <>
               {asker === undefined ? null : (
                 <>
@@ -593,9 +605,9 @@ function RecordAskHeader({
           )}
           {trailing}
         </span>
-        {copy}
+        {framed ? null : copy}
       </div>
-      {failureLine}
+      {framed ? null : failureLine}
     </div>
   );
 }

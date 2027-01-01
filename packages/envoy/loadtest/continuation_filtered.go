@@ -105,13 +105,13 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 	slices.Sort(g.Totals)
 	fmt.Printf("continuation-cost: %s: %d first pages, %d unanswered, %d made a continuation, %d made none of a list that holds more keys than a page, totals %v\n",
 		g.Form, g.Sent, g.Unanswered, g.Continuations, g.Unlinked, g.Totals)
+	r.summary.addWrongPages(&check)
 	if p.filter.compared {
 		if err := r.readPlainTotal(ctx, p, &g); err != nil {
 			return err
 		}
 	}
 	r.summary.FilteredGroups = append(r.summary.FilteredGroups, g)
-	r.summary.addWrongPages(&check)
 	return r.writeSummary("filtered-" + p.form)
 }
 

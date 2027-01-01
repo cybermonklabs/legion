@@ -84,7 +84,7 @@ func TestAnIssuePodRunsEveryRoleInOneContainer(t *testing.T) {
 			t.Errorf("the roles container mounts %s at %s, under the home every role's namespace overlays: it belongs under %s", m.Name, m.MountPath, HomeMountsDir)
 		}
 	}
-	for _, inNamespace := range []string{LauncherDir, LauncherPrivateDir, StateDir, GHConfigDir, AgentSecretsKeyDir} {
+	for _, inNamespace := range []string{earlierLauncherDir, LauncherPrivateDir, StateDir, GHConfigDir, AgentSecretsKeyDir} {
 		if m := mountHolding(c, inNamespace); m != nil {
 			t.Errorf("the roles container mounts %s at %s, which only a role's namespace binds (role-init)", m.Name, m.MountPath)
 		}
@@ -324,7 +324,7 @@ func toEarlierLayout(p *corev1.Pod) {
 	for _, role := range claim.Roles {
 		containers = append(containers, corev1.Container{
 			Name: string(role), Image: testImage,
-			Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, testOptions().StreamURL, "--token-file", LauncherDir + "/" + LauncherTokenFile,
+			Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, testOptions().StreamURL, "--token-file", earlierLauncherDir + "/" + LauncherTokenFile,
 				"--sandbox", p.Name, "--role", string(role), "--private-dir", LauncherPrivateDir, "--stop-grace", "200ms"},
 		})
 	}
@@ -587,6 +587,35 @@ func TestARolesQuoteIsItsNewestLinesOfALogPastTheBound(t *testing.T) {
 	}
 	if strings.Contains(container, "secret") || strings.Contains(container, "tester:") {
 		t.Fatalf("the container's own lines carry a role's line: %.200q", container)
+	}
+}
+
+func TestARoleSetupFailureNamesTheStepThatItsRoleInitReports(t *testing.T) {
+	t.Parallel()
+	labels := claimLabels(claim.RoleTester)
+	name := SandboxName(workerToken)
+	status := corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
+		Name: workerContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+	}}}
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), podObject(name, recorded, sandboxUID, labels, status)}, withoutController())
+	const cause = "role-init: prepare the recorded review commits: fetch the absent review commits from origin: signal: terminated"
+	g.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if action.GetSubresource() != "log" {
+			return false, nil, nil
+		}
+		return true, &k8sruntime.Unknown{Raw: []byte("tester: role-init: namespaces ready\ntester: " + cause + "\n")}, nil
+	})
+	g.reportLauncher(workerToken, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitSetupFailed}})
+	obs, err := g.r.Probe(g.ctx, rolesLocator(workerToken, recorded))
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	lead, quote, found := strings.Cut(obs.Detail, "; last lines of tester:\n")
+	if obs.Kind != runtime.Gone || !found || !strings.Contains(quote, cause) {
+		t.Fatalf("%s %q, want Gone quoting the tester's last line %q", obs.Kind, obs.Detail, cause)
+	}
+	if !strings.HasSuffix(lead, "reports generation 1 failed to prepare the role before its agent started") || strings.Contains(lead, "namespace") {
+		t.Fatalf("the observation's own words are %q, want words that hold for every setup step and name none of them, as the quote names the step", lead)
 	}
 }
 

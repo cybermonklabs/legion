@@ -542,7 +542,7 @@ func roundTrip(req request) (answer, error) {
 }
 
 func versionBlocks(req request) (answer, error) {
-	markdown, listed, read, err := docs.SkillScenariosVersionBlocks(req.Markdown)
+	markdown, listed, read, err := docs.SkillScenariosVersionBlocks(req.ID, req.Markdown)
 	if err != nil {
 		return refused(err), nil
 	}

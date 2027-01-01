@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When Legion gives a Claude Code or Codex agent its role after Envoy did not
+  answer for a time, the next heartbeat no longer reports that role as regained.
+  The plugin tells the Legion daemon once that the agent is ready, not twice.
+time: 2026-12-31T20:10:00Z
+custom:
+    Issue: INFRA-8612

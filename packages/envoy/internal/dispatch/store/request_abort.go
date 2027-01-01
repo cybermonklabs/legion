@@ -130,8 +130,8 @@ func newRequestAbort(pgConn *pgconn.PgConn, counts *cancelCounts) *requestAbort 
 	if secured, ok := transport.(*tls.Conn); ok {
 		transport = secured.NetConn()
 	}
-	socket, ok := transport.(*pooledSocket)
-	if !ok {
+	socket := pooledSocketOf(transport)
+	if socket == nil {
 		socket = &pooledSocket{Conn: transport}
 	}
 	abort := &requestAbort{pgConn: pgConn, socket: socket, counts: counts}
@@ -253,6 +253,20 @@ type pooledSocket struct {
 
 func (s *pooledSocket) NetConn() net.Conn { return s.Conn }
 
+func pooledSocketOf(conn net.Conn) *pooledSocket {
+	for conn != nil {
+		if s, ok := conn.(*pooledSocket); ok {
+			return s
+		}
+		wrapper, ok := conn.(interface{ NetConn() net.Conn })
+		if !ok {
+			return nil
+		}
+		conn = wrapper.NetConn()
+	}
+	return nil
+}
+
 func (s *pooledSocket) Read(b []byte) (int, error) {
 	n, err := s.Conn.Read(b)
 	return n, s.note(err)
@@ -331,42 +345,10 @@ func countForeignCancels(next pgconn.PgErrorHandler) pgconn.PgErrorHandler {
 	}
 }
 
-// Commit commits tx on ctx, and once ctx has ended canceled, rolls it back as Rollback does and
-// answers CommitNotSentError around ctx's error, since it sent no COMMIT: pgx refuses to send a
-// commit on an ended context and closes the connection for its open transaction, so a statement
-// that ended with its result as its client left would cost the connection that its cancel left
-// usable. A cancellation after that point answers pgx's own error, which alone does not say
-// whether COMMIT reached the server.
-//
-// It first clears what the transaction's statements left on the connection (ClearArguments), since
-// pgx would do that just before the COMMIT, and where that fails it sends no COMMIT.
-//
-// Once PostgreSQL has answered COMMIT, Commit answers nil whatever error follows, since the
-// transaction is stored: PostgreSQL raises a cancel that came during the commit after that answer,
-// where it logs the statement's duration, and the session or the connection can end there too. pgx
-// gives the error alone, so the answer is read where the connection's tracer sees it
-// (argumentReleaser), which open sets on the server's pools. A pool whose tracer a test replaced
-// answers the error.
-func Commit(ctx context.Context, tx pgx.Tx) error {
-	err := clearConnection(ctx, tx.Conn(), 'T')
-	if ctx.Err() == context.Canceled {
-		err = ctx.Err()
-	}
-	if err != nil {
-		_ = Rollback(ctx, tx)
-		return &CommitNotSentError{Err: err}
-	}
-	var stored bool
-	if err := tx.Commit(context.WithValue(ctx, commitStoredKey{}, &stored)); err != nil && !stored {
-		return err
-	}
-	return nil
-}
-
 type commitStoredKey struct{}
 
 // AnsweredCommit reports whether tag is PostgreSQL's answer to a COMMIT that stored its transaction,
-// which an error can still follow (Commit).
+// which an error can still follow. The Commit of a Pool's transaction answers nil then.
 func AnsweredCommit(tag pgconn.CommandTag) bool { return tag.String() == "COMMIT" }
 
 func noteCommitStored(ctx context.Context, data pgx.TraceQueryEndData) {
@@ -378,15 +360,22 @@ func noteCommitStored(ctx context.Context, data pgx.TraceQueryEndData) {
 	}
 }
 
-// Rollback rolls tx back on ctx, and once ctx has ended canceled, on a context of its own with
-// ctx's values, bounded by AbortedStatementBound: pgx closes a connection whose rollback fails, as
-// one on an ended context does, and a rollback the database answers keeps it. It answers pgx's
-// error. A deferred rollback of a transaction a request opens outside Pool.Begin takes it; that of a
-// ReadSnapshot sets the same bound itself.
+// Rollback rolls tx back on ctx, and once ctx has ended canceled, as RollbackDetached does. It
+// answers pgx's error. A deferred rollback of a transaction a request opens outside Pool.Begin
+// takes it.
 func Rollback(ctx context.Context, tx pgx.Tx) error {
 	if ctx.Err() != context.Canceled {
 		return tx.Rollback(ctx)
 	}
+	return RollbackDetached(ctx, tx)
+}
+
+// RollbackDetached rolls tx back on a context of its own with ctx's values, bounded by
+// AbortedStatementBound, whether ctx has ended or not: pgx closes a connection whose rollback
+// fails, as one on an ended context does, and a rollback the database answers keeps it. A
+// transaction whose own context has a deadline takes it, so that the deadline does not end the
+// rollback too. It answers pgx's error.
+func RollbackDetached(ctx context.Context, tx pgx.Tx) error {
 	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), AbortedStatementBound)
 	defer cancel()
 	return tx.Rollback(detached)

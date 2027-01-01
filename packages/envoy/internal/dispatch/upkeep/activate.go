@@ -3,8 +3,8 @@ package upkeep
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -12,16 +12,18 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const upkeepInputTables = `issues, artifacts, artifact_versions, embeddings, components, check_results, handoffs`
-
-const lockUpkeepInputs = `lock table ` + upkeepInputTables + ` in access share mode`
+// LockInputs locks the tables that the counts and ages of search upkeep are measured from. A measurement runs it before it
+// takes its snapshot: a table that a migration rewrites while the measurement waits for it reads as empty.
+const LockInputs = `lock table issues, artifacts, artifact_versions, embeddings, components, check_results, handoffs, embedding_queue
+	in access share mode`
 
 func lockInputs(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, lockUpkeepInputs)
+	return store.ExecLockWait(ctx, tx, LockInputs)
 }
 
 func (r *runner) activate(ctx context.Context) error {
@@ -60,13 +62,9 @@ func (r *runner) activate(ctx context.Context) error {
 }
 
 func (r *runner) awaitWriters(ctx context.Context) error {
-	var writers []string
-	if err := r.Leases.QueryRow(ctx, `select coalesce(array_agg(l.virtualxid), '{}')
-		from pg_catalog.pg_locks l join `+cmp.Or(r.activity, "pg_catalog.pg_stat_activity")+` a on a.pid = l.pid
-		where a.datname = current_database() and l.pid <> pg_backend_pid()
-		  and l.locktype = 'virtualxid' and l.granted and l.mode = 'ExclusiveLock'
-		  and `+store.ClientBackend).Scan(&writers); err != nil {
-		return fmt.Errorf("read transactions open when marking began: %w", err)
+	writers, err := store.OpenWriters(ctx, r.Leases, r.activity)
+	if err != nil {
+		return fmt.Errorf("when marking began: %w", err)
 	}
 	started := time.Now()
 	r.Logger.Info("dispatch upkeep: activation waits for the transactions open when marking began",
@@ -74,18 +72,17 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		var done, marking bool
-		err := r.Leases.QueryRow(ctx, `select case
-			when exists (select from pg_locks where locktype = 'virtualxid' and granted
-				and mode = 'ExclusiveLock' and virtualxid = any($1)) then false
-			else not exists (select from pg_prepared_xacts where database = current_database()) end,
-			coalesce(marking and holder = $2, false) from search_upkeep_state where id`, writers, r.holder).
-			Scan(&done, &marking)
-		if err != nil {
+		var marking bool
+		if err := r.Leases.QueryRow(ctx, `select coalesce(marking and holder = $1, false) from search_upkeep_state where id`,
+			r.holder).Scan(&marking); err != nil {
 			return err
 		}
 		if !marking {
 			return errGateChanged
+		}
+		done, err := store.WritersEnded(ctx, r.Leases, writers)
+		if err != nil {
+			return err
 		}
 		if done {
 			r.Logger.Info("dispatch upkeep: activation waited for the transactions open when marking began",
@@ -155,10 +152,10 @@ select kind, id from (
 
 func (r *runner) reconcile(ctx context.Context) error {
 	pending := pendingKey{at: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}}
-	waited := false
+	held := heldItems{}
 	for {
 		var last pendingKey
-		found, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
+		page, left, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
 			rows, err := tx.Query(ctx, reconcilePending, pending.at, pending.kind, pending.id, r.reconcileLimit())
 			if err != nil {
 				return nil, err
@@ -170,33 +167,24 @@ func (r *runner) reconcile(ctx context.Context) error {
 			if err != nil || len(items) == 0 {
 				return nil, err
 			}
-			slices.SortFunc(items, func(a, b item) int {
-				return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.id, b.id))
-			})
+			slices.SortFunc(items, compareItems)
 			return items, nil
 		})
-		if errors.Is(err, errPageHeld) {
-			if err := r.waitForPage(ctx, &waited); err != nil {
-				return err
-			}
-			continue
-		}
 		if err != nil {
 			return err
 		}
-		if !found {
+		if len(page) == 0 {
 			break
 		}
-		pending, waited = last, false
-		if r.afterPendingBatch != nil {
-			if err := r.afterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
-				return err
-			}
+		pending = last
+		held.settle(page, left)
+		if err := r.runAfterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
+			return err
 		}
 	}
 	for cursor := (item{}); ; {
 		var last item
-		found, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
+		page, left, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
 			rows, err := tx.Query(ctx, reconcileItems, cursor.kind, cursor.id, r.reconcileLimit())
 			if err != nil {
 				return nil, err
@@ -207,89 +195,109 @@ func (r *runner) reconcile(ctx context.Context) error {
 			}
 			return items, err
 		})
-		if errors.Is(err, errPageHeld) {
-			if err := r.waitForPage(ctx, &waited); err != nil {
-				return err
-			}
-			continue
-		}
-		if err != nil || !found {
+		if err != nil {
 			return err
 		}
-		cursor, waited = last, false
+		if len(page) == 0 {
+			return r.reconcileHeld(ctx, held)
+		}
+		cursor = last
+		held.settle(page, left)
 	}
+}
+
+func compareItems(a, b item) int {
+	return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.id, b.id))
+}
+
+type heldItems map[item]struct{}
+
+func (h heldItems) settle(page, left []item) {
+	for _, item := range page {
+		delete(h, item)
+	}
+	for _, item := range left {
+		h[item] = struct{}{}
+	}
+}
+
+func (r *runner) reconcileHeld(ctx context.Context, held heldItems) error {
+	for logged := false; len(held) != 0; {
+		before := len(held)
+		for tried := range slices.Chunk(slices.SortedFunc(maps.Keys(held), compareItems), r.reconcileLimit()) {
+			page, left, err := r.reconcileBatch(ctx, func(pgx.Tx) ([]item, error) { return tried, nil })
+			if err != nil {
+				return err
+			}
+			if len(page) == 0 {
+				r.Logger.Warn("dispatch upkeep: the kept triggers are gone; the reconcile ends with items that other writers held", "items", len(held))
+				return nil
+			}
+			held.settle(page, left)
+		}
+		if len(held) < before {
+			continue
+		}
+		if !logged {
+			logged = true
+			r.Logger.Info("dispatch upkeep: other writers hold the last items of the reconcile; it tries them again each second until it has done each one", "items", len(held))
+		}
+		if err := r.waitForHeld(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *runner) reconcileLimit() int {
 	return cmp.Or(r.reconcileBatchSize, batchSize)
 }
 
-var errPageHeld = errors.New("another writer holds an item of the reconcile's page")
-
-func (r *runner) waitForPage(ctx context.Context, waited *bool) error {
-	if !*waited {
-		*waited = true
-		r.Logger.Info("dispatch upkeep: another writer holds an item of a reconcile page; the reconcile takes none of the page's items and reads the page again each second until it can take them all")
-	}
-	if r.metHeldPage != nil {
-		r.metHeldPage()
-	}
-	timer := time.NewTimer(pollInterval)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
+func (r *runner) waitForHeld(ctx context.Context) error {
+	r.runBeforeHeldRetry()
+	if clock.Real().Sleep(ctx, pollInterval) != nil {
 		return context.Cause(ctx)
-	case <-timer.C:
-		return nil
 	}
+	return nil
 }
 
-func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (bool, error) {
-	var found bool
-	err := r.write(ctx, func(tx pgx.Tx) error {
+func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (page, left []item, err error) {
+	err = r.write(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
 			return err
 		}
 		if err := r.requireActivation(ctx, tx, false); err != nil {
 			return err
 		}
-		if err := lockReconcileIssues(ctx, tx); err != nil {
-			return err
-		}
-		kept, err := KeptTriggers(ctx, tx)
+		kept, err := HoldKeptTriggers(ctx, tx)
 		if err != nil || !kept {
 			return err
 		}
-		items, err := read(tx)
-		if err != nil || len(items) == 0 {
+		if err := lockReconcileIssues(ctx, tx); err != nil {
 			return err
 		}
-		found = true
-		kinds, ids := itemInputs(items)
-		taken, err := TakeItemOwners(ctx, tx, kinds, ids)
-		if err != nil {
+		page, err = read(tx)
+		if err != nil || len(page) == 0 {
 			return err
-		}
-		if len(taken) != len(items) {
-			return errPageHeld
 		}
 		if err := lockReconcileEmbeddings(ctx, tx); err != nil {
 			return err
 		}
-		taken, err = TrySlots(ctx, tx, kinds, ids)
+		kinds, ids := itemInputs(page)
+		taken, err := TakeItems(ctx, tx, kinds, ids)
 		if err != nil {
 			return err
 		}
-		if len(taken) != len(items) {
-			return errPageHeld
+		left = without(page, taken)
+		if len(taken) == 0 {
+			return nil
 		}
+		kinds, ids = pick(kinds, taken), pick(ids, taken)
 		if err := lockReconcileVectors(ctx, tx, kinds, ids); err != nil {
 			return err
 		}
-		if r.beforeReconcileWrite != nil {
-			if err := r.beforeReconcileWrite(ctx); err != nil {
-				return err
-			}
+		if err := r.runBeforeReconcileWrite(ctx); err != nil {
+			return err
 		}
 		if err := r.requireActivation(ctx, tx, true); err != nil {
 			return err
@@ -297,7 +305,7 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		_, err = tx.Exec(ctx, reconcileQueue, kinds, ids, OwnSources)
 		return err
 	})
-	return found, err
+	return page, left, err
 }
 
 func lockReconcileIssues(ctx context.Context, tx pgx.Tx) error {
@@ -457,7 +465,10 @@ func (r *runner) fillCounts(ctx context.Context) error {
 		return err
 	}
 	defer rollback(ctx, tx)
-	if _, err := tx.Exec(ctx, `lock table `+upkeepInputTables+` in access share mode`); err != nil {
+	if err := HoldUpkeepSwitch(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, LockInputs); err != nil {
 		return err
 	}
 	if err := r.checkHold(ctx, tx, false); err != nil {
@@ -480,10 +491,8 @@ func (r *runner) fillCounts(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and source in ('count', 'window')`, OwnSources); err != nil {
 		return err
 	}
-	if r.beforeActivationFill != nil {
-		if err := r.beforeActivationFill(ctx, tx); err != nil {
-			return err
-		}
+	if err := r.runBeforeActivationFill(ctx, tx); err != nil {
+		return err
 	}
 	tag, err := tx.Exec(ctx, `update search_upkeep_state set activated_at = clock_timestamp()
 		where id and holder = $1 and marking and ages_filled_at is not null`, r.holder)
@@ -542,14 +551,18 @@ const sourceDrift = `
 	), differences(kind, model, matched, dead, items) as (` + sourceCounts + `
 		union all select kind, model, matched, dead, -items from search_upkeep_counts
 	)
-	select false, kind, model, matched, dead, sum(items)::bigint
+	select false as age, kind, model, matched, dead, sum(items)::bigint, false as queued
 	from differences group by kind, model, matched, dead having sum(items) <> 0
 	union all
-	select true, coalesce(w.kind, a.kind), coalesce(w.id, a.id), false, false, 0
+	select true, coalesce(w.kind, a.kind), coalesce(w.id, a.id), false, false, 0, coalesce(w.queued, false)
 	from expected_ages w full join search_upkeep_window_ages a using (kind, id)
 	where w.queued or (w.model, w.pending_since) is distinct from (a.model, a.written_at)`
 
-type WindowKey struct{ Kind, ID string }
+// WindowKey names a window whose kept age is wrong. Queued is whether the queue still holds a text that its vector is of.
+type WindowKey struct {
+	Kind, ID string
+	Queued   bool
+}
 
 func MeasureDrift(ctx context.Context, tx pgx.Tx, deltas map[Class]int64) ([]WindowKey, error) {
 	rows, err := tx.Query(ctx, sourceDrift)
@@ -559,14 +572,14 @@ func MeasureDrift(ctx context.Context, tx pgx.Tx, deltas map[Class]int64) ([]Win
 	defer rows.Close()
 	var windows []WindowKey
 	for rows.Next() {
-		var age, matched, dead bool
+		var age, matched, dead, queued bool
 		var kind, windowIDOrModel string
 		var items int64
-		if err := rows.Scan(&age, &kind, &windowIDOrModel, &matched, &dead, &items); err != nil {
+		if err := rows.Scan(&age, &kind, &windowIDOrModel, &matched, &dead, &items, &queued); err != nil {
 			return nil, err
 		}
 		if age {
-			windows = append(windows, WindowKey{Kind: kind, ID: windowIDOrModel})
+			windows = append(windows, WindowKey{Kind: kind, ID: windowIDOrModel, Queued: queued})
 		} else {
 			deltas[Class{Kind: kind, Model: windowIDOrModel, Matched: matched, Dead: dead}] += items
 		}

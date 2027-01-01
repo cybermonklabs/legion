@@ -4,9 +4,9 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 71,
 	Settings: []setting{
 		{Name: "DISPATCH_NEW_ISSUE_LABEL", Default: "the issue carries no label", Required: "no",
-			Description: "Initial label an issue carries that the search bar files from unmatched words. A deployment setting that PUT /api/v1/settings/new-issue stores wins over this value across restarts, until DELETE /api/v1/settings/new-issue removes it."},
+			Description: "Initial label an issue carries that the search bar files from unmatched words. A deployment setting that PUT /api/v2/settings/new-issue stores wins over this value across restarts, until DELETE /api/v2/settings/new-issue removes it."},
 		{Name: "DISPATCH_NEW_ISSUE_SESSION", Default: "the issue is made and no conversation is started on it", Required: "no",
-			Description: "Initial session ID for an issue the search bar files from unmatched words. The search bar routes the new issue to that session. It also posts the typed words as the issue's first message, unless the reader turned on Answer card in the search bar, under Preview in Settings. A deployment setting that PUT /api/v1/settings/new-issue stores wins over this value across restarts, until DELETE /api/v1/settings/new-issue removes it."},
+			Description: "Initial session ID for an issue the search bar files from unmatched words. The search bar routes the new issue to that session. It also posts the typed words as the issue's first message, unless the reader turned on Answer card in the search bar, under Preview in Settings. A deployment setting that PUT /api/v2/settings/new-issue stores wins over this value across restarts, until DELETE /api/v2/settings/new-issue removes it."},
 	},
 })
 

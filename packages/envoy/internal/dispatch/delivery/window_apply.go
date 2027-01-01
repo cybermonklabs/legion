@@ -13,8 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -53,7 +53,14 @@ const (
 	windowRepairMergeable     = "mergeable"
 )
 
-const windowRepairOwedAgain = `on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond',
+const windowRepairNextGeneration = `merge_window_repairs.owed_at + interval '1 microsecond'`
+
+const windowRepairOwedAgain = `on conflict (repo, number) do update set
+	owed_at = ` + windowRepairNextGeneration + `,
+	mergeability_owed_at = case
+		when merge_window_repairs.mergeability_owed_at = merge_window_repairs.owed_at
+			and excluded.mergeability_owed_at = excluded.owed_at then ` + windowRepairNextGeneration + `
+	end,
 	reason = case when excluded.reason = '` + windowRepairMergeable + `' then excluded.reason else merge_window_repairs.reason end`
 
 type streamSeqKey struct{}
@@ -115,6 +122,13 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
 	}
+	switch envelope.GithubEvent {
+	case "issues", "issue_comment", "pull_request_review_comment", "sub_issues":
+		// The window reads no issue, comment or sub-issue change, so the body or marker the listener
+		// adds to one for ctx-memory is not decoded: the envelope is taken as one with no body, and a
+		// body the window could not decode records no gap, which would owe a read from GitHub.
+		return windowPayloadSource(repos, payload, fields), nil
+	}
 	malformed := func(err error) (windowSource, error) {
 		repo, number, _ := windowSubjectOf(repos, envelope.Topic)
 		return windowSource{repo: repo, number: number}, fmt.Errorf("%w: %w", errWindowMalformed, err)
@@ -137,8 +151,18 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return windowPayloadSource(repos, payload, fields), nil
 		}
 		if body.Event == "push" {
-			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/"),
-				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
+			ref := marker.ObjectName
+			p := map[string]string{"kind": "push", "repo": repo, "ref": ref, "before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}
+			if windowPushMarkerFields(repos, repo, ref, marker, payload) {
+				p["after"] = payload["after"]
+				if forced := payload[contracts.GithubPushForcedField]; forced == "true" || forced == "false" {
+					p[contracts.GithubPushForcedField] = forced
+				}
+				if pushedAt := envelopeTime(payload["pushed_at"]); pushedAt != nil && pushedAt.Unix() > 0 {
+					p["pushed_at"] = payload["pushed_at"]
+				}
+			}
+			return windowSource{repo: repo, p: p}, nil
 		}
 		number, _ := strconv.Atoi(marker.Number)
 		if number <= 0 {
@@ -191,6 +215,18 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		return windowSource{}, nil
 	}
 	return windowSource{repo: repo, p: p, readinessPolicy: policy}, nil
+}
+
+func windowPushMarkerFields(repos []string, repo, ref string, marker *contracts.EnvelopeGithubBodyOmitted, payload map[string]string) bool {
+	fieldsRepo, ok := windowRepoOf(repos, payload["repo"])
+	if !ok || fieldsRepo != repo || payload["kind"] != "push" || payload["ref"] != ref || marker.Before == "" || payload["before"] != marker.Before {
+		return false
+	}
+	after := payload["after"]
+	if marker.HeadSha == "" {
+		return commitid.Zero(after) && len(after) == len(marker.Before)
+	}
+	return after == marker.HeadSha
 }
 
 func windowPayloadSource(repos []string, payload map[string]string, fields map[string]json.RawMessage) windowSource {
@@ -372,7 +408,8 @@ func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.
 	}
 	at, err := windowQueueEventAt(ctx, github, source.repo, number, move[0], move[1])
 	if err != nil {
-		log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", "pr", "error", err)
+		log.Warn("dispatch delivery: the time of a merge queue move could not be read, so its journal row takes the time recorded",
+			"repo", source.repo, "number", number, "action", source.p["action"], "error", githubapp.ShownErr(err))
 		return nil
 	}
 	return &at
@@ -388,14 +425,15 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, chec
 		err = applyWindowSourceTx(ctx, pool, runs, check, source, queueAt)
 	}
 	if branch, moved := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
-		return &windowBaseMoveOwed{ref: branch, err: err}
+		return &windowBaseMoveOwed{ref: branch, uncertain: windowPushMoveUncertain(source.p), err: err}
 	}
 	return err
 }
 
 type windowBaseMoveOwed struct {
-	ref string
-	err error
+	ref       string
+	uncertain bool
+	err       error
 }
 
 func (e *windowBaseMoveOwed) Error() string { return e.err.Error() }
@@ -499,8 +537,9 @@ func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error 
 		return nil
 	}
 	_, err = tx.Exec(ctx, `
-		insert into merge_window_repairs (repo, number, reason, owed_at)
-		select f.repo, f.number, $3, clock_timestamp() from pull_request_window_facts f
+		with stamp as materialized (select clock_timestamp() as at)
+		insert into merge_window_repairs (repo, number, reason, owed_at, mergeability_owed_at)
+		select f.repo, f.number, $3, stamp.at, stamp.at from pull_request_window_facts f cross join stamp
 		where f.repo = $1 and f.number = $2
 			and not (f.mergeable_head is not distinct from f.head_sha and f.mergeable_base_ref is not distinct from f.stack_base)
 			and not (f.conflicting_head is not distinct from f.head_sha and f.conflicting_base_ref is not distinct from f.stack_base)
@@ -536,8 +575,10 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created 
 
 func oweWindowRepair(ctx context.Context, db windowDB, repo string, number int, reason string) error {
 	_, err := db.Exec(ctx, `
-		insert into merge_window_repairs (repo, number, reason, owed_at) values ($1, $2, $3, clock_timestamp())
-		`+windowRepairOwedAgain, repo, number, reason)
+		with stamp as materialized (select clock_timestamp() as at)
+		insert into merge_window_repairs (repo, number, reason, owed_at, mergeability_owed_at)
+		select $1, $2, $3, stamp.at, case when $3 = $4 then stamp.at end from stamp
+		`+windowRepairOwedAgain, repo, number, reason, windowRepairMergeable)
 	return err
 }
 
@@ -553,21 +594,6 @@ func recordWindowPosition(ctx context.Context, tx pgx.Tx, repo string) error {
 	return err
 }
 
-func (in *Intake) parkWindowSource(ctx context.Context, source windowSource, reason string, cause error) (alreadyRecorded bool, err error) {
-	baseRef := ""
-	var owed *windowBaseMoveOwed
-	if errors.As(cause, &owed) {
-		baseRef = owed.ref
-	}
-	alreadyRecorded, err = parkWindowEvent(ctx, in.pool, source.repo, source.number, reason, cause, baseRef)
-	if err != nil {
-		return false, fmt.Errorf("%w: park the event: %w", errWindowNotRecorded, errors.Join(cause, err))
-	}
-	in.windowLog().Error("dispatch delivery: parked a merge window event; the repair pass reads what it names",
-		"repo", source.repo, "number", source.number, "base_ref", baseRef, "reason", reason, "error", cause)
-	return alreadyRecorded, nil
-}
-
 func (in *Intake) windowLog() *slog.Logger {
 	if in.tuning == nil || in.tuning.log == nil {
 		return slog.Default()
@@ -575,7 +601,7 @@ func (in *Intake) windowLog() *slog.Logger {
 	return in.tuning.log
 }
 
-func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, baseRef string) (alreadyRecorded bool, err error) {
+func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, move *windowBaseMoveOwed) (alreadyRecorded bool, err error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
@@ -592,10 +618,11 @@ func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number 
 	if err != nil {
 		return false, err
 	}
-	if baseRef != "" {
+	if move != nil {
 		if _, err := tx.Exec(ctx, `
-			insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ($1, $2, clock_timestamp())
-			on conflict (repo, base_ref) do update set owed_at = excluded.owed_at`, repo, baseRef); err != nil {
+			insert into merge_window_base_moves_owed as owed (repo, base_ref, owed_at, uncertain) values ($1, $2, clock_timestamp(), $3)
+			on conflict (repo, base_ref) do update set owed_at = excluded.owed_at, uncertain = owed.uncertain and excluded.uncertain`,
+			repo, move.ref, move.uncertain); err != nil {
 			return false, err
 		}
 	}
@@ -610,26 +637,7 @@ func recordWindowGap(ctx context.Context, db windowDB, repo, reason string) erro
 	return err
 }
 
-const windowParkWait = 5 * time.Second
-
-func (in *Intake) windowNotRecorded(msg *natsgo.Msg, err error) deliverEnd {
-	if errors.Is(err, errWindowLegacyUnread) {
-		in.tuning.log.Warn("dispatch delivery: the merge window needs legacy CI completion times that were not read; handing the envelope back",
-			"subject", msg.Subject, "error", err)
-		return deliverHandBack
-	}
-	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
-	if spent {
-		return deliverAcknowledge
-	}
-	in.tuning.log.Warn("dispatch delivery: the merge window's write of an event did not commit; handing the envelope back",
-		"subject", msg.Subject, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries, "error", err)
-	return deliverHandBack
-}
-
-func (in *Intake) parkPastCap(ctx context.Context, subject string, window *windowDeliveryError) (alreadyRecorded bool, err error) {
-	parkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), windowParkWait)
-	defer cancel()
+func (in *Intake) parkPastCap(ctx context.Context, subject string, window *windowDeliveryError) (parked bool, err error) {
 	source := window.source
 	reason := windowRepairNotApplied
 	if errors.Is(window.err, errWindowMalformed) {
@@ -637,18 +645,16 @@ func (in *Intake) parkPastCap(ctx context.Context, subject string, window *windo
 	} else {
 		_, source.number, _ = windowSubjectOf(in.windowRepos, subject)
 	}
-	return in.parkWindowSource(parkCtx, source, reason, window.err)
+	var owed *windowBaseMoveOwed
+	errors.As(window.err, &owed)
+	alreadyRecorded, err := parkWindowEvent(ctx, in.pool, source.repo, source.number, reason, window.err, owed)
+	return err == nil && !alreadyRecorded, err
 }
 
-func (in *Intake) windowUndecodable(ctx context.Context, subject string, cause error) bool {
+func (in *Intake) windowUndecodable(ctx context.Context, subject string, cause error) error {
 	repo, _, ok := windowSubjectOf(in.windowRepos, subject)
 	if !ok {
-		return false
+		return nil
 	}
-	if err := recordWindowGap(ctx, in.pool, repo, fmt.Sprintf("an envelope on %s did not decode: %v", subject, cause)); err != nil {
-		in.tuning.log.Error("dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back", "subject", subject, "error", err)
-		return true
-	}
-	in.tuning.log.Error("dispatch delivery: an envelope of the merge window did not decode; its repository owes a cold start", "subject", subject, "repo", repo, "error", cause)
-	return false
+	return recordWindowGap(ctx, in.pool, repo, fmt.Sprintf("an envelope on %s did not decode: %v", subject, cause))
 }

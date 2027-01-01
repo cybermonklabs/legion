@@ -159,7 +159,7 @@ func roleFramesOfEveryShape(t testing.TB, role string) []markedFrame {
 			fields["event_id"] = json.RawMessage(`4626`)
 		}},
 		{shape: "a byte order mark before the JSON", bytes: func(data []byte) []byte { return append([]byte("\xef\xbb\xbf"), data...) }},
-		{shape: `a "TOPIC" key after "topic"`, bytes: func(data []byte) []byte {
+		{shape: `a "TOPIC" key after "topic"`, alike: true, bytes: func(data []byte) []byte {
 			shadow := `,"TOPIC":"` + contracts.AgentTopicPrefix + `ses_topic_shadow"}`
 			return append(append([]byte{}, bytes.TrimSuffix(data, []byte("}"))...), shadow...)
 		}},
@@ -525,6 +525,11 @@ func keptMarks(t testing.TB, client *bus.Client, role, mark string) (int, int) {
 		}
 	}
 	return marked, len(messages)
+}
+
+func answeredByTheGiveUp(t testing.TB, handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	return testwait.Receive(t, request.Method+" "+request.URL.Path+" to be answered", serveInBackground(handler, request))
 }
 
 func holdRouteBounds(d *listenerDeps) *listenerDeps {

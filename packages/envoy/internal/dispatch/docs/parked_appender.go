@@ -89,16 +89,14 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	if s.roomFailed(room) || entry.instance.cursor.droppedRefusal() {
 		return
 	}
-	if s.beforeParkedAppend != nil {
-		s.beforeParkedAppend(room)
-	}
+	s.serviceSeams.runBeforeParkedAppend(room)
 	err := s.failNextAppend(room)
 	var version persistence.Version
 	var cut [][2]uint64
 	started := time.Now()
 	if err == nil {
 		ctx := withRoomCursor(context.Background(), &entry.instance.cursor)
-		ctx = context.WithValue(ctx, parkedWriteAdmissionKey{}, entry.admission)
+		ctx = context.WithValue(ctx, parkedEntryKey{}, entry)
 		if entry.guarded {
 			version, cut, err = s.persistence.AppendGuardedUpdate(ctx, room, entry.update)
 		} else {
@@ -122,7 +120,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 
 func (s *Service) refuseCutSender(entry parkedBytes, cut [][2]uint64) {
 	for _, pair := range cut {
-		entry.instance.refuseSuffix(crdt.ClientID(pair[0]), pair[1])
+		s.refuseSuffix(entry.instance, crdt.ClientID(pair[0]), pair[1])
 	}
 	entry.instance.refuseSender(entry.admission)
 	s.srv.ClosePeer(entry.origin, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)

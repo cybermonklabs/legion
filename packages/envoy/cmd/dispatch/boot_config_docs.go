@@ -1,9 +1,17 @@
 package main
 
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
+)
+
 type docsBootConfig struct {
 	// kept for one release: decisions-step
-	HoldDecisionsStep bool
+	readiness.DecisionsStepHold
 	MaxDocConnections int
+	// kept for one release: decisions-step
+	DecisionsStepInterval time.Duration
 }
 
 func collectBootDocsCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

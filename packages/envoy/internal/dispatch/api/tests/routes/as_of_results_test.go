@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -95,224 +97,244 @@ func newPastResultsRig(t *testing.T) (*testserver.BrokerTokenRig, *pastResultsGi
 	return rig, github
 }
 
-func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
+// TestADeployAfterTheCutLeavesAResultAsItWas: the result of a check of production, read at a cut,
+// keeps its recorded facts and names not_counted as left out, once a later deploy of another commit
+// makes the present answer stop counting it.
+func TestADeployAfterTheCutLeavesAResultAsItWas(t *testing.T) {
 	t.Parallel()
+	rig, _ := newPastResultsRig(t)
+	issue := testserver.IssueInRepository(t, rig.Handler, "RPST", "acme/widgets", "Deployed again").Key
+	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md",
+		":::check{#c when=\"after_merge\" subject=\"production\" program=\"renderer\"}\nThe running program answers.\n:::\n")
+	apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 101, apitest.HeadCommit, issue, "main", apitest.MergeCommit)
+	apitest.PostDeploy(t, rig.Handler, apitest.DeployBody("renderer", apitest.MergeCommit), http.StatusCreated)
+	if response := testserver.RecordResult(t, rig.Handler, issue, apitest.ResultBody("c", "pass", apitest.MergeCommit, map[string]any{"role": "tester", "observed": "It answered."})); response.Code != http.StatusCreated {
+		t.Fatalf("record the result: status=%d body=%s", response.Code, response.Body.String())
+	}
+	results := "/api/v1/issues/" + issue + "/results"
+	read := func(target string) (displaymodel.CheckResult, []string) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		check := apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, response), "c")
+		if len(check.Results) != 1 {
+			t.Fatalf("GET %s holds %d results of the check, want 1", target, len(check.Results))
+		}
+		return check.Results[0], strings.Split(response.Header().Get(contracts.DispatchAsOfAbsentHeader), ",")
+	}
+	was, _ := read(results)
+	cut := testserver.SettledResultsCut(t, rig.Database, rig.Served)
+	apitest.PostDeploy(t, rig.Handler, apitest.DeployBody("renderer", apitest.NewHeadCommit), http.StatusCreated)
+	now, _ := read(results)
+	if was.NotCounted != "" || now.NotCounted == "" {
+		t.Fatalf("not_counted is %q before the second deploy and %q after it, want it given only after: the fixture proves nothing", was.NotCounted, now.NotCounted)
+	}
+	then, leftOut := read(testserver.WithAsOf(t, results, cut))
+	if then.NotCounted != "" || !slices.Contains(leftOut, "/checks/*/results/*/not_counted") {
+		t.Errorf("at the cut not_counted is %q with %v left out, want it empty and named", then.NotCounted, leftOut)
+	}
+	if then.ID != was.ID || then.Role != was.Role || then.Verdict != was.Verdict || then.CommitSHA != was.CommitSHA || then.Observed != was.Observed || !then.CreatedAt.Equal(was.CreatedAt) {
+		t.Errorf("the result at the cut is %+v, want the facts recorded before it: %+v", then, was)
+	}
+}
+
+const pastResultsToken = "past-results-cut"
+
+var pastResultsQueries = []string{"", "?check=c2", "?check=c3", "?check=c4", "?results=standing"}
+
+type pastResults struct {
+	*testserver.BrokerTokenRig
+	github                  *pastResultsGitHub
+	caller                  *testserver.BrokerCaller
+	cut                     asof.Cut
+	issue, target, artifact string
+	ids                     map[string][]string
+	roles                   map[string]string
+	fallback                displaymodel.CheckResult
+}
+
+func newPastResults(t *testing.T) pastResults {
+	t.Helper()
 	rig, github := newPastResultsRig(t)
-	handler, database, served := rig.Handler, rig.Database, rig.Served
-	issue := testserver.IssueInRepository(t, handler, "RPST", "acme/widgets", "Results read at a cut")
+	handler, database := rig.Handler, rig.Database
+	issue := testserver.IssueInRepository(t, handler, "RPST", "acme/widgets", "Results read at a cut").Key
+	past := pastResults{
+		BrokerTokenRig: rig, github: github, caller: testserver.NewBrokerCaller(t), issue: issue, target: "/api/v1/issues/" + issue + "/results",
+		ids: map[string][]string{"c1": nil}, roles: map[string]string{},
+	}
+	keep := func(check, role string, response *httptest.ResponseRecorder) {
+		t.Helper()
+		if response.Code != http.StatusCreated {
+			t.Fatalf("record a result of %s by the role %q: status=%d body=%s", check, role, response.Code, response.Body.String())
+		}
+		id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
+		past.ids[check], past.roles[id] = append([]string{id}, past.ids[check]...), role
+	}
+	plan := func(generation int, steps ...string) {
+		t.Helper()
+		apitest.PutPlanRecordOK(t, handler, issue, uuid.NewString(), map[string]any{
+			"actor": apitest.DaemonSessionOf("RPST"), "generation": generation, "source": "default",
+			"tasks": []map[string]any{{"id": "default", "steps": steps}},
+		})
+	}
 	verification := apitest.CiCheckBlock("c2", `negative_control="Make the fixture fail." ci_check="runme"`) + "\n" + apitest.PastResultsChecks + "\n" + apitest.CiCheckBlock("c1", apitest.CiCheckKept) +
 		"\n" + apitest.CiCheckBlock("c3", `negative_control="Make the fixture fail." ci_check="runme-no-role"`) +
 		"\n" + apitest.CiCheckBlock("c4", `negative_control="Make the fixture fail." ci_check="runme-acceptance"`)
-	uploaded := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
-	ordinaryIDs := map[string]string{}
-	for _, result := range []struct{ check, commit string }{{"k1", apitest.NewHeadCommit}, {"k2", apitest.MergeCommit}} {
-		recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(result.check, "pass", result.commit, nil))
-		if recorded.Code != http.StatusCreated {
-			t.Fatalf("record a result of %s: status=%d body=%s", result.check, recorded.Code, recorded.Body.String())
-		}
-		ordinaryIDs[result.check] = apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID
-	}
-	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
+	past.artifact = apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", verification).Artifact.ID
+	keep("k1", "implementer", testserver.RecordResult(t, handler, issue, apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil)))
+	keep("k2", "implementer", testserver.RecordResult(t, handler, issue, apitest.ResultBody("k2", "pass", apitest.MergeCommit, nil)))
+	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue)
 	github.mu.Lock()
-	github.pulls = apitest.OpenPullAt(91, issue.Key)
+	github.pulls = apitest.OpenPullAt(91, issue)
 	github.mu.Unlock()
 	apitest.DeliverCIRuns(t, github.record, "acme/widgets", apitest.HeadCommit, []map[string]any{apitest.CompletedRun(81, apitest.CiCheckRun, "success")})
 	apitest.DeliverCIRuns(t, github.record, "acme/widgets", apitest.NewHeadCommit, []map[string]any{apitest.CompletedRun(82, apitest.CiCheckRun, "success")})
-	apitest.PutPlanRecordOK(t, handler, issue.Key, uuid.NewString(), map[string]any{
-		"actor": apitest.DaemonSessionOf("RPST"), "generation": 1, "source": "default",
-		"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer", "reviewer"}}},
-	})
-	fallbackResp := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("c2", "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"}))
-	if fallbackResp.Code != http.StatusCreated {
-		t.Fatalf("record an absent-job reviewer result of c2: status=%d body=%s", fallbackResp.Code, fallbackResp.Body.String())
+	plan(1, "implementer", "reviewer")
+	keep("c2", "reviewer", testserver.RecordResult(t, handler, issue, apitest.ResultBody("c2", "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"})))
+	testserver.HoldRole(t, handler, issue, workflowstore.RoleAcceptance, "ses-c4")
+	bySession := func(check string) map[string]any {
+		return apitest.ResultBody(check, "pass", apitest.HeadCommit, map[string]any{"actor": map[string]any{"kind": "session", "id": "ses-" + check}})
 	}
-	fallbackID := apitest.DecodeBody[apitest.RecordedResult](t, fallbackResp).Result.ID
-	var storedAbsent bool
-	var storedRole, storedRepo string
-	if err := database.Pool.QueryRow(t.Context(), `
-		select ci_absent, role, commit_repo from check_results where id = $1::uuid
-	`, fallbackID).Scan(&storedAbsent, &storedRole, &storedRepo); err != nil || !storedAbsent || storedRole != "reviewer" || storedRepo != "acme/widgets" {
-		t.Fatalf("stored absent-job result: ci_absent=%t role=%q repo=%q err=%v", storedAbsent, storedRole, storedRepo, err)
-	}
-	type resultOnlyRole struct{ id, role string }
-	resultOnly := map[string]resultOnlyRole{}
 	for _, row := range []struct{ check, role string }{{"c3", ""}, {"c4", workflowstore.RoleAcceptance}} {
-		session := "ses-" + row.check
-		if row.role != "" {
-			testserver.HoldRole(t, handler, issue.Key, row.role, session)
-		}
-		body := apitest.ResultBody(row.check, "pass", apitest.HeadCommit, map[string]any{"actor": map[string]any{"kind": "session", "id": session}})
+		body := bySession(row.check)
 		delete(body, "role")
-		recorded := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", body)
-		if recorded.Code != http.StatusCreated {
-			t.Fatalf("record the absent-job result of %s held by %q: status=%d body=%s", row.check, row.role, recorded.Code, recorded.Body.String())
-		}
-		id := apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID
-		if err := database.Pool.QueryRow(t.Context(), `
-			select ci_absent, role, commit_repo from check_results where id = $1::uuid
-		`, id).Scan(&storedAbsent, &storedRole, &storedRepo); err != nil || !storedAbsent || storedRole != row.role || storedRepo != "acme/widgets" {
-			t.Fatalf("stored absent-job result of %s: ci_absent=%t role=%q repo=%q err=%v, want the stored role %q",
-				row.check, storedAbsent, storedRole, storedRepo, err, row.role)
-		}
-		resultOnly[row.check] = resultOnlyRole{id: id, role: row.role}
+		keep(row.check, row.role, apitest.BearerRequest(t, handler, http.MethodPost, past.target, body))
 	}
-	beforeCutLoaded, err := core.LoadCheckResultsForTest(t.Context(), database.Pool, uploaded.Artifact.ID)
+	recorded, err := checkkit.LoadCheckResultsForTest(t.Context(), database.Pool, past.artifact)
 	if err != nil {
 		t.Fatalf("load check results before the cut: %v", err)
 	}
-	if got := beforeCutLoaded["c2"]; len(got) != 1 || got[0].ID != fallbackID || got[0].NotCounted != "" {
-		t.Fatalf("c2 before the cut: %+v, want one counted reviewer fallback %s", got, fallbackID)
-	}
-	for check, wanted := range resultOnly {
-		if got := beforeCutLoaded[check]; len(got) != 1 || got[0].ID != wanted.id || got[0].NotCounted != core.NotCIResultRoleForTest {
-			t.Fatalf("%s before the cut: %+v, want %s refused by its stored role %q", check, got, wanted.id, core.NotCIResultRoleForTest)
+	for check, refusal := range map[string]string{"c2": "", "c3": checkkit.NotCIResultRoleForTest, "c4": checkkit.NotCIResultRoleForTest} {
+		id := past.ids[check][0]
+		var absent bool
+		var role, repo string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select ci_absent, role, commit_repo from check_results where id = $1::uuid
+		`, id).Scan(&absent, &role, &repo); err != nil || !absent || role != past.roles[id] || repo != "acme/widgets" {
+			t.Fatalf("stored absent-job result of %s: ci_absent=%t role=%q repo=%q err=%v, want the role %q", check, absent, role, repo, err, past.roles[id])
+		}
+		if got := recorded[check]; len(got) != 1 || got[0].ID != id || got[0].NotCounted != refusal {
+			t.Fatalf("%s before the cut: %+v, want %s with not_counted %q", check, got, id, refusal)
 		}
 	}
-	c4Reviewer := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("c4", "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"}))
-	if c4Reviewer.Code != http.StatusCreated {
-		t.Fatalf("record the mixed-role reviewer result: status=%d body=%s", c4Reviewer.Code, c4Reviewer.Body.String())
-	}
-	c4ReviewerID := apitest.DecodeBody[apitest.RecordedResult](t, c4Reviewer).Result.ID
-	c4IDs := []string{resultOnly["c4"].id, c4ReviewerID}
-	testserver.HoldRole(t, handler, issue.Key, workflowstore.RoleAcceptance, "ses-c4")
+	past.fallback = recorded["c2"][0]
+	keep("c4", "reviewer", testserver.RecordResult(t, handler, issue, apitest.ResultBody("c4", "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"})))
+	testserver.HoldRole(t, handler, issue, workflowstore.RoleAcceptance, "ses-c4")
 	for range 2 {
-		recorded := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results",
-			apitest.ResultBody("c4", "pass", apitest.HeadCommit, map[string]any{"actor": map[string]any{"kind": "session", "id": "ses-c4"}}))
-		if recorded.Code != http.StatusCreated {
-			t.Fatalf("record a newer acceptance result: status=%d body=%s", recorded.Code, recorded.Body.String())
-		}
-		resultOnly["c4"] = resultOnlyRole{id: apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID, role: workflowstore.RoleAcceptance}
-		c4IDs = append(c4IDs, resultOnly["c4"].id)
+		keep("c4", workflowstore.RoleAcceptance, apitest.BearerRequest(t, handler, http.MethodPost, past.target, bySession("c4")))
 	}
-	slices.Reverse(c4IDs)
-	edited := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-		strings.NewReplacer(`ci_check="runme-no-role"`, `when="after_merge" subject="production" program="dispatch"`,
-			`ci_check="runme-acceptance"`, `when="after_merge" subject="production" program="dispatch"`).Replace(verification))
-	if edited.Artifact.ID != uploaded.Artifact.ID {
-		t.Fatalf("the edit replaced verification %s with another artifact %s", uploaded.Artifact.ID, edited.Artifact.ID)
+	const production = `when="after_merge" subject="production" program="dispatch"`
+	edited := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+		strings.NewReplacer(`ci_check="runme-no-role"`, production, `ci_check="runme-acceptance"`, production).Replace(verification))
+	if edited.Artifact.ID != past.artifact {
+		t.Fatalf("the edit replaced verification %s with another artifact %s", past.artifact, edited.Artifact.ID)
 	}
-	cut := testserver.SettledResultsCut(t, database, served)
-	apitest.PutPlanRecordOK(t, handler, issue.Key, uuid.NewString(), map[string]any{
-		"actor": apitest.DaemonSessionOf("RPST"), "generation": 2, "source": "default",
-		"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer", "tester", "reviewer"}}},
-	})
-	testserver.SettleServed(t, served)
-	caller := testserver.NewBrokerCaller(t)
-	const token = "past-results-cut"
-	testserver.SayCutToken(t, rig, caller, token, cut)
-	results := "/api/v1/issues/" + issue.Key + "/results"
-	read := func(target string) *httptest.ResponseRecorder {
-		t.Helper()
-		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
-		request.Header.Set("X-Dispatch-User", "alice")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
-	}
-	before := apitest.CountStoredRows(t, database)
-	beforeRows := storedRowContents(t, database)
+	past.cut = testserver.SettledResultsCut(t, database, rig.Served)
+	plan(2, "implementer", "tester", "reviewer")
+	testserver.SettleServed(t, rig.Served)
+	testserver.SayCutToken(t, rig, past.caller, pastResultsToken, past.cut)
 	github.shut.Store(true)
-	asked := github.asked.Load()
+	return past
+}
 
-	pinned := read(testserver.WithAsOf(t, results+"?at="+apitest.HeadCommit, cut))
+func (p pastResults) read(t *testing.T, query string) (explicit, byToken apitest.AsOfAnswer) {
+	t.Helper()
+	explicit = apitest.DocumentRead(t, p.Handler, testserver.WithAsOf(t, p.target+query, p.cut))
+	response := p.Serve(p.caller.Presenting(t, http.MethodGet, p.target+query, pastResultsToken, nil))
+	byToken = apitest.AsOfAnswer{Status: response.Code, Header: response.Header(), Body: response.Body.Bytes()}
+	if explicit.Status != http.StatusOK || byToken.Status != http.StatusOK {
+		t.Fatalf("the read %q at the cut answers as_of %d %s and the token %d %s, want 200", query, explicit.Status, explicit.Body, byToken.Status, byToken.Body)
+	}
+	return explicit, byToken
+}
+
+func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
+	t.Parallel()
+	past := newPastResults(t)
+	before, beforeRows := apitest.CountStoredRows(t, past.Database), storedRowContents(t, past.Database)
+	asked := past.github.asked.Load()
+
+	apitest.DocumentRead(t, past.Handler, testserver.WithAsOf(t, past.target+"?at="+apitest.HeadCommit, past.cut))
+	for _, query := range pastResultsQueries {
+		past.read(t, query)
+	}
+	if rows := storedRowContents(t, past.Database); rows != beforeRows {
+		t.Errorf("the reads at the cut changed the stored rows of pull_request_heads, branch_commits or events:\nbefore:\n%s\nafter:\n%s", beforeRows, rows)
+	}
+	if stored := apitest.CountStoredRows(t, past.Database); stored != before {
+		t.Errorf("the reads at the cut moved the stored rows from %+v to %+v, want none moved", before, stored)
+	}
+	if more := past.github.asked.Load() - asked; more != 0 {
+		t.Errorf("the reads at the cut asked GitHub %d times, want none", more)
+	}
+
+	past.github.shut.Store(false)
+	apitest.ReadResults(t, past.Handler, past.issue)
+	stored := apitest.CountStoredRows(t, past.Database)
+	if past.github.asked.Load() == asked || stored.Heads <= before.Heads || stored.Branches <= before.Branches || stored.Events <= before.Events {
+		t.Errorf("the present read asked GitHub %d times and moved the stored rows from %+v to %+v, want GitHub asked and a head, a branch answer and an event stored",
+			past.github.asked.Load()-asked, before, stored)
+	}
+}
+
+func TestPastTimeResultsLeaveOutWhatOnlyThePresentKnows(t *testing.T) {
+	t.Parallel()
+	past := newPastResults(t)
+
+	pinned := apitest.DocumentRead(t, past.Handler, testserver.WithAsOf(t, past.target+"?at="+apitest.HeadCommit, past.cut))
 	var refusal apitest.RefusalAnswer
-	_ = json.Unmarshal(pinned.Body.Bytes(), &refusal)
-	if pinned.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || !strings.HasPrefix(refusal.Error, "at:") {
-		t.Errorf("a read at the cut that names a commit: status=%d body=%s, want 400 %s naming at", pinned.Code, pinned.Body.String(), contracts.DispatchAsOfNotServed)
+	_ = json.Unmarshal(pinned.Body, &refusal)
+	if pinned.Status != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || !strings.HasPrefix(refusal.Error, "at:") {
+		t.Errorf("a read at the cut that names a commit: status=%d body=%s, want 400 %s naming at", pinned.Status, pinned.Body, contracts.DispatchAsOfNotServed)
 	}
 
-	response := read(testserver.WithAsOf(t, results, cut))
-	if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
-		t.Fatalf("the read at the cut: status=%d %s=%q body=%s", response.Code, contracts.DispatchAsOfHeader,
-			response.Header().Get(contracts.DispatchAsOfHeader), response.Body.String())
-	}
+	checks, named := testserver.ReadChecksAtTheCut(t, past.Handler, past.target, past.cut)
 	const absent = "/checks/*/ci,/checks/*/ci_unread,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands,/checks/*/repo," +
 		"/checks/*/results/*/check_words_moved,/checks/*/results/*/commit_stands,/checks/*/results/*/currency,/checks/*/results/*/not_counted," +
 		"/checks/*/sha256,/checks/*/version"
-	if named := response.Header().Get(contracts.DispatchAsOfAbsentHeader); named != absent {
+	if named != absent {
 		t.Errorf("the read at the cut names %s %q, want %q", contracts.DispatchAsOfAbsentHeader, named, absent)
 	}
-	var answer struct {
-		Checks []map[string]any `json:"checks"`
+	if len(checks) != 6 {
+		t.Fatalf("the read at the cut holds %d checks, want k1, k2, c1, c2, c3 and c4: %+v", len(checks), checks)
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
-		t.Fatalf("decode the read at the cut: %v", err)
-	}
-	if len(answer.Checks) != 6 {
-		t.Fatalf("the read at the cut holds %d checks, want k1, k2, c1, c2, c3 and c4: %s", len(answer.Checks), response.Body.String())
-	}
-	for _, check := range answer.Checks {
+	for id, check := range checks {
 		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "ci_unread", "version", "sha256", "repo"} {
-			if value, given := check[member]; given {
-				t.Errorf("check %v gives %s %v at the cut, want it left out", check["block_id"], member, value)
+			if value, given := check.Members[member]; given {
+				t.Errorf("check %s gives %s %v at the cut, want it left out", id, member, value)
 			}
 		}
-		held, _ := check["results"].([]any)
-		want := map[string]int{"c1": 0, "c4": 4}
-		expected, special := want[fmt.Sprint(check["block_id"])]
-		if !special {
-			expected = 1
-		}
-		if len(held) != expected {
-			t.Errorf("check %v holds the results %v at the cut, want %d: the read at the cut derives no result from CI's run", check["block_id"], held, expected)
-		}
-		for _, element := range held {
-			result, _ := element.(map[string]any)
+		for _, result := range check.Results {
 			for _, member := range []string{"commit_stands", "currency", "check_words_moved"} {
 				if value, given := result[member]; given {
-					t.Errorf("a result of check %v gives %s %v at the cut, want it left out", check["block_id"], member, value)
-				}
-			}
-			if check["block_id"] == "c2" {
-				if result["id"] != fallbackID || result["role"] != "reviewer" {
-					t.Errorf("c2 result at the cut = %v, want id %s role reviewer", result, fallbackID)
-				}
-				if value, given := result["not_counted"]; given {
-					t.Errorf("absent-job result of check c2 gives not_counted %v at the cut, want it left out (post-cut plan must not qualify past-time results)", value)
-				}
-			}
-			if wanted, held := resultOnly[fmt.Sprint(check["block_id"])]; held && result["role"] != "reviewer" {
-				if (check["block_id"] != "c4" && result["id"] != wanted.id) || result["role"] != wanted.role {
-					t.Errorf("%v result at the cut = %v, want id %s role %q", check["block_id"], result, wanted.id, wanted.role)
-				}
-				if value, given := result["not_counted"]; !given || value != core.NotCIResultRoleForTest {
-					t.Errorf("absent-job result of check %v gives not_counted %v (present=%t), want stored-role refusal %q", check["block_id"], value, given, core.NotCIResultRoleForTest)
+					t.Errorf("a result of check %s gives %s %v at the cut, want it left out", id, member, value)
 				}
 			}
 		}
 	}
-	explicit := apitest.AsOfAnswer{Status: response.Code, Header: response.Header().Clone(), Body: response.Body.Bytes()}
-	tokenResponse := rig.Serve(caller.Presenting(t, http.MethodGet, results, token, nil))
-	if difference := cutTokenAnswerDifference(explicit, apitest.AsOfAnswer{
-		Status: tokenResponse.Code, Header: tokenResponse.Header(), Body: tokenResponse.Body.Bytes(),
-	}); difference != "" {
-		t.Errorf("the broker-token results read differs from the explicit cut: %s", difference)
-	}
-	expectedResults := map[string][]string{
-		"k1": {ordinaryIDs["k1"]}, "k2": {ordinaryIDs["k2"]}, "c1": {},
-		"c2": {fallbackID}, "c3": {resultOnly["c3"].id}, "c4": c4IDs,
-	}
-	expectedRoles := map[string]string{
-		ordinaryIDs["k1"]: "implementer", ordinaryIDs["k2"]: "implementer",
-		fallbackID: "reviewer", resultOnly["c3"].id: "",
-	}
-	for _, id := range c4IDs {
-		expectedRoles[id] = workflowstore.RoleAcceptance
-	}
-	expectedRoles[c4ReviewerID] = "reviewer"
-	for _, query := range []string{"?check=c2", "?check=c3", "?check=c4", "?results=standing"} {
-		target := results + query
-		projected := read(testserver.WithAsOf(t, target, cut))
-		if projected.Code != http.StatusOK {
-			t.Fatalf("the projected cut read %s: status=%d body=%s", query, projected.Code, projected.Body.String())
+}
+
+// A result of a check whose CI job did not run never counts where its session held no role or the
+// acceptance role. That refusal rests on the stored role alone, so a read at a cut gives it, whole
+// and in each projection, after an edit turned the check into one of the running program. Whether a
+// reviewer's result counts rests on the present, so the read names not_counted as left out there.
+func TestPastTimeResultsKeepEachResultWithItsRoleAndRefusal(t *testing.T) {
+	t.Parallel()
+	past := newPastResults(t)
+	for _, query := range pastResultsQueries {
+		response, byToken := past.read(t, query)
+		if difference := cutTokenAnswerDifference(response, byToken); difference != "" {
+			t.Errorf("%q: the broker-token results read differs from the explicit cut: %s", query, difference)
 		}
-		expected := maps.Clone(expectedResults)
+		want := maps.Clone(past.ids)
 		if block, filtered := strings.CutPrefix(query, "?check="); filtered {
-			expected = map[string][]string{block: expectedResults[block]}
-		} else {
-			expected["c4"] = []string{resultOnly["c4"].id, c4ReviewerID}
+			want = map[string][]string{block: past.ids[block]}
+		} else if query == "?results=standing" {
+			want["c4"] = []string{past.ids["c4"][0], past.ids["c4"][2]}
 		}
-		answer := apitest.DecodeBody[struct {
+		var answer struct {
 			Checks []struct {
 				BlockID     string           `json:"block_id"`
 				When        string           `json:"when"`
@@ -322,110 +344,82 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 				ResultCount *int             `json:"result_count"`
 				Results     []map[string]any `json:"results"`
 			} `json:"checks"`
-		}](t, projected)
-		if len(answer.Checks) != len(expected) {
-			t.Fatalf("%s: response holds %d checks, want %d: %s", query, len(answer.Checks), len(expected), projected.Body.String())
 		}
-		seen := map[string]bool{}
+		if err := json.Unmarshal(response.Body, &answer); err != nil || len(answer.Checks) != len(want) {
+			t.Fatalf("%q: response holds %d checks (%v), want %d: %s", query, len(answer.Checks), err, len(want), response.Body)
+		}
 		for _, check := range answer.Checks {
-			wantIDs, held := expected[check.BlockID]
-			if !held || seen[check.BlockID] {
-				t.Fatalf("%s: unexpected or repeated check %s: %s", query, check.BlockID, projected.Body.String())
+			wantIDs, held := want[check.BlockID]
+			if !held {
+				t.Fatalf("%q: unexpected or repeated check %s: %s", query, check.BlockID, response.Body)
 			}
-			seen[check.BlockID] = true
-			if check.BlockID == "c3" || check.BlockID == "c4" {
-				if check.When != "after_merge" || check.Subject != "production" || check.Program != "dispatch" || check.CICheck != "" {
-					t.Errorf("%s: edited check %s is not a live production check at the cut: %+v", query, check.BlockID, check)
-				}
+			delete(want, check.BlockID)
+			production := check.BlockID == "c3" || check.BlockID == "c4"
+			if production && (check.When != "after_merge" || check.Subject != "production" || check.Program != "dispatch" || check.CICheck != "") {
+				t.Errorf("%q: edited check %s is not a live production check at the cut: %+v", query, check.BlockID, check)
 			}
-			var gotIDs []string
+			var ids []string
 			for _, result := range check.Results {
 				id, _ := result["id"].(string)
-				gotIDs = append(gotIDs, id)
-				wantRole, known := expectedRoles[id]
-				if !known || result["role"] != wantRole {
-					t.Errorf("%s: result %s role %v (known=%t), want %q", query, id, result["role"], known, wantRole)
+				ids = append(ids, id)
+				role, known := past.roles[id]
+				if !known || result["role"] != role {
+					t.Errorf("%q: result %s role %v (known=%t), want %q", query, id, result["role"], known, role)
 				}
-				refusal, present := result["not_counted"]
-				if _, roleOnly := resultOnly[check.BlockID]; roleOnly && wantRole != "reviewer" {
-					if !present || refusal != core.NotCIResultRoleForTest {
-						t.Errorf("%s: stored-role result %s lost its refusal: %v", query, id, result)
-					}
-				} else if wantRole == "reviewer" && present {
-					t.Errorf("%s: reviewer result %s gives not_counted %v, want the member omitted", query, id, refusal)
+				refusal, given := result["not_counted"]
+				if production && role != "reviewer" && refusal != checkkit.NotCIResultRoleForTest {
+					t.Errorf("%q: stored-role result %s lost its refusal: %v", query, id, result)
+				}
+				if role == "reviewer" && given {
+					t.Errorf("%q: reviewer result %s gives not_counted %v, want the member omitted", query, id, refusal)
 				}
 			}
-			if !slices.Equal(gotIDs, wantIDs) {
-				t.Errorf("%s: check %s result IDs %v, want %v", query, check.BlockID, gotIDs, wantIDs)
+			if !slices.Equal(ids, wantIDs) {
+				t.Errorf("%q: check %s result IDs %v, want %v", query, check.BlockID, ids, wantIDs)
 			}
 			if query == "?results=standing" && check.BlockID == "c4" && (check.ResultCount == nil || *check.ResultCount != 4) {
 				t.Errorf("standing must report the four mixed-role results before compaction: %+v", check)
 			}
 		}
-		omitted := strings.Split(projected.Header().Get(contracts.DispatchAsOfAbsentHeader), ",")
+		omitted := strings.Split(response.Header.Get(contracts.DispatchAsOfAbsentHeader), ",")
 		if got, want := slices.Contains(omitted, "/checks/*/results/*/not_counted"), query != "?check=c3"; got != want {
-			t.Errorf("%s: not_counted omission pointer present=%t, want %t: %v", query, got, want, omitted)
-		}
-		projectedToken := rig.Serve(caller.Presenting(t, http.MethodGet, target, token, nil))
-		if difference := cutTokenAnswerDifference(apitest.AsOfAnswer{
-			Status: projected.Code, Header: projected.Header(), Body: projected.Body.Bytes(),
-		}, apitest.AsOfAnswer{
-			Status: projectedToken.Code, Header: projectedToken.Header(), Body: projectedToken.Body.Bytes(),
-		}); difference != "" {
-			t.Errorf("%s: broker-token projected cut differs: %s", query, difference)
+			t.Errorf("%q: not_counted omission pointer present=%t, want %t: %v", query, got, want, omitted)
 		}
 	}
-	if rows := storedRowContents(t, database); rows != beforeRows {
-		t.Errorf("the read at the cut changed the stored rows of pull_request_heads, branch_commits or events:\nbefore:\n%s\nafter:\n%s", beforeRows, rows)
-	}
-	if stored := apitest.CountStoredRows(t, database); stored != before {
-		t.Errorf("the read at the cut moved the stored rows from %+v to %+v, want none moved", before, stored)
-	}
-	if more := github.asked.Load() - asked; more != 0 {
-		t.Errorf("the read at the cut asked GitHub %d times, want none", more)
-	}
+}
 
-	github.shut.Store(false)
-	present := read(results)
-	if present.Code != http.StatusOK {
-		t.Fatalf("the present read: status=%d body=%s", present.Code, present.Body.String())
+func TestWhatChangesAfterTheCutLeavesItsResultsAsTheyWere(t *testing.T) {
+	t.Parallel()
+	past := newPastResults(t)
+	before, _ := past.read(t, "")
+
+	past.github.shut.Store(false)
+	present := apitest.CheckOf(t, apitest.ReadResults(t, past.Handler, past.issue), "c2").Results
+	if len(present) != 1 || present[0].ID != past.fallback.ID || present[0].NotCounted != checkkit.ReviewerHasTesterForTest {
+		t.Errorf("present read of c2 after generation-2 tester plan: %+v, want %s with not_counted %q", present, past.fallback.ID, checkkit.ReviewerHasTesterForTest)
 	}
-	presentC2 := apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, present), "c2")
-	if len(presentC2.Results) != 1 || presentC2.Results[0].ID != fallbackID || presentC2.Results[0].NotCounted != core.ReviewerHasTesterForTest {
-		t.Errorf("present read of c2 after generation-2 tester plan: %+v, want %s with not_counted %q", presentC2.Results, fallbackID, core.ReviewerHasTesterForTest)
-	}
-	stored := apitest.CountStoredRows(t, database)
-	if github.asked.Load() == asked || stored.Heads <= before.Heads || stored.Branches <= before.Branches || stored.Events <= before.Events {
-		t.Errorf("the present read asked GitHub %d times and moved the stored rows from %+v to %+v, want GitHub asked and a head, a branch answer and an event stored",
-			github.asked.Load()-asked, before, stored)
-	}
-	github.shut.Store(true)
-	fallback := beforeCutLoaded["c2"][0]
-	fallbackCheck := displaymodel.CheckBlock{ArtifactID: uploaded.Artifact.ID, BlockID: "c2", Version: fallback.CheckVersion, SHA256: fallback.CheckSHA256}
-	if err := core.MarkCISupersessionForTest(t.Context(), database.Pool, &fallbackCheck, "acme/widgets", apitest.HeadCommit,
-		*core.NewCiSupersedingRunForTest(core.CiSupersedingRunFieldsForTest{Id: 83, Outcome: core.CiSupersededFailureForTest})); err != nil {
+	past.github.shut.Store(true)
+	check := displaymodel.CheckBlock{ArtifactID: past.artifact, BlockID: "c2", Version: past.fallback.CheckVersion, SHA256: past.fallback.CheckSHA256}
+	if err := checkkit.MarkCISupersessionForTest(t.Context(), past.Database.Pool, &check, "acme/widgets", apitest.HeadCommit,
+		*checkkit.NewCiSupersedingRunForTest(checkkit.CiSupersedingRunFieldsForTest{Id: 83, Outcome: checkkit.CiSupersededFailureForTest})); err != nil {
 		t.Fatalf("mark the recorded fallback superseded after the cut: %v", err)
 	}
 	var superseded int16
 	var supersedingRun int64
-	if err := database.Pool.QueryRow(t.Context(), `
+	if err := past.Database.Pool.QueryRow(t.Context(), `
 		select ci_superseded, ci_superseding_run_id from check_results where id = $1::uuid
-	`, fallbackID).Scan(&superseded, &supersedingRun); err != nil || superseded != int16(core.CiSupersededFailureForTest) || supersedingRun != 83 {
+	`, past.fallback.ID).Scan(&superseded, &supersedingRun); err != nil || superseded != int16(checkkit.CiSupersededFailureForTest) || supersedingRun != 83 {
 		t.Fatalf("stored supersession: outcome=%d run=%d err=%v, want failure from run 83", superseded, supersedingRun, err)
 	}
-	afterSupersession := read(testserver.WithAsOf(t, results, cut))
-	if afterSupersession.Code != http.StatusOK || afterSupersession.Body.String() != response.Body.String() ||
-		afterSupersession.Header().Get(contracts.DispatchAsOfAbsentHeader) != response.Header().Get(contracts.DispatchAsOfAbsentHeader) {
-		t.Errorf("post-cut supersession changed the cut answer: status=%d body=%s, want status=%d body=%s",
-			afterSupersession.Code, afterSupersession.Body.String(), response.Code, response.Body.String())
-	}
-	tokenAfterSupersession := rig.Serve(caller.Presenting(t, http.MethodGet, results, token, nil))
-	if difference := cutTokenAnswerDifference(explicit, apitest.AsOfAnswer{
-		Status: tokenAfterSupersession.Code, Header: tokenAfterSupersession.Header(), Body: tokenAfterSupersession.Body.Bytes(),
-	}); difference != "" {
-		t.Errorf("post-cut supersession changed the broker-token cut answer: %s", difference)
-	}
 
+	explicit, byToken := past.read(t, "")
+	if string(explicit.Body) != string(before.Body) ||
+		explicit.Header.Get(contracts.DispatchAsOfAbsentHeader) != before.Header.Get(contracts.DispatchAsOfAbsentHeader) {
+		t.Errorf("the present read and the supersession changed the cut answer: %s, want %s", explicit.Body, before.Body)
+	}
+	if difference := cutTokenAnswerDifference(before, byToken); difference != "" {
+		t.Errorf("the present read and the supersession changed the broker-token cut answer: %s", difference)
+	}
 }
 
 // A result of a check whose CI job did not run counts by the step its session worked, which the
@@ -457,7 +451,7 @@ func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 		"actor": daemon, "generation": 1, "task": "default", "step": 2, "kind": "step",
 		"role": role, "type": "testing", "agent": agent, "started_at": apitest.StepStart,
 	})
-	testserver.PublishRoleHolderSessionSet(t, handler, issue, []core.IssueRoleHolderSetEntryForTest{{Role: role, Session: session, Claim: agent, WorksStep: true}})
+	testserver.PublishRoleHolderSessionSet(t, handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: role, Session: session, Claim: agent, WorksStep: true}})
 	body := apitest.ResultBody("c", "pass", apitest.HeadCommit, map[string]any{"actor": map[string]string{"kind": "session", "id": session}})
 	delete(body, "role")
 	recorded := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
@@ -480,10 +474,10 @@ func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 	target := "/api/v1/issues/" + issue + "/results"
 	read("before the change", target, "")
 	cut := testserver.SettledResultsCut(t, database, rig.Served)
-	testserver.PublishRoleHolderSessionSet(t, handler, issue, []core.IssueRoleHolderSetEntryForTest{{Role: role, Session: "ses-other", Claim: agent, WorksStep: true}})
-	read("once another session holds the role", target, core.NotCIResultRoleForTest)
+	testserver.PublishRoleHolderSessionSet(t, handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: role, Session: "ses-other", Claim: agent, WorksStep: true}})
+	read("once another session holds the role", target, checkkit.NotCIResultRoleForTest)
 	plan(2, "implementer", "tester", "reviewer")
-	read("once the plan changed too", target, core.NotCIResultRoleForTest)
+	read("once the plan changed too", target, checkkit.NotCIResultRoleForTest)
 	response := read("at the cut", testserver.WithAsOf(t, target, cut), "")
 	if absent := strings.Split(response.Header().Get(contracts.DispatchAsOfAbsentHeader), ","); !slices.Contains(absent, "/checks/*/results/*/not_counted") {
 		t.Errorf("the read at the cut leaves out %v, want not_counted named", absent)
@@ -557,7 +551,7 @@ func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 			"actor": apitest.DaemonSessionOf("RPSV"), "generation": 1, "source": "default",
 			"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer", "tester", "reviewer"}}},
 		})
-		keepsBoth(t, issue, core.ReviewerHasTesterForTest, recording{"tester", "pass", apitest.HeadCommit}, recording{"reviewer", "pass", apitest.HeadCommit})
+		keepsBoth(t, issue, checkkit.ReviewerHasTesterForTest, recording{"tester", "pass", apitest.HeadCommit}, recording{"reviewer", "pass", apitest.HeadCommit})
 	})
 	t.Run("a check of the running program", func(t *testing.T) {
 		issue := testserver.IssueInRepository(t, handler, "RPSL", "acme/widgets", "The program is deployed").Key

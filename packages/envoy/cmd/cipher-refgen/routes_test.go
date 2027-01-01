@@ -764,3 +764,101 @@ type Response struct{}
 		t.Fatalf("missing aliased response documentation returned %v; want a missing-doc error starting %q", err, want)
 	}
 }
+
+func TestReadRoutesResolvesSharedConstantPatterns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		declaration string
+		wantError   bool
+	}{
+		{declaration: `const prefix = "/installs"`},
+		{declaration: `var prefix = "/installs"`, wantError: true},
+	} {
+		g, err := newGraph(writeTree(t, map[string]string{
+			apiDir + "/paths.go": "package api\n" + tc.declaration + "\nconst observation = prefix + \"/{id}\"\n",
+			apiDir + "/routes.go": `package api
+
+func routes() []apiRoute {
+	return []apiRoute{
+		// Read the forwarded answer.
+		{http.MethodGet, observation + "/github/{path...}", sessionAuth((*server).forward)},
+	}
+}
+`,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		routes, err := readRoutes(g.src, g.funcs)
+		if tc.wantError {
+			if err == nil || !strings.Contains(err.Error(), "a route's pattern") {
+				t.Errorf("a variable route pattern returned %v, want a pattern error", err)
+			}
+			continue
+		}
+		if err != nil || len(routes) != 1 || routes[0].Pattern != "/installs/{id}/github/{path...}" {
+			t.Errorf("the constant route returned %+v, %v, want /installs/{id}/github/{path...}", routes, err)
+		}
+	}
+}
+
+func TestJSONResponseArrayDocumentsVisibleFields(t *testing.T) {
+	t.Parallel()
+	g, err := newGraph(writeTree(t, map[string]string{
+		apiDir + "/api.go": `package api
+
+type mode string
+
+type embedded struct {
+	// OldPush is the original push.
+	OldPush string ` + "`json:\"push\"`" + `
+	// Mode is the install mode.
+	Mode mode ` + "`json:\"mode\"`" + `
+}
+
+type push struct {
+	// ActivityType is the activity the observation verified.
+	ActivityType string ` + "`json:\"activity_type\"`" + `
+}
+
+type row struct {
+	embedded
+	// Push is the verified push.
+	Push push ` + "`json:\"push\"`" + `
+	// Payload is the inventory.
+	Payload []byte ` + "`json:\"payload\"`" + `
+}
+
+type rows = []row
+
+type server struct{}
+func (*server) read() {}
+`,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := apiPage(&api{
+		g:        g,
+		routes:   []route{{Method: http.MethodGet, Pattern: "/{path...}", Handler: "read", Dir: apiDir}},
+		outcomes: [][]outcome{{{Status: http.StatusOK, RespType: "rows"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Path parameters: `path`",
+		"Response body (JSON array of objects)",
+		"| `mode` | `string` |",
+		"| `push` | `object` |",
+		"| `activity_type` | `string` |",
+		"| `payload` | `base64 string or null` |",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %q:\n%s", want, page)
+		}
+	}
+	if strings.Count(page, "| `push` |") != 1 {
+		t.Errorf("the page does not list the visible push exactly once:\n%s", page)
+	}
+}

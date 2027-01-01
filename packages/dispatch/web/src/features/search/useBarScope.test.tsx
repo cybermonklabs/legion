@@ -2,16 +2,20 @@ import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import { conversationTreeKey } from "../conversation-tree/conversation-wire";
+import { usePageAddress } from "../../lib/page-address";
+import { conversationTreeKey } from "../conversation-tree/conversation-tree-key";
 import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
+import { readOpening } from "./opening";
 import { useBarScope } from "./useBarScope";
 
 function Scope(): ReactNode {
-  const scope = useBarScope("");
+  const address = usePageAddress();
+  const [openedAt] = useState(() => readOpening(address));
+  const scope = useBarScope("", openedAt);
   return (
     <>
       <div data-testid="label">{scope.header}</div>

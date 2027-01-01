@@ -99,23 +99,8 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 				cancel(duty.ErrHoldLost)
 				return
 			case <-ticker.C:
-				gate, err := upkeep.ReadGate(ctx, deps.Leases)
-				if err != nil {
+				if err := deps.askMayRun(ctx, deps.Leases); err != nil {
 					cancel(err)
-					return
-				}
-				if !gate.On {
-					cancel(errQueueGateOff)
-					return
-				}
-				own := deps.Embedder.Identity()
-				active, err := activeIdentity(ctx, deps.Leases, own)
-				if err != nil {
-					cancel(err)
-					return
-				}
-				if active != own {
-					cancel(errIdentityInactive)
 					return
 				}
 			}
@@ -139,8 +124,8 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 	}
 	duty.RunWoken(scanCtx, duty.WokenLoop{
 		Wake: deps.enqueued, MinGap: retryInterval, Clock: deps.clock(),
-		Waiting: deps.scanWaiting, Idle: deps.idle,
-		Pass: func(ctx context.Context) time.Time { return scanPass(ctx, deps) },
+		Hooks: deps.wokenHooks(),
+		Pass:  func(ctx context.Context) time.Time { return scanPass(ctx, deps) },
 	})
 	return context.Cause(ctx)
 }
@@ -190,16 +175,10 @@ func scan(ctx context.Context, deps Deps) error {
 	after := scanStart
 	for !stop || running != 0 {
 		if !stop && !exhausted && running < cap(results) && !c.Now().Before(next) {
-			ready, err := deps.batchReady(ctx)
-			var rows []pendingRow
-			var scanned, settled int
-			if err == nil && ready {
-				var last scanCursor
-				rows, last, err = scanPending(ctx, deps, inFlight, after)
-				scanned = len(rows)
-				if scanned == limit {
-					after = last
-				}
+			rows, last, err := scanPending(ctx, deps, inFlight, after)
+			scanned, settled := len(rows), 0
+			if scanned == limit {
+				after = last
 			}
 			if err == nil {
 				rows, err = withoutHeldOwners(ctx, deps, rows)

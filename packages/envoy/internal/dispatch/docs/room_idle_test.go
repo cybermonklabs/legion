@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -115,7 +117,7 @@ func awaitIdle(t *testing.T, service *Service, artifactID string) {
 			return false
 		}
 		defer service.unlockState(artifactID, state)
-		return sockets == 0 && service.idleLocked(state, nil)
+		return sockets == 0 && state.idleLocked()
 	})
 }
 
@@ -275,5 +277,59 @@ func TestACloseThatWaitsForAnotherEndsWithItsCaller(t *testing.T) {
 	letReader()
 	if err := testwait.Receive(t, "the reader to leave", reader); err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		t.Fatalf("hold the document open: %v", err)
+	}
+}
+
+func TestNoCloseTakesADocumentFromAWrite(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	id := createDocuments(t, database, 1)[0]
+	service, _ := newIdleClockService(t, database)
+	live := openByRead(t, service, id)
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := service.ApplyOps(ctx, id, insertAtEnd("An edit."), editingAgent, nil); err != nil {
+			return err
+		}
+		closed, err := service.retireRoom(withRoomClose(context.Background()), id, func(*roomState, *crdt.Doc) bool { return true }, retireOptions{tryGate: true})
+		if closed || service.srv.GetDoc(id) != live {
+			t.Error("a close whose caller allows it took the document from the write")
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("edit the document beside a close: %v", err)
+	}
+}
+
+func TestAStopLeavesTheRowsOfADocumentWhoseTimeHasEnded(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	id := createDocuments(t, database, 1)[0]
+	service, idle := newIdleClockService(t, database)
+	openByRead(t, service, id)
+	editWithVersion(t, service, id, "An edit.")
+	state := service.lockState(id)
+	state.keptUntil = idle.Now().Add(-time.Second)
+	service.unlockState(id, state)
+	service.shutdownRooms.Store(id, struct{}{})
+	_, leavesRows := service.readForCompaction(id)
+	service.shutdownRooms.Delete(id)
+	if !leavesRows {
+		t.Error("a stop folds the rows of a document whose 30 minutes have just ended, want it to leave them")
+	}
+}
+
+func TestKeptRoomsLeavesOutADocumentThatWaitsForItsSave(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	id := createDocuments(t, database, 1)[0]
+	service, _ := newIdleClockService(t, database)
+	openByRead(t, service, id)
+	editWithVersion(t, service, id, "An edit.")
+	if kept := service.RoomFigures().KeptRooms; kept != 0 {
+		t.Errorf("kept_rooms is %d while the edit's save is due, want 0", kept)
+	}
+	service.settleLastPeer(context.Background(), id)
+	if kept := service.RoomFigures().KeptRooms; kept != 1 {
+		t.Errorf("kept_rooms is %d after the save, want 1", kept)
 	}
 }

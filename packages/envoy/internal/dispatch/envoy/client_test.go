@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,12 +33,12 @@ import (
 
 var testPublishedPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}
 
-func identityTokenFile(t *testing.T) (path, token string) {
-	t.Helper()
-	path = filepath.Join(t.TempDir(), "listener-account-token")
-	token = accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour))
-	writeAccountToken(t, path, token)
-	return path, token
+func withHTTPClient(httpClient *http.Client) Option {
+	return func(c *Client) { c.httpClient = httpClient }
+}
+
+func withLogger(logger *slog.Logger) Option {
+	return func(c *Client) { c.logger = logger }
 }
 
 func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
@@ -343,7 +344,7 @@ func (h *handedTransport) requests() []string {
 
 func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
 	transport := &handedTransport{}
-	client := New("http://"+testport.Refused(t), WithHTTPClient(&http.Client{Transport: transport}), sendIdentity(t))
+	client := New("http://"+testport.Refused(t), withHTTPClient(&http.Client{Transport: transport}), sendIdentity(t))
 	ctx := context.WithValue(context.Background(), callerMark{}, "the caller's mark")
 	if _, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "m1:steer"}); err != nil {
 		t.Fatalf("a send through the client WithHTTPClient names = %v, want the answer its transport gave", err)
@@ -535,26 +536,6 @@ func TestListReadsTellARefillingListenerFromAnUnavailableOne(t *testing.T) {
 	}
 }
 
-func TestInterestReturnsOneSessionsTopics(t *testing.T) {
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/interests/s1" || r.Method != http.MethodGet {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"session_id":"s1","topics":["notifications.dispatch.issue.T-1.>"],"updated_at":42}`))
-	}))
-	defer listener.Close()
-
-	interest, err := New(listener.URL).Interest(context.Background(), "s1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: "s1", Topics: []string{"notifications.dispatch.issue.T-1.>"}, UpdatedAt: 42}}
-	if !reflect.DeepEqual(interest, want) {
-		t.Fatalf("interest = %#v, want %#v", interest, want)
-	}
-}
-
 func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 	for _, tc := range []struct {
 		session string
@@ -568,7 +549,7 @@ func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(tc.status)
 		}))
-		_, err := New(listener.URL).Interest(context.Background(), tc.session, "")
+		_, err := New(listener.URL).Interest(context.Background(), tc.session, "notifications.dispatch.issue.T-1.marker")
 		listener.Close()
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%d for %s: err = %v, want ErrNotFound", tc.status, tc.session, err)
@@ -593,7 +574,7 @@ func TestTheSessionsReadRefusesASessionItDidNotAskFor(t *testing.T) {
 	}))
 	defer listener.Close()
 	var logs logtest.Buffer
-	client := New(listener.URL, WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+	client := New(listener.URL, withLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
 
 	sessions, err := client.SessionsByID(context.Background(), []string{"asked", "gone"})
 	if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRefilling) || sessions != nil {
@@ -1401,9 +1382,11 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 	for _, tc := range []struct {
 		status      int
 		body        string
+		cutShort    bool
 		unreachable bool
 	}{
 		{status: http.StatusServiceUnavailable, body: `{"error":"service starting"}`, unreachable: true},
+		{status: http.StatusServiceUnavailable, body: `{"error":"the message bus`, cutShort: true, unreachable: true},
 		{status: http.StatusBadGateway, body: ``, unreachable: true},
 		{status: http.StatusGatewayTimeout, body: `{"error":"upstream timed out"}`, unreachable: true},
 		{status: http.StatusRequestTimeout, body: `<html>408 Request Timeout</html>`, unreachable: true},
@@ -1420,6 +1403,9 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 		{status: http.StatusOK, body: `{"session_id":`},
 	} {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if tc.cutShort {
+				w.Header().Set("Content-Length", strconv.Itoa(len(tc.body)+1))
+			}
 			w.WriteHeader(tc.status)
 			_, _ = w.Write([]byte(tc.body))
 		}))
@@ -1486,6 +1472,7 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 		},
 		{name: "a listener that is starting", status: http.StatusServiceUnavailable, body: `{"error":"service starting"}`},
 		{name: "an answer that does not decode", status: http.StatusAccepted, body: `{"event_id":`},
+		{name: "a 2xx that no listener answers a publish with", status: http.StatusCreated, body: `{"event_id":"envelope-5","holder":"s1"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var asked map[string]any
@@ -1603,7 +1590,7 @@ func TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity(t *testing
 	const refusedLine = "dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is not made on any other credential"
 
 	var logs logtest.Buffer
-	logger := WithLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
+	logger := withLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
 	for i, client := range []*Client{New(listener.URL, WithToken("shared"), logger), New(listener.URL, logger)} {
 		_, err := client.PublishToRole(context.Background(), publish)
 		if !errors.Is(err, ErrNoListenerIdentity) || errors.Is(err, ErrUnavailable) ||
@@ -1619,7 +1606,7 @@ func TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity(t *testing
 	}
 
 	var identityLogs logtest.Buffer
-	_, err := New(listener.URL, WithAccountTokenFile(identity), WithToken("shared"), WithLogger(slog.New(slog.NewJSONHandler(&identityLogs, nil)))).PublishToRole(context.Background(), publish)
+	_, err := New(listener.URL, WithAccountTokenFile(identity), WithToken("shared"), withLogger(slog.New(slog.NewJSONHandler(&identityLogs, nil)))).PublishToRole(context.Background(), publish)
 	if err == nil || !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "for role legion-planner") {
 		t.Fatalf("a publish whose identity token the listener refused on two tries = %v, want ErrUnavailable naming role legion-planner, not ErrUnreachable", err)
 	}

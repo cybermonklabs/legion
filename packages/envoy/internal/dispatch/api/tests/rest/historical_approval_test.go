@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -392,6 +393,7 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 			"expected_edited_at": handedBack.EditedAt,
 		}, "alice")
 	check("answered", handedBack, "", handedBack.Approval.Documents, false)
+	facts.LetRowsDiffer(t, database.Pool)
 	if tag, err := database.Pool.Exec(context.Background(), `update asks set state = 'open', answer = null where id = $1`, opened.ID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen only the request row: affected=%d error=%v", tag.RowsAffected(), err)
 	}

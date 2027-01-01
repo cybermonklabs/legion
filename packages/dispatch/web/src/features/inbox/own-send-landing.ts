@@ -1,33 +1,15 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-import {
-  type Context,
-  createContext,
-  type RefObject,
-  useCallback,
-  useContext,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type Context, type RefObject, useContext, useLayoutEffect, useRef, useState } from "react";
 
 import { useReadBound } from "../../api/read-bound";
-import {
-  causedByReader,
-  focusableIn,
-  focusLost,
-  focusOwnStop,
-  landFirstInSight,
-  type WritePress,
-} from "../../components/focus-place";
+import type { WritePress } from "../../components/focus-place";
+import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
-import { takesText } from "../shell/keymap";
-import { answerFormOf } from "./answer-form-element";
 import { type AskPress, useInboxWrites } from "./ask-writes";
 import {
   INBOX_PANE_SELECTOR,
   INBOX_THREAD_SEND,
   inboxThreadSentBy,
-  LIST_ATTRIBUTE,
   ROW_ATTRIBUTE,
   ROW_SELECTOR,
 } from "./inbox-row";
@@ -39,19 +21,7 @@ import {
   AskReplyWritesContext,
   type OutstandingAnswerWrites,
 } from "./outstanding-answers";
-import type { PlacedRow } from "./selection-place";
-
-interface InboxOwnSend {
-  readonly canLand: (form: HTMLFormElement) => boolean;
-  readonly settling: (press: AskPress) => boolean;
-  readonly onAskSendStart: (press: AskPress, takesRow: boolean) => void;
-  readonly onAskSendRefused: (press: AskPress) => void;
-  readonly onAskSendLanded: (press: AskPress, readBack: Promise<void>) => void;
-  readonly composerHold: (thread: string) => WritePress | undefined;
-  readonly viewStop: () => HTMLElement | null;
-}
-
-export const InboxOwnSendContext = createContext<InboxOwnSend | null>(null);
+import { type InboxOwnSend, InboxOwnSendContext } from "./send-form-landing";
 
 export function useInboxAskForm() {
   const host = useContext(InboxOwnSendContext);
@@ -64,12 +34,7 @@ export function useInboxAskForm() {
   };
 }
 
-export function useInboxComposerHold(thread: string | undefined): WritePress | undefined {
-  const host = useContext(InboxOwnSendContext);
-  return thread === undefined ? undefined : host?.composerHold(thread);
-}
-
-export function askSendReadKey(action: "answer" | "reply", askId: string) {
+export function askSendReadKey(action: "answer" | "reply" | "review", askId: string) {
   return ["inbox-ask-send", action, askId] as const;
 }
 
@@ -149,6 +114,7 @@ export function useInboxOwnSend({
   const sentHere = useRef(new Map<string, SendMark>());
   const refusedHere = useRef(new Set<string>());
   const heldPastRead = useRef(new Set<string>());
+  const reviewedHere = useRef(new Set<string>());
   const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
   const thisRender = renders.current;
   const renderedHost = useRef<InboxOwnSend | null>(null);
@@ -270,6 +236,7 @@ export function useInboxOwnSend({
     for (const row of rows) {
       sentHere.current.delete(row);
       heldPastRead.current.delete(row);
+      reviewedHere.current.delete(row);
     }
   };
   const endAskSend = (
@@ -289,6 +256,11 @@ export function useInboxOwnSend({
     endAskSend(press, (row) => refusedHere.current.add(row));
   const onAskSendLanded = (press: AskPress, readBack: Promise<void>) =>
     endAskSend(press, (row, pending) => markSent(row, readBack, pending.takesRow, pending.ask));
+  const onAskSendHandedOn = (press: AskPress) => {
+    reviewedHere.current.add(press.ask.id);
+    endAskSend(press, (row) => reviewedHere.current.add(row));
+    release();
+  };
 
   useHeldSendOutcomes((outcome) => {
     const id = inboxThreadSentBy(outcome.send.mutationKey);
@@ -363,6 +335,12 @@ export function useInboxOwnSend({
     holdPastRead: (id: string) => {
       if (ownSendOut(id) === true) heldPastRead.current.add(id);
     },
+    reviewLanded: (id: string): boolean => reviewedHere.current.has(id),
+    forgetReviewsOutside: (drawn: ReadonlySet<string>) => {
+      for (const id of reviewedHere.current) {
+        if (!drawn.has(id)) reviewedHere.current.delete(id);
+      }
+    },
     contextFor: (subject: InboxListRow | undefined): InboxOwnSend => {
       const paneId = subject === undefined ? undefined : rowId(subject);
       renderedHost.current = {
@@ -382,6 +360,7 @@ export function useInboxOwnSend({
         onAskSendStart,
         onAskSendRefused,
         onAskSendLanded,
+        onAskSendHandedOn,
         composerHold: (thread) => {
           for (const id of composerRows(thread)) {
             const mark = sentHere.current.get(id);
@@ -398,7 +377,8 @@ export function useInboxOwnSend({
         ([id, mark]) =>
           `${id}:${objectId(mark)}:${mark.settledAt ?? "-"}:${keepsSend(id, mark) ? 1 : 0}`
       );
-      const state = [paneId ?? "", ...pending, "|", ...marks].join(" ");
+      const reviews = [...reviewedHere.current];
+      const state = [paneId ?? "", ...pending, "|", ...marks, "|", ...reviews].join(" ");
       const kept = keptHost.current;
       if (kept !== null && kept.state === state) return kept.host;
       const rendered = () => renderedHost.current as InboxOwnSend;
@@ -409,6 +389,7 @@ export function useInboxOwnSend({
         onAskSendStart: (press, takesRow) => committed().onAskSendStart(press, takesRow),
         onAskSendRefused: (press) => committed().onAskSendRefused(press),
         onAskSendLanded: (press, readBack) => committed().onAskSendLanded(press, readBack),
+        onAskSendHandedOn: (press) => committed().onAskSendHandedOn(press),
         composerHold: (thread) => rendered().composerHold(thread),
         viewStop: () => committed().viewStop(),
       };
@@ -423,106 +404,4 @@ export function useInboxOwnSend({
       }
     },
   };
-}
-
-export function placeAmongRows(list: Element | null, row: Element | null): number {
-  return list === null || row === null ? -1 : [...list.querySelectorAll(ROW_SELECTOR)].indexOf(row);
-}
-
-export function landWhereRowStood(
-  list: HTMLElement,
-  ordinal: number,
-  stops: "controls" | "rows"
-): void {
-  if (ordinal < 0) {
-    focusOwnStop(list);
-    return;
-  }
-  const remaining = [...list.querySelectorAll<HTMLElement>(ROW_SELECTOR)];
-  const next = remaining[ordinal];
-  const earlier = remaining.slice(0, ordinal).reverse();
-  const walk = next === undefined ? earlier : [next, ...earlier];
-  const candidates =
-    stops === "rows"
-      ? walk
-      : walk.flatMap((candidate) => {
-          const controls = focusableIn(candidate).filter((control) => !takesText(control));
-          return candidate === next ? controls : controls.reverse();
-        });
-  if (!landFirstInSight(candidates)) focusOwnStop(list);
-}
-
-export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): void {
-  if (list !== null && focusLost() && readerLoss && list.querySelector(ROW_SELECTOR) === null) {
-    focusOwnStop(list);
-  }
-}
-
-function landAfterOwnSend(
-  form: HTMLElement,
-  oldOrdinal: number | undefined,
-  viewStop: () => HTMLElement | null
-): void {
-  const lost = document.activeElement;
-  if (lost === null || answerFormOf(lost) !== form || !causedByReader(lost)) return;
-  const row = form.closest(ROW_SELECTOR);
-  if (row === null) {
-    queueMicrotask(() => {
-      if (!focusLost()) return;
-      const stop = viewStop();
-      if (stop?.matches(`[${LIST_ATTRIBUTE}]`)) focusEmptyList(stop, true);
-      else stop?.focus({ preventScroll: true });
-    });
-    return;
-  }
-  const list = row.closest<HTMLElement>(`[${LIST_ATTRIBUTE}]`);
-  if (list === null) return;
-  const ordinal = oldOrdinal ?? placeAmongRows(list, row);
-  const own = form.parentElement?.closest<HTMLElement>("[tabindex]");
-  queueMicrotask(() => {
-    if (!focusLost()) return;
-    if (row.isConnected) {
-      own?.focus({ preventScroll: true });
-      return;
-    }
-    if (list.isConnected) landWhereRowStood(list, ordinal, "controls");
-  });
-}
-
-export function useSendFormRef({
-  onAttach,
-  onOtherRemoval,
-}: {
-  onAttach?: (form: HTMLFormElement) => void;
-  onOtherRemoval?: (form: HTMLFormElement) => void;
-} = {}) {
-  const host = useContext(InboxOwnSendContext);
-  const formRef = useRef<HTMLFormElement>(null);
-  const ordinal = useRef<number | undefined>(undefined);
-  useLayoutEffect(() => {
-    const form = formRef.current;
-    if (form === null || answerFormOf(document.activeElement) !== form) return;
-    const row = form.closest(ROW_SELECTOR);
-    if (row === null) return;
-    const list = row.closest(`[${LIST_ATTRIBUTE}]`);
-    if (list !== null) ordinal.current = placeAmongRows(list, row);
-  });
-  const latest = useRef({ host, onAttach, onOtherRemoval });
-  latest.current = { host, onAttach, onOtherRemoval };
-  const track = useCallback((form: HTMLFormElement | null) => {
-    formRef.current = form;
-    if (form === null) return;
-    latest.current.onAttach?.(form);
-    return () => {
-      const { host, onOtherRemoval } = latest.current;
-      if (host?.canLand(form)) {
-        landAfterOwnSend(form, ordinal.current, host.viewStop);
-      } else {
-        onOtherRemoval?.(form);
-      }
-      formRef.current = null;
-      ordinal.current = undefined;
-    };
-  }, []);
-  return [formRef, track] as const;
 }

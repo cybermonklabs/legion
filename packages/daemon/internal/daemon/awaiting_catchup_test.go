@@ -92,8 +92,12 @@ func askEvent(seq int64, eventType string, actor dispatch.Actor, payload map[str
 }
 
 func issueEvent(key string, seq int64, eventType string, actor dispatch.Actor, payload map[string]any) json.RawMessage {
+	return issueEventWithID(1000+seq, key, seq, eventType, actor, payload)
+}
+
+func issueEventWithID(id int64, key string, seq int64, eventType string, actor dispatch.Actor, payload map[string]any) json.RawMessage {
 	raw, err := json.Marshal(map[string]any{
-		"id": 1000 + seq, "issue_key": key, "seq": seq, "type": eventType, "notify": true,
+		"id": id, "issue_key": key, "seq": seq, "type": eventType, "notify": true,
 		"actor": map[string]any{"kind": actor.Kind, "id": actor.ID}, "created_at": time.Date(2026, 10, 23, 17, 0, int(seq), 0, time.UTC),
 		"payload": payload,
 	})
@@ -495,11 +499,11 @@ type refusingEvents struct {
 }
 
 func (d *refusingEvents) EventsAfter(_ context.Context, key string, _ int64) ([]json.RawMessage, error) {
-	return nil, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, d.refusal)
+	return nil, fmt.Errorf("call Dispatch GET /api/v2/issues/%s/events: %w", key, d.refusal)
 }
 
 func (d *refusingEvents) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
-	return nil, false, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events?ids=%d: %w", key, id, d.refusal)
+	return nil, false, fmt.Errorf("call Dispatch GET /api/v2/issues/%s/events?ids=%d: %w", key, id, d.refusal)
 }
 
 func (d *refusingEvents) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
@@ -526,9 +530,9 @@ func TestCatchUpAwaitingStopsTheStartOnATLSFailureOfDispatch(t *testing.T) {
 		{name: "an https URL on a plain-HTTP port", refusal: http.ErrSchemeMismatch},
 		{name: "an https URL on a port that answers in neither TLS nor HTTP", refusal: tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}},
 		{name: "a TLS alert joined with an approval read Dispatch never answered", refusal: alert,
-			approval: fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w", &dispatch.TransientError{Err: context.DeadlineExceeded})},
+			approval: fmt.Errorf("call Dispatch GET /api/v2/artifacts/artifact-root: %w", &dispatch.TransientError{Err: context.DeadlineExceeded})},
 		{name: "a TLS alert joined with an approval read Dispatch refused with a 503", refusal: alert,
-			approval: fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w", &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "unavailable"})},
+			approval: fmt.Errorf("call Dispatch GET /api/v2/artifacts/artifact-root: %w", &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "unavailable"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &refusingEvents{awaitingDispatch: awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-2", LastSeq: 9}}, refusal: tc.refusal, approval: tc.approval}
@@ -577,7 +581,7 @@ func (d *boundedCatchUpEvents) EventsAfter(ctx context.Context, key string, afte
 	}
 	<-ctx.Done()
 	if d.wrapHeldError {
-		return nil, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, &dispatch.TransientError{Err: ctx.Err()})
+		return nil, fmt.Errorf("call Dispatch GET /api/v2/issues/%s/events: %w", key, &dispatch.TransientError{Err: ctx.Err()})
 	}
 	return nil, ctx.Err()
 }
@@ -589,7 +593,7 @@ func (d *boundedCatchUpEvents) EventsPage(ctx context.Context, key string, _ int
 	}
 	<-ctx.Done()
 	if d.refusal != nil {
-		return dispatch.EventPage{}, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, d.refusal)
+		return dispatch.EventPage{}, fmt.Errorf("call Dispatch GET /api/v2/issues/%s/events: %w", key, d.refusal)
 	}
 	return dispatch.EventPage{}, ctx.Err()
 }
@@ -746,7 +750,7 @@ func TestCatchUpAttemptRetriesAnAnsweredRefusalJoinedWithItsOwnBound(t *testing.
 						t.Fatalf("the coded refusal %v is not permanent", refusal)
 					}
 				}
-				approval := fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w", refusal)
+				approval := fmt.Errorf("call Dispatch GET /api/v2/artifacts/artifact-root: %w", refusal)
 				var logs syncBuffer
 				w, client := boundedCatchUpRig(t, approval, slog.New(slog.NewJSONHandler(&logs, nil)))
 				client.holdCalls, client.wrapHeldError = 1, shape.wrapped
@@ -813,7 +817,7 @@ func TestCatchUpAttemptRetriesAnAnsweredRefusalJoinedWithItsOwnBound(t *testing.
 	}
 
 	t.Run("base per-root deadline", func(t *testing.T) {
-		approval := fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w",
+		approval := fmt.Errorf("call Dispatch GET /api/v2/artifacts/artifact-root: %w",
 			&dispatch.Error{Status: http.StatusUnauthorized, Message: http.StatusText(http.StatusUnauthorized)})
 		var logs syncBuffer
 		w, client := boundedCatchUpRig(t, approval, slog.New(slog.NewJSONHandler(&logs, nil)))

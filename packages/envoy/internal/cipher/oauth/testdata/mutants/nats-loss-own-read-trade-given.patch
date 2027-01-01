@@ -1,0 +1,14 @@
+# nats-loss-own-read-trade-given: a limited member's own sign-in for no project gets a read token that has ended, or a placeholder that still gives tokens, in place of a refusal.
+# package: ./internal/cipher/oauth/
+# must fail: TestALimitedMembersSignInForNoProjectGetsNoReadTokenAndNoPlaceholder
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -406,7 +406,7 @@
+ 		}
+ 	}
+ 	limited := p.limitedSignIn(ctx, subjectTokenType, decided)
+-	if limited && (read || placeholderTrade) {
++	if limited && read && placeholderTrade {
+ 		p.writeError(ctx, w, request, oauth2.ErrInvalidRequest.WithHintf("The sign-in names no project, and its person %s is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as '%s'.", decided.Person, oauthwire.FormProjects))
+ 		return
+ 	}

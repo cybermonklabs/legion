@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -52,7 +53,6 @@ type RoomCounters struct {
 	RelayedAwareness       map[uint64]RelayedAwarenessChanges `json:"relayed_awareness"`
 	SettlementResumptions  []time.Time                        `json:"settlement_resumptions"`
 	AwarenessClients       int                                `json:"awareness_clients"`
-	FlushReleasedHolds     int64                              `json:"flush_released_holds"`
 }
 
 type RelayedAwarenessChanges struct {
@@ -77,12 +77,12 @@ type testHooks struct {
 	compactionPauses map[compactionPauseKey]*livePause
 	taskProgress     *taskProgressWorker
 	answers          map[string]*answerLog
+	outageRenewalOff bool
 }
 
 type persistenceHold struct {
-	until      time.Time
-	released   chan struct{}
-	untilFlush bool
+	until    time.Time
+	released chan struct{}
 }
 
 type keptForLoad struct {
@@ -271,14 +271,6 @@ func (s *Service) heldAwarenessClients(artifactID string) (int, error) {
 }
 
 func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration) error {
-	return s.holdRoomPersistence(artifactID, duration, false)
-}
-
-func (s *Service) HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error {
-	return s.holdRoomPersistence(artifactID, duration, true)
-}
-
-func (s *Service) holdRoomPersistence(artifactID string, duration time.Duration, untilFlush bool) error {
 	h := s.hooks
 	if h == nil {
 		return ErrTestHooksOff
@@ -289,7 +281,7 @@ func (s *Service) holdRoomPersistence(artifactID string, duration time.Duration,
 	if hold.released == nil {
 		hold.released = make(chan struct{})
 	}
-	hold.until, hold.untilFlush = time.Now().Add(duration), untilFlush
+	hold.until = time.Now().Add(duration)
 	h.holds[artifactID] = hold
 	return nil
 }
@@ -298,32 +290,19 @@ func (s *Service) ReleaseRoomPersistenceHold(artifactID string) error {
 	if s.hooks == nil {
 		return ErrTestHooksOff
 	}
-	s.hooks.releasePersistenceHold(artifactID, false)
+	s.hooks.releasePersistenceHold(artifactID)
 	return nil
 }
 
-// ReleaseRoomPersistence ends the hold of HoldRoomPersistenceUntilFlush. A server cannot stop while
-// one lasts.
-func (s *Service) ReleaseRoomPersistence(artifactID string) {
-	s.hooks.releaseFlushHold(artifactID)
-}
-
-func (h *testHooks) releaseFlushHold(artifactID string) {
-	h.releasePersistenceHold(artifactID, true)
-}
-
-func (h *testHooks) releasePersistenceHold(artifactID string, flushed bool) {
+func (h *testHooks) releasePersistenceHold(artifactID string) {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	hold, held := h.holds[artifactID]
-	if !held || (flushed && !hold.untilFlush) {
+	if !held {
 		return
-	}
-	if flushed && time.Now().Before(hold.until) {
-		h.countersLocked(artifactID).FlushReleasedHolds++
 	}
 	delete(h.holds, artifactID)
 	close(hold.released)
@@ -608,4 +587,33 @@ func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point 
 	logTo(logger).Info("dispatch: test hook parked a live document write", "room", artifactID, "point", string(point))
 	pause.hold(context.Background())
 	logTo(logger).Info("dispatch: test hook released a live document write", "room", artifactID, "point", string(point))
+}
+
+type resolutionWaits struct{ waiting atomic.Int64 }
+
+func (w *resolutionWaits) begin() { w.waiting.Add(1) }
+
+func (w *resolutionWaits) end() { w.waiting.Add(-1) }
+
+func (cursor *roomCursor) resolutionWaiters() int {
+	if cursor == nil {
+		return 0
+	}
+	return int(cursor.resolutionWaits.waiting.Load())
+}
+
+type frameCount struct {
+	frames          int
+	framesBeforeEnd int
+}
+
+func (c *frameCount) admit() { c.frames++ }
+
+func (c *frameCount) keepAtEnd() { c.framesBeforeEnd = c.frames }
+
+func (e *socketEnd) framesWrittenBeforeEnd() (int, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.noteEnd()
+	return e.framesBeforeEnd, e.ended
 }

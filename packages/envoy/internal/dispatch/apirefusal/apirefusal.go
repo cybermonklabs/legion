@@ -14,6 +14,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -61,6 +62,13 @@ func (f Form) String() string {
 
 // ProblemContentType is the Content-Type of a refusal written in the form V2Problem.
 const ProblemContentType = "application/problem+json"
+
+// IsProblem reports whether header names the Content-Type of the form V2Problem, with or without
+// parameters after it.
+func IsProblem(header http.Header) bool {
+	mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
+	return err == nil && mediaType == ProblemContentType
+}
 
 // InvocationStepsMember is the member under which the refusal of a keyed /api/v2 write in form f
 // carries the steps of the request's invocation: invocation_steps in a problem, whose own steps
@@ -478,7 +486,7 @@ func refuseBody(r *http.Request, form Form, code apicode.Code, problem string, e
 	}
 	slog.Error("dispatch: a refusal body was not sent because it does not name its code", fields...)
 	if policy := policyOfRequest(r); policy != nil {
-		report(r, policy, Violation{Route: policy.Route, Scope: scopeOfRequest(r), Code: code, Detail: problem})
+		policy.Hooks.afterUnsentBody(r, policy.Route, scopeOfRequest(r), code, problem)
 	}
 }
 

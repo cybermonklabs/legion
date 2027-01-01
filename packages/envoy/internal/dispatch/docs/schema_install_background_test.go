@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -20,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets refs' re-index hook for the whole process (refs.OnReindexPlanForTest).
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets the process's commit hook (OnTransactionSchemaCheckForTest).
 func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	database, service := blockIndexService(t)
@@ -42,13 +43,13 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 		t.Fatalf("the queue holds %v before the tick, want the scope of %s owed", owed, spec)
 	}
 	installed := false
-	refs.OnReindexPlanForTest(func() {
+	OnTransactionSchemaCheckForTest(func() {
 		if !installed {
 			installed = true
 			installRespellingSchema(t)
 		}
 	})
-	testcleanup.Add(t, func() { refs.OnReindexPlanForTest(nil) })
+	testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
 	reconcileBlockIndex(t, service, "")
 	if !installed {
 		t.Fatal("the tick re-indexed no source, so no install landed during the scope's re-index")
@@ -64,29 +65,59 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestADocumentIndexAnInstallOvertakesLeavesTheDocumentOwedForTheNextTick(t *testing.T) {
+func TestABatchAnInstallOvertakesIsNotCommittedAndTheNextPassRespellsTheOneBefore(t *testing.T) {
 	useCalloutKindUncreatable(t)
-	database, service := blockIndexService(t)
-	document := createOwedDocument(t, database, service, "CORE-1", "", "notes", calloutsDocument, "")
-	settle(t, database, document)
-	installed := false
-	service.beforeIndexCheck = func(owner string) {
-		if owner == document && !installed {
-			installed = true
-			installRespellingSchema(t)
+	ctx := context.Background()
+	database, service := batchService(t)
+	d := newBatchedDocument(t, database, service, "batches-across-an-install", calloutsDocument)
+	service.blockBatchSize = 1
+	byBlockID := func(a, b indexedBlock) int { return strings.Compare(a.id, b.id) }
+	var before []indexedBlock
+	indexed := func() []indexedBlock {
+		blocks, err := indexedBlocks(ctx, database.Pool, d.id)
+		if err != nil {
+			t.Fatalf("read the indexed blocks: %v", err)
 		}
+		slices.SortFunc(blocks, byBlockID)
+		return blocks
 	}
-	if first := reconcileBlockIndex(t, service, ""); !installed || first.Documents != 0 {
-		t.Fatalf("the tick an install overtook indexed %d documents, installed %t; want none indexed", first.Documents, installed)
+	d.between = func() error {
+		before = indexed()
+		if len(before) == 0 {
+			t.Fatal("the first batch wrote no block: this test proves nothing")
+		}
+		installRespellingSchema(t)
+		return nil
 	}
-	if at := blockIndexAt(t, database, document); at != nil {
-		t.Fatalf("the tick an install overtook committed the index of version %d, want the document still owed", *at)
+	if ended, err := d.run(ctx, time.Minute); err != nil || ended || d.batches != 1 {
+		t.Fatalf("the pass an install overtook answered indexed=%t (%v) after %d batches, want it to end after the first with no failure", ended, err, d.batches)
 	}
-	if second := reconcileBlockIndex(t, service, ""); second.Documents != 1 {
-		t.Fatalf("the next tick indexed %d documents, want the owed one", second.Documents)
+	if after := indexed(); !slices.Equal(after, before) {
+		t.Fatalf("the batch an install overtook left the blocks %v, want those of the batch before it, %v", after, before)
 	}
-	if at := blockIndexAt(t, database, document); at == nil || *at != 1 {
-		t.Errorf("after the next tick the document's index stands at %v, want version 1", at)
+	if at := blockIndexAt(t, database, d.id); at != nil {
+		t.Fatalf("the pass an install overtook left the index at version %d, want the document still owed", *at)
+	}
+
+	d.between = nil
+	if ended, err := d.run(ctx, time.Minute); err != nil || !ended {
+		t.Fatalf("the next pass answered indexed=%t (%v), want the document indexed", ended, err)
+	}
+	d.requireIndexed(t, "after the next pass")
+	markdown, blocks, err := service.TextWithBlocks(ctx, d.id)
+	if err != nil {
+		t.Fatalf("read the document: %v", err)
+	}
+	if !strings.Contains(markdown, calloutKindDefault) {
+		t.Fatalf("the install respells nothing in %q: this test proves nothing", markdown)
+	}
+	var want []indexedBlock
+	for _, block := range blocks {
+		want = append(want, indexedBlock{id: block.ID, typ: block.Type, sum: refs.BlockTextSum(markdown[block.From:block.To])})
+	}
+	slices.SortFunc(want, byBlockID)
+	if after := indexed(); !slices.Equal(after, want) {
+		t.Errorf("the index holds the blocks %v, want those of the installed schema, %v", after, want)
 	}
 }
 
@@ -96,26 +127,37 @@ func TestBlockIndexReadsTwoInstallsOvertakeLeaveTheDocumentWithNoFailure(t *test
 	service, id := newResidentReadService(t, calloutsDocument)
 	newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	waitForLandedAppends(t, service, id)
-	builds := 0
-	service.OnResidentBuildForTest(func(string) {
-		builds++
-		since := 1
-		if builds%2 == 0 {
-			since = pmdoc.BuiltSchemaVersion() + 1
+	for _, pass := range []struct {
+		name string
+		read func() (bool, error)
+	}{
+		{"a window pass", func() (bool, error) { return service.windowDocument(context.Background(), id) }},
+		{"a window repair", func() (bool, error) { return service.repairWindowOwner(context.Background(), "document", id) }},
+		{"a document index", func() (bool, error) {
+			indexed, ahead, err := service.indexOwedDocument(context.Background(), owedDocument{id: id, version: 1}, nil)
+			return indexed || ahead, err
+		}},
+	} {
+		installEarlierSchemaAgain(t)
+		installRespellingSchema(t)
+		builds := 0
+		service.OnResidentBuildForTest(func(string) {
+			builds++
+			switch builds {
+			case 1:
+				installEarlierSchemaAgain(t)
+			case 2:
+				installRespellingSchema(t)
+			}
+		})
+		testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
+		if wrote, err := pass.read(); err != nil || wrote {
+			t.Errorf("%s whose read two installs overtook wrote %t (%v), want nothing written and no failure", pass.name, wrote, err)
 		}
-		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
-			t.Errorf("install the schema of build %d: %v", builds, err)
+		if builds != 3 {
+			t.Errorf("the read of %s two installs overtook built %d resident entries, want 3", pass.name, builds)
 		}
-	})
-	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
-	if windowed, err := service.windowDocument(context.Background(), id); err != nil || windowed {
-		t.Errorf("a window pass whose read two installs overtook = %v (%v), want nothing written and no failure", windowed, err)
-	}
-	if indexed, ahead, err := service.indexOwedDocument(context.Background(), owedDocument{id: id, version: 1}, nil); err != nil || indexed || ahead {
-		t.Errorf("a document index whose read two installs overtook = %v, %v (%v), want nothing indexed and no failure", indexed, ahead, err)
-	}
-	if builds < 4 {
-		t.Errorf("the two reads built %d resident entries, want each read built twice", builds)
+		service.OnResidentBuildForTest(nil)
 	}
 }
 
@@ -199,8 +241,9 @@ func sharedWriteState(t *testing.T, l *Ledger) string {
 		l.removals, l.wholeTexts, len(l.readBacks), len(l.seeds), len(l.versions), len(l.events), len(l.flushes))
 	for _, id := range l.order {
 		write := l.live[id]
-		fmt.Fprintf(&b, "write %s: %d updates, %d versions, renamed %v, carried %v, added %v, loss %t, read tree %p; ",
-			id, len(write.updates), len(write.versions), write.renamedAskBlockIDs, write.carriedAskAuthors, write.addedAskBlockIDs, write.loss != nil, write.readTree)
+		fmt.Fprintf(&b, "write %s: %d updates, %d versions, renamed %v, carried %v, added %v, loss %t, read tree %p, removed marks %v, upload verdicts %v; ",
+			id, len(write.updates), len(write.versions), write.renamedAskBlockIDs, write.carriedAskAuthors, write.addedAskBlockIDs, write.loss != nil, write.readTree,
+			write.removedMarkBlocks, write.uploadVerdicts)
 	}
 	return b.String()
 }
@@ -307,6 +350,27 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 				return err
 			})
 		}},
+		{"live edit that takes a comment's words out", func(t *testing.T, service *Service, id string) error {
+			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph", nil)
+			_, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: "Last paragraph"}}, reuseAgent, nil)
+			return err
+		}},
+		{"live edit that takes a comment's mark off a copy", func(t *testing.T, service *Service, id string) error {
+			markOccurrence(t, service, id, uploadCommentID(0), "Last", nil)
+			editLiveTree(t, service, id, func(tree *pmdoc.Node) *pmdoc.Node {
+				copyWords(3, "Last", 1, "Outside paragraph.")(t, tree)
+				return tree
+			})
+			_, err := joinedApplyOps(service, id, []model.EditOp{edit}, reuseAgent, nil)
+			return err
+		}},
+		{"upload that loses a comment's words", func(t *testing.T, service *Service, id string) error {
+			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph.", nil)
+			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
+				_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
+				return err
+			})
+		}},
 		{"margin", func(t *testing.T, service *Service, id string) error {
 			return joinedProjectMark(service, id, "c-step", MarkRecord{Kind: "comment", By: "user:alice", CreatedAt: "2026-12-02T00:00:00Z", Text: "note"}, reuseAlice)
 		}},
@@ -403,20 +467,19 @@ func TestAnExcerptReadTwoInstallsOvertakeStaysOwedWithoutBackoffAndItsNextPassSu
 			return
 		}
 		builds++
-		since := pmdoc.BuiltSchemaVersion() + 1
-		if builds == 2 {
-			since = 1
-		}
-		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
-			t.Errorf("install the schema of excerpt read %d: %v", builds, err)
+		switch builds {
+		case 1:
+			installEarlierSchemaAgain(t)
+		case 2:
+			installRespellingSchema(t)
 		}
 	})
 	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
 	if documents, full, err := service.ReconcileReferenceExcerpts(t.Context()); err != nil || documents != 0 || full {
 		t.Fatalf("the excerpt pass two installs overtook = %d documents, full %t (%v), want no record and no failure", documents, full, err)
 	}
-	if builds != 2 {
-		t.Fatalf("the excerpt read built %d times, want the read and its one retry", builds)
+	if builds != 3 {
+		t.Fatalf("the excerpt read built %d times, want the read and one more after each of two installs", builds)
 	}
 	if !isOwed(t, service.store, id) || excerptFreshnessOf(t, service.store, id) != nil {
 		t.Error("the excerpt pass two installs overtook cleared its owed mention or recorded freshness")

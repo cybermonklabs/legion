@@ -14,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -71,6 +70,7 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			recordCaptureIssue(t, pool, "CAPTURE-3")
 			createWrites(t, pool)
 			js, stream := testJetStream(t)
 			clock := newSweepClock()
@@ -148,10 +148,11 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 //nolint:paralleltest // it stops the consumers between the first failure and the 500 ms nak delay, so its one delivery holds only inside a margin the load of tests beside it can eat.
 func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
 	pool := migratedPool(t)
+	recordCaptureIssue(t, pool, "CAPTURE-3")
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxAge: 3 * time.Second})
 	spec := consumerSpec(&lockedBuffer{})
-	spec.NakDelay, spec.NakDelayCap, spec.RetentionMargin = 500*time.Millisecond, 500*time.Millisecond, time.Nanosecond
+	spec.NakDelay, spec.NakDelayCap = 500*time.Millisecond, 500*time.Millisecond
 	alwaysFails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
 	stop := startConsume(t, js, spec, pool, alwaysFails)
 	sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
@@ -175,13 +176,13 @@ func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
 	}
 }
 
-func TestOnFreshNamesTheSweepGivesUpAFailingMessageOfEachDurable(t *testing.T) {
+func TestTheSweepGivesUpAFailingMessageOfEachFixedDurable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	cutover(t, pool, consumernames.CutoverDone)
-	js, stream, _ := freshJetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	recordCaptureIssue(t, pool, "CAPTURE-3")
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
 	alwaysFails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
 	stop := startConsume(t, js, spec, pool, alwaysFails)
 	notice := expiredKeptNotice()
@@ -191,34 +192,28 @@ func TestOnFreshNamesTheSweepGivesUpAFailingMessageOfEachDurable(t *testing.T) {
 		wakeConsumerName(spec.Project):     publish(t, js, legionWakeSubject, ready).Sequence,
 		keptConsumerName(spec.Project):     publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body)).Sequence,
 	}
-	for logical, seq := range failing {
-		waitOpenFailures(t, pool, logical, seq)
+	for name, seq := range failing {
+		waitOpenFailures(t, pool, name, seq)
 	}
 	stop()
-
-	for logical, seq := range failing {
-		current := currentName(t, pool, logical)
-		config := consumerInfo(t, stream, current).Config
-		if err := stream.DeleteConsumer(ctx, current); err != nil {
-			t.Fatalf("delete %s, the current of %s: %v", current, logical, err)
+	for name, seq := range failing {
+		config := consumerInfo(t, stream, name).Config
+		if err := stream.DeleteConsumer(ctx, name); err != nil {
+			t.Fatalf("delete %s: %v", name, err)
 		}
 		config.DeliverPolicy = jetstream.DeliverNewPolicy
 		if _, err := stream.CreateConsumer(ctx, config); err != nil {
-			t.Fatalf("make %s again at the next message: %v", current, err)
+			t.Fatalf("make %s again at the next message: %v", name, err)
 		}
-		waitAckFloor(t, stream, current, seq)
-		if heldInfo(t, stream, logical) != nil {
-			t.Fatalf("the stream holds a consumer named %s, the fixed name, after the cutover", logical)
-		}
+		waitAckFloor(t, stream, name, seq)
 	}
-
 	consumers := openIntake(t, js, pool, spec)
 	consumers.sweepEvery = 100 * time.Millisecond
 	defer runConsumers(t, consumers, alwaysFails)()
-	for _, logical := range fixedNames(spec.Project) {
-		t.Run(logical, func(t *testing.T) {
-			if given := waitGivenUp(t, pool, logical, failing[logical]); given.GiveUpReason != record.GiveUpConsumerMovedPast {
-				t.Fatalf("the record of %s's message %d = %+v, want it given up by Run's sweep because its current moved past it", logical, failing[logical], given)
+	for name, seq := range failing {
+		t.Run(name, func(t *testing.T) {
+			if given := waitGivenUp(t, pool, name, seq); given.GiveUpReason != record.GiveUpConsumerMovedPast {
+				t.Fatalf("the record of %s's message %d = %+v, want it given up because its consumer moved past it", name, seq, given)
 			}
 		})
 	}

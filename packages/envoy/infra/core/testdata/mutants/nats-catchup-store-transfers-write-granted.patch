@@ -1,0 +1,26 @@
+# nats-catchup-store-transfers-write-granted: the storage grant also publishes the keys of the transfers bucket and the layout takes it, so the layout derives a crossing for a write that catch-up does not make.
+# package: ./infra/core/
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/first-hold/catchup_store/imports-driven
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/catchup_store/imports-driven
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -32,6 +32,7 @@
+ 		kvSubjects + native.PresenceBucket + ".>",
+ 		jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket + "." + kvSubjects + native.PresenceBucket + "." + readServiceKey,
+ 		kvSubjects + topology.SessionRecordsBucket + ".>",
++		kvSubjects + native.TransfersBucket + ".>",
+ 		native.SessionListPrefix + "*",
+ 		native.DeadLetterPrefix + "*.*",
+ 		"notifications.envoy.notice.>",
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -163,9 +163,6 @@
+ 		if get := jsAPI + "DIRECT.GET." + topology.ControlStream; natsgrant.SubjectsOverlap(c.Call, get) || natsgrant.SubjectsOverlap(c.Call, get+".>") {
+ 			return fmt.Errorf("natslayout: the catch-up storage call %s of %s is a direct get of %s", c.Call, c.Target, topology.ControlStream)
+ 		}
+-		if target == kvStream+native.TransfersBucket && !readsTransfers(c.Call) {
+-			return fmt.Errorf("natslayout: the catch-up storage call %s is no read of %s, whose records the move tool alone writes", c.Call, c.Target)
+-		}
+ 		if strings.HasPrefix(c.Call, jsAPI) || strings.HasPrefix(c.Call, jsAck) {
+ 			if stream, _ := jsNames(c.Call); stream != target {
+ 				return fmt.Errorf("natslayout: the catch-up storage call %s does not name its target %s", c.Call, c.Target)

@@ -9,8 +9,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -25,60 +23,8 @@ func (state *roomState) keptAtLocked(now time.Time) bool {
 	return now.Before(state.keptUntil)
 }
 
-const closeForRebuildWait = 250 * time.Millisecond
-
-func (s *Service) closeForRebuild(ctx context.Context, q store.Queryer, room string, own *liveWrite) bool {
-	ctx, cancel := context.WithTimeout(withRoomClose(ctx), closeForRebuildWait)
-	defer cancel()
-	for wait := time.Duration(0); ; {
-		if !s.roomHeld(room) {
-			return own == nil || own.cold
-		}
-		asked := s.roomIdleClock.Now()
-		if s.refusesRebuild(room) || own == nil && s.personsTextOwed(ctx, q, room, asked) {
-			return false
-		}
-		closed, err := s.retireRoom(ctx, room, func(state *roomState, _ *crdt.Doc) bool {
-			return s.idleLocked(state, own) && !state.refusesRebuildLocked() && (own != nil || s.unusedSince(room, asked))
-		}, retireOptions{tryGate: true, leaveRows: true})
-		if closed {
-			return true
-		}
-		if err != nil && ctx.Err() == nil && !errors.Is(err, websocket.ErrRoomNotFound) {
-			s.log().Warn("dispatch: close a document for its rebuild", "room", room, "error", err)
-		}
-		wait = roomInUseBackoff.Next(wait)
-		if clock.Real().Sleep(ctx, wait) != nil {
-			return false
-		}
-	}
-}
-
-func (s *Service) refusesRebuild(room string) bool {
-	if s.srv.GetDoc(room) == nil && s.roomHeld(room) {
-		return true
-	}
-	state := s.lockExistingState(room)
-	if state == nil {
-		return false
-	}
-	defer s.unlockState(room, state)
-	return state.refusesRebuildLocked()
-}
-
-func (state *roomState) refusesRebuildLocked() bool {
-	return state.keptUntil.IsZero() || len(state.connected) > 0 || state.admitting > 0
-}
-
-func (s *Service) personsTextOwed(ctx context.Context, q store.Queryer, room string, now time.Time) bool {
-	if s.unusedSince(room, now.Add(-s.srv.RoomIdleTimeout)) {
-		return false
-	}
-	person, err := readLastPerson(ctx, q, room)
-	if err != nil {
-		s.log().Warn("dispatch: read whether a person's text waits for its save; the document stays open", "room", room, "error", err)
-	}
-	return err != nil || person != nil
+func (state *roomState) everKeptLocked() bool {
+	return !state.keptUntil.IsZero()
 }
 
 func (s *Service) keepOpen(state *roomState) {
@@ -88,12 +34,20 @@ func (s *Service) keepOpen(state *roomState) {
 	state.keptUntil = until
 }
 
-func (s *Service) idleLocked(state *roomState, own *liveWrite) bool {
-	return len(state.parked) == 0 && s.idleButForParkedLocked(state, own)
+func (state *roomState) idleLocked() bool {
+	return len(state.parked) == 0 && state.idleButForParkedLocked()
 }
 
-func (s *Service) idleButForParkedLocked(state *roomState, own *liveWrite) bool {
-	return (state.liveWriter == nil || state.liveWriter == own) && state.settling == 0 && state.failed == nil &&
+func (state *roomState) idleButForParkedLocked() bool {
+	return state.settling == 0 && state.idleButForSavesLocked(nil)
+}
+
+func (state *roomState) idleForRebuildLocked(own *liveWrite) bool {
+	return len(state.parked) == 0 && state.saving == 0 && state.idleButForSavesLocked(own)
+}
+
+func (state *roomState) idleButForSavesLocked(own *liveWrite) bool {
+	return (state.liveWriter == nil || state.liveWriter == own) && state.retained == 0 && state.failed == nil &&
 		len(state.connected) == 0 && state.admitting == 0 && state.pendingUpdates == 0 &&
 		state.durableAppends.Load() == 0 && len(state.inflight) == 0 && !state.appendingParked && state.retiring == nil
 }
@@ -174,8 +128,8 @@ func (s *Service) closeIdleRoom(ctx context.Context, room string, now, since tim
 	if state == nil {
 		return
 	}
-	idle, parked := s.idleButForParkedLocked(state, nil), len(state.parked) > 0
-	keeps, kept := state.keptAtLocked(now), !state.keptUntil.IsZero()
+	idle, parked := state.idleButForParkedLocked(), len(state.parked) > 0
+	keeps, kept := state.keptAtLocked(now), state.everKeptLocked()
 	s.unlockState(room, state)
 	if !idle || s.srv.GetDoc(room) == nil {
 		return
@@ -188,7 +142,7 @@ func (s *Service) closeIdleRoom(ctx context.Context, room string, now, since tim
 		return
 	}
 	_, err := s.retireRoom(ctx, room, func(state *roomState, _ *crdt.Doc) bool {
-		return s.idleLocked(state, nil) && !state.keptAtLocked(now) && s.unusedSince(room, since)
+		return !state.keptAtLocked(now) && s.unusedSince(room, since)
 	}, retireOptions{tryGate: true, leaveRows: kept})
 	if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 		s.log().Warn("dispatch: close a document that nothing uses; the next pass tries again", "room", room, "error", err)

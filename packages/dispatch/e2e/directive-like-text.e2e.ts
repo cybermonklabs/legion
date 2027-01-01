@@ -32,7 +32,7 @@ test("a line :0{x} typed in a priority's description reads back as typed after a
     title: "Read every line back",
   });
   const stored = async () =>
-    (await listPriorities({}, { headers: { "Dispatch-Trees": "1" } })).priorities?.find(
+    (await listPriorities({ headers: { "Dispatch-Trees": "1" } })).find(
       (one) => one.id === priority.id
     );
   const context = await asUser(browser, "alice");
@@ -137,7 +137,12 @@ for (const { address, put } of ADDRESSES) {
         .poll(async () => (await getIssueArtifactText(issue.key, "spec")).markdown)
         .toBe(typed);
 
-      const again = await createIssue({ project: "CORE", spec: typed, title: "Read again" });
+      const again = await createIssue({
+        force: true,
+        project: "CORE",
+        spec: typed,
+        title: "Read again",
+      });
       await openSpec(page, again.key, "Item.");
       const editor = documentEditor(page);
       const links = editor.locator('a[href*="://"]');
@@ -236,7 +241,12 @@ test("an address typed before a blank or a line break links to the typed address
       .poll(async () => (await getIssueArtifactText(issue.key, "spec")).markdown)
       .toBe(expected);
 
-    const again = await createIssue({ project: "CORE", spec: expected, title: "Read again" });
+    const again = await createIssue({
+      force: true,
+      project: "CORE",
+      spec: expected,
+      title: "Read again",
+    });
     await openSpec(page, again.key, "Last.");
     const links = documentEditor(page).locator('a[href*="://"]');
     const linked: string[] = typed.map(({ word }) =>

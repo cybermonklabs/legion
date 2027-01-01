@@ -99,12 +99,12 @@ func requireOwedSave(t *testing.T, service *Service, artifactID string, wantOwed
 	if err != nil {
 		t.Fatal(err)
 	}
-	person, err := readLastPerson(t.Context(), service.store.Pool, artifactID)
+	persons, err := saveOwesPersonsText(t.Context(), service.store.Pool, artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if owed != wantOwed || (person != nil) != wantPersons {
-		t.Fatalf("the document owes a save: %t, of a person's text: %t; want %t and %t, or nothing here is tested", owed, person != nil, wantOwed, wantPersons)
+	if owed != wantOwed || persons != wantPersons {
+		t.Fatalf("the document owes a save: %t, of a person's text: %t; want %t and %t, or nothing here is tested", owed, persons, wantOwed, wantPersons)
 	}
 }
 
@@ -154,7 +154,7 @@ func TestAClosingForARebuildLeavesADocumentWhoseGateIsTaken(t *testing.T) {
 func TestARebuildLeavesAPagesTextThatWaitsForItsSave(t *testing.T) {
 	t.Parallel()
 	const typed = "Room cap probe.\n\nAn edit.\n\nA page's text.\n"
-	typedAndLeft := func(t *testing.T) (service *Service, idle *clocktest.Fake, id string, letSave func()) {
+	typedAndLeft := func(t *testing.T, beside ...string) (service *Service, idle *clocktest.Fake, id string, letSave func()) {
 		t.Helper()
 		database := storetest.Open(t)
 		id = createDocuments(t, database, 1)[0]
@@ -170,10 +170,18 @@ func TestARebuildLeavesAPagesTextThatWaitsForItsSave(t *testing.T) {
 		}
 		openByRead(t, service, id)
 		editWithVersion(t, service, id, "An edit.")
-		page := connectWithScope(t, newTestServer(t, service).URL, id, "alice", "read-write", "Room cap probe.\n\nAn edit.\n")
+		server := newTestServer(t, service)
+		page := connectWithScope(t, server.URL, id, "alice", "read-write", "Room cap probe.\n\nAn edit.\n")
+		var others []*docstest.Peer
+		for _, login := range beside {
+			others = append(others, connectWithScope(t, server.URL, id, login, "read-write", "Room cap probe.\n\nAn edit.\n"))
+		}
 		editAsBrowser(t, service, id, page, typed)
 		fails.Store(true)
 		testcleanup.Add(t, func() { fails.Store(false) })
+		for _, other := range others {
+			other.Close()
+		}
 		page.Close()
 		testwait.Receive(t, "the save that the page's leaving starts to fail", failed)
 		awaitIdle(t, service, id)
@@ -193,6 +201,17 @@ func TestARebuildLeavesAPagesTextThatWaitsForItsSave(t *testing.T) {
 		letSave()
 		settleCurrentGeneration(t, service, id)
 		requireOwedSave(t, service, id, false, false)
+		requireRebuilt(t, service, id, typed)
+	})
+	t.Run("where two people had the page open", func(t *testing.T) {
+		t.Parallel()
+		service, _, id, letSave := typedAndLeft(t, "bob")
+		if person, err := readLastPerson(t.Context(), service.store.Pool, id); err != nil || person != nil {
+			t.Fatalf("the save is owed to %+v (%v), want no one of the two named, or nothing here is tested", person, err)
+		}
+		refused(t, service, id)
+		letSave()
+		settleCurrentGeneration(t, service, id)
 		requireRebuilt(t, service, id, typed)
 	})
 	t.Run("in a document that was opened again", func(t *testing.T) {
@@ -252,6 +271,116 @@ func TestARebuildClosesADocumentWhoseAgentsEditWaitsForItsSave(t *testing.T) {
 	})
 }
 
+func TestASaveHoldsItsDocumentOpenOnlyOnceItHasItsLock(t *testing.T) {
+	t.Parallel()
+	edited := func(t *testing.T) (*Service, string) {
+		t.Helper()
+		database := storetest.Open(t)
+		id := createDocuments(t, database, 1)[0]
+		service, _ := newIdleClockService(t, database)
+		openByRead(t, service, id)
+		editWithVersion(t, service, id, "An edit.")
+		return service, id
+	}
+	lockOwner := func(ctx context.Context, tx pgx.Tx, id string) error {
+		_, _, err := lockArtifactOwner(ctx, tx, id)
+		return err
+	}
+	t.Run("a save that waits for the rebuild's lock", func(t *testing.T) {
+		t.Parallel()
+		service, id := edited(t)
+		corruptStoredHistory(t, service.store, id)
+		saved := make(chan struct{})
+		err := joinedWrite(service, func(ctx context.Context) error {
+			tx, _ := txFromContext(ctx)
+			if err := lockOwner(ctx, tx, id); err != nil {
+				return err
+			}
+			go func() {
+				defer close(saved)
+				settleNow(service, id)
+			}()
+			storetest.WaitForLockWaiters(t, tx, 1)
+			_, _, err := service.RebuildDocument(ctx, id, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("rebuild the document whose save waits for the rebuild's lock: %v", err)
+		}
+		testwait.Receive(t, "the save to end after the rebuild", saved)
+		requireStoredAndRead(t, service, id, "Room cap probe.\n\nAn edit.\n")
+	})
+	t.Run("a save that has its lock", func(t *testing.T) {
+		t.Parallel()
+		service, id := edited(t)
+		saving, resume := make(chan struct{}, 1), make(chan struct{})
+		let := sync.OnceFunc(func() { close(resume) })
+		testcleanup.Add(t, let)
+		service.afterSettleLock = func(string) {
+			signal(saving)
+			<-resume
+		}
+		saved := make(chan struct{})
+		go func() {
+			defer close(saved)
+			settleNow(service, id)
+		}()
+		testwait.Receive(t, "the save to have its lock", saving)
+		if service.closeForRebuild(context.Background(), service.store.Pool, id, nil) {
+			t.Error("the document closed under a save that has its lock")
+		}
+		requireOpen(t, service, id, "under a save that has its lock")
+		let()
+		testwait.Receive(t, "the save to end", saved)
+		if !service.closeForRebuild(context.Background(), service.store.Pool, id, nil) {
+			t.Error("the document stays open for the rebuild after its save")
+		}
+	})
+	t.Run("a save that gets its lock while its document closes", func(t *testing.T) {
+		t.Parallel()
+		service, id := edited(t)
+		holder, err := service.store.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		unlock := sync.OnceFunc(func() { _ = holder.Rollback(context.Background()) })
+		testcleanup.Add(t, unlock)
+		if err := lockOwner(t.Context(), holder, id); err != nil {
+			t.Fatal(err)
+		}
+		saved := make(chan settleOutcome, 1)
+		go func() { saved <- settleAtOnce(context.Background(), service, id) }()
+		storetest.WaitForLockWaiters(t, holder, 1)
+		closing, letClose := holdCloses(t, service)
+		closed := make(chan bool, 1)
+		go func() { closed <- service.closeForRebuild(context.Background(), service.store.Pool, id, nil) }()
+		testwait.Receive(t, "the document to start its close", closing)
+		unlock()
+		if outcome := testwait.Receive(t, "the save to end beside the close", saved); !errors.Is(outcome.err, errRoomReplaced) {
+			t.Errorf("the save beside the close = %v, want it to stop with %v and start again", outcome.err, errRoomReplaced)
+		}
+		letClose()
+		if !testwait.Receive(t, "the close to end", closed) {
+			t.Error("the document stays open for the rebuild")
+		}
+	})
+}
+
+func TestARebuildRefusedBesideAnotherBuildLeavesAKeptDocumentOpen(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	id := createDocuments(t, database, 1)[0]
+	service, _ := newIdleClockService(t, database)
+	openByRead(t, service, id)
+	editWithVersion(t, service, id, "An edit.")
+	leave := registerProcess(t, database, service.buildCommit+"-next")
+	_, _, err := rebuildDocument(t, service, id, nil)
+	requireLiveRebuildRefusal(t, err, savedVersion(t, database, id), roomOtherBuild, askAfterDeploy)
+	requireOpen(t, service, id, "after the refused rebuild")
+	leave()
+	requireRebuilt(t, service, id, "Room cap probe.\n\nAn edit.\n")
+}
+
 func TestAWriteThatRebuiltPublishesNothingOfTheOldHistory(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -272,7 +401,7 @@ func TestAWriteThatRebuiltPublishesNothingOfTheOldHistory(t *testing.T) {
 		if _, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "end", Markdown: "More text."}}, editingAgent, nil); err != nil {
 			return err
 		}
-		_, err := rebuildAtCap(ctx, service, id, capRebuildEdit, func() {})
+		_, err := rebuildJoined(ctx, service, id, capRebuildEdit, func() {})
 		return err
 	}); err != nil {
 		t.Fatalf("write and rebuild in one transaction: %v", err)
@@ -332,7 +461,7 @@ func TestAnEditTakesRowsThatLandBetweenItsLoadAndItsLock(t *testing.T) {
 	openByRead(t, there, id)
 	head := storedHead(t, here.store, id)
 
-	loaded := loadBeforeLock(context.Background(), t, here, id, false)
+	loaded := loadBeforeLock(context.Background(), t, here, id)
 	editWithVersion(t, there, id, "Another server's edit.")
 	var landed int64
 	if err := here.store.Pool.QueryRow(context.Background(),
@@ -359,6 +488,25 @@ func TestAnEditTakesRowsThatLandBetweenItsLoadAndItsLock(t *testing.T) {
 	requireStoredAndRead(t, here, id, "First.\n\nSecond.\n\nAnother server's edit.\n\nThis edit.\n")
 }
 
+func TestAPageOfAKeptDocumentStartsWithTheTextOfAnotherServer(t *testing.T) {
+	t.Parallel()
+	here, there, id := onTwoServers(t, "First.\n")
+	live := openByRead(t, there, id)
+	editWithVersion(t, there, id, "An edit.")
+	editWithVersion(t, here, id, "Another server's edit.")
+	if !roomBehind(t, there, id) {
+		t.Fatal("the kept document holds the other server's edit already, so nothing here is tested")
+	}
+	admitSocket(t, newTestServer(t, there).URL, id, "a page of the kept document")
+	if there.srv.GetDoc(id) != live {
+		t.Error("the page closed the kept document")
+	}
+	const want = "First.\n\nAn edit.\n\nAnother server's edit.\n"
+	if text := liveMarkdownOf(t, there, id); text != want {
+		t.Errorf("the page starts with %q, want %q", text, want)
+	}
+}
+
 func TestATableEditIsCheckedAgainstTheRowsOfAnotherServer(t *testing.T) {
 	t.Parallel()
 	here, there, id := onTwoServers(t, "| Key | Value |\n| --- | --- |\n| commented | row |\n| plain | row |\n")
@@ -381,7 +529,7 @@ func TestATableEditIsCheckedAgainstTheRowsOfAnotherServer(t *testing.T) {
 	openByRead(t, there, id)
 	ops := []model.EditOp{{Op: "delete_row", Block: liveTree(t, here, id).Children[0].ID(), Index: []byte("1")}}
 
-	loaded := loadBeforeLock(context.Background(), t, here, id, true)
+	loaded := loadBeforeLock(context.Background(), t, here, id)
 	added, err := pmdoc.Parse("| Key | Value |\n| --- | --- |\n| added | row |\n")
 	if err != nil {
 		t.Fatalf("parse the row that the other server adds: %v", err)
@@ -436,11 +584,11 @@ func TestAnEditOfAReplacedDocumentIsNotRefusedAsReloading(t *testing.T) {
 				signal(reserved)
 				<-letClose
 			}
-			lane := runCatchUpLane(t, here)
+			runCatchUpLane(t, here)
 			testcleanup.Add(t, free)
 
-			loaded := loadBeforeLock(context.Background(), t, here, id, false)
-			lane.push(func(context.Context) { close(asked) })
+			loaded := loadBeforeLock(context.Background(), t, here, id)
+			here.catchUps.lane.push(func(context.Context) { close(asked) })
 			select {
 			case <-reserved:
 			case <-asked:
@@ -457,23 +605,6 @@ func TestAnEditOfAReplacedDocumentIsNotRefusedAsReloading(t *testing.T) {
 			requireStoredAndRead(t, here, id, replaced.want)
 		})
 	}
-}
-
-func runCatchUpLane(t *testing.T, service *Service) *roomSyncLane {
-	t.Helper()
-	lane := newRoomSyncLane(roomSyncHandler{})
-	service.catchUps.attach(lane)
-	ctx, stop := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		lane.run(ctx)
-	}()
-	testcleanup.Add(t, func() {
-		stop()
-		testwait.ReceiveInCleanup(t, "the catch-ups to stop", stopped)
-	})
-	return lane
 }
 
 func TestAnEditAfterAFailedCommitIsStoredAtItsFirstTry(t *testing.T) {
@@ -509,12 +640,11 @@ func TestAnEditAfterAFailedCommitIsStoredAtItsFirstTry(t *testing.T) {
 
 	answered := make(chan error, 1)
 	go func() {
-		loaded, release, err := service.LoadBeforeLock(ctx, id, false)
+		loaded, err := loadEdit(ctx, service, id)
 		if err != nil {
 			answered <- err
 			return
 		}
-		defer release()
 		answered <- applyAfterLoad(loaded, service, id, insertAtEnd("The second edit."), nil)
 	}()
 	select {
@@ -542,10 +672,7 @@ func TestAClientThatLeavesDuringItsEditFailsNoDocument(t *testing.T) {
 	defer leave()
 	here.catchUps.afterRead = func(string) { leave() }
 
-	_, release, err := here.LoadBeforeLock(client, id, false)
-	if err == nil {
-		release()
-	}
+	_, _ = loadEdit(client, here, id)
 	if client.Err() == nil {
 		t.Fatal("the edit read no rows of the other server, so nothing here is tested")
 	}
@@ -561,7 +688,7 @@ func TestACatchUpWaitsForNoConnectionOfAWaitingWrite(t *testing.T) {
 	t.Parallel()
 	here, there, id := onTwoServers(t, "First.\n")
 	instance := here.instanceOf(openByRead(t, here, id))
-	loaded := loadBeforeLock(context.Background(), t, here, id, false)
+	loaded := loadBeforeLock(context.Background(), t, here, id)
 	editWithVersion(t, there, id, "Another server's edit.")
 
 	pool := here.store.Pool
@@ -718,13 +845,9 @@ func TestAPageOnAKeptDocumentIsJudgedByTheNewSchema(t *testing.T) {
 	server := newTestServer(t, service)
 	edit := func(find, with string) error {
 		t.Helper()
-		loaded, release, err := service.LoadBeforeLock(t.Context(), id, false)
-		if err != nil {
-			t.Fatalf("the edit's load before the lock: %v", err)
-		}
-		defer release()
+		loaded := loadBeforeLock(t.Context(), t, service, id)
 		before := loads.loads.Load()
-		_, _, err = applyLoadedEdit(service, loaded, id, replaceOp(find, with), nil, func() {})
+		_, _, err := applyLoadedEdit(service, loaded, id, replaceOp(find, with), nil, func() {})
 		if under := loads.loads.Load() - before; under != 0 {
 			t.Errorf("the edit to %q loaded the document %d times under the lock, want none", with, under)
 		}

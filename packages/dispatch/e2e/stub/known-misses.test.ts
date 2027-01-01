@@ -162,18 +162,18 @@ describe("unknownMisses", () => {
 
   test("names a write whose body changed, and passes the body it was measured with", () => {
     const measured = {
-      body: `{"hit":"${document}"}`,
-      method: "POST",
-      url: `${origin}/api/v1/search-records/${document}/opened-hits`,
+      body: '{"version":2}',
+      method: "PUT",
+      url: `${origin}/api/v1/me/documents/${document}/read`,
     };
-    const hits = knownMisses({
+    const reads = knownMisses({
       project: "stub",
       request: requestKey(measured.method, measured.url, measured.body),
-      row: "a result opens its conversation",
+      row: "a document opens at its version",
     });
-    const changed = { ...measured, body: `{"hit":"${other}","extra":true}` };
-    expect(unknownMisses([measured], hits, "stub", "a result opens its conversation")).toEqual([]);
-    expect(unknownMisses([changed], hits, "stub", "a result opens its conversation")).toEqual([
+    const changed = { ...measured, body: '{"version":3}' };
+    expect(unknownMisses([measured], reads, "stub", "a document opens at its version")).toEqual([]);
+    expect(unknownMisses([changed], reads, "stub", "a document opens at its version")).toEqual([
       changed,
     ]);
   });
@@ -202,12 +202,12 @@ describe("unknownMisses", () => {
     const asks = knownMisses({
       project: "stub",
       request: `GET //stub/api/v1/issues/CORE-1/asks?document=${document}`,
-      row: "the Plan tab draws its tasks",
+      row: "the Plan view draws its tasks",
     });
     const same = { method: "GET", url: `${origin}/api/v1/issues/CORE-1/asks?document=${document}` };
     const another = { method: "GET", url: `${origin}/api/v1/issues/CORE-1/asks?document=${other}` };
-    expect(unknownMisses([same], asks, "stub", "the Plan tab draws its tasks")).toEqual([]);
-    expect(unknownMisses([another], asks, "stub", "the Plan tab draws its tasks")).toEqual([
+    expect(unknownMisses([same], asks, "stub", "the Plan view draws its tasks")).toEqual([]);
+    expect(unknownMisses([another], asks, "stub", "the Plan view draws its tasks")).toEqual([
       another,
     ]);
   });

@@ -1,11 +1,17 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "processes",
     srcs = [
+        "deregistration_nohooks.go",
+        "deregistration_testhooks.go",
         "legion_fence.go",
+        "nohooks.go",
         "operating_limits.go",
         "processes.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/processes",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -13,6 +19,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/oplimit",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -24,6 +31,7 @@ go_library(
 go_test(
     name = "processes_test",
     srcs = [
+        "deregistration_testhooks_test.go",
         "excerpt_registration_test.go",
         "heartbeat_rollback_cancellation_test.go",
         "keyword_registration_test.go",
@@ -33,6 +41,7 @@ go_test(
         "processes_test.go",
         "register_rollback_cancellation_test.go",
         "register_stop_mid_statement_test.go",
+        "session_recording_registration_test.go",
         "version_forms_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/processes/processes_test.tsv",
@@ -49,6 +58,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/testwait",

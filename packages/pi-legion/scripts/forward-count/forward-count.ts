@@ -2,15 +2,12 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type {
-  Comment,
-  IssueCoverage,
-  IssueSteps,
-  MessageRead,
-  StepRecord,
-} from "@legion/contracts";
+import type { Comment, IssueCoverage, MessageRead, StepRecord } from "@legion/contracts";
+import type { PageOfStepTask, StepTask } from "@legion/contracts/dispatch-api-v2";
 import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import { everyRow } from "@legion/contracts/whole-list";
 import { bearerCredential } from "@legion/envoy-client/bearer";
+import { listMoved } from "@legion/envoy-client/dispatch-http";
 import {
   mapLimit,
   ProductionDispatch,
@@ -1202,7 +1199,7 @@ export async function collect(args: CollectArgs): Promise<void> {
     const phaseSteps = new Map<string, { issue: string; task: string; record: StepRecord }>();
     const reads = await mapLimit(issues, 8, async (issue) => {
       try {
-        return await dispatch.get<IssueSteps>(`/api/v1/issues/${issue.key}/steps`);
+        return { issue: issue.key, tasks: await issueStepTasks(dispatch, issue.key) };
       } catch (error) {
         cannotRead(project, `the steps of ${issue.key} did not answer: ${messageOf(error)}`);
         return null;
@@ -1210,7 +1207,7 @@ export async function collect(args: CollectArgs): Promise<void> {
     });
     for (const read of reads) {
       if (read === null) continue;
-      for (const task of read.tasks ?? []) {
+      for (const task of read.tasks) {
         const steps = task.steps ?? [];
         for (const record of steps) {
           if (record.kind !== "retro" && record.kind !== "merge") continue;
@@ -1466,6 +1463,16 @@ export function buildReturnLine(
   };
 }
 
+function issueStepTasks(dispatch: DispatchReader, issue: string): Promise<StepTask[]> {
+  const route = ["api", "v2", "issues", issue, "step-tasks"];
+  return everyRow<StepTask>(
+    ({ limit, offset }) =>
+      dispatch.get<PageOfStepTask>(`/${route.join("/")}?limit=${limit}&offset=${offset}`),
+    ({ task }) => task,
+    listMoved(route)
+  );
+}
+
 async function issueEvents(dispatch: DispatchReader, issue: string): Promise<EventRead[]> {
   const events: EventRead[] = [];
   const limit = 200;
@@ -1517,7 +1524,7 @@ export async function headOf(
 ): Promise<string | null> {
   if (record.report !== null && record.report !== "") {
     try {
-      const handoff = await dispatch.get<{ body: string }>(`/api/v1/handoffs/${record.report}`);
+      const handoff = await dispatch.get<{ body: string }>(`/api/v2/handoffs/${record.report}`);
       const report: unknown = JSON.parse(handoff.body);
       const head = isObject(report) ? report.head : undefined;
       if (typeof head === "string" && COMMIT_ID_PATTERN.test(head)) return head;
