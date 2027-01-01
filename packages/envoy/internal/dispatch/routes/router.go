@@ -1338,3 +1338,7 @@ func writeSignInRefusedPage(w http.ResponseWriter, host, email, next string, rea
 </body></html>
 `, message, html.EscapeString("/auth/start?next="+url.QueryEscape(next)))
 }
+
+func PlantedControl() int { return len(plantedWords) }
+
+var plantedWords = "planted"
