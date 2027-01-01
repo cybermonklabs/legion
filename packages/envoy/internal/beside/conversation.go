@@ -176,11 +176,16 @@ func (c *Conversation) TakeBack(id string) bool {
 	return true
 }
 
-// Forget offers a message no more. The launcher can have it already.
-func (c *Conversation) Forget(id string) {
+// Forget offers a message no more, and answers whether it did: one that is on its way to the launcher stays. The
+// launcher can have the message already.
+func (c *Conversation) Forget(id string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if e := c.entry(id); e != nil && e.state == sending {
+		return false
+	}
 	c.open = slices.DeleteFunc(c.open, func(e *entry) bool { return e.ID == id })
+	return true
 }
 
 func (c *Conversation) entry(id string) *entry {

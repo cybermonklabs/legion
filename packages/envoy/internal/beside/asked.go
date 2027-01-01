@@ -258,8 +258,7 @@ func (l *link) cutOff(why error) bool {
 
 func (l *link) served() {
 	l.elsewhere = time.Time{}
-	if cutOff := l.wants().CutOff; cutOff != "" {
-		l.forget(cutOff)
+	if cutOff := l.wants().CutOff; cutOff != "" && l.forget(cutOff) {
 		l.tellPath("Messages from Envoy come into this conversation again. For a time none came, because Envoy refused this session.", false)
 	}
 }

@@ -184,7 +184,7 @@ type link struct {
 	sources  func() json.RawMessage
 	put      func(Message, func(refused string))
 	takeBack func(message string) bool
-	forget   func(message string)
+	forget   func(message string) bool
 	changed  chan struct{}
 
 	early atomic.Bool

@@ -110,6 +110,7 @@ func TestAMessageOnItsWayIsNotTakenBack(t *testing.T) {
 	r.Put(Message{ID: "news", Blocks: textBlocks("text of news"), Quiet: true}, func(string) {})
 	h.awaitAsked(1)
 	require.False(t, r.TakeBack("news"))
+	require.False(t, r.Forget("news"))
 }
 
 // The model may have read it, although the launcher holds it back now.
@@ -926,7 +927,7 @@ func TestAForgottenMessageIsNotOfferedAgain(t *testing.T) {
 		defer r.mu.Unlock()
 		return r.entry("loss").refused > 0
 	})
-	r.Forget("loss")
+	require.True(t, r.Forget("loss"))
 	h.mu.Lock()
 	delete(h.refuses, "loss")
 	h.mu.Unlock()

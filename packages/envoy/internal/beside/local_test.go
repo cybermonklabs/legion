@@ -693,7 +693,7 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 				*told = append(*told, m)
 			}
 		},
-		takeBack: func(string) bool { return false }, forget: func(string) {}, mail: NewMail(MailConfig{}),
+		takeBack: func(string) bool { return false }, forget: func(string) bool { return true }, mail: NewMail(MailConfig{}),
 	}
 	l.begin()
 	l.asked.Instance = ownInstance
@@ -743,13 +743,16 @@ func TestTheAgentHearsOnceThatItsMailIsOnAnotherPath(t *testing.T) {
 				require.Contains(t, l.fault(), reason)
 
 				refused = ""
-				forgotten := ""
-				l.forget = func(id string) { forgotten += id }
+				forgotten, out := "", false
+				l.forget = func(id string) bool { forgotten = id; return out }
+				require.NoError(t, l.register(t.Context()))
+				require.Len(t, *told, 2*lost+1, "the refusal can come after the news of its end")
+				out = true
 				_, err := l.registerAsked(t.Context(), nil)
 				require.NoError(t, err)
 				require.NoError(t, l.register(t.Context()))
 				require.Len(t, *told, 2*lost+2)
-				require.Equal(t, (*told)[2*lost].ID, forgotten, "the refusal can come after the news of its end")
+				require.Equal(t, (*told)[2*lost].ID, forgotten)
 				require.True(t, (*told)[2*lost+1].Quiet)
 				require.Contains(t, text((*told)[2*lost+1]), "Messages from Envoy come into this conversation again")
 			}
