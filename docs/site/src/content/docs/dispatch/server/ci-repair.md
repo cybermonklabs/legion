@@ -142,18 +142,20 @@ A receipt whose copy the stream has not accepted (`copy_seq` 0) has no exact cop
 A copy-first listener stores its receipt only once the stream accepts the copy, so it stores none for a copy that the stream never accepts, and the read after a recorded lane gap (`need` 12) reads the status that the gap holds.
 Such a receipt leaves that read as it is: need 12 leaves out only a context whose uncovered receipt has an exact copy sequence, and the reads after a gap wait only for the copy of such a receipt.
 An answer of that read that holds the status version the receipt names, or a newer one, settles the receipt, as no boundary can reach a copy that never entered the stream.
-An answer of the receipt's own second names no status ID, so, as for every status receipt, it does not settle the receipt: the context reads `ci_copy_not_applied` until a redelivery or an operator's `ci-backfill --statuses-only` run settles it.
+An answer of an earlier second than the receipt's status does not settle it, as for every status receipt: the context reads `ci_copy_not_applied` until a redelivery or an operator's `ci-backfill --statuses-only` run settles it.
 That answer is kept apart from the receipt's copy boundary (`answered_without_copy`), and it counts only while no copy is accepted.
 When the stream later accepts a copy of the receipt's delivery, as after a redelivery, the receipt takes that copy's sequence as its own, as the receipt of a copy-first listener names it, and owes the copy: a claim or an answer that reached only the receipt's lower bound does not reach the copy, so need 12 leaves its context out again until the copy is applied or the loss pass answers it.
+A receipt that names only a lower bound never lowers the sequence of a row that holds an exact copy, also when the intake applies it after the copy's receipt.
+A receipt row of another copy stream refuses the receipts of the same delivery only where its answer reached its exact copy: a row with no accepted copy refuses nothing, since main holds no receipt for such a copy.
 The loss pass reads a receipt-first row as soon as its range is ready, as it reads every other row.
 It does not wait for the copy intake to apply a copy that the stream still holds: such an early read costs at most one more request.
 GitHub matches status contexts without case, so an unanswered status receipt also withholds a stored status whose context matches the receipt's without case.
 A receipt of a commit status names that status's `created_at` and GitHub id (`status_created_at`, `status_id`), and a read settles it only where its answer holds a status of that context, spelled as the receipt spells it, that GitHub created at or after that time: a read whose boundary reaches the receipt began after the listener took the delivery, but GitHub's list can still answer the status held before it.
-A status of the receipt's own second settles it only with an id at or above the receipt's.
+A status of the receipt's own second settles it, except one with a lower id where the answer and the receipt both name an id: GitHub answers a read with the context's newest status, so a read begun after the delivery answers an older status only from a stale copy of its data, and GitHub documents no order among the statuses of one second.
 The loss repair reads commit statuses through GitHub's GraphQL ([Lost commit statuses](#lost-commit-statuses)).
-Its answer holds the current status's creation time and no numeric status ID, so it settles a versioned receipt only when that receipt names an earlier second.
+Its answer holds the current status's creation time and no numeric status ID, so it settles a versioned receipt that names the same second or an earlier one.
 A `RepairBodyOmitted` answer begun at or after the marker can clear it and update the status under the held ID when GitHub returns the same second without an ID.
-Receipt settlement still requires a newer second or a sufficient numeric ID.
+Receipt settlement refuses only an answer that holds an older status.
 A read whose request never went out gives its claim back, so its receipt stays owed ([How it reads](#how-it-reads)).
 A sent read keeps its claim through its copy boundary, including when its answer leaves a receipt unsettled.
 Another version of the same context within that boundary cannot trigger another read.
@@ -169,7 +171,7 @@ The database moves the answer of a receipt row that names a status version only 
 Such a Dispatch can still claim the row, and its claim would keep the row out of every loss scan, so a claim written outside such a transaction is marked as not this release's (`claim_versioned` false).
 A pass gives a fresh `claimed_at` to such a claim when its lease has ended (`claimed_at` is `infinity`), its row names a status version, and `ci_repair_outbox` holds no answer for it.
 The pass then frees it like any other lapsed claim, after `CIRepairClaimLease` (30 minutes), and moves its loss cursors back, so the row is read again.
-A `ci-backfill --statuses-only` answer can settle a same-second receipt when it names a sufficient status ID and its copy boundary reaches the receipt in the same copy stream incarnation.
+A `ci-backfill --statuses-only` answer can settle a receipt that an older answer left unsettled when its copy boundary reaches the receipt in the same copy stream incarnation.
 
 A loss range is ready for its reads once Dispatch has applied every receipt stored up to a time at or after it observed the range (phase `ready` or `finished`, with a receipt stream incarnation): the receipt durable's acknowledgement floor and the intake's position reach the receipt stream's last receipt, and the stream still holds receipts from the range's earliest copy on.
 A range covers the lane gaps it holds only when the receipt ledger also proves that coverage, which Dispatch records in `receipt_ledger_covered_at`; the reads never wait for it.
@@ -398,6 +400,7 @@ A read whose object request never went out, its first request refused or a redir
 A claim records when its write ran (`claimed_at`, the database's `clock_timestamp()`, so a claim that waited on the object's lock starts its lease when it took the lock) and the boundary of the claim that time belongs to (`lease_through`).
 It also records the earliest time the claim's read answer can have been stored (`answer_after`): for a claim this release takes, the same clock reading as `claimed_at`, and none where that time is unknown.
 A receipt that inherits a claim takes its boundary, its time, `lease_through` and `answer_after` together from one receipt of the object, the one with the greatest boundary, so a claim's boundary never meets another claim's time.
+A new receipt of a status also takes the answer of the object's receipt with the greatest answered boundary whose answer holds no status older than the one the new receipt names (`answered_through` with its answered status), as main's receipt takes every answer of its context.
 The read stores GitHub's answer in `ci_repair_outbox`, unless GitHub answered with a server error, in the transaction that ends the claim's lease (`claimed_at` becomes `infinity`), and only then publishes it; it deletes the row once the broker has stored the answer.
 The claim then stays for as long as the receipt is kept, so an object that GitHub answers with 404, or with more than the client reads, is not read again.
 Each pass first publishes the answers the outbox still holds, oldest first, until none is left or a quarter of the pass's time is over, which it checks after every 50, under the message ids they were stored with, which the notification stream's 72-hour duplicate window keeps to one copy, and logs `dispatch ci loss recovery: published a stored answer` for each.

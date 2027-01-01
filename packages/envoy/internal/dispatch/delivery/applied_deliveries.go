@@ -156,8 +156,9 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 						and sibling.kind = 'status'
 						and (sibling.repo, sibling.head_sha, sibling.kind, sibling.object_id, sibling.context, sibling.attempt) =
 							(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt)
-						and (d.answered_status_created_at, d.answered_status_id) >=
-							(sibling.status_created_at, coalesce(sibling.status_id, 0))))
+						and (d.answered_status_created_at > sibling.status_created_at
+							or (d.answered_status_created_at = sibling.status_created_at and (sibling.status_id is null
+								or d.answered_status_id is null or sibling.status_id <= d.answered_status_id)))))
 		)
 		select count(*) from removed`, before, receiptBefore).Scan(&pruned); err != nil {
 		return 0, err

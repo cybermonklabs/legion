@@ -19,8 +19,8 @@ body: |-
   acknowledgements and no delivery limit, whose acknowledgement floor never passed a receipt the
   intake did not commit (`ci_receipt_commits`, `ack_unproved_at`) and whose commit ledger starts
   before the stream's first retained receipt (`ledger_from`; after an upgrade, create the receipt
-  durable again or wait out its 72-hour retention), and a receipt of a delivery the repair answered in another copy stream adds no
-  debt. The window evidence stamp reads the same gap end (`ci_lane_gap_to`), and a merge-window
+  durable again or wait out its 72-hour retention), and a receipt of a delivery the repair answered through its copy in another copy stream adds no
+  debt (a row with no accepted copy refuses nothing). The window evidence stamp reads the same gap end (`ci_lane_gap_to`), and a merge-window
   view stamped with a gap end later than the live one is not current, so a covered range that moves
   the gap end back makes the window read the head again. A range whose coverage starts or stops
   clearing its gaps marks every open head owed. Until the stream accepts a copy of a delivery, its
@@ -29,7 +29,9 @@ body: |-
   sequence. The row also keeps the exact sequence of the delivery's copy (`copy_seq`): the one the
   `copy_accepted` receipt names, or one a receipt without the `receipt_first` mark names; a row
   that named no accepted copy takes that sequence as its own when it learns it, as a copy-first
-  listener's receipt names it. A loss range's membership, order and cursor use that exact copy
+  listener's receipt names it, and a receipt that names only a lower bound never lowers an exact
+  copy. A new status receipt takes the answer of its object's row whose answer holds no status older
+  than its own, as main's receipt takes every answer of its context. A loss range's membership, order and cursor use that exact copy
   sequence (`ci_receipt_exact_copy_seq`), and the loss pass reads every uncovered receipt whose
   exact copy lies in the range as soon as the range is ready, as it reads every other row. The
   loss pass never reads a receipt whose delivery has no accepted copy. Such a receipt leaves the
@@ -40,11 +42,12 @@ body: |-
   no longer apply its copy it is set aside: `envoy_dispatch_ci_oldest_unread_head_seconds` and
   `envoy_dispatch_ci_receipts_set_aside` place each receipt at its exact copy, as the repair does. A
   receipt matched to a stored status context without case withholds that status, and a
-  status receipt is settled only by an answer holding a status of the context created at or after
-  the `status_created_at` the receipt names, and for a status of that same second only by one with
-  an id at or above the receipt's. The loss repair reads commit statuses with GraphQL.
-  If the answer names a status of the same second, the receipt stays unanswered until an applied
-  delivery or answer with sufficient version evidence covers it. An id-less read of a stored
+  status receipt is settled by an answer holding a status of the context created at or after
+  the `status_created_at` the receipt names; for a status of that same second only a lower id, where
+  both ids are known, leaves it unsettled. The loss repair reads commit statuses with GraphQL, whose
+  answer names no id. An answer holding an older status, which a read begun after the delivery gets
+  only from a stale copy of GitHub's data, leaves the receipt unanswered until an applied delivery
+  or a newer answer covers it. An id-less read of a stored
   status's second, other than a body-omitted marker's own repair read at or after the marker,
   replaces nothing, whatever position its read began at; it never clears the marker, which dropped
   its status's id. The

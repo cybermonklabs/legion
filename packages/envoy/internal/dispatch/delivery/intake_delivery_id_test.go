@@ -340,9 +340,9 @@ func TestCIReceiptPruneKeepsProofOfAnOwedReceiptInAnotherEpoch(t *testing.T) {
 			t.Fatalf("retained answer proofs = %v, %v; want %v", got, err, want)
 		}
 	}
-	checkPruned([]string{"newer-second", "sufficient-ID"})
+	checkPruned([]string{"absent-ID", "newer-second", "sufficient-ID"})
 	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect, applied_at)
-		values ('newer-second','ci_status',$1), ('sufficient-ID','ci_status',$1)`, now); err != nil {
+		values ('newer-second','ci_status',$1), ('sufficient-ID','ci_status',$1), ('absent-ID','ci_status',$1)`, now); err != nil {
 		t.Fatal(err)
 	}
 	checkPruned(nil)

@@ -77,16 +77,13 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	err := tx.QueryRow(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
 			received_at, claimed_through, answered_through, receipt_seq, raw_stream, claimed_at, lease_through, answer_after,
-			status_created_at, status_id, claim_versioned, copy_seq)
-		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12, $13, held.claimed_at,
-			held.lease_through, held.answer_after, $14, $15, held.versioned, $16
+			status_created_at, status_id, claim_versioned, copy_seq, answered_status_created_at, answered_status_id)
+		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, coalesce(answer.through, 0), $12, $13, held.claimed_at,
+			held.lease_through, held.answer_after, $14, $15, held.versioned, $16, answer.status_created_at, answer.status_id
 		from (
 			select coalesce(max(c.claimed_through), 0) as claimed, max(c.claimed_at) as claimed_at,
 				max(c.lease_through) as lease_through, max(c.answer_after) as answer_after,
-				coalesce(bool_or(c.claim_versioned), false) as versioned,
-				coalesce((select max(answered_through) from ci_receipt_debts where repo = $1 and head_sha = $3
-					and kind = $4 and object_id = $5 and context = $6 and attempt = $7 and stream_epoch = $9
-					and raw_stream = $13 and `+sameStatusVersion+`), 0) as answered
+				coalesce(bool_or(c.claim_versioned), false) as versioned
 			from (
 				select claimed_through, claimed_at, lease_through, answer_after, claim_versioned
 				from ci_receipt_debts where repo = $1 and head_sha = $3 and kind = $4 and object_id = $5
@@ -95,6 +92,14 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 				limit 1
 			) c
 		) held
+		left join lateral (
+			select answered_through as through, answered_status_created_at as status_created_at, answered_status_id as status_id
+			from ci_receipt_debts where repo = $1 and head_sha = $3 and kind = $4 and object_id = $5
+				and context = $6 and attempt = $7 and stream_epoch = $9 and raw_stream = $13 and answered_through > 0
+				and `+receiptInheritsAnswer+`
+			order by answered_through desc, answered_status_created_at desc nulls last, answered_status_id desc nulls last
+			limit 1
+		) answer on true
 		where `+receiptStoreGuards+`
 		on conflict do nothing
 		returning claimed_through`,
@@ -142,15 +147,36 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 // $14 (status_created_at) and $15 (status_id), or names none where those are null.
 const sameStatusVersion = `(status_created_at, coalesce(status_id, 0)) is not distinct from ($14::timestamptz, coalesce($15::bigint, 0))`
 
+// statusAnswerNotOlder is the version rule of a status receipt's answer, in SQL over the status the
+// receipt names (created at, id) and the newest status of its context that the answer holds: the
+// answer settles the receipt unless its status is older. A status of an earlier second is older; at
+// the receipt's own second only a lower id is, where both ids are known. GitHub creates a status with
+// the time of its creation and answers a read with the context's newest status, so a read begun after
+// the delivery answers an older status only from a stale copy of its data; an answer of the same
+// second is the receipt's status or one GitHub made with it, and a GraphQL answer names no id.
+func statusAnswerNotOlder(receiptAt, receiptID, answerAt, answerID string) string {
+	return `(` + receiptAt + ` < ` + answerAt + ` or (` + receiptAt + ` = ` + answerAt + ` and (` +
+		receiptID + ` is null or ` + answerID + ` is null or ` + receiptID + ` <= ` + answerID + `)))`
+}
+
+// receiptInheritsAnswer matches a row of the object whose answer a new receipt of applyReceipt takes, as
+// main's receipt takes every answer of its context: any row where the new receipt names no status version,
+// since every answer settles such a receipt (finishReceipt), a row of the same version, and a row whose
+// answer does not hold a status older than the new receipt's (statusAnswerNotOlder).
+var receiptInheritsAnswer = `($14::timestamptz is null or ` + sameStatusVersion + ` or (answered_status_created_at is not null and ` +
+	statusAnswerNotOlder("$14::timestamptz", "$15::bigint", "answered_status_created_at", "answered_status_id") + `))`
+
 // receiptStoreGuards refuse a receipt whose delivery the intake already applied, or whose delivery a
-// receipt row of another stream epoch already answered (for a status receipt, one that names a
-// status version, where this one names one too).
+// receipt row of another stream epoch already answered through its copy (for a status receipt, one
+// that names a status version, where this one names one too). A row with no accepted copy (copy_seq 0)
+// refuses nothing: its answer reached only a lower bound, and main holds no receipt for such a copy.
 const receiptStoreGuards = `not exists (
 			select 1 from applied_deliveries a where a.delivery_id = $8 and a.effect = 'ci_' || $4
 				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
 			and not exists (
 				select 1 from ci_receipt_debts o where o.repo = $1 and o.head_sha = $3 and o.kind = $4 and o.object_id = $5
 					and o.context = $6 and o.attempt = $7 and o.delivery_guid = $8 and o.stream_epoch <> $9
+					and ci_receipt_exact_copy_seq(o.copy_seq, o.raw_seq) is not null
 					and o.raw_seq <= o.answered_through and (o.status_created_at is not null or $14::timestamptz is null))`
 
 // receiptLearnsVersion is true where a second receipt of a row's delivery names the status version
@@ -159,25 +185,20 @@ const receiptStoreGuards = `not exists (
 const receiptLearnsVersion = `(d.status_created_at is null and $12::timestamptz is not null)`
 
 // receiptAnswerProvesVersion is true where the row's answer (finishReceipt's answered_status_*)
-// already holds the learned status version or a newer one, as finishReceipt's version rule reads an
-// answer: a newer second, or the same second with a status ID at or above the learned one.
-const receiptAnswerProvesVersion = `(d.answered_through >= d.raw_seq and d.answered_status_created_at is not null
-	and (d.answered_status_created_at > $12::timestamptz or (d.answered_status_created_at = $12::timestamptz
-		and d.answered_status_id is not null and coalesce($13::bigint, 0) <= d.answered_status_id)))`
+// holds no status older than the learned version, as finishReceipt's version rule reads an answer
+// (statusAnswerNotOlder).
+var receiptAnswerProvesVersion = `(d.answered_through >= d.raw_seq and d.answered_status_created_at is not null and ` +
+	statusAnswerNotOlder("$12::timestamptz", "$13::bigint", "d.answered_status_created_at", "d.answered_status_id") + `)`
 
 // receiptReopens is true where the learned version leaves the row owed: its answer was of no known
-// version, or of an older one, or of the version's own second without the status ID that proves it.
-const receiptReopens = `(` + receiptLearnsVersion + ` and not ` + receiptAnswerProvesVersion + `)`
+// version, or of an older one.
+var receiptReopens = `(` + receiptLearnsVersion + ` and not ` + receiptAnswerProvesVersion + `)`
 
 // receiptReleasesClaim is true where a reopened row's answer gives its claim back, so a later read
-// can prove the version: an answer of no known version or of another second than the learned one.
-// An answer from the version's own second that lacks the status ID keeps its claim: a read of the
-// context answers from that second again, and finishReceipt's rule refuses that answer as it refused
-// this one, so a read could prove nothing more and the row stays unanswered, as it would had its
-// first receipt named the version. A row with no answer yet keeps its claim too: the claim's read
-// is still to answer, and finishReceipt judges that answer by the learned version.
-const receiptReleasesClaim = `(` + receiptReopens + ` and d.answered_through >= d.raw_seq
-	and d.answered_status_created_at is distinct from $12::timestamptz)`
+// can prove the version: its answer held no known version or an older status than the learned one,
+// and a read of the context answers its newest status. A row with no answer yet keeps its claim: the
+// claim's read is still to answer, and finishReceipt judges that answer by the learned version.
+var receiptReleasesClaim = `(` + receiptReopens + ` and d.answered_through >= d.raw_seq)`
 
 // receiptOpensToTheScan is true where the learned version leaves a row that holds neither a claim
 // nor an answer: the loss scan that checked it checked a row of no version, so it checks it again.
@@ -188,12 +209,24 @@ const receiptOpensToTheScan = `(` + receiptLearnsVersion + ` and d.claimed_throu
 // copy-first listener names it: the lower bound it held was no copy's, so a claim or an answer that
 // reached only the bound does not reach the copy, and a need-12 answer kept apart
 // (answered_without_copy) no longer counts.
-const receiptCopyAccepted = `(coalesce(d.copy_seq, -1) = 0 and ci_receipt_exact_copy_seq($14::bigint, $9) is not null)`
+const receiptCopyAccepted = `(coalesce(d.copy_seq, -1) = 0 and ` + receiptNamedCopy + ` is not null)`
+
+// receiptNamedCopy is the exact copy sequence that learnReceipt's receipt names ($14 copy_seq, $9
+// raw_sequence), null where it names only a lower bound.
+const receiptNamedCopy = `ci_receipt_exact_copy_seq($14::bigint, $9)`
+
+// receiptRawSeq is the sequence a row takes from learnReceipt's receipt. A row or a receipt that names
+// an exact copy gives the row the lowest exact copy either names, as a copy-first listener's receipts
+// name them; a receipt that names only a lower bound then moves nothing, so a first receipt applied
+// after the copy's never lowers it (the intake can apply a first receipt handed back after a later
+// attempt's). Between lower bounds alone the row keeps the lowest.
+const receiptRawSeq = `(case when ci_receipt_exact_copy_seq(d.copy_seq, d.raw_seq) is not null or ` + receiptNamedCopy + ` is not null
+		then least(ci_receipt_exact_copy_seq(d.copy_seq, d.raw_seq), ` + receiptNamedCopy + `) else least(d.raw_seq, $9) end)`
 
 // learnReceipt applies a second receipt of a copy-stream delivery whose row applyReceipt's insert did
 // not store, under the object's lock, as the claims of the loss pass take it: the copy's lower bound
-// moves down (raw_seq), the copy's own sequence fills in (copy_seq) and becomes the row's sequence
-// where the row named no copy (receiptCopyAccepted), the status version is learned, and a row whose
+// moves down (raw_seq) until an exact copy is known and then takes the lowest exact copy (receiptRawSeq),
+// the copy's own sequence fills in (copy_seq), the status version is learned, and a row whose
 // answer does not prove the learned version is owed again (receiptReopens), giving back its claim
 // only where a later read could prove more (receiptReleasesClaim). The guards are applyReceipt's.
 func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64, object lanerepair.Object, r *contracts.GitHubCIReceipt,
@@ -205,9 +238,9 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 		return Applied{}, err
 	}
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts d
-		set raw_seq = case when `+receiptCopyAccepted+` then ci_receipt_exact_copy_seq($14::bigint, $9) else least(d.raw_seq, $9) end,
-			receipt_seq = case when `+receiptCopyAccepted+` or $9 < d.raw_seq then $10 else d.receipt_seq end,
-			copy_seq = coalesce(least(ci_receipt_exact_copy_seq(d.copy_seq, d.raw_seq), ci_receipt_exact_copy_seq($14::bigint, $9)), 0),
+		set raw_seq = `+receiptRawSeq+`,
+			receipt_seq = case when `+receiptRawSeq+` <> d.raw_seq then $10 else d.receipt_seq end,
+			copy_seq = coalesce(least(ci_receipt_exact_copy_seq(d.copy_seq, d.raw_seq), `+receiptNamedCopy+`), 0),
 			status_created_at = coalesce(d.status_created_at, $12::timestamptz),
 			status_id = coalesce(d.status_id, $13::bigint),
 			answered_through = case when `+receiptReopens+` then 0 else d.answered_through end,
@@ -227,6 +260,7 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 			and not exists (
 				select 1 from ci_receipt_debts o where o.repo = $1 and o.head_sha = $2 and o.kind = $3 and o.object_id = $4
 					and o.context = $5 and o.attempt = $6 and o.delivery_guid = $7 and o.stream_epoch <> $8
+					and ci_receipt_exact_copy_seq(o.copy_seq, o.raw_seq) is not null
 					and o.raw_seq <= o.answered_through and (o.status_created_at is not null or $12::timestamptz is null))
 			and ($9 < d.raw_seq or `+receiptLearnsVersion+`
 				or (coalesce($14::bigint, 0) > 0 and d.copy_seq is distinct from $14::bigint)
@@ -332,8 +366,8 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 					else answered_status_id end
 			where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 				and stream_epoch = $7 and answered_through < $8 and greatest(raw_seq, coalesce(copy_seq, 0)) <= $8
-				and (status_created_at is null or ($15::timestamptz is not null and (status_created_at < $15 or
-					(status_created_at = $15 and $16::bigint is not null and coalesce(status_id, 0) <= $16))))
+				and (status_created_at is null or ($15::timestamptz is not null and `+
+			statusAnswerNotOlder("status_created_at", "status_id", "$15::timestamptz", "$16::bigint")+`))
 				and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or
 					(raw_stream = $11 and $12 and exists (select 1 from ci_event_positions
 						where durable = $13 and worker = 0 and stream_epoch = $7)))`,
@@ -353,8 +387,8 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 			where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 				and stream_epoch = $7 and raw_stream = $10 and copy_seq = 0 and not answered_without_copy
 				and answered_through < raw_seq
-				and status_created_at is not null and $8::timestamptz is not null and (status_created_at < $8 or
-					(status_created_at = $8 and $9::bigint is not null and coalesce(status_id, 0) <= $9))
+				and status_created_at is not null and $8::timestamptz is not null and `+
+			statusAnswerNotOlder("status_created_at", "status_id", "$8::timestamptz", "$9::bigint")+`
 				and exists (select 1 from ci_event_positions where durable = $11 and worker = 0 and stream_epoch = $7)`,
 			r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, newest, newestID,
 			cievidence.CopiesStream, copyPositionKey(cievidence.CopiesStream))

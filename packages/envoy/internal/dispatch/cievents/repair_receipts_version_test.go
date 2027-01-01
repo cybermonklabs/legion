@@ -354,13 +354,15 @@ func (rig *versionRig) pass() {
 }
 
 // A loss repair asks GraphQL for the named context once. An answer from the receipt's own second
-// lacks the numeric status ID needed to settle it. An older answer also leaves the receipt open.
-// Both sent reads keep their claims across later passes. A context absent from the first REST page
-// still settles on a later GraphQL status with one request.
+// settles it, though it names no numeric status id, as main's answer does: GitHub answers the
+// context's newest status, and the receipt names the status GitHub delivered. An answer older than
+// that status, which a read begun after the delivery gets only from a stale copy of GitHub's data,
+// leaves the receipt open, and the sent read keeps its claim across later passes, so that path costs
+// no second request. A context absent from the first REST page still settles on a later GraphQL
+// status with one request.
 // Mutants: a REST list read before GraphQL (ci/z costs two requests; fails); releasing the claim
-// after an older answer (ci/y costs more than one request; fails); settling a same-second receipt
-// on an ID-less answer (ci/x reads whole before the backfill, with no ci_copy_not_applied, since the
-// read after the gap proves its status; fails).
+// after an older answer (ci/y costs more than one request; fails); leaving a same-second receipt
+// unsettled on an ID-less answer (ci/x reads ci_copy_not_applied; fails).
 func TestTheLossRepairReadsEachStatusContextOnce(t *testing.T) {
 	t.Parallel()
 	rig := newVersionRig(t)
@@ -413,12 +415,12 @@ func TestTheLossRepairReadsEachStatusContextOnce(t *testing.T) {
 		if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 1 || rest != 0 {
 			t.Errorf("ci/x sent %d GraphQL and %d REST reads, want one GraphQL read", graphQL, rest)
 		}
-		if r := rig.row("tie-x"); r.answered >= r.raw || r.claimed < r.raw {
-			t.Errorf("ci/x holds %+v, want a claimed and unanswered receipt of status 102", r)
+		if r := rig.row("tie-x"); r.answered < r.raw {
+			t.Errorf("ci/x holds %+v, want the receipt of status 102 answered by the answer of its own second", r)
 		}
 		head := readHead(t, rig.pool, testRepo, readerSHA)
-		if !slices.ContainsFunc(head.Touching("ci/x"), func(gap Gap) bool { return gap.Reason == GapCICopyNotApplied }) {
-			t.Errorf("ci/x reads gaps %+v, want %s while the receipt of status 102 is unanswered", head.Touching("ci/x"), GapCICopyNotApplied)
+		if slices.ContainsFunc(head.Touching("ci/x"), func(gap Gap) bool { return gap.Reason == GapCICopyNotApplied }) {
+			t.Errorf("ci/x reads gaps %+v, want no %s once the answer of its own second settles the receipt", head.Touching("ci/x"), GapCICopyNotApplied)
 		}
 	})
 
@@ -443,6 +445,77 @@ func TestTheLossRepairReadsEachStatusContextOnce(t *testing.T) {
 			t.Errorf("GraphQL naming a later status of ci/z left the receipt of status 301 unanswered: %+v", r)
 		}
 	})
+}
+
+// GitHub gives each status the time it creates it and answers a read with the context's newest status,
+// so a read begun after a delivery answers the delivered status or a later one. This test plays one
+// context's statuses in the order GitHub creates them, 101 and 102 in one second and 103 a second later,
+// with a receipt naming each, and reads each receipt's context with the statuses GitHub holds: after the
+// delivery (a current read) or from a copy of its data taken before the delivery (a stale read). Each
+// receipt costs one GraphQL query over three passes, as main's does. No current read answers a status
+// older than its receipt's, and every one settles the receipt, so an older answer comes only from a stale
+// read. A stale read of the receipt's own second settles it too, as the answer names no id; one of an
+// earlier second leaves the receipt owed under the read's claim.
+// Mutants: an answer of the receipt's own second without an id settling nothing (the current reads of 102
+// leave it owed; fails); an older answer settling the receipt (the stale reads of 103 settle it; fails).
+func TestOnlyAStaleReadAnswersAStatusOlderThanItsReceipt(t *testing.T) {
+	t.Parallel()
+	type status struct {
+		id    int64
+		at    time.Time
+		state string
+	}
+	created := []status{{101, stamp(50), "pending"}, {102, stamp(50), "failure"}, {103, stamp(51), "success"}}
+	rig := newVersionRig(t)
+	holds := map[string][]status{}
+	rig.graphQLAt = func(context string) string {
+		seen := holds[context]
+		newest := seen[len(seen)-1]
+		return statusContextAt(context, newest.state, newest.at)
+	}
+	type read struct {
+		context string
+		named   status
+		stale   bool
+	}
+	var reads []read
+	for k, named := range created {
+		for held := 1; held <= len(created); held++ {
+			context := fmt.Sprintf("ci/%d-over-%d", named.id, created[held-1].id)
+			holds[context] = created[:held]
+			reads = append(reads, read{context, named, held <= k})
+			rig.receipt(context, context, 5, named.at, named.id, true)
+		}
+	}
+	var staleOlder int
+	for _, r := range reads {
+		newest := holds[r.context][len(holds[r.context])-1]
+		older := newest.at.Before(r.named.at)
+		if older && !r.stale {
+			t.Fatalf("a read of %s after the delivery of status %d answers the older status %d", r.context, r.named.id, newest.id)
+		}
+		if older {
+			staleOlder++
+		}
+		before := rig.graphQL.Load()
+		debt := rig.debt(r.context).receiptDebt
+		for pass := 1; pass <= 3; pass++ {
+			if err := rig.read(debt); err != nil {
+				t.Fatalf("pass %d of the repair of %s: %v", pass, r.context, err)
+			}
+			rig.intake()
+		}
+		if sent := rig.graphQL.Load() - before; sent != 1 {
+			t.Errorf("the repair of %s sent %d GraphQL queries over three passes, want one, as main sends", r.context, sent)
+		}
+		if row := rig.row(r.context); (row.answered >= row.raw) == older {
+			t.Errorf("the receipt of status %d read over status %d (stale %t) holds %+v, want it settled %t",
+				r.named.id, newest.id, r.stale, row, !older)
+		}
+	}
+	if staleOlder != 2 {
+		t.Errorf("control: %d stale reads answered a status older than their receipt's, want the 2 reads of 103 over 101 and 102", staleOlder)
+	}
 }
 
 // A receipt stored before its copy, whose copy the stream never accepted (the publish failed), has
@@ -508,8 +581,9 @@ func TestAStatusContextClaimPreventsAnotherReadWithinItsBoundary(t *testing.T) {
 	}
 }
 
-// The one context answer settles each receipt it proves within the read's copy boundary.
-// A receipt from the answer's own second, another context, or beyond that boundary stays open.
+// The one context answer settles each receipt it proves within the read's copy boundary, also the
+// receipt of the answer's own second, since the GraphQL answer names no id. A receipt of another
+// context or beyond that boundary stays open.
 func TestOneStatusContextAnswerSettlesTheVersionsItProves(t *testing.T) {
 	t.Parallel()
 	rig := newVersionRig(t)
@@ -527,12 +601,12 @@ func TestOneStatusContextAnswerSettlesTheVersionsItProves(t *testing.T) {
 	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 1 || rest != 0 {
 		t.Errorf("the repair sent %d GraphQL and %d REST reads for ci/z, want one GraphQL read", graphQL, rest)
 	}
-	for _, delivery := range []string{"older", "newer"} {
+	for _, delivery := range []string{"older", "newer", "tie"} {
 		if r := rig.row(delivery); r.answered < r.raw {
 			t.Errorf("one answer proving %s left its receipt unanswered: %+v", delivery, r)
 		}
 	}
-	for _, delivery := range []string{"tie", "other-context", "after-boundary"} {
+	for _, delivery := range []string{"other-context", "after-boundary"} {
 		if r := rig.row(delivery); r.answered >= r.raw {
 			t.Errorf("the answer settled %s without evidence: %+v", delivery, r)
 		}
@@ -662,13 +736,12 @@ func TestAVersionLearntBeforeTheClaimsAnswerCostsNoRead(t *testing.T) {
 }
 
 // A second receipt of a delivery that names the status version its row lacked costs no GitHub read
-// when the row's answer came from that version's own second: a read of the context answers from that
-// second again, without the status ID that would prove the version, so it could settle nothing. The
-// row learns the version and is owed again, as it would be had its first receipt named the version,
-// and keeps the claim of the read that answered it, so the passes after it send what they send without
-// the second receipt.
-// Mutant: the claim given back with the answer (the next pass reads ci/x again, one request more;
-// fails).
+// when the row's answer came from that version's own second: that answer holds no older status (the
+// GraphQL answer names no id), so the row learns the version and keeps its answer, as it would had its
+// first receipt named the version, and the passes after it send what they send without the second
+// receipt.
+// Mutant: an answer of the version's own second without an id taken as no proof (the row is owed
+// again; fails).
 func TestASameEpochReceiptNamingTheAnsweredStatusVersionReadsNothingMore(t *testing.T) {
 	t.Parallel()
 	tie := stamp(50)
@@ -703,8 +776,8 @@ func TestASameEpochReceiptNamingTheAnsweredStatusVersionReadsNothingMore(t *test
 	if with != without {
 		t.Errorf("the passes after a receipt naming status 102 of the answer's second sent %d GitHub requests, want %d as without it", with, without)
 	}
-	if r := rig.row("learned"); r.answered >= r.raw || r.claimed < r.raw {
-		t.Errorf("the row that learned status 102 holds %+v, want it unanswered under the claim of the read that answered it", r)
+	if r := rig.row("learned"); r.answered < r.raw {
+		t.Errorf("the row that learned status 102 holds %+v, want it answered by the answer of that status's second", r)
 	}
 	var created *time.Time
 	var id *int64
@@ -1145,10 +1218,10 @@ func TestTwoReceiptsOfADeliveryAppliedAtOnceLeaveOneRowWithBoth(t *testing.T) {
 // A status receipt stored before its copy, whose copy the stream never accepted (copy_seq 0), is in no loss
 // range, and a copy-first listener stores no receipt for such a copy. The status that a recorded gap holds is
 // read once after the gap, by need 12, as it is read where no receipt stands, and the reads end. An answer that
-// holds the receipt's status version settles the receipt, so the status is whole; an answer older than that
-// version, or one of the receipt's own second with no status id (a GraphQL answer names none), leaves the
-// context at ci_copy_not_applied, with no second read. The answer covers no copy, so a redelivery's receipt in a
-// replaced copy stream is stored. When a redelivery's copy is then accepted, the row takes that copy's sequence
+// holds the receipt's status version settles the receipt, so the status is whole, also one of the receipt's own
+// second with no status id (a GraphQL answer names none); an answer older than that version, which only a stale
+// read gives, leaves the context at ci_copy_not_applied, with no second read. The answer covers no copy, so a
+// redelivery's receipt in a replaced copy stream is stored. When a redelivery's copy is then accepted, the row takes that copy's sequence
 // and owes the copy, as a copy-first listener's receipt would, and the next gap reads nothing while the copy is
 // owed. Mutants: need 12 leaves out the context of every uncovered receipt (no read; fails); need 12's answer
 // settles no receipt ("the answer holds the receipt's version" fails); the need-12 answer still counts once a
@@ -1164,7 +1237,7 @@ func TestAStatusReceiptWhoseCopyWasNeverAcceptedIsReadOnceAfterAGap(t *testing.T
 	}{
 		{"the answer holds the receipt's version", time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), true},
 		{"the answer is older than the receipt's version", time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC), false},
-		{"the answer is of the receipt's own second, with no id", time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC), false},
+		{"the answer is of the receipt's own second, with no id", time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC), true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1256,4 +1329,112 @@ func TestTheReadsAfterAGapOweNothingToAReceiptWithNoAcceptedCopy(t *testing.T) {
 		t.Fatalf("a day of passes read the status %d times, want it asked again and again", n)
 	}
 	s.wantPass("24 hours after the start", s.after(day), nil, []string{"INFO started 1", "ERROR ended 1"})
+}
+
+// statusReceiptRaw is a receipt of the status delivery on context ci/x of readerSHA in the copy stream of
+// epoch, naming the copy's lower bound rawSeq (its accepted sequence where accepted) and the status created
+// at created with id.
+func statusReceiptRaw(t *testing.T, delivery string, epoch int64, rawSeq, receiptSeq uint64, created time.Time, id int64, accepted bool) Raw {
+	t.Helper()
+	marks := ""
+	if accepted {
+		marks = `,"copy_accepted":true`
+	}
+	payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"status","context":"ci/x",`+
+		`"raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"receipt_first":true%s,"status_created_at":%q,"status_id":%d}`,
+		readerSHA, cievidence.CopiesStream, rawSeq, epoch, marks, created.UTC().Format(time.RFC3339), id)
+	raw := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: delivery,
+		Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.failure", Payload: payload,
+		DedupeKey: contracts.GitHubCIReceiptDedupeKey(delivery)}, 900, receiptSeq)
+	raw.Stream = cievidence.ReceiptsStream
+	return raw
+}
+
+// A status receipt takes the answer that a row of its context holds where that answer holds no status older
+// than the receipt's, as main's receipt takes every answer of its context. Copy A of status 1 is lost and a
+// need-11 read answers it through sequence 10 with a status of a later second than status 2; the receipt of
+// status 2, whose copy is 5, reaches the intake after that answer and is answered through 10, so it holds
+// nothing. The receipt of status 3, newer than the answer, takes nothing and stays owed.
+// Mutants: only a row of the same version gives its answer (the receipt of status 2 stays owed; fails);
+// every row gives its answer (the receipt of status 3 is answered; fails).
+func TestAStatusReceiptTakesTheAnswerThatHoldsItsStatus(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	if _, err := pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt,
+			delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, copy_seq, status_created_at, status_id,
+			claimed_through, answered_through, answered_status_created_at)
+		values ('octo-org/octo-repo', 1, $1, 'status', 0, 'ci/x', 0, 'lost-a', 700, 3, now(), 1, $2, 3, $3, 101, 10, 10, $4)`,
+		readerSHA, cievidence.CopiesStream, stamp(10), stamp(30)); err != nil {
+		t.Fatal(err)
+	}
+	owed := func(delivery string) (int64, bool) {
+		t.Helper()
+		var answered int64
+		var uncovered bool
+		if err := pool.QueryRow(ctx, `select answered_through, exists (select from ci_receipt_uncovered u where u.delivery_guid = $1)
+			from ci_receipt_debts where delivery_guid = $1`, delivery).Scan(&answered, &uncovered); err != nil {
+			t.Fatalf("read the receipt of %s: %v", delivery, err)
+		}
+		return answered, uncovered
+	}
+	for _, raw := range []Raw{
+		statusReceiptRaw(t, "status-2", 700, 5, 2, stamp(20), 102, true),
+		statusReceiptRaw(t, "status-3", 700, 6, 3, stamp(40), 103, true),
+	} {
+		if r := applyCommitted(t, pool, NewRegistry(), raw)[0]; r.Refused != "" || r.Parked != "" {
+			t.Fatalf("apply the receipt at %d: %+v", raw.StreamSeq, r)
+		}
+	}
+	if answered, uncovered := owed("status-2"); answered != 10 || uncovered {
+		t.Errorf("the receipt of status 2 holds answered through %d, uncovered %t; want the answer through 10, covered", answered, uncovered)
+	}
+	if answered, uncovered := owed("status-3"); answered != 0 || !uncovered {
+		t.Errorf("the receipt of status 3 holds answered through %d, uncovered %t; want no answer, owed", answered, uncovered)
+	}
+}
+
+// A receipt of a delivery that a row of another copy stream answered through its copy adds no debt. A row
+// whose copy the stream never accepted (copy_seq 0) refuses nothing, also when a need-11 answer reached its
+// lower bound: main holds no receipt for such a copy, so after a drained replacement of the copy stream the
+// redelivery's receipts are stored, as main stores its receipt, and need 12 leaves the context out while
+// the new copy is owed.
+// Mutants: the guard reads a row with no accepted copy (the redelivery of never-copied adds no row; fails);
+// the guard reads no row (the redelivery of copied adds a row; fails).
+func TestOnlyARowAnsweredThroughItsCopyRefusesAReceiptInAReplacedStream(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	for _, row := range []struct {
+		delivery string
+		copySeq  int64
+	}{{"never-copied", 0}, {"copied", 4}} {
+		if _, err := pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt,
+				delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, copy_seq, status_created_at, status_id,
+				claimed_through, answered_through, answered_status_created_at)
+			values ('octo-org/octo-repo', 1, $1, 'status', 0, 'ci/x', 0, $2, 700, 4, now(), 1, $3, $4, $5, 101, 10, 10, $6)`,
+			readerSHA, row.delivery, cievidence.CopiesStream, row.copySeq, stamp(10), stamp(30)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seq := uint64(0)
+	for _, delivery := range []string{"never-copied", "copied"} {
+		for _, accepted := range []bool{false, true} {
+			seq++
+			raw := statusReceiptRaw(t, delivery, 701, 2, seq, stamp(10), 101, accepted)
+			if r := applyCommitted(t, pool, NewRegistry(), raw)[0]; r.Refused != "" || r.Parked != "" {
+				t.Fatalf("apply the receipt of %s at epoch 701: %+v", delivery, r)
+			}
+		}
+	}
+	for delivery, want := range map[string]int{"never-copied": 1, "copied": 0} {
+		var rows int
+		if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where delivery_guid = $1 and stream_epoch = 701`, delivery).
+			Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		if rows != want {
+			t.Errorf("the redelivery of %s in the replaced copy stream has %d rows, want %d", delivery, rows, want)
+		}
+	}
 }

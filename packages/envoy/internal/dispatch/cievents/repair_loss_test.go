@@ -852,11 +852,12 @@ func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 // names it, and opens again to the loss scan where the scan passed it over. A claim and an answer
 // that reached only the debt's lower bound (here through 4, as a debt inherits them from a repair of
 // another copy of the object) do not reach the copy, so a ready loss range that holds the copy lists
-// and claims it. Before that receipt the range lists nothing of the delivery.
+// and claims it. A first receipt that the intake applies after the copy's names only a lower bound
+// and moves nothing. Before that receipt the range lists nothing of the delivery.
 // Mutants: the unmarked receipt refused on a debt with no accepted copy (the debt keeps no copy and
 // the range lists nothing; fails); the copy taken and the scan's mark kept (the range lists nothing;
 // fails); the debt keeps its lower bound 4 (the claim and the answer through 4 cover it, and the
-// range lists nothing; fails).
+// range lists nothing; fails); a late first receipt lowers the bound to 4 (fails).
 func TestAnEarlierListenersReceiptGivesADebtWithNoAcceptedCopyItsCopy(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -900,6 +901,17 @@ func TestAnEarlierListenersReceiptGivesADebtWithNoAcceptedCopyItsCopy(t *testing
 	}
 	if rawSeq != 6 || copySeq != 6 || checked {
 		t.Fatalf("after the earlier listener's receipt of copy 6 the debt holds bound %d, copy %d (-1 for none named), scanned %t; want bound 6, copy 6, open to the scan",
+			rawSeq, copySeq, checked)
+	}
+	// The intake can apply a first receipt after the copy's receipt, as one handed back and delivered
+	// again is. It names only a lower bound, so it moves nothing.
+	apply(markedReceipt(t, 91, "rolled", 700, 4, 3, 900, storedBeforeCopy))
+	if err := pool.QueryRow(ctx, `select raw_seq, coalesce(copy_seq, -1), recovery_checked from ci_receipt_debts where delivery_guid = 'rolled'`).
+		Scan(&rawSeq, &copySeq, &checked); err != nil {
+		t.Fatal(err)
+	}
+	if rawSeq != 6 || copySeq != 6 || checked {
+		t.Fatalf("after a late first receipt naming 4 the debt holds bound %d, copy %d, scanned %t; want bound 6, copy 6, open to the scan",
 			rawSeq, copySeq, checked)
 	}
 	listed := page()
