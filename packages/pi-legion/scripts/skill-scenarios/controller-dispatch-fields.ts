@@ -278,7 +278,8 @@ const SCOPED_BODY = [
       [under("task_wait", "attempt binding_id task_key team_run"), "references to other records"],
       ["task_wait.session", "attribution or recipients"],
       ["deadline task_wait.wake_at", "timestamps and cursors"],
-      ["disposition", "state or routing tags (received or superseded)"]
+      ["disposition", "state or routing tags (received or superseded)"],
+      ["task_wait.end_reason", "state or routing tags (deadline, matched, interrupted or agent_ended)"]
     ),
   },
   {
@@ -378,10 +379,16 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/deploys"],
       ["POST", "/api/v2/deploys"],
     ]),
-    fields: exclusions([
-      "config_fingerprint image_digest",
-      "the deployed build's image and configuration identifiers",
-    ]),
+    fields: exclusions(
+      [
+        "config_fingerprint image_digest",
+        "the deployed build's image and configuration identifiers",
+      ],
+      [
+        "apply_receipt.adopts apply_receipt.archive_digest apply_receipt.origin_repository_id apply_receipt.record_key apply_receipt.run_attempt apply_receipt.run_id",
+        "the Apply receipt's workflow run identifiers, record key, archive digest and adopted deploy id, not person-written prose",
+      ]
+    ),
   },
   {
     match: routes([["PATCH", "/api/v2/me/marks"]]),
