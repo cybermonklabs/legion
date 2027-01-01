@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import { useCallback, useState } from "react";
-import { Dialog, DialogPopup, type DialogPopupProps } from "./index";
+import { Dialog, DialogPopup, type DialogPopupProps, EarlyDialogPopup } from "./index";
 
 function classesOf(props: Partial<DialogPopupProps>): string[] {
   const view = render(
@@ -26,6 +26,24 @@ test("the top placement spans the width under 1280 px and caps it above", () => 
 test("a card near the top keeps its width and its corners at every size", () => {
   const card = classesOf({ placement: "top-card", width: "sm" });
   expect(card).toEqual(expect.arrayContaining(["top-20", "max-w-sm", "rounded-lg"]));
+});
+
+test("a flush dialog has no space inside its frame, drawn with Base UI or before it", () => {
+  const early = (flush: boolean): string[] => {
+    const view = render(
+      <EarlyDialogPopup aria-label="Rename" flush={flush} onPressBackdrop={() => undefined}>
+        <button type="button">Save</button>
+      </EarlyDialogPopup>
+    );
+    const drawn = screen.getByRole("dialog", { name: "Rename" }).className.split(/\s+/);
+    view.unmount();
+    return drawn;
+  };
+  expect([classesOf({}).includes("p-4"), early(false).includes("p-4")]).toEqual([true, true]);
+  expect([classesOf({ flush: true }).includes("p-4"), early(true).includes("p-4")]).toEqual([
+    false,
+    false,
+  ]);
 });
 
 test("a dialog whose owner draws again keeps its popup's ref", () => {

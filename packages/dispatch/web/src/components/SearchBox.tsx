@@ -1,10 +1,10 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { SearchField } from "@legion/design/ui";
-import type { KeyboardEvent, ReactNode, Ref } from "react";
+import { PaletteScope, SearchField } from "@legion/design/ui";
+import type { ChangeEvent, KeyboardEvent, ReactNode, Ref } from "react";
 
-import { bgTransparent, focusWithinBorder, hasFocusVisibleRing, pageField } from "../theme/classes";
-import { borderTransparent, focusVisibleRing, inputClasses, kbdHint } from "../theme/shell-classes";
-import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from "./control-names";
+import { bgTransparent, focusWithinBorder, hasFocusVisibleRing } from "../theme/classes";
+import { borderTransparent, inputClasses, kbdHint } from "../theme/shell-classes";
+import { CONTROL, type ControlSize, controlSidePadding } from "./control-names";
 import { useTooltips } from "./tooltips";
 
 export interface SearchBoxProps {
@@ -51,8 +51,6 @@ export function SearchBox({
   value,
 }: SearchBoxProps): ReactNode {
   const tooltips = useTooltips();
-  const colours = tooltips ? `${inputClasses(true)} ${focusVisibleRing}` : pageField;
-  const own = `block min-w-0 rounded-lg border text-sm text-ellipsis outline-none focus-visible:ring-2 ${controlPadding[size]} ${colours}`;
   const drives =
     combobox === undefined
       ? {}
@@ -62,62 +60,40 @@ export function SearchBox({
           "aria-expanded": combobox.expanded,
           role: "combobox" as const,
         };
-  const wrapped = inBar || hint !== undefined;
-  const hintRoom = hint === undefined ? "" : ` ${SEARCH_HINT_ROOM}`;
-  const boxClass = inBar
-    ? `bar-search-input block border ${borderTransparent} ${bgTransparent} text-sm text-ellipsis outline-none ${controlSidePadding[size]}${hintRoom}`
-    : wrapped
-      ? `${own} w-full${hintRoom}`
-      : `${own} ${className ?? (beside ? "flex-1" : "w-full")}`;
   const cap = !tooltips || maxLength === null ? undefined : `At most ${maxLength} characters`;
-  const title = !tooltips || value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`;
-  if (tooltips && !wrapped && className === undefined && size === "comfortable") {
+  const field = {
+    "data-control": CONTROL.searchBox,
+    "data-testid": testId,
+    maxLength: maxLength === null ? undefined : maxLength,
+    onBlur,
+    onChange: (event: ChangeEvent<HTMLInputElement>) => onChange(event.target.value),
+    onKeyDown,
+    placeholder,
+    ref,
+    title: !tooltips || value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`,
+    value,
+    ...drives,
+  };
+  if (!inBar) {
     return (
-      <SearchField
-        beside={beside}
-        data-control={CONTROL.searchBox}
-        data-testid={testId}
-        hidden={hidden}
-        label={label}
-        maxLength={maxLength === null ? undefined : maxLength}
-        onBlur={onBlur}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={onKeyDown}
-        placeholder={placeholder}
-        ref={ref}
-        title={title}
-        value={value}
-        {...drives}
-      />
+      <PaletteScope name={tooltips ? null : "page"}>
+        <SearchField {...field} beside={beside} hidden={hidden} label={label} size={size} />
+      </PaletteScope>
     );
   }
-  const box = (
-    <input
-      aria-keyshortcuts={hint}
-      aria-label={label}
-      className={boxClass}
-      data-control={CONTROL.searchBox}
-      data-testid={testId}
-      hidden={wrapped ? undefined : hidden}
-      maxLength={maxLength === null ? undefined : maxLength}
-      onBlur={onBlur}
-      onChange={(event) => onChange(event.target.value)}
-      onKeyDown={onKeyDown}
-      placeholder={placeholder}
-      ref={ref}
-      title={title}
-      type="search"
-      value={value}
-      {...drives}
-    />
-  );
-  if (!wrapped) return box;
-  const frame = inBar
-    ? `bar-control block self-center rounded-lg border has-focus-visible:ring-2 ${focusWithinBorder} ${inputClasses(true)} ${hasFocusVisibleRing}`
-    : "relative block min-w-0";
   return (
-    <span className={`${frame}${className === undefined ? "" : ` ${className}`}`} hidden={hidden}>
-      {box}
+    <span
+      className={`bar-control block self-center rounded-lg border has-focus-visible:ring-2 ${focusWithinBorder} ${inputClasses(true)} ${hasFocusVisibleRing}${className === undefined ? "" : ` ${className}`}`}
+      hidden={hidden}
+    >
+      {/* biome-ignore lint/plugin/native-control: the field of a control row takes the row's height, as the row's buttons do (.bar-control in styles.css): a frame of 28 px with a mouse and 36 px by touch, with a field of 44 px inside it to press; the shared SearchField draws its own frame */}
+      <input
+        {...field}
+        aria-keyshortcuts={hint}
+        aria-label={label}
+        className={`bar-search-input block border ${borderTransparent} ${bgTransparent} text-sm text-ellipsis outline-none ${controlSidePadding[size]}${hint === undefined ? "" : ` ${SEARCH_HINT_ROOM}`}`}
+        type="search"
+      />
       {}
       {hint === undefined ? null : (
         <span

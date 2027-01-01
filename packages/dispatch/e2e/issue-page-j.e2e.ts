@@ -2590,7 +2590,7 @@ test("the Outline sheet list makes no unnamed Tab stop @firefox", async ({ brows
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await outlineControl(page).click();
-    const list = outlineSheet(page).locator(":scope > div.overflow-y-auto");
+    const list = outlineSheet(page).locator(":scope > div > div.overflow-y-auto");
     await expect(list, "the Outline sheet's list box is not drawn").toBeVisible();
     await expect(
       list.getByTestId("issue-three-things"),

@@ -14,6 +14,7 @@ import { holdPageModal } from "./page-modal";
 
 export type EarlyDialogPopupProps = ComponentPropsWithRef<"div"> & {
   backdrop?: DialogBackdrop;
+  flush?: boolean;
   hidden?: boolean;
   onPressBackdrop: () => void;
   placement?: DialogPlacement;
@@ -25,6 +26,7 @@ export function EarlyDialogPopup({
   backdrop,
   children,
   className,
+  flush,
   hidden = false,
   onPressBackdrop,
   placement,
@@ -52,7 +54,7 @@ export function EarlyDialogPopup({
         children: (
           <ModalPortal.Provider value={{ container: undefined }}>{children}</ModalPortal.Provider>
         ),
-        className: `${dialogLook(placement, width)} ${className ?? ""}`,
+        className: `${dialogLook(placement, width, flush)} ${className ?? ""}`,
         hidden,
         ref: popupRef,
         role: "dialog",

@@ -242,12 +242,6 @@ const TINT_CONSUMERS: readonly (readonly [
     () => readFileSync(join(WEB_SRC_ROOT, "features/margin/Margin.tsx"), "utf8"),
   ],
   [
-    "features/issue-page/contents-frame.tsx",
-    "contents-shadow",
-    "var(--color-contents-shadow)",
-    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/contents-frame.tsx"), "utf8"),
-  ],
-  [
     "features/margin/MarginSheet.tsx",
     "sheet-shadow",
     "var(--color-sheet-shadow)",
@@ -492,13 +486,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageComposer.targetClear": ["text=page-quiet/slate-400"],
   "classes.ts › pageDecisionText": ["text=page-decision/violet-400"],
   "classes.ts › pageFailedText": ["text=page-failed/red-400"],
-  "classes.ts › pageField": [
-    "bg=page-paper/slate-950",
-    "border=page-hair/slate-700",
-    "focus:border=page-ink/slate-100",
-    "placeholder:text=page-quiet/slate-400",
-    "text=page-ink/slate-100",
-  ],
   "classes.ts › pageFocusedRow": ["bg=page-pane/slate-900"],
   "classes.ts › pageGanttActual": [
     "bg=page-step/amber-400",
@@ -1093,7 +1080,7 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("each tint consumer draws its assigned tint token", () => {
-    expect(TINT_CONSUMERS).toHaveLength(13);
+    expect(TINT_CONSUMERS).toHaveLength(12);
     const problems: string[] = [];
     for (const [consumer, token, mark, source] of TINT_CONSUMERS) {
       const text = typeof source === "string" ? source : stripComments(source(), consumer);

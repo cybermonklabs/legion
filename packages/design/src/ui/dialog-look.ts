@@ -51,7 +51,8 @@ export function dialogBackdropLook(backdrop: DialogBackdrop | undefined): string
 
 export function dialogLook(
   placement: DialogPlacement = "center",
-  width: DialogWidth = "md"
+  width: DialogWidth = "md",
+  flush: boolean = false
 ): string {
-  return `fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} ${widthOf(placement, width)} overflow-y-auto border-border bg-surface p-4 text-text`;
+  return `fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} ${widthOf(placement, width)} overflow-y-auto border-border bg-surface ${flush ? "" : "p-4"} text-text`;
 }

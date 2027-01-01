@@ -138,6 +138,7 @@ export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "final
   backdrop?: DialogBackdrop;
   className?: string;
   container?: PortalContainer;
+  flush?: boolean;
   keepMounted?: boolean;
   placement?: DialogPlacement;
   width?: DialogWidth;
@@ -147,6 +148,7 @@ export function DialogPopup({
   backdrop,
   className,
   container,
+  flush,
   keepMounted,
   placement,
   width,
@@ -170,7 +172,7 @@ export function DialogPopup({
           if (!modal) stopPopupKey(event);
         }}
         ref={popupRef}
-        className={`${dialogLook(placement, width)} ${className ?? ""}`}
+        className={`${dialogLook(placement, width, flush)} ${className ?? ""}`}
       >
         <ModalPortal.Provider value={{ container }}>{children}</ModalPortal.Provider>
       </BaseDialog.Popup>
