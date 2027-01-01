@@ -1238,6 +1238,18 @@ What each part is for:
   write for the daemon's user; the daemon must be a member of the pane user's own group, the
   state a pane reads is given that group, and boot refuses to start while that user can read one
   of the daemon's keys.
+  A pane carries the pane user's `HOME`, `USER` and `LOGNAME`, and none of the daemon account's own
+  names: `TMPDIR`, `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GOCACHE`, `GOMODCACHE`,
+  `BUN_INSTALL_CACHE_DIR` and every `XDG_*` are dropped, since each names a resource of the
+  daemon's user that the pane user cannot use.
+  `pane_env` may set `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GOCACHE`, `GOMODCACHE`,
+  `BUN_INSTALL_CACHE_DIR` and any `XDG_*` name for the pane user, but not `TMPDIR`: the dynamic
+  linker drops `TMPDIR` from the environment of the pane's own `sudo`, a set-user-ID program,
+  before sudo runs, so no value written there reaches a pane, and the boot and
+  `legion config check` refuse it as a name sudo dropped.
+  A pane with no `TMPDIR` makes its temporary files under `/tmp`, and one with none of the three
+  cache names keeps Go's and bun's caches under the pane user's own home, where each puts them by
+  default; an operator who shares a cache among panes names it in `pane_env`.
 - **`runtime.kubernetes.session_store`** is required, and must name a store that keeps every
   pod's Oh My Pi conversation in a database, with that store's key. There are two:
   `postgres`, whose `session_dsn_secret` names the key of the providers Secret
