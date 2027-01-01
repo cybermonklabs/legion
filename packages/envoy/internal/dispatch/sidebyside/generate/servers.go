@@ -32,7 +32,7 @@ func (h serverLog) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h serverLog) Handle(ctx context.Context, record slog.Record) error {
-	keep := h.fault || record.Level >= slog.LevelWarn
+	keep := h.fault || record.Level >= slog.LevelWarn || record.Message == "dispatch: request"
 	record.Attrs(func(attr slog.Attr) bool {
 		keep = keep || serverFault(attr)
 		return !keep
