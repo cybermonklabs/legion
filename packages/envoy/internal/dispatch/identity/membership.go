@@ -43,7 +43,7 @@ type Membership struct {
 // address also holds a passkey account, the membership stands no longer than that passkey's own
 // confirmation (confirm).
 func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, error) {
-	_, left, _, err := m.confirm(ctx, email, false, false)
+	_, left, err := m.confirm(ctx, email, false, false, nil)
 	return left, err
 }
 
@@ -51,45 +51,43 @@ func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, 
 // and confirms as Confirm does. It answers the moment the membership's confirmation ends, on the
 // Membership's Clock, so that a caller who waited on it counts none of the wait twice.
 func (m *Membership) ConfirmUntilCanceled(ctx context.Context, email string) (time.Time, error) {
-	until, _, _, err := m.confirm(ctx, email, true, false)
+	until, _, err := m.confirm(ctx, email, true, false, nil)
 	return until, err
 }
 
-// confirm answers when email's membership's confirmation ends, how much of it is left at the
-// moment it answers, and whether it confirmed again in a refresh (asked the issuer or rechecked a
-// passkey, or joined another request's refresh) rather than from the rows it read alone. Each read
-// and recheck dates the end of its confirmation from before it began, so that a slow recheck of one
-// of an address's methods cannot carry another method's earlier answer past that answer's end: where
-// the earliest end has come by the time the last recheck answers, confirm reads and rechecks once
-// more, and refuses where that answer has ended too.
-func (m *Membership) confirm(ctx context.Context, email string, cancelWait, passkeySession bool) (until time.Time, left time.Duration, refreshed bool, err error) {
+// confirm answers when email's membership's confirmation ends, and how much of it is left at the
+// moment it answers. Each read and recheck dates the end of its confirmation from before it began,
+// so that a slow recheck of one of an address's methods cannot carry another method's earlier answer
+// past that answer's end: where the earliest end has come by the time the last recheck answers,
+// confirm reads and rechecks once more, and refuses where that answer has ended too. beforeRefresh,
+// where it is not nil, runs before each refresh (an ask of the issuer, a passkey recheck, or a join
+// of another request's), and its error refuses without the refresh.
+func (m *Membership) confirm(ctx context.Context, email string, cancelWait, passkeySession bool, beforeRefresh func(context.Context) error) (time.Time, time.Duration, error) {
 	for range 2 {
-		var again bool
-		until, again, err = m.confirmUntil(ctx, email, cancelWait, passkeySession)
-		refreshed = refreshed || again
+		until, err := m.confirmUntil(ctx, email, cancelWait, passkeySession, beforeRefresh)
 		if err != nil {
-			return time.Time{}, 0, refreshed, err
+			return time.Time{}, 0, err
 		}
-		if left = until.Sub(m.now()); left > 0 {
-			return until, left, refreshed, nil
+		if left := until.Sub(m.now()); left > 0 {
+			return until, left, nil
 		}
 	}
-	return time.Time{}, 0, refreshed, fmt.Errorf("%w: the membership's confirmation ended before its recheck answered", ErrSignInUnavailable)
+	return time.Time{}, 0, fmt.Errorf("%w: the membership's confirmation ended before its recheck answered", ErrSignInUnavailable)
 }
 
-func (m *Membership) confirmUntil(ctx context.Context, email string, cancelWait, passkeySession bool) (time.Time, bool, error) {
+func (m *Membership) confirmUntil(ctx context.Context, email string, cancelWait, passkeySession bool, beforeRefresh func(context.Context) error) (time.Time, error) {
 	readAt := m.now()
 	membership, found, err := m.People.Membership(ctx, email)
 	if err != nil {
-		return time.Time{}, false, err
+		return time.Time{}, err
 	}
 	// A passkey member holds no refresh token; the shared refresh confirms them by their passkey.
 	passkey := passkeySession || membership.RefreshToken == ""
 	if !found || (passkey && (!membership.PasskeyConfirmed || m.Passkeys == nil)) {
-		return time.Time{}, false, ErrNoIdentity
+		return time.Time{}, ErrNoIdentity
 	}
 	if passkey {
-		return m.confirmOnce(ctx, email, cancelWait, true, readAt, passkeyLeft(membership))
+		return m.confirmOnce(ctx, email, cancelWait, true, readAt, passkeyLeft(membership), beforeRefresh)
 	}
 	// A Google confirmation says nothing of the same address's passkey invitation. While the address
 	// holds a passkey account, each of its sign-ins, with the command-bar grants and push subscriptions
@@ -98,28 +96,32 @@ func (m *Membership) confirmUntil(ctx context.Context, email string, cancelWait,
 	// address, within the hour whether or not the sweep (Passkeys.SweepUninvited) kept up, and a recheck
 	// that fails refuses.
 	var passkeyUntil time.Time
-	var rechecked bool
 	if m.holdsPasskey(membership) {
-		if passkeyUntil, rechecked, err = m.confirmOnce(ctx, email, cancelWait, true, readAt, passkeyLeft(membership)); err != nil {
-			return time.Time{}, rechecked, err
+		if passkeyUntil, err = m.confirmOnce(ctx, email, cancelWait, true, readAt, passkeyLeft(membership), beforeRefresh); err != nil {
+			return time.Time{}, err
 		}
 	}
-	until, refreshed, err := m.confirmOnce(ctx, email, cancelWait, false, readAt, m.timeLeft(membership))
+	until, err := m.confirmOnce(ctx, email, cancelWait, false, readAt, m.timeLeft(membership), beforeRefresh)
 	if err != nil {
-		return time.Time{}, rechecked || refreshed, err
+		return time.Time{}, err
 	}
 	if !passkeyUntil.IsZero() && passkeyUntil.Before(until) {
 		until = passkeyUntil
 	}
-	return until, rechecked || refreshed, nil
+	return until, nil
 }
 
 // confirmOnce answers when the confirmation that a read at readAt found left of ends, where left is
-// positive, and otherwise confirms again in a refresh that the requests for the same address and
-// method share. It reports whether it refreshed.
-func (m *Membership) confirmOnce(ctx context.Context, email string, cancelWait, passkey bool, readAt time.Time, left time.Duration) (time.Time, bool, error) {
+// positive, and otherwise runs beforeRefresh and confirms again in a refresh that the requests for
+// the same address and method share.
+func (m *Membership) confirmOnce(ctx context.Context, email string, cancelWait, passkey bool, readAt time.Time, left time.Duration, beforeRefresh func(context.Context) error) (time.Time, error) {
 	if left > 0 {
-		return readAt.Add(left), false, nil
+		return readAt.Add(left), nil
+	}
+	if beforeRefresh != nil {
+		if err := beforeRefresh(ctx); err != nil {
+			return time.Time{}, err
+		}
 	}
 	// A request that read no refresh token joins only a passkey recheck: a Google refresh of the same
 	// address read a token that a retirement may since have cleared, so its answer is not this one's.
@@ -143,15 +145,15 @@ func (m *Membership) confirmOnce(ctx context.Context, email string, cancelWait, 
 		case result := <-m.refreshes.DoChan(flight, refresh):
 			until, err = result.Val, result.Err
 		case <-ctx.Done():
-			return time.Time{}, true, ctx.Err()
+			return time.Time{}, ctx.Err()
 		}
 	} else {
 		until, err, _ = m.refreshes.Do(flight, refresh)
 	}
 	if err != nil {
-		return time.Time{}, true, err
+		return time.Time{}, err
 	}
-	return until.(time.Time), true, nil
+	return until.(time.Time), nil
 }
 
 // now reads the Clock where it tells the time, and the system clock otherwise.

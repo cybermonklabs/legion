@@ -77,18 +77,20 @@ func (i CookieIdentity) fromEntry(session auth.Session) (held bool, err error) {
 }
 
 func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, read Read) error {
-	if err := i.sessionStands(ctx, session); err != nil {
-		return err
-	}
 	stands := IdentityCacheTTL
 	if i.Membership != nil {
 		var err error
 		if stands, err = i.confirmSession(ctx, session); err != nil {
 			return err
 		}
-	} else if i.RecordRequest != nil {
-		if err := i.RecordRequest(ctx, session.Login); err != nil {
+	} else {
+		if err := i.sessionStands(ctx, session); err != nil {
 			return err
+		}
+		if i.RecordRequest != nil {
+			if err := i.RecordRequest(ctx, session.Login); err != nil {
+				return err
+			}
 		}
 	}
 	i.Cache.KeepSession(session.Login, session.Generation, read, stands)
@@ -107,30 +109,37 @@ func (i CookieIdentity) sessionStands(ctx context.Context, session auth.Session)
 	return nil
 }
 
-// confirmSession confirms the membership of session's address and answers how much of the
-// confirmation is left. A session that a passkey signed in is confirmed by the passkey's own
-// confirmation alone: a Google confirmation of the same address says nothing of the passkey's
-// invitation. A confirmation can wait on the issuer or on a passkey recheck, and an end of the
-// session in that time (the end of the address's passkey account, a sign-out) moves its generation:
-// an answer that the address's membership still stands says nothing of this cookie, so where the
-// confirmation refreshed, the generation is read again after it. That read waits on the database, so
-// the confirmation's end is measured after it, on the Membership's clock: where the end came during
-// the read, the session is confirmed and read once more, and refused where the confirmation ended
-// again. A confirmation from the rows alone, with no refresh, waits on nothing but its read of them,
-// so the generation read before it (readSession) stands for it, and is not read a second time.
+// confirmSession confirms the membership of session's address, and then that session's generation
+// is its login's current one, and answers how much of the confirmation is left. A session that a
+// passkey signed in is confirmed by the passkey's own confirmation alone: a Google confirmation of the
+// same address says nothing of the passkey's invitation. An end of the session (the end of the
+// address's passkey account, a sign-out) moves its generation, and the same transaction can take away
+// what would have rechecked the confirmation, such as the address's passkey account: an answer that
+// the address's membership still stands says nothing of this cookie. So the generation is read after
+// the membership's read and any refresh, and where the confirmation must refresh (ask the issuer or
+// recheck a passkey) it is read before that as well, so that an ended cookie asks nothing. The read
+// after waits on the database, so the confirmation's end is measured after it, on the Membership's
+// clock: where the end came during the read, the session is confirmed and read once more, and
+// refused where the confirmation ended again.
 func (i CookieIdentity) confirmSession(ctx context.Context, session auth.Session) (time.Duration, error) {
+	generationRead := false
+	beforeRefresh := func(ctx context.Context) error {
+		if generationRead {
+			return nil
+		}
+		generationRead = true
+		return i.sessionStands(ctx, session)
+	}
 	for range 2 {
-		until, left, refreshed, err := i.Membership.confirm(ctx, session.Login, false, session.Passkey)
+		until, _, err := i.Membership.confirm(ctx, session.Login, false, session.Passkey, beforeRefresh)
 		if err != nil {
 			return 0, err
 		}
-		if !refreshed {
-			return left, nil
-		}
-		if err = i.sessionStands(ctx, session); err != nil {
+		if err := i.sessionStands(ctx, session); err != nil {
 			return 0, err
 		}
-		if left = until.Sub(i.Membership.now()); left > 0 {
+		generationRead = true
+		if left := until.Sub(i.Membership.now()); left > 0 {
 			return left, nil
 		}
 	}

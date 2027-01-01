@@ -767,15 +767,15 @@ func (s *slowGenerationReads) CurrentSessionGeneration(ctx context.Context, logi
 	return s.testSessionStore.CurrentSessionGeneration(ctx, login)
 }
 
-// A cookie is admitted on a confirmation that refreshed only while that confirmation stands after
-// the cookie's generation is read again (CookieIdentity.confirmSession). The generation here stays
-// unchanged. In the rows that refresh, both confirmations have lapsed; the first passkey recheck takes
-// all but 100 ms of the hour it renews, and the read after the confirmation is the slow one: a read
-// that answers past the confirmation's end confirms again, which rechecks the passkey, and refuses
-// where its invitation went. Each recheck dates its renewal from when it began, as PostgreSQL's now()
-// in the recheck's transaction does. A confirmation from the rows alone reads the generation once,
-// before it. Both a Google cookie and a passkey cookie answer so; only the Google cookie refreshes
-// its Google confirmation.
+// A cookie is admitted only while its confirmation stands after the cookie's generation is read
+// (CookieIdentity.confirmSession). The generation here stays unchanged. In the rows that refresh, both
+// confirmations have lapsed, so the generation is read before the refresh too; the first passkey
+// recheck takes all but 100 ms of the hour it renews, and the read after the confirmation is the slow
+// one: a read that answers past the confirmation's end confirms again, which rechecks the passkey, and
+// refuses where its invitation went. Each recheck dates its renewal from when it began, as
+// PostgreSQL's now() in the recheck's transaction does. A confirmation from the rows alone reads the
+// generation once, after it. Both a Google cookie and a passkey cookie answer so; only the Google
+// cookie refreshes its Google confirmation.
 func TestAGenerationReadPastTheConfirmationsEndConfirmsAgain(t *testing.T) {
 	t.Parallel()
 	const left = 100 * time.Millisecond
@@ -841,6 +841,51 @@ func TestAGenerationReadPastTheConfirmationsEndConfirmsAgain(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// endingPeople answers one address whose Google confirmation is fresh, and whose passkey account
+// ended in a transaction that committed just before the membership's read: the read finds no passkey
+// confirmation, and the end moved the login's session generation.
+type endingPeople struct {
+	auth.PeopleStore
+	sessions *testSessionStore
+	reads    int
+}
+
+func (p *endingPeople) Membership(context.Context, string) (auth.PersonMembership, bool, error) {
+	p.reads++
+	p.sessions.mu.Lock()
+	p.sessions.generations[memberEmail]++
+	p.sessions.mu.Unlock()
+	return auth.PersonMembership{RefreshToken: "a Google refresh token", Subject: "google-subject", Confirmed: true, ConfirmedAge: time.Minute}, true, nil
+}
+
+// A Google cookie whose address's passkey account ends before the membership's read is refused,
+// though that read finds a fresh Google confirmation and no passkey to recheck, so nothing refreshes:
+// the generation is read after the membership's read, and the end moved it.
+func TestAGoogleCookieWhosePasskeyAccountEndsBeforeTheMembershipReadIsRefused(t *testing.T) {
+	t.Parallel()
+	sessions := &testSessionStore{generations: map[string]int64{memberEmail: 7}}
+	people := &endingPeople{sessions: sessions}
+	checks, refreshes := 0, 0
+	membership := &Membership{People: people, Rule: DomainRule{Domain: memberDomain}, Clock: clocktest.New(time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)),
+		SignIn: refresherFunc(func(context.Context, string) (oidc.Session, error) {
+			refreshes++
+			return oidc.Session{}, errors.New("no refresh is due")
+		}),
+		Passkeys: passkeyConfirmerFunc(func(context.Context, string) error {
+			checks++
+			return nil
+		}),
+	}
+	login := CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Membership: membership}
+	if _, err := login.Login(cookieRequest(t, memberEmail, 7)); !errors.Is(err, ErrNoIdentity) {
+		t.Fatalf("the cookie of generation 7 after the account's end moved it to 8: err = %v, want ErrNoIdentity", err)
+	}
+	if people.reads != 1 || sessions.currentGenerationCalls != 1 || checks != 0 || refreshes != 0 {
+		t.Fatalf("membership reads %d, generation reads %d, passkey checks %d, Google refreshes %d; want 1, 1, 0 and 0",
+			people.reads, sessions.currentGenerationCalls, checks, refreshes)
 	}
 }
 

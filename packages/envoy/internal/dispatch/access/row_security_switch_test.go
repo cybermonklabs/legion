@@ -217,12 +217,13 @@ func TestAFirstEnrollmentLimitsNobodyBeforeRowSecurityIsOn(t *testing.T) {
 	}
 	state := func(email string) string {
 		t.Helper()
+		link := links[email]
 		var kind, account, used string
 		err := database.Pool.QueryRow(ctx, `select
 			coalesce((select member_kind::text from people where email = $1), 'no row'),
 			coalesce((select case when passkey_handle is null then 'no passkey account' else 'a passkey account' end from people where email = $1), 'no passkey account'),
 			coalesce((select case when used_at is null then 'link unused' else 'link used' end from passkey_links where token_sha256 = $2), 'no link')`,
-			email, links[email][:]).Scan(&kind, &account, &used)
+			email, link[:]).Scan(&kind, &account, &used)
 		if err != nil {
 			t.Fatalf("read %s's row and link: %v", email, err)
 		}
