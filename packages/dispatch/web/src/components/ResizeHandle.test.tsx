@@ -1,0 +1,81 @@
+import { afterEach, expect, test } from "bun:test";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
+
+import { ResizeHandle } from "./ResizeHandle";
+
+afterEach(cleanup);
+
+function Column({ arrowKeys, reversed }: { arrowKeys?: boolean; reversed?: boolean }): ReactNode {
+  const [width, setWidth] = useState(300);
+  return (
+    <ResizeHandle
+      arrowKeys={arrowKeys}
+      className=""
+      controls="column"
+      label="Resize"
+      max={900}
+      min={100}
+      onReset={() => setWidth(300)}
+      onResize={setWidth}
+      reversed={reversed}
+      value={width}
+    />
+  );
+}
+
+function handle(): HTMLElement {
+  return screen.getByRole("separator", { name: "Resize" });
+}
+
+function expectWidth(width: number): void {
+  expect(handle().getAttribute("aria-valuenow")).toBe(String(width));
+}
+
+test.each([
+  { left: 276, moved: 340, reversed: false },
+  { left: 324, moved: 260, reversed: true },
+])(
+  "an arrow key moves it 24 px and a drag moves it with the pointer: reversed $reversed",
+  async ({ left, moved, reversed }) => {
+    const user = userEvent.setup();
+    render(<Column reversed={reversed} />);
+    await user.tab();
+    await user.keyboard("{ArrowLeft}");
+    expectWidth(left);
+    await user.keyboard("{ArrowRight}");
+    expectWidth(300);
+
+    await user.pointer([
+      { coords: { clientX: 50 }, keys: "[MouseLeft>]", target: handle() },
+      { coords: { clientX: 90 }, target: handle() },
+    ]);
+    expectWidth(moved);
+    act(() => {
+      handle().dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true }));
+    });
+    await user.pointer({ coords: { clientX: 200 }, target: handle() });
+    expectWidth(moved);
+    await user.pointer({ keys: "[/MouseLeft]", target: handle() });
+    await user.dblClick(handle());
+    expectWidth(300);
+  }
+);
+
+test("a second finger takes over no drag, and keys bound elsewhere move nothing here", async () => {
+  const user = userEvent.setup();
+  render(<Column arrowKeys={false} />);
+  await user.pointer([
+    { coords: { clientX: 50 }, keys: "[TouchA>]", target: handle() },
+    { coords: { clientX: 400 }, keys: "[TouchB>]", target: handle() },
+    { coords: { clientX: 500 }, pointerName: "TouchB", target: handle() },
+  ]);
+  expectWidth(300);
+  await user.pointer({ coords: { clientX: 60 }, pointerName: "TouchA", target: handle() });
+  expectWidth(310);
+  await user.tab();
+  expect(document.activeElement).toBe(handle());
+  await user.keyboard("{ArrowLeft}");
+  expectWidth(310);
+});
