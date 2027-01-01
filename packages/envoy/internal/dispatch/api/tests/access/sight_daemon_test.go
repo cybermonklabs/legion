@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 const (
@@ -37,7 +40,7 @@ var sightNeverCompared = map[string]string{
 	"GET /api/v1/agents/{session_id}/answers":        sightDirectAlone,
 	"GET /api/v2/agents/{session_id}/answers":        sightDirectAlone,
 	"GET /api/v1/agents/{session_id}/artifacts":      sightPersonsScope,
-	"GET /api/v2/agents/{session_id}/artifacts":      sightPersonsScope,
+	"GET /api/v2/agents/{session_id}/artifacts":      "it needs the person scope where the call names no slug, and the walk sends none",
 	"GET /api/v1/agents/{session_id}/messages":       sightPersonsScope,
 	"GET /api/v2/agents/{session_id}/messages":       sightPersonsScope,
 	"GET /api/v1/agents/{session_id}/stream/history": sightPersonsScope,
@@ -111,6 +114,37 @@ func sightReadAsTheDaemon(route core.ApiRouteForTest) bool {
 	return route.Method == http.MethodGet && !sightTestHook(route) && route.Sight != core.SightOwnForTest && !strings.Contains(route.Pattern+"/", "/me/")
 }
 
+func sightEndedRoutes(t *testing.T) map[string]string {
+	t.Helper()
+	ended := maps.Clone(routes.EndedV2Routes)
+	files, err := os.ReadDir("../../testdata/v1-ended")
+	if err != nil {
+		t.Fatalf("list the ended routes of /api/v1: %v", err)
+	}
+	for _, file := range files {
+		name, err := url.PathUnescape(file.Name())
+		if err != nil {
+			t.Fatalf("read the name of an ended route: %v", err)
+		}
+		ended[name] = routes.NoSuccessor
+	}
+	return ended
+}
+
+func sightNamesOfNoRow(named []string, ended map[string]string, served func(string) bool) (gone, unknown []string) {
+	for _, name := range named {
+		if served(name) {
+			continue
+		}
+		if _, over := ended[name]; over {
+			gone = append(gone, name)
+		} else {
+			unknown = append(unknown, name)
+		}
+	}
+	return gone, unknown
+}
+
 func sightIsADaemon(reader string) bool {
 	return reader == sightDaemonReader || reader == sightNobodysDaemonReader
 }
@@ -130,10 +164,27 @@ func sightNamesAnotherSession(route core.ApiRouteForTest, call apitest.SightCall
 	})
 }
 
+func sightDeclaresAScope(route core.ApiRouteForTest, call apitest.SightCall) bool {
+	if len(requestkit.CallerRuleScopesForTest(route.Caller)) > 0 {
+		return true
+	}
+	target, err := url.Parse(call.Target)
+	if err != nil {
+		return false
+	}
+	sent := target.Query()
+	for name, values := range sent {
+		sent[name] = strings.Split(strings.Join(values, ","), ",")
+	}
+	return slices.ContainsFunc(route.Authorities, func(rule core.AuthorityRuleForTest) bool {
+		return len(rule.Scopes) > 0 && requestkit.HoldsForForTest(rule, &core.V2RequestForTest{Values: sent})
+	})
+}
+
 func sightRefusedByItsRule(route core.ApiRouteForTest, call apitest.SightCall, response *httptest.ResponseRecorder) bool {
 	code := apitest.GateRefusalOf(response).Code
 	return !taken(response) && (apitest.AnswersCode(code, core.CallerRuleRefusalCodeForTest(route.Caller)) ||
-		apitest.AnswersCode(code, apicode.OAuthScopeRequired) ||
+		apitest.AnswersCode(code, apicode.OAuthScopeRequired) && sightDeclaresAScope(route, call) ||
 		apitest.AnswersCode(code, apicode.ActorSessionMismatch) && sightNamesAnotherSession(route, call))
 }
 
@@ -320,6 +371,9 @@ func TestTheWalkMissesNoRowThatAHiddenProjectsDaemonIsNotShown(t *testing.T) {
 	open, answers, workflow := get("/api/v2/issues"), get("/api/v2/agents/{session_id}/answers"), get("/api/v2/issues/{key}/workflow")
 	ruled := get("/api/v2/agents/{session_id}/unsubscribe-requests")
 	ruled.Caller = core.CallerRuleForTest{Kind: core.CallerNamedSessionForTest}
+	scoped, asks := get("/api/v2/nodes"), get("/api/v2/agents")
+	scoped.Caller = core.CallerRuleForTest{Kind: core.CallerPersonForTest}
+	asks.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartQueryForTest, Name: "include"}, Value: "asks", Scopes: core.V2PersonScope}}
 	refusal := func(code apicode.Code) *httptest.ResponseRecorder {
 		return sightAnswerOf(http.StatusForbidden, `{"code":"`+code.Name()+`","error":"Refused."}`)
 	}
@@ -352,7 +406,10 @@ func TestTheWalkMissesNoRowThatAHiddenProjectsDaemonIsNotShown(t *testing.T) {
 		{what: "the notices that the member receives", route: workflow, member: `{"people":{"notices":["planted06original"],"waits":["planted89claimed"]}}`,
 			daemon: shown(`{"people":{"notices":[],"waits":[]}}`), missing: []string{"planted89claimed (0 of 1)"}},
 		{what: "a refusal by the route's caller rule", route: ruled, member: row, daemon: refusal(apicode.SessionScope), refused: true},
-		{what: "a refusal by a scope", route: open, member: row, daemon: refusal(apicode.OAuthScopeRequired), refused: true},
+		{what: "a refusal by a scope that the route's caller rule needs", route: scoped, member: row, daemon: refusal(apicode.OAuthScopeRequired), refused: true},
+		{what: "a refusal by a scope that the call's query needs", route: asks, target: "/api/v2/agents?include=pod,asks", member: row, daemon: refusal(apicode.OAuthScopeRequired), refused: true},
+		{what: "that refusal of a call whose query needs no scope", route: asks, target: "/api/v2/agents?include=pod", member: row, daemon: refusal(apicode.OAuthScopeRequired), missing: missed},
+		{what: "that refusal by a route that declares no scope", route: open, target: "/api/v2/issues?include=steps", member: row, daemon: refusal(apicode.OAuthScopeRequired), missing: missed},
 		{what: "a refusal of a call that names another session in its path", route: answers, target: "/api/v2/agents/" + apitest.SightHiddenSession + "/answers", member: row, daemon: refusal(apicode.ActorSessionMismatch), refused: true},
 		{what: "a refusal of a call that names another session in its query", route: open, target: "/api/v2/issues?session=" + apitest.SightHiddenSession, member: row, daemon: refusal(apicode.ActorSessionMismatch), refused: true},
 		{what: "that refusal of a call that names no session", route: open, member: row, daemon: refusal(apicode.ActorSessionMismatch), missing: missed},
@@ -419,5 +476,15 @@ func TestTheWalkMissesNoRowThatOnlyItsFirstLookLacks(t *testing.T) {
 		if !slices.Equal(sightMissedText(still), row.still) || !slices.Equal(sightMissedText(back), row.back) {
 			t.Errorf("%s: still missing %q and back %q, want %q and %q", row.what, sightMissedText(still), sightMissedText(back), row.still, row.back)
 		}
+	}
+}
+
+func TestANameOfTheWalkOutlivesItsRowOnlyWhereTheRouteEnded(t *testing.T) {
+	t.Parallel()
+	ended := sightEndedRoutes(t)
+	const served, goneV1, goneV2, misspelt = "GET /api/v2/issues", "GET /api/v1/search/coverage", "GET /api/v2/merge-bot/tree-checks", "GET /api/v2/issue"
+	gone, unknown := sightNamesOfNoRow([]string{served, goneV1, goneV2, misspelt}, ended, func(name string) bool { return name == served })
+	if !slices.Equal(gone, []string{goneV1, goneV2}) || !slices.Equal(unknown, []string{misspelt}) {
+		t.Errorf("of the names without a row %q ended and %q are unknown, want %q and %q", gone, unknown, []string{goneV1, goneV2}, []string{misspelt})
 	}
 }

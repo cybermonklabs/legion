@@ -148,7 +148,7 @@ func TestAPrivateProjectsDaemonReadsItsProjectAndItsEventsForAPersonWhoDoesNotSe
 				}
 				events := apitest.DecodeAnswer[[]told](t, listed)
 				named := slices.Equal(events, []told{{event, project}}) && strings.Contains(string(listed), of)
-				if named != reader.sees || !reader.sees && slices.ContainsFunc(events, func(one told) bool { return one.ID == event || one.Project == project }) {
+				if named != reader.sees || !reader.sees && (strings.Contains(string(listed), of) || slices.ContainsFunc(events, func(one told) bool { return one.ID == event || one.Project == project })) {
 					t.Errorf("%s reads %s: that event alone, with %s: %t, want %t: %.400s", reader.name, path, of, named, reader.sees, answer.Body)
 				}
 			}

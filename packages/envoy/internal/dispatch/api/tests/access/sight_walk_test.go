@@ -102,11 +102,11 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //     what was missing counts as missing unless both answers then hold it. The results that a
 //     write of part 3 records are read again in the same way, and by the daemon of a project that
 //     nobody holds too. Not compared are the
-//     caller's own rows; direct texts and broadcasts, which their own sessions and people read; the
-//     ids of sessions; and a call that the route's caller rule or a scope refuses the daemon, or
-//     that only the session it names may send. Where this leaves nothing of a route to compare,
-//     sightNeverCompared names the route and says why. A name that stands in one of the two tables
-//     without need fails, and so does a part that compares no call.
+//     caller's own rows; direct texts and broadcasts, which their own sessions and people read; and
+//     a call that the route's caller rule refuses the daemon, or a scope that the route declares for
+//     that call, or that only the session it names may send. Where this leaves nothing of a route to compare, sightNeverCompared names the
+//     route and says why. A name that stands in one of the two tables without need fails, unless its
+//     route has ended, and so does a part that compares no call.
 //
 // Reads go out with the headers of the web app, which bring a second copy of every text as a tree.
 // Writes on visible things go out as the member, the outsider, the restricted member and the agent
@@ -317,11 +317,17 @@ func holdSightWalkPart(t *testing.T) {
 			}
 		}
 	}
+	ended := sightEndedRoutes(t)
 	for _, table := range []map[string]string{sightDaemonExempt, sightNeverCompared} {
-		for _, name := range slices.Sorted(maps.Keys(table)) {
-			if route, held := w.routes[name]; !held || !sightReadAsTheDaemon(route) {
-				t.Errorf("sightDaemonExempt or sightNeverCompared names %s, which is no GET row that the walk reads as HIDDEN's own daemon", name)
-			}
+		gone, unknown := sightNamesOfNoRow(slices.Sorted(maps.Keys(table)), ended, func(name string) bool {
+			route, held := w.routes[name]
+			return held && sightReadAsTheDaemon(route)
+		})
+		for _, name := range gone {
+			w.judge.unmounted("sightDaemonExempt or sightNeverCompared names " + name)
+		}
+		for _, name := range unknown {
+			t.Errorf("sightDaemonExempt or sightNeverCompared names %s, which is no GET row that the walk reads as HIDDEN's own daemon", name)
 		}
 	}
 	for name, route := range w.routes {
@@ -342,7 +348,11 @@ func holdSightWalkPart(t *testing.T) {
 				t.Errorf("sightShownAt places %q %s, want after the writes of a part from 1 to %d", word, after, sightWalkParts)
 			}
 		}
-		if _, held := w.routes[home]; !held {
+		gone, unknown := sightNamesOfNoRow([]string{home}, ended, func(name string) bool { _, held := w.routes[name]; return held })
+		if len(gone) > 0 {
+			w.judge.unmounted("sightShownAt names " + home + " for " + word)
+		}
+		if len(unknown) > 0 {
 			t.Errorf("sightShownAt names %s for %q, which the server does not mount", home, word)
 		}
 	}

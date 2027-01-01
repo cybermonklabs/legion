@@ -287,7 +287,7 @@ func (w *sightWalk) observed(reader sightCaller) {
 		var shown []sightShown
 		for _, issue := range []string{w.routed.visible.Key, w.routed.below.Key} {
 			call := apitest.SightCall{Target: strings.Replace(pattern, "{key}", issue, 1), Sent: []string{issue}}
-			response := w.try(reader, "", sightWrite{step: "a hidden child's result of a visible check", method: http.MethodGet, pattern: pattern, path: call.Target, sent: call.Sent, later: true})
+			response := w.try(reader, "", sightWrite{step: "a hidden child's result of a visible check", method: http.MethodGet, pattern: pattern, path: call.Target, sent: call.Sent, later: true, pair: true})
 			if rows := w.judge.rowsOfHidden(route, call, response); len(rows) > 0 {
 				shown = append(shown, sightShown{call: call, rows: rows})
 			}
