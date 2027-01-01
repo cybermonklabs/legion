@@ -39,7 +39,8 @@ func programsOnNewServers() []program {
 			right: natsgrant.Fanout(), describes: fanout, reads: fanout},
 		{kind: config.NATSFanoutAnswer, user: natscred.FanoutAnswerUser, account: "CLIENTS", inbox: "_INBOX_test", right: natsgrant.FanoutAnswer()},
 		{kind: config.NATSStepDown, user: "stepdown", account: "STEPDOWN", inbox: natsgrant.StepDownInbox, right: natsgrant.StepDown()},
-		{kind: config.NATSOperator, user: "service", account: "CLIENTS", inbox: natsgrant.OperatorInbox, right: natsgrant.HeldClientsOperator()},
+		{kind: config.NATSOperator, user: "service", account: "CLIENTS", inbox: natsgrant.OperatorInbox,
+			right: operatorWithoutLeadMoves(), reads: []string{"ENVOY_MAILBOXES"}},
 	}
 	for _, account := range storeAccounts() {
 		word := strings.ToLower(account)
@@ -48,6 +49,14 @@ func programsOnNewServers() []program {
 			program{kind: config.NATSOperator, user: natscred.OperatorUserPrefix + word, account: account, inbox: natsgrant.OperatorInbox, describes: storesOf(account)})
 	}
 	return programs
+}
+
+// operatorWithoutLeadMoves is the operator's right in CLIENTS without the moves of a lead, which only
+// the login of STEPDOWN makes on the new servers.
+func operatorWithoutLeadMoves() natsgrant.Permissions {
+	right, moves := natsgrant.HeldClientsOperator(), natsgrant.StepDown().Publish
+	right.Publish = slices.DeleteFunc(right.Publish, func(call string) bool { return slices.Contains(moves, call) })
+	return right
 }
 
 func storeAccounts() []string {
