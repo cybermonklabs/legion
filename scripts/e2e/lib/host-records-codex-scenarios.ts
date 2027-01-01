@@ -24,6 +24,7 @@ import {
 } from "./host-records-codex-later-copies";
 import { codexEarlyReturn, codexEarlyReturnResumeOnly, codexEarlyReturnMissingRecords } from "./host-records-early-return";
 import { codexDroppedHook } from "./host-records-codex-dropped-hook";
+import { codexKilledOnceTheHookHandedOver } from "./host-records-codex-killed-after-hook";
 import { codexReplayInodeFollows, codexNatsPersonAndTopic } from "./host-records-codex-follow-restore";
 import { codexQueuedOrder, codexRetryAfter72h } from "./host-records-codex-review-orders";
 import { isAnsweredRow, isAskedRow, requireNoScriptFault } from "./host-records-codex-code-mode";
@@ -1024,6 +1025,9 @@ export class CodexScenarios {
         case "handled/code-mode-turn-end":
         case "handled/code-mode-escape":
           await codexCodeMode(this, schedule.name, dir);
+          break;
+        case "handled/killed-after-the-hook":
+          await codexKilledOnceTheHookHandedOver(this, dir);
           break;
         case "handled/dropped-hook":
           await codexDroppedHook(this, dir);

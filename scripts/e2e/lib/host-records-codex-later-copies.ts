@@ -133,7 +133,7 @@ export async function codexRetryWithItsOwnKey(
 }
 
 /** Stops the hook that hands a tool's result to the plugin as it starts, and stops Codex once it has written the hook's input. */
-async function freezeAtTheHook(host: CodexHost): Promise<void> {
+export async function freezeAtTheHook(host: CodexHost): Promise<void> {
   const engine = host.engine();
   const hooks = (): number[] =>
     readdirSync("/proc")

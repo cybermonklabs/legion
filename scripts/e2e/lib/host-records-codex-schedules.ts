@@ -47,6 +47,7 @@ export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "handled", name: "effect-before-record", placement: ["local"] },
   { host: "codex", case: "handled", name: "record-before-answer", placement: ["local"] },
   { host: "codex", case: "handled", name: "dropped-hook", placement: ["local"] },
+  { host: "codex", case: "handled", name: "killed-after-the-hook", placement: ["local"] },
   { host: "codex", case: "handled", name: "code-mode-first-output", placement: ["local"] },
   { host: "codex", case: "handled", name: "code-mode-turn-end", placement: ["local"] },
   { host: "codex", case: "handled", name: "code-mode-escape", placement: ["local"] },
