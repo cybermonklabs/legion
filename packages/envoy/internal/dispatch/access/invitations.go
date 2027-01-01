@@ -125,9 +125,6 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 		}
 	}
 	if isNew {
-		if err := store.RequireRowSecurity(ctx, tx); err != nil {
-			return false, err
-		}
 		if err := noteLimited(ctx, tx, login); err != nil {
 			return false, err
 		}
@@ -138,9 +135,6 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 			return false, fmt.Errorf("recheck whether the passkey account exists: %w", err)
 		}
 		if !hasAccount {
-			if err := store.RequireRowSecurity(ctx, tx); err != nil {
-				return false, err
-			}
 			if _, err := writeLockedMemberKind(ctx, tx, login, kind, model.MemberRestricted, seen); err != nil {
 				return false, err
 			}
