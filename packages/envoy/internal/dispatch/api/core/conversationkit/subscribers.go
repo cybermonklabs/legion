@@ -84,10 +84,10 @@ func topicUnder(topic string, subjects []EventSubject) bool {
 	})
 }
 
-func (s *Server) OwnerSubscribers(w http.ResponseWriter, r *http.Request, own core.Owner, visibleSessions func(context.Context, []string) (map[string]bool, error), subjects ...EventSubject) ([]Subscriber, bool) {
-	listed, ok := s.SubscribersOf(w, r, subjects...)
+func (s *Server) OwnerSubscribers(w http.ResponseWriter, r *http.Request, own core.Owner, visibleSessions func(context.Context, []string) (map[string]bool, error), subjects ...EventSubject) (subscribers []Subscriber, incomplete, ok bool) {
+	listed, incomplete, ok := s.SubscribersOf(w, r, subjects...)
 	if !ok {
-		return nil, false
+		return nil, false, false
 	}
 	subscribers, err := s.withUnsubscribeRequests(r.Context(), own, listed)
 	if err == nil {
@@ -95,10 +95,10 @@ func (s *Server) OwnerSubscribers(w http.ResponseWriter, r *http.Request, own co
 	}
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
-		return nil, false
+		return nil, false, false
 	}
 	sortSubscribers(subscribers)
-	return subscribers, true
+	return subscribers, incomplete, true
 }
 
 func seenSubscribers(ctx context.Context, subscribers []Subscriber, visibleSessions func(context.Context, []string) (map[string]bool, error)) ([]Subscriber, error) {
@@ -126,27 +126,47 @@ func (row *Subscriber) describe(session envoy.Session) {
 	row.LastSeen = session.LastSeen
 }
 
-func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects ...EventSubject) ([]Subscriber, bool) {
+// SubscribersOf is every follower that the listener names and, where Dispatch asks it, Envoy's fan-out. At
+// incomplete, fan-out could not read what one session follows, so the list may lack that one.
+func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects ...EventSubject) (list []Subscriber, incomplete, ok bool) {
 	if s.Deps.Envoy == nil {
 		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return nil, false
+		return nil, false, false
 	}
 	interests := make(map[string]listenerwire.InterestRow)
-	for _, subject := range subjects {
-		rows, err := s.Deps.Envoy.ListInterests(r.Context(), subject.anyEvent())
-		if err != nil {
-			s.WriteEnvoyError(w, r, err)
-			return nil, false
-		}
-		for _, interest := range rows {
-			if previous, found := interests[interest.SessionID]; found {
-				previous.Topics = mergedTopics(previous.Topics, interest.Topics)
-				previous.LastSeen = max(previous.LastSeen, interest.LastSeen)
-				previous.UpdatedAt = max(previous.UpdatedAt, interest.UpdatedAt)
-				interests[interest.SessionID] = previous
-			} else {
-				interests[interest.SessionID] = interest
+	answers, err := s.besideFanout(r.Context(), subjects, func() error {
+		for _, subject := range subjects {
+			rows, err := s.Deps.Envoy.ListInterests(r.Context(), subject.anyEvent())
+			if err != nil {
+				return err
 			}
+			for _, interest := range rows {
+				if previous, found := interests[interest.SessionID]; found {
+					previous.Topics = mergedTopics(previous.Topics, interest.Topics)
+					previous.LastSeen = max(previous.LastSeen, interest.LastSeen)
+					previous.UpdatedAt = max(previous.UpdatedAt, interest.UpdatedAt)
+					interests[interest.SessionID] = previous
+				} else {
+					interests[interest.SessionID] = interest
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		s.WriteEnvoyError(w, r, err)
+		return nil, false, false
+	}
+	for _, answer := range answers {
+		if answer.silent != nil {
+			s.WriteHandlerError(w, r, answer.silent)
+			return nil, false, false
+		}
+		incomplete = incomplete || answer.incomplete
+		for id, topics := range answer.topics {
+			interest := interests[id]
+			interest.Topics = mergedTopics(interest.Topics, topics)
+			interests[id] = interest
 		}
 	}
 	ids := make([]string, 0, len(interests))
@@ -159,7 +179,7 @@ func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects 
 	sessions, err := s.Deps.Envoy.SessionsByID(r.Context(), ids)
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
-		return nil, false
+		return nil, false, false
 	}
 	registered := make(map[string]envoy.Session, len(sessions))
 	for _, session := range sessions {
@@ -186,7 +206,7 @@ func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects 
 		}
 		result = append(result, entry)
 	}
-	return result, true
+	return result, incomplete, true
 }
 
 var UnsubscribeUnprovenRefusal = apicode.Refusal{
@@ -235,31 +255,57 @@ var errRemoverNotAdmitted = errors.New("api: a subscriber removal reached its ha
 
 type UnsubscribeAnswer struct{}
 
-func (s *Server) listedTopics(ctx context.Context, sessionID string, subjects ...EventSubject) (exact []string, err error) {
+// sessionFollows is what Envoy says that one session follows of the subjects themselves. recorded stands in
+// the listener's record, the one place that its Unsubscribe changes, and exact adds what fan-out names.
+// unnamed is the refusal for a session that nobody names.
+type sessionFollows struct {
+	recorded, exact []string
+	unnamed         error
+}
+
+func (s *Server) followsOf(ctx context.Context, sessionID string, subjects ...EventSubject) (follows sessionFollows, refusal error) {
 	if s.Deps.Envoy == nil {
-		return nil, core.Errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		refusal = core.Errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		return sessionFollows{unnamed: refusal}, refusal
 	}
-	var matched []string
-	for _, subject := range subjects {
-		interest, err := s.Deps.Envoy.Interest(ctx, sessionID, subject.anyEvent())
-		if errors.Is(err, envoy.ErrNotFound) {
-			continue
+	var recorded []string
+	answers, err := s.besideFanout(ctx, subjects, func() error {
+		for _, subject := range subjects {
+			interest, err := s.Deps.Envoy.Interest(ctx, sessionID, subject.anyEvent())
+			if errors.Is(err, envoy.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			recorded = mergedTopics(recorded, interest.Topics)
 		}
-		if err != nil {
-			return exactTopics(matched, subjects...), err
-		}
-		matched = mergedTopics(matched, interest.Topics)
+		return nil
+	})
+	if err != nil {
+		exact := exactTopics(recorded, subjects...)
+		return sessionFollows{recorded: exact, exact: exact, unnamed: err}, err
 	}
-	if len(matched) == 0 {
-		return nil, errNotSubscribed()
+	matched, named := slices.Clone(recorded), false
+	var gap error
+	for _, answer := range answers {
+		topics, found := answer.topics[sessionID]
+		matched, named, gap = mergedTopics(matched, topics), named || found, cmp.Or(gap, answer.gap())
 	}
+	slices.Sort(recorded)
 	slices.Sort(matched)
-	exact = exactTopics(matched, subjects...)
-	if len(exact) == 0 {
-		return nil, core.Errorf(apicode.NotRemovable,
+	follows = sessionFollows{
+		recorded: exactTopics(recorded, subjects...), exact: exactTopics(matched, subjects...), unnamed: cmp.Or(gap, errNotSubscribed()),
+	}
+	switch {
+	case len(follows.exact) > 0:
+		return follows, nil
+	case len(matched) == 0 || gap != nil && !named:
+		return follows, follows.unnamed
+	default:
+		return follows, core.Errorf(apicode.NotRemovable,
 			"session is subscribed only via a broader topic (%s); removing it would affect every other issue and document", matched[0])
 	}
-	return exact, nil
 }
 
 func errNotSubscribed() error {
@@ -271,16 +317,13 @@ func namesNoTopicToRemove(err error) bool {
 	return ok && (refused.Code == apicode.SubscriberNotFound || refused.Code == apicode.NotRemovable)
 }
 
-func (s *Server) refuseUnseenSubscriber(ctx context.Context, w http.ResponseWriter, sessionID string, refusal error) error {
-	seen, err := s.SeesAgent(ctx, w, sessionID)
-	switch {
-	case err != nil || seen:
+// refuseUnseenSubscriber answers a session that the caller may not see as one that nobody names, whatever
+// Envoy says of it, so that no answer tells that it follows.
+func (s *Server) refuseUnseenSubscriber(ctx context.Context, w http.ResponseWriter, sessionID string, unnamed error) error {
+	if seen, err := s.SeesAgent(ctx, w, sessionID); err != nil || seen {
 		return err
-	case refusal == nil || namesNoTopicToRemove(refusal):
-		return errNotSubscribed()
-	default:
-		return refusal
 	}
+	return unnamed
 }
 
 func (s *Server) recordUnsubscribeRequest(
@@ -344,12 +387,12 @@ func (s *Server) UnsubscribeSession(
 		return
 	}
 	sessionID := r.PathValue("session_id")
-	listed, refusal := s.listedTopics(r.Context(), sessionID, subjects...)
-	if err := s.refuseUnseenSubscriber(r.Context(), w, sessionID, refusal); err != nil {
+	follows, refusal := s.followsOf(r.Context(), sessionID, subjects...)
+	if err := s.refuseUnseenSubscriber(r.Context(), w, sessionID, follows.unnamed); err != nil {
 		s.WriteEnvoyError(w, r, err)
 		return
 	}
-	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal)
+	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, follows.exact, refusal)
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
 		return
@@ -357,14 +400,14 @@ func (s *Server) UnsubscribeSession(
 	ctx := core.OutlivingTheClient(r)
 	s.Publish(ctx, request)
 	if refusal != nil && !namesNoTopicToRemove(refusal) {
-		s.Log().WarnContext(ctx, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands",
+		s.Log().WarnContext(ctx, "dispatch: Envoy did not say all that an unsubscribed session follows; the request stands",
 			append([]any{"operation", core.RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID},
 				apirefusal.LogFields(refusal)...)...)
 	}
-	if len(listed) > 0 {
-		if err := s.unlistUnlessReported(ctx, actor, own, request.ID, sessionID, listed); err != nil {
+	if len(follows.recorded) > 0 {
+		if err := s.unlistUnlessReported(ctx, actor, own, request.ID, sessionID, follows.recorded); err != nil {
 			s.Log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
-				append([]any{"operation", core.RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID, "topics", listed},
+				append([]any{"operation", core.RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID, "topics", follows.recorded},
 					apirefusal.LogFields(err)...)...)
 		}
 	}
@@ -403,9 +446,20 @@ func (s *Server) unsubscribeRequestOpen(ctx context.Context, own core.Owner, req
 	}), nil
 }
 
-func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) ([]Subscriber, bool) {
+func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) (subscribers []Subscriber, incomplete, ok bool) {
 	return s.OwnerSubscribers(w, r, own, func(ctx context.Context, ids []string) (map[string]bool, error) {
 		visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
 		return visibility.Seen, err
 	}, subjects...)
+}
+
+// WholeSubscribersForAPI is OwnerSubscribersForAPI for an answer that cannot say that it is incomplete, and
+// refuses such a list.
+func (s *Server) WholeSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) ([]Subscriber, bool) {
+	subscribers, incomplete, ok := s.OwnerSubscribersForAPI(w, r, own, subjects...)
+	if ok && incomplete {
+		s.WriteHandlerError(w, r, errFollowersIncomplete())
+		return nil, false
+	}
+	return subscribers, ok
 }

@@ -167,7 +167,7 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 		message    string
 	}{
 		{false, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands"},
-		{true, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands"},
+		{true, "dispatch: Envoy did not say all that an unsubscribed session follows; the request stands"},
 	} {
 		everyRoute.Store(removal.unreadable)
 		route := "/api/v2/issues/" + key + "/subscribers/planner"

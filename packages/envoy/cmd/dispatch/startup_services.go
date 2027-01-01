@@ -186,6 +186,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	built.GitHubConditional = gitHubConditional
 	built.AwaitPrivateListed = startup.awaitPrivateListed
+	built.NativeFollowers = startup.nativeFollowers
 	testHookModels(&built, boot.Writing, pacer, startup.exitBoot)
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
