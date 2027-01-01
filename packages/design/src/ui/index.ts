@@ -91,6 +91,7 @@ export { ICON_NAMES, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
 export { KindGlyph, type KindGlyphName } from "./KindGlyph";
 export {
+  LISTBOX_ROOM,
   Listbox,
   ListboxAction,
   type ListboxActionProps,
