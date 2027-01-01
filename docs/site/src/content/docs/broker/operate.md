@@ -2462,7 +2462,7 @@ The audit record names `operator:<account>` as the one who ended it, and not the
 Give the operator another account than Dispatch: one Google account for both, with the same audience in `BROKER_GOOGLE_OIDC_AUDIENCE` and `BROKER_NATS_GOOGLE_AUDIENCE`, would record what a person ends in Dispatch as the operator's, and Dispatch would no longer list any service's login or be able to end one.
 The refusal of an operator whose own pod or account was ended carries its name, `service_ended`, in the field `error`; each other refusal of these routes carries its name in `code`.
 
-During an outage, the broker still refuses admission if its last saved answer marks the person as held or provides an expired `not_held_until` deadline.
+When Dispatch is unavailable and the broker uses its last saved answer, a held answer or an expired `not_held_until` deadline still refuses admission.
 
 These steps leave open:
 
@@ -3268,7 +3268,7 @@ A saved restriction stays in force during an outage until a dated answer clears 
 The broker uses the last saved hold when a reply lacks `held` or a nonzero `member_kind_as_of`.
 A reply with `held` and a nonzero `member_kind_as_of` also needs a nonzero `as_of` to update the hold in `person_standing`.
 The broker honors a `not_held_until` deadline when Dispatch supplies one.
-A marked hold notice saves the person's held standing and records which token connections to cut.
+A notice with `held: true` saves the person's held standing and records which token connections to cut.
 The access tokens stay active. Ordinary loss notices end the tokens they name.
 A marked notice must name a person, leave the project empty, and leave `limited` false.
 If a marked notice fails these checks, `POST /v1/access-losses` refuses the whole batch with `400 INVALID_LOSSES`.
@@ -4572,18 +4572,18 @@ row and sets `pending_evidence_unavailable`. Its first rate read ends by its own
 later one with the row reads' 15 seconds, and its store reads and tickets still end at the
 request's 45 seconds.
 
-Each read of Dispatch a route makes under its bound ends at a limit of its own, or early enough to
-leave the rest of the request its reserve, whichever comes first. A read cut short is one Dispatch
-did not answer, decided as during an outage of Dispatch: by the answer the broker kept, where it
-keeps one (a person last answered a full member is served as one), and otherwise
-as that check decides while Dispatch is down. The request then goes on with its reserve left, and
-answers within its bound rather than failing at it. On
+Each bounded route stops a Dispatch read at the earlier of the read's own limit and the route deadline less its reserve.
+For a hold check, the broker can use saved standing when the Dispatch question reaches its three-second cutoff.
+If the caller's budget ends first, direct admission asks the caller to retry unless the broker already has an answer that decides the check or knows Dispatch is unavailable.
+The token exchange then returns `503 temporarily_unavailable`. Relayed approvals return `503 HOLD_UNCHECKABLE`.
+Other Dispatch reads that stop before a reply follow their outage rules. For example, the broker can use its saved member kind when Dispatch cannot answer.
+
+On
 `POST /v1/oauth/token` the token exchange's reads, the approver's member kind, the projects check
 and, for a request with `envoy_member=true`, the member kind of the token's person, end 3 seconds
 after they start or 2 seconds before the route's 8, and so does its wait on the issuer's key set
-for a subject token, which a set the broker cached answers when the issuer does not. With the hold
-check's own ask of at most 3 seconds between them, every read has ended 6 seconds into the
-request, and the last 2 are left for the kept answers and the transaction. On
+for a subject token, which a set the broker cached answers when the issuer does not. The hold check
+leaves 900 milliseconds before the caller deadline so it can read the saved hold when needed. On
 `POST /v1/grants/{id}/revoke-by-approver` a revoke's two reads, whether a person the grant does
 not name may see its projects and the approver's member kind, end 2.5 seconds before the route's
 4, the member kind 2 seconds after it starts if that comes first, so neither waits on Dispatch

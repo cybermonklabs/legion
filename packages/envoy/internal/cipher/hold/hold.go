@@ -226,7 +226,7 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error, mode che
 	if mode == admissionCheck && (cause == errNoTimeToAsk || asking) {
 		return time.Time{}, errAdmissionAskBudget
 	}
-	if pendingUntil != nil && asking {
+	if pendingUntil != nil && asking && pending.Until.After(g.clock.Now()) {
 		*pendingUntil = pending.Until
 	}
 	if errors.Is(cause, projectaccess.ErrNoHeldField) {

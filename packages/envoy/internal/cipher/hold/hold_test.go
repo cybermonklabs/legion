@@ -682,6 +682,45 @@ func TestAdmissionUsesSavedHoldAfterDispatchAskExpires(t *testing.T) {
 	}
 }
 
+func TestAFreshAskCanceledByTheCallerCannotServeAfterTheAskCutoff(t *testing.T) {
+	const callerWait = 70 * time.Millisecond
+	const askTimeout = 100 * time.Millisecond
+	start := rigStart.AddDate(100, 0, 0)
+	clk := clocktest.New(start)
+	st := storetest.Open(t)
+	at := start.Add(-time.Minute)
+	if _, err := st.KeepPersonAnswer(t.Context(), ada, projectaccess.MemberFull, at, new(false), at, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	started, canceled, resume := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	allowReturn := sync.OnceFunc(func() { close(resume) })
+	defer allowReturn()
+	client := projectaccess.New("http://dispatch.invalid", projectaccesstest.StaticAccount("token"), &http.Client{Transport: holdTestTransport(func(r *http.Request) (*http.Response, error) {
+		close(started)
+		<-r.Context().Done()
+		close(canceled)
+		<-resume
+		return nil, r.Context().Err()
+	})})
+	client.UseClock(clk.Now)
+	client.Keep(st, slog.New(slog.DiscardHandler), nil)
+	gate := hold.New(hold.Config{Access: client, Clock: clk, Now: clk.Now, AskTimeout: askTimeout})
+	ctx, cancel := context.WithDeadline(projectaccess.Fresh(t.Context()), start.Add(callerWait+hold.ReadReserve))
+	defer cancel()
+	decision := make(chan hold.Verdict, 1)
+	go func() { decision <- gate.Decide(ctx, ada) }()
+
+	testwait.Receive(t, "the fresh question to start", (<-chan struct{})(started))
+	clk.Set(start.Add(callerWait))
+	testwait.Receive(t, "the fresh question to end at the earlier caller cutoff", (<-chan struct{})(canceled))
+	clk.Set(start.Add(askTimeout + time.Millisecond))
+	allowReturn()
+	if got := testwait.Receive(t, "the verdict after resuming past the ask cutoff", decision); got.Kind != hold.AskBudgetElapsed {
+		t.Fatalf("late verdict after the caller cutoff ended the fresh question = %v, want AskBudgetElapsed", got.Kind)
+	}
+}
+
 const calloutBudget = 1500 * time.Millisecond
 
 func TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget(t *testing.T) {

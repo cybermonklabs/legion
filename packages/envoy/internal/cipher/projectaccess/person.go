@@ -15,6 +15,8 @@ import (
 
 const failureTTL = 2 * time.Second
 
+var errPersonAskCutoff = errors.New("projectaccess: the Dispatch person question reached its cutoff")
+
 func (c *Client) failureTTL() time.Duration {
 	if c.FailureTTL > 0 {
 		return c.holdTimingScale.Duration(c.FailureTTL)
@@ -206,11 +208,12 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse,
 		until := budget.deadline(0)
 		if !until.IsZero() {
 			var cancel context.CancelFunc
-			ctx, cancel = budget.clock.WithDeadline(ctx, until)
+			ctx, cancel = budget.clock.WithDeadlineCause(ctx, until, errPersonAskCutoff)
 			defer cancel()
 		}
 		answer, err := c.personAnswerNow(ctx, person, use, basis)
-		if !until.IsZero() && errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) && until.After(budget.clock.Now()) {
+		if !until.IsZero() && errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) &&
+			context.Cause(ctx) != errPersonAskCutoff {
 			err = pendingPersonAsk(until, err)
 		}
 		return answer, err
@@ -280,7 +283,7 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse,
 	}
 	if !until.IsZero() {
 		var cancel context.CancelFunc
-		ctx, cancel = budget.clock.WithDeadline(ctx, until)
+		ctx, cancel = budget.clock.WithDeadlineCause(ctx, until, errPersonAskCutoff)
 		defer cancel()
 	}
 	finish := func() (cachedPerson, error) {
@@ -309,7 +312,7 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse,
 			return observed, nil
 		}
 		err := fmt.Errorf("projectaccess: ask dispatch about %s: %w", person, ctx.Err())
-		if !until.IsZero() && until.After(budget.clock.Now()) {
+		if !until.IsZero() && context.Cause(ctx) != errPersonAskCutoff {
 			err = pendingPersonAsk(until, err)
 		}
 		return cachedPerson{}, err
