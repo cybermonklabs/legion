@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/verify"
+	"golang.org/x/sync/semaphore"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -810,7 +811,7 @@ func TestReaderGivesBackActiveRepeatsWithoutThrottling(t *testing.T) {
 					message: testMessage("held-"+strconv.Itoa(i), "push", fake.Now()),
 					settled: make(chan settlement, 1),
 				}
-				reader.handle(t.Context(), delivery.LaneOther, retries, item, fake.Now(), nil, true)
+				reader.handle(t.Context(), delivery.LaneOther, retries, item, fake.Now(), true)
 				checkSettlement(t, item, settlement{operation: "give back", pause: 10 * time.Second})
 			}
 			if got := retries.limit(); got != tc.limit {
@@ -851,7 +852,7 @@ func TestReaderConfirmsCompletedRepeatsWithoutCountingProgress(t *testing.T) {
 	retries := newRetryState(4, 0)
 	deliver := func(message delivery.Message) settlement {
 		item := &testTaken{message: message, settled: make(chan settlement, 1)}
-		reader.handle(t.Context(), delivery.LaneOther, retries, item, fake.Now(), nil, true)
+		reader.handle(t.Context(), delivery.LaneOther, retries, item, fake.Now(), true)
 		return testwait.Receive(t, "the delivery settlement", item.settled)
 	}
 	deliver(testMessage("peer", "push", start))
@@ -895,7 +896,7 @@ func TestReaderResendStartsFreshOnAListenerWithOldRetryState(t *testing.T) {
 	deliver := func(state *retryState, message delivery.Message, want settlement) {
 		t.Helper()
 		item := &testTaken{message: message, settled: make(chan settlement, 1)}
-		reader.handle(t.Context(), delivery.LaneOther, state, item, fake.Now(), nil, true)
+		reader.handle(t.Context(), delivery.LaneOther, state, item, fake.Now(), true)
 		checkSettlement(t, item, want)
 	}
 	for _, state := range []*retryState{first, second} {
@@ -950,7 +951,6 @@ func TestReaderMakesParallelTakesWithinLaneCapacity(t *testing.T) {
 
 type heldConfirmation struct {
 	*testTaken
-	opened  chan<- struct{}
 	started chan<- struct{}
 }
 
@@ -960,66 +960,192 @@ func (item heldConfirmation) Confirm(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (item heldConfirmation) Message() delivery.Message {
-	item.opened <- struct{}{}
-	return item.testTaken.Message()
-}
-
-func TestReaderReleasesHandlerCapacityBeforeConfirmation(t *testing.T) {
+func TestReaderReleasesDecodedBodyCapacityBeforeConfirmation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		entered := make(chan struct{}, 2)
-		opened := make(chan struct{}, 2)
-		confirming := make(chan struct{}, 2)
+		entered := make(chan string, 2)
+		confirming := make(chan struct{}, 1)
 		finish := make(chan struct{})
-		batch := make([]queue.Taken, 0, 2)
-		for i := range 2 {
-			item := &testTaken{
-				message: testMessage(strconv.Itoa(i), "check_run", time.Now()),
-				settled: make(chan settlement, 1),
+		ci := &testQueue{ready: make(chan queue.Taken, 1)}
+		other := &testQueue{ready: make(chan queue.Taken, 1)}
+		item := func(id, event string) *testTaken {
+			stored := delivery.Stored{
+				Route: delivery.GitHub, Received: time.Now(), Body: bytes.Repeat([]byte("x"), 1024),
+				Header: http.Header{"X-Github-Delivery": {id}, "X-Github-Event": {event}},
 			}
-			batch = append(batch, heldConfirmation{testTaken: item, started: confirming, opened: opened})
+			return &testTaken{message: stored.Message(), settled: make(chan settlement, 2)}
 		}
-		var taken atomic.Bool
-		work := &testQueue{take: func(ctx context.Context, most int) ([]queue.Taken, error) {
-			if !taken.Swap(true) {
-				return batch[:min(most, len(batch))], nil
-			}
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}}
+		first, second := item("first", "check_run"), item("second", "push")
+		var renewals atomic.Int32
+		second.keep = func(context.Context) error {
+			renewals.Add(1)
+			return nil
+		}
+		r := New(Config{
+			CI:    Lane{Queue: ci, InHand: 1},
+			Other: Lane{Queue: other, InHand: 1},
+			Failed: &testQueue{put: func(_ context.Context, message delivery.Message) error {
+				t.Errorf("sent %s to the failed queue due to %s", message.Attributes[delivery.AttrID], message.Attributes[delivery.AttrFailure])
+				return nil
+			}},
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				id := req.Header.Get("X-GitHub-Delivery")
+				entered <- id
+				if id == "first" {
+					select {
+					case <-finish:
+					case <-req.Context().Done():
+						return
+					}
+				}
+				w.WriteHeader(http.StatusOK)
+			}),
+		})
+		r.bodies = semaphore.NewWeighted(1024)
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			New(Config{
-				CI: Lane{Queue: work, InHand: 2, MaxHandlers: 1},
-				Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					entered <- struct{}{}
-					select {
-					case <-finish:
-						w.WriteHeader(http.StatusOK)
-					case <-req.Context().Done():
-					}
-				}),
-			}).Run(ctx)
+			r.Run(ctx)
 		}()
 		defer func() {
 			cancel()
 			<-done
 		}()
+
+		ci.ready <- heldConfirmation{testTaken: first, started: confirming}
 		synctest.Wait()
-		if got := len(entered); got != 1 {
-			t.Fatalf("entered %d handlers while the first was blocked, want 1", got)
+		select {
+		case id := <-entered:
+			if id != "first" {
+				t.Fatalf("first handler entered with id %q", id)
+			}
+		default:
+			t.Fatal("first delivery did not enter the handler")
 		}
-		if got := len(opened); got != 1 {
-			t.Fatalf("read %d stored bodies while the first handler was blocked, want 1", got)
+		other.ready <- second
+		time.Sleep(renewEvery)
+		synctest.Wait()
+		select {
+		case got := <-second.settled:
+			t.Fatalf("the delivery waiting for decode room settled as %+v", got)
+		default:
 		}
+		if len(entered) != 0 {
+			t.Fatal("the second delivery entered a handler while the first held the decode budget")
+		}
+		if renewals.Load() == 0 {
+			t.Fatal("the reader did not renew the second delivery's lease while it waited for decode room")
+		}
+
 		close(finish)
 		synctest.Wait()
-		if got := len(confirming); got != 2 {
-			t.Fatalf("%d deliveries reached provider confirmation while the first confirmation was held, want 2", got)
+		if len(confirming) != 1 {
+			t.Fatal("the first provider confirmation did not start")
+		}
+		select {
+		case got := <-second.settled:
+			if got.operation != "confirm" {
+				t.Fatalf("the second delivery settled as %+v while the first confirmation was held", got)
+			}
+		default:
+			t.Fatal("the second delivery did not handle and confirm while the first confirmation was held")
 		}
 	})
+}
+
+func TestReaderRejectsInvalidReceiptWhileTheBodyBudgetIsFull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const size = 1024
+		message := delivery.Stored{
+			Route: delivery.GitHub, Received: time.Now(), Body: bytes.Repeat([]byte("x"), size),
+		}.Message()
+		delete(message.Attributes, delivery.AttrReceived)
+		item := &testTaken{message: message, settled: make(chan settlement, 1)}
+		writes := make(chan struct{}, 1)
+		r := New(Config{
+			Failed: &testQueue{put: func(_ context.Context, message delivery.Message) error {
+				if got := message.Attributes[delivery.AttrFailure]; got != delivery.FailureUnreadable {
+					t.Errorf("failed delivery has reason %q, want %q", got, delivery.FailureUnreadable)
+				}
+				writes <- struct{}{}
+				return nil
+			}},
+			Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("a delivery with no receipt time reached the handler")
+			}),
+		})
+		r.bodies = semaphore.NewWeighted(size)
+		if !r.bodies.TryAcquire(size) {
+			t.Fatal("could not occupy the body budget for the test")
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.handle(t.Context(), delivery.LaneCI, newRetryState(1, 0), item, time.Now(), true)
+		}()
+		defer func() {
+			r.bodies.Release(size)
+			<-done
+		}()
+		synctest.Wait()
+		select {
+		case got := <-item.settled:
+			if got.operation != "confirm" {
+				t.Errorf("invalid receipt settled as %+v, want confirmation after moving it", got)
+			}
+		default:
+			t.Error("the invalid receipt waited for decoded body capacity")
+		}
+		if len(writes) != 1 {
+			t.Error("the invalid receipt did not produce one failed-queue write")
+		}
+	})
+}
+
+func TestReaderReleasesDecodedBodyCapacityBeforeMovingFailedDelivery(t *testing.T) {
+	for _, reason := range []string{delivery.FailureUnreadable, delivery.FailureUnprocessable} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			const size = 1024
+			message := delivery.Stored{
+				Route: delivery.GitHub, Received: time.Now(), Body: bytes.Repeat([]byte("x"), size),
+			}.Message()
+			if reason == delivery.FailureUnreadable {
+				message.Data[len(message.Data)-8] ^= 1
+			}
+			item := &testTaken{message: message, settled: make(chan settlement, 1)}
+			bodies := semaphore.NewWeighted(size)
+			r := New(Config{
+				Failed: &testQueue{put: func(_ context.Context, message delivery.Message) error {
+					if got := message.Attributes[delivery.AttrFailure]; got != reason {
+						t.Errorf("failed delivery has reason %q, want %q", got, reason)
+					}
+					if bodies.TryAcquire(size) {
+						bodies.Release(size)
+					} else {
+						t.Error("the failed-queue write still holds the decoded body reservation")
+					}
+					return nil
+				}},
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if reason == delivery.FailureUnreadable {
+						t.Error("an unreadable delivery reached the handler")
+					}
+					w.WriteHeader(http.StatusUnprocessableEntity)
+				}),
+			})
+			r.bodies = bodies
+			r.handle(t.Context(), delivery.LaneCI, newRetryState(1, 0), item, time.Now(), true)
+			select {
+			case got := <-item.settled:
+				if got.operation != "confirm" {
+					t.Errorf("failed delivery settled as %+v after the failed-queue write", got)
+				}
+			default:
+				t.Error("failed delivery was not settled")
+			}
+		})
+	}
 }
 
 func TestReaderBusyLaneTakesOneUntilAnEventPasses(t *testing.T) {
@@ -1214,7 +1340,7 @@ func TestReaderRetryCadencesAcrossRestartsAndRetention(t *testing.T) {
 			settle := func(deliveryLane delivery.Lane, state *retryState, message delivery.Message) settlement {
 				t.Helper()
 				item := &testTaken{message: message, settled: make(chan settlement, 1)}
-				reader.handle(t.Context(), deliveryLane, state, item, fake.Now(), nil, true)
+				reader.handle(t.Context(), deliveryLane, state, item, fake.Now(), true)
 				return testwait.Receive(t, "queue settlement", item.settled)
 			}
 			for elapsed := time.Duration(0); elapsed <= row.last; elapsed += tick {

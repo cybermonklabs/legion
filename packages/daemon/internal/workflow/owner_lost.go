@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// childArchitectStopped tells the workers that asked a stopped child architect who answers now. The architect above is
-// told nothing: whoever asked for the stop knows of it, and it asks no act of that architect. The cleanup of a tree
-// stops its workers too, so nobody is told there, also where the root came back to work while the cleanup runs.
 func (e *Engine) childArchitectStopped(ctx context.Context, tx pgx.Tx, fact intake.ChildArchitectStopped) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || claim.IsTreeRoot(issue.Key, issue.Tree) || !record.InWorkflow(*issue) {
@@ -35,10 +32,6 @@ func (e *Engine) childArchitectStopped(ctx context.Context, tx pgx.Tx, fact inta
 	return intake.Result{}, err
 }
 
-// tellTaskWorkersTheOwner tells each live worker with an open task for which the lost architect of child answered, on
-// child and beneath it, who answers now. A worker that an earlier loss sent to this architect is so told again.
-// It reports false where no such worker runs, and where the architect runs again or a start of it is queued. While a stop
-// of the architect holds, a queued start does not count.
 func (e *Engine) tellTaskWorkersTheOwner(ctx context.Context, tx pgx.Tx, child record.Issue, lost string, fields []any) (bool, error) {
 	project, err := claim.ProjectToken(child.Project)
 	if err != nil {

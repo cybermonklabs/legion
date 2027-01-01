@@ -194,8 +194,6 @@
 ["TestServiceTokenActorCarriesVerifiedSubject"]	300
 ["TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken"]	300
 ["TestServiceTokenWhoamiNamesTheSubject"]	300
-["TestSessionAnswersAtACutIgnoreUnreadablePendingPublication"]	300
-["TestSessionAnswersAtACutRequiresPublicationByTheCut"]	300
 ["TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens"]	300
 ["TestSessionAnswersKeepPrivateProjectRowsFromNonmembers"]	300
 ["TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens"]	300
