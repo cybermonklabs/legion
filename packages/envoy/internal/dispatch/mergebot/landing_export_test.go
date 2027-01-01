@@ -7,7 +7,6 @@ import (
 
 func RestartForTest(b *Bot) {
 	b.swept, b.sweep, b.landingClocks, b.stagingClaims, b.startHolds, b.compareAfter, b.comparedLast = nil, nil, nil, nil, nil, nil, nil
-	b.sweepMissed = nil
 }
 
 // StagingClaimForTest makes at the claim of repo's staging step that b wrote last, for a test that moves

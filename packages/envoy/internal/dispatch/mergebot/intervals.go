@@ -27,17 +27,15 @@ func (b *Bot) intervals() Intervals {
 }
 
 func (b *Bot) stagingPace(repo string) time.Duration {
-	if b.landingClocks[repo] != nil || b.sweepMissed[repo] {
+	if b.landingClocks[repo] != nil {
 		return b.intervals().Landing / 2
 	}
 	return b.intervals().Staging
 }
 
-// stepPace is the landing's pace while a repository whose mode stages or lands holds a landing clock,
-// or while the start sweep of a repository in land or drain found the window's lease held
-// (noteSweepLease). Step takes no staging step of a repository whose mode is off or print, so no
-// step would end its clock: stepPace drops it, and drops a sweep's miss where the mode no longer
-// sweeps.
+// stepPace is the landing's pace while a repository whose mode stages or lands holds a landing clock.
+// Step takes no staging step of a repository whose mode is off or print, so no step would end its
+// clock: stepPace drops it.
 func (b *Bot) stepPace() time.Duration {
 	b.step.Lock()
 	defer b.step.Unlock()
@@ -46,12 +44,7 @@ func (b *Bot) stepPace() time.Duration {
 			delete(b.landingClocks, repo)
 		}
 	}
-	for repo := range b.sweepMissed {
-		if !finishesLanding(b.Modes.Of(repo)) {
-			delete(b.sweepMissed, repo)
-		}
-	}
-	if len(b.landingClocks) != 0 || len(b.sweepMissed) != 0 {
+	if len(b.landingClocks) != 0 {
 		return b.intervals().Landing
 	}
 	return b.intervals().Step
