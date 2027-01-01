@@ -206,7 +206,7 @@ for (const [width, small] of [
 }
 
 for (const width of [390, 1440]) {
-  test(`text in a line is 24 px high at ${width} px, and wraps or is cut inside its room`, async ({
+  test(`text in a line is 24 px high at ${width} px, or 26 px where it may wrap, and wraps or is cut inside its room`, async ({
     page,
   }) => {
     await open(page, width);
@@ -218,23 +218,23 @@ for (const width of [390, 1440]) {
           const words = face.querySelector("span");
           const room = face.parentElement?.clientWidth ?? 0;
           const { height, width: across } = face.getBoundingClientRect();
-          const { paddingLeft, paddingTop } = getComputedStyle(face);
-          const edge = getComputedStyle(face, "::after");
+          const { borderTopStyle, borderTopWidth, paddingLeft, paddingTop } =
+            getComputedStyle(face);
           return {
             cut: words !== null && words.scrollWidth > words.clientWidth,
-            edge: `${edge.borderTopWidth} ${edge.borderTopStyle}`,
+            edge: `${borderTopWidth} ${borderTopStyle}`,
             height,
             inRoom: across <= room,
             room: `${paddingTop} ${paddingLeft}`,
           };
         })
       );
-    const whole = { cut: false, edge: "1px solid", height: 24, inRoom: true, room: "4px 8px" };
+    const whole = { cut: false, edge: "1px solid", height: 24, inRoom: true, room: "0px 8px" };
     expect(drawn).toEqual([
       whole,
-      { ...whole, edge: "1px dashed" },
+      { ...whole, edge: "1px dashed", height: 26, room: "4px 8px" },
       { ...whole, cut: true },
-      { ...whole, height: 40 },
+      { ...whole, height: 42, room: "4px 8px" },
     ]);
   });
 }
