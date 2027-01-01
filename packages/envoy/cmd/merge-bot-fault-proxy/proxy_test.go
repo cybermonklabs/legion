@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/tunnelconn"
 )
 
 const (
@@ -1056,7 +1057,6 @@ func TestAReadThatWasHeldIsNeverHeldAgain(t *testing.T) {
 	board.disarmLocked(func(s *armedSwitch) bool { return s.id == first.ID })
 	second, refused := board.armLocked(kindWithhold, scratchRepo, 7, time.Hour)
 	board.mu.Unlock()
-	board.flush()
 	if refused != nil {
 		t.Fatal(refused.reason)
 	}
@@ -1161,8 +1161,10 @@ func TestOtherHostsAndPortsAreTunnelsOfBytes(t *testing.T) {
 		t.Fatalf("the log has %d switch-armed lines, want the 2 armings", len(armedLines))
 	}
 	requireCalls(t, entries, nil)
-	if r.clock.Arms() != 0 {
-		t.Fatal("a tunnel's bytes were held as a read")
+	for _, at := range r.clock.Armed() {
+		if !at.Equal(r.start.Add(defaultTunnelIdle)) {
+			t.Fatalf("a timer is armed for %s, which is no tunnel's idle limit: a tunnel's bytes were held as a read", at)
+		}
 	}
 }
 
@@ -1494,6 +1496,11 @@ func TestTheLogHasOneLineForEachEventWithItsFields(t *testing.T) {
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
+		written, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		if !r.proxy.switches.awaitWritten(written) {
+			t.Fatal("standard output did not take the log's lines within a minute")
+		}
 		if body != r.stdout.String() {
 			t.Fatalf("GET /log answered\n%s\nand standard output holds\n%s", body, r.stdout.String())
 		}
@@ -1779,7 +1786,7 @@ type standinAirlock struct {
 	ca         *authority
 	dial       dialFunc
 	inner      *http.Server
-	innerLn    *chanListener
+	innerLn    *tunnelconn.Listener
 	refuseNext atomic.Bool
 	refuseHuge atomic.Bool
 
@@ -1793,7 +1800,7 @@ type seenConnect struct {
 }
 
 func newStandinAirlock(t *testing.T, ca *authority, githubRoots *x509.CertPool, dial dialFunc) *standinAirlock {
-	a := &standinAirlock{ca: ca, dial: dial, innerLn: newChanListener()}
+	a := &standinAirlock{ca: ca, dial: dial, innerLn: tunnelconn.NewListener()}
 	forward := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(&url.URL{Scheme: "https", Host: apiHost})
@@ -1864,7 +1871,7 @@ func (a *standinAirlock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	decrypted := tls.Server(client, &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return a.ca.leaf(apiHost) }})
-	if !a.innerLn.hand(decrypted) {
+	if !a.innerLn.Hand(decrypted) {
 		_ = decrypted.Close()
 	}
 }
