@@ -1070,6 +1070,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `internal/dispatch/graphstore` declares each kind of link and each type of node that Dispatch's Go code writes to the graph (`kinds.go`), and its writing functions take nothing else.
   A kind that a migration writes in SQL is outside these declarations.
+  The links that triggers and the copy job bring from the tables of the priorities and the workflow records are declared all the same: `TestEachLinkOfTheWorkRecordsIsADeclaredLink` (`checks/graph-kinds`) reads their names from `prioritystore` and `workflowstore`.
   Code of another package can name a declaration but cannot make one: a Go string is no `LinkKind` and no `NodeType`, and a write that asserts a link of an empty kind, or a node of an empty type, is refused.
   A withdrawal states nothing, so its kind is not checked.
   `DeclaredLink` and `DeclaredType` find the declaration of a text that a request or a row holds, and give every other text the empty value.

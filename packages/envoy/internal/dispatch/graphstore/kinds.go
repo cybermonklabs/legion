@@ -45,6 +45,7 @@ var (
 // that name blocks (pmdoc.LinkKinds), and those of a decision that name an ask or a person
 // (refs.TieFields).
 var (
+	LinkAdvances      = declareLink("advances")
 	LinkAliasOf       = declareLink(TupleAliasOf)
 	LinkAnchoredTo    = declareLink(TupleAnchoredTo)
 	LinkAnsweredBy    = declareLink(TupleAnsweredBy)
@@ -71,6 +72,7 @@ var (
 	LinkPartOf        = declareLink(TuplePartOf)
 	LinkPreventedBy   = declareLink(TuplePreventedBy)
 	LinkRemovedBy     = declareLink(TupleRemovedBy)
+	LinkReports       = declareLink("reports")
 	LinkRespondsTo    = declareLink(TupleRespondsTo)
 	LinkServes        = declareLink(TupleServes)
 	LinkShaped        = declareLink(TupleShaped)
