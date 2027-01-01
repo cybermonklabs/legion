@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
@@ -19,7 +19,7 @@ import { visibleRepositoriesSql } from "../../sources/visibility";
 import type { EffectInput } from "./contract";
 import { gitEnvironment, migrations, refresh } from "./index";
 import { compare } from "./method";
-import { type MirrorSnapshot, mirrorPath } from "./mirror";
+import { type Git, type MirrorSnapshot, mirrorPath } from "./mirror";
 import { type ChangePoint, classifyAttempt, placeHead, readEvidence } from "./source";
 import { type MirrorView, mirrorReader, mirrorStep, writeMirror } from "./storage";
 import { origin } from "./test-origin";
@@ -126,11 +126,38 @@ const place = (
   created: number | null = null
 ) => classifyAttempt({ head, created, pulls: [] }, "push", change, view, new Map(), new Map());
 
+/**
+ * A stand-in for the test origin and its git, for a row whose facts are the store's answers and
+ * not the mirror's ancestry: it answers each git call of a mirror refresh at once, with main one
+ * commit long and every commit asked about held. A real origin and mirror start about ten git
+ * processes a refresh, which on a busy machine took seconds of the row's time.
+ */
+function standInOrigin() {
+  const [main, pull, synced] = ["1".repeat(40), "7".repeat(40), "8".repeat(40)] as const;
+  const git: Git = async (args, _signal, input = "") => {
+    const asked = input.split("\n").filter((line) => line !== "");
+    let stdout = "";
+    if (args.includes("clone")) mkdirSync(args.at(-1) ?? "", { recursive: true });
+    else if (args.includes("symbolic-ref")) stdout = "main\n";
+    else if (args.includes("for-each-ref")) {
+      // With %(HEAD) in the format, a star marks the branch that HEAD names.
+      const current = args.some((arg) => arg.includes("%(HEAD)")) ? "* " : "";
+      stdout = `${current}${main} refs/heads/main\n`;
+    } else if (args.includes("cat-file")) {
+      stdout = asked.map((commit) => `${commit} commit\n`).join("");
+    } else if (args.includes("rev-list")) {
+      stdout = [...new Set([main, ...asked])].map((commit) => `${commit}\n`).join("");
+    }
+    return { code: 0, stdout, stderr: "" };
+  };
+  return { git, remote: "file:///no-origin", pull, synced };
+}
+
 test(
   "a Change Effect failure receipt cannot verify the saved workflow heads",
   async () => {
     useRowGuard(gitRowGuardMs);
-    const repo = await origin(await temp());
+    const repo = standInOrigin();
     const repository = "example/project";
     const hour = 3_600_000;
     const from = Date.parse("2026-01-02T00:00:00Z");
