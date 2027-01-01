@@ -9,6 +9,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
+// loseProjects records what the write that tx made took from people: each project of keys that one of them
+// no longer sees stays on the sessions tied to them that can have reached it
+// (accessrule.RecordReachedProjects), and the secrets broker gets a note of it (noteLostProject).
+func loseProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
+	if err := accessrule.RecordReachedProjects(ctx, tx, keys, people); err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if err := noteLostProject(ctx, tx, key, people); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // noteLostProject writes a note for the secrets broker of each of people who does not see project key
 // after the write that tx made. A person with no people row is judged as a full member, as Answer
 // judges them for the broker.
