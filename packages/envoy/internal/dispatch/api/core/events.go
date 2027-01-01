@@ -122,16 +122,19 @@ func keptTypesSQL(ctx context.Context, excluded []string, arguments []any) (stri
 var childEventIssueKeyPattern = "^(" + keyshape.ProjectKeyShape + ")-" + keyshape.IssueNumberShape + "$"
 
 // ShownEventTypeSQL is the type that an issue's event list shows the reader of ctx for the event e: contracts.DispatchWithheldEvent for
-// a child event whose child they may not see, and else the event's own.
+// a child event whose child they may not see and for one that tells what became of a delivery that they may not hear of
+// (access.ReadsDelivery), and else the event's own.
 func ShownEventTypeSQL(ctx context.Context, arguments []any) (string, []any) {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) {
 		return "e.type", arguments
 	}
-	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
+	arguments = append(arguments, contracts.DispatchReceiptEventTypes(), contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
 	childProject := `substring(e.payload->>'` + contracts.DispatchChildKeyField + `' from $` + strconv.Itoa(len(arguments)-1) + `::text)`
 	return `(case when e.type = any($` + strconv.Itoa(len(arguments)-2) + `::text[]) and not coalesce(` +
-		access.ProjectClause(childProject, "$"+strconv.Itoa(len(arguments))) + `, false) then '` + contracts.DispatchWithheldEvent + `' else e.type end)`, arguments
+		access.ProjectClause(childProject, "$"+strconv.Itoa(len(arguments))) + `, false)
+		or e.type = any($` + strconv.Itoa(len(arguments)-3) + `::text[]) and not ` + receiptSightSQL("$"+strconv.Itoa(len(arguments))) + `
+		then '` + contracts.DispatchWithheldEvent + `' else e.type end)`, arguments
 }
 
 func EventPage(ctx context.Context, owner Owner, options EventListOptions) (string, []any, error) {

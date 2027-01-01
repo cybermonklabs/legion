@@ -78,7 +78,7 @@ func readEventAsks(sessionID string, text frameprojects.Text) (read eventAsks, e
 			}
 		}
 	}
-	read.asks.Undelivered = slices.DeleteFunc(slices.Clone(text.UndeliveredProjects()), own)
+	read.asks.Undelivered = slices.DeleteFunc(slices.Clone(text.UndeliveredProjects(frameprojects.Reader{Session: sessionID})), own)
 	return read, edge
 }
 

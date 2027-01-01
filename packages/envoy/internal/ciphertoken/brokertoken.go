@@ -112,6 +112,10 @@ type Caller struct {
 
 	IssuedProjects    []string
 	ProjectsCheckedAt int64
+	// SessionHeldByAnother is the answer's member of that name. A kept answer can be older than a
+	// handover of the session's name, whichever way the name went, so a holder of this Caller asks
+	// the broker again (RecheckCurrent) before it decides by it.
+	SessionHeldByAnother bool
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for
