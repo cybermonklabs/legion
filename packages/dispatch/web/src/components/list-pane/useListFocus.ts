@@ -26,6 +26,7 @@ import {
   roveIndex,
 } from "../../features/shell/roving";
 import { armHandOff, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
+import { openerAround } from "../panel-nesting";
 import type { PaneSelection } from "./pane-selection";
 import type { PlacedRow } from "./selection-place";
 import type { InboxMode } from "./useInboxLayout";
@@ -310,8 +311,9 @@ export function useListFocus({
         }
       }
       const pane = paneRef.current;
-      if (focused !== null && pane?.contains(focused) === true) {
-        paneFocus.current = { element: focused, pane, question: shownQuestion.current };
+      const held = focused === null ? null : openerAround(focused);
+      if (held !== null && pane?.contains(held) === true) {
+        paneFocus.current = { element: held, pane, question: shownQuestion.current };
         return;
       }
       paneReturn.current = null;
@@ -332,7 +334,8 @@ export function useListFocus({
    *  needs it is only the focus that lands nowhere. The column's noted focus (`paneFocus`) is
    *  dropped with the record, here as in the listener above. */
   const forgetPaneReturn = (event: FocusEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.contains(event.relatedTarget ?? document.activeElement)) {
+    const to = event.relatedTarget ?? document.activeElement;
+    if (to === null || !event.currentTarget.contains(openerAround(to))) {
       paneReturn.current = null;
       paneFocus.current = null;
     }
