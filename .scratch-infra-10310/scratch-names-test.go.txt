@@ -1,0 +1,20 @@
+
+// TestScratchRuntimeNames is scratch only (INFRA-10310): it prints each name that runtimeNames reads
+// from the daemon's Go source at HEAD of the repository that SCRATCH_REPO names.
+func TestScratchRuntimeNames(t *testing.T) {
+	repo := os.Getenv("SCRATCH_REPO")
+	if repo == "" {
+		t.Fatal("SCRATCH_REPO is not set")
+	}
+	t.Chdir(repo)
+	sources, err := daemonSources("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := runtimeNames(sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := slices.Sorted(maps.Keys(names))
+	t.Logf("SCRATCH RUNTIME NAMES files=%d names=%d list=%s", len(sources), len(list), strings.Join(list, ","))
+}
