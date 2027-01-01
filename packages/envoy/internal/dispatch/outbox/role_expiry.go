@@ -120,6 +120,7 @@ func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, sub
 func inHolderTransactionUnderSchema(ctx context.Context, deps Deps, instance uuid.UUID, subject string, write func(context.Context, pgx.Tx) (holderWrite, error)) error {
 	var written holderWrite
 	var fenced pgx.Tx
+	var committed time.Time
 	err := deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
 		Name: "role-copies", Subject: subject,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
@@ -148,7 +149,9 @@ func inHolderTransactionUnderSchema(ctx context.Context, deps Deps, instance uui
 				return nil
 			}
 			if written.commitComment != nil {
-				return written.commitComment(ctx, keepHold)
+				var err error
+				committed, err = written.commitComment(ctx, keepHold)
+				return err
 			}
 			if err := keepHold(ctx, fenced); err != nil {
 				return err
@@ -159,9 +162,7 @@ func inHolderTransactionUnderSchema(ctx context.Context, deps Deps, instance uui
 	if err != nil {
 		return err
 	}
-	for _, event := range written.appended {
-		deps.Broker.Publish(event)
-	}
+	deps.Broker.PublishAt(committed, written.appended...)
 	return nil
 }
 

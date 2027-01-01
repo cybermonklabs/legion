@@ -36,6 +36,7 @@ go_library(
         "test_model_nohooks.go",
         "test_model_testhooks.go",
         "text_trees.go",
+        "write_attempts.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit",
     visibility = ["//packages/envoy:__subpackages__"],

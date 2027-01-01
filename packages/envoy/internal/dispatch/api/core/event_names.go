@@ -139,7 +139,8 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 	}
 	answeredHidden, reasonHidden := cut.hideAnswered(names.Answered), cut.hideReason(names.seesSession)
 	recounted := cut.recountAttempt(names.Attempts, seesEveryProject)
-	if answeredHidden || reasonHidden || recounted || resultsHidden || sessionsHidden {
+	prioritiesHidden := !viewer.Open && hidePriorities(kind, cut.payload)
+	if answeredHidden || reasonHidden || recounted || resultsHidden || sessionsHidden || prioritiesHidden {
 		if shown, err = contracts.EncodeInStoredOrder(cut.stored, cut.payload); err != nil {
 			return err
 		}

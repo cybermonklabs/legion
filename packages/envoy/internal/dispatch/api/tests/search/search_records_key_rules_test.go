@@ -166,7 +166,7 @@ func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 	onRequests, roles := openedHitsOnRequests(t, database, served)
 	hit := openedHitOf(found[0], 1)
 	apitest.RequireTaken(t, "gus opens a hit of his search for SECRET-1 on the request pool",
-		openHit(t, onRequests, "/api/v2", ids[0], gus, uuid.NewString(), hit), http.StatusCreated)
+		openHit(t, onRequests, ids[0], gus, uuid.NewString(), hit), http.StatusCreated)
 	requireRequestRole(t, roles, "gus opens a hit of his search for SECRET-1")
 	if got, want := byPolicy(gus, "search_opened_hits", "search_id"), named(0); !slices.Equal(got, want) {
 		t.Fatalf("the row policy gives gus the opened hits of %q, want %q", got, want)
@@ -186,9 +186,9 @@ func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 		t.Errorf("off SECRET's list, the row policy gives gus the opened hits of %q, want none", got)
 	}
 	requireOpenedHitRefused(t, "off SECRET's list, gus opens another hit of his search for SECRET-1 on the request pool",
-		openHit(t, onRequests, "/api/v2", ids[0], gus, uuid.NewString(), hit), apicode.SearchRecordNotFound)
+		openHit(t, onRequests, ids[0], gus, uuid.NewString(), hit), apicode.SearchRecordNotFound)
 	requireRequestRole(t, roles, "off SECRET's list, gus opens another hit of his search for SECRET-1")
 	requireOpenedHitRefused(t, "off SECRET's list, gus opens another hit of his search for SECRET-1 on the owner's pool",
-		openHit(t, handler, "/api/v2", ids[0], gus, uuid.NewString(), hit), apicode.SearchRecordNotFound)
+		openHit(t, handler, ids[0], gus, uuid.NewString(), hit), apicode.SearchRecordNotFound)
 	requireOpenedHits(t, database, "after gus's refused hits", ids[0], storedOpenedHit{Rank: 1, Kind: found[0].Kind, ItemID: found[0].ID})
 }
