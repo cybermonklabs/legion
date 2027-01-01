@@ -368,13 +368,6 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 	return write.answer(ctx, err)
 }
 
-func startTree(current pmdoc.ValidDocument, doc *crdt.Doc) (pmdoc.ValidDocument, error) {
-	if current.Node() != nil {
-		return current, nil
-	}
-	return treeOfUnshared(doc)
-}
-
 func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*batchTree, error) {
 	if current.Node() != nil && pmdoc.BlockIDRepairCount(current.Node()) == 0 {
 		return validatedBatchTree(current), nil
