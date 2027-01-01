@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -280,6 +281,7 @@ type RouteRow struct {
 	AuthorizeBeforeRun     func(http.ResponseWriter, *http.Request) bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	WithholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool
 	Replay                 KeyedReplay
@@ -294,7 +296,7 @@ type RouteRow struct {
 	RefusesCut             bool
 	AbsentFields           []asof.AbsentField
 	Freshness              Freshness
-	Deadline               Deadline
+	Deadline               time.Duration
 	GoingExempt            string
 
 	By     CaseChoice
@@ -326,6 +328,7 @@ type ApiRoute struct {
 	Columns       bool       `json:"-" dispatch:"private"`
 	OfRow         RowAddress `json:"-" dispatch:"private"`
 	Called        RowAddress `json:"-" dispatch:"private"`
+	SwitchReads   string     `json:"-" dispatch:"private"`
 	Ref           RouteRef   `json:"-" dispatch:"private"`
 	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
 }

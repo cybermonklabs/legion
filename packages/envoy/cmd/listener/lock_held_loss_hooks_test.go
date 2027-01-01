@@ -37,7 +37,7 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		budgetEnds, _ := budget.Deadline()
 		var passErr error
 		returned := sessionLockLetGo(t, &rig.deps.consumers.locks, client, sessionID, func() {
-			_, _, _, passErr = rig.deps.registerPass(budget, budgetEnds, "test-machine", body, plan, session.TokenProjects{}, false, 0, nil, nil, &interestMutation{}, "", "")
+			_, _, _, passErr = rig.deps.registerPass(budget, budgetEnds, "test-machine", body, plan, session.TokenProjects{}, false, 0, nil, nil, &interestMutation{}, "", "", sessionAsked{})
 		})
 		testwait.Receive(t, "the registration's pass to return", returned)
 		if !errors.Is(passErr, bus.ErrRequestLostWithConnection) {
@@ -51,7 +51,7 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 		cutMainConnection(t, hold, client)
 		returned := sessionLockLetGo(t, &rig.deps.consumers.locks, client, sessionID, func() {
-			rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil)
+			rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil, nil)
 		})
 		hold.Restore()
 		testwait.Receive(t, "the consumer delete to return", returned)

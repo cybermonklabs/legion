@@ -140,7 +140,7 @@ const GitHubDefaultKey = "github-default"
 
 const GitHubPairsKey = "github-renames"
 
-const PrepushRepositoriesKey = "prepush-repositories"
+const earlierPodsPrepushRepositoriesKey = "prepush-repositories"
 
 const (
 	githubHostsPrefix  = "github-hosts-"

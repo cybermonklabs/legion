@@ -42,9 +42,6 @@ If the launch has no file, the reader uses the copy in the shared clone.
 git applies `http.<base>/.sslCAInfo` only to URLs under that scheme, host, port and path prefix, so a fetch or push to any other host keeps the system's trust.
 That holds even for a host whose certificate the bundle's own authority signed.
 No `GIT_SSL_CAINFO` or global setting carries the bundle.
-The leak guard's read of a push's destination runs with no git configuration file and drops every inherited `GIT_CONFIG` entry, as before.
-Where its environment names the base and the bundle, it adds the one pair `-c http.<base>/.sslCAInfo=<bundle>` to that read's command line (`Guard.destinationTips`, `packages/daemon/internal/leakguard/held.go`).
-A malformed base, or a bundle with no base, refuses the push as a setup failure.
 This is the deployment's defence and not a boundary against a role.
 A role runs as the same user as its pod's other processes, sets the environment of every git it starts, and can rewrite its clone's configuration.
 The setting's narrower guarantee is that the bundle is named for the configured base alone, by the daemon's configuration, and never for GitHub or another host by it.

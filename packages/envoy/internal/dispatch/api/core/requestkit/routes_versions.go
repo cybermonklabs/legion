@@ -57,6 +57,11 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 			return authorize(s, w, r, stored)
 		}
 	}
+	if withholds := declaration.WithholdsStoredSuccess; withholds != nil {
+		row.WithholdsStoredSuccess = func(r *http.Request, stored []byte) (bool, error) {
+			return withholds(s, r, stored)
+		}
+	}
 	row.DocumentOwner = DocumentOwnerOf(row.Pattern)
 	if declaration.ResolvesQueryIDPrefix {
 		row.Refusals = []apicode.Refusal{core.RefPrefixAmbiguousRefusal}

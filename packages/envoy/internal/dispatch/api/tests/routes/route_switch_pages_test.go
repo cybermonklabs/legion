@@ -20,7 +20,7 @@ func pagedEventsRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/made-up-events", Versions: core.OnlyV2ForAPI, Description: "Page one of several logs.",
 		Resource: whole.Resource, Kind: whole.Kind, Position: whole.Position, Shape: whole.Shape, RefusalForm: core.RefusalProblem,
-		Query: testserver.WithParameters(core.OwnerEventsV2Query{}, "issue", "artifact"), By: core.CaseBySentOr("all", "issue", "artifact"),
+		Query: testserver.WithParameters(core.OwnerEventsV2Query{}, "issue", "artifact"), By: core.CaseChoice{Sent: []string{"issue", "artifact"}, None: "all"},
 		Cases: core.Cases{
 			"all":      {Entry: whole},
 			"issue":    {Entry: testserver.RegisteredRow(s, http.MethodGet, "/issues/{key}/events"), Path: map[string]string{"key": "issue"}},

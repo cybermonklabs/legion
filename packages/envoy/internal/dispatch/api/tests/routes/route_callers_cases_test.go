@@ -184,7 +184,7 @@ func callerTableAt(cases []callerMount) (whole map[callerRow]callerAnswer, about
 				continue
 			}
 			for _, kind := range capturedCallers {
-				if kind.only == nil || slices.Contains(kind.only, mount.Name()) {
+				if kind.sentTo(server, mount) {
 					answer := mount.answer(server, kind.id)
 					whole[answer.row()] = answer
 				}

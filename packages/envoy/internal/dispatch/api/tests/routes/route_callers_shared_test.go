@@ -45,6 +45,7 @@ type callerMount struct {
 	socket          bool
 	hook            bool
 	at              *mountedCase
+	whole           bool
 }
 
 func (mount callerMount) address() (method, pattern, caseName string) {

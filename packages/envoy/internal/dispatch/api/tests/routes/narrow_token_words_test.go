@@ -35,20 +35,20 @@ func TestTheWordsForANarrowTokenNameTheCasesThatItMayUse(t *testing.T) {
 		plain(holds, http.MethodPost, "/writes"), plain(states, http.MethodPut, "/states"),
 		plain(refused, http.MethodGet, "/reads"), plain(core.RouteRow{}, http.MethodPost, "/others"), introspection,
 	}
-	kinds := withCases(http.MethodPost, "/kinds", core.CaseBy("kind"),
+	kinds := withCases(http.MethodPost, "/kinds", core.CaseChoice{Value: "kind"},
 		core.Cases{"check": entry(holds, http.MethodPost, "/a"), "carry": entry(holds, http.MethodPost, "/b"), "note": entry(core.RouteRow{}, http.MethodPost, "/c"),
 			"spec": entry(core.RouteRow{}, http.MethodPost, "/d")},
 		core.Cases{"check": entry(holds, http.MethodPost, "/a/dry-run"), "spec": entry(holds, http.MethodPost, "/d/dry-run")})
 	after := append(before[:len(before):len(before)],
 		kinds,
-		withCases(http.MethodPost, "/answers", core.CaseBy("state"),
+		withCases(http.MethodPost, "/answers", core.CaseChoice{Value: "state"},
 			core.Cases{"approved": entry(states, http.MethodPost, "/e"), "refused": entry(core.RouteRow{}, http.MethodPost, "/f")}, nil),
-		withCases(http.MethodPost, "/reviews", core.CaseBy("kind"),
+		withCases(http.MethodPost, "/reviews", core.CaseChoice{Value: "kind"},
 			core.Cases{"plan": entry(states, http.MethodPost, "/g"), "text": entry(core.RouteRow{}, http.MethodPost, "/h")}, nil),
-		withCases(http.MethodGet, "/lists", core.CaseBySent("issue", "project"),
+		withCases(http.MethodGet, "/lists", core.CaseChoice{Sent: []string{"issue", "project"}},
 			core.Cases{"issue": entry(refused, http.MethodGet, "/i"), "project": entry(core.RouteRow{}, http.MethodGet, "/j")}, nil),
-		withCases(http.MethodPost, "/closed", core.CaseBy("kind"), core.Cases{"one": entry(core.RouteRow{}, http.MethodPost, "/k")}, nil),
-		withCases(http.MethodPost, "/asked", core.CaseBy("kind"),
+		withCases(http.MethodPost, "/closed", core.CaseChoice{Value: "kind"}, core.Cases{"one": entry(core.RouteRow{}, http.MethodPost, "/k")}, nil),
+		withCases(http.MethodPost, "/asked", core.CaseChoice{Value: "kind"},
 			core.Cases{"who": entry(core.RouteRow{CallerIntrospection: true}, http.MethodPost, "/l"), "what": entry(core.RouteRow{}, http.MethodPost, "/m")}, nil))
 
 	const (

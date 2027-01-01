@@ -17,11 +17,13 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	apiusecases "github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -190,7 +192,7 @@ func (served *routeSwitch) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	chosen, entryRequest, err := served.choose(w, admitted.request, body)
+	chosen, entryRequest, err := served.choose(w, admitted, body)
 	var gate *gateRefusal
 	switch {
 	case errors.As(err, &gate):
@@ -203,7 +205,9 @@ func (served *routeSwitch) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (served *routeSwitch) answerItself(w http.ResponseWriter, r *http.Request, handler http.HandlerFunc) {
-	handler = requestkit.Of(served.server.Server).DrainBeforeAnswer(served.route, handler)
+	if requestkit.RouteWrites(served.route) {
+		handler = requestkit.Of(served.server.Server).DrainBeforeAnswer(served.route, handler)
+	}
 	apiusecases.Of(served.server.Server).AddInvocationStepsToRefusals(served.route, func(w http.ResponseWriter, r *http.Request) {
 		core.NoteLimitedCaller(r)
 		handler(w, r)
@@ -301,11 +305,35 @@ func (served *routeSwitch) narrowRefusal(w http.ResponseWriter, r *http.Request)
 	return nil
 }
 
-func (served *routeSwitch) choose(w http.ResponseWriter, r *http.Request, body []byte) (*switchCase, *http.Request, error) {
+func (served *routeSwitch) refusalOfTheLookUp(w http.ResponseWriter, admitted admission, found *switchCase, err error) *gateRefusal {
+	refused := &keptRefusal{outer: w, header: admitted.header.Clone()}
+	if err != nil {
+		requestkit.Of(served.server.Server).WriteV2DecodeError(refused, admitted.request, err)
+	} else if kept, admits := ask(found.admits, w, admitted.request); admits {
+		return nil
+	} else {
+		refused = kept
+	}
+	if refused.status < http.StatusInternalServerError {
+		if narrow := served.narrowRefusal(w, admitted.request); narrow != nil {
+			return narrow
+		}
+	}
+	return &gateRefusal{kept: refused}
+}
+
+func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, body []byte) (*switchCase, *http.Request, error) {
+	r := admitted.request
 	if refusal := apiaccess.UnstorableParameter(r, core.PatternWildcards(served.route.Pattern)); refusal != nil {
 		return nil, nil, refusal
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil && served.takers((*switchCase).answersAtACut) != "" && graph.QueryNames(r.URL.RawQuery, core.AsOfParameter) {
+		if !readsAtItsCut(core.ResolvedCredential(r.Context())) {
+			return nil, nil, core.Errorf(apicode.InvalidAsOf, undecodableAsOf, err)
+		}
+		query, err = url.ParseQuery(withoutAsOf(r).URL.RawQuery)
+	}
 	if err != nil {
 		return nil, nil, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
 	}
@@ -327,14 +355,8 @@ func (served *routeSwitch) choose(w http.ResponseWriter, r *http.Request, body [
 		accesslog.NoteCase(w, held.name)
 	}
 	if looked {
-		admits := err == nil
-		if gated := cmp.Or(chosen, served.cases[name]); admits && gated != nil {
-			_, admits = ask(gated.admits, w, r)
-		}
-		if !admits {
-			if narrow := served.narrowRefusal(w, r); narrow != nil {
-				return nil, nil, narrow
-			}
+		if refusal := served.refusalOfTheLookUp(w, admitted, cmp.Or(chosen, served.cases[name]), err); refusal != nil {
+			return nil, nil, refusal
 		}
 	}
 	if err != nil {
@@ -454,7 +476,7 @@ func (served *routeSwitch) refuseSecondPlace(field string, query url.Values, mem
 	}
 	for _, member := range members {
 		if strings.EqualFold(member.Name, field) {
-			return core.InputErrorf(field, apicode.InvalidBody, "%s stands in the body; send it in the %s alone", field, place)
+			return core.StandsInTheBody(field, string(place))
 		}
 	}
 	return nil
@@ -465,7 +487,29 @@ func (served *routeSwitch) viewer(r *http.Request) (model.Viewer, error) {
 	if caller.Err != nil {
 		return model.Viewer{}, caller.Err
 	}
-	return served.server.ViewerAt(r.Context(), caller.Actor)
+	viewer, err := served.server.ViewerAt(r.Context(), caller.Actor)
+	tie, reads := core.ProjectOfCaller(r, caller.Actor), served.route.Method == http.MethodGet
+	holdsTheProject := func(held *switchCase) bool {
+		if reads {
+			return !requestkit.SightReadsPathRow(held.entry.Sight)
+		}
+		return !apiaccess.HoldsEveryCaller(held.entry)
+	}
+	if err != nil || !tie.Tied() || viewer.Reads(tie.Key()) || !slices.ContainsFunc(served.reachable(r), holdsTheProject) {
+		return viewer, err
+	}
+	credential, private := tie.Credential(viewer, caller.Actor.Credential), true
+	if credential.Unseen && viewer.Restricted && !reads {
+		path := core.StepPath{"key": tie.Key()}
+		if _, private, err = requestkit.Of(served.server.Server).ProjectOfProject(r.Context(), served.server.Database(), path); err != nil {
+			return model.Viewer{}, err
+		}
+	}
+	if access.CredentialCovers(credential, tie.Key(), private) {
+		at, _ := slices.BinarySearch(viewer.Sees, tie.Key())
+		viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, tie.Key())
+	}
+	return viewer, nil
 }
 
 func (served *routeSwitch) caseName(w http.ResponseWriter, r *http.Request, sent *core.CaseFields, dry bool) (name string, looked bool, err error) {
@@ -625,7 +669,6 @@ func (served *routeSwitch) entryRequest(r *http.Request, chosen *switchCase, val
 	}
 	left := core.WithoutMembers(body, members, fields)
 	entry.Body, entry.ContentLength = io.NopCloser(bytes.NewReader(left)), int64(len(left))
-	entry.TransferEncoding = nil
 	entry.Header.Del("Expect")
 	if entry.Header.Get("Content-Length") != "" {
 		entry.Header.Set("Content-Length", strconv.Itoa(len(left)))

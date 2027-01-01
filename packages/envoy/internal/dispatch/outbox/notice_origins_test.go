@@ -165,7 +165,7 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 	}
 }
 
-func TestACopyKeptAgainLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
+func TestACopyKeptAgainIsCutAndNamesTheHiddenProjectsOfItsOwnMoment(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role = "notice-origins"
@@ -179,15 +179,24 @@ func TestACopyKeptAgainLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testi
 	outbox := holding(t, rig.deps())
 	outbox.scan(t.Context(), unfenced{})
 	first := newestCopyOf(t, rig, role, event.ID)
-	checkOrigin(t, envelopeOf(t, first).Payload, "kept", false)
+	whole := envelopeOf(t, first).Payload
+	checkOrigin(t, whole, "kept", false)
+	if strings.Contains(whole, "protected_projects") {
+		t.Errorf("the first copy names hidden projects while every project is public: %s", whole)
+	}
 
 	seedOtherProject(t, rig.database, "private",
 		`insert into session_projects (session_id, project_key) values ('kept', 'OTHER')`)
+	setStoredEvent(t, rig.database, event.ID, `target_project_keys = '{OTHER}', copied_project_keys = '{}'`)
 	expire(t, rig.client, role, first)
 	outbox.passKeptExpiries(t.Context(), unfenced{})
 	again := newestCopyOf(t, rig, role, event.ID)
 	if again.Sequence == first.Sequence {
 		t.Fatalf("role %s's kept lane holds no copy after the one at %d", role, first.Sequence)
 	}
-	checkOrigin(t, envelopeOf(t, again).Payload, "kept", true)
+	cut := envelopeOf(t, again).Payload
+	checkOrigin(t, cut, "kept", true)
+	if !strings.HasSuffix(cut, `,"protected_projects":["OTHER"]}`) {
+		t.Errorf("the copy kept again is %s, want it to name the project OTHER as its last member", cut)
+	}
 }

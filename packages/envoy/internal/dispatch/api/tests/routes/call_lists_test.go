@@ -38,7 +38,7 @@ type listedHoldQuery struct {
 func listedReadRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/made-up-reads", Versions: core.OnlyV2ForAPI, Description: "Read one of two things.",
-		Resource: "made-up-reads", Kind: core.KindReportForAPI, Query: listedReadQuery{}, By: core.CaseBySent("project", "issue"),
+		Resource: "made-up-reads", Kind: core.KindReportForAPI, Query: listedReadQuery{}, By: core.CaseChoice{Sent: []string{"project", "issue"}},
 		Cases: core.Cases{
 			"project": {Entry: testserver.RegisteredRow(s, http.MethodGet, "/projects/{key}/labels"), Path: map[string]string{"key": "project"}},
 			"issue":   {Entry: testserver.RegisteredRow(s, http.MethodGet, "/issues/{key}/role-holder-set"), Path: map[string]string{"key": "issue"}},
@@ -50,7 +50,7 @@ func listedReadRow(s *core.Server) core.RouteRow {
 func listedHoldRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodDelete, Pattern: "/made-up-holds", Versions: core.OnlyV2ForAPI, Description: "End one of two holds.",
-		Resource: "made-up-holds", Kind: core.KindSingletonForAPI, Query: listedHoldQuery{}, By: core.CaseBy("hold"),
+		Resource: "made-up-holds", Kind: core.KindSingletonForAPI, Query: listedHoldQuery{}, By: core.CaseChoice{Value: "hold"},
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Cases: core.Cases{
 			"claim": {Entry: testserver.RegisteredRow(s, http.MethodDelete, "/issues/{key}/claim"), Path: map[string]string{"key": "issue"}},

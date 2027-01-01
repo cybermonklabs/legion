@@ -38,6 +38,7 @@ type PgVersioned struct {
 	owners          *roomowner.Owners
 	roomBus         *roombus.Bus
 	openHere        func(room string) bool
+	openElsewhere   func(room string) bool
 	unfoldableMu    sync.Mutex
 	unfoldable      map[string]rowVersion
 	foldBufferLimit int64
@@ -722,6 +723,9 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	} else if err != nil {
 		return RebuildReport{}, err
 	}
+	if p.openElsewhere != nil && p.openElsewhere(room) {
+		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, roomOpenElsewhere, askAfterTwoMinutes)
+	}
 	head, pending, err := p.headAfterPrune(ctx, tx, room)
 	if err != nil {
 		return RebuildReport{}, err
@@ -1093,26 +1097,6 @@ func (p *PgVersioned) releaseRoomLock(room string, lock *roomLock) {
 
 func (p *PgVersioned) pool() *store.Pool {
 	return p.store.Pool
-}
-
-func (s *Service) documentRooms(ctx context.Context, what, sql string, args ...any) ([]string, error) {
-	rows, err := s.store.Pool.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list %s: %w", what, err)
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var artifactID string
-		if err := rows.Scan(&artifactID); err != nil {
-			return nil, fmt.Errorf("scan document room: %w", err)
-		}
-		ids = append(ids, artifactID)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate %s: %w", what, err)
-	}
-	return ids, nil
 }
 
 var _ persistence.VersionedPersistence = (*PgVersioned)(nil)

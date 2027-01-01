@@ -897,16 +897,16 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 }
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds
-// (duty.Hold: the delivery intake's, the Legion state intake's and the CI intake's) and the
-// keyword fill's hold are taken on, and the keyword fill's batches run on, in a process running all
-// roles at the default size. The requirement is one connection per caller that can be using one at
+// (duty.Hold: the delivery intake's, the Legion state intake's and the CI intake's) and the holds of
+// the keyword fill, the search upkeep and the embedding queue are taken on, and the batches of the
+// keyword fill and of the search upkeep run on, in a process running all roles at the default size. The requirement is one connection per caller that can be using one at
 // the same moment, and it is a caller and not a lease or a hold that needs one. Every caller below is
 // of the worker role, so a process without it reserves none and opens no lease connection
 // (LeaseCallersFor).
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-three names are leased. The sixteen timer loops also record each pass in duty_passes
+// Thirty-four names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -948,9 +948,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
 //     (documents.RunAnchorArtifactSpellingFill).
-//   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
-//     fill-review-content-hashes: the three sequential boot repairs (bootRepairJobs in
-//     cmd/dispatch), which share one caller.
+//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, fill-review-content-hashes and
+//     fill-task-run-starts: the four sequential boot repairs (bootRepairJobs in cmd/dispatch),
+//     which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
 //   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
@@ -1012,7 +1012,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // reconcile one more, the merge window's evaluator one more, the BM25 counts fill and the search
 // word counts' walk one more, the anchor artifact spelling fill one more, the meaning vector fill
 // one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
-// delivery resume one more, the three sequential boot repairs one more, the three CI intake holds
+// delivery resume one more, the four sequential boot repairs one more, the three CI intake holds
 // and renewals six more, the push sender's hold and renewal two more, and the search coverage
 // report one more. The search upkeep (upkeep.LeaseCallers) and the embedding queue
 // (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the worker role.
@@ -1043,9 +1043,10 @@ const LeasePoolSize = 51
 // the length of the pass and dies with it; a connection of the shared pool held that long would
 // be one fewer for every request, and a pass that then read through the shared pool - which is
 // what a pass does - would be a caller holding two of its connections (poolguard.ErrNestedAcquire). The
-// intakes - the delivery intake and the Legion state intake - and the keyword fill take and renew
-// their holds here too (duty.Hold), so a renewal never waits behind a request for a shared
-// connection, and the keyword fill writes its batches here beside its hold.
+// intakes - the delivery intake and the Legion state intake - the keyword fill, the search upkeep and
+// the embedding queue take and renew their holds here too (duty.Hold), so a renewal never waits behind
+// a request for a shared connection, and the keyword fill and the search upkeep write their batches
+// here beside their holds.
 //
 // The registry is available before its database pool opens. Every call returns
 // the same registry, so all reservations count in the same place.
@@ -1220,9 +1221,13 @@ func (p *LeasePool) Pool() (*pgxpool.Pool, error) {
 func (p *LeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	pool, err := p.Pool()
 	if err != nil {
-		return nil, err
+		return nil, unconnectedError{err}
 	}
-	return pool.Acquire(ctx)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, unconnectedError{err}
+	}
+	return conn, nil
 }
 
 // StartLeasePass registers the session only for the callback, which does not use conn.
@@ -1282,11 +1287,11 @@ func (p *RawLeasePool) Exec(ctx context.Context, sql string, args ...any) (pgcon
 }
 
 func (p *RawLeasePool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	pool, err := p.leases.Pool()
+	conn, err := p.Acquire(ctx)
 	if err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
-	return pool.QueryRow(ctx, sql, args...)
+	return heldRow{row: conn.QueryRow(ctx, sql, args...), release: conn.Release}
 }
 
 func (p *RawLeasePool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {

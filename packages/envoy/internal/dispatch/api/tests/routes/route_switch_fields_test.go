@@ -81,7 +81,7 @@ func marksRow() core.RouteRowForTest {
 		Body: core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: map[string]reflect.Type{
 			"claim": reflect.TypeFor[markClaimPost](), "name": reflect.TypeFor[markNamePost](),
 		}},
-		By:    core.CaseBy("kind"),
+		By:    core.CaseChoice{Value: "kind"},
 		Cases: core.Cases{"claim": {Entry: claim, Path: numbered}, "name": {Entry: name, Path: numbered}},
 	}
 }
@@ -137,7 +137,7 @@ func endsRow() core.RouteRowForTest {
 	ofIssue := map[string]string{"key": "issue"}
 	return core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/made-up-ends", Versions: core.OnlyV2ForAPI, Shape: claim.Shape, Query: endQuery{}, Body: claim.Body,
-		By:    core.CaseBy("hold"),
+		By:    core.CaseChoice{Value: "hold"},
 		Cases: core.Cases{"claim": {Entry: claim, Path: ofIssue}, "subscription": {Entry: subscription, Path: ofIssue}},
 	}
 }
@@ -261,6 +261,11 @@ func TestATryInAWordThatNothingReadsWritesNothing(t *testing.T) {
 			requireRefused(t, "an upload with "+word, send(here, word, form), http.StatusBadRequest, "INVALID_BODY", said)
 		}
 	}
+	for _, word := range []string{"issue", "ISSUE"} {
+		for _, form := range []bool{false, true} {
+			requireRefused(t, "an upload with a second target in "+word, send(here, word, form), http.StatusBadRequest, "INVALID_BODY", "issue stands in the body; send it in the query alone")
+		}
+	}
 	if after := files(); writes.Load() != 0 || after != before {
 		t.Errorf("the refused requests wrote %d notes and %d files", writes.Load(), after-before)
 	}
@@ -268,6 +273,54 @@ func TestATryInAWordThatNothingReadsWritesNothing(t *testing.T) {
 		for target, word := range map[string]string{here: "", there: "dryRun"} {
 			if answer := send(target, word, form); answer.Code/100 != 2 {
 				t.Errorf("an upload to %s with %q (a form: %v): answered %d %s, want it stored", target, word, form, answer.Code, answer.Body.String())
+			}
+		}
+	}
+}
+
+// A removal reads no body of its own, and at an address with cases a body that asks for a try, names
+// another case or another target stops it: it would remove something all the same. A body that says
+// nothing of these, or is none, is left alone as at any other address.
+func TestASwitchLooksAtTheBodyOfARemoval(t *testing.T) {
+	t.Parallel()
+	rig := newSwitchRig(t)
+	var removals atomic.Int32
+	entry := faultEntry(http.MethodDelete, "/issues/{key}/made-up-notes", nil)
+	entry.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		removals.Add(1)
+		core.WriteJSON(w, http.StatusOK, []string{})
+	}
+	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
+		Method: http.MethodDelete, Pattern: "/made-up-notes/{key}", Versions: core.OnlyV2ForAPI, Shape: entry.Shape, Cases: core.Cases{"note": {Entry: entry}},
+	}, core.RouteRowForTest{
+		Method: http.MethodDelete, Pattern: "/made-up-notes", Versions: core.OnlyV2ForAPI, Shape: entry.Shape,
+		Query: testserver.WithParameters(testserver.WithKinds(nil, "note"), "issue"), By: core.CaseChoice{Value: "kind"},
+		Cases: core.Cases{"note": {Entry: entry, Path: map[string]string{"key": "issue"}}},
+	})
+	remove := func(target, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodDelete, target, strings.NewReader(body))
+		return rig.Serve(apitest.WithPerson(request, apitest.BrokerTestPerson))
+	}
+	const try = "dry_run is a parameter of the query, and nothing was written"
+	for address, refused := range map[string]map[string]string{
+		"/api/v2/made-up-notes/" + rig.issue: {
+			`{"dry_run":true}`: try, `{"reason":"Old.","dryRun":true}`: try, `{"key":"another"}`: "key stands in the body; send it in the path alone",
+		},
+		"/api/v2/made-up-notes?kind=note&issue=" + rig.issue: {
+			`{"dry_run":true}`: try, `{"kind":"vote"}`: "kind stands in the body; send it in the query alone", `{"Issue":"another"}`: "issue stands in the body; send it in the query alone",
+		},
+	} {
+		for body, words := range refused {
+			requireRefused(t, address+" with "+body, remove(address, body), http.StatusBadRequest, "INVALID_BODY", words)
+		}
+		requireRefused(t, address+" with a body that is too long", remove(address, `{"reason":"`+strings.Repeat("a", int(core.MaxJSONRequestBytesForTest))+`"}`),
+			http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
+		if ran := removals.Swap(0); ran != 0 {
+			t.Errorf("%s: %d of the refused removals ran", address, ran)
+		}
+		for _, body := range []string{"", "{}", `{"reason":"Old."}`, "no JSON"} {
+			if answer := remove(address, body); answer.Code != http.StatusOK || removals.Swap(0) != 1 {
+				t.Errorf("%s with the body %q: answered %d %s, want one removal", address, body, answer.Code, answer.Body.String())
 			}
 		}
 	}

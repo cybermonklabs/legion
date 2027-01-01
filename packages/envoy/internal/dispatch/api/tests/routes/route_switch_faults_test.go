@@ -59,7 +59,7 @@ func faultPosts() core.RouteRowForTest {
 		Body: core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: map[string]reflect.Type{
 			"note": reflect.TypeFor[faultNotePost](), "vote": reflect.TypeFor[faultVotePost](),
 		}},
-		By: core.CaseBy("kind"),
+		By: core.CaseChoice{Value: "kind"},
 		Cases: core.Cases{
 			"note": {Entry: faultEntry(http.MethodPost, "/issues/{key}/made-up-notes", faultNote{}), Path: ofIssue},
 			"vote": {Entry: faultEntry(http.MethodPost, "/issues/{key}/made-up-votes", faultVote{}), Path: ofIssue},
@@ -84,7 +84,7 @@ func faultList() core.RouteRowForTest {
 	all.Query, all.Sight = faultAgentsQuery{}, core.SightFilteredForAPI
 	return core.RouteRowForTest{
 		Method: http.MethodGet, Pattern: "/made-up-things", Versions: core.OnlyV2ForAPI,
-		Query: faultListQuery{}, Shape: testserver.MadeUpRow().Shape, By: core.CaseBySentOr("all", "issue"),
+		Query: faultListQuery{}, Shape: testserver.MadeUpRow().Shape, By: core.CaseChoice{Sent: []string{"issue"}, None: "all"},
 		Cases: core.Cases{
 			"all":   {Entry: all},
 			"issue": {Entry: faultEntry(http.MethodGet, "/issues/{key}/made-up-list", nil), Path: map[string]string{"key": "issue"}},
@@ -127,6 +127,17 @@ func changeCase(row *core.RouteRowForTest, name string, change func(*core.Case))
 	stated := row.Cases[name]
 	change(&stated)
 	row.Cases[name] = stated
+}
+
+func faultLone() core.RouteRowForTest {
+	row := faultPosts()
+	row.Body = core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: struct {
+		Issue string `json:"issue"`
+		faultNote
+	}{}}
+	row.By, row.Query, row.DryRun = core.CaseChoice{}, nil, nil
+	row.Cases = core.Cases{"note": row.Cases["note"]}
+	return row
 }
 
 type caseFault struct {
@@ -182,7 +193,7 @@ func TestTheServerStartsWithNoRouteWhoseCasesAreInDoubt(t *testing.T) {
 		}(), words: []string{"the entry of state", "differs from it in Body"}},
 		{name: "a dry run without a case", row: faultList, change: func(row *core.RouteRowForTest) {
 			*row = faultPosts()
-			row.By = core.CaseBySentOr("none", "issue")
+			row.By = core.CaseChoice{Sent: []string{"issue"}, None: "none"}
 			row.Body = core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: struct {
 				Issue *string `json:"issue"`
 				faultNote
@@ -205,12 +216,11 @@ func TestTheServerStartsWithNoRouteWhoseCasesAreInDoubt(t *testing.T) {
 			row.Caller = core.CallerRuleForTest{Kind: core.CallerPersonForTest}
 		}, words: []string{"states Cases and Caller", "would hold nobody"}},
 		{name: "a case of a field that its entry never gets", row: faultList, change: func(row *core.RouteRowForTest) {
-			row.By = core.CaseBySentOr("all", "issue", "agent")
-			changeCase(row, "issue", func(*core.Case) {})
+			row.By = core.CaseChoice{Sent: []string{"issue", "agent"}, None: "all"}
 			row.Cases["agent"] = core.Case{Entry: faultEntry(http.MethodGet, "/made-up-agents-list", nil)}
 		}, words: []string{"its case agent", "the entry of agent never gets it"}},
 		{name: "a field of the choice that no case takes", row: faultPosts, change: func(row *core.RouteRowForTest) {
-			row.By.Fields = append(slices.Clone(row.By.Fields), "colour")
+			row.By = picks([]string{"kind", "colour"}, "note", "vote")
 			row.Body = core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: map[string]reflect.Type{
 				"note": reflect.TypeFor[faultNotePost](), "vote": reflect.TypeFor[struct {
 					Colour string `json:"colour"`
@@ -229,6 +239,37 @@ func TestTheServerStartsWithNoRouteWhoseCasesAreInDoubt(t *testing.T) {
 		{name: "a filter by an agent that restricted members don't read", row: faultList, change: func(row *core.RouteRowForTest) {
 			changeCase(row, "all", func(stated *core.Case) { stated.Entry.Sight = core.SightOpenOnlyForAPI })
 		}},
+		{name: "a filter by the person asked without a sight for it", row: faultList, change: func(row *core.RouteRowForTest) {
+			row.Query = struct {
+				AskedOf string `query:"asked_of"`
+				faultListQuery
+			}{}
+			changeCase(row, "all", func(stated *core.Case) {
+				stated.Entry.Query, stated.Entry.Sight = struct {
+					AskedOf string `query:"asked_of"`
+				}{}, core.SightUntilPrivateForAPI
+			})
+		}, words: []string{"the entry of all reads asked_of from the query"}},
+		{name: "ids in the query without a sight for them", row: faultList, change: func(row *core.RouteRowForTest) {
+			changeCase(row, "all", func(stated *core.Case) {
+				stated.Entry.Query, stated.Entry.Sight = struct {
+					IDs []string `query:"ids"`
+				}{}, core.SightUntilPrivateForAPI
+			})
+		}, words: []string{"the entry of all reads ids from the query"}},
+		{name: "ids and an agent that narrow what the path of the entry names", row: faultList, change: func(row *core.RouteRowForTest) {
+			changeCase(row, "issue", func(stated *core.Case) {
+				stated.Entry.Query, stated.Entry.Sight = faultAgentsQuery{}, core.SightPathForAPI
+			})
+		}},
+		{name: "a route at the old address too", row: faultPosts, change: func(row *core.RouteRowForTest) { row.Versions = 0 },
+			words: []string{"it states Cases and is served at /api/v1"}},
+		{name: "an entry that only Dispatch's own programs reach", row: faultPosts, change: func(row *core.RouteRowForTest) {
+			changeCase(row, "vote", func(stated *core.Case) { stated.Entry.Versions = core.OnlyInternal })
+		}, words: []string{"the case vote: its entry POST /issues/{key}/made-up-votes is served under /api/internal alone"}},
+		{name: "a route for a method that no check of an entry knows", row: faultPosts, change: func(row *core.RouteRowForTest) {
+			row.Method = http.MethodHead
+		}, words: []string{"its method is HEAD, and a route with cases is a GET, POST, PUT, PATCH or DELETE"}},
 		{name: "an issue in the body of a case without a path for it", row: faultPosts, change: func(row *core.RouteRowForTest) {
 			row.DryRun = nil
 			row.Query = nil
@@ -251,7 +292,7 @@ func TestTheServerStartsWithNoRouteWhoseCasesAreInDoubt(t *testing.T) {
 			delete(row.DryRun, "note")
 		}, words: []string{"no request is for its case poll"}},
 		{name: "a choice that reads the session of the caller", row: faultPosts, change: func(row *core.RouteRowForTest) {
-			row.By.Fields = append(slices.Clone(row.By.Fields), "session")
+			row.By = picks([]string{"kind", "session"}, "note", "vote")
 			row.Body = core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: map[string]reflect.Type{
 				"note": reflect.TypeFor[faultNotePost](), "vote": reflect.TypeFor[struct {
 					Session string `json:"session"`
