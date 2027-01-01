@@ -57,6 +57,21 @@ func TestTheRunnerSelectsBySetsAndOrdersByWhatTheStoreApplied(t *testing.T) {
 	if want := []string{"drop table f;", "delete from schema_version where version = 6;"}; steps[1].WayBack != nil || !slices.Equal(steps[0].WayBack, want) {
 		t.Fatalf("the ways back read %q and %q; want 0006_f's statements without begin and commit, and none for 0005_e", steps[0].WayBack, steps[1].WayBack)
 	}
+	// --plan prints the selection, and an operator who runs the rollback by hand takes the ways back
+	// in the order it lists them (legiond ways-back --help: "the way back of each migration it lists,
+	// in its order"). So the plan lists the migrations in the order of the selection, which is the
+	// order of the run's Result.Selected and of its ways back.
+	var plan strings.Builder
+	(&runner{out: &plan}).printPlan(steps)
+	var listed []string
+	for line := range strings.SplitSeq(plan.String(), "\n") {
+		if name, _, ok := strings.Cut(line, ": "); ok && strings.HasPrefix(name, "  ") {
+			listed = append(listed, strings.TrimPrefix(name, "  "))
+		}
+	}
+	if want := []string{"0006_f", "0005_e", "0003_c"}; !slices.Equal(listed, want) {
+		t.Fatalf("the plan lists the migrations %q, want %q, the order of the selection:\n%s", listed, want, plan.String())
+	}
 }
 
 func TestTheRunnerRefusesASelectionThatIsNotAnEarlierRelease(t *testing.T) {
