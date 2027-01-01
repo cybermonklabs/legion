@@ -155,8 +155,7 @@ func (s *Store) rowAt(ctx context.Context, table, place string) string {
 	var name *string
 	if err := s.Pool.QueryRow(ctx, `select jsonb_object_agg(key.attname::text, to_jsonb(t) -> key.attname::text)::text
 		from `+relation+` t, pg_index i join pg_attribute key on key.attrelid = i.indrelid and key.attnum = any(i.indkey)
-		where t.ctid = $1::tid and i.indrelid = '`+relation+`'::regclass and i.indisprimary
-			and has_column_privilege('dispatch_reader', i.indrelid, key.attnum, 'select')`, place).Scan(&name); err != nil || name == nil {
+		where t.ctid = $1::tid and i.indrelid = '`+relation+`'::regclass and i.indisprimary`, place).Scan(&name); err != nil || name == nil {
 		return place
 	}
 	return place + " " + *name
