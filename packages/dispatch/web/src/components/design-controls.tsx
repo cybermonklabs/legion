@@ -52,14 +52,6 @@ export function MoreIcon({ className }: { className?: string }) {
   );
 }
 
-export function OrderIcon({ className }: { className?: string }) {
-  return (
-    <StrokeIcon className={className}>
-      <path d="M5 13V3M2.75 5.25 5 3l2.25 2.25M11 3v10M8.75 10.75 11 13l2.25-2.25" />
-    </StrokeIcon>
-  );
-}
-
 export function AssignIcon({ className }: { className?: string }) {
   return (
     <StrokeIcon className={className}>
