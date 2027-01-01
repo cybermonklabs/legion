@@ -172,8 +172,12 @@ claude-envoy is the same design for Claude Code.
   That uncertainty affects the Stop only, so a never-accepted attempt can still be taken anew.
   A Stop that cancels the read releases the delivery lane while its reply waits, so later mail can show.
   A Stop takes back no card that Oh My Pi has queued, since it names only the tags of typed messages, so the agent still reads the card after a Stop.
-  The turn that such a card then starts is a new one with an id of its own, so its start answers the Stop, and a second Stop ends it.
-  Oh My Pi reports the end of the stopped run only as that turn starts, and as an end that continues, so the next `agent_start` settles a stopped turn and not that `agent_end`.
+  The turn that such a card then starts is a new one with an id of its own, and a second Stop ends it.
+  The promise of Oh My Pi's `abort()` resolves once the run has ended, and that settles the stopped turn (`interruptAgentStreamTurn` in `extensions/envoy.ts`).
+  The next run can start before that, and some modes of Oh My Pi give no promise, so the next `agent_start` settles a stopped turn too.
+  An `agent_end` that continues settles nothing: Oh My Pi can report the end of the stopped run before the Stop, as the next run starts, or after that.
+  A Stop is answered once its turn is settled and its withdrawals are saved.
+  An abort that throws or whose promise is rejected has failed: a later Stop is told so, and a run that goes on keeps its id.
   A Stop tells the person of each message that waits as such a card that the outcome is not known (`cardsStopped` in `src/unwritten-frames.ts`), once for each card, and its record then says `stop-not-known`.
   It leaves out a card that the conversation already holds.
   Where Dispatch is still asked for the message, its answer decides: an accepted message is taken back then, and the Stop's answer waits for it.
