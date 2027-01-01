@@ -1465,7 +1465,13 @@ func (w *window) baseConflicts(a Answers) map[landingChange]bool {
 func (w *window) renderPass(judged []headJudgement, admissions []Admission) Evaluation {
 	verdicts := make([]HeadVerdict, 0, len(judged)+len(w.s.MergeGroups))
 	for _, h := range judged {
-		verdicts = append(verdicts, w.render(h))
+		published := w.render(h)
+		for k, member := range published.PullRequests {
+			if h.judged[k].kind == NotJudged && member.Kind == ConflictsWithBase {
+				admissions = append(admissions, Admission{Head: published.Head, Number: member.Number, Kind: member.Kind})
+			}
+		}
+		verdicts = append(verdicts, published)
 	}
 	for _, group := range w.s.MergeGroups {
 		verdicts = append(verdicts, mergeGroupVerdict(group))
