@@ -697,7 +697,7 @@ func TestAPageOfAnswersTakesAFixedNumberOfTransactions(t *testing.T) {
 						return
 					}
 					go func() {
-						time.Sleep(200 * time.Millisecond)
+						lockWaitIn(t.Context(), rig.pool, 30*time.Second)
 						intake <- tx.Commit(t.Context())
 					}()
 				})
