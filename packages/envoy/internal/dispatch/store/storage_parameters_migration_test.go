@@ -19,7 +19,7 @@ func TestEachMigrationOfAutovacuumSettingsKeepsTheTablesOtherParameters(t *testi
 		{"issues", 20261221144802, []string{"fillfactor=80"},
 			[]string{"autovacuum_vacuum_scale_factor=0", "autovacuum_vacuum_threshold=100", "fillfactor=80"}},
 		{"search_text_versions", 20270101164000, []string{"fillfactor=85"},
-			[]string{"autovacuum_vacuum_insert_scale_factor=0.02", "autovacuum_vacuum_scale_factor=0.02", "fillfactor=85"}},
+			[]string{"autovacuum_vacuum_insert_scale_factor=0.02", "autovacuum_vacuum_insert_threshold=30000", "autovacuum_vacuum_scale_factor=0.02", "fillfactor=85"}},
 	} {
 		t.Run(test.table, func(t *testing.T) {
 			t.Parallel()
