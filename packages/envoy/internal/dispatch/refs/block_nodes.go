@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -415,6 +417,10 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			}
 		}
 	}
+	textSince, err := b.citingTextSince(ctx, q, indexed, cited, heldTargets)
+	if err != nil {
+		return nil, nil, err
+	}
 	var publications map[blockPairKey]blockPublication
 	if needsPublicationRead {
 		var err error
@@ -461,7 +467,10 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 		_, address := pair.from(b.refKey)
 		fits := graphstore.AddressFits(address) && graphstore.AddressFits(pair.target.ID)
 		link = indexedLink{blockPair: pair, createdAt: b.versionAt, named: fits}
-		if ref, found := cited[pair.target]; found && !heldTargets[pair.target] {
+		// A text newer than the document's reference cites the target at an event after that one. At the older
+		// event, a reader of later mentions who was given the reference would never be given this link.
+		ref, found := cited[pair.target]
+		if found && !heldTargets[pair.target] && !textSince[pair.blockID].After(ref.createdAt) {
 			if b.firstIndexing {
 				link.createdAt = ref.createdAt
 			}
@@ -491,6 +500,42 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 		tuples = append(tuples, b.assertedLink(*link, writer))
 	}
 	return tuples, links, nil
+}
+
+// citingTextSince is since when the text stands of each block whose new link can take the position of the document's
+// reference. The plan has no date of a block whose row it does not write, such as one that an earlier batch wrote
+// without all of its links: the row of the block has it.
+func (b *BlockIndexing) citingTextSince(ctx context.Context, q store.Queryer, indexed map[blockPairKey]indexedLink, cited map[Target]citedRef, held map[Target]bool) (map[string]time.Time, error) {
+	since := make(map[string]time.Time, len(b.ids))
+	for position, id := range b.ids {
+		since[id] = b.sinceAt[position]
+	}
+	var undated []string
+	for _, pair := range b.pairs {
+		_, dated := since[pair.blockID]
+		_, already := indexed[pair.key()]
+		if _, found := cited[pair.target]; found && !dated && !already && !held[pair.target] {
+			undated = append(undated, pair.blockID)
+		}
+	}
+	if len(undated) == 0 {
+		return since, nil
+	}
+	rows, err := q.Query(ctx, `
+		select block_id, changed_at from document_blocks where artifact_id = $1::uuid and block_id = any($2::text[])
+	`, b.artifactID, undated)
+	if err != nil {
+		return nil, fmt.Errorf("read since when the citing blocks of %s hold their texts: %w", b.artifactID, err)
+	}
+	var id string
+	var at time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&id, &at}, func() error {
+		since[id] = at
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read since when the citing blocks of %s hold their texts: %w", b.artifactID, err)
+	}
+	return since, nil
 }
 
 // rehomes says that the stored link l hangs on another node in the version, which holds it as pair.

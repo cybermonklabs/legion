@@ -27,6 +27,7 @@ workspace_sources(
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
+# gazelle:build_tags recipientorder
 # gazelle:build_tags repackcheck
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
@@ -303,7 +304,6 @@ go_library(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/redact",
-        "//packages/envoy/internal/roles",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
@@ -315,6 +315,7 @@ go_library(
         "//packages/envoy/pace",
         "//packages/envoy/pgdsn",
         "//packages/envoy/poolguard",
+        "//packages/envoy/roleresolution",
         "@com_github_google_go_github_v93//github",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -1222,6 +1223,7 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
@@ -1846,6 +1848,26 @@ dispatch_build_inner(
 
 # keep
 dispatch_build_inner(
+    name = "dispatch_recipient_order_inner",
+    of = "dispatch_test",
+    data = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    ],
+    gotags = [SERVER_TAG],
+    local_test_tags = [
+        "multiprocess",
+        "recipientorder",
+        "twobuild",
+        "upkeepbuild",
+    ],
+)
+
+# keep
+dispatch_build_inner(
     name = "dispatch_basebuild_inner",
     of = "dispatch_test",
     data = [
@@ -1975,6 +1997,111 @@ _CURRENT_DECLARE = {
 }
 
 # keep
+dispatch_build_test(
+    name = "dispatch_previous_publisher_unset_recipients_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_previous_publisher_committed_route_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousPublisherKeepsAHeadCommittedRouteAfterItMoves",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_previous_publisher_committed_follower_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousPublisherKeepsAHeadCommittedFollowerAfterItLeaves",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_head_publisher_previous_order_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitUnset",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_head_successor_previous_order_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord",
+)
+
+# keep
 dispatch_next_release_edits(
     name = "dispatch_next_release_edits",
     migrations = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
@@ -2004,20 +2131,60 @@ dispatch_planted_migration_builds(
 )
 
 # keep
-_TWOBUILD_LONG_CASES = [
-    "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
-    "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
-    "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
-    "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
-    "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
-    "TestTwoBuildsPassMessagesBothWays",
-    "TestTwoBuildsReadAndEditEachOthersDocuments",
+_TWOBUILD_PREVIOUS_DEDICATED = [
+    ["TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore"],
+    ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"],
+    ["TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"],
+    ["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"],
+    ["TestTwoBuildsPassMessagesBothWays"],
+    [
+        "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
+        "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
+    ],
+    [
+        "TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone",
+        "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
+    ],
+    ["TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated"],
+    ["TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild"],
+    ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
+    [
+        "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
+        "TestTwoBuildsRoomWritersExcludeEachOther",
+    ],
 ]
+
+# keep
+_TWOBUILD_SAME_DEDICATED = [
+    ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
+    ["TestTwoBuildsRoomWritersExcludeEachOther"],
+    ["TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt"],
+    [
+        "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
+        "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
+    ],
+]
+
+# keep
+_TWOBUILD_DOCUMENTS = "TestTwoBuildsReadAndEditEachOthersDocuments"
 
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     size = "medium",
+    apart = {
+        "dispatch_twobuild_previous_documents_test": {
+            "case_caps": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_documents_test.tsv",
+            "reads": ["DISPATCH_PREVIOUS_BUILD"],
+            "tags": [
+                "cpu:16",
+                "exclusive-if-local",
+                "release-comparison",
+                "x86_64",
+            ],
+            "test": _TWOBUILD_DOCUMENTS,
+        },
+    },
     builds = {
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
@@ -2029,16 +2196,11 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
-            "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
-            "TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone",
-            "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
-            "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
-        ]),
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(["+".join(group) for group in _TWOBUILD_PREVIOUS_DEDICATED]),
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 24,
+    shard_count = 23,
     tag = "twobuild",
     tags = [
         "cpu:5",
@@ -2262,6 +2424,19 @@ dispatch_build_test(
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
     size = "medium",
+    apart = {
+        "dispatch_twobuild_same_documents_test": {
+            "case_caps": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_documents_test.tsv",
+            "reads": ["DISPATCH_PREVIOUS_BUILD"],
+            "tags": [
+                "cpu:16",
+                "exclusive-if-local",
+                "resources:memory:3700",
+                "x86_64",
+            ],
+            "test": _TWOBUILD_DOCUMENTS,
+        },
+    },
     builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_test.tsv",
     data = _CURRENT_DATA,
@@ -2270,11 +2445,11 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(["+".join(group) for group in _TWOBUILD_SAME_DEDICATED]),
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 20,
+    shard_count = 19,
     tag = "twobuild",
     tags = [
         "cpu:2",

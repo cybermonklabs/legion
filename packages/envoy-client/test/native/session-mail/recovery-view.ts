@@ -111,6 +111,10 @@ function cut(record: SessionRecord, state: ServiceState, entries: readonly Entry
     record.others_place = end;
   record.refused = record.refused.filter(({ seq }) => seq <= through);
   record.told = record.told.filter((seq) => seq <= through);
+  const { given_again: open, late } = record;
+  if (open !== undefined && open.next > through) delete record.given_again;
+  else if (open !== undefined && open.to > through) record.given_again = { ...open, to: through };
+  if (late !== undefined) record.late = late.filter(({ seq }) => seq <= through);
 }
 
 function newestNamed(entries: readonly Entry[], seq: bigint, now: number): Entry | undefined {
