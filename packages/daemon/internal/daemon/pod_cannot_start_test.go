@@ -784,6 +784,60 @@ func TestAnUpdateWhoseOldPodDoesNotGoIsToldOnceAndStopsNothing(t *testing.T) {
 	r.want(2, true, "after the third failed start, although the controller heard of the update")
 }
 
+func TestTheUpdateNoticeLeavesTheNextReplacementDue(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, leftByTheEarlierRelease(claim.RoleImplementer, true))
+	w := podUpdateWorkflow(rig.pool, rig.records, rig.clock, rig.log)
+	w.now = rig.clock.Now
+	const limit = 3
+	w.limits = supervise.Limits{LaunchFailures: limit}
+	rig.rt.FailReplacePod(errWaitedOut)
+	for attempt := 1; attempt <= limit; attempt++ {
+		rig.awaitReplacement(attempt, "while the old pod remains")
+		rig.clock.advance(time.Second)
+		f := runtime.PodFailure{
+			Issue: podUpdateIssue, PodUID: podUpdatePod, Pod: "agents/pod-update",
+			At: rig.clock.Now(), Update: true, Cause: "the old pod did not go",
+		}
+		if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return w.recordPodFailure(ctx, tx, f)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		want := 0
+		if attempt == limit {
+			want = 1
+		}
+		if got := controllerNoticesOf(t, rig.pool, podUpdateIssue); got != want {
+			t.Fatalf("after %d failed updates, got %d notices, want %d", attempt, got, want)
+		}
+	}
+	c := rig.claimOf(claim.RoleImplementer)
+	if err := w.podTriesStopped(rig.ctx, c); err != nil {
+		t.Fatalf("the planned update count held the issue's starts: %v", err)
+	}
+
+	rig.rt.FailReplacePod(nil)
+	testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "the next replacement after the controller was told of the failures", func() bool {
+		rig.tick()
+		return len(rig.replacements()) >= limit+1
+	})
+	calls := rig.replacements()
+	if len(calls) != limit+1 {
+		t.Fatalf("made %d replacement attempts, want exactly %d", len(calls), limit+1)
+	}
+	retried := calls[limit].Pod.Locator
+	if retried == nil || retried.Sandbox == nil || retried.Sandbox.PodUID != podUpdatePod {
+		t.Fatalf("the next replacement targeted %+v, want the same old pod %s", retried, podUpdatePod)
+	}
+	rig.awaitClaim(claim.RoleImplementer, "its round to end after the update retry", func(c supervise.Claim) bool {
+		return c.UpdateRound == ""
+	})
+	if got := controllerNoticesOf(t, rig.pool, podUpdateIssue); got != 1 {
+		t.Fatalf("after the successful retry the controller has %d notices, want one", got)
+	}
+}
+
 func TestAPodFailureOfNoIssueOrBeforeTheWorkflowIsToldToNobody(t *testing.T) {
 	t.Parallel()
 	r := newFailedPodRig(t)
