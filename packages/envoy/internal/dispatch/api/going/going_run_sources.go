@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -506,12 +507,32 @@ func (a *AgentListener) recordRead(ctx context.Context, sources *goingSourceList
 	return nil
 }
 
+var goingAnswerSlot = make(chan struct{}, 1)
+
+const goingAnswerSlotWait = 30 * time.Second
+
+func takeAnswerSlot(ctx context.Context) (func(), error) {
+	wait, cancel := context.WithTimeout(ctx, goingAnswerSlotWait)
+	defer cancel()
+	select {
+	case goingAnswerSlot <- struct{}{}:
+		return func() { <-goingAnswerSlot }, nil
+	case <-wait.Done():
+		return nil, fmt.Errorf("wait while the server works on another run's answer: %w", context.Cause(wait))
+	}
+}
+
 func (a *AgentListener) readSources(ctx context.Context, reader model.Actor, before model.Viewer, path string, answer agentwire.CallAnswer,
 	offer func([]byte, func(string) bool) error) (goingSources, []string, error) {
 	read := make(goingSources)
 	if answer.Status/100 != 2 {
 		return read, nil, nil
 	}
+	release, err := takeAnswerSlot(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
 	pattern := a.readPattern(ctx, path)
 	rows := a.S.GoingReadSources[pattern]
 	everyProject := read.readFrom(a.S.GoingReadSources, pattern, path, answer.Body)
