@@ -52,7 +52,7 @@ func fenceImportRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWr
 		return func(t *testing.T) *http.Request { return rig.daemonWrite(t, http.MethodPut, path, 2, body) }
 	}
 	return rig, memory, []fenceRouteWrite{
-		{route: "PUT /api/v2/issues/{key}/workflow/import", key: "a-deposed-daemons-import", before: func(t *testing.T) {
+		{route: "PUT /api/v2/issues/{key}/workflow/import", before: func(t *testing.T) {
 			imported["person_wait"] = map[string]any{"id": uuid.NewString(), "ask_revision": 1,
 				"ask_id": apitest.CreateSessionAsk(t, rig.Handler, issue, "Which version ships?")}
 		}, request: send(importPath, imported), admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
@@ -65,7 +65,7 @@ func fenceImportRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWr
 				}
 			}
 		}},
-		{route: "PUT /api/v2/issues/{key}/workflow/import/continuation", key: "a-deposed-daemons-continuation", before: func(t *testing.T) {
+		{route: "PUT /api/v2/issues/{key}/workflow/import/continuation", before: func(t *testing.T) {
 			apitest.WantStatus(t, "the step the daemon records for its tester", rig.Serve(rig.daemonWrite(t, http.MethodPut,
 				"/api/v1/issues/"+issue+"/steps/"+run.String(), 2, apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(fenceTestProject)),
 					map[string]any{"role": "tester", "type": "testing", "agent": agent}))), http.StatusOK)
