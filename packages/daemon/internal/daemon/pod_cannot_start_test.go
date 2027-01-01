@@ -96,6 +96,39 @@ func (r *failedPodRig) record(f runtime.PodFailure) {
 	}
 }
 
+// failedAnHourAgo gives the failure of a start whose record comes later. The agents were last ready before it.
+func (r *failedPodRig) failedAnHourAgo() runtime.PodFailure {
+	r.t.Helper()
+	at := r.now.Add(-time.Hour)
+	r.exec(`update claims set last_ready = $1`, at.Add(-time.Hour))
+	return runtime.PodFailure{Issue: "LEGION-1", Claim: mustClaimToken(r.t, "LEGION-1", claim.RoleTester), WaitedIn: "uid-stuck", At: at}
+}
+
+// overlap starts second while the transaction of first is open, and ends first when second is over or waits for it.
+func (r *failedPodRig) overlap(first, second func(context.Context, pgx.Tx) error) {
+	r.t.Helper()
+	over := make(chan error, 1)
+	r.change(func(ctx context.Context, tx pgx.Tx) error {
+		var holder int32
+		if err := first(ctx, tx); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holder); err != nil {
+			return err
+		}
+		go func() { over <- store.Transact(r.t.Context(), r.pool, second) }()
+		testwait.Eventually(r.t, "the second transaction to end or to wait for the first", func() bool {
+			var waits bool
+			err := r.pool.QueryRow(r.t.Context(), `select exists (select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, holder).Scan(&waits)
+			return len(over) > 0 || err == nil && waits
+		})
+		return nil
+	})
+	if err := <-over; err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 func (r *failedPodRig) startFails(role claim.Role) runtime.PodFailure {
 	return r.startFailsIn("uid-stuck", role)
 }
@@ -366,6 +399,67 @@ func TestAFailureFromBeforeTheIssueWentOnIsNotInTheNewCountHoweverLateItsRecordC
 			r.record(late)
 			r.startFails(claim.RoleTester)
 			r.want(1, false, "after two new failed starts, and between them the record of one from before")
+			r.startFails(claim.RoleTester)
+			r.want(2, true, "after a third new failed start")
+		})
+	}
+}
+
+// The record of the only failure can still be on its way when somebody stops the issue, or when it leaves the workflow.
+func TestAFailureFromBeforeTheIssueStoppedDoesNotCountAlsoWhenNoOtherWasRecorded(t *testing.T) {
+	t.Parallel()
+	for name, leaves := range map[string]func(context.Context, pgx.Tx, *failedPodRig) error{
+		"a person stops the issue": func(ctx context.Context, tx pgx.Tx, r *failedPodRig) error {
+			_, err := r.w.records.MarkStoppedBy(ctx, tx, []string{"LEGION-1"}, "LEGION-1", "")
+			return err
+		},
+		"the issue leaves the workflow": func(ctx context.Context, tx pgx.Tx, _ *failedPodRig) error {
+			return record.ForgetPodFailures(ctx, tx, "LEGION-1")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFailedPodRig(t)
+			r.seedIssues()
+			late := r.failedAnHourAgo()
+			r.change(func(ctx context.Context, tx pgx.Tx) error { return leaves(ctx, tx, r) })
+			r.startFails(claim.RoleTester)
+			r.record(late)
+			r.startFails(claim.RoleTester)
+			r.want(0, false, "after two new failed starts, and between them the record of one from before")
+			r.startFails(claim.RoleTester)
+			r.want(1, true, "after a third new failed start")
+		})
+	}
+}
+
+func TestAFailureWhoseRecordOverlapsARetryIsNotInTheNewCount(t *testing.T) {
+	t.Parallel()
+	for name, recordFirst := range map[string]bool{"the record began first": true, "the retry began first": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFailedPodRig(t)
+			r.seedIssues()
+			late := r.failedAnHourAgo()
+			r.now = late.At.Add(-10 * time.Minute)
+			for range 3 {
+				r.startFails(claim.RoleTester)
+			}
+			r.want(1, true, "after three failed starts")
+			first := func(ctx context.Context, tx pgx.Tx) error { return r.w.recordPodFailure(ctx, tx, late) }
+			second := func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.LetPodTriesGoOn(ctx, tx, "LEGION", "LEGION-1")
+				return err
+			}
+			if !recordFirst {
+				first, second = second, first
+			}
+			r.overlap(first, second)
+			r.want(1, false, "after the retry")
+			r.now = time.Now().UTC().Truncate(time.Microsecond)
+			r.startFails(claim.RoleTester)
+			r.startFails(claim.RoleTester)
+			r.want(1, false, "after two new failed starts")
 			r.startFails(claim.RoleTester)
 			r.want(2, true, "after a third new failed start")
 		})

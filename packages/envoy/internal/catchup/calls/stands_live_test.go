@@ -118,7 +118,7 @@ func TestAClosedTopicIsTakenOffBeforeTheAnswer(t *testing.T) {
 	relay.Arm(100)
 	marks(stopped)
 	stops := r.startReplica(relay.URL())
-	_, err := stops.calls.MailStands(r.context(), stops.conn, stopped)
+	_, _, err := stops.calls.MailStands(r.context(), stops.conn, stopped)
 	var again *lists.TryAgain
 	require.ErrorAs(t, err, &again)
 	writing := r.copy(stopped).Writing
@@ -252,7 +252,7 @@ func TestAReplacedSessionWithoutACopyHasNoListOnlyOnceItWasLookedFor(t *testing.
 	stood := r.copy(replaced)
 	waits := func(why string) {
 		t.Helper()
-		_, err := r.calls.MailStands(r.context(), r.conn, session)
+		_, _, err := r.calls.MailStands(r.context(), r.conn, session)
 		var again *lists.TryAgain
 		require.ErrorAs(t, err, &again, why)
 	}
@@ -296,7 +296,7 @@ func TestAReplacedSessionWithoutACopyHasNoListOnlyOnceItWasLookedFor(t *testing.
 	held := network.Withhold("", "duty.lists")
 	answer := make(chan error, 1)
 	go func() {
-		_, err := reads.calls.MailStands(r.context(), reads.conn, session)
+		_, _, err := reads.calls.MailStands(r.context(), reads.conn, session)
 		answer <- err
 	}()
 	testwait.Receive(t, "the replica to stand still after it has found no copy", held.Held())
@@ -318,7 +318,7 @@ func TestOnlyARenewalLetsAHeartbeatPass(t *testing.T) {
 			require.Equal(t, list.ListSeq, *r.stands(session).ListSeq)
 			continue
 		}
-		_, err := r.calls.MailStands(r.context(), r.conn, session)
+		_, _, err := r.calls.MailStands(r.context(), r.conn, session)
 		var again *lists.TryAgain
 		require.ErrorAs(t, err, &again)
 	}
@@ -333,7 +333,7 @@ func TestATopicThatClosesDuringARenewalIsNotToldAsFollowed(t *testing.T) {
 	list := r.signIn(session, ownTopic, publicTopic)
 	r.listsPrivate("BETA")
 	r.beginsToWrite(session, list, lists.Renewal)
-	_, err := r.calls.MailStands(r.context(), r.conn, session)
+	_, _, err := r.calls.MailStands(r.context(), r.conn, session)
 	var again *lists.TryAgain
 	require.ErrorAs(t, err, &again)
 
@@ -412,7 +412,7 @@ func TestAHeartbeatThatCannotReadAReplacedSessionHasNoAnswer(t *testing.T) {
 	require.Empty(t, r.found)
 	waits()
 	r.put(recordsBucket+"list."+replaced, []byte("{}"))
-	_, err := r.calls.MailStands(r.context(), r.conn, session)
+	_, _, err := r.calls.MailStands(r.context(), r.conn, session)
 	var again *lists.TryAgain
 	require.ErrorAs(t, err, &again)
 	require.Equal(t, []lists.Case{ReplacedUnread}, r.found, "it lasts until somebody puts the value right, so an operator has to hear of it")

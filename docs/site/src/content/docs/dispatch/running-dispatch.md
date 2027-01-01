@@ -283,7 +283,7 @@ At a former address, at any port:
 - `/auth/start` and `/auth/callback` answer `404`.
 
 - Every write that carries a session cookie or an Identity-Aware Proxy assertion, and no `Authorization` header, other than a browser's CSP report (`POST /api/csp-reports`), answers `403` "invalid request origin", whatever its `Origin`.
-  So does such a `POST` to `/api/v2/rum/forward`, `/auth/github/start` or `/auth/github/complete` that carries an `Authorization` header, since those routes read only a person's identity.
+  So does such a `POST` to `/api/v2/rum/forward`, `/api/internal/rum/forward`, `/auth/github/start` or `/auth/github/complete` that carries an `Authorization` header, since those routes read only a person's identity.
 
 - A document socket (`GET /ws/doc/<id>`) opened with a session cookie or an Identity-Aware Proxy assertion answers the same `403`, because it carries edits as the person.
 
@@ -2209,6 +2209,20 @@ What most of the release passes leave, and how some of them fail:
   ```
 
   Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
+
+- The [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) is no release pass, but a data-only restore with the triggers on needs it once more.
+  Such a restore can store a row before the item whose project the row takes.
+  Most such rows stay closed, and the fill repairs them.
+  A stored text of a message keeps a project of its own instead and misses those of its message, and the fill passes over it, so write these once more by hand.
+  After the restore and before Dispatch starts, run as the tables' owner:
+
+  ```sql
+  update search_text_versions set subject_project = subject_project where kind = 'message';
+  update key_fills set next_block = 0, stale = 0, done_at = null;
+  ```
+
+  The started server then walks every table again, unless `paused` is true or `watched_until` has passed in `key_fill_control`.
+
 - Each receipt in `release_pass_receipts` is keyed by the pass and the build. The build is the
   name the build claims for itself: the stamped commit; in a build
   that was not stamped, its Go build ID, when the first note of the executable's ELF

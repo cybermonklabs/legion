@@ -25,7 +25,8 @@ const (
 	// PodTroubleToldSource keeps, as ISSUE, the last notice of the issue's pod to the project's controller.
 	PodTroubleToldSource = "pod-trouble-told"
 	// PodCountSinceSource keeps, as ISSUE, when the count of the issue's pod last started over. A failure from
-	// before counts nowhere, however late its record comes.
+	// before counts nowhere, however late its record comes. Who records a failure and who starts the count over
+	// both write this row first, so the one waits until the other is over.
 	PodCountSinceSource = "pod-count-since"
 )
 
@@ -81,6 +82,17 @@ func LetPodTriesGoOn(ctx context.Context, tx pgx.Tx, project, issue string) ([]s
 	return stopped, nil
 }
 
+// PodCountSince answers when the count of the issue's pod last started over, and lets nobody start it over or
+// record another failure until tx ends.
+func PodCountSince(ctx context.Context, tx pgx.Tx, issue string) (since time.Time, err error) {
+	if err := tx.QueryRow(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, 'epoch')
+		on conflict (source, event_id) do update set processed_at = processed_events.processed_at returning processed_at`,
+		PodCountSinceSource, issue).Scan(&since); err != nil {
+		return time.Time{}, fmt.Errorf("read when the count of the failures of the pod of %s started: %w", issue, err)
+	}
+	return since, nil
+}
+
 // ForgetPodFailures starts the count of the issue's pod over now, and ends its stop.
 func ForgetPodFailures(ctx context.Context, tx pgx.Tx, issue string) error {
 	return forgetPodFailures(ctx, tx, issue, nil)
@@ -92,15 +104,15 @@ func ForgetPodFailuresBefore(ctx context.Context, tx pgx.Tx, issue string, since
 }
 
 func forgetPodFailures(ctx context.Context, tx pgx.Tx, issue string, since *time.Time) error {
-	tag, err := tx.Exec(ctx, `with forgotten as (
-			delete from processed_events where source in ($2, $3) and event_id = $1
-				or source in ($4, $5, $6, $7) and starts_with(event_id, $1 || '/') returning source)
-		insert into processed_events (source, event_id, processed_at)
-			select $8, $1, coalesce($9::timestamptz, now()) where exists (select 1 from forgotten)
-			on conflict (source, event_id) do update set processed_at = greatest(processed_events.processed_at, excluded.processed_at)`, issue,
+	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, coalesce($3::timestamptz, now()))
+		on conflict (source, event_id) do update set processed_at = greatest(processed_events.processed_at, excluded.processed_at)`,
+		PodCountSinceSource, issue, since); err != nil {
+		return fmt.Errorf("start the count of the failures of the pod of %s over: %w", issue, err)
+	}
+	tag, err := tx.Exec(ctx, `delete from processed_events where source in ($2, $3) and event_id = $1
+		or source in ($4, $5, $6, $7) and starts_with(event_id, $1 || '/')`, issue,
 		PodTriesStoppedSource, PodTroubleToldSource,
-		PodStartFailedSource, PodFrozeSource, PodFrozeLaterSource, PodUpdateFailedSource,
-		PodCountSinceSource, since)
+		PodStartFailedSource, PodFrozeSource, PodFrozeLaterSource, PodUpdateFailedSource)
 	if err != nil {
 		return fmt.Errorf("forget the failures of the pod of %s: %w", issue, err)
 	}
