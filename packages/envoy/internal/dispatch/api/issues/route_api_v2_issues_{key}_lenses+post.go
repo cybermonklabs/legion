@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Run a lens on", Words: map[string]string{"kind": "lens", "on": "part", "triggered_by": "trigger"}, Example: "run the security lens on this issue"},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/lenses", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Run a new lens on one visible node under its canonical owning issue: " +
@@ -25,7 +27,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"No event is appended and no delivery is sent.",
 		Handler: (&Server{Server: s}).invokeLensV2, Resource: "lenses", Kind: routing.KindCollection, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: LensInvocationInput{}},
-		Going: goingapi.Declared{Row: "Run a lens on", Words: map[string]string{"kind": "lens", "on": "part", "triggered_by": "trigger"}, Example: "run the security lens on this issue"},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: lensInvoked{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {

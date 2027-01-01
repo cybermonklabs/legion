@@ -12,6 +12,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Make an agent session follow", Words: core.GoingFollowWords, Example: "have the reviewer agent follow this ask"},
+
 		Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Caller: routing.Caller{Kind: routing.CallerFollower}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own " +
@@ -20,7 +22,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 " +
 			"the follower; following an ask the session already follows answers the same and writes " +
 			"nothing. 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
-		Going: goingapi.Declared{Row: "Make an agent session follow", Words: core.GoingFollowWords, Example: "have the reviewer agent follow this ask"},
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&Server{Server: s}).AskRoutes().FollowV2(w, r, core.V2Body[core.ActorInput](r).Actor)
 		},

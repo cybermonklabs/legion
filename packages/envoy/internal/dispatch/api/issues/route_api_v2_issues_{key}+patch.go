@@ -16,6 +16,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Kept: goingapi.KeptFields, Auto: true, Row: "Change", Example: "make this P2 and give it to Sam"},
+
 		Method: http.MethodPatch, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
@@ -115,7 +117,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
 			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
-		Going:    goingapi.Declared{Kept: goingapi.KeptFields, Auto: true, Row: "Change", Example: "make this P2 and give it to Sam"},
 		Handler:  (&Server{Server: s}).patchIssueV2,
 		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: PatchIssueV2Input{}},

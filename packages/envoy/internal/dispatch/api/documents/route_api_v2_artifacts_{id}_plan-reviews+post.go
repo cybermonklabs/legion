@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnApproval, Row: "Approve the plan of", Words: map[string]string{"version": "version"}, Example: "sign off on the plan"},
+
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/plan-reviews", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Record a plan review's approval of a plan version, any authenticated caller, on " +
@@ -33,6 +35,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NotThePlan, Code: apicode.NotPlanDocument},
 		},
 		RefusalForm: routing.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnApproval, Row: "Approve the plan of", Words: map[string]string{"version": "version"}, Example: "sign off on the plan"},
 	}
 })

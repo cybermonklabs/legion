@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Of: "/priorities/{id}", Noun: "priority", Label: "title"},
+
 		Method: http.MethodGet, Pattern: "/priorities", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/priorities"),
@@ -31,7 +33,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"priorities. limit=0 answers no priority and, without include=fault_issues, the fault counts alone, with "+
 			"no by_project and no by_priority: the counts the navigation rail reads through GET "+
 			"/api/v1/priorities?summary=true.", priorityFaultRows),
-		Going:    goingapi.Declared{Of: "/priorities/{id}", Noun: "priority", Label: "title"},
 		Handler:  (&Server{Server: s}).listPrioritiesV2,
 		Resource: "priorities", Kind: routing.KindCollection, Key: "{id}",
 		CrossProject: true,

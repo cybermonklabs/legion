@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it revokes an agent token"},
+
 		Method: http.MethodDelete, Pattern: "/me/agent-tokens/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight:      routing.SightOwn,
 		OwnerRules: []ownerrule.Rule{store.OwnerManagesPersonalTokens},
@@ -29,6 +31,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:         v2TokenIDs(),
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, agentTokenMissingRefusal},
 		RefusalForm: routing.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it revokes an agent token"},
 	}
 })
