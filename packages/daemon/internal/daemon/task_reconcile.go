@@ -2289,9 +2289,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	if !snapshot.PositionalPlan() {
 		fact.Blockers = nil
 	}
-	if fact.ReopenedAncestors, err = q.readTaskReopenedAncestors(ctx, fact); err != nil {
-		return false, err
-	}
+	fact.ReopenedAncestors, _ = q.readTaskReopenedAncestors(ctx, fact)
 	records := q.work.records
 	var changed []string
 	var stoppedBeforeBind []store.SavedTaskLaunch
