@@ -228,10 +228,6 @@ func AtCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, tar
 		}
 	}
 	_, query, _ := strings.Cut(target, "?")
-	sent, _ := url.ParseQuery(query)
-	if _, parameter := declared.Field(entry.Name); parameter && slices.Contains(served.By.Fields, entry.Name) && !sent.Has(entry.Name) && !added.Has(entry.Name) {
-		added.Set(entry.Name, apitest.RouteProbePath("{id}"))
-	}
 	query = strings.Trim(query+"&"+strings.ReplaceAll(added.Encode(), "%24", "$"), "&")
 	asked = Asked{Method: served.Method, Target: path}
 	if query != "" {
