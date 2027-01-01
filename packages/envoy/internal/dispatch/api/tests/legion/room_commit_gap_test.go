@@ -835,6 +835,12 @@ func TestServedAnchorsOnAnUnsavedMarkBehindTheStoredHeadAreStoredWithTheMarksTex
 				t.Fatalf("%s on a mark that no save stored yet: status=%d body=%s", kind, first.Code, first.Body.String())
 			}
 			requireGapRecords(t, rig, issue, artifact, kind, first)
+			storedText := func() string {
+				return apitest.RenderDocument(t, apitest.LoadStoredDocument(t, rig.Database, artifact))
+			}
+			if text := storedText(); !strings.Contains(text, gapParagraph) {
+				t.Errorf("the stored document lacks the paragraph that the %s is on: %q", kind, text)
+			}
 
 			apitest.RunDocumentRoomSync(t, rig.Database, rig.documents)
 			if err := rig.documents.ReleaseRoomPersistenceHold(artifact); err != nil {
@@ -845,7 +851,7 @@ func TestServedAnchorsOnAnUnsavedMarkBehindTheStoredHeadAreStoredWithTheMarksTex
 			})
 			for place, text := range map[string]string{
 				"open":   rig.liveText(t, artifact),
-				"stored": apitest.RenderDocument(t, apitest.LoadStoredDocument(t, rig.Database, artifact)),
+				"stored": storedText(),
 			} {
 				for _, paragraph := range []string{gapParagraph, written} {
 					if count := strings.Count(text, paragraph); count != 1 {
