@@ -3,6 +3,7 @@ import { setLiveSessions } from "./agents";
 import {
   createArtifactAsk,
   createAsk,
+  createComment,
   createIssue,
   createProject,
   createProjectDocument,
@@ -11,6 +12,7 @@ import {
   patchIssue,
   requestApproval,
   reviewArtifact,
+  withOpenedAsk,
 } from "./api";
 import { setDefaultFont } from "./default-font";
 import { inboxList } from "./inbox-pane";
@@ -322,7 +324,10 @@ test("in Done with 32 px text a request answered by Changes requested keeps its 
     title: "Replay the corrected mirror checkpoint before the maintenance window",
   });
   const spec = issue.primary_artifact_id ?? "";
-  await requestApproval(spec, {}, asSession());
+  const { ask } = withOpenedAsk(await requestApproval(spec, {}, asSession()));
+  await createComment(issue.key, { ask_id: ask.id, body: "How do we roll back?" });
+  await createComment(issue.key, { ask_id: ask.id, body: "From the mirror." }, asSession());
+  await dismissInbox({ dismiss_through: new Date().toISOString(), issue: issue.key });
   await reviewArtifact(
     spec,
     { reason: "Name the rollback path.", state: "changes_requested" },
