@@ -133,7 +133,7 @@ func TestAcceptanceUsesTheAttestersResultWithoutWaitingForItsSeparatePull(t *tes
 		map[string]any{"id": "check", "role": "reviewer", "attests": []string{"work"}, "merges": true},
 		map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"check", "after"}},
 		map[string]any{"id": "inspect", "role": "reviewer"},
-		map[string]any{"id": "follow", "role": "implementer", "needs": []string{"check"}, "merges": true},
+		map[string]any{"id": "follow", "role": "implementer", "merges": true},
 		map[string]any{"id": "follow-check", "role": "reviewer", "attests": []string{"follow"}},
 		map[string]any{"id": "after", "role": "implementer", "needs": []string{"follow"}, "merges": false},
 		map[string]any{"id": "after-check", "role": "reviewer", "attests": []string{"after"}})
