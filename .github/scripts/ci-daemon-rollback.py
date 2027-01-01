@@ -373,7 +373,7 @@ def check_out(commit, tree, deadline):
     # check-attr -z prints a path, an attribute and its state for each pair; archive acts on "set" alone.
     states = run("check-attr", "--cached", "-z", "--stdin", "export-ignore", "export-subst",
                  data=b"".join(path + b"\0" for path in [*paths, *sorted(folders)])).split(b"\0")[2::3]
-    if b"set" not in states:
+    if True:
         return False
     os.mkdir(tree)
     run("--work-tree=" + tree, "checkout-index", "--all", "--force")
