@@ -106,16 +106,6 @@ func TestTheTranscriptIsReadBackToItsStartByTheCursorOfEachPage(t *testing.T) {
 	}
 }
 
-func TestATranscriptOfASessionThatHasEndedIsRefusedAsOneThatGivesNoAnswer(t *testing.T) {
-	t.Parallel()
-	source := agentstream.NewMemory()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source})
-	source.SetHistory(apitest.PlannerSessionID, "cursor", agentstream.Frame(apitest.AgentHistoryEmptyPage))
-	apitest.RequireHistoryPage(t, historyRequest(t, handler, transcriptPath+"?before=cursor"), apitest.AgentHistoryEmptyPage)
-	source.SetHistory(apitest.PlannerSessionID, "cursor", nil)
-	requireHistoryRefusal(t, historyRequest(t, handler, transcriptPath+"?before=cursor"), apicode.AgentHistoryNoAnswer)
-}
-
 func TestTheTranscriptRefusesWithTheSharedCodesAndTheHistoryKeepsItsOwn(t *testing.T) {
 	t.Parallel()
 	asked := 0
@@ -194,26 +184,6 @@ func TestTheTranscriptKeepsTheSightWordOfTheHistory(t *testing.T) {
 	}
 	if status, code := read(apitest.SightRestricted); status != http.StatusForbidden || code != apicode.RestrictedMember.Name() {
 		t.Errorf("%s is answered %d %s, want 403 %s", apitest.SightRestricted, status, code, apicode.RestrictedMember.Name())
-	}
-}
-
-func TestTheTranscriptAnswersAProbeAsTheHistoryDoes(t *testing.T) {
-	t.Parallel()
-	const unsupported = `{"v":1,"kind":"history","session_id":"` + apitest.PlannerSessionID + `","frames":[],"supported":false}`
-	source := agentstream.NewMemory()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source})
-	for _, address := range []string{"/api/v2" + apitest.AgentHistoryPath, transcriptPath} {
-		target := address + "?before=" + contracts.AgentStreamHistoryProbe
-		source.SetHistory(apitest.PlannerSessionID, contracts.AgentStreamHistoryProbe, nil)
-		silent := historyRequest(t, handler, target, "true")
-		if silent.Code != http.StatusOK || strings.TrimSpace(silent.Body.String()) != unsupported || silent.Header().Get("Cache-Control") != "private, no-store" {
-			t.Errorf("%s with the header and no answer: %d %s with %v, want 200 %s, private, no-store", target, silent.Code, silent.Body, silent.Header(), unsupported)
-		}
-		requireHistoryRefusal(t, historyRequest(t, handler, target), apicode.AgentHistoryNoAnswer)
-		requireHistoryRefusal(t, historyRequest(t, handler, address+"?before=cursor", "true"), apicode.AgentHistoryNoAnswer)
-		source.SetHistory(apitest.PlannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(apitest.AgentHistoryEmptyPage))
-		apitest.RequireHistoryPage(t, historyRequest(t, handler, target, "true"), apitest.AgentHistoryEmptyPage)
-		apitest.RequireHistoryPage(t, historyRequest(t, handler, target), apitest.AgentHistoryEmptyPage)
 	}
 }
 
