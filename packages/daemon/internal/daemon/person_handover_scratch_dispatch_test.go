@@ -397,7 +397,7 @@ func newProjectRigOn(t *testing.T, scratch *scratchDispatch, natsURL, project, r
 	cfg.PostgresDSN = blockersDatabase(t)
 	cfg.AdmissionCap = admissionCap
 	cfg.ControllerWakeInterval = time.Hour
-	cfg.DispatchURL = probeProxy(t, baseURL)
+	cfg.DispatchURL = baseURL
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(scratch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the scratch Dispatch bearer: %v", err)
 	}

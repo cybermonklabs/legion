@@ -550,7 +550,9 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	probeLap(t, "phase readDrawn done", began)
 	probeReportCounts(t)
 	probeReportPostgres(t)
-	probeReportOwnPostgres(t, r.cfg.PostgresDSN, r.scratch.database)
+	probeReportOwnPostgres(t, func(sql string, args ...any) func(...any) error {
+		return r.pool.QueryRow(t.Context(), sql, args...).Scan
+	}, r.cfg.PostgresDSN, r.scratch.database)
 	t.Logf("the ten issues came to %+v", issues)
 	return issues
 }
@@ -588,7 +590,9 @@ func childrenUnder(t *testing.T, declared config.Experiment) []drawnIssue {
 	probeLap(t, "phase children done", began)
 	probeReportCounts(t)
 	probeReportPostgres(t)
-	probeReportOwnPostgres(t, r.cfg.PostgresDSN, r.scratch.database)
+	probeReportOwnPostgres(t, func(sql string, args ...any) func(...any) error {
+		return r.pool.QueryRow(t.Context(), sql, args...).Scan
+	}, r.cfg.PostgresDSN, r.scratch.database)
 	for i := range issues {
 		r.readGroup(&issues[i])
 	}

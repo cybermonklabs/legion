@@ -161,29 +161,40 @@ func probeReportPostgres(t *testing.T) {
 	t.Logf("PROBEPG %s at %s: %s", t.Name(), time.Now().UTC().Format("15:04:05.000"), strings.Join(lines, " "))
 }
 
-func probeReportOwnPostgres(t *testing.T, dsns ...string) {
-	names := map[string]bool{}
+func probeDBNames(dsns ...string) []string {
+	var names []string
 	for _, dsn := range dsns {
 		if parsed, err := url.Parse(dsn); err == nil && parsed.Path != "" {
-			names[strings.TrimPrefix(parsed.Path, "/")] = true
+			names = append(names, strings.TrimPrefix(parsed.Path, "/"))
 		} else {
 			for _, word := range strings.Fields(dsn) {
 				if name, ok := strings.CutPrefix(word, "dbname="); ok {
-					names[name] = true
+					names = append(names, name)
 				}
 			}
 		}
 	}
+	return names
+}
+
+func probeReportOwnPostgres(t *testing.T, row func(sql string, args ...any) func(...any) error, dsns ...string) {
+	names := probeDBNames(dsns...)
 	byDB := map[string]float64{}
 	for key, v := range probePostgres() {
 		label, _, _ := strings.Cut(key, "#")
 		db, ok := strings.CutPrefix(label, "db ")
-		if !ok || !names[db] {
+		if !ok || !slices.Contains(names, db) {
 			continue
 		}
 		byDB[db] += v - probePgBaseline[key]
 	}
-	t.Logf("PROBEPGOWN %s: %v (names %v)", t.Name(), byDB, names)
+	t.Logf("PROBEPGOWN %s: live backend CPU %v (names %v)", t.Name(), byDB, names)
+	for _, name := range names {
+		var commits, returned, fetched, written, hit int64
+		err := row(`select xact_commit, tup_returned, tup_fetched, tup_inserted + tup_updated + tup_deleted, blks_hit
+			from pg_stat_database where datname = $1`, name)(&commits, &returned, &fetched, &written, &hit)
+		t.Logf("PROBEPGSTAT %s | %s | commits %d returned %d fetched %d written %d blks_hit %d (err %v)", t.Name(), name, commits, returned, fetched, written, hit, err)
+	}
 }
 
 func probeLap(t *testing.T, what string, since time.Time) {
