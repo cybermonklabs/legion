@@ -26,6 +26,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope:    core.ScopeSession,
 		IDs:      v2MarkIDs(),
-		Refusals: markWriteRefusals(),
+		Refusals: markWriteRefusals(core.DocumentDeletedRefusal),
 	}
 })

@@ -36,16 +36,16 @@ var (
 	threadMissingRefusal = apicode.Refusal{Condition: apicode.ThreadMissing, Code: apicode.ThreadNotFound}
 )
 
-func markTargetRefusals() []apicode.Refusal {
+func markTargetRefusals(documentDeleted apicode.Refusal) []apicode.Refusal {
 	return []apicode.Refusal{
-		core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, threadMissingRefusal,
+		core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.DocumentMissingRefusal, documentDeleted, threadMissingRefusal,
 		conversationkit.MessageMissingRefusal, core.AskMissingRefusal,
 		{Condition: apicode.MarkKindUnknown, Code: apicode.InvalidKind},
 	}
 }
 
-func markWriteRefusals() []apicode.Refusal {
-	return append(markTargetRefusals(),
+func markWriteRefusals(documentDeleted apicode.Refusal) []apicode.Refusal {
+	return append(markTargetRefusals(documentDeleted),
 		apicode.Refusal{Condition: apicode.MarkMemberForeign, Code: apicode.InvalidQuery},
 		apicode.Refusal{Condition: apicode.MarkStateInvalid, Code: apicode.InvalidState},
 		apicode.Refusal{Condition: apicode.SnoozeInvalid, Code: apicode.SnoozeInput},
@@ -198,7 +198,7 @@ var _ routing.SessionAddressing = marksPatchV2Input{}
 func (body marksPatchV2Input) SessionsAddressed(*http.Request) []string {
 	var sessions []string
 	for _, item := range body.Items {
-		if item.Kind == "agent" {
+		if item.Kind == "agent" && item.ID != "" {
 			sessions = append(sessions, item.ID)
 		}
 	}
@@ -270,15 +270,31 @@ var (
 	messageSeenSQL = `select exists (select 1 from messages m where m.id = $1 and ` + core.MarkedMessageSeen("m", "$2") + `)`
 )
 
-func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
+func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id, sent string) bool {
 	statement, viewer := core.HeldStatement(r.Context(), threadHeldSQL, threadSeenSQL)
 	return s.requireSeen(w, r, id, "thread", statement,
-		core.Errorf(apicode.ThreadNotFound, "%s", core.NoThreadText(id)), viewer)
+		core.Errorf(apicode.ThreadNotFound, "%s", core.NoThreadText(sent)), viewer)
 }
 
-func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id string) bool {
+func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id, sent string) bool {
 	statement, viewer := core.HeldStatement(r.Context(), conversationkit.MessageHeldSQL, messageSeenSQL)
-	return s.requireSeen(w, r, id, "message", statement, conversationkit.MissingMessageV2(id), viewer)
+	return s.requireSeen(w, r, id, "message", statement, conversationkit.MissingMessageV2(sent), viewer)
+}
+
+func (s *Server) requireListedDocument(w http.ResponseWriter, r *http.Request, id, sent string) bool {
+	_, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, id)
+	var deleted *core.ArtifactDeletedRefusal
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &deleted):
+		w.Header().Set("Cache-Control", "no-store")
+		err = core.Errorf(apicode.ArtifactDeleted, "the artifact with the id %s was deleted", sent)
+	case documentkit.IsArtifactNotFound(err):
+		err = core.Errorf(apicode.ArtifactNotFound, "no artifact has the id %s", sent)
+	}
+	s.WriteHandlerError(w, r, err)
+	return false
 }
 
 func (s *Server) requireSeen(w http.ResponseWriter, r *http.Request, id, what, statement string, missing error, viewer []any) bool {
@@ -286,22 +302,25 @@ func (s *Server) requireSeen(w http.ResponseWriter, r *http.Request, id, what, s
 	return conversationkit.Of(s.Server).RequireHeldV2(w, r, id, what, statement, missing, viewer...)
 }
 
-func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
-	switch kind {
+func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, target markTarget) bool {
+	switch target.kind {
 	case "issue":
-		return s.RequireIssueV2(w, r, id)
+		return s.RequireIssueV2(w, r, target.id)
 	case "agent":
 		return true
 	case "artifact":
-		return documentkit.Of(s.Server).RequireArtifactV2(w, r, id)
+		if target.listed {
+			return s.requireListedDocument(w, r, target.id, target.sent)
+		}
+		return documentkit.Of(s.Server).RequireArtifactV2(w, r, target.id)
 	case "thread":
-		return s.requireThreadV2(w, r, id)
+		return s.requireThreadV2(w, r, target.id, target.sent)
 	case "message":
-		return s.requireMarkedMessage(w, r, id)
+		return s.requireMarkedMessage(w, r, target.id, target.sent)
 	case "ask":
-		held, err := s.AskReads().Held(r.Context(), id)
+		held, err := s.AskReads().Held(r.Context(), target.id)
 		if err == nil && !held {
-			err = askroutes.NoAsk(id)
+			err = askroutes.NoAsk(target.sent)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -351,7 +370,7 @@ func (s *Server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind, id := r.PathValue("kind"), r.PathValue("id")
-	if !s.requireMarkTarget(w, r, kind, id) {
+	if !s.requireMarkTarget(w, r, markTarget{kind: kind, id: id, sent: id}) {
 		return
 	}
 	mark, err := s.MarkOf(r.Context(), actor, kind, id)
@@ -401,10 +420,15 @@ func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, updated)
 }
 
+type markTarget struct {
+	kind, id, sent string
+	listed         bool
+}
+
 type markWrite struct {
-	kind, id string
-	arm      any
-	answer   asks.NamedAnswer
+	markTarget
+	arm    any
+	answer asks.NamedAnswer
 }
 
 func (body marksPatchV2Input) itemWrites(types []string) ([]markWrite, error) {
@@ -416,13 +440,13 @@ func (body marksPatchV2Input) itemWrites(types []string) ([]markWrite, error) {
 	}
 	writes := make([]markWrite, 0, len(body.Items))
 	named := map[string]bool{}
-	for _, item := range body.Items {
-		write, err := markItemWrite(item)
+	for index, item := range body.Items {
+		write, err := markItemWrite(index, item)
 		if err != nil {
 			return nil, err
 		}
 		if named[write.kind+"/"+write.id] {
-			return nil, core.Errorf(apicode.InvalidQuery, "items names the %s mark on %s twice", write.kind, write.id)
+			return nil, core.Errorf(apicode.InvalidQuery, "items names the %s mark on %s twice", write.kind, write.sent)
 		}
 		named[write.kind+"/"+write.id] = true
 		writes = append(writes, write)
@@ -430,10 +454,13 @@ func (body marksPatchV2Input) itemWrites(types []string) ([]markWrite, error) {
 	return writes, nil
 }
 
-func markItemWrite(item MarkItemV2) (markWrite, error) {
+func markItemWrite(index int, item MarkItemV2) (markWrite, error) {
 	arm, known := MarkItemArms[item.Kind]
 	if !known {
 		return markWrite{}, core.Errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(slices.Sorted(maps.Keys(MarkItemArms)), ", "))
+	}
+	if item.ID == "" {
+		return markWrite{}, core.Errorf(apicode.InvalidJSON, "items[%d].id is required: the id of the %s that the mark is on", index, item.Kind)
 	}
 	value := reflect.New(arm)
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
@@ -442,7 +469,10 @@ func markItemWrite(item MarkItemV2) (markWrite, error) {
 	if err := refuseMembersOfOtherKinds(item.Kind, item.ID, item.members); err != nil {
 		return markWrite{}, err
 	}
-	return markWrite{kind: item.Kind, id: markTargetID(item.Kind, item.ID), arm: value.Elem().Interface()}, nil
+	return markWrite{
+		markTarget: markTarget{kind: item.Kind, id: markTargetID(item.Kind, item.ID), sent: item.ID, listed: true},
+		arm:        value.Elem().Interface(),
+	}, nil
 }
 
 func refuseMembersOfOtherKinds(kind, id string, body json.RawMessage) error {
@@ -498,9 +528,9 @@ func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.R
 	}
 	var writes []markWrite
 	var err error
-	if kind := r.PathValue("kind"); kind != "" {
-		writes = []markWrite{{kind: kind, id: r.PathValue("id"), arm: core.V2BodyArm(r)}}
-		err = refuseMembersOfOtherKinds(kind, r.PathValue("id"), core.V2BodyBytes(r))
+	if kind, id := r.PathValue("kind"), r.PathValue("id"); kind != "" {
+		writes = []markWrite{{markTarget: markTarget{kind: kind, id: id, sent: id}, arm: core.V2BodyArm(r)}}
+		err = refuseMembersOfOtherKinds(kind, id, core.V2BodyBytes(r))
 	} else if writes, err = core.V2Body[marksPatchV2Input](r).itemWrites(core.V2Query[marksPatchV2Query](r).Type); err == nil {
 		r, err = s.markHiddenMarkTargets(r, writes)
 	}
@@ -515,7 +545,7 @@ func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.R
 	events := map[int64]bool{}
 	for _, write := range writes {
 		if write.kind != "answer" {
-			if !s.requireMarkTarget(w, r, write.kind, write.id) {
+			if !s.requireMarkTarget(w, r, write.markTarget) {
 				return r, actor, nil, false
 			}
 			continue
@@ -523,9 +553,9 @@ func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.R
 		var err error
 		switch event := write.answer.Event; {
 		case event == 0:
-			err = missingAnswer(write.id)
+			err = missingAnswer(write.sent)
 		case events[event]:
-			err = core.Errorf(apicode.InvalidQuery, "items names the answer mark on %s twice", write.id)
+			err = core.Errorf(apicode.InvalidQuery, "items names the answer mark on %s twice", write.sent)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -998,7 +1028,7 @@ func (s *Server) planAnswerMark(w http.ResponseWriter, r *http.Request, actor mo
 		agreement, err := conversationkit.Of(s.Server).AskUses().AgreeIn(ctx, tx, write.answer, *input.Agreed, actor)
 		switch {
 		case errors.Is(err, asks.ErrNone):
-			return 0, nil, missingAnswer(write.id)
+			return 0, nil, missingAnswer(write.sent)
 		case err != nil:
 			return 0, nil, err
 		case agreement.Changed:

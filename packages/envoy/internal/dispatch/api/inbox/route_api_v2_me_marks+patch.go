@@ -32,7 +32,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"thread. The rest of the filter narrows beside it. A server that does not know the key refuses it 400 " +
 			"QUERY_KEY_UNKNOWN, where it would leave out an unknown member of the body and take the threads of every type. " +
 			"Both forms at once, neither, a malformed filter, type beside items or beside filter.kind, an empty type or " +
-			"one outside those six, and items naming one mark twice are 400 INVALID_QUERY. " +
+			"one outside those six, and items naming one mark twice are 400 INVALID_QUERY. An item that leaves id out or empty is " +
+			"400 INVALID_JSON. The refusal of an item whose target is missing or deleted names the target by its kind and by the id " +
+			"as the item sent it, and says no more of it, also where it is 410 ARTIFACT_DELETED. " +
 			markWriteText + " " + answerMarkWriteText + "Needs the person scope, which a project-scoped session's token does not hold. A " +
 			"credential that proved a session, a token the secrets broker issued, writes through items the agent " +
 			"marks of that session alone: an agent item of another session is 403 SESSION_SCOPE, and no item is " +
@@ -47,7 +49,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
 		Scope: core.ScopeSessionForAPI,
-		Refusals: append(markWriteRefusals(),
+		Refusals: append(markWriteRefusals(apicode.Refusal{Condition: apicode.MarkedDocumentDeleted, Code: apicode.ArtifactDeleted}),
 			apicode.Refusal{Condition: apicode.AnswerMissing, Code: apicode.AnswerNotFound},
 			apicode.Refusal{Condition: apicode.AnswerMarkReplaced, Code: apicode.AnswerNotCurrent},
 			apicode.Refusal{Condition: apicode.MarksWriteFormInvalid, Code: apicode.InvalidQuery},

@@ -703,8 +703,8 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 			response := walk.Send(t, route, f, subject)
 			what := route + " for the deleted " + subject.name
 			switch deletedDocumentAnswers[route] {
-			case answer410:
-				apitest.RequireDeletedAnswer(t, what, response)
+			case answer410, answer410OfItem:
+				requireDeletedAnswerOf(t, route, what, subject, response)
 			case answerLive:
 				was, now := before[route+" "+subject.name], deletedAnswerOf(response)
 				if now.status != was.status {
@@ -750,6 +750,23 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 	}
 }
 
+func requireDeletedAnswerOf(t *testing.T, route, what string, subject deletedSubject, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if deletedDocumentAnswers[route] == answer410 {
+		apitest.RequireDeletedAnswer(t, what, response)
+		return
+	}
+	apitest.ExpectRefusal(t, what, response, http.StatusGone, "ARTIFACT_DELETED", "the artifact with the id "+subject.artifact.ID+" was deleted")
+	for _, told := range []string{"deleted_at", "deleted_by", "alice", subject.artifact.Slug, subject.name} {
+		if strings.Contains(response.Body.String(), told) {
+			t.Errorf("%s tells %q in %s, want the kind and the id alone", what, told, response.Body.String())
+		}
+	}
+	if control := response.Header().Get("Cache-Control"); control != "no-store" {
+		t.Errorf("%s: Cache-Control = %q, want no-store", what, control)
+	}
+}
+
 func TestEach410OfADeletedDocumentHoldsToItsRoutesSchema(t *testing.T) {
 	t.Parallel()
 	f := newDeletedFixture(t, "DELH")
@@ -760,13 +777,13 @@ func TestEach410OfADeletedDocumentHoldsToItsRoutesSchema(t *testing.T) {
 	}
 	held := map[core.ApiVersionForTest]int{}
 	for _, route := range slices.Sorted(maps.Keys(deletedRoutes)) {
-		if deletedDocumentAnswers[route] != answer410 {
+		if answer := deletedDocumentAnswers[route]; answer != answer410 && answer != answer410OfItem {
 			continue
 		}
 		row, walk := testserver.TableRoute(t, route), deletedRoutes[route]
 		for _, subject := range f.subjects(walk.kinds) {
 			response := walk.Send(t, route, f, subject)
-			apitest.RequireDeletedAnswer(t, route+" for the deleted "+subject.name, response)
+			requireDeletedAnswerOf(t, route, route+" for the deleted "+subject.name, subject, response)
 			if row.Version == core.ApiV2ForTest {
 				contracts[row.Version].Hold(t, row, response)
 			} else {
