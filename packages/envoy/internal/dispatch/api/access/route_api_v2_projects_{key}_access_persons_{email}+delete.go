@@ -23,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:       core.ScopeProjectForAPI,
 		ProjectOf:   core.ProjectPathProjectForAPI,
 		Resource:    "persons", Kind: core.KindItemForAPI, Key: "{email}",
-		Refusals:    projectAccessWriteRefusals(approvalInFlightRefusal),
+		Refusals:    projectAccessWriteRefusals(core.OwnerBusyRefusal, approvalInFlightRefusal),
 		RefusalForm: core.RefusalProblem,
 	}
 })
