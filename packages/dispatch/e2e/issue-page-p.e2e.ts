@@ -1428,10 +1428,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     const pickerAlert = await failure.ariaSnapshot();
     await expect.poll(() => getIssue(key)).toMatchObject({ priority: 1 });
     await page.unroute(refused);
-    const [retried] = await Promise.all([
-      priorityResponse(),
-      retry.click(),
-    ]);
+    const [retried] = await Promise.all([priorityResponse(), retry.click()]);
     expect(retried.request().postDataJSON()).toEqual({ priority: 3 });
     expect(retried.ok(), "Retry did not save the refused priority").toBe(true);
     await expect(failure).toHaveCount(0);

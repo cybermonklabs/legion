@@ -7,8 +7,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 
-import { canReadAgain } from "../api/client";
-import { continuingRead } from "../api/continued-read";
+import { continuingRead, pageFailure } from "../api/continued-read";
 import { lastReadContext } from "../api/query-client";
 import { promote } from "../api/read-purpose";
 
@@ -302,7 +301,7 @@ export function queryContinuation<Page, Param, Key extends QueryKey>(
         if (replaced) void query.cancel({ revert: true });
         const result = await pending;
         if (replaced) return "skipped";
-        if (result.isFetchNextPageError) return canReadAgain(result.error) ? "failed" : "refused";
+        if (result.isFetchNextPageError) return pageFailure(result.error);
         const held = query.state.data;
         const param = held?.pageParams[live.loaded];
         return param != null && cursorOf(param) === cursor && identity(held?.pages[0]) === of
