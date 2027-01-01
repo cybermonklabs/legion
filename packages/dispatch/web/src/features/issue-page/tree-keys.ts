@@ -1,8 +1,12 @@
 import type { TreeNode } from "./issue-tree";
 import type { DrawnRow, OpenedBranches } from "./tree-fold";
 
+export function rowPathKey(trail: readonly string[], id?: string): string {
+  return (id === undefined ? trail : [...trail, id]).join(">");
+}
+
 export function rowKeyOf(row: DrawnRow): string {
-  const path = [...row.trail, row.kind === "deeper" ? row.of.id : row.node.id].join(">");
+  const path = rowPathKey(row.trail, row.kind === "deeper" ? row.of.id : row.node.id);
   return row.kind === "deeper" ? `deeper:${path}` : path;
 }
 

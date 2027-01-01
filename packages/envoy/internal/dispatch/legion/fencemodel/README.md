@@ -1,10 +1,10 @@
 # Legion fence
 
 [`fence.qnt`](fence.qnt) models the Legion fence of one Dispatch project: the step that each transaction of a daemon write takes before its `COMMIT`, and the raise of the fence.
-It follows `TransactionStep` and `RaiseFence` in [`legion/fence.go`](../fence.go) and `fenceDaemonWrites` and `putLegionFence` in [`api/legion_fence.go`](../../api/legion_fence.go).
+It follows `TransactionStep` and `RaiseFence` in [`legion/fence.go`](../fence.go) and `FenceDaemonWrites` in [`api/legion/legion_fence.go`](../../api/legion/legion_fence.go) and `PutLegionFence` in [`api/core/requestkit/legion_fence.go`](../../api/core/requestkit/legion_fence.go).
 
 The state is the project's committed fence, one daemon write at each epoch from 1 to 3, and one raise to each epoch from 1 to 3.
-A write passes the first check only at the fence's own epoch, as `judgeLegionEpoch` passes it.
+A write passes the first check only at the fence's own epoch, as `JudgeLegionEpoch` passes it.
 Its step then takes the gate shared, granted only while no raise holds it exclusively, reads the fence in a later step, and compares: the transaction commits where its epoch is at or above the fence it read, and rolls back otherwise.
 Either end releases the gate.
 A raise to an epoch at or below the fence returns at once, as `RaiseFence` answers it from its read of the fence before its first lock; a raise that returned may be sent again, as a daemon repeats a raise, and returns at once.
@@ -18,7 +18,7 @@ Each write records the highest epoch of the raises that had returned when it com
 ## The replay
 
 [`replay_test.go`](replay_test.go) keeps the model in step with the code: `fenceCodeAgrees` is its `go_test` property.
-Its Bazel target, `fencemodel_test`, is an inner test of `formal_model_dispatch_fence` (tagged `ci-inner` and `manual`, [`defs.bzl`](defs.bzl)); the `ci` job tests with `--test_tag_filters=-manual`, so the replay runs only inside the model's run.
+Its Bazel target, `fencemodel_test`, is the inner test binary of `formal_model_dispatch_fence` (a `go_test_binary` tagged `ci-inner`, [`defs.bzl`](defs.bzl)); it is no test target, so the replay runs only inside the model's run.
 `TestTheFenceCodeAgreesWithItsModel` generates traces of `fence.qnt` with the pinned Quint and replays each step against the fence's code on PostgreSQL.
 The raise's request runs `RaiseFence`, as the raise route calls it; the first check is the API's request check, which the model's guard follows, and the test opens the write the model's check passed.
 A write's transaction writes a row and commits under `TransactionStep` in the store pool's fence slot (`store.WithFenceStep`), and its hook holds a passed step between the gate and its `COMMIT` until the model finishes the write.
@@ -38,7 +38,7 @@ It checks that both tests exist and stops before the model pipeline if either fa
 The manifest selects only `TestTheFenceCodeAgreesWithItsModel`, so baseline-only regression assertions never run against a planted fault.
 
 The models command passes the depth's seeds and its count of traces per seed (`LEGION_MODEL_SEEDS`, `LEGION_MODEL_CASES`).
-A run of the test by name with `go test` uses one seed and 24 traces of 32 steps.
+A run of the test by name with `go test` takes `-tags testhooks`, since the hooks are compiled only with it, and uses one seed and 24 traces of 32 steps.
 It needs `DISPATCH_TEST_DATABASE_URL` and the pinned Quint, as [Tools](../../../../../../tests/models/README.md#tools) says.
 
 ## Planted faults

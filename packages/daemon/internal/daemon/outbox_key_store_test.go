@@ -416,7 +416,7 @@ func TestAStoredNoticeOfAnAttemptAfterARefusalFindsItsRow(t *testing.T) {
 		t.Fatalf("UNKNOWN: publishes under %v, the holder took %v; want the attempt after the refusal delivered under %s, so the stored notice tests nothing",
 			keys, service.takenKeys(), retried)
 	}
-	published := listener.publishes()[1]
+	published := listener.publishAt(t, 1)
 	sent := outboxPublish{topic: published.Topic, message: published.Message, key: retried, payload: json.RawMessage(*published.Payload)}
 	never := sent
 	never.key = record.AfterRefusals(first, 2)

@@ -1,0 +1,14 @@
+# nats-duties-compares-on-a-refused-build: the comparison does not ask whether it may work on the hub's build.
+# package: ./internal/catchup/duties/
+# must fail: TestAComparisonGoesOnWithTheNextLoginAndRestsOnARefusedBuild
+--- a/packages/envoy/internal/catchup/duties/comparison.go
++++ b/packages/envoy/internal/catchup/duties/comparison.go
+@@ -127,7 +127,7 @@
+ func (r *run) serves(ctx context.Context) error {
+ 	limited, cancel := clock.WithShownTimeout(r.clock, ctx, stepLimit)
+ 	defer cancel()
+-	if err := r.serving(limited); err != nil && ctx.Err() == nil {
++	if err := r.serving(limited); err != nil && ctx.Err() != nil {
+ 		return refusal{err}
+ 	}
+ 	return ctx.Err()

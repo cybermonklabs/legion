@@ -34,10 +34,11 @@ func (e *CallbackError) Error() string {
 // text prints, so a refusal that the text withholds has none. The description is left out where
 // the refusal names an error_uri.
 func IssuerRefusalFields(err error) []any {
-	code, description := redact.Refusal(err)
-	var callback *CallbackError
-	if errors.As(err, &callback) {
-		code, description = redact.Code(callback.Code), ""
+	var code, description string
+	if callback, ok := errors.AsType[*CallbackError](err); !ok {
+		code, description = redact.Refusal(err)
+	} else {
+		code = redact.Code(callback.Code)
 		if callback.URI == "" {
 			description = redact.Description(callback.Description)
 		}

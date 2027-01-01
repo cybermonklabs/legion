@@ -6,8 +6,10 @@ import { nextOffsetPage } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";
+import { foldPerson } from "../../lib/fold-person";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
@@ -15,7 +17,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -34,33 +35,30 @@ const RELATION_LABELS: Record<string, string> = {
 
 export function PersonPage(): ReactNode {
   const { login = "" } = useParams();
+  const person = foldPerson(login.trim());
   useDocumentTitle(`${login} · Dispatch`);
   const nodes = useInfiniteQuery({
-    getNextPageParam: nextOffsetPage,
-    initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
     queryKey: ["people", login, "nodes"],
+    queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: ({ items, offset, total }) => nextOffsetPage({ offset, rows: items, total }),
   });
 
-  if (nodes.isPending) return <LoadingSkeleton label="Loading this person's nodes" />;
   if (nodes.isError) {
     return <p className={dangerText}>Could not load this page: {nodes.error.message}</p>;
   }
-  const rows = nodes.data.pages.flatMap((page) => page.rows ?? []);
+  if (nodes.isPending) {
+    return <LoadingSkeleton label="Loading this person's nodes" />;
+  }
+  const rows = nodes.data.pages.flatMap((page) => page.items ?? []);
 
   return (
     <section aria-label="Person">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/">
-          ← Inbox
-        </Link>
-        <h1 className={`mt-1 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          {nodes.data.pages[0]?.person ?? login}
-        </h1>
+      <PageHeader back={{ to: "/", words: "Inbox" }} title={person}>
         <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
           What this person wrote and what reached them, newest first.
         </p>
-      </header>
+      </PageHeader>
       {rows.length === 0 ? (
         <EmptyState
           label="Person empty state"
@@ -72,7 +70,7 @@ export function PersonPage(): ReactNode {
             const deleted = postDeletion(row);
             return (
               <li
-                className={`rounded-xl border p-3 ${card} ${borderDefault}`}
+                className={`rounded-lg border p-3 ${card} ${borderDefault}`}
                 key={`${row.kind}:${row.id}`}
               >
                 <div className={`flex flex-wrap items-center gap-2 text-xs ${textMutedOnCanvas}`}>
@@ -96,7 +94,8 @@ export function PersonPage(): ReactNode {
                     textSourceKind(row.kind),
                     row.id,
                     parseIssuePath(row.href)?.key,
-                    row.question_document
+                    row.question_document,
+                    undefined
                   )}
                   surface="person-node-title"
                   tree={row.title_tree}
@@ -116,7 +115,7 @@ export function PersonPage(): ReactNode {
       <ShowMore
         fetching={nodes.isFetchingNextPage}
         hasMore={nodes.hasNextPage}
-        onFetch={() => void nodes.fetchNextPage()}
+        onFetch={() => nodes.fetchNextPage()}
       />
     </section>
   );

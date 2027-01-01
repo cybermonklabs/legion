@@ -28,8 +28,6 @@ var daemonStateSchemaNames = []string{"state", "observed-state", "state-message"
 
 var daemonStateChangeFieldsNotRead = []string{"old", "step"}
 
-var daemonStateRankFieldsNotRead = []string{"revision"}
-
 func daemonStateSchemaPath(t testing.TB, name string) string {
 	t.Helper()
 	return filepath.Join(testcheckout.RepositoryRoot(t), "packages/contracts/schemas/daemon-state", name+".schema.json")
@@ -252,13 +250,6 @@ func daemonContractAdmission(t testing.TB, fixture, path string, raw []byte, adm
 		return []string{fixture + path + ": admission was lost"}
 	}
 	source := daemonContractObject(t, raw)
-	if body, present := source["rank"]; present && !bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
-		rank := daemonContractObject(t, body)
-		for _, field := range daemonStateRankFieldsNotRead {
-			delete(rank, field)
-		}
-		source["rank"] = daemonContractEncode(t, rank)
-	}
 	differences := daemonContractSelected(t, fixture, path, source, map[string]any{
 		"cap": admission.Cap, "p0Holders": admission.P0Holders, "active": admission.Active,
 		"waiting": admission.Waiting, "trees": admission.Trees, "rank": admission.Rank,
@@ -706,11 +697,8 @@ func daemonContractLive(t *testing.T) {
 			}
 			stored := daemonContractObject(t, AdmissionValue(state.Admission))
 			for _, shown := range []map[string]json.RawMessage{public, stored} {
-				rank := daemonContractObject(t, shown["rank"])
-				for _, field := range daemonStateRankFieldsNotRead {
-					if _, present := rank[field]; present {
-						t.Errorf("admission rank keeps %s, though nothing reads it: %s", field, shown["rank"])
-					}
+				if _, present := daemonContractObject(t, shown["rank"])["revision"]; present {
+					t.Errorf("admission rank keeps revision, though nothing reads it: %s", shown["rank"])
 				}
 			}
 			if len(stored["held"]) == 0 || len(state.Admission.Held) != 1 {
