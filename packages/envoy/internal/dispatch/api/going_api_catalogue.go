@@ -182,6 +182,7 @@ func goingAPIOperations(
 		People:        route.Going.People,
 		Label:         route.Going.Label,
 		Of:            goingAPIServed(route.Going.Of),
+		After:         route.Going.After,
 		Noun:          route.Going.Noun,
 		Row:           route.Going.Row,
 		Heading:       route.Going.Heading,
