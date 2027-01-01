@@ -90,6 +90,33 @@ func TestWorkerTaskWaitKeepsItsBoundReplyAfterALostResponse(t *testing.T) {
 	binding, path = confirm(2, &worker.Broker.Jkt)
 	declaration.Launch, declaration.BindingID = 2, binding
 
+	t.Run("a final refusal for a bound wait names its exact key", func(t *testing.T) {
+		id := uuid.NewString()
+		invalid := declaration
+		invalid.WakeAt = clock.Now().Add(48 * time.Hour)
+		check := func(req *http.Request, status int, code, wantKey string) {
+			t.Helper()
+			got := rig.Serve(req)
+			apitest.RequireRefused(t, got, status, code)
+			if key := got.Header().Get(contracts.IdempotencyKeyHeader); key != wantKey || apitest.Replayed(got) {
+				t.Errorf("%s answered with key %q (want %q); replayed=%t", code, key, wantKey, apitest.Replayed(got))
+			}
+		}
+		check(request(id, later, invalid), http.StatusForbidden, "RUN_REPORT_FORBIDDEN", "")
+		unknown := invalid
+		unknown.Attempt = uuid.NewString()
+		check(request(id, worker, unknown), http.StatusNotFound, "RUN_REPORT_MISSING", "")
+		unrelated := request(id, worker, invalid)
+		unrelated.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		check(unrelated, http.StatusBadRequest, "RUN_REPORT_INPUT", "")
+		for range 2 {
+			check(request(id, worker, invalid), http.StatusBadRequest, "INVALID_ASK", id)
+		}
+		if got := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_waits where issue_key = $1 and id = $2`, rig.Issue.Key, id); got != 0 {
+			t.Errorf("the refused requests wrote %d waits, want none", got)
+		}
+	})
+
 	id := uuid.NewString()
 	eventsBefore := rig.EventCount(t, rig.Issue.Key, report.TaskChangedEvent)
 	if eventsBefore == 0 {
