@@ -14,6 +14,7 @@ import (
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -22,12 +23,12 @@ const (
 )
 
 type agentsV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	Sort           core.QuerySort `query:"sort" enum:"last_seen,session_id" default:"session_id"`
-	After          *string        `query:"after"`
-	IDs            []string       `query:"ids,comma"`
-	Role           []string       `query:"role"`
-	Include        []string       `query:"include,comma" enum:"asks,pod"`
+	routing.PageQuery `dispatch:"private"`
+	Sort              routing.QuerySort `query:"sort" enum:"last_seen,session_id" default:"session_id"`
+	After             *string           `query:"after"`
+	IDs               []string          `query:"ids,comma"`
+	Role              []string          `query:"role"`
+	Include           []string          `query:"include,comma" enum:"asks,pod"`
 }
 
 func (query agentsV2Query) named() bool { return len(query.IDs)+len(query.Role) > 0 }
@@ -105,7 +106,7 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	if query.includes(agentsIncludeAsks) && !s.addAsks(w, r, person, answer.Items) {
 		answer.Unread = append(answer.Unread, agentsIncludeAsks)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 // admitAgentsV2 refuses what the query may not ask for, and answers the person whose asks it counts.
@@ -115,7 +116,7 @@ func (s *Server) admitAgentsV2(r *http.Request, query agentsV2Query) (person mod
 	}
 	if query.includes(agentsIncludePods) {
 		caller, _, _ := core.AdmittedCallerOf(r)
-		facts := core.PolicyTokenFacts(core.Policy{Read: apilegion.AgentPodsRead}, http.MethodGet)
+		facts := core.PolicyTokenFacts(routing.Policy{Read: apilegion.AgentPodsRead}, http.MethodGet)
 		if err := core.LimitedCallerRefusal(caller, facts, s.LimitedTokenMessages(), http.MethodGet, r); err != nil {
 			return person, err
 		}

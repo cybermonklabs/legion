@@ -9,23 +9,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:       core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/agents", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:       routing.SightOpenOnly,
 		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics},
 		Read:        core.ReadNoHistoryNoted("Writes nothing, except with include=pod, which GET /api/v2/agents/pods answers too: " + apilegion.AgentPodsRead.WriteNote),
 		Description: agentsV2Description,
 		Handler:     (&Server{Server: s}).listAgentsV2,
-		Resource:    "agents", Kind: core.KindCollectionForAPI, Key: "{session_id}",
+		Resource:    "agents", Kind: routing.KindCollection, Key: "{session_id}",
 		Query: agentsV2Query{},
-		List:  core.ListBoundsForAPI{Default: core.DefaultListLimit, Max: core.MaxListLimit, Counts: true},
+		List:  routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: agentsPage{}},
-		Authorities: []core.AuthorityRuleForAPI{{
-			Where: core.AuthorityWhereForAPI{In: core.PartQueryForAPI, Name: "include"}, Value: agentsIncludeAsks, Scopes: core.RouteScopeSet{model.ScopePerson},
+		Authorities: []routing.AuthorityRule{{
+			Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "include"}, Value: agentsIncludeAsks, Scopes: routing.Scopes{model.ScopePerson},
 		}},
 		Refusals: core.ListRefusals(core.EnvoyListenerRefusals(
 			core.SessionPositionRefusal,
@@ -34,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.AgentPodsReadOnly, Code: apicode.ReadOnlyToken},
 			apicode.Refusal{Condition: apicode.AgentPodsDelegated, Code: apicode.DelegationOnlyToken},
 		)...),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })
 
