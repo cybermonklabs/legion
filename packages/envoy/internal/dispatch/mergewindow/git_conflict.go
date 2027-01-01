@@ -14,9 +14,11 @@ import (
 // The causes a pull request's git answer names where the git worker gave no verdict
 // (GitConflict.Cause). The pass logs each error itself.
 const (
-	gitCauseNoWorker    = "no conflict worker was reachable"
-	gitCauseNoAnswer    = "the conflict worker did not answer"
-	gitCauseStaleStack  = "the stack is not up to date at its head"
+	gitCauseNoWorker = "no conflict worker was reachable"
+	gitCauseNoAnswer = "the conflict worker did not answer"
+	// GitCauseStaleStack is the cause of a pull request whose stack is not up to date at its head:
+	// the worker found the head of the layer below outside the pull request's history.
+	GitCauseStaleStack  = "the stack is not up to date at its head"
 	gitCauseNoVerdict   = "the conflict worker gave no verdict"
 	gitCauseOtherMethod = "the conflict worker answered by another method"
 )
@@ -120,7 +122,7 @@ func (e *Evaluator) askBase(ctx context.Context, repo, token string, by time.Tim
 			}
 			memo.baseAnswers[key(q)] = a
 		case ok && staleStack(a):
-			g.Cause = gitCauseStaleStack
+			g.Cause = GitCauseStaleStack
 			memo.baseAnswers[key(q)] = a
 		case ok:
 			failed++
@@ -179,7 +181,7 @@ func (w *window) baseAsks() ([]conflicts.Question, map[conflicts.Question][]int,
 // another (unread), no source of questions or facts that a completion tries (unstable,
 // indexCompletions), and no question for the merge bot in a completion (addPR).
 func staleStackFact(r Readiness) bool {
-	return r.Fact == UnreadMergeability && r.Cause == gitCauseStaleStack
+	return r.Fact == UnreadMergeability && r.Cause == GitCauseStaleStack
 }
 
 // staleStackAnswer is whether r, a readiness of pull request i, is a stale-stack fact

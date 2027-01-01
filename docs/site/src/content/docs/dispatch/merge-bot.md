@@ -65,15 +65,15 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
 - `DISPATCH_MERGE_BOT_PROFILES` accepts comma-separated `owner/name=<prefix>` entries. Names are
-  trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is 2 to 64
-  capital letters, digits and underscores, from a letter to a letter or digit. Any other entry
-  refuses startup, naming the setting and the entry. The bot of a named repository takes the
-  broker's profiles `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`, `<prefix>_LAND` and
-  `<prefix>_LAND_WORKFLOWS` wherever the text below names `GITHUB_MERGE_BOT_STAGE`, its
-  `_WORKFLOWS` profile, `GITHUB_MERGE_BOT_LAND` or its `_WORKFLOWS` profile, at startup and for
-  each write. So a test repository can hold grants that Legion's profiles do not, and Legion's
-  profiles can stay on Legion alone. Every repository posts `merge-bot` with
-  `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
+  trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is capital
+  letters and digits in words joined by single underscores, from a letter, as the secrets
+  broker's names are. Any other entry refuses startup, naming the setting and the entry. The bot
+  of a named repository takes the broker's profiles `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`,
+  `<prefix>_LAND` and `<prefix>_LAND_WORKFLOWS` wherever the text below names
+  `GITHUB_MERGE_BOT_STAGE`, its `_WORKFLOWS` profile, `GITHUB_MERGE_BOT_LAND` or its `_WORKFLOWS`
+  profile, at startup and for each write. So a test repository can hold grants that Legion's
+  profiles do not, and Legion's profiles can stay on Legion alone. Every repository posts
+  `merge-bot` with `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. `DISPATCH_BROKER_SERVICE_ACCOUNT` names the Google service account the broker serves as
@@ -172,7 +172,10 @@ GitHub's `APPROVED` decision passes the review condition. `REVIEW_REQUIRED` and 
 do not. An explicit null passes only when the effective rule requires no general approvals.
 It does not prove code-owner approval. Dispatch does not count votes or resolve code owners: it
 reads no review, CODEOWNERS file or team. An approval, a change request or a dismissal leaves the
-review decision unread until a read of GitHub that starts after its event.
+review decision unread until a read of GitHub that starts after its event. A change request also
+stands, across pushes, until an approval by the same reviewer or the dismissal of their review,
+taken at or after it: while one stands, a review decision other than `CHANGES_REQUESTED` stays
+unread, as a decision that lags the event does. No time and no read lifts it.
 
 Each required context must pass with the producer GitHub's rules identify. A check run passes
 with each conclusion GitHub accepts for a required check, `success`, `neutral` or `skipped`, and a
@@ -354,9 +357,13 @@ branch, so an answer at an older one admits nothing.
 
 A staging starts only where the window's repository row still holds the default branch head the
 group was judged at: a push since leaves the group waiting for a judgment of the new head. A
-staging's conclusion waits where the worker has not answered for a member's head at the current
-head of the default branch. After each merge of a landing, the landing waits for the window's
-judgment at the new head before it posts on or merges the next member.
+staging's conclusion reads the window's latest judgment. Where the worker's answer for a member's
+head at the default branch head of that judgment is the one fact the member lacks, the conclusion
+waits for it, within the staging's 30-minute stall bound; an answer that the member's stack is not
+up to date at its head, or any other refusal, ends the staging not ready. A push of the default
+branch after that judgment is read by the landing, which reads the live head of the default branch
+before each merge: after each merge of a landing, the landing waits for the window's judgment at
+the new head before it posts on or merges the next member.
 
 The bot waits for a complete readiness sweep before it accepts a snapshot.
 There is no per-process startup cutoff. A GitHub observation on another head or target

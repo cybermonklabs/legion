@@ -999,8 +999,8 @@ func (g *windowOffGitHub) startBrokerWorker(t *testing.T) string {
 			t.Errorf("real conflict worker did not answer one question (status=%d, decode error=%t)", response.Code, err != nil)
 		} else if got := result.Answers[0]; got.Question != question || got.Verdict != conflicts.VerdictConflict ||
 			got.Method != conflicts.MethodVersion || got.FileCount != 1 || !slices.Equal(got.Files, []string{windowOffConflictFile}) {
-			t.Errorf("real conflict worker answered verdict=%q method=%d file count=%d, want a conflict in %s",
-				got.Verdict, got.Method, got.FileCount, windowOffConflictFile)
+			t.Errorf("real conflict worker answered verdict=%q method=%d file count=%d error=%q, want a conflict in %s",
+				got.Verdict, got.Method, got.FileCount, got.Error, windowOffConflictFile)
 		} else {
 			g.recordRequest(windowOffConflictAnswered, true)
 		}

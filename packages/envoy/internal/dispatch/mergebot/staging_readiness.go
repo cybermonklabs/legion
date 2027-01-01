@@ -138,7 +138,8 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 		if (r.Reason == LeftOutNotJudged || r.Reason == LeftOutFactNotRead) && gitAnswerUnread(pr, s, base) {
 			// Dispatch's git worker gave no answer for the member's head at this main, the one
 			// fact it lacks: an unknown answer is no conflict, and the window asks again at its next
-			// pass, so the conclusion waits for the answer, as for a peer read.
+			// pass, so the conclusion waits for the answer, as for a peer read. The staging's stall
+			// bound still holds (advanceStaging).
 			return Readiness{}, nil, errPeerReadPending
 		}
 		return r, nil, nil
@@ -158,12 +159,16 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 }
 
 // gitAnswerUnread is whether pr, judged without the window's admission, waits on Dispatch's git
-// worker's answer at base before any other fact (mergewindow.UnreadMergeability). The window asks
-// the worker only of a pull request it may admit, so a draft, a refused review or a fact not read
-// is pr's own reason, and no wait for an answer the window does not ask.
+// worker's answer at base (mergewindow.UnreadMergeability) and on no other fact: with a clean answer
+// it would be ready. The window asks the worker only of a pull request it may admit, so a draft, a
+// refused review, a failed required check or another fact not read is pr's own reason, and no wait
+// for an answer. Nor is an answer that the stack is not up to date at pr's head
+// (mergewindow.PullRequest.GitStackStaleAt): no later answer at these heads differs, so the
+// conclusion reads it as the fact not read that it is.
 func gitAnswerUnread(pr mergewindow.PullRequest, s *mergewindow.Snapshot, base string) bool {
 	r := readyBeforeIssue(pr, nil, s.DefaultBranch, base, s.Producer.DispatchApp)
-	return r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable
+	return r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable && !pr.GitStackStaleAt(base) &&
+		readyBeforeIssue(pr.WithGitClean(), nil, s.DefaultBranch, base, s.Producer.DispatchApp).Ready
 }
 
 func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {

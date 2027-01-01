@@ -116,27 +116,46 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 		// real reader over the harness's fake GitHub. Its answer is not the question: its queries are.
 		reader := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil).
 			WithGitHubReadiness([]string{mergewindowtest.Repo})
-		before := len(w.h.GitHub.GraphQLQueries())
+		// Every request of the sweep counts, a query of its own or a REST call as much as a field of
+		// the batch that reads a candidate's facts.
+		asksForAReview := func(request string) string {
+			for _, asked := range []string{"latestOpinionatedReviews", "latestReviews", "reviews(", "/reviews", "PullRequestReview",
+				"requestedReviewer", "requested_reviewers", "CODEOWNERS", "codeowners", "teams", "Team"} {
+				if strings.Contains(request, asked) {
+					return asked
+				}
+			}
+			return ""
+		}
+		// Control: the scan names a review read sent as a query of its own and as a REST call.
+		for _, planted := range []string{`query{repository(owner:"acme",name:"widgets"){pullRequest(number:1){reviews(first:1){nodes{state}}}}}`,
+			"GET /repos/acme/widgets/contents/.github/CODEOWNERS", "GET /orgs/acme/teams/owners/members"} {
+			if asksForAReview(planted) == "" {
+				t.Fatalf("control: the scan names no review read in %s", planted)
+			}
+		}
+		queries, rest := len(w.h.GitHub.GraphQLQueries()), len(w.h.GitHub.RESTRequests())
 		if err := sweepGitHubReadiness(t, reader); err != nil {
 			t.Logf("the readiness sweep over the fake GitHub: %v", err)
 		}
 		reads := 0
-		for _, query := range w.h.GitHub.GraphQLQueries()[before:] {
-			if !strings.Contains(query, "reviewDecision") {
-				continue
-			}
+		for _, query := range w.h.GitHub.GraphQLQueries()[queries:] {
 			// A read of #1's facts: the batch that reads a candidate's facts names its head rollup.
 			if strings.Contains(query, "readinessHead") {
 				reads++
 			}
-			for _, asked := range []string{"latestOpinionatedReviews", "latestReviews", "reviews(", "PullRequestReview", "CODEOWNERS", "codeowners", "teams", "Team"} {
-				if strings.Contains(query, asked) {
-					t.Fatalf("a read of GitHub's facts asks for %s: %s", asked, query)
-				}
+			if asked := asksForAReview(query); asked != "" {
+				t.Fatalf("the readiness sweep asks GitHub for %s: %s", asked, query)
 			}
 		}
-		if reads == 0 {
-			t.Fatal("UNKNOWN: the reader sent no read of #1's facts to the fake GitHub, so no read was checked")
+		calls := w.h.GitHub.RESTRequests()[rest:]
+		for _, call := range calls {
+			if asked := asksForAReview(call); asked != "" {
+				t.Fatalf("the readiness sweep asks GitHub for %s: %s", asked, call)
+			}
+		}
+		if reads == 0 || len(calls) == 0 {
+			t.Fatalf("UNKNOWN: the sweep sent %d reads of #1's facts and %d REST calls to the fake GitHub, so no read of each kind was checked", reads, len(calls))
 		}
 	})
 	t.Run("required_missing_running_or_failed", func(t *testing.T) {
