@@ -131,3 +131,4 @@
 20270101100535_merge_bot_landing_wait.up.sql
 20270101100536_merge_bot_untold_layers.up.sql
 20270101101040_merge_bot_staging_left_unproven_check.up.sql
+20270101101042_merge_bot_merges_notices.up.sql
