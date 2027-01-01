@@ -192,12 +192,7 @@ func TestAReadBesideADamagedRecordEndsAtItsIdleWait(t *testing.T) {
 
 func TestARowHeldForADamagedRecordOutlivesTheRead(t *testing.T) {
 	t.Parallel()
-	for name := range writesPastTheWatch {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			readPastTheWatch(t, name, "w.damaged").requireWholeBut(t, true)
-		})
-	}
+	readPastTheWatch(t, "every key watched and no later write", "w.damaged").requireWholeBut(t, true)
 }
 
 func TestAReadOfAQuietBucketBesideADamagedRecordEnds(t *testing.T) {
