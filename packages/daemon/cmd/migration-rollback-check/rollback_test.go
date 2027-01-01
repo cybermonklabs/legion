@@ -1964,10 +1964,11 @@ func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *
 // it prints that line, so a file with fewer such names than lines lost names on the way: the run says
 // UNKNOWN for that package's file, once, with that package's label, however many other names the file
 // holds, template names with the other package's prefix among them, and whatever the other package's
-// file holds. With every file full, the run reads every name cleanly. When each binary's file holds
-// clone names and no template name, and ends with a line that testdb.RandomName does not draw, the run
-// returns that parse error and no UNKNOWN: runReplayPackage judges a names file only when it reads the
-// whole file cleanly, so it does not judge the missing template names.
+// file holds. With every file full, the run reads every name cleanly. When each binary's file ends with
+// a line that testdb.RandomName does not draw, the run returns that parse error, also when the file
+// holds its template's name. When the file holds only clone names before that line, the run returns the
+// parse error and no UNKNOWN: runReplayPackage judges a names file only when it reads the whole file
+// cleanly, so it does not judge the missing template names.
 func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 	t.Parallel()
 	unknown := func(drawn int, pkg, schema string) string {
@@ -1999,6 +2000,9 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 		{name: "each package's file holds a template name with the other package's prefix", store: drawn{1, 0},
 			otherPrefixByFile: map[string][]string{"store": {"legion_record_test_template_0000000000000000"}, "record": {"legion_store_test_template_0000000000000001"}},
 			wantUnknown:       []string{unknown(0, "record", "untouched")}},
+		{name: "both packages' files are full and end with a line that is not a drawn name", store: drawn{1, 50}, record: drawn{1, 50},
+			malformed: "rollback replay database outbox_0123456789abcdef",
+			wantError: `hold "rollback replay database outbox_0123456789abcdef", which testdb.RandomName does not draw`},
 		{name: "each package's file holds clone names and no template name, and ends with a line that is not a drawn name", store: drawn{0, 50}, record: drawn{0, 50},
 			malformed: "rollback replay database outbox_0123456789abcdef",
 			wantError: `hold "rollback replay database outbox_0123456789abcdef", which testdb.RandomName does not draw`},
