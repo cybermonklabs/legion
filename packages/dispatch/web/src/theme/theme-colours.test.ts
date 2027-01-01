@@ -187,7 +187,7 @@ function unpinnedFunctionExports(): string[] {
   );
 }
 
-test("the compiled theme provides contrast for registered pairs and colours for script readers", async () => {
+test("the compiled theme gives contrast to registered pairs and document links, and a distinct colour to each presence slot", async () => {
   const base = join(import.meta.dir, "..");
   const compiler = await compile(readFileSync(join(base, "styles.css"), "utf8"), {
     base,
@@ -222,7 +222,12 @@ test("the compiled theme provides contrast for registered pairs and colours for 
       minRatio,
     })
   );
-  const candidates = new Set<string>();
+  const documentLink = "--color-prose-link";
+  const documentBackgrounds = ["--color-canvas", "--color-surface", "--color-page-paper"];
+  const candidates = new Set<string>([
+    `text-${documentLink.slice("--color-".length)}`,
+    ...documentBackgrounds.map((background) => `bg-${background.slice("--color-".length)}`),
+  ]);
   for (const { background, foreground } of pairs) {
     candidates.add(`bg-${background.slice("--color-".length)}`);
     candidates.add(`text-${foreground.slice("--color-".length)}`);
@@ -230,16 +235,12 @@ test("the compiled theme provides contrast for registered pairs and colours for 
   expect(pairs.length).toBeGreaterThan(0);
   const colors = builtColorValues(compiler.build([...candidates]));
   expect(colors.dark.size).toBeGreaterThan(0);
-  for (const token of [
-    "--color-presence-1",
-    "--color-presence-2",
-    "--color-presence-3",
-    "--color-presence-4",
-    "--color-presence-5",
-    "--color-presence-6",
-  ]) {
-    tokenRgb(colors, "light", token);
-    tokenRgb(colors, "dark", token);
+  const presence = [1, 2, 3, 4, 5, 6].map((slot) => `--color-presence-${slot}`);
+  for (const scheme of ["light", "dark"] as const) {
+    const drawn = presence.map((token) => tokenRgb(colors, scheme, token).join(","));
+    expect(new Set(drawn).size, `${scheme}: each presence slot draws its own colour`).toBe(
+      presence.length
+    );
   }
   const failures: string[] = [];
   for (const scheme of ["light", "dark"] as const) {
@@ -249,6 +250,13 @@ test("the compiled theme provides contrast for registered pairs and colours for 
         tokenRgb(colors, scheme, background)
       );
       if (ratio < minRatio) failures.push(`${scheme}: ${description}: ${ratio} below ${minRatio}`);
+    }
+    for (const background of documentBackgrounds) {
+      const ratio = contrastRatioSrgb(
+        tokenRgb(colors, scheme, documentLink),
+        tokenRgb(colors, scheme, background)
+      );
+      if (ratio < 4.5) failures.push(`${scheme}: document links on ${background}: ${ratio}`);
     }
   }
   expect(failures).toEqual([]);
