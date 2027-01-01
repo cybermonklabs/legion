@@ -155,6 +155,8 @@ func Presence() []string {
 // through the stream's info.
 // They also take edge handoff requests on bus.EdgeWaitingSubjects in bus.EdgeWaitingQueue and answer under
 // bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.
+// Listener holds the exact $JS.API.STREAM.INFO.ENVOY_CI_COPIES beside the copy GET, and supplies it to ListenerHost and
+// Edge, not to the base shared by Host and Dispatch.
 func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)

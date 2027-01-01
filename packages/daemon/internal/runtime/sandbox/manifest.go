@@ -210,9 +210,9 @@ func agentSlotVolumeForm(name string, roles []claim.Role) (string, claim.Agent) 
 
 func legionMountPaths(exchange, blockWork bool) []string {
 	paths := []string{
-		TreeRoot, LauncherDir, LauncherPrivateDir, StateDir, xdgConfigHome, ProvidersDir,
+		TreeRoot, LauncherPrivateDir, StateDir, xdgConfigHome, ProvidersDir,
 		AgentSecretsKeyDir, AgentSecretsTokenDir, GHConfigDir, RolesDir, HomeMountsDir, RoleProbeDir,
-		ControllerWorkloadIdentityDir, TestPGLogFile, VWSRoot,
+		TestPGLogFile, VWSRoot,
 	}
 	if exchange {
 		paths = append(paths, AgentSecretsExchangeDir)
@@ -1011,16 +1011,6 @@ func exchangeTokenMounts(carries bool) []corev1.VolumeMount {
 		return nil
 	}
 	return []corev1.VolumeMount{{Name: agentSecretsExchangeVolume, MountPath: AgentSecretsExchangeDir, ReadOnly: true}}
-}
-
-func agentSecretsMounts(broker *AgentSecrets, role claim.Role, exchange bool) []corev1.VolumeMount {
-	if broker == nil {
-		return nil
-	}
-	return append([]corev1.VolumeMount{
-		{Name: agentSecretsTokenVolume, MountPath: AgentSecretsTokenDir, ReadOnly: true},
-		{Name: roleVolume(claim.SlotVolumeAgentSecretsKey, role), MountPath: AgentSecretsKeyDir},
-	}, exchangeTokenMounts(exchange)...)
 }
 
 func (r *Runtime) podTokenMounts() []corev1.VolumeMount {
