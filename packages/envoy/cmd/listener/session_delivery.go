@@ -383,7 +383,7 @@ func (m *sessionDelivery) followedBefore(ctx context.Context, d *listenerDeps, s
 	}
 	row, err := d.registry.ReadInterestFromLeader(ctx, sessionID)
 	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
-		return follows
+		return planned
 	}
 	return sessionConsumerFilter(sessionID, row.Topics)
 }

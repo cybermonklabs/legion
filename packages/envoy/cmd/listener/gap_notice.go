@@ -159,7 +159,7 @@ func (n *gapNotices) notWanted(sessionID string, why relayCancelReason, revision
 		account.pair = nil
 	}
 	if why == relayCancelSessionGone {
-		account.topic, account.topicFrame = false, nil
+		account.topic = false
 	}
 	account.rejects, account.rejected = true, max(account.rejected, revision)
 	n.setLocked(sessionID, account)

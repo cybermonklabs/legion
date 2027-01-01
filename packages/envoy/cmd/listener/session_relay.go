@@ -2826,7 +2826,6 @@ func (m *sessionRelays) sendProbe(ctx, callCtx context.Context, run *relayRun, f
 	if frame.gapKey != nil && !m.expiryFrameCarries(run.sessionID, *frame.gapKey) {
 		frame.gapKey = nil
 		frame.gap, frame.gapReason = gapWithoutNotice(frame.gapMark)
-		m.gaps.topicGapLeaves(run.sessionID, frame, false)
 	}
 	notice := owed != "" && owed != frame.gapMark
 	frame.gapNew = frame.gapMark == "" && (frame.gapKey != nil || !frame.gap)
@@ -3970,7 +3969,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
 	}
 	frame.answered = true
-	m.gaps.topicGapLeaves(sessionID, frame, !edge && reply != bus.RelayReplyNak)
+	m.gaps.topicGapLeaves(sessionID, frame, true)
 	var (
 		takenLine    bool
 		takenKey     relayRefusal
