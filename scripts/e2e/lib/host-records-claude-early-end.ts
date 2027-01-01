@@ -3329,6 +3329,12 @@ async function unsavedOnItsLine(
       !isToldNotRun || !isReadByItself,
       `The person reads that the message did not run, and the agent had it: ${JSON.stringify(seen)}`
     );
+    assert(
+      seen.mostInOneRequest.itself <= 1 &&
+        seen.mostInOneRequest.quotes <= 1 &&
+        seen.mostInOneRequest.withdrawals <= (isStopped ? 1 : 0),
+      `The agent reads the person's message twice: ${JSON.stringify(seen)}`
+    );
     if (waitedForItsLine !== null) {
       const { wasRead, handedOverAgainAfterMs, isByTheNewServer } = waitedForItsLine;
       if (waitedForItsLine.copies < 2 || wasRead || !isByTheNewServer || (handedOverAgainAfterMs ?? 0) < CARD_AFTER_MS)
@@ -3341,12 +3347,6 @@ async function unsavedOnItsLine(
       `The person reads that the message did not run, and the agent had it later: ${JSON.stringify(seen)}`
     );
     assert(
-      seen.mostInOneRequest.itself <= 1 &&
-        seen.mostInOneRequest.quotes <= 1 &&
-        seen.mostInOneRequest.withdrawals <= (isStopped ? 1 : 0),
-      `The agent reads the person's message twice: ${JSON.stringify(seen)}`
-    );
-    assert(
       isStopped ? seen.isRead || isToldNotRun || end?.isNotKnown === true : seen.mostInOneRequest.itself === 1,
       `The person's message is lost: ${JSON.stringify(seen)}`
     );
@@ -3357,6 +3357,14 @@ async function unsavedOnItsLine(
     assert(
       !comesAgain || (isReadByItself && isDoneByItself),
       `The agent had the message, or it counted as done, only after the next prompt: ${JSON.stringify(seen)}`
+    );
+    assert(
+      !comesAgain || Math.min(...seen.requests) - backAfterMs <= SOON_AFTER_MS,
+      `The agent got the person's message late: ${JSON.stringify(seen)}`
+    );
+    assert(
+      !comesAgain || seen.doneAfterMs >= Math.min(...seen.requests) - SAME_MOMENT_MS,
+      `The message counted as done before the agent read it: ${JSON.stringify(seen)}`
     );
     if (stopped !== undefined && stopped.outcome !== "stopped")
       throw new Refusal(`The Stop ended no turn: ${JSON.stringify(seen)}`);
@@ -5207,18 +5215,24 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
       const words = tag("taken-by-a-plugin-that-dies");
       const firstRequest = (): Json | undefined => model.requests.slice(asked).find((request) => reads(request, words));
       const sentAt = Date.now();
+      let held: Json | undefined;
       try {
         steer("mod-before-next", "hold");
         const isHeld = async (): Promise<boolean> => (await events("mod-before-next")).length > 0;
         await sendsAsAPerson(host.id, words, isHeld, sentAt + BOTH_REGISTER_MS);
         if (!(await isHeld())) throw new Refusal(`No plugin asked to write the message's row: ${JSON.stringify(refusals)}`);
+        held = (await events("mod-before-next"))[0]!;
+        const { pid } = held;
+        await notesTheHolder(host);
+        if (holders.at(-1) === firstPlugin || serversOf(beside).some((each) => each.pid === pid))
+          throw new Refusal(`The second plugin did not have the message at the first terminal's server: ${JSON.stringify({ held, holders, firstPlugin })}`);
         await beside.kill();
       } finally {
         letGo();
       }
       const endedAt = Date.now();
-      const id = lastMessage;
-      if (id === null) throw new Refusal("Dispatch took no message");
+      const id = held?.dispatchMessageId as string | undefined;
+      if (id === undefined) throw new Refusal("The held row names no message");
       const deliveries = async (): Promise<Json[]> => (await relay.messageThread(id)).message.deliveries as Json[];
       const isToldOfAFailure = async (): Promise<boolean> => {
         const all = await deliveries();
