@@ -75,9 +75,12 @@ func (a *Asks) rewordInRun(ctx context.Context, run RunEdit, who model.Actor) (R
 				return &EditRefused{err}
 			}
 			edit.QuestionMarkdown, edit.Deletes = true, &deletes
+			edit.rewriteStarted, err = run.Run.StartedAt(joined, tx)
+			if err != nil {
+				return err
+			}
 		}
-		reworded.Previous = current.Ask.Previous()
-		if reworded.Ask, event, err = a.rewordHeld(joined, tx, ledger, lock, current.Ask, edit, who); err != nil {
+		if reworded, event, err = a.rewordHeld(joined, tx, ledger, lock, current.Ask, edit, who); err != nil {
 			return &EditRefused{err}
 		}
 		if at, err = ledger.Now(joined); err != nil {

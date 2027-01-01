@@ -3,6 +3,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import { cutText } from "@legion/contracts/text-cut";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
@@ -207,7 +208,7 @@ export function fitOutput(
     ...kept,
   ].join("\n");
   const room = limit - after.length - 1;
-  return room >= 0 ? `${text.slice(0, room)}\n${after}` : after.slice(0, limit);
+  return room >= 0 ? `${cutText(text, room)}\n${after}` : cutText(after, limit);
 }
 
 function commandHost(
