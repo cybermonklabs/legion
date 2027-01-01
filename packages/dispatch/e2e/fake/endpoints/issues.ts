@@ -9,6 +9,7 @@ import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import type { Result } from "../../../web/src/api/paths";
 import type { ArtifactWithTrees, IssueAskRow, IssueSummary } from "../../../web/src/api/types";
 import { compareTimestamps } from "../../../web/src/lib/timestamps";
+import { documentText } from "../documents";
 import {
   type Answer,
   type Ask,
@@ -61,7 +62,7 @@ function specOf(world: World, issue: Issue) {
     created_at: created,
     named: false,
     number: 1,
-    size: Buffer.byteLength(issue.spec.text),
+    size: Buffer.byteLength(documentText(world, issue.spec)),
     summary: null,
   };
   return {
@@ -150,8 +151,11 @@ function patchAnswer(world: World, issue: Issue, state: IssueState) {
   } satisfies Result<"/api/v1/issues/{key}", "patch">;
 }
 
-function progressOf(issue: Issue) {
-  return { children: null, tasks: tasksOf(issue.spec?.text) };
+function progressOf(world: World, issue: Issue) {
+  return {
+    children: null,
+    tasks: tasksOf(issue.spec === undefined ? undefined : documentText(world, issue.spec)),
+  };
 }
 
 function oldestFirst(left: IssueAskRow, right: IssueAskRow): number {
@@ -183,7 +187,7 @@ export function pinnedIssues(world: World): IssueSummary[] {
         ...sharedFields(world, issue, stateOf(world, issue)),
         ...unrouted,
         open_asks: openAsksOf(world, key).length,
-        progress: progressOf(issue),
+        progress: progressOf(world, issue),
       };
     })
     .sort(
@@ -241,7 +245,7 @@ const issueRead: Endpoint = {
       open_asks: openAsksOf(world, issue.key),
       plan_needed_by: [],
       plan_needs: [],
-      progress: progressOf(issue),
+      progress: progressOf(world, issue),
       referenced_by_count: null,
       ...unrouted,
       takeable_at: null,

@@ -32,9 +32,15 @@ async function call(
   running: Fake,
   method: string,
   path: string,
-  given: { body?: unknown; key?: string; login?: string; rawBody?: string } = {}
+  given: {
+    body?: unknown;
+    headers?: Record<string, string>;
+    key?: string;
+    login?: string;
+    rawBody?: string;
+  } = {}
 ): Promise<{ status: number; body: unknown }> {
-  const headers: Record<string, string> = { origin: running.url };
+  const headers: Record<string, string> = { ...given.headers, origin: running.url };
   if (given.login !== undefined) headers.cookie = `dispatch_fake_login=${given.login}`;
   if (given.key !== undefined) headers["idempotency-key"] = given.key;
   const body = given.rawBody ?? (given.body === undefined ? undefined : JSON.stringify(given.body));

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Endpoint } from "./endpoint";
-import { issueState } from "./endpoints/issues";
+import { issueState } from "./issue-state";
 import {
   CONVERSATION_SPEC,
   conversationScenario,
@@ -117,7 +117,7 @@ test("each read the issue's tabs make holds the contract", async () => {
     `/api/v2/issues/${KEY}/tree?view=conversation`,
     `/api/v1/issues/${KEY}/asks?state=all`,
     `/api/v1/issues/${KEY}/asks?state=open`,
-    `/api/v1/issues/${KEY}/asks?state=open&document=${CONVERSATION_SPEC}&include_issue_open=1`,
+    `/api/v1/issues/${KEY}/asks?state=all&document=${CONVERSATION_SPEC}&include_issue_open=1`,
     `/api/v1/asks/${IDS.answered}`,
     `/api/v1/asks/${IDS.open}`,
     `/api/v1/comments/${IDS.personPost}`,
@@ -423,7 +423,9 @@ test("closing withdraws the open question, and reopening opens it again", async 
     ).map((row) => row.id);
 
   await setStatus(running, "done");
-  const closed = (await node(running, IDS.open)) as Node & { resolution?: { kind: string } };
+  const closed = (await node(running, IDS.open)) as Node & {
+    resolution?: { kind: string; reason: string; by: { id: string } };
+  };
   const whileClosed = await openAsks();
   const answer = await send(running, "POST", `/api/v1/asks/${IDS.open}/answer`, {
     selected: ["A day"],
@@ -431,7 +433,11 @@ test("closing withdraws the open question, and reopening opens it again", async 
   await setStatus(running, "backlog");
   const reopened = (await node(running, IDS.open)) as Node & { resolution?: unknown };
 
-  expect(closed.resolution?.kind).toBe("withdrawn");
+  expect(closed.resolution).toMatchObject({
+    by: { id: running.world.signedInAs.login },
+    kind: "withdrawn",
+    reason: `Withdrawn by the close of ${KEY}.`,
+  });
   expect(closed.words_revision).toBeUndefined();
   expect(whileClosed).toEqual([]);
   expect(await refusal(answer)).toEqual({ code: "ASK_CLOSED", status: 409 });

@@ -11,12 +11,17 @@ import {
   offContract,
   underRoot,
 } from "./contract";
+import { documentOf, joinDocument, leaveDocument, receiveFrame } from "./documents";
 import { type Ask, type Endpoint, respond } from "./endpoint";
 import { hiddenEndpoints } from "./hidden";
 import { FAKE_TOKEN_HEADER } from "./launch";
 import { answerTo, type LiveClientFrame } from "./live";
 import { missingHeader } from "./required-headers";
-import { person, type World } from "./world";
+import { type IssueDocument, person, type World } from "./world";
+
+type SocketData = { readonly world: World; readonly spec: IssueDocument } | undefined;
+
+const DOCUMENT_SOCKET = "/ws/doc/";
 
 export interface FakeOptions {
   readonly agentFrames?: readonly AgentStreamFrame[];
@@ -335,7 +340,7 @@ export function startFake(options: FakeOptions): Fake {
     return response;
   }
 
-  const server: Server<undefined> = Bun.serve<undefined>({
+  const server: Server<SocketData> = Bun.serve<SocketData>({
     async fetch(request, serving) {
       const url = new URL(request.url);
       const host = `${hostname}:${serving.port}`;
@@ -356,7 +361,23 @@ export function startFake(options: FakeOptions): Fake {
         }
         const refused = handshakeRefusal(request, given);
         if (refused !== undefined) return refused;
-        return serving.upgrade(request) ? undefined : upgraderRefusal(500, "Internal Server Error");
+        return serving.upgrade(request, { data: undefined })
+          ? undefined
+          : upgraderRefusal(500, "Internal Server Error");
+      }
+      if (path.startsWith(DOCUMENT_SOCKET)) {
+        const refused = handshakeRefusal(request, given);
+        if (refused !== undefined) return refused;
+        const world = worldOf(request);
+        const spec = documentOf(world, path.slice(DOCUMENT_SOCKET.length));
+        if (spec === undefined) {
+          const name = `${requestName(request.method, url)}: document absent from the fixture`;
+          note(unanswered, "unanswered", name);
+          return written(refusalFor(path, "FAKE_UNANSWERED", name, 501)).response;
+        }
+        return serving.upgrade(request, { data: { spec, world } })
+          ? undefined
+          : upgraderRefusal(500, "Internal Server Error");
       }
       if (!originAdmitted(request, path, origin)) {
         return send(
@@ -407,7 +428,20 @@ export function startFake(options: FakeOptions): Fake {
     hostname,
     port: options.port ?? 0,
     websocket: {
-      message(socket: ServerWebSocket<undefined>, sent) {
+      close(socket: ServerWebSocket<SocketData>) {
+        if (socket.data !== undefined) leaveDocument(socket.data.world, socket.data.spec, socket);
+      },
+      message(socket: ServerWebSocket<SocketData>, sent) {
+        if (socket.data !== undefined) {
+          if (typeof sent === "string") return;
+          try {
+            receiveFrame(socket.data.world, socket.data.spec, socket, new Uint8Array(sent));
+          } catch (error) {
+            log(`fake: document frame refused: ${String(error)}`);
+            socket.close(1011, "the fake could not read this frame");
+          }
+          return;
+        }
         if (typeof sent !== "string") return;
         let frame: LiveClientFrame;
         try {
@@ -422,6 +456,9 @@ export function startFake(options: FakeOptions): Fake {
           const data = { frames };
           socket.send(JSON.stringify({ data, event: "replay", sub: frame.sub, type: "agent" }));
         }
+      },
+      open(socket: ServerWebSocket<SocketData>) {
+        if (socket.data !== undefined) joinDocument(socket.data.world, socket.data.spec, socket);
       },
     },
   });

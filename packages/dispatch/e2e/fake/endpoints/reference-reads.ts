@@ -15,6 +15,7 @@ export function referenceReads(members: () => readonly Endpoint[]): Endpoint {
         const url = new URL(read, "http://fake.invalid");
         const answer = respond(members(), world, {
           body: null,
+          headers: ask.headers,
           method: "GET",
           path: url.pathname,
           query: url.searchParams,

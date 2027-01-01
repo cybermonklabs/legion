@@ -1,5 +1,6 @@
 import type { Result } from "../../../web/src/api/paths";
 import type { Actor, ArtifactWithTrees } from "../../../web/src/api/types";
+import { type DocumentBlock, documentRead } from "../documents";
 import {
   answers,
   type Endpoint,
@@ -30,7 +31,7 @@ export type SpecArtifact = Omit<ArtifactWithTrees, "version_count" | "versions">
 interface HeldSpec {
   readonly issue: Issue;
   readonly artifact: SpecArtifact;
-  readonly blocks: readonly [];
+  readonly blocks: readonly DocumentBlock[];
   readonly latest: SpecVersion;
   readonly text: string;
 }
@@ -64,7 +65,8 @@ export function issueTabReads(
     if (issue?.spec === undefined || artifact === undefined || latest === undefined) {
       return undefined;
     }
-    return { artifact, blocks: [], issue, latest, text: issue.spec.text };
+    const { blocks, markdown } = documentRead(world, issue.spec);
+    return { artifact, blocks, issue, latest, text: markdown };
   }
 
   function specOfIssue(world: World, key: string | undefined): HeldSpec {
@@ -104,7 +106,14 @@ export function issueTabReads(
       const spec = document(world, named(blocks, ask).id);
       const { artifact, latest } = spec;
       return {
-        blocks: [...spec.blocks],
+        blocks: spec.blocks.map(({ from, id, to, token, type }) => ({
+          from,
+          id,
+          references: { asks: 0, comments: 0 },
+          to,
+          token,
+          type,
+        })),
         created_at: artifact.created_at,
         created_by: artifact.created_by,
         id: artifact.id,
@@ -276,16 +285,55 @@ export function issueTabReads(
       if (view.length > 1 || (view.length === 1 && view[0] !== "node")) {
         return refusal("INVALID_QUERY", "view must be given once, as node", 400);
       }
-      if (view.length === 1 || given !== undefined || since !== "") {
-        throw new UnmodelledQuery("view=node, dependency_kind and since");
+      if (given !== undefined || since !== "") {
+        throw new UnmodelledQuery("dependency_kind and since");
       }
-      if (ask.query.getAll("kind").join("&") !== "part_of") {
+      const kinds = ask.query.getAll("kind").join("&");
+      if (kinds !== "part_of" && (view.length === 0 || kinds !== "")) {
         throw new UnmodelledQuery("expected kind=part_of");
       }
       const spec = specOfIssue(world, key);
       const { artifact, latest } = spec;
+      const specRef = `dispatch://${spec.issue.key}/spec`;
+      const trees = ask.headers.get("dispatch-trees") === "1";
+      const edges = [...spec.blocks]
+        .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+        .map((block) => ({
+          created_at: latest.created_at,
+          direction: "in",
+          excerpt: {
+            block_id: block.id,
+            text: block.text,
+            ...(trees ? { text_tree: { content: [block.tree], type: "doc" } } : {}),
+          },
+          kind: "part_of",
+          node: {
+            block_id: block.id,
+            changed_at: latest.created_at,
+            changed_by: [...latest.authors],
+            changed_version: latest.number,
+            document: specRef,
+            id: `${spec.issue.key}/spec#${block.id}`,
+            issue_key: spec.issue.key,
+            kind: "block" as const,
+            made_at: latest.created_at,
+            made_by: [...latest.authors],
+            parent: {
+              id: artifact.id,
+              kind: "artifact",
+              question_document: artifact.id,
+              ref: specRef,
+            },
+            parent_version: latest.number,
+            project: artifact.project,
+            ref: `${specRef}#b-${block.id}`,
+            state: "live" as const,
+            visibility: "project" as const,
+          },
+          source_seq: null,
+        }));
       return answers({
-        edges: [...spec.blocks],
+        edges: view.length === 1 ? [] : edges,
         node: {
           changed_at: latest.created_at,
           changed_by: [...latest.authors],
@@ -303,7 +351,7 @@ export function issueTabReads(
           parent_version: null,
           project: artifact.project,
           question_document: artifact.id,
-          ref: `dispatch://${spec.issue.key}/spec`,
+          ref: specRef,
           state: "live",
           visibility: "project",
         },

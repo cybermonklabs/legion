@@ -10,13 +10,15 @@ import {
   answers,
   type Endpoint,
   named,
+  refusal,
   respond,
   singleQuery,
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
+import { changeIssueState, isIssueClosed, issueState } from "../issue-state";
 import type { World } from "../world";
-import { changeIssueState, isIssueClosed, issueAsksRead, issueState } from "./issues";
+import { issueAsksRead } from "./issues";
 
 export type RowKind = "comment" | "ask" | "requirement" | "check";
 type Proposal = "proposed" | "settled";
@@ -105,7 +107,8 @@ const problem: Refusal = (code, detail, status, extra = {}) => {
 };
 
 const plain: Refusal = (code, detail, status, extra = {}) => {
-  throw new Refused({ body: { code, error: detail, ...extra }, status });
+  const refused = refusal(code, detail, status);
+  throw new Refused({ ...refused, body: { ...(refused.body as object), ...extra } });
 };
 
 function tree(text: string) {
@@ -203,7 +206,7 @@ export function conversationEndpoints(
           at: closedAt,
           by: person(world),
           kind: "withdrawn",
-          reason: `Withdrawn by the close of ${key}`,
+          reason: `Withdrawn by the close of ${key}.`,
         };
         row.closeWithdrew = true;
         bump(given, row);
