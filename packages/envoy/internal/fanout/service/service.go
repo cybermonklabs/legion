@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
 	fanoutmetrics "github.com/sjawhar/envoy/internal/fanout/metrics"
 	"github.com/sjawhar/envoy/internal/fanout/owner"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -34,21 +33,19 @@ const closeLimit = time.Second
 
 // Service is one replica of fan-out. New makes it and Run runs it, once.
 type Service struct {
-	logger     *slog.Logger
-	clock      clock.Clock
-	registry   *metrics.Registry
-	series     series
-	values     *fanoutmetrics.Values
-	token      natscred.TokenReader
-	take       Take
-	sets       []*servers
-	places     *stores.Places
-	newGate    func(connections ...func() *nats.Conn) *bus.HubGate
-	rule       natsversion.HubRule
-	draw       func() float64
-	pace       owner.Config
-	answerWait time.Duration
-	quiet      int
+	logger   *slog.Logger
+	clock    clock.Clock
+	registry *metrics.Registry
+	series   series
+	values   *fanoutmetrics.Values
+	token    natscred.TokenReader
+	take     Take
+	sets     []*servers
+	newGate  func(connections ...func() *nats.Conn) *bus.HubGate
+	rule     natsversion.HubRule
+	draw     func() float64
+	pace     owner.Config
+	quiet    int
 
 	work, opening context.Context
 	running       sync.WaitGroup
@@ -70,13 +67,12 @@ type Service struct {
 func New(settings Values, logger *slog.Logger, c clock.Clock, take Take) *Service {
 	s := &Service{
 		logger: logger, clock: c, registry: metrics.New(), take: take,
-		token:  natscred.ServiceFile(settings.TokenFile, tokenFileSetting),
-		sets:   []*servers{{name: serversOfLog, urls: settings.LogURLs}},
-		places: stores.NewPlaces(),
+		token: natscred.ServiceFile(settings.TokenFile, tokenFileSetting),
+		sets:  []*servers{{name: serversOfLog, urls: settings.LogURLs}},
 		newGate: func(connections ...func() *nats.Conn) *bus.HubGate {
 			return bus.NewHubGate(natsversion.ServiceFanOut, connections...)
 		},
-		rule: natsversion.CurrentHubRule(), draw: rand.Float64, answerWait: answerWait, quiet: settings.QuietCopies,
+		rule: natsversion.CurrentHubRule(), draw: rand.Float64, quiet: settings.QuietCopies,
 		idle: make(chan error, 1), held: map[int]*holding{}, refusals: map[string]error{},
 	}
 	if len(settings.NativeURLs) != 0 {
@@ -140,6 +136,9 @@ func (s *Service) health() listenerwire.Health {
 		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "stopping"}
 	}
 	err := s.Ready()
+	if process := s.present(); err == nil && (process == nil || !process.IsProven()) {
+		err = errors.New("the liveness key of this process does not stand, so it can own no slice")
+	}
 	if err == nil {
 		err = s.unlisted()
 	}

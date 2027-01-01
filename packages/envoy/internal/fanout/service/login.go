@@ -114,7 +114,7 @@ func (s *Service) watch(life *Life, at *servers, use string, conn *nats.Conn) {
 }
 
 func (s *Service) loginEnd(ctx context.Context, conn *connection, share float64) (span, error) {
-	ctx, cancel := s.clock.WithTimeout(ctx, s.answerWait)
+	ctx, cancel := s.clock.WithTimeout(ctx, answerWait)
 	defer cancel()
 	began := s.clock.Now()
 	reply, err := conn.RequestWithContext(ctx, natsgrant.LoginSubject, nil)
