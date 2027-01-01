@@ -75,6 +75,8 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 	marks := fmt.Sprintf(` from (select '%[1]s' as login, n from generate_series(1, %[2]d) n
 		union all select 'person ' || p, n from generate_series(1, %[3]d) p, generate_series(1, %[2]d) n) marks`, seenReader, held, others)
 	seedMarks(t, rig.database,
+		`alter table artifacts disable trigger artifacts_scope_marks`,
+		`alter table asks disable trigger asks_scope_marks`,
 		`insert into artifacts (id, slug, name, kind, created_by, project_key, subject_project)
 			select md5('document ' || n)::uuid, 'd-' || n, 'd-' || n, 'doc', '{"kind":"user","id":"alice"}', `+project+`, `+project+targets,
 		`insert into asks (id, issue_key, author, question, project_key)
