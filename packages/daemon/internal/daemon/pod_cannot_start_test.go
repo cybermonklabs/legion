@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -120,7 +121,8 @@ func TestTheControllerIsToldOnceOfAPodThatCannotStart(t *testing.T) {
 func TestAFailedStartThatTheStoreRefusesIsCountedLater(t *testing.T) {
 	t.Parallel()
 	r := newFailedPodRig(t)
-	r.w.life = t.Context()
+	var logs syncBuffer
+	r.w.life, r.w.log = t.Context(), slog.New(slog.NewTextHandler(&logs, nil))
 	failures := &podFailures{}
 	failures.workflow.Store(r.w)
 	fails := func(f runtime.PodFailure) error {
@@ -139,6 +141,9 @@ func TestAFailedStartThatTheStoreRefusesIsCountedLater(t *testing.T) {
 	if err := fails(runtime.PodFailure{Claim: mustClaimToken(t, "LEGION-1", claim.RoleTester), PodUID: "uid-stuck"}); err != nil {
 		t.Fatal(err)
 	}
+	testwait.Eventually(t, "the store to refuse the third failed start", func() bool {
+		return strings.Contains(logs.String(), "could not record the failed start of an issue's pod")
+	})
 	r.told(0, "while the store refuses the third failed start")
 	if _, err := r.pool.Exec(t.Context(), `alter table processed_events_away rename to processed_events`); err != nil {
 		t.Fatal(err)
