@@ -1,0 +1,39 @@
+{
+ "blockHeight": 36,
+ "overflows": false,
+ "parts": [
+  {
+   "h": 24,
+   "name": "HDR›HDR-1The parent of the header's issu",
+   "w": 913,
+   "x": 80
+  },
+  {
+   "h": 28,
+   "name": "PinClose issue",
+   "w": 144,
+   "x": 1001
+  },
+  {
+   "h": 28,
+   "name": "Details",
+   "w": 67,
+   "x": 1153
+  },
+  {
+   "h": 28,
+   "name": "",
+   "w": 28,
+   "x": 1228
+  },
+  {
+   "h": 0,
+   "name": "",
+   "w": 0,
+   "x": 0
+  }
+ ],
+ "rowHeight": 28,
+ "rowRight": 1256,
+ "viewport": 1280
+}

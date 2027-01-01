@@ -1,0 +1,45 @@
+{
+ "blockHeight": 48,
+ "overflows": false,
+ "parts": [
+  {
+   "h": 36,
+   "name": "Open navigation",
+   "w": 36,
+   "x": 12
+  },
+  {
+   "h": 24,
+   "name": "HDR›HDR-1The parent of the header's issu",
+   "w": 489,
+   "x": 56
+  },
+  {
+   "h": 36,
+   "name": "",
+   "w": 76,
+   "x": 553
+  },
+  {
+   "h": 36,
+   "name": "Details",
+   "w": 67,
+   "x": 637
+  },
+  {
+   "h": 36,
+   "name": "",
+   "w": 36,
+   "x": 712
+  },
+  {
+   "h": 0,
+   "name": "",
+   "w": 0,
+   "x": 0
+  }
+ ],
+ "rowHeight": 36,
+ "rowRight": 748,
+ "viewport": 760
+}

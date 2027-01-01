@@ -1,0 +1,45 @@
+{
+ "blockHeight": 44,
+ "overflows": false,
+ "parts": [
+  {
+   "h": 36,
+   "name": "Open navigation",
+   "w": 36,
+   "x": 24
+  },
+  {
+   "h": 24,
+   "name": "HDR›HDR-1The parent of the header's issu",
+   "w": 398,
+   "x": 68
+  },
+  {
+   "h": 36,
+   "name": "PinClose issue",
+   "w": 144,
+   "x": 474
+  },
+  {
+   "h": 36,
+   "name": "Details",
+   "w": 67,
+   "x": 626
+  },
+  {
+   "h": 36,
+   "name": "",
+   "w": 36,
+   "x": 701
+  },
+  {
+   "h": 0,
+   "name": "",
+   "w": 0,
+   "x": 0
+  }
+ ],
+ "rowHeight": 36,
+ "rowRight": 737,
+ "viewport": 761
+}
