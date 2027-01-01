@@ -33,7 +33,7 @@ type Program struct {
 	// Build covers the toolchain, its settings and the version of each module.
 	Build string
 	// Start covers what runs before the first test, in its order, and StartByUse the same without the variables that only
-	// their users can see.
+	// their users can see. Of such a variable it has the place alone, where its value can depend on what ran before it.
 	Start, StartByUse string
 	// Code says of each declaration what it is to a process that ran it.
 	Code map[string]string
@@ -53,12 +53,11 @@ type Record struct {
 // Of makes a Program of the analysis of its source.
 func Of(b *analysis.Binary) (*Program, error) {
 	p := &Program{Unknown: b.Unknown, Build: b.Build, Code: make(map[string]string, len(b.Uses)), Tests: map[string][]string{}}
-	runs, quiet := map[string]bool{}, map[string]bool{}
-	for _, u := range b.Uses {
-		p.Code[u.ID] = u.Code
+	runs, at := map[string]bool{}, make(map[string]int32, len(b.Uses))
+	for i, u := range b.Uses {
+		p.Code[u.ID], at[u.ID] = u.Code, int32(i)
 		if u.Runs {
 			runs[u.ID] = true
-			quiet[u.ID] = u.Quiet
 		}
 	}
 	packages := []string{b.Path, b.Path + "_test"}
@@ -77,7 +76,8 @@ func Of(b *analysis.Binary) (*Program, error) {
 		return nil, err
 	}
 	// A package from outside is in the order by its name alone: what it runs is fixed by its version, which Build covers.
-	every, used := []string{"go-start/v1"}, []string{"go-start-by-use/v1"}
+	every, used := []string{"go-start/v1"}, []string{"go-start-by-use/v2"}
+	before := reach{b.Uses, map[int32]bool{}}
 	for _, s := range order {
 		if !s.Own {
 			every, used = append(every, s.ID), append(used, s.ID)
@@ -89,14 +89,18 @@ func Of(b *analysis.Binary) (*Program, error) {
 			}
 			delete(runs, id)
 			every = append(every, id, p.Code[id])
-			if !quiet[id] {
+			switch u := b.Uses[at[id]]; {
+			case !u.Quiet:
 				used = append(used, id, p.Code[id])
+				before.add(at[id])
+			case u.Reads || before.seen[at[id]]:
+				used = append(used, id)
 			}
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(runs)) {
 		every = append(every, id, p.Code[id])
-		if !quiet[id] {
+		if !b.Uses[at[id]].Quiet {
 			used = append(used, id, p.Code[id])
 		}
 	}
@@ -107,6 +111,31 @@ func Of(b *analysis.Binary) (*Program, error) {
 	}
 	p.Start, p.StartByUse = hash(every), hash(used)
 	return p, nil
+}
+
+// reach holds what start-up code can have used so far. Go gives a variable its value before the code that names it runs, and not before
+// code that gets to it through an interface: that finds the variable without its value, or writes it, and its value comes after.
+type reach struct {
+	uses []analysis.Use
+	seen map[int32]bool
+}
+
+func (r reach) add(i int32) {
+	if r.seen[i] {
+		return
+	}
+	r.seen[i] = true
+	for todo := []int32{i}; len(todo) > 0; {
+		last := len(todo) - 1
+		next := r.uses[todo[last]].Refs
+		todo = todo[:last]
+		for _, j := range next {
+			if !r.seen[j] {
+				r.seen[j] = true
+				todo = append(todo, j)
+			}
+		}
+	}
 }
 
 // Record makes the record of a process that ran these tests, and in which the declarations ran were executed. rests are the

@@ -16,7 +16,8 @@ var quietCalls = map[string]bool{
 // functions and of package-level variables, function literals, composite literals, conversions, operators that cannot panic, and
 // calls of quietCalls. It is a list of what is allowed, so a form that nobody thought of is in blocks.
 //
-// A variable that it reads was given its value before, by its own initializer or by start-up code that counts for every test.
+// A variable that it reads was given its value before, by its own initializer or by start-up code that counts for every test
+// (readsVariable).
 func firstValue(info *types.Info, e ast.Expr, blocks map[string]bool) {
 	e = ast.Unparen(e)
 	if isConstant(info, e) {
@@ -116,6 +117,23 @@ func firstValue(info *types.Info, e ast.Expr, blocks map[string]bool) {
 	default:
 		blocks["another form"] = true
 	}
+}
+
+// readsVariable says whether a first value of these forms names another package-level variable. Its value can be another one before and
+// after some start-up code. What stands in a function literal runs later.
+func readsVariable(info *types.Info, e ast.Expr) (reads bool) {
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.Ident:
+			if v, ok := info.Uses[n].(*types.Var); ok && packageLevel(v) {
+				reads = true
+			}
+		}
+		return !reads
+	})
+	return reads
 }
 
 func packageLevel(obj types.Object) bool {

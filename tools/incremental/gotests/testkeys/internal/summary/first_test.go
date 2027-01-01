@@ -7,7 +7,7 @@ import (
 )
 
 // TestAFirstValueIsQuietOnlyWhereItsFormIsAllowed gives one variable of each form. want is what keeps it from being quiet, empty
-// where nothing does, and "-" where the initializer does not run at all.
+// where nothing does, and "-" where the initializer does not run at all. "reads" is for one that takes the value of another variable.
 func TestAFirstValueIsQuietOnlyWhereItsFormIsAllowed(t *testing.T) {
 	errors, errorsPkg := check(t, nil, "errors", map[string]string{"e.go": `package errors
 func New(text string) error { return nil }
@@ -39,19 +39,21 @@ var key I = s
 		{`[]error{errors.New("x"), nil}`, ""},
 		{`map[string]error{"a": errors.New("x")}`, ""},
 		{`struct{ e error }{errors.New("x")}`, ""},
-		{`&S{F: func() int { return f() }, P: &S{N: n}}`, ""},
-		{`n`, ""},
-		{`n + 2*n - 1`, ""},
-		{`n == 3`, ""},
-		{`-n`, ""},
-		{`s.N`, ""},
+		{`&S{F: func() int { return f() }, P: &S{N: n}}`, "reads"},
+		{`[]any{func() int { return n }, errors.New("x")}`, ""},
+		{`[]any{S{N: 1}, errors.New("x")}`, ""},
+		{`n`, "reads"},
+		{`n + 2*n - 1`, "reads"},
+		{`n == 3`, "reads"},
+		{`-n`, "reads"},
+		{`s.N`, "reads"},
 		{`S.M`, ""},
 		{`(*S).Q`, ""},
-		{`errors.Hook`, ""},
-		{`len(list)`, ""},
+		{`errors.Hook`, "reads"},
+		{`len(list)`, "reads"},
 		{`append([]int(nil), 1)`, "a call of append"},
 		{`make([]int, n)`, "make with a size that is no constant"},
-		{`float64(n)`, ""},
+		{`float64(n)`, "reads"},
 		{`[]byte(errors.New("x").Error())`, "a call of (error).Error"},
 		{`[2]int(list)`, "a conversion of a slice to an array"},
 		{`f()`, "a call of p.f"},
@@ -77,6 +79,9 @@ var key I = s
 		s, _ := check(t, pkgs{"errors": errorsPkg}, "p", map[string]string{"a.go": head + "var x = " + one.value + "\nvar _ = errors.New\n"})
 		d := decl(t, s, "p.x")
 		got := strings.Join(d.Blocks, ", ")
+		if got == "" && d.Reads {
+			got = "reads"
+		}
 		if !d.Runs {
 			got = "-"
 			if len(d.Blocks) > 0 {

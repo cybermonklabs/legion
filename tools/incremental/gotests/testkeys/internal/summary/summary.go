@@ -31,8 +31,8 @@ import "github.com/sjawhar/legion/tools/incremental/gotests/testkeys/internal/st
 
 // Format names the encoding and the meaning of a Summary. A change to either bumps it, so a summary
 // an older analyser wrote is never read as a current one. Format 6 adds Decl's Sig and SigRefs, and format 9 its Place and Entry. Format 10 adds
-// its Blocks, and format 11 takes out the subtests and the variables that a declaration writes.
-const Format = 11
+// its Blocks, format 11 takes out the subtests and the variables that a declaration writes, and format 12 adds its Reads.
+const Format = 12
 
 // Summary is the analysis of one package as one test binary compiles it.
 //
@@ -86,7 +86,8 @@ type Summary struct {
 // variable whose initializer is not one of the forms that run nothing.
 //
 // Blocks says what keeps a variable whose initializer Runs from being one that does nothing but give the variable its value
-// (first.go). Where it is empty for such a variable, only a use of the variable can see its initializer.
+// (first.go). Where it is empty for such a variable, only a use of the variable can see its initializer. Reads says that the initializer
+// takes the value of another variable, which start-up code can write: then it matters which of the two runs first.
 //
 // Task marks a declaration that gives its package an initialization task (Summary.Task): an init
 // function with a body, or a variable whose initializer runs or allocates. Which declarations
@@ -105,6 +106,7 @@ type Decl struct {
 	Entry   bool     `json:"entry,omitempty"`
 	Runs    bool     `json:"runs,omitempty"`
 	Blocks  []string `json:"blocks,omitempty"`
+	Reads   bool     `json:"reads,omitempty"`
 	Task    bool     `json:"task,omitempty"`
 }
 

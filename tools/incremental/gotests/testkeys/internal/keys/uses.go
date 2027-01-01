@@ -22,7 +22,7 @@ import (
 //
 // Local hashes its own source alone. Runs says that every process of the binary executes it before any test, and Quiet that
 // it is a variable whose first value does nothing else all the same, so that only a use of the variable can see it. Blocks says
-// what keeps another one from being Quiet. Var says that it is a variable. Place is where
+// what keeps another one from being Quiet, and Reads that the first value takes that of another variable. Var says that it is a variable. Place is where
 // a function, a method or a variable stands, and its File begins with the path of the package. Entry says that its own code
 // reads the field Entry of a runtime.Frame. Neither is in a Code, because a run sees it only where it asks.
 type Use struct {
@@ -35,6 +35,7 @@ type Use struct {
 	Runs   bool     `json:"runs,omitempty"`
 	Quiet  bool     `json:"quiet,omitempty"`
 	Blocks []string `json:"blocks,omitempty"`
+	Reads  bool     `json:"reads,omitempty"`
 	Var    bool     `json:"var,omitempty"`
 	Place  *Place   `json:"place,omitempty"`
 	Entry  bool     `json:"entry,omitempty"`
@@ -69,7 +70,7 @@ func (g *Graph) Uses() []Use {
 	out := make([]Use, len(g.decls))
 	for i, d := range g.decls {
 		quiet := d.Runs && d.Kind == "var" && !strings.Contains(d.ID, "._#") && len(d.Blocks) == 0
-		u := Use{ID: d.ID, Kind: d.Kind, Local: d.Local, Blocks: d.Blocks, Quiet: quiet, Refs: g.refs[i], Runs: d.Runs, Var: d.Kind == "var", Entry: d.Entry}
+		u := Use{ID: d.ID, Kind: d.Kind, Local: d.Local, Blocks: d.Blocks, Reads: d.Reads, Quiet: quiet, Refs: g.refs[i], Runs: d.Runs, Var: d.Kind == "var", Entry: d.Entry}
 		if d.Place != nil {
 			at := *d.Place
 			if !path.IsAbs(at.File) {

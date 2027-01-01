@@ -30,6 +30,25 @@ var names []string
 
 func register(name string) int { names = append(names, name); return len(names) }
 
+var current = errors.New("as written")
+var Started = start()
+var Copied = current
+
+func start() int { current = errors.New("as started"); return 1 }
+
+type texts interface{ text() string }
+type holder struct{}
+
+var Early = texts(holder{}).text()
+var late = errors.New("late")
+
+func (holder) text() string {
+	if late == nil {
+		return "not yet"
+	}
+	return late.Error()
+}
+
 type Kind int
 
 const Limit = 3
@@ -66,6 +85,7 @@ func TestGone(t *testing.T)  { t.Log(Gone()) }
 func TestShow(t *testing.T)  { t.Log(Show(low.Kind(2))) }
 func TestSmall(t *testing.T) { t.Log(low.Small(2)) }
 func TestLater(t *testing.T) { t.Log(Later()) }
+func TestOrder(t *testing.T) { t.Log(low.Copied, low.Early) }
 func TestFails(t *testing.T) { t.Error("fails") }
 `,
 }
@@ -187,6 +207,9 @@ func TestAProcessHoldsOnlyWhileNothingItRanMoved(t *testing.T) {
 		{"a first value that none uses", "low/low.go", `New("unused")`, `New("still unused")`, neither, both},
 		{"a first value that calls our own code", "low/low.go", `register("low")`, `register("lower")`, neither, neither},
 		{"a first value that now has a side effect", "low/low.go", `= errors.New("unused")`, `= func() error { names = nil; return nil }()`, neither, neither},
+		{"another order of a variable and the code that writes what it copies", "low/low.go", "var Started = start()\nvar Copied = current", "var Copied = current\nvar Started = start()", neither, neither},
+		{"another order of a variable and the code that gets to it through an interface", "low/low.go", "var Early = texts(holder{}).text()\nvar late = errors.New(\"late\")", "var late = errors.New(\"late\")\nvar Early = texts(holder{}).text()", neither, neither},
+		{"another order of two variables that nothing before them can use", "low/low.go", "var ErrGone = errors.New(\"gone\")\n", "var ErrNew = errors.New(\"new\")\nvar ErrGone = errors.New(\"gone\")\n", neither, both},
 		{"an init function", "m.go", `Sprint("start")`, `Sprint("go")`, neither, neither},
 		{"a new init function", "m.go", "func Later()", "func init() { later = nil }\nfunc Later()", neither, neither},
 		{"a new variable without a name", "m.go", "func Later()", "var _ = Later()\n\nfunc Later()", neither, neither},

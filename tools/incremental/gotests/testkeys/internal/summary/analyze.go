@@ -362,19 +362,20 @@ func (a *analysis) constSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec) {
 }
 
 func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlank *int) {
-	runs := false
+	runs, reads := false, false
 	blocks := map[string]bool{}
 	for _, v := range s.Values {
 		if !inert(a.p.Info, v) {
 			runs = true
 			firstValue(a.p.Info, v, blocks)
+			reads = reads || readsVariable(a.p.Info, v)
 		}
 	}
 	place := a.place(fs, s, a.literals)
 	a.literals += literals(s.Values)
 	for i, name := range s.Names {
 		obj := a.p.Info.Defs[name]
-		decl := Decl{ID: declID(obj), Kind: "var", File: fs.Name, Place: place, Runs: runs, Blocks: sorted(blocks)}
+		decl := Decl{ID: declID(obj), Kind: "var", File: fs.Name, Place: place, Runs: runs, Blocks: sorted(blocks), Reads: reads}
 		if name.Name == "_" {
 			decl.ID = a.p.Path + "._#" + fs.Name + "#" + strconv.Itoa(*nBlank)
 			*nBlank++
