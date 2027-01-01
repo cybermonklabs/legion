@@ -104,6 +104,7 @@ func TestMergeBotWritesNoMainFailureRecordForAMergeIntoAnotherBranch(t *testing.
 			r.step(t)
 			started := r.first(t)
 			finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+			finishSecondRun(t, r, finish, started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
 			r.step(t)
 			r.step(t)
 			commit := g.pulls[1].mergeCommit
