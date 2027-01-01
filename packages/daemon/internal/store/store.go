@@ -33,6 +33,7 @@ type Store struct {
 	// afterIssueHomeRead, set only by tests, runs inside ReadIssueHome after its read of the issue's home and
 	// before its other reads.
 	afterIssueHomeRead atomic.Pointer[func()]
+	plannedRoles       sync.Map
 }
 
 type architectFailurePublication struct {
