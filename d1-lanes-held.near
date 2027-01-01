@@ -4,11 +4,20 @@ file layout.py 12191ff0451574777d96f72c3d26abd021c9a6dd0cfade1d9fdbb9b7f1b6e918
 file held3.py 3b70f528e0a70c5668c9968b958361a719d814024926e956065c5bcb3f643614
 file autovac.sql 77f3f27726e27dcc6d6ef5b6e41b647894e9482c2c585fcaa0e51a7594107db9
 step script layout.py stands db=z_own_copied check=parts fail=1
-step program copied e70235bdf8ac99ee7c6c72f58c75e366a8ee0413
+step program copied 4d39494acad337ca8c8e23ea086167b5d5dfea09
 step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=435200
 step script server187.py is is=18.7 db=z_own_copied
 step script readers.py readers3 is=3
 step script held3.py held start db=z_own_copied table=meaning_vectors outside=no
-step lane h3a copied 2 slots=8
+step lane hm3c copied 1 slots=8
 step script held3.py held stop db=z_own_copied table=meaning_vectors outside=no
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py is is=18.7 db=z_own_copied
+step script readers.py readers3 is=3
+step lane m3c copied 1 slots=8
+step script readers.py now16 set=16
+step script readers.py readers16 is=16
+step lane m16c copied 1 slots=8
+step script readers.py now3 set=3
+step script readers.py readers3 is=3
 step sql autovac.sql z_own_copied
