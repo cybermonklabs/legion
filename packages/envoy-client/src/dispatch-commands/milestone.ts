@@ -67,7 +67,7 @@ export async function milestoneCommand(context: CommandContext): Promise<Dispatc
         ? Object.fromEntries(setFields.map((field) => [field, args[field]]))
         : {}),
       ...(action === "done" || action === "reopen" ? { done: action === "done" } : {}),
-      ...(action === "due" ? { due_date: dueDate === "" ? null : dueDate } : {}),
+      ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
     });
     const verb = action === "set" ? (payload.created ? "Created " : "Updated ") : "";
     const stored = `${verb}${showMilestone(payload)}`;
