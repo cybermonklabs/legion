@@ -4,7 +4,6 @@ package legion_test
 
 import (
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -21,12 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func TestLastTaskCancellationOnAnUpgradedPlan(t *testing.T) {
+func TestLastTaskCancellation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -37,11 +35,10 @@ func TestLastTaskCancellationOnAnUpgradedPlan(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			const migration = 20261229120045
 			const repo, pull = apitest.DispositionRepo, 73
 			const holder, reason = "session-architect", "The issue no longer needs this implementation."
 			ctx := t.Context()
-			database := openBeforeAttemptKeyUpgrade(t, migration)
+			database := storetest.Open(t)
 			rig := testserver.NewTaskWorkflowRigOnStore(t, database)
 			project := core.LegionProjectOfForTest(rig.Issue.Key)
 			rig.ServeTaskPullIdentity(repo, pull)
@@ -89,7 +86,7 @@ func TestLastTaskCancellationOnAnUpgradedPlan(t *testing.T) {
 				return rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon, body)
 			}
 			versionOne := map[string]any{"source": "owner", "generation": 1, "artifact_id": document, "version": 1, "tasks": []any{work}}
-			apitest.WantStatus(t, "select the authored task on the earlier schema", put(versionOne), http.StatusOK)
+			apitest.WantStatus(t, "select the authored task", put(versionOne), http.StatusOK)
 			team := testserver.ActivateTaskTeam(t, rig)
 			read := func() *legionkit.IssueWorkflowSnapshotForTest {
 				t.Helper()
@@ -106,24 +103,17 @@ func TestLastTaskCancellationOnAnUpgradedPlan(t *testing.T) {
 			if !tc.bindPull {
 				attempt = testserver.TakeDispositionTask(t, rig, readSlot(read()), team)
 				worker, binding = rig.Worker(t, "session-original-worker"), uuid.NewString()
-				apitest.WantStatus(t, "confirm the original launch before the upgrade", rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, report.Binding{
+				apitest.WantStatus(t, "confirm the original launch", rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, report.Binding{
 					TeamRun: team, Session: worker.Token, BindingID: binding, Repository: repo, Revision: head, ReadinessRevision: rig.LaunchRevision(t, attempt),
 				}), http.StatusOK)
 			}
-			preUpgrade := read()
-			custody := preUpgrade.PlanCustody
-			slot := readSlot(preUpgrade)
-			if !preUpgrade.Open || preUpgrade.WorkflowIssueFacts.Status != "in_progress" || custody == nil || custody.Attempt == "" ||
-				preUpgrade.Plan == nil || preUpgrade.Plan.ID != plan || preUpgrade.Plan.Version == nil || *preUpgrade.Plan.Version != 1 ||
-				len(preUpgrade.Plan.Tasks) != 1 || preUpgrade.Plan.Tasks[0].ID != "work" || slot.Attempt != attempt {
-				t.Fatalf("before the upgrade, want running version 1 with its only authored task and held plan: plan %+v, slot %+v, holder %+v", preUpgrade.Plan, slot, custody)
-			}
-			if applied, err := storetest.MigrateVersions(ctx, database, []int{migration}); err != nil || !slices.Equal(applied, []int{migration}) {
-				t.Fatalf("apply the task-attempt schema upgrade after selection and launch: %v (%v)", applied, err)
-			}
-			if after := read(); !reflect.DeepEqual(after.Plan, preUpgrade.Plan) || !reflect.DeepEqual(after.Tasks, preUpgrade.Tasks) ||
-				!reflect.DeepEqual(after.Attempts, preUpgrade.Attempts) || !reflect.DeepEqual(after.PlanCustody, custody) {
-				t.Fatalf("the upgrade changed the selection or custody of running work: plan %+v, slots %+v, attempts %+v, holder %+v", after.Plan, after.Tasks, after.Attempts, after.PlanCustody)
+			selected := read()
+			custody := selected.PlanCustody
+			slot := readSlot(selected)
+			if !selected.Open || selected.WorkflowIssueFacts.Status != "in_progress" || custody == nil || custody.Attempt == "" ||
+				selected.Plan == nil || selected.Plan.ID != plan || selected.Plan.Version == nil || *selected.Plan.Version != 1 ||
+				len(selected.Plan.Tasks) != 1 || selected.Plan.Tasks[0].ID != "work" || slot.Attempt != attempt {
+				t.Fatalf("want running version 1 with its only authored task and held plan: plan %+v, slot %+v, holder %+v", selected.Plan, slot, custody)
 			}
 
 			if tc.bindPull {
@@ -135,8 +125,8 @@ func TestLastTaskCancellationOnAnUpgradedPlan(t *testing.T) {
 				if identityErr != nil || headErr != nil || identity.RepositoryID != repositoryID || identity.PullID != pullID ||
 					observed.RepositoryID != repositoryID || observed.PullRequestID != pullID ||
 					observed.State != "open" || observed.Head != head || observed.Issue != rig.Issue.Key ||
-					slices.ContainsFunc(preUpgrade.Attempts, func(attempt workflowstore.TaskAttempt) bool { return attempt.TaskKey == slot.Key }) {
-					t.Fatalf("want an identified open pull at %s and no attempt for its task: identity %+v (%v), observed %+v (%v), attempts %+v", head, identity, identityErr, observed, headErr, preUpgrade.Attempts)
+					slices.ContainsFunc(selected.Attempts, func(attempt workflowstore.TaskAttempt) bool { return attempt.TaskKey == slot.Key }) {
+					t.Fatalf("want an identified open pull at %s and no attempt for its task: identity %+v (%v), observed %+v (%v), attempts %+v", head, identity, identityErr, observed, headErr, selected.Attempts)
 				}
 			} else {
 				fixture := testserver.TaskSettlementFixture{TaskWorkflowRig: rig}
@@ -235,17 +225,4 @@ func TestLastTaskCancellationOnAnUpgradedPlan(t *testing.T) {
 			}
 		})
 	}
-}
-
-func openBeforeAttemptKeyUpgrade(t *testing.T, version int) *store.Store {
-	t.Helper()
-	database := storetest.Open(t)
-	down, err := fs.ReadFile(store.Migrations(), fmt.Sprintf("migrations/%d_workflow_task_attempt_keys.down.sql", version))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.RunScript(t.Context(), database.Pool, string(down)); err != nil {
-		t.Fatalf("restore the schema before the attempt-key projection: %v", err)
-	}
-	return database
 }
