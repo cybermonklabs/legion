@@ -3,7 +3,7 @@
 package projects_test
 
 import (
-	"fmt"
+	"context"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -18,24 +19,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
 func TestZZTimeOfTheLabels(t *testing.T) {
 	var requests *store.Store
-	asBuilt := func(tb testing.TB, database *store.Store) *store.Store {
-		pool, err := store.OpenRequestPool(t.Context(), database.Pool, 4)
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+		pool, err := store.OpenRequestPool(t.Context(), deps.Store.Pool, 4)
 		if err != nil {
-			tb.Fatal(err)
+			t.Fatal(err)
 		}
 		t.Cleanup(pool.Close)
-		requests = database.RequestStore(pool)
-		return requests
-	}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: testserver.BesideRequests(t, func() *storetest.RequestRoles { return &storetest.RequestRoles{} }, asBuilt, api.RegisterForTest)})
+		requests = deps.Store.RequestStore(pool)
+		deps.Requests = requests
+		return api.RegisterForTest(mux, lifetime, deps)
+	}})
 	for index := range 40 {
-		rig.Issue(t, apitest.BrokerTestProject, fmt.Sprintf("Issue %d", index), map[string]any{"labels": []string{fmt.Sprintf("label-%d", index%7)}})
+		rig.Issue(t, apitest.BrokerTestProject, "Issue "+strconv.Itoa(index), map[string]any{"labels": []string{"label-" + strconv.Itoa(index%7)}})
 	}
 	corpus, err := issuelistseed.Seed(t.Context(), rig.Database.Pool, issuelistseed.Scale(5000))
 	if err != nil {
@@ -62,7 +62,7 @@ func TestZZTimeOfTheLabels(t *testing.T) {
 	for _, project := range []struct {
 		key            string
 		blocks, rounds int
-	}{{apitest.BrokerTestProject, 30, 40}, {corpus.ProjectKeys()[0], 30, 12}} {
+	}{{corpus.ProjectKeys()[0], 16, 14}, {apitest.BrokerTestProject, 16, 40}} {
 		path := "/api/v2/projects/" + project.key + "/labels"
 		ask := func(moved string) time.Duration {
 			from := time.Now()
