@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -900,7 +902,7 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 		}
 		core.WriteJSON(w, http.StatusCreated, map[string]any{"run": run, "bytes": len(data)})
 	})
-	content := bytes.Repeat([]byte("0123456789abcdef"), (api.KeyedBodyInMemoryForTest/16)*2)
+	content := bytes.Repeat([]byte("0123456789abcdef"), (requestkit.KeyedBodyInMemoryForTest/16)*2)
 	upload := func(boundary string, file []byte) *httptest.ResponseRecorder {
 		t.Helper()
 		var body bytes.Buffer
@@ -1042,7 +1044,7 @@ func TestTheBoundaryIsMaskedWhereAFormEndsAPartOnly(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			mask := string(api.MaskedBoundaryForTest)
+			mask := string(requestkit.MaskedBoundaryForTest)
 			body := strings.NewReplacer("@", boundary, "#", boundary, "~", boundary, "!", mask).Replace(row.form)
 			want := strings.NewReplacer("@", mask, "#", boundary, "~", mask+"\x02"+boundary, "!", mask+"\x01").Replace(row.form)
 
@@ -1067,11 +1069,11 @@ func TestTheBoundaryIsMaskedWhereAFormEndsAPartOnly(t *testing.T) {
 
 			for size := 1; size <= len(body); size++ {
 				var out bytes.Buffer
-				mask := api.NewBoundaryMaskForTest(api.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte(boundary)})
+				mask := requestkit.NewBoundaryMaskForTest(requestkit.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte(boundary)})
 				for at := 0; at < len(body); at += size {
 					_, _ = mask.Write([]byte(body[at:min(at+size, len(body))]))
 				}
-				api.BoundaryMaskFlushForTest(mask)
+				requestkit.BoundaryMaskFlushForTest(mask)
 				if out.String() != want {
 					t.Fatalf("writes of %d bytes masked %q, want %q", size, out.String(), want)
 				}
@@ -1085,12 +1087,12 @@ func TestTheBoundaryIsMaskedWhereAFormEndsAPartOnly(t *testing.T) {
 func TestFormsWithOneDigestHoldTheSameFiles(t *testing.T) {
 	t.Parallel()
 	const first, second = "FIRST", "SECOND"
-	masked := "--" + string(api.MaskedBoundaryForTest)
+	masked := "--" + string(requestkit.MaskedBoundaryForTest)
 	maskOf := func(form, boundary string) string {
 		var out bytes.Buffer
-		mask := api.NewBoundaryMaskForTest(api.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte(boundary)})
+		mask := requestkit.NewBoundaryMaskForTest(requestkit.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte(boundary)})
 		_, _ = mask.Write([]byte(form))
-		api.BoundaryMaskFlushForTest(mask)
+		requestkit.BoundaryMaskFlushForTest(mask)
 		return out.String()
 	}
 	filesOf := func(form, boundary string) (files []string, err error) {
@@ -1255,7 +1257,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			ctx := t.Context()
 			switch route {
 			case "results":
-				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, core.NoCommitNamedForTest, false, nil, nil)
+				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, checkkit.NoCommitNamedForTest, false, nil, nil)
 				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
 					t.Fatalf("results read returned %v, want the original block-text query error", err)
 				}

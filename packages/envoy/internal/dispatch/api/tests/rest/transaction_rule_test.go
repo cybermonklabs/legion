@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -238,7 +239,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 }
 
 // A delete sent under an Idempotency-Key runs the keyed layer's step that marks the key committed
-// inside its transaction, just before its COMMIT (markRequestKeyCommitted, store.WithBeforeCommit).
+// inside its transaction, just before its COMMIT (MarkRequestKeyCommitted, store.WithBeforeCommit).
 // The proxy passes that step's statement to Postgres and drops everything Postgres sends after it,
 // so the bound ends the transaction while the step waits for its answer, and the COMMIT is never
 // sent. The call answers 503 TRANSACTION_TIMEOUT, since nothing was written, not
@@ -288,7 +289,7 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 }
 
 // The delete's last statement evicts another from a statement cache of one, so the store closes that
-// one's preparation just before the COMMIT (store.Commit). The proxy drops everything Postgres sends
+// one's preparation just before the COMMIT. The proxy drops everything Postgres sends
 // after that close, so the bound ends the transaction while the close waits, and the COMMIT is never
 // sent: 503 TRANSACTION_TIMEOUT at the bound, and nothing written.
 func TestADeleteStoppedInTheCloseBeforeItsCommitAnswersTransactionTimeout(t *testing.T) {
@@ -529,7 +530,7 @@ func TestAClientEndedBeforeCommitLeavesNoUnknownOutcome(t *testing.T) {
 		}
 		close(written)
 		<-resume
-		return core.CommitMarkingUnknown(ctx, tx)
+		return documentkit.CommitMarkingUnknown(ctx, tx)
 	})
 	testwait.Receive(t, "the request's final write to finish before COMMIT", written)
 	request.End()
@@ -538,7 +539,7 @@ func TestAClientEndedBeforeCommitLeavesNoUnknownOutcome(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("commit = %v, want the original cancellation", err)
 	}
-	var unknown *core.CommitUnknownErrorForTest
+	var unknown *documentkit.CommitUnknownErrorForTest
 	if errors.As(err, &unknown) {
 		t.Fatalf("the API marked a rolled-back COMMIT that was never sent as unknown: %v", err)
 	}

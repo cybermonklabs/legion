@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -186,7 +187,7 @@ func TestAFailedReplayBatchIsTriedAgainNoSoonerThanItsPause(t *testing.T) {
 	calls := &recordingCI{}
 	r := newCIRig(t, cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_replay_pause", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 		if replayed(msg) {
-			_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
+			_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
 			return err
 		}
 		return nil

@@ -173,6 +173,9 @@ type Daemon interface {
 // not return. When the adapter answers that the program behind it has ended, Ask returns an
 // ErrNoFurtherTurn, and the runner ends the program.
 //
+// Withholds names the program's commands that no client may use, each with the reason that the client
+// gets. A message that begins with one never goes in, and the clients do not see the command.
+//
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
 // the place of each other block.
 //
@@ -193,22 +196,23 @@ type Daemon interface {
 // be missing until that turn ends. A job with Blocks has ended, and no Signal has said so yet. A program that
 // tells the agent itself gives none.
 //
-// Shows says whether the conversation, as the program keeps it on the disk, shows this prompt of the
-// runner. Place says where the model can see a message there, whoever put it there, and gives the zero
-// Place when it cannot. Both can come at any time, also several at once.
+// Shows gives each place where the conversation, as the program keeps it on the disk, shows this prompt of
+// the runner, the oldest first. Place says where the model can see a message there, whoever put it there,
+// and gives the zero Place when it cannot. Both can come at any time, also several at once.
 type Program interface {
 	Skills() (host, directory string)
 	Command() Command
 	Capabilities() acp.ClientCapabilities
 	Open(ctx context.Context, conn *acpclient.Conn, conversation string) (*acpclient.Session, error)
 	Ask(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session) error
+	Withholds() map[string]string
 	Takes(block acp.ContentBlock) bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
 	Background() []Job
 	Extension(method string, params json.RawMessage) Signal
 	Ending(response acp.PromptResponse, err error) journal.Ending
-	Shows(conversation string, sought Sought) (bool, error)
+	Shows(conversation string, sought Sought) ([]Place, error)
 	Place(conversation string, sought Sought) (Place, error)
 }
 
@@ -268,13 +272,13 @@ type Job struct {
 const StoppedNote = "The stop ended your background "
 
 // Sought is what the runner looks for in a conversation. With an ID, it is the prompt that the program
-// took under this ID, or for Place the row of this ID. With Blocks, it is a message with exactly this
-// content, which came after Since and before Until, each in another millisecond: a conversation keeps
-// no shorter time, so a message in the same millisecond can be from the other side of the limit. More
-// says that other blocks can follow. A zero Until sets no limit.
+// took under this ID, or for Place the row of this ID, and Blocks only say which part of the row it is.
+// Without an ID, it is a message with exactly these Blocks, which came after Since and before Until, each in
+// another millisecond: a conversation keeps no shorter time, so a message in the same millisecond can be
+// from the other side of the limit. More says that other blocks can follow. A zero Until sets no limit.
 //
-// With Seen, Shows finds the message only when a request to the model came after it. The runner sets it for a
-// message that it put into a turn that ran, so only a program that takes such a message reads it.
+// With Seen, Shows gives only the places after which the model answered a request that had them. The answer to a
+// request that was sent before is none, and neither are the summary of a compaction and the row of a failure.
 type Sought struct {
 	ID     string
 	Blocks []acp.ContentBlock
@@ -291,8 +295,19 @@ func (s Sought) At(message time.Time) bool {
 }
 
 // Place is where a conversation shows a message: the ID of its row, and how many messages came into
-// the conversation after it.
+// the conversation after it. Message is the ID that the program gives the message when it sends the
+// conversation again, or empty when the row does not tell. When
+// the row holds other messages too, this one is the Blocks blocks of it from Block on, and else Blocks
+// is 0.
 type Place struct {
-	Row   string
-	Later int
+	Row     string `json:"row,omitempty"`
+	Later   int    `json:"-"`
+	Message string `json:"message,omitempty"`
+	Block   int    `json:"block,omitempty"`
+	Blocks  int    `json:"blocks,omitempty"`
+}
+
+func (p Place) touches(other Place) bool {
+	return p.Row != "" && p.Row == other.Row && (p.Blocks == 0 || other.Blocks == 0 ||
+		p.Block < other.Block+other.Blocks && other.Block < p.Block+p.Blocks)
 }

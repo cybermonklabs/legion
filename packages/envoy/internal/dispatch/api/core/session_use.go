@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -64,7 +65,7 @@ func namedSessionUse(caller model.Actor, session string) store.SessionUse {
 	return use
 }
 
-func (s *Server) writeAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
+func (s *Server) WriteAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
 	NoteActorSession(r, session, supplied)
 	return s.recordNamedSession(r.Context(), caller, session)
 }
@@ -130,6 +131,9 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, who
 	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
 	settled, err := s.writeSessionUseBriefly(ctx, use)
 	if err != nil {
+		if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
+			return err
+		}
 		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
 			reason := missedRecordReason(err)
 			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",

@@ -4,6 +4,7 @@ package storetest
 
 import (
 	"sync"
+	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -14,6 +15,9 @@ var watchTurns = sync.OnceFunc(func() {
 		outside[opener] = true
 	}
 	store.WatchOwnerLocksForTest(func(seen store.TurnSighting) {
+		if see, asked := turnReaders.Load(seen.Database); asked {
+			see.(func(store.TurnSighting))(seen)
+		}
 		if outside[seen.Opener] != seen.InTurn {
 			return
 		}
@@ -31,3 +35,13 @@ var watchTurns = sync.OnceFunc(func() {
 		faults[seen.Opener] = fault
 	})
 })
+
+var turnReaders sync.Map
+
+// SeeTurns gives see each sighting of database until t ends, also those of the functions that
+// outside_turn.txt lists. A sighting can come on any goroutine.
+func SeeTurns(t testing.TB, database *store.Store, see func(store.TurnSighting)) {
+	name := database.Pool.Config().ConnConfig.Database
+	turnReaders.Store(name, see)
+	t.Cleanup(func() { turnReaders.Delete(name) })
+}

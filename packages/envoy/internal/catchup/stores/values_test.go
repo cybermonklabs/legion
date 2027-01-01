@@ -279,7 +279,7 @@ func TestClearedModeledFieldsDoNotReturnFromTheOriginal(t *testing.T) {
 
 func TestNestedListAndReplacementFieldsSurviveUpdates(t *testing.T) {
 	const list = `{"context_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scope":{},"topics":[],"list_id":"l","rests_on":null,"taken_off":{},"left_out":0,"sign_in":false}`
-	body := []byte(`{"v":1,"records_id":"r","log_id":"l","newest":{"seq":7,"first_seq":7,"write":"11111111111111111111111111111111","count":1,"list":` + list + `,"future": { "number": 9007199254740991 }},"writing":{"log_id":"l","write":"22222222222222222222222222222222","count":2,"after":7,"write_before":"11111111111111111111111111111111","why":"change","above":7,"since":1,"list":` + list + `,"future": [ 1, 2 ]},"whole_wanted":{"above":8,"since":1,"future": { "keep": true }}}`)
+	body := []byte(`{"v":1,"records_id":"r","log_id":"l","newest":{"seq":7,"first_seq":7,"write":"11111111111111111111111111111111","first_write":"11111111111111111111111111111111","count":1,"list":` + list + `,"future": { "number": 9007199254740991 }},"writing":{"log_id":"l","write":"22222222222222222222222222222222","count":2,"after":7,"write_before":"11111111111111111111111111111111","why":"change","above":7,"since":1,"list":` + list + `,"future": [ 1, 2 ]},"whole_wanted":{"above":8,"since":1,"future": { "keep": true }}}`)
 	value, err := DecodeListCopy(body)
 	require.NoError(t, err)
 	value.Newest.Seq = 8
@@ -409,15 +409,28 @@ func TestEachRecordKindTakesItsLimitAndRefusesOneMoreByte(t *testing.T) {
 		fields: func(value Look) Fields { return value.Fields },
 	}.check(t)
 	limitedCodec[Duty]{
-		kind: "duty", name: "backlog", limit: 4_096, body: `{"v":1,"holder":"11111111111111111111111111111111","since":7}`,
+		kind: "duty", name: "backlog", limit: 24_576, body: `{"v":1,"holder":"11111111111111111111111111111111","since":7}`,
 		decode: DecodeDuty, encode: EncodeDuty, write: (*Store).WriteDuty,
 		fields: func(value Duty) Fields { return value.Fields },
 	}.check(t)
 	limitedCodec[Comparison]{
-		kind: "compare", name: "lists", limit: 4_096, body: `{"v":1,"session":"ses_a","list_seq":9,"since":7}`,
+		kind: "compare", name: "lists", limit: 4_096, body: `{"v":1,"session":"ses_a","list_seq":9,"since":7,"begun":8}`,
 		decode: DecodeComparison, encode: EncodeComparison, write: (*Store).WriteComparison,
 		fields: func(value Comparison) Fields { return value.Fields },
 	}.check(t)
+}
+
+func TestARunThatBeganBeforeTheEpochIsRefused(t *testing.T) {
+	_, err := DecodeComparison([]byte(`{"v":1,"session":"ses_a","list_seq":9,"since":7,"begun":-1}`))
+	require.Error(t, err)
+}
+
+func TestTheEndOfTheLogMakesNoOtherStores(t *testing.T) {
+	done := &Compared{LogID: "log-a", RecordsID: "records-a"}
+	require.True(t, done.SameStores(Compared{LogID: "log-a", RecordsID: "records-a", LogLast: 7}))
+	require.False(t, done.SameStores(Compared{LogID: "log-b", RecordsID: "records-a"}))
+	require.False(t, done.SameStores(Compared{LogID: "log-a", RecordsID: "records-b"}))
+	require.False(t, (*Compared)(nil).SameStores(*done))
 }
 
 func TestAReceiptAfterAGapMayLeaveTheLogPlaceUnknown(t *testing.T) {

@@ -86,11 +86,10 @@ func TestAReadRateHeldForTheWholeWindowIsItsOwnTarget(t *testing.T) {
 	total, baseline := 150.8, 60.0
 	loop := total - baseline
 	target, windowS := readTarget(t, runConfig{requests: loop}, "1x:100s")
-	sent := slices.Repeat([]reqRec{{route: "GET /api/v1/projects", status: 200}}, 8626)
-	reads := summarizeRequests(sent, 0, nil, target, windowS)
-	if reads.TargetPerS != loop || reads.BelowTarget {
-		t.Errorf("a step of %v requests/s that sent %v has target %v and below_target %t, want its own rate and false", loop, reads.SentPerS, reads.TargetPerS, reads.BelowTarget)
+	if target != loop {
+		t.Errorf("a step of %v requests/s has the target %v, want its own rate", loop, target)
 	}
+	wantReadsJudged(t, 8626, target, windowS, false)
 }
 
 func TestAStepPassesAtNinetyFivePercentOfWhatItsJudgedSpansPlan(t *testing.T) {

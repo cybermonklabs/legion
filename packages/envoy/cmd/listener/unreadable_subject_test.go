@@ -610,10 +610,6 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				if err != nil {
 					t.Fatalf("read the walk mark beside the fault: %v", err)
 				}
-				sweep.stream, err = harness.client.StreamID(ctx)
-				if err != nil {
-					t.Fatalf("read the walk mark's stream identity: %v", err)
-				}
 				sweep.leader, err = harness.client.StreamLeader(ctx)
 				if err != nil {
 					t.Fatalf("read the leader the walk mark was read from: %v", err)
@@ -622,7 +618,7 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				sweep.mark = bus.KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}
 				kind, subject = bustest.SequenceRead, ""
 			}
-			mark, stream := sweep.mark, sweep.stream
+			mark, stream := sweep.mark, sweep.leader.Stream
 			if row.fail {
 				reads.Fail(kind, subject, -1)
 			}
@@ -641,9 +637,9 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 					}
 				}
 				requirePending(1 + pass)
-				if row.fail && row.mark && (sweep.from != 0 || sweep.mark != (bus.KeptPosition{}) || sweep.stream != stream) {
+				if row.fail && row.mark && (sweep.from != 0 || sweep.mark != (bus.KeptPosition{}) || sweep.leader.Stream != stream) {
 					t.Errorf("with its mark unreadable sweep %d left the start at %d, resting on %+v, in stream %q; want 0, resting on nothing, in %q, so that the next one walks every kept copy",
-						pass, sweep.from, sweep.mark, sweep.stream, stream)
+						pass, sweep.from, sweep.mark, sweep.leader.Stream, stream)
 				}
 				if row.fail && !row.mark {
 					after, err := js.GetLastMsg(bus.Stream, blocked)

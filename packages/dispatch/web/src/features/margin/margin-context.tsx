@@ -12,22 +12,31 @@ import {
 import { isAnchorMissing } from "../../api/client";
 import { causedByReader, firstFocusableIn, focusLost } from "../../components/focus-place";
 import { useFocusGrant } from "../../components/reader-acts";
-import type { AnchorRefusal, ComposerAnchor, ComposerKind } from "../conversation/composer-model";
+import {
+  type AnchorRefusal,
+  type ComposerAnchor,
+  type ComposerKind,
+  editorPlacement,
+  markAnchor,
+} from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
-import type { HeldSend, HeldSends } from "../conversation/held-sends";
-import { heldSends } from "../conversation/held-sends";
+import {
+  type HeldSend,
+  type HeldSends,
+  heldSends,
+  useHeldSendsUnder,
+} from "../conversation/held-sends";
 import { awayDraftOf, type UnsentDrafts, unsentDraftsOf } from "../conversation/unsent-drafts";
 import type {
   RecordMarkPlacement,
   RemarkOutcome,
   RemarkRefusal,
-  RetypedMark,
   RetypeOutcome,
   RetypeRefusal,
 } from "../doc/editor";
 import { detailsDialogOpeningFocus } from "../issue-page/reader-acts";
 import { SendStoppedError } from "../writes/keyed-write";
-import type { MarkPlacement } from "./useMarginItems";
+import type { MarkPlacement, Thread, ThreadComment } from "./useMarginItems";
 
 export interface DocumentBridge {
   artifactId: string;
@@ -39,7 +48,7 @@ export interface DocumentBridge {
     markId: string,
     kind: ComposerKind,
     quote: string,
-    placement: RecordMarkPlacement | undefined
+    placement: RecordMarkPlacement | "apart" | undefined
   ): RemarkOutcome;
   retypeMark(markId: string, kind: ComposerKind): RetypeOutcome;
   setActiveBlocks(blockIds: readonly string[]): void;
@@ -50,15 +59,6 @@ export interface DocumentBridge {
 export interface ComposerBridge {
   keepDraft(): void;
   mutationKey: MutationKey;
-}
-
-function anchorAt(anchor: ComposerAnchor, mark: RetypedMark): ComposerAnchor {
-  return {
-    artifact: anchor.artifact,
-    mark_id: mark.markId,
-    placement: mark.placement ?? undefined,
-    quote: mark.quote,
-  };
 }
 
 const KIND_SWITCH_REFUSALS: Record<RetypeRefusal["refused"], string> = {
@@ -129,6 +129,24 @@ export const MARGIN_REPLY_SEND_KEY: MutationKey = ["margin-thread-reply"];
 
 export function marginReplySendKey(key: string): MutationKey {
   return [...MARGIN_REPLY_SEND_KEY, key];
+}
+
+export function useMarginHeldReplyIds(): ReadonlySet<string> {
+  const held = useHeldSendsUnder(MARGIN_REPLY_SEND_KEY);
+  return useMemo(
+    () =>
+      new Set(
+        held.flatMap(({ request }) => (request.replyTo === null ? [] : [request.replyTo.id]))
+      ),
+    [held]
+  );
+}
+
+export function heldMarginReply(
+  thread: Thread,
+  held: ReadonlySet<string>
+): ThreadComment | undefined {
+  return held.has(thread.key) ? thread.root.comment : thread.replies.find(({ id }) => held.has(id));
 }
 
 interface OpenCompose extends MarkComposeRequest {
@@ -357,14 +375,17 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
           setAnchorRefusal({ markId, text: DOCUMENT_CLOSED_REFUSAL(kind) });
           return;
         }
-        const outcome = bridge.remarkMark(markId, kind, anchor.quote, anchor.placement);
+        const outcome = bridge.remarkMark(markId, kind, anchor.quote, editorPlacement(anchor));
         if ("refused" in outcome) {
           setAnchorRefusal({ markId, text: REANCHOR_REFUSALS[outcome.refused](kind) });
           return;
         }
         remarked.current.add(outcome.markId);
         setAnchorRefusal({ markId: outcome.markId, text: REANCHOR_IN_PROGRESS(kind) });
-        store.readdress(held.mutationKey, { ...request, anchor: anchorAt(anchor, outcome) });
+        store.readdress(held.mutationKey, {
+          ...request,
+          anchor: markAnchor(anchor.artifact, outcome),
+        });
         await bridge.whenSent(REANCHOR_SEND_WAIT_MS);
         composers.current.get(composerNameOf(held.mutationKey))?.keepDraft();
         store.retry(held.mutationKey);
@@ -479,7 +500,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       if ("refused" in outcome) {
         return KIND_SWITCH_REFUSALS[outcome.refused];
       }
-      const retyped = anchorAt(anchor, outcome);
+      const retyped = markAnchor(anchor.artifact, outcome);
       if (compose?.open !== undefined) {
         publishCompose(artifact, {
           open: { ...compose.open, anchor: retyped, kind },

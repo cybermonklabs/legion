@@ -716,6 +716,10 @@ const SINGLE: readonly Step[] = [
   },
   {
     act: press("Escape"),
+    differs: {
+      threads: { inView: true },
+      why: "Escape from Next item goes back as the back arrow does, and the tab then shows the row it focuses whole in the list, where the Inbox leaves that row out of view",
+    },
     inbox: at("none", "row root 14", { copied: COPIED, inView: false }),
     name: "Escape from Next item onto the open thread's row",
   },
@@ -923,6 +927,10 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
 
   await page.reload();
   await expect(threadsPane(page).getByText(WORDS.question).first()).toBeVisible();
+  await expect(
+    threadsRow(page, seeded.rows.question),
+    "after the reload the list drew no row for the open question, so j has no row to move from"
+  ).toHaveAttribute("data-inbox-selected", "true");
   await page.keyboard.press("j");
   await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
   await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();

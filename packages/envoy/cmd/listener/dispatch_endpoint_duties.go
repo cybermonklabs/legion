@@ -195,7 +195,7 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	}
 	connection := target.connection(ctx, d, logger)
 	var answer listenerwire.SendsResolveAnswer
-	if epoch, streamID := directSendReceiver(ctx, d, target, request.Envelope, request.DirectSend, request.ConnectedOnly); epoch != "" {
+	if epoch, streamID := directSendReceiver(ctx, d, logger, target, request.Envelope, request.DirectSend, request.ConnectedOnly, d.clk().Now().Add(directSendProofWriteBudget)); epoch != "" {
 		answer.DirectSend = &listenerwire.DirectSendReceiver{Epoch: epoch, StreamID: streamID}
 	}
 	return answered(connection, answer)

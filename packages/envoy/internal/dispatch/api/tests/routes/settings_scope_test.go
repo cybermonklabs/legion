@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -164,7 +165,7 @@ func controllerRuleRoutes(routes []core.ApiRouteForTest) []string {
 	var named []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if api.CallerRuleAlternativeForTest(route.Caller) == core.ControllerRuleForTest {
+		if requestkit.CallerRuleAlternativeForTest(route.Caller) == core.ControllerRuleForTest {
 			named = append(named, name)
 		}
 		for _, rule := range route.Authorities {
@@ -355,7 +356,7 @@ func TestControllerReplacementDoesNotDiscardRateLimit(t *testing.T) {
 		t.Fatalf("recording the rate limit failed: %v", recordErr)
 	}
 	if marked {
-		t.Fatal("the rate-limit record ran the request's before-commit step, which marks an Idempotency-Key committed")
+		t.Fatal("the rate-limit record ran the request's commit step, which marks its key")
 	}
 	if _, found, err := limits.Get(context.Background(), "controller-replacement-test"); err != nil || !found {
 		t.Fatalf("rate limit found=%t error=%v; want the recorded limit", found, err)

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -143,7 +144,7 @@ func (rig *privacyRig) openAgentView(t *testing.T, client *testserver.SocketClie
 
 func (rig *privacyRig) passQuietCheck(t *testing.T) {
 	t.Helper()
-	due := rig.fake.Now().Add(api.SocketAccessRefreshIntervalForTest)
+	due := rig.fake.Now().Add(apiMoveAccess.SocketAccessRefreshIntervalForTest)
 	rig.fake.AwaitArmedAt(t, "the check of open sockets' access", due)
 	readers, limitAndNextCheck := api.ServerSocketAccessForTest(rig.Served).Epoch(), rig.fake.Arms()+2
 	rig.fake.Set(due)
@@ -1016,6 +1017,34 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 	}
 }
 
+func TestAnAgentViewThatLostItsReaderIsCountedUntilItsRelayReturned(t *testing.T) {
+	t.Parallel()
+	rig := newPrivacyRig(t, nil, false)
+	leaving, held := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	rig.source.leaving = func() {
+		close(leaving)
+		<-held
+	}
+	client := rig.DialBuild(t, "dev", apitest.AsUser(bob))
+	rig.openAgentView(t, client, vaultAgent)
+	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.unlist(t, access.PrincipalPerson, bob) })
+	testwait.Receive(t, "the relay to begin to leave the agent's frames", leaving)
+	if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedBehindForTest {
+		t.Fatalf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedBehindForTest)
+	}
+	uncounted := make(chan struct{})
+	go func() {
+		rig.Served.AgentSubscriptions.Wait()
+		close(uncounted)
+	}()
+	testwait.Quiet(t, "the end of the view's count while its relay is held", uncounted, 500*time.Millisecond,
+		"the page has heard the view's end, and no state shows whether the view still waits for the relay that the test holds")
+	release()
+	testwait.Receive(t, "the end of the view's count once its relay returned", uncounted)
+}
+
 func TestAnAgentViewThatEndsByItselfKeepsItsQueuedFramesBack(t *testing.T) {
 	t.Parallel()
 	const first, queued = `{"kind":"status","n":1}`, 10
@@ -1090,9 +1119,9 @@ func TestAnAgentViewEndsWhenItsQuestionGetsNoAnswer(t *testing.T) {
 		what  string
 		after time.Duration
 	}{
-		{"the check of open sockets' access", api.SocketAccessRefreshIntervalForTest},
-		{"the limit of that check", 2 * api.SocketAccessRefreshIntervalForTest},
-		{"the limit of the view's question", 2*api.SocketAccessRefreshIntervalForTest + apiMoveAccess.AgentStreamSightTimeoutForTest},
+		{"the check of open sockets' access", apiMoveAccess.SocketAccessRefreshIntervalForTest},
+		{"the limit of that check", 2 * apiMoveAccess.SocketAccessRefreshIntervalForTest},
+		{"the limit of the view's question", 2*apiMoveAccess.SocketAccessRefreshIntervalForTest + apiMoveAccess.AgentStreamSightTimeoutForTest},
 	} {
 		due := lost.Add(step.after)
 		rig.fake.AwaitArmedAt(t, step.what, due)

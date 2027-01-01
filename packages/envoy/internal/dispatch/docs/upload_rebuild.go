@@ -76,7 +76,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		"head", report.Head, "replaced_history_clients", len(retired),
 	}
 	fields = append(fields, waiting.fields()...)
-	ledger.onceCommitted(func() {
+	ledger.AfterPublish(func() {
 		s.log().Info("dispatch: "+operation+" past the decode cap rebuilt its document's history in its transaction", fields...)
 	})
 	return seed, persistence.Version(report.Head), nil

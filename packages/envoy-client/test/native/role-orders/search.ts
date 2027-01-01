@@ -59,6 +59,7 @@ const RESTORED: readonly Order[] = [
 ];
 const WANTED_AGAIN: Order = [...PASSED_ON, "an old lease comes back", "want"];
 const OLD_RELEASES: readonly Order[] = [
+  [...WANTED_AGAIN, "connection", "claim served", "other takes"],
   [...WANTED_AGAIN, "claim served", "release told to wait long"],
   [
     ...WANTED_AGAIN,

@@ -365,6 +365,69 @@ func TestARewrittenTokenFileReachesTheBrokerOnceTheCacheLapses(t *testing.T) {
 	})
 }
 
+func TestOnlyTheLossesOutlastTheCallTimeout(t *testing.T) {
+	t.Parallel()
+	path := tokenFile(t, "account-token")
+	synctest.Test(t, func(t *testing.T) {
+		client := New("http://broker.example", path)
+		var takes time.Duration
+		client.HTTP.Transport = testTransport(func(r *http.Request) (*http.Response, error) {
+			select {
+			case <-time.After(takes):
+				return brokerResponse(http.StatusNoContent, ""), nil
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		})
+		tell := func() error { return client.TellLosses(t.Context(), cipherwire.AccessLosses{}) }
+		pending := func() error {
+			_, err := client.Pending(t.Context(), "sjawhar")
+			return err
+		}
+		for _, tc := range []struct {
+			what        string
+			call        func() error
+			takes, ends time.Duration
+			answered    bool
+		}{
+			{"the losses, answered in time", tell, LossesTimeout - time.Second, LossesTimeout - time.Second, true},
+			{"the losses, answered too late", tell, LossesTimeout + time.Second, LossesTimeout, false},
+			{"another call", pending, CallTimeout + time.Second, CallTimeout, false},
+		} {
+			takes = tc.takes
+			began := time.Now()
+			err := tc.call()
+			if ended := time.Since(began); ended != tc.ends || (err == nil) != tc.answered {
+				t.Errorf("%s: ended after %s with the error %v, want an end after %s, answered %t", tc.what, ended, err, tc.ends, tc.answered)
+			}
+		}
+	})
+}
+
+func TestOnlyA204OfTheBrokerItselfIsAYesToTheLosses(t *testing.T) {
+	t.Parallel()
+	elsewhere, reached := serveCapturing(t, http.StatusNoContent, "")
+	defer elsewhere.Close()
+	for _, status := range []int{
+		http.StatusNoContent, http.StatusOK, http.StatusAccepted, http.StatusPartialContent, http.StatusMovedPermanently,
+		http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
+	} {
+		*reached = capturedRequest{}
+		server, _ := serveCapturingAnswer(t, func(w http.ResponseWriter) {
+			w.Header().Set("Location", elsewhere.URL)
+			w.WriteHeader(status)
+		})
+		err := New(server.URL, tokenFile(t, "account-token")).TellLosses(t.Context(), cipherwire.AccessLosses{})
+		server.Close()
+		if yes := status == http.StatusNoContent; (err == nil) != yes {
+			t.Errorf("an empty %d: TellLosses answers %v, want a yes: %t", status, err, yes)
+		}
+		if reached.Method != "" {
+			t.Errorf("a %d took %s with %q to another address, want no request there", status, reached.Method, reached.Auth)
+		}
+	}
+}
+
 func TestAMissingOrEmptyTokenFileFailsNamingItsSettingAndSendsNothing(t *testing.T) {
 	const pasted = "madeUpAccountTokenPath0123456789"
 	for _, tc := range []struct {

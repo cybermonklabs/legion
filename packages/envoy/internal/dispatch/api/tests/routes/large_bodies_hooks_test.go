@@ -30,7 +30,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -162,7 +165,7 @@ func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
 	reads := map[string]bool{}
 	for _, route := range apptest.ReadOnlyTable() {
 		reads[route.Method+" "+route.Pattern] = route.BodyLimit.Bytes >= 2*core.LargeBodyBytes &&
-			(route.Body.Kind != api.BodyNoneForTest || core.KeyedMethodForTest(route))
+			(route.Body.Kind != requestkit.BodyNoneForTest || usecases.KeyedMethodForTest(route))
 	}
 	var waiting []string
 	steps := map[string][]testserver.TourStep{}
@@ -185,10 +188,10 @@ func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
 					step, tour, request := stepWithBody(t, shared, steps[waiting[index]])
 					route := shared.StepRoute(t, step)
 					keys := []string{""}
-					if core.KeyedMethodForTest(route) {
+					if usecases.KeyedMethodForTest(route) {
 						keys = append(keys, uuid.NewString())
 					}
-					if route.Body.Kind == api.BodyNoneForTest {
+					if route.Body.Kind == requestkit.BodyNoneForTest {
 						keys = keys[1:]
 					}
 					want := step.Status
@@ -453,12 +456,12 @@ func TestARefusedBodyIsNotKeptWhileItsRestArrives(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create the issue: %d %s", created.Code, created.Body.String())
 	}
-	form, formType, err := apitest.MultipartUpload(map[string]string{"name": "scan.bin"}, "scan.bin", "application/octet-stream", make([]byte, 4*api.KeyedBodyInMemoryForTest))
+	form, formType, err := apitest.MultipartUpload(map[string]string{"name": "scan.bin"}, "scan.bin", "application/octet-stream", make([]byte, 4*requestkit.KeyedBodyInMemoryForTest))
 	if err != nil {
 		t.Fatal(err)
 	}
 	bodies := api.ServerLargeBodiesForTest(tour.Served)
-	bodies.MostKept = 2 * api.KeyedBodyInMemoryForTest
+	bodies.MostKept = 2 * requestkit.KeyedBodyInMemoryForTest
 	keptAtTheEnd, files := int64(-1), []os.DirEntry(nil)
 	atTheEnd := readerFunc(func([]byte) (int, error) {
 		keptAtTheEnd = bodies.Kept()
@@ -659,7 +662,7 @@ func (c *timedConnection) Close() error { return nil }
 type lateClock struct{ clock.Clock }
 
 func (c lateClock) Now() time.Time {
-	return c.Clock.Now().Add(time.Second - api.BodyDrainLimitForTest)
+	return c.Clock.Now().Add(time.Second - requestkit.BodyDrainLimitForTest)
 }
 
 func TestALargeBodyEndsWhereItsClientStopsSending(t *testing.T) {
@@ -678,8 +681,8 @@ func TestALargeBodyEndsWhereItsClientStopsSending(t *testing.T) {
 		pause time.Duration
 		want  int
 	}{
-		{"a slow client that goes on", api.BodyDrainLimitForTest - time.Second, http.StatusCreated},
-		{"a client that stops", api.BodyDrainLimitForTest + time.Second, http.StatusServiceUnavailable},
+		{"a slow client that goes on", requestkit.BodyDrainLimitForTest - time.Second, http.StatusCreated},
+		{"a client that stops", requestkit.BodyDrainLimitForTest + time.Second, http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			connection := &timedConnection{ResponseRecorder: httptest.NewRecorder(), clock: fake, pause: row.pause, parts: 10}
@@ -718,7 +721,6 @@ func TestAClientThatDoesNotReadItsAnswerGivesItsLargeBodyBack(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	bodies := api.ServerLargeBodiesForTest(tour.Served)
-	tour.Served.Deps.BodyDrainClock = lateClock{clock.Real()}
 
 	ended := make(chan error, 1)
 	handler := api.ServerDrainBeforeAnswerForTest(tour.Served, tour.RequireMounted(t, http.MethodPost, "/issues"), func(w http.ResponseWriter, r *http.Request) {
@@ -729,10 +731,10 @@ func TestAClientThatDoesNotReadItsAnswerGivesItsLargeBodyBack(t *testing.T) {
 		ended <- err
 	})
 	answered := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(httpanswer.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(answered)
 		handler(w, r)
-	}))
+	}), httpanswer.Options{Bounds: httpanswer.Bounds{Whole: 250 * time.Millisecond}}))
 	testcleanup.Add(t, server.Close)
 	client, err := net.Dial("tcp", server.Listener.Addr().String())
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -182,23 +183,29 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 	return decision, nil
 }
 
-func directSendReceiver(ctx context.Context, d *listenerDeps, target sendTarget, item contracts.Envelope, send *listenerwire.DirectSend, connectedOnly bool) (epoch, streamID string) {
+func directSendReceiver(
+	ctx context.Context, d *listenerDeps, logger *logging.Logger, target sendTarget, item contracts.Envelope,
+	send *listenerwire.DirectSend, connectedOnly bool, until time.Time,
+) (epoch, streamID string) {
 	if send == nil || item.Source != "dispatch" || item.Role != "" || connectedOnly ||
 		!target.hasEntry || !sessionIsLive(target.state) || !receivesFirstHandling(target.entry) ||
 		!bus.FirstHandlingEpoch(target.entry.Epoch) || !bus.FirstHandlingKey(send.MessageID) || send.Attempt <= 0 {
 		return "", ""
 	}
-	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, directSendProofWriteBudget)
+	window, cancel := d.clk().WithDeadline(ctx, until)
 	defer cancel()
+	ctx, _ = clock.WithShownDeadline(window)
 	current, found, err := d.sessions.StoredByWriter(ctx, target.sessionID)
-	if err != nil || !found || current.Epoch != target.entry.Epoch || !receivesFirstHandling(current) {
-		return "", ""
+	if err == nil && found && current.Epoch == target.entry.Epoch && receivesFirstHandling(current) {
+		if streamID, err = d.client.StreamID(ctx); err == nil {
+			return current.Epoch, streamID
+		}
 	}
-	id, err := d.client.StreamID(ctx)
 	if err != nil {
-		return "", ""
+		logger.Warn("listener could not enroll a direct Send for its first handling",
+			slog.String("session_id", target.sessionID), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
 	}
-	return current.Epoch, id
+	return "", ""
 }
 
 func receivesFirstHandling(entry session.SessionEntry) bool {

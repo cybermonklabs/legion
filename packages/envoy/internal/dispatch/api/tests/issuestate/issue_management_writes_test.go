@@ -17,11 +17,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -104,7 +106,7 @@ func awaitAnswerOrQueueBehindIssuePatch(t *testing.T, rig *testserver.LegionStat
 			select exists (
 				select 1 from pg_stat_activity a
 				where a.datname = current_database() and a.application_name = $2 and a.pid = any(pg_blocking_pids($1::int))
-			)`, int64(pid), core.IssuePatchApplicationName).Scan(&queued); err != nil {
+			)`, int64(pid), issuekit.IssuePatchApplicationName).Scan(&queued); err != nil {
 			t.Fatalf("read what blocks backend %d: %v", pid, err)
 		}
 		return nil, queued
@@ -595,7 +597,7 @@ func TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn(t *testing.T) {
 	child := rig.Issue(t, nil, root, "in_progress")
 	apitest.RequireTaken(t, "the shared token publishes the architect while proven sessions are off", rig.Credential(t, apitest.LegionSharedToken).Send(t, http.MethodPut,
 		"/api/v2/issues/"+root+"/role-holder-session-set", map[string]any{
-			"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.ChildStatusArchitect}},
+			"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.ChildStatusArchitect}},
 		}), http.StatusOK)
 	project := "/api/v2/projects/" + apitest.BrokerTestProject
 	apitest.RequireTaken(t, "turn proven sessions on", rig.AsPerson(t, http.MethodPatch, project, map[string]any{"proven_sessions": true}), http.StatusOK)
@@ -689,7 +691,7 @@ func TestAWriteReadsTheProvenSessionsSettingBeforeItReservesAGitHubLink(t *testi
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	const project, link = "FIRST", "https://github.com/acme/widgets/issues/700"
 	issue := apitest.CreateListedIssues(t, handler, project, 1)[0]
-	github, ok := core.GithubLinkFormsForTest(link)
+	github, ok := issuekit.GithubLinkFormsForTest(link)
 	if !ok {
 		t.Fatalf("githubLinkForms(%q) names no GitHub issue", link)
 	}
@@ -701,7 +703,7 @@ func TestAWriteReadsTheProvenSessionsSettingBeforeItReservesAGitHubLink(t *testi
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
 		var reserved bool
-		if err := tx.QueryRow(t.Context(), `select pg_try_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, core.GithubExternalLinkLockKeyForTest(&github)).Scan(&reserved); err != nil {
+		if err := tx.QueryRow(t.Context(), `select pg_try_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, issuekit.GithubExternalLinkLockKeyForTest(&github)).Scan(&reserved); err != nil {
 			t.Fatal(err)
 		}
 		return reserved
@@ -711,17 +713,17 @@ func TestAWriteReadsTheProvenSessionsSettingBeforeItReservesAGitHubLink(t *testi
 		t.Fatal(err)
 	}
 	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-	if err := core.LockGitHubIssueLinksForTest(t.Context(), holder, []string{core.GithubExternalLinkLockKeyForTest(&github)}); err != nil {
+	if err := issuekit.LockGitHubIssueLinksForTest(t.Context(), holder, []string{issuekit.GithubExternalLinkLockKeyForTest(&github)}); err != nil {
 		t.Fatal(err)
 	}
 	if reservable() {
-		t.Fatalf("a transaction reserved %s while lockGitHubIssueLinks held it: the reservation this test asks for is not the server's", core.GithubExternalLinkLockKeyForTest(&github))
+		t.Fatalf("a transaction reserved %s while lockGitHubIssueLinks held it: the reservation this test asks for is not the server's", issuekit.GithubExternalLinkLockKeyForTest(&github))
 	}
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if !reservable() {
-		t.Fatalf("no transaction could reserve %s while nothing held it", core.GithubExternalLinkLockKeyForTest(&github))
+		t.Fatalf("no transaction could reserve %s while nothing held it", issuekit.GithubExternalLinkLockKeyForTest(&github))
 	}
 
 	setting, err := database.Pool.Begin(t.Context())
@@ -741,7 +743,7 @@ func TestAWriteReadsTheProvenSessionsSettingBeforeItReservesAGitHubLink(t *testi
 	apitest.WaitForLockWait(t, database, "%dispatch-proven-sessions%", answered)
 	if !reservable() {
 		t.Errorf("the PATCH of %s held the reservation of %s while it waited on the proven-sessions setting of %s: it reserved the GitHub link before it read the setting",
-			issue, core.GithubExternalLinkLockKeyForTest(&github), project)
+			issue, issuekit.GithubExternalLinkLockKeyForTest(&github), project)
 	}
 	if err := setting.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
@@ -863,7 +865,7 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 									}
 									if plan.held {
 										workflow := "/api/v2/issues/" + root
-										read := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan's custody",
+										read := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan's custody",
 											daemon.Send(t, http.MethodGet, workflow+"/workflow", nil), http.StatusOK))
 										apitest.RequireTaken(t, "the daemon takes the plan task", daemon.Send(t, http.MethodPost, workflow+"/tasks/@plan/take",
 											apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), read.PlanCustody.ReadinessRevision)), http.StatusOK)

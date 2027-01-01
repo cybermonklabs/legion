@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -837,11 +838,11 @@ func TestAPersonsOwnReviewsOnV2LeaveOutAPrivateProject(t *testing.T) {
 			reviews[login] = seedOwnReviews(t, f, login)
 		}
 	})
-	read := func(login, query string) (core.PageForTest[core.MyReviewRead], string) {
+	read := func(login, query string) (core.PageForTest[documents.MyReviewRead], string) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/me/reviews"+query, nil, login)
 		apitest.RequireTaken(t, query+" as "+login, response, http.StatusOK)
-		return apitest.DecodeBody[core.PageForTest[core.MyReviewRead]](t, response), response.Body.String()
+		return apitest.DecodeBody[core.PageForTest[documents.MyReviewRead]](t, response), response.Body.String()
 	}
 	require := func(login, query string, total int, want ...string) {
 		t.Helper()
@@ -913,7 +914,7 @@ func TestAPersonsOwnReviewsNameNoParentOrArchitectTheyMayNotRead(t *testing.T) {
 			response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, want.login)
 			apitest.RequireTaken(t, path+" as "+want.login, response, http.StatusOK)
 			listed := apitest.DecodeBody[struct {
-				Rows, Items []core.MyReviewRead
+				Rows, Items []documents.MyReviewRead
 				Total       int
 			}](t, response)
 			var ids []string

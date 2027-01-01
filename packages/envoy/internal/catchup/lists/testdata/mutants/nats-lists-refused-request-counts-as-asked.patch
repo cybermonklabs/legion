@@ -1,0 +1,14 @@
+# nats-lists-refused-request-counts-as-asked: the run deletes its request while a loss is found, the new request is refused for that, and nobody asks again.
+# package: ./internal/catchup/lists/
+# must fail: TestALossAsksForARunThatIsStillToCome
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -374,7 +374,7 @@
+ 		if err != nil {
+ 			return k.failed(r.Session, unasked, err)
+ 		}
+-		if got.Operation == stores.Stored {
++		if got.Operation == stores.Stored || got.Operation == stores.NotStored {
+ 			return nil
+ 		}
+ 	}
