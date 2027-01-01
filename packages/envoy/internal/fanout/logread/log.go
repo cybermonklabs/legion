@@ -324,18 +324,7 @@ func (r *Reader) Info(ctx context.Context) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	info := stream.CachedInfo()
-	if err := bus.RefuseOtherStream(r.stream, info.Config.Name); err != nil {
-		return Info{}, err
-	}
-	id := info.Config.Metadata[bus.StreamIDMetadataKey]
-	if id == "" {
-		return Info{}, fmt.Errorf("log %s has no %s identity", r.stream, bus.StreamIDMetadataKey)
-	}
-	return Info{
-		LogID: id, First: info.State.FirstSeq, Last: info.State.LastSeq,
-		At: info.TimeStamp, Config: info.Config,
-	}, nil
+	return InfoOf(stream.CachedInfo(), r.stream)
 }
 
 // Get reads an exact log message at the leader, never with a direct get. It leaves a header that cannot be
