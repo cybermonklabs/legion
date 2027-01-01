@@ -689,7 +689,7 @@ func TestUnderTakesANodeOfAListedKindThatNamesItsIssue(t *testing.T) {
 		t.Fatalf("a live %s node of the issue resolves to %+v (%v), want it", kind, place, err)
 	}
 	if tuples := place.TuplesForTest(graphstore.KindComment, f.comment, alice, time.Now()); len(tuples) != 1 ||
-		tuples[0].Kind != graphstore.TuplePartOf || tuples[0].ToKind != kind || tuples[0].ToID != held || !tuples[0].Asserted {
+		tuples[0].Name() != graphstore.TuplePartOf || tuples[0].ToKind != kind || tuples[0].ToID != held || !tuples[0].Asserted {
 		t.Errorf("the place states %+v, want one asserted part_of to the %s node", tuples, kind)
 	}
 	if place, err := conversationkit.ResolveUnderForTest(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+held, conversationkit.UnderNodeKindsForTest); err != nil || place != nil {

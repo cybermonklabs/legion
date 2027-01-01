@@ -3,12 +3,12 @@
 # must fail: TestMailGivenAgainFillsOnlyWhatIsLeft/a_late_copy_without_an_answer_holds_up_no_other
 --- a/packages/envoy/internal/catchup/calls/again.go
 +++ b/packages/envoy/internal/catchup/calls/again.go
-@@ -192,7 +192,7 @@
- 		}
+@@ -260,7 +260,7 @@
  		switch word, judged := each.judged(v); word {
  		case "later":
--			stops[each.box] = stops[each.box] || each.late == nil
-+			return
- 		case "copy":
- 			judged.Copy.HandledElsewhere = native.SessionHandledElsewhereNo
- 			each.out = &native.SessionGivenCopy{GivenAt: each.givenAt(), SessionMailCopy: judged.Copy}
+ 			if each.late != nil {
+-				continue
++				return
+ 			}
+ 			stops[each.box] = true
+ 			if !begun[each.box] {
