@@ -87,13 +87,17 @@ func TestLiveDurableStartsWhereItIsSet(t *testing.T) {
 	if err := rig.conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	if err := calls.Unsubscribe(); err != nil {
+	seen, _, err := calls.Pending()
+	if err != nil {
 		t.Fatal(err)
 	}
-	for seen, _, _ := calls.Pending(); seen > 0; seen-- {
+	if seen == 0 {
+		t.Fatal("the audit of the durable readings' calls saw no call")
+	}
+	for range seen {
 		call, err := calls.NextMsgWithContext(testwait.Context(t))
 		if err != nil {
-			break
+			t.Fatal(err)
 		}
 		granted := false
 		for _, name := range []string{"STREAM.INFO.", "STREAM.MSG.GET.", "CONSUMER.RESET.", "CONSUMER.MSG.NEXT."} {
@@ -102,6 +106,9 @@ func TestLiveDurableStartsWhereItIsSet(t *testing.T) {
 		if !granted {
 			t.Fatalf("a durable reading made a call that its account is not granted: %s", call.Subject)
 		}
+	}
+	if err := calls.Unsubscribe(); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := rig.js.Consumer(testwait.Context(t), "LOG", name); err != nil {
 		t.Fatalf("Close took the provisioned reader away: %v", err)
