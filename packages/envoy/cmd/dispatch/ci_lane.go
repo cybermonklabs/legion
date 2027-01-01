@@ -41,7 +41,7 @@ has read the head of every open pull request.
 Before serve, verify every Dispatch replica runs a release whose changelog says that the CI verify
 loop goes on after ci-lane serve, and every listener has the suite-completeness guard and a running
 repair reader. Update every listener to a release that may have ENVOY_CI_VERIFY on beside this
-Dispatch, as that page says, then turn it on where it is off: the loop that answers it runs in both
+Dispatch, as ci-lane.md says, then turn it on where it is off: the loop that answers it runs in both
 modes. Before a roll back to an older release, run legacy.
 legacy restores the legacy readers and the CI reconcile without suspending copying or intake.
 Opens DATABASE_URL, and for suspend and activate NATS as the server does.
