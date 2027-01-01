@@ -67,7 +67,9 @@ func Read(ctx context.Context, admin *telemetry.Client) (map[string]string, erro
 			read, err = q("SELECT * EXCEPT applied_at FROM " + table + " FINAL")
 			read = sortedLines(read)
 		case slices.Contains(snapshotTables, name):
-			read, err = q("SELECT toString(snapshot_id), * EXCEPT (snapshot_at, snapshot_id) FROM " + table)
+			read, err = q("SELECT toString(snapshot_id), * EXCEPT (snapshot_at, snapshot_id) FROM " + table +
+				" WHERE (snapshot_at, toString(snapshot_id)) = (SELECT argMax((snapshot_at, toString(snapshot_id)), (snapshot_at, snapshot_id))" +
+				" FROM (SELECT snapshot_at, snapshot_id FROM " + table + " GROUP BY snapshot_at, snapshot_id HAVING count() = max(snapshot_rows)))")
 			read = snapshotContents(read)
 		default:
 			read, err = q("SELECT * FROM " + table)
