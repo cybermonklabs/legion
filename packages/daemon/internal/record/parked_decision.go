@@ -56,10 +56,6 @@ func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 			return RelayNone, err
 		}
 	}
-	decision.Issue = issue
-	if err := store.AddParkedDecision(ctx, tx, decision); err != nil {
-		return RelayNone, err
-	}
 	return outcome, nil
 }
 
