@@ -121,9 +121,12 @@ func ScanDefinition(row pgx.Row, after ...any) (DefinitionRead, error) {
 	return read, nil
 }
 
-const readingViewer = `(select viewer from reading)`
+// ReadingViewer is the visibility argument that ReadingAs computes.
+const ReadingViewer = `(select viewer from reading)`
 
-func readingAs(credential string) string {
+// ReadingAs opens a statement that decides the access in its own snapshot. Bind access.CredentialArgument
+// at the parameter credential.
+func ReadingAs(credential string) string {
 	return `with reading as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as viewer) `
 }
 
@@ -134,8 +137,8 @@ func (s *Server) DefinitionsOf(ctx context.Context, person string, page core.Pag
 	if err != nil {
 		return nil, 0, err
 	}
-	kept := ` from definitions where person = $1 and ` + core.DefinitionVisible("definitions", readingViewer)
-	rows, err := s.Deps.Store.Pool.Query(ctx, readingAs("$3")+`select `+DefinitionColumns+`, (select count(*)`+kept+`)`+kept+`
+	kept := ` from definitions where person = $1 and ` + core.DefinitionVisible("definitions", ReadingViewer)
+	rows, err := s.Deps.Store.Pool.Query(ctx, ReadingAs("$3")+`select `+DefinitionColumns+`, (select count(*)`+kept+`)`+kept+`
 		order by created_at desc, id desc limit $4 offset $5`,
 		person, conversationkit.IntervalOf(core.SideQuestionWait), credential, page.Limit, page.Offset)
 	if err != nil {
@@ -154,8 +157,8 @@ func (s *Server) DefinitionsOf(ctx context.Context, person string, page core.Pag
 		return nil, 0, err
 	}
 	if len(items) == 0 && (page.Limit == 0 || page.Offset > 0) {
-		err = s.Deps.Store.Pool.QueryRow(ctx, readingAs("$2")+`select count(*) from definitions where person = $1 and `+
-			core.DefinitionVisible("definitions", readingViewer), person, credential).Scan(&total)
+		err = s.Deps.Store.Pool.QueryRow(ctx, ReadingAs("$2")+`select count(*) from definitions where person = $1 and `+
+			core.DefinitionVisible("definitions", ReadingViewer), person, credential).Scan(&total)
 	}
 	return items, total, err
 }
@@ -167,8 +170,8 @@ func (s *Server) DefinitionOf(ctx context.Context, id, person string) (Definitio
 	if err != nil {
 		return DefinitionRead{}, err
 	}
-	read, err := ScanDefinition(s.Deps.Store.Pool.QueryRow(ctx, readingAs("$4")+`
-		select `+DefinitionColumns+` from definitions where id = $1::uuid and person = $3 and `+core.DefinitionVisible("definitions", readingViewer),
+	read, err := ScanDefinition(s.Deps.Store.Pool.QueryRow(ctx, ReadingAs("$4")+`
+		select `+DefinitionColumns+` from definitions where id = $1::uuid and person = $3 and `+core.DefinitionVisible("definitions", ReadingViewer),
 		id, conversationkit.IntervalOf(core.SideQuestionWait), person, credential))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DefinitionRead{}, core.Errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
