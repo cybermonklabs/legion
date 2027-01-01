@@ -19,34 +19,33 @@ import (
 )
 
 const (
-	editSuggests      = "edit:suggests"
-	editDirect        = "edit:direct"
-	editWhere         = "edit:where"
-	editDo            = "edit:do:"
-	editBlock         = "edit:block"
-	editBlockOf       = "block:"
-	editHow           = "edit:how"
-	editSeveral       = "edit:several"
-	editTo            = "edit:to:"
-	moveSure          = 0.1
-	movesAsked        = 3
-	movesShown        = 4
-	moveClear         = 2
-	editMove          = "edit:move"
-	doChange          = "change"
-	doRemove          = "remove"
-	doMove            = "move"
-	severalSure       = 0.5
-	whereBefore       = "before:"
-	whereEnd          = "end"
-	whereMissing      = "missing"
-	howDirect         = "direct"
-	howSuggest        = "suggest"
-	blockRunes        = 300
-	documentShown     = 8000
-	issueComment      = "/api/v2/issues/{key}/comments"
-	projectNote       = "/api/v2/artifacts/{id}/comments"
-	blockEditsPattern = "/api/v2/artifacts/{id}/block-edits"
+	editSuggests  = "edit:suggests"
+	editDirect    = "edit:direct"
+	editWhere     = "edit:where"
+	editDo        = "edit:do:"
+	editBlock     = "edit:block"
+	editBlockOf   = "block:"
+	editHow       = "edit:how"
+	editSeveral   = "edit:several"
+	editTo        = "edit:to:"
+	moveSure      = 0.1
+	movesAsked    = 3
+	movesShown    = 4
+	moveClear     = 2
+	editMove      = "edit:move"
+	doChange      = "change"
+	doRemove      = "remove"
+	doMove        = "move"
+	severalSure   = 0.5
+	whereBefore   = "before:"
+	whereEnd      = "end"
+	whereMissing  = "missing"
+	howDirect     = "direct"
+	howSuggest    = "suggest"
+	blockRunes    = 300
+	documentShown = 8000
+	issueComment  = "/api/v2/issues/{key}/comments"
+	projectNote   = "/api/v2/artifacts/{id}/comments"
 )
 
 const suggestsQuestion = "Does `request` ask to change the words of a document: to suggest, propose or make new wording for it, or " +
@@ -596,15 +595,15 @@ func joinBlocks(near block, first, second string) string {
 }
 
 func (f *filler) directEdit(doc document, blocks []block, change documentChange, places []place, inserted, summary string) error {
-	operation, held := f.catalogue.Named(http.MethodPost + " " + blockEditsPattern)
-	if !held || doc.Version < 1 || len(blocks) == 0 {
+	at := slices.IndexFunc(f.catalogue.Operations(), func(operation goingapi.Operation) bool { return operation.Edits == goingapi.EditBlocks })
+	if at < 0 || doc.Version < 1 || len(blocks) == 0 {
 		return f.editByOps(doc, blocks, change, places, inserted, summary)
 	}
 	edits, mapped := blockEditsOf(doc, suggestedPlaces(blocks, change.gap, places, inserted))
 	if !mapped {
 		return f.editByOps(doc, blocks, change, places, inserted, summary)
 	}
-	f.operation, f.path, f.query = operation, map[string]string{"id": doc.ID}, map[string]goingapi.QueryValues{}
+	f.operation, f.path, f.query = f.catalogue.Operations()[at], map[string]string{"id": doc.ID}, map[string]goingapi.QueryValues{}
 	f.body = map[string]any{"version": float64(doc.Version), "edits": edits}
 	if doc.DeleteCount != 0 {
 		f.body["delete_count"] = float64(doc.DeleteCount)
