@@ -10,6 +10,7 @@
     "connection-cut": false,
     "consumer-age": false,
     "consumer-drill": false,
+    "cutover-operator": false,
     "daemon": false,
     "dispatch": true,
     "dispatch-listener": true,
