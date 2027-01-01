@@ -4006,7 +4006,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It is judged after the claim's transaction has ended, or on that transaction's own connection, because a second connection taken while the first is held can use up the pool.
   A request key keeps the sentence as it was first sent, so a repeat judges the holder again (`withoutHiddenHolder`), and the row of a command bar's plan keeps a fixed sentence instead.
 
-- A reader who may not see the session that holds a claim or a route is told nothing of that session's state (`RouteRoster.hidden`, `internal/dispatch/api/core/issue_route_status.go`).
+- A reader who may not see the session that holds a claim or a route is told nothing of that session's state (`RouteRoster.hides`, `internal/dispatch/api/core/roster_sight.go`).
+  A roster read for a reader who does not see every agent hides each one until the read has asked about those that its answer shows (`SeeAgentsOf`), so a read that leaves the question out shows too little, never too much.
+  The access rule costs by the number of agents that it is asked about, so only an issue list that `route_status` narrows, which picks its issues by their holders, asks about every agent (`SeeEveryAgent`).
   The route reads `no_holder`, the claim reads only whether it can be taken now, and the refusal of a claim gives neither the state nor a time of the session.
   While a project is private, a session that Dispatch has no record of counts as one that the reader may not see, also for the person whose pod it runs in.
   A later `takeable_at` would tell when the session was last seen, so such a reader gets none until the claim can be taken.

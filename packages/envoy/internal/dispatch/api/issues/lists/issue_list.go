@@ -225,7 +225,7 @@ func (s *Server) FinishIssueListing(w http.ResponseWriter, r *http.Request, issu
 		}
 	} else if issueSummariesNeedRoster(issues) {
 		if roster == nil {
-			current := s.RouteRosterOrUnknown(r.Context())
+			current := s.RouteRosterOrUnknown(r.Context(), routesAndClaimsOf(issues)...)
 			roster = &current
 		}
 		now := s.Clock().Now()
@@ -243,6 +243,14 @@ func (s *Server) ShapeComponentsReasons(r *http.Request, rows []displaymodel.Iss
 		ComponentsReasonOf(reader, &rows[index])
 	}
 	reader.Resolve()
+}
+
+func routesAndClaimsOf(issues []displaymodel.IssueSummary) []core.RouteAndClaim {
+	shown := make([]core.RouteAndClaim, len(issues))
+	for index := range issues {
+		shown[index] = core.RouteAndClaimOf(&issues[index])
+	}
+	return shown
 }
 
 func issueSummariesNeedRoster(issues []displaymodel.IssueSummary) bool {

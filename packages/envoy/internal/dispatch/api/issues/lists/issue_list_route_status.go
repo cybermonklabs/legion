@@ -72,8 +72,11 @@ func RouteStatusArgumentOf(roster core.RouteRoster, routeStatus string) ([]byte,
 	return json.Marshal(argument)
 }
 
-func (s *Server) boardClaimRoster(w http.ResponseWriter, r *http.Request) (core.RouteRoster, bool) {
+func (s *Server) boardClaimRoster(w http.ResponseWriter, r *http.Request, routeStatus string) (core.RouteRoster, bool) {
 	roster, err := s.ReadRouteRosterOnArrival(r.Context())
+	if err == nil && routeStatus != "" {
+		roster, err = s.SeeEveryAgent(r.Context(), roster)
+	}
 	switch {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)

@@ -90,7 +90,9 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.enrichIssueListV2(ctx, items, read.known)
+		if !s.enrichIssueListV2(ctx, w, r, items, read.known) {
+			return
+		}
 	} else {
 		var ok bool
 		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inContinuationSnapshot,
@@ -513,7 +515,9 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.enrichIssueListV2(ctx, page.items, nil)
+	if !s.enrichIssueListV2(ctx, w, r, page.items, nil) {
+		return
+	}
 	place := int(token.Place)
 	var link string
 	if end := place + len(page.items); end < page.total {
