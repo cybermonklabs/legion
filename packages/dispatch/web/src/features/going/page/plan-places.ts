@@ -1,4 +1,4 @@
-import { valuesOf } from "../plan-card/plan-edits";
+import { type FieldEdits, shownAfter, valuesOf } from "../plan-card/plan-edits";
 import { inReview, isTicked, type Ticks } from "../plan-card/plan-review";
 import { changesDocument } from "../plan-card/plan-rows";
 import type { ChangePlan, PlanRow } from "../plan-card/run-api";
@@ -13,8 +13,8 @@ const AT_ITEM: Readonly<Record<string, true>> = { claim: true, field: true };
 
 const DOCUMENT_PATH = /^\/api\/v2\/artifacts\/([^/?]+)/u;
 
-function parentOf(row: PlanRow): string | undefined {
-  const parent = valuesOf(row.after).parent;
+function parentOf(row: PlanRow, edit: FieldEdits | undefined): string | undefined {
+  const parent = shownAfter(row, edit).parent;
   return typeof parent === "string" && parent !== "" ? parent : undefined;
 }
 
@@ -24,9 +24,9 @@ function documentOf(row: PlanRow): string | undefined {
   return segment === undefined ? undefined : decodeURIComponent(segment);
 }
 
-export function rowPlace(row: PlanRow): RowPlace | undefined {
+export function rowPlace(row: PlanRow, edit?: FieldEdits): RowPlace | undefined {
   if (row.class === "create_plain") {
-    const parent = parentOf(row);
+    const parent = parentOf(row, edit);
     return parent === undefined
       ? { kind: "project", project: row.item }
       : { kind: "new", under: parent };
