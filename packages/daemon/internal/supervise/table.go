@@ -1898,11 +1898,17 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 
 func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 	// The deadline decides a launch that a restart or a rebuild dropped (launchDropped): a start row waits for it no
-	// more, also when no look at the ended process got an answer.
+	// more, also when no look at the ended process got an answer. A deadline that decides nothing (the read of the task
+	// claim fails, below) keeps the wait.
+	owed := m.bootLookOwed
 	m.bootLookOwed = false
 	if m.launchOverRecordedEnd() && m.deps.TaskClaim != nil && !m.holdsOwnTask() {
 		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
 		if err != nil {
+			// The deadline decides nothing: it tries again after the probe interval, and the claim stays launching over
+			// its ended process. The start row waits on (launchDropped) until the next try decides the launch. A row
+			// that finished now would leave the claim with no start asked when that try queues it for the task roster.
+			m.bootLookOwed = owed
 			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
 			return fmt.Errorf("decide the dropped launch of %s at its registration deadline: %w", m.claim.Token, err)
 		}
