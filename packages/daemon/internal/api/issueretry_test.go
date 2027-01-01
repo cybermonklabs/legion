@@ -18,16 +18,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func stoppedPodsHarness(t *testing.T) (*harness, *[]string) {
+func stoppedPodsHarness(t *testing.T, edit ...func(*Options)) (*harness, *[]string) {
 	t.Helper()
 	h := newHarness(t)
 	woken := &[]string{}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	opts := Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(),
 		Releaser: h.runtime, Trees: h.store, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		WakeTaskIssue: func(_ context.Context, issue string) error { *woken = append(*woken, issue); return nil },
-	}).Handler
+	}
+	for _, change := range edit {
+		change(&opts)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
 	for key, project := range map[string]string{"LEGION-209": testDispatchProject, "LEGION-210": testDispatchProject, "OTHER-7": "OTHER"} {
 		if _, err := h.store.Pool().Exec(h.ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ($1, $1, $2, 'a stopped pod', 'implementing', 1, 'in_progress', $1, 0)`, key, project); err != nil {
@@ -83,28 +87,37 @@ func TestTheControllerLetsTheTriesOfOneIssueOrOfAllItsIssuesGoOn(t *testing.T) {
 		{"an issue that is not stopped", IssueRetryRequest{Issue: "LEGION-211"}, []string{}, []string{"LEGION-209", "LEGION-210", "OTHER-7"}},
 		{"an issue of another project", IssueRetryRequest{Issue: "OTHER-7"}, []string{}, []string{"LEGION-209", "LEGION-210", "OTHER-7"}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			h, woken := stoppedPodsHarness(t)
-			tc.req.GrantID = controllerGrant(t, h).GrantID
+		for _, actor := range []struct {
+			name  string
+			grant func(*harness) string
+		}{
+			{"controller", (*harness).controllerSession},
+			{"operator", func(h *harness) string { return controllerGrant(h.t, h).GrantID }},
+		} {
+			t.Run(tc.name+"/"+actor.name, func(t *testing.T) {
+				t.Parallel()
+				h, woken := stoppedPodsHarness(t)
+				req := tc.req
+				req.GrantID = actor.grant(h)
 
-			recorder := askIssueRetry(h, tc.req)
+				recorder := askIssueRetry(h, req)
 
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("the retry = %d, want 200; body %s", recorder.Code, recorder.Body)
-			}
-			var got IssueRetryResponse
-			decodeInto(t, recorder, &got)
-			if got.Issues == nil || !slices.Equal(got.Issues, tc.goOn) {
-				t.Errorf("the answer names %#v, want %v", got.Issues, tc.goOn)
-			}
-			if stopped := podsStopped(t, h); !slices.Equal(stopped, tc.stay) {
-				t.Errorf("%v stay stopped, want %v", stopped, tc.stay)
-			}
-			if !slices.Equal(*woken, tc.goOn) {
-				t.Errorf("the tasks of %v were read again, want those of %v", *woken, tc.goOn)
-			}
-		})
+				if recorder.Code != http.StatusOK {
+					t.Fatalf("the retry = %d, want 200; body %s", recorder.Code, recorder.Body)
+				}
+				var got IssueRetryResponse
+				decodeInto(t, recorder, &got)
+				if got.Issues == nil || !slices.Equal(got.Issues, tc.goOn) {
+					t.Errorf("the answer names %#v, want %v", got.Issues, tc.goOn)
+				}
+				if stopped := podsStopped(t, h); !slices.Equal(stopped, tc.stay) {
+					t.Errorf("%v stay stopped, want %v", stopped, tc.stay)
+				}
+				if !slices.Equal(*woken, tc.goOn) {
+					t.Errorf("the tasks of %v were read again, want those of %v", *woken, tc.goOn)
+				}
+			})
+		}
 	}
 }
 
