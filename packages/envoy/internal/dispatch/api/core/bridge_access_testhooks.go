@@ -7,8 +7,6 @@ import (
 
 	"sync"
 
-	"time"
-
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -21,21 +19,15 @@ const AskReadersForTest = askReaders
 
 const AuthHeaderForTest = authHeader
 
-func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
-
 type AuthTimeFieldsForTest struct {
 	Seconds *metrics.Histogram
 }
-
-type AuthTimeKeyForTest = AuthTimeKey
 
 var AuthTimeNameForTest = (*AuthTime).Name
 
 var AuthTimeObserveForTest = (*AuthTime).Observe
 
 var AuthTimeSpanForTest = (*AuthTime).Span
-
-func AuthTimeSpentForTest(v *AuthTime) time.Duration { return v.spent }
 
 var AuthTimeStartForTest = (*AuthTime).Start
 
@@ -61,7 +53,6 @@ const CredentialSharedTokenForTest = credentialSharedToken
 
 const CredentialSignInForTest = CredentialSignIn
 
-var DetachedFromForTest = DetachedFrom
 var ErrCredentialExpiredForTest = ErrCredentialExpired
 
 type ForeignChildOpenErrorForTest = ForeignChildOpenError
@@ -166,6 +157,8 @@ func SessionMoveCurrentSandboxForTest(v *sessionMoveCurrent) string { return v.S
 
 type SessionRecordsForTest = sessionRecords
 
+var ServerLookUpPersonalTokenForTest = (*Server).lookUpPersonalToken
+
 var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 
 func SessionRecordsItemsForTest(v *sessionRecords) map[string]*list.Element { return v.items }
@@ -215,3 +208,8 @@ var WithoutAuthTimeForTest = WithoutAuthTime
 var WriteBlockedByForTest = writeBlockedBy
 
 type WriteScopeForTest = writeScope
+
+// What the tests of access alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+type DefineInputForTest = DefineInput

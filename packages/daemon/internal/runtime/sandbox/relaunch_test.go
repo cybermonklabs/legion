@@ -33,8 +33,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
@@ -431,7 +433,7 @@ func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: reviewer, Exempt: true})
 	after := machine.Claim()
 	if err == nil || !strings.Contains(after.LastStartFailure, "still runs roles") ||
-		after.State != supervise.StateFailed || after.Budgets.LaunchFailures != 3 || clock.fire != nil {
+		after.State != supervise.StateExhausted || after.Budgets.LaunchFailures != 3 || clock.fire != nil {
 		t.Errorf("stale start = %v; state = %s, launch failures = %d, probe armed = %t, last failure = %q; want a charged refusal and no launch probe",
 			err, after.State, after.Budgets.LaunchFailures, clock.fire != nil, after.LastStartFailure)
 	}
@@ -1239,7 +1241,7 @@ func TestAResumeIntoAKeptPodRecordedAtAnotherContractInstallsThePinnedPair(t *te
 				script = agent[2]
 			}
 			slot, _ := spec.Claim.Slot()
-			_, installed := pluginRoots(pluginGenDir(roleStateHome(slot), spec.Generation))
+			_, installed := pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(slot)), spec.Generation))
 			if tc.installs == nil {
 				if strings.Contains(script, runtime.PiLegionPackage+"@") || slices.Contains(agent, installed) {
 					t.Fatalf("the start %q installs a plugin pair, want none", agent)
@@ -1249,7 +1251,7 @@ func TestAResumeIntoAKeptPodRecordedAtAnotherContractInstallsThePinnedPair(t *te
 				}
 				return
 			}
-			for _, source := range []string{bunSpec(runtime.PiLegionPackage, tc.installs.PiLegion), bunSpec(runtime.PiEnvoyPackage, tc.installs.PiEnvoy)} {
+			for _, source := range []string{runtime.PiLegionPackage + "@" + tc.installs.PiLegion, runtime.PiEnvoyPackage + "@" + tc.installs.PiEnvoy} {
 				if !strings.Contains(script, source) {
 					t.Errorf("the start's install names no %s, want the pair %+v installed:\n%s", source, *tc.installs, script)
 				}
@@ -1822,8 +1824,8 @@ func TestAFailedLauncherBindingReadNeverLeavesASupervisedRoleChildRunning(t *tes
 	if err == nil || !strings.Contains(err.Error(), "read its pod's launcher bindings") {
 		t.Fatalf("StaleAddress = %v, want the binding-read failure", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-		t.Fatalf("claim after the persistent failures = %+v, want failed with three launch failures and no locator", got)
+	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+		t.Fatalf("claim after the persistent failures = %+v, want exhausted with three launch failures and no locator", got)
 	}
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
@@ -1832,8 +1834,8 @@ func TestAFailedLauncherBindingReadNeverLeavesASupervisedRoleChildRunning(t *tes
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
-	if stored := store.claim; stored.State != supervise.StateFailed || stored.Locator != nil {
-		t.Errorf("stored claim after failure = %+v, want failed with no locator", stored)
+	if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
+		t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 	}
 }
 
@@ -1906,8 +1908,8 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 				if err == nil || !strings.Contains(err.Error(), tc.err) {
 					t.Fatalf("relaunch = %v, want %q", err, tc.err)
 				}
-				if got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-					t.Fatalf("claim after the relaunch = %+v, want failed with three launch failures", got)
+				if got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+					t.Fatalf("claim after the relaunch = %+v, want exhausted with three launch failures", got)
 				}
 			}
 			if n := refused.Load(); !tc.refused(n) {
@@ -1948,8 +1950,8 @@ func TestAPrepareRefusalOnResumeNeverLeavesASupervisedRoleChildRunning(t *testin
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("StaleAddress = %v, want the prepare refusal %q", err, tc.want)
 			}
-			if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-				t.Fatalf("claim after the persistent prepare refusal = %+v, want failed with three launch failures and no locator", got)
+			if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+				t.Fatalf("claim after the persistent prepare refusal = %+v, want exhausted with three launch failures and no locator", got)
 			}
 			if recorded, found := g.r.recorded(spec.Claim); found {
 				t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
@@ -1958,8 +1960,8 @@ func TestAPrepareRefusalOnResumeNeverLeavesASupervisedRoleChildRunning(t *testin
 			if !connected || state.Child != nil {
 				t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 			}
-			if stored := store.claim; stored.State != supervise.StateFailed || stored.Locator != nil {
-				t.Errorf("stored claim after failure = %+v, want failed with no locator", stored)
+			if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
+				t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 			}
 		})
 	}
@@ -1978,8 +1980,8 @@ func TestASpecBuilderRefusalOnResumeNeverLeavesASupervisedRoleChildRunning(t *te
 	if err == nil || !strings.Contains(err.Error(), "build the launch") {
 		t.Fatalf("StaleAddress = %v, want the Spec-builder refusal", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-		t.Fatalf("claim after the persistent Spec refusal = %+v, want failed with three launch failures and no locator", got)
+	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+		t.Fatalf("claim after the persistent Spec refusal = %+v, want exhausted with three launch failures and no locator", got)
 	}
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
@@ -1988,8 +1990,8 @@ func TestASpecBuilderRefusalOnResumeNeverLeavesASupervisedRoleChildRunning(t *te
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
-	if stored := store.claim; stored.State != supervise.StateFailed || stored.Locator != nil {
-		t.Errorf("stored claim after failure = %+v, want failed with no locator", stored)
+	if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
+		t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 	}
 }
 
@@ -2025,8 +2027,8 @@ func TestASpawnRefusalForAnUnregisteredClaimNeverLeavesItsChildRunning(t *testin
 	if err == nil || !strings.Contains(err.Error(), "read its pod's launcher bindings") {
 		t.Fatalf("StaleAddress = %v, want the binding-read failure", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-		t.Fatalf("claim after the persistent Spawn refusal = %+v, want failed with three launch failures and no locator", got)
+	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+		t.Fatalf("claim after the persistent Spawn refusal = %+v, want exhausted with three launch failures and no locator", got)
 	}
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
@@ -2035,8 +2037,8 @@ func TestASpawnRefusalForAnUnregisteredClaimNeverLeavesItsChildRunning(t *testin
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
-	if stored := store.claim; stored.State != supervise.StateFailed || stored.Locator != nil {
-		t.Errorf("stored claim after failure = %+v, want failed with no locator", stored)
+	if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
+		t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 	}
 }
 

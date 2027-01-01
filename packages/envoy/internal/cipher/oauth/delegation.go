@@ -13,14 +13,15 @@ import (
 
 	"authelia.com/provider/oauth2"
 	"authelia.com/provider/oauth2/compose"
+	hoauth2 "authelia.com/provider/oauth2/handler/oauth2"
 	"authelia.com/provider/oauth2/handler/rfc8693"
 
-	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 const delegationLifetime = 15 * time.Minute
@@ -73,7 +74,13 @@ type exchangeAccessTokenHandler struct {
 }
 
 func exchangeAccessTokenTypeFactory(config oauth2.Configurator, storage, strategy any) any {
-	return &exchangeAccessTokenHandler{compose.RFC8693AccessTokenTypeFactory(config, storage, strategy).(*rfc8693.AccessTokenTypeHandler)}
+	handler := compose.RFC8693AccessTokenTypeFactory(config, storage, strategy).(*rfc8693.AccessTokenTypeHandler)
+	now := strategy.(*codeStrategy).accessTokenNow
+	if now == nil {
+		return &exchangeAccessTokenHandler{handler}
+	}
+	handler.CoreStrategy = accessTokenExchangeStrategy{CoreStrategy: handler.CoreStrategy, now: now, lifespan: handler.AccessTokenLifespan}
+	return &accessTokenExchangeHandler{exchangeAccessTokenHandler: &exchangeAccessTokenHandler{handler}, now: now}
 }
 
 func (h *exchangeAccessTokenHandler) HandleTokenEndpointRequest(ctx context.Context, request oauth2.AccessRequester) error {
@@ -82,6 +89,26 @@ func (h *exchangeAccessTokenHandler) HandleTokenEndpointRequest(ctx context.Cont
 		return oauth2.ErrInvalidRequest.WithHint("An access-token actor is accepted only beside a registered-session subject.")
 	}
 	return h.AccessTokenTypeHandler.HandleTokenEndpointRequest(ctx, request)
+}
+
+type accessTokenExchangeStrategy struct {
+	hoauth2.CoreStrategy
+	now      func() time.Time
+	lifespan time.Duration
+}
+
+func (s accessTokenExchangeStrategy) GenerateAccessToken(ctx context.Context, request oauth2.Requester) (string, string, error) {
+	request.GetSession().SetExpiresAt(oauth2.AccessToken, s.now().UTC().Add(s.lifespan))
+	return s.CoreStrategy.GenerateAccessToken(ctx, request)
+}
+
+type accessTokenExchangeHandler struct {
+	*exchangeAccessTokenHandler
+	now func() time.Time
+}
+
+func (h *accessTokenExchangeHandler) PopulateTokenEndpointResponse(ctx context.Context, request oauth2.AccessRequester, response oauth2.AccessResponder) error {
+	return h.exchangeAccessTokenHandler.PopulateTokenEndpointResponse(ctx, request, accessTokenResponder{AccessResponder: response, request: request, now: h.now})
 }
 
 type registeredSessionHandler struct {
@@ -154,7 +181,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	session.Decided = oauthwire.Claims{
 		Session: name, Person: subject.Person, Service: service,
 		ProjectScope: oauthwire.ProjectScopeDelegated, Projects: []string{entry.Project},
-		Introspectors: h.introspectorsOf(principal),
+		Introspectors: h.introspectorsOf(principal), LegionOwner: legionOwner(h.registry, token.subject),
 	}
 	session.SetClaims(session.Decided)
 	request.SetSession(session)
@@ -223,8 +250,8 @@ func delegationDaemon(registry *identity.Registry, token delegationActorToken) (
 	if !prefixed || account == "" || registry.PodPrincipal(account) != principal {
 		return exchange.Listing{}, "", false
 	}
-	entry, listed := registry.Policy().Listed(principal)
-	if !listed || entry.Project == "" || string(entry.Session) != oauthwire.LegionDaemonSessionPrefix+entry.Project || entry.Job.Listed() {
+	entry, ok = legionDaemonEntry(registry, principal)
+	if !ok {
 		return exchange.Listing{}, "", false
 	}
 	claims := token.claims
@@ -240,6 +267,19 @@ func delegationDaemon(registry *identity.Registry, token delegationActorToken) (
 		return exchange.Listing{}, "", false
 	}
 	return entry, account, true
+}
+
+func legionDaemonEntry(registry *identity.Registry, principal string) (exchange.Listing, bool) {
+	entry, listed := registry.Policy().Listed(principal)
+	return entry, listed && entry.Project != "" && string(entry.Session) == oauthwire.LegionDaemonSessionPrefix+entry.Project && !entry.Job.Listed()
+}
+
+func legionOwner(registry *identity.Registry, daemon string) string {
+	entry, ok := legionDaemonEntry(registry, daemon)
+	if !ok {
+		return ""
+	}
+	return "legion-" + legionclaim.ProjectToken(entry.Project)
 }
 
 func (p *Provider) delegationActor(ctx context.Context, token string) (oauth2.AccessRequester, error) {
@@ -260,7 +300,7 @@ func (p *Provider) delegationActor(ctx context.Context, token string) (oauth2.Ac
 }
 
 func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
-	ctx := accesscount.Track(r.Context())
+	ctx := r.Context()
 	actor, err := p.delegationActor(ctx, r.PostForm.Get("actor_token"))
 	if err != nil {
 		p.writeDelegationError(w, r, nil, nil, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
@@ -301,7 +341,6 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithDebug("The registered-session handler made no delegation decision."))
 		return
 	}
-	expectProjects(ctx, session.Decided.Projects)
 	if err := p.heldRefusal(ctx, session.Decided.Person); err != nil {
 		if refused := oauth2.ErrorToRFC6749Error(err); refused.ErrorField == oauthwire.MembershipHeld {
 			err = delegationRefusal(oauthwire.DelegationSubjectHeld, refused.GetDescription())
@@ -318,28 +357,17 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
-	if err := p.beforeSessionUse(ctx, func(tx context.Context) error {
-		_, _, err := p.claimDelegatedSession(tx, session, p.exchange.lifetimeClock().Now().Add(p.accessLifetime))
-		return err
-	}); err != nil {
-		p.writeDelegationError(w, r, request, actor, true, err)
-		return
-	}
-	useNumber, err := p.tellSessionUse(ctx, session.Principal, session.Decided, request.GetRequestedAt())
-	if err != nil {
-		p.writeDelegationError(w, r, request, actor, true, err)
-		return
-	}
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
 	}
-	defer func() { _ = p.store.Rollback(txCtx) }()
-	if err := p.holdAccess(txCtx, session.Decided); err != nil {
-		p.writeDelegationError(w, r, request, actor, true, err)
-		return
-	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = p.store.Rollback(txCtx)
+		}
+	}()
 	if err := p.store.LockDelegationActor(txCtx, p.strategy.AccessTokenSignature(ctx, r.PostForm.Get("actor_token"))); err != nil {
 		if errors.Is(err, oauth2.ErrNotFound) {
 			err = delegationRefusal(oauthwire.DelegationActorNotADaemon, "The actor's own Legion daemon token is no longer live.")
@@ -365,25 +393,22 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	take, fixed, err := p.claimDelegatedSession(txCtx, session, session.GetExpiresAt(oauth2.AccessToken))
+	take, fixed, err := p.claimSession(txCtx, session, session.Decided, "", "", "", false)
 	if err != nil {
+		if errors.Is(err, oauthstore.ErrSessionHeld) {
+			err = delegationRefusal(oauthwire.DelegationSubjectNameHeld, "The subject session name is held or reserved by another principal under the ordinary session-name claim rule.")
+		}
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	if err := p.commitSessionUse(ctx, txCtx, session.Decided.Session, useNumber); err != nil {
-		p.writeDelegationError(w, r, request, actor, true, err)
+	if err := p.store.Commit(txCtx); err != nil {
+		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
 	}
-	logSessionClaim(session.Decided.Session, session.Principal, session.Registrar, take, fixed)
+	committed = true
+	logSessionClaim(session.Decided.Session, session.Principal, session.Registrar, "", take, fixed)
+	stateAuthority(response, request, session.Decided)
 	p.oauth.WriteAccessResponse(ctx, w, request, response)
-}
-
-func (p *Provider) claimDelegatedSession(ctx context.Context, session *oauthstore.ExchangeSession, expires time.Time) (oauthstore.SessionTake, bool, error) {
-	take, fixed, err := p.claimSession(ctx, session, session.Decided.Session, "", "", "", false, expires)
-	if errors.Is(err, oauthstore.ErrSessionHeld) {
-		err = delegationRefusal(oauthwire.DelegationSubjectNameHeld, "The subject session name is held or reserved by another principal under the ordinary session-name claim rule.")
-	}
-	return take, fixed, err
 }
 
 // delegationActorName is the name a delegation refusal's line gives its actor once the request's

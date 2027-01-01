@@ -1,0 +1,12 @@
+# nats-mailrules-base-ceiling-discards-boundary: a base exactly one million above a known number is discarded.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheListBaseCeilingUsesEveryKnownCurrentLogNumber
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -126,5 +126,5 @@
+-	if base.LogSeq > highest && base.LogSeq-highest > 1000000 {
++	if base.LogSeq > highest && base.LogSeq-highest >= 1000000 {
+ 		return nil, true
+ 	}
+ 	return base, false
+ }

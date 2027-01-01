@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -237,7 +237,7 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 		}
 		authors := testserver.AuthorOpenAsks(t, handler, author)
 		ctx, now := testwait.Context(t), time.Now()
-		pairs, err := api.WaitingPairs(ctx, database.Pool, []string{"alice", "bob"}, now)
+		pairs, err := platform.WaitingPairs(ctx, database.Pool, []string{"alice", "bob"}, now)
 		if err != nil {
 			t.Fatalf("read the sender's waiting pairs: %v", err)
 		}
@@ -261,7 +261,7 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 			if got := sender[askID]; got != want {
 				t.Errorf("the sender's read of %s gives %q, want %q", askID, got, want)
 			}
-			got, err := api.AskWaitsOn(ctx, database.Pool, askID, person, now)
+			got, err := platform.AskWaitsOn(ctx, database.Pool, askID, person, now)
 			if err != nil || got != (want != "") {
 				t.Errorf("the sender's recheck of %s for %s = %t, %v; want %t, nil", askID, person, got, err, want != "")
 			}
@@ -321,8 +321,8 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 	})
 
 	t.Run("a question handed on keeps its person when the project's default moves", func(t *testing.T) {
-		if moved := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/WAITS/default-assignee",
-			map[string]any{"assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
+		if moved := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/WAITS",
+			map[string]any{"default_assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
 			t.Fatalf("move WAITS's default to bob: status=%d body=%s", moved.Code, moved.Body.String())
 		}
 		if named := personTheInboxNames(t, handler, documentUnhanded); named != "bob" {

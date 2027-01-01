@@ -28,18 +28,28 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		return a.storePlan(ctx, request, holders)
 	}, ErrPlanClaimContended)
 	if err != nil {
-		var refused *apirefusal.AgentRefusal
-		var invalid goingplan.Refusal
-		switch {
-		case errors.As(err, &refused):
-			return agentwire.CallAnswer{}, refused
-		case errors.As(err, &invalid):
-			return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallRefused, "%v", err)
-		default:
-			return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
-		}
+		return agentwire.CallAnswer{}, a.planCallRefusal(request.Run, err)
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
+}
+
+func (a *AgentListener) planCallRefusal(run string, err error) *apirefusal.AgentRefusal {
+	if refused, ok := errors.AsType[*apirefusal.AgentRefusal](err); ok {
+		return refused
+	}
+	words, failed := a.planWords(run, err)
+	if failed != nil {
+		return failed
+	}
+	return GoingAgentRefusal(apicode.AgentCallRefused, "%s", words)
+}
+
+// planWords is err's text where a plan wrote the whole of it, else the worker error in its place.
+func (a *AgentListener) planWords(run string, err error) (string, *apirefusal.AgentRefusal) {
+	if words, own := goingplan.RefusalText(err); own {
+		return words, nil
+	}
+	return "", a.S.GoingWorkerError(agentwire.CallCall, run, err)
 }
 
 func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallRequest, holders map[string]PlanHolder) ([]byte, error) {
@@ -56,7 +66,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 			return 0, refused
 		}
 		login := model.CanonicalLogin(caller.Actor.ID)
-		run, err := goingrun.Read(ctx, tx, request.Run, login)
+		run, err := goingrun.ReadLeased(ctx, tx, request.Run, login)
 		if err != nil {
 			return 0, err
 		}

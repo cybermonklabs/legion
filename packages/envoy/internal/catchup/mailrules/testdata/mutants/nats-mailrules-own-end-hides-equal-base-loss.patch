@@ -1,0 +1,14 @@
+# nats-mailrules-own-end-hides-equal-base-loss: an own end hides the equal base's lost writing.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnEqualLostBaseBeforeAnOwnEndNotesAGapThenNoList/session_end
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -134,7 +134,7 @@
+ 			out.BaseLost = true
+ 		}
+ 	}
+-	if base != nil && entry != nil && base.LogSeq == number && f.BaseWrite != listWriteName(*entry) {
++	if base != nil && entry != nil && base.LogSeq == number && f.BaseWrite != listWriteName(*entry) && listCounts(entry) {
+ 		out.BaseLost = true
+ 	}
+ 	if base != nil && base.LogSeq < number {

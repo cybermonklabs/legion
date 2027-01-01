@@ -106,7 +106,7 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 			}
 			question := post("Is step one right?", "s2")
 			testserver.SettledCommentDeliveries(t, database, question.ID)
-			replied := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+question.ID+"/reply", map[string]any{
+			replied := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+question.ID+"/replies", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 1, "body": "Step one is right.",
 			})
 			if replied.Code != http.StatusCreated {
@@ -114,7 +114,7 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 			}
 			answer := apitest.DecodeBody[model.Comment](t, replied).ID
 			body := "Step one is right. [planner](dispatch://agent/s1) wrote it."
-			edited := apitest.BearerRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+answer,
+			edited := apitest.BearerRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+answer,
 				map[string]any{"actor": map[string]any{"kind": "session", "id": "s2"}, "body": body})
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit the answer: status=%d body=%s", edited.Code, edited.Body.String())
@@ -133,7 +133,7 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 				}
 			}
 
-			retried := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+answer+"/deliveries",
+			retried := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+answer+"/deliveries",
 				map[string]any{"delivery": "steer"}, "alice")
 			if retried.Code != http.StatusCreated {
 				t.Fatalf("retry the added mention: status=%d body=%s, want 201", retried.Code, retried.Body.String())

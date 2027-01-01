@@ -1,7 +1,7 @@
-import { readdir, readFile } from "node:fs/promises"
+import { open, readdir, readFile } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import type { AgentStreamHistoryPage } from "@legion/contracts"
-import { messageFor } from "@legion/envoy-client/errors"
+import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream"
 import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children"
 import type { ClaudeAgentStream } from "./agent-stream-claude"
@@ -74,6 +74,36 @@ export async function readClaudeChildCalls(
     if (typeof toolUseId === "string" && toolUseId !== "") calls.push([agentId, toolUseId])
   }
   return calls
+}
+
+export async function readClaudeChildRows(
+  transcript: string,
+  agentId: string,
+  row: (row: Fields) => void,
+): Promise<void> {
+  const path = claudeChildTranscript(transcript, agentId)
+  const file =
+    path === undefined
+      ? undefined
+      : await open(path).catch((error: unknown) => {
+          if (hasErrnoCode(error, "ENOENT")) return undefined
+          throw error
+        })
+  if (file === undefined) return
+  try {
+    for await (const line of file.readLines()) {
+      let raw: unknown
+      try {
+        raw = JSON.parse(line)
+      } catch {
+        continue
+      }
+      const read = fields(raw)
+      if (read !== undefined) row(read)
+    }
+  } finally {
+    await file.close()
+  }
 }
 
 export function followClaudeChild(options: ClaudeChildOptions): ChildFollower {

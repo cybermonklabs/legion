@@ -1,0 +1,25 @@
+kind: Fixed
+body: >-
+  The owning architect can now withdraw an `unmerged_head` reason when Dispatch shows each
+  pull request of the reason's commit closed without a merge, under each name it has had, and
+  shows the commit of each other open or merged pull request of the issue. A pull request of the commit
+  is one whose head is the commit, one an attempt of the reason's task reported with it, or one
+  a run of that task named at it. The state comes from Dispatch alone: the daemon's own pull
+  request rows only tie a pull request to the commit. Before, the daemon refused every such
+  withdrawal with `DEFECT_HEAD_NOT_MERGED`, so an issue whose commit belonged to a pull request
+  closed on purpose stayed in verifying: each session's done of it was set back. The reason
+  stays on record, withdrawn with the architect's words. The daemon still refuses while such a
+  pull request is open or merged under any of its names, when Dispatch shows no state for one,
+  when no record names one, or while another open or merged pull request of the issue may hold
+  the commit, and the refusal says which. A reason whose commit a merge was proved to hold is
+  refused `DEFECT_IN_MERGED_CHANGE`. When Dispatch cannot be read, the withdrawal answers
+  `502 DISPATCH_READ_FAILED` and changes nothing. The daemon reads the defect and Dispatch only
+  for the architect that owns the issue: another architect is refused `DEFECT_WITHDRAW_NOT_OWNER`
+  whatever Dispatch answers. For the owning architect, `DEFECT_NOT_FOUND`
+  now names the ID and kind of each open defect of the issue, with the task and commit of a live
+  `unmerged_head` reason, instead of pointing to `closeWait` and close-wait.md, which the daemon
+  no longer fills. A defect ID that is no positive number is checked for ownership as any other,
+  so an architect that does not own the issue is refused `DEFECT_WITHDRAW_NOT_OWNER`.
+time: 2026-12-31T15:13:39Z
+custom:
+    Issue: SAMI-1

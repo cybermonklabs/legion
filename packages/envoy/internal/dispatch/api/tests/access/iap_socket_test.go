@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -76,7 +77,7 @@ func TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires(t *testing.T
 		t.Fatalf("a reopen that carried the expired assertion again was refused %d, want 401", status)
 	}
 	reopened := rig.DialBuild(t, "dev", iap.Assertion(t, judged.Now().Add(9*time.Minute)))
-	reopened.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
+	reopened.Send(t, access.LiveUnsubscribe{Type: "unsubscribe"})
 	reopened.Refusal(t, "", "INVALID_FRAME")
 }
 
@@ -238,7 +239,7 @@ func newIAPDocumentRig(t *testing.T, check time.Duration, clk, judged clock.Cloc
 		mux.ServeHTTP(response, request)
 		return response
 	}
-	if response := viaIAP(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
+	if response := viaIAP(http.MethodPost, "/api/v2/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
 	created := viaIAP(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Live document", "spec": "The spec."})

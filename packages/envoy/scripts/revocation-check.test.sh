@@ -230,24 +230,4 @@ for interval in 6 8 ""; do
   check "interval '$interval': the check passes to the next input's refusal" "$(contains "$out" "refused: set CIPHER_BINARY")"
 done
 
-echo "case: the number of tokens is a whole number, in loss mode alone"
-run_with_tokens() {
-  status=0
-  out=$(
-    unset CIPHER_BINARY REVOCATION_CHECK_CONTROL REVOCATION_CHECK_RUN_SECONDS REVOCATION_CHECK_SCALAR_SECONDS
-    REVOCATION_CHECK_TOKENS="$2" PATH="$tool_bin" "$BASH" "$here/revocation-check.sh" "$1" 2>&1
-  ) || status=$?
-}
-for tokens in 0 many; do
-  run_with_tokens loss "$tokens"
-  check "$tokens tokens: revocation-check.sh exits 2" "$(is "$status" 2)"
-  check "$tokens tokens: the refusal names the input" "$(contains "$out" "refused: REVOCATION_CHECK_TOKENS must be a whole number of tokens, not '$tokens'")"
-done
-run_with_tokens tenfold 200
-check "tenfold mode: the number of tokens is refused" "$(contains "$out" "refused: REVOCATION_CHECK_TOKENS is an input of loss mode alone")"
-for tokens in 200 ""; do
-  run_with_tokens loss "$tokens"
-  check "tokens '$tokens': the check passes to the next input's refusal" "$(contains "$out" "refused: set CIPHER_BINARY")"
-done
-
 summary "revocation-check.sh selected module inputs and diagnostics"

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const uncheckedIdentityAnswer = `{"code":"identity_unchecked","error":"this identity token could not be checked; try again in a minute"}`
@@ -128,7 +130,7 @@ func TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry(t *testing.T) {
 		t.Run("Retry-After: "+retryAfter, func(t *testing.T) {
 			stand := &uncheckedListener{unchecked: 1 << 30, body: uncheckedIdentityAnswer, retryAfter: retryAfter}
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				time.Sleep(time.Second)
+				testwait.Span(t, time.Second, "each answer takes time of the call's window, so a client that tries again until the window's end is seen in the time the call took")
 				stand.serve(w, r)
 			}))
 			t.Cleanup(listener.Close)

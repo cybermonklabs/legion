@@ -201,7 +201,6 @@ export const SUCCESS_TEXT = THEME_COLORS.success;
 export const SUCCESS_HOVER_TEXT = THEME_COLORS["success-hover"];
 
 export const dangerHoverText = "hover:text-danger-hover";
-export const dangerHoverBorder = "hover:border-danger-hover-line";
 export const successText = "text-success";
 export const hoverToDangerText = "hover:text-danger";
 
@@ -782,7 +781,7 @@ export const pageRowActs =
   "flex min-w-0 flex-wrap items-center gap-x-4 text-xs leading-6 font-medium text-page-muted";
 export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
-  "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
+  "relative -ml-1 before:absolute before:inset-0 before:rounded-md hover:before:bg-page-waiting-tint any-pointer-coarse:before:inset-y-1 md:any-pointer-coarse:before:inset-y-2 has-aria-pressed:font-semibold has-aria-pressed:text-page-ink has-aria-pressed:before:bg-page-waiting-tint";
 
 export const pageMenu =
   "min-w-[260px]! rounded-[10px]! border-page-hair! p-1.5! shadow-[0_12px_30px_var(--color-menu-shadow)]!";
@@ -871,6 +870,7 @@ registerText(
   pageColor("page-ink"),
   pageColor("page-waiting-tint")
 );
+registerText("danger text on page-paper", DANGER_TEXT, pageColor("page-paper"));
 registerText(
   "page-waiting-text text on page-paper",
   pageColor("page-waiting-text"),

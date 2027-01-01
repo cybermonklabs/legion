@@ -5,6 +5,7 @@ _API = "../envoy/internal/dispatch/api/testdata/"
 _STYLES = ["web/src/styles.css"]
 
 WEB_WIDE_READS = {
+    "web/src/__tests__/v2-write-keys.test.ts": ["web/src/", "../contracts/schemas/dispatch-openapi-v2/paths/"],
     "web/src/features/shell/keymap.test.ts": ["web/src/", "../proof-editor/src/"],
     "web/src/theme/no-raw-colors.test.ts": ["web/src/"],
     "web/src/theme/text-on-background.test.ts": ["web/src/"],
@@ -48,6 +49,13 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/refs/head-refs.test.ts": ["../envoy/internal/dispatch/text/testdata/head-refs.json"],
     "web/src/features/refs/referenced-by-source-keys.test.ts": [
         "../envoy/internal/dispatch/refs/testdata/referenced-by-source-shapes.json",
+    ],
+    "web/src/first-route.test.ts": [
+        "web/src/features/refs/markdown-engine-code.ts",
+        "web/src/first-route.ts",
+        "web/src/main.tsx",
+        "web/src/route-data.ts",
+        "web/src/route-loaders.ts",
     ],
     "web/src/precompressed-assets.test.ts": [],
     "web/src/precompressed-assets.ts": [],

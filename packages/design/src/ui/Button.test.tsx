@@ -1,6 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Button, type ButtonProps } from "./Button";
+import { CONTROL_TARGET } from "./control-size";
 import { TooltipsOff } from "./TooltipsOff";
 
 test("a button is a native button of type button that runs its press", () => {
@@ -12,10 +13,22 @@ test("a button is a native button of type button that runs its press", () => {
   expect(press).toHaveBeenCalledTimes(1);
 });
 
-test("a small secondary button keeps the native focus outline", () => {
+// If this test fails because it is brittle, delete it.
+test("a compact secondary button keeps the narrow-screen target and the shared focus ring", () => {
+  render(<Button variant="secondary-compact">Stop</Button>);
+  const button = screen.getByRole("button", { name: "Stop" });
+  expect(button.className).toBe(
+    `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled`
+  );
+  expect(button.hasAttribute("data-design-focus")).toBe(true);
+});
+
+test("a small secondary button takes the shared target and focus ring, and keeps its label on one line", () => {
   render(<Button variant="secondary-small">Details</Button>);
   const button = screen.getByRole("button", { name: "Details" });
-  expect(button.hasAttribute("data-design-focus")).toBe(false);
+  expect(button.hasAttribute("data-design-focus")).toBe(true);
+  expect(button.className).toContain(CONTROL_TARGET);
+  expect(button.className).toContain("whitespace-nowrap");
 });
 
 test.each(["success", "danger"] as const)(
@@ -250,6 +263,66 @@ test("a button draws its icon before its label, hidden from assistive technology
   const icon = button.firstElementChild;
   expect(icon?.getAttribute("data-icon")).toBe("order");
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
+});
+
+test("a button draws a count after its label, with the number's text, the unit and the marks it is given, and its label as a text of its own", () => {
+  render(
+    <Button count={{ marks: { "data-rows-left": "" }, unit: "left", value: "1234" }}>
+      Show the next five
+    </Button>
+  );
+  const button = screen.getByRole("button", { name: "Show the next five · 1234 left" });
+  expect(button.querySelector("[data-rows-left]")?.textContent).toBe("1234");
+  expect([...(button.firstElementChild?.childNodes ?? [])].map((one) => one.textContent)).toEqual([
+    "Show the next five",
+    " · ",
+    "1234",
+    " left",
+  ]);
+});
+
+test("a link button takes a second line in a narrow place only where it is told to wrap", () => {
+  const { rerender } = render(<Button variant="link">Show more</Button>);
+  const words = () => [...screen.getByRole("button", { name: "Show more" }).classList];
+  expect(words()).toEqual(expect.arrayContaining(["shrink-0", "whitespace-nowrap"]));
+  rerender(
+    <Button variant="link" wrap>
+      Show more
+    </Button>
+  );
+  expect(words()).toEqual(
+    expect.arrayContaining([
+      "min-w-min",
+      "text-left",
+      "any-pointer-coarse:before:min-h-[min(44px,2.75rem)]",
+    ])
+  );
+  expect(words()).not.toContain("shrink-0");
+  expect(words()).not.toContain("whitespace-nowrap");
+});
+
+test("a small button breaks its words in a narrow place only where it is told to wrap", () => {
+  const { rerender } = render(<Button variant="secondary-small">Show the next 20</Button>);
+  const words = () => [...screen.getByRole("button", { name: "Show the next 20" }).classList];
+  const fits = ["min-w-6", "shrink-0", "whitespace-nowrap"];
+  expect(words()).toEqual(expect.arrayContaining(fits));
+  rerender(
+    <Button variant="secondary-small" wrap>
+      Show the next 20
+    </Button>
+  );
+  expect(words()).toEqual(expect.arrayContaining(["min-w-0", "max-w-full", "wrap-anywhere"]));
+  expect(words().filter((word) => fits.includes(word))).toEqual([]);
+  expect(words()).toContain("any-pointer-coarse:before:min-h-[min(44px,2.75rem)]");
+});
+
+test("a button draws a count before its label where the words start with it", () => {
+  render(
+    <Button count={{ place: "before", value: "1,234" }} variant="link">
+      more rows below
+    </Button>
+  );
+  expect(screen.getByRole("button", { name: "1,234 more rows below" })).toBeTruthy();
 });
 
 test("a compact secondary button with a name draws its icon alone, in its own look", () => {
