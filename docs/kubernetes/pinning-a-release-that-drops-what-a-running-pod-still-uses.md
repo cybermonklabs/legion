@@ -356,11 +356,14 @@ Before rolling back to a release without the `design-gate-overdue` notice, take 
 While the project is paused the daemon reads no arm, and after a pause each arm counts its time from no earlier than the end of the latest pause ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 With or without a pause, the first arm counts no time in which the architect's launch waits in the wake pacing; the third counts such time only while no turn of the architect has confirmed its entry's task, and after a pause none before the architect's agent is up again.
 
-Store migration 20261113181500_architect_stalled_notices adds `architect_stalled_notices`, which marks each wake told.
+Store migration 20261113181500_architect_stalled_notices adds `architect_stalled_notices`, which marks an arm told for one run of a root.
 Store migration 20261113182000_architect_entry_upgrade settles every root architect of the release before it at entry 1, on its row and on its claim, so the upgrade sends no running architect a first task.
-It marks the first and the third arm told for each root whose run has started, which is a root whose status is not `todo`, so the upgrade wakes the controller for none of them.
+It marks the first and the third arm told for each root whose run has started, which is a root whose status is not `todo`.
 The status is what says it, because a re-admission sets a root to `todo` and the promotion that starts its run sets it to `in_progress`, while the architect claim's generation counts its launches and not the root's runs.
-A root still waiting in the line at `todo` is marked for no arm, whether it was re-admitted before the upgrade or carried out of another tree with that tree's slot, so the arms of its next run wake the controller as any run's do.
+In the release that adds these two migrations, each arm wakes the project's controller with an `architect-stalled` notice, once for each arm and run of a root, while a controller is registered, so these marks keep the upgrade from waking the controller with the first or the third arm for a root whose run has started.
+From the release of cybermonklabs/legion#11942 on, no arm tells the controller: the daemon sends the root's architect one `design-gate-overdue` notice for the third arm, the third arm's mark holds that notice back in the run that stood at the upgrade, and the first arm's mark changes nothing.
+A root still waiting in the line at `todo` is marked for no arm, whether it was re-admitted before the upgrade or carried out of another tree with that tree's slot, so the arms of its next run tell as any run's do: the controller before that release, and the architect's `design-gate-overdue` notice from it on.
+A release from contract entry 20261228093502 (`engine-timers-removed`) reads no arm and no mark, sends no `design-gate-overdue` notice, and drops `architectStalls` from the state and the issue record; store migration 20261228153529_admission_timer_notices_dropped deletes the notices of that kind still queued.
 Store migration 20261114020537_claim_entry_handshake adds the four `claims.handshake_*` columns that hold a claim's handshake, at defaults that name no entry.
 The state of such a root carries its two numbers and neither time, since the upgrade queues no task and records no handshake.
 Store migration 20261114061900_phase_entry_verbatim adds `phases.entry_verbatim`, the mark that the sweep sends a root architect's entry again as written, which the resume of a root a person answered sets and every other raise of an entry clears;
